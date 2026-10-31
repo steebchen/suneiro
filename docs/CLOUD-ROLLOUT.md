@@ -9,6 +9,8 @@ Status: **in progress, not live**. This records actual operations, not a claim t
 - Dedicated PloyGit repository: `00028U2Li7oXKFXmiyhY`, default branch `staging`.
 - Target URL: https://phantom-staging-799.meetploy.app — **not healthy/deployed yet**.
 - Four initial configuration/secrets entries were applied via CLI standard input. Values were round-trip checked and backed up in the OS credential store; no values are written in this document or command arguments.
+- Nonsecret `PHANTOM_PLOY_AI_BASE_URL=https://api.meetploy.com/ai` was subsequently provisioned automatically from the actual CLI-verified public issuer. Managed `env.AI.delegate`/`revoke` supplies credentials; its response remains exactly token/grant ID/expiry and does not invent a public URL field. Handler-private `PLOY_AI_URL` must not reach a guest.
+- Initial operator API access was rebound before admission to the canonical verified native owner and public GitHub repository ID. This is an explicit binding, not a cross-account read relaxation; future users start with no authorized repositories.
 - A reviewed immutable snapshot of the initial explicit Phantom deliverables was uploaded only to the new Ploy-owned repository. Deployment source commit: `b38b6f4c39788678b0392ae00d1bd3561f45dafb`; tree: `b03425bd8a82968f2d4d25f1506184b14c6ccb67`. Local Phantom staged changes and unrelated files were preserved.
 - Admissions/agent availability remain disabled until the actual runtime recipe, identity and inference paths pass hosted verification.
 
@@ -21,6 +23,8 @@ boat writeFile failed: ... TimeoutError: The operation was aborted due to timeou
 ```
 
 Latest failed deployment: `00028U2wR8IiVt7XNhW7`; correlated sandbox request: `f8b1c5b6-c856-4469-a906-d068d6907a21`. The other two request IDs were `38780b71-ecd2-49b3-b504-fb03045677e5` and `d352a309-ddb5-493c-939c-48a3f397fd19`.
+
+All three PR 643 Ploy previews later passed, so these failures are **not evidence of a platform-wide provider outage**. The new project needs one controlled same-source retry after the reviewed rollout, using its durable creation receipt and targeted diagnostics—not blind retries or a global template change.
 
 Read-only Cloud Logging queries were scoped to those requests/new project in GCP project `polar-lights-llc`. The workstation's default GCP project is unrelated; no global gcloud or Kubernetes context was changed. Provider filesystem absolute paths are explicitly supported by the installed SDK, so changing path syntax or merely increasing timeouts is not a demonstrated fix.
 
@@ -47,6 +51,15 @@ The user explicitly approved a dedicated Ploy PR, passing checks/review, merge a
 The integration worktree is `/tmp/ploy-cloud-foundations`, branch `feat/cloud-foundations`, initially based on current upstream `89f58d0248ce9dbeeed061ef1bdb31ff4ce6f9f0`. Existing unrelated organization-limit/admin edits in the old shared checkout are excluded. Migrations are regenerated against the fresh upstream schema rather than depending on untracked local migration history.
 
 The existing Ploy release path is main-branch image builds followed by an image-update PR in the infrastructure repository. Any unrelated Terraform/configuration drift must remain outside this rollout. The live native OAuth endpoint was absent during inspection; CLI registration/image/AI-management operations require the scoped platform release before execution.
+
+## Verified source and release review
+
+- App cloud-only commit: `835836eac6eded0c6cebf04f458c934766c0b2ec`; tree `702e4e2cc824869528aedf0ad3e79bac9b6dde2b`. A separate temporary worktree validated the exact staged tree with Rust workspace tests, warning-free Clippy, TypeScript, 45 cloud/chat UI tests and Vite build. Unrelated analytics working changes were excluded and preserved. The normal commit/hook path succeeded; the earlier pre-commit PATH blocker is no longer current. No app push/release was made.
+- Ploy baseline PR: https://github.com/meetploy/ploy/pull/643. Initial head `8bb8c7214e05311507b07a70e2d8c07aa896b6bf`, based on newer main `eecbef7b`, had 1,849 focused tests, 23 affected builds and the full 70-task local build passing. Container builds, e2e, migrations/generation and Ploy previews passed remotely; CI lint memory/concurrency and a test-only database guard required corrections rather than verification bypasses.
+- Independent review held merge for two real defects: client-consent/revocation lock inversion (three actual PostgreSQL deadlocks reproduced), and lost provider-create acknowledgement without a stable SDK idempotency key. The native lock fix has deterministic PostgreSQL red/green coverage. The provider fix persists creation-attempt metadata and allocation receipts, reuses a same-body SDK key after uncertainty, and refuses drift/expired uncertainty rather than creating another machine. These fixes and their new CI run must pass review before merge.
+- The provider fix adds a separate nullable `sandbox.creation_attempt` JSONB migration after the original eight-table migration. Reviewed migration folder names must not be destructively rewritten by auto-fix automation.
+- Infrastructure image-update automation enables auto-merge. Schema must be applied with the **official tracked Drizzle migrator** and expected-folder/hash verification before newer consumers run. Do not execute generated SQL separately and fabricate migration history. No shared production rollout or new schema application has happened yet.
+- Runtime observation must use the new non-waking inspection facade. Legacy `getProcess` or raw marker `exec` can auto-resume a stopped VM and are not acceptable cleanup/termination evidence.
 
 ## Remaining work for this rollout
 
