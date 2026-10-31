@@ -16,6 +16,7 @@ mod supervision;
 mod delegation;
 
 mod updater;
+mod cloud;
 
 type Res<T> = Result<T, String>;
 
@@ -231,8 +232,7 @@ fn detach_session(app: State<'_, App>, session_id: String) -> Res<Session> {
 /// Start a chat's agent without prompting (e.g. to show its model options).
 #[tauri::command]
 async fn connect_session(app: State<'_, App>, session_id: String) -> Res<()> {
-    app.core.agents.warm_up(&session_id);
-    Ok(())
+    app.core.connect_session(&session_id).await.map_err(err)
 }
 
 #[tauri::command]
@@ -242,25 +242,17 @@ fn delete_session(app: State<'_, App>, session_id: String) -> Res<()> {
 
 #[tauri::command]
 fn session_events(app: State<'_, App>, session_id: String) -> Res<Vec<Value>> {
-    app.core.store.events(&session_id).map_err(err)
+    app.core.session_events(&session_id).map_err(err)
 }
 
 #[tauri::command]
 async fn send_prompt(app: State<'_, App>, session_id: String, text: String, images: Option<Vec<String>>) -> Res<()> {
-    app.core
-        .agents
-        .prompt_with(&session_id, text, images.unwrap_or_default())
-        .map_err(err)
+    app.core.send_prompt(&session_id, text, images.unwrap_or_default()).await.map_err(err)
 }
 
 #[tauri::command]
 async fn steer(app: State<'_, App>, session_id: String, text: String, images: Option<Vec<String>>) -> Res<String> {
-    app.core
-        .agents
-        .steer_with(&session_id, text, images.unwrap_or_default())
-        .await
-        .map(str::to_string)
-        .map_err(err)
+    app.core.steer(&session_id, text, images.unwrap_or_default()).await.map_err(err)
 }
 
 #[tauri::command]
@@ -275,12 +267,12 @@ async fn import_attachment(app: State<'_, App>, path: String) -> Res<String> {
 
 #[tauri::command]
 async fn attachment_data_url(app: State<'_, App>, path: String) -> Res<String> {
-    app.core.attachment_data_url(&path).map_err(err)
+    app.core.attachment_data_url(&path).await.map_err(err)
 }
 
 #[tauri::command]
 async fn cancel_prompt(app: State<'_, App>, session_id: String) -> Res<()> {
-    app.core.agents.cancel(&session_id).await.map_err(err)
+    app.core.cancel_prompt(&session_id).await.map_err(err)
 }
 
 #[tauri::command]
@@ -290,29 +282,17 @@ async fn respond_permission(
     request_id: String,
     option_id: Option<String>,
 ) -> Res<()> {
-    app.core
-        .agents
-        .respond_permission(&session_id, &request_id, option_id)
-        .await
-        .map_err(err)
+    app.core.respond_permission(&session_id, &request_id, option_id).await.map_err(err)
 }
 
 #[tauri::command]
 async fn answer_question(app: State<'_, App>, session_id: String, request_id: String, response: Value) -> Res<()> {
-    app.core
-        .agents
-        .answer_question(&session_id, &request_id, response)
-        .await
-        .map_err(err)
+    app.core.answer_question(&session_id, &request_id, response).await.map_err(err)
 }
 
 #[tauri::command]
 async fn set_config(app: State<'_, App>, session_id: String, config_id: String, value: Value) -> Res<()> {
-    app.core
-        .agents
-        .set_config(&session_id, &config_id, value)
-        .await
-        .map_err(err)
+    app.core.set_config(&session_id, &config_id, value).await.map_err(err)
 }
 
 #[tauri::command]
@@ -338,7 +318,7 @@ async fn restore_checkpoint(app: State<'_, App>, session_id: String, commit: Str
 
 #[tauri::command]
 async fn set_plan_mode(app: State<'_, App>, session_id: String, plan: bool) -> Res<()> {
-    app.core.agents.set_plan_mode(&session_id, plan).await.map_err(err)
+    app.core.set_plan_mode(&session_id, plan).await.map_err(err)
 }
 
 #[tauri::command]
@@ -615,6 +595,30 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            cloud::cloud_repository_access,
+            cloud::cloud_connect_repository,
+            cloud::create_related_cloud_workspace,
+            cloud::cloud_workspace_state,
+            cloud::cloud_workspace_operation,
+            cloud::cloud_checkpoints,
+            cloud::cloud_command,
+            cloud::cloud_refresh,
+            cloud::cloud_connections,
+            cloud::cloud_connect_provider,
+            cloud::cloud_disconnect_provider,
+            cloud::configure_cloud_session,
+            cloud::cloud_bootstrap,
+            cloud::cloud_begin_repository_connection,
+            cloud::cloud_repository_connection,
+            cloud::cloud_register_public_repository,
+            cloud::cloud_config,
+            cloud::save_cloud_config,
+            cloud::cloud_account,
+            cloud::cloud_connect_key,
+            cloud::cloud_sign_in,
+            cloud::cloud_sign_out,
+            cloud::cloud_capabilities,
+            cloud::create_cloud_workspace,
 
 
             supervision::subtree_resources,

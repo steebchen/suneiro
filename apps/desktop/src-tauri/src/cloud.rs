@@ -1,0 +1,189 @@
+//! Optional cloud commands; authentication and transport remain in core.
+use super::{err, App, Res};
+use serde_json::Value;
+use suneiro_core::cloud::{CloudAccount, CloudConfig};
+use suneiro_core::Workspace;
+use tauri::State;
+
+#[tauri::command]
+pub fn cloud_config(app: State<'_, App>) -> CloudConfig {
+    app.core.cloud_config()
+}
+
+#[tauri::command]
+pub async fn cloud_bootstrap(app: State<'_, App>) -> Res<CloudConfig> {
+    app.core.cloud_bootstrap().await.map_err(err)
+}
+
+#[tauri::command]
+pub async fn configure_cloud_session(
+    app: State<'_, App>,
+    session_id: String,
+    agent_id: String,
+    model: Option<String>,
+    effort: Option<String>,
+) -> Res<suneiro_core::Session> {
+    app.core
+        .configure_cloud_session(&session_id, &agent_id, model, effort)
+        .await
+        .map_err(err)
+}
+#[tauri::command]
+pub async fn cloud_begin_repository_connection(
+    app: State<'_, App>,
+    permissions: Vec<String>,
+    ttl_seconds: Option<u64>,
+) -> Res<Value> {
+    app.core
+        .cloud_begin_repository_connection(permissions, ttl_seconds)
+        .await
+        .map_err(err)
+}
+#[tauri::command]
+pub async fn cloud_repository_connection(app: State<'_, App>, consent_id: String) -> Res<Value> {
+    app.core
+        .cloud_repository_connection(&consent_id)
+        .await
+        .map_err(err)
+}
+#[tauri::command]
+pub async fn cloud_register_public_repository(app: State<'_, App>, url: String) -> Res<Value> {
+    app.core
+        .cloud_register_public_repository(&url)
+        .await
+        .map_err(err)
+}
+#[tauri::command]
+pub fn save_cloud_config(app: State<'_, App>, config: CloudConfig) -> Res<()> {
+    app.core.save_cloud_config(&config).map_err(err)
+}
+#[tauri::command]
+pub fn cloud_account(app: State<'_, App>) -> CloudAccount {
+    app.core.cloud_account()
+}
+#[tauri::command]
+pub async fn cloud_connect_key(app: State<'_, App>, api_key: String) -> Res<CloudAccount> {
+    app.core.cloud_connect_key(&api_key).await.map_err(err)
+}
+#[tauri::command]
+pub async fn cloud_sign_in(app: State<'_, App>) -> Res<String> {
+    app.core.cloud_sign_in().await.map_err(err)
+}
+#[tauri::command]
+pub fn cloud_sign_out(app: State<'_, App>) -> Res<()> {
+    app.core.cloud_sign_out().map_err(err)
+}
+#[tauri::command]
+pub async fn cloud_capabilities(app: State<'_, App>) -> Res<Value> {
+    app.core.cloud_capabilities().await.map_err(err)
+}
+#[tauri::command]
+pub async fn create_cloud_workspace(
+    app: State<'_, App>,
+    repo_id: String,
+    branch: Option<String>,
+    pr: Option<u64>,
+) -> Res<Workspace> {
+    app.core
+        .create_cloud_workspace(&repo_id, branch.as_deref(), pr)
+        .await
+        .map_err(err)
+}
+
+#[tauri::command]
+pub async fn cloud_connections(app: State<'_, App>) -> Res<Value> {
+    app.core.cloud_connections().await.map_err(err)
+}
+
+#[tauri::command]
+pub async fn cloud_refresh(app: State<'_, App>) -> Res<()> {
+    app.core.cloud_refresh().await.map_err(err)
+}
+#[tauri::command]
+pub async fn cloud_connect_provider(
+    app: State<'_, App>,
+    family: String,
+    provider: String,
+    api_key: String,
+) -> Res<Value> {
+    app.core
+        .cloud_connect_provider(&family, &provider, &api_key)
+        .await
+        .map_err(err)
+}
+#[tauri::command]
+pub async fn cloud_disconnect_provider(app: State<'_, App>, family: String) -> Res<()> {
+    app.core
+        .cloud_disconnect_provider(&family)
+        .await
+        .map_err(err)
+}
+
+#[tauri::command]
+pub async fn cloud_workspace_state(app: State<'_, App>, workspace_id: String) -> Res<Value> {
+    app.core
+        .cloud_workspace_state(&workspace_id)
+        .await
+        .map_err(err)
+}
+#[tauri::command]
+pub async fn cloud_workspace_operation(
+    app: State<'_, App>,
+    workspace_id: String,
+    request: Value,
+) -> Res<Value> {
+    app.core
+        .cloud_workspace_operation(&workspace_id, request)
+        .await
+        .map_err(err)
+}
+#[tauri::command]
+pub async fn cloud_checkpoints(app: State<'_, App>, workspace_id: String) -> Res<Value> {
+    app.core.cloud_checkpoints(&workspace_id).await.map_err(err)
+}
+#[tauri::command]
+pub async fn cloud_command(
+    app: State<'_, App>,
+    workspace_id: String,
+    command_id: String,
+) -> Res<Value> {
+    app.core
+        .cloud_command(&workspace_id, &command_id)
+        .await
+        .map_err(err)
+}
+
+#[tauri::command]
+pub async fn cloud_repository_access(app: State<'_, App>, repo_id: String) -> Res<Value> {
+    app.core
+        .cloud_repository_access(&repo_id)
+        .await
+        .map_err(err)
+}
+#[tauri::command]
+pub async fn cloud_connect_repository(app: State<'_, App>, repo_id: String) -> Res<String> {
+    app.core
+        .cloud_connect_repository(&repo_id)
+        .await
+        .map_err(err)
+}
+#[tauri::command]
+pub async fn create_related_cloud_workspace(
+    app: State<'_, App>,
+    parent_session_id: String,
+    relation: String,
+    agent_id: Option<String>,
+    model: Option<String>,
+    effort: Option<String>,
+) -> Res<Workspace> {
+    app.core
+        .create_related_cloud_workspace(
+            &parent_session_id,
+            &relation,
+            agent_id.as_deref(),
+            model,
+            effort,
+        )
+        .await
+        .map_err(err)
+}

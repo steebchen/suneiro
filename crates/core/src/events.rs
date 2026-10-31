@@ -8,6 +8,21 @@ use serde_json::Value;
 #[derive(Debug, Clone, Serialize)]
 #[serde(tag = "type", rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub enum Event {
+    CloudAccount {
+        account: crate::cloud::CloudAccount,
+    },
+    /// Transport health is separate from the cloud agent's authoritative state.
+    CloudConnection {
+        session_id: String,
+        connected: bool,
+        error: Option<String>,
+    },
+    /// A normalized event whose remote sequence was committed before delivery.
+    CloudEvent {
+        session_id: String,
+        seq: u64,
+        event: Value,
+    },
     SessionUpdate {
         session_id: String,
         update: Value,
@@ -122,6 +137,11 @@ pub enum Event {
         workspace: crate::Workspace,
     },
     SessionAdded {
+        session: crate::store::Session,
+    },
+    /// Metadata-only reconfiguration of an unstarted cloud draft; its identity
+    /// and tab hierarchy do not change and no agent process is spawned.
+    SessionChanged {
         session: crate::store::Session,
     },
     SessionHierarchyChanged {

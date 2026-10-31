@@ -156,6 +156,7 @@ impl Agents {
     }
 
     fn live(&self, session: &Session, cwd: PathBuf) -> Result<Arc<LiveSession>> {
+        anyhow::ensure!(!self.store.workspace(&session.workspace_id)?.is_cloud(), "cloud sessions must use the cloud backend, never a local ACP process");
         if let Some(s) = self.sessions.lock().get(&session.id) {
             return Ok(s.clone());
         }
@@ -765,6 +766,7 @@ impl Agents {
         let mut waited = 0;
         let ws = loop {
             let Ok(ws) = self.store.workspace(workspace_id) else { return };
+            if ws.is_cloud() { return; }
             if ws.status != "creating" {
                 break ws;
             }

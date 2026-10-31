@@ -288,6 +288,7 @@ impl Core {
         self.agents.def(&request.agent_id)?;
         let source = self.store.session(caller)?;
         let ws = self.store.workspace(&source.workspace_id)?;
+        ensure!(!ws.is_cloud(), "cloud delegation must use the cloud task API; local delegation cannot create or run a checkout for a cloud caller");
         ensure!(ws.archived_at.is_none(), "source workspace is archived");
         let _launch = self.delegation.launch.lock().await;
         let (task, fresh) = self.delegation.reserve(caller, &ws.repo_id, &request)?;

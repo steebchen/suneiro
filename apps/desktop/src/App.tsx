@@ -18,6 +18,8 @@ import { Home } from "./components/Home";
 import { Insights } from "./components/Insights";
 import { NewWorkspaceDialog } from "./components/NewWorkspaceDialog";
 import { Shortcuts } from "./components/Shortcuts";
+import { NewTaskDialog } from "./components/CloudSettings";
+import { isCloudWorkspace } from "./lib/cloud";
 
 export async function pickRepo() {
   const path = await open({ directory: true, title: "Choose a git repository" });
@@ -89,6 +91,7 @@ export function App() {
   const [palette, setPalette] = useState(false);
   const [shortcuts, setShortcuts] = useState(false);
   const newFromRepo = useStore((s) => s.newFromRepo);
+  const newTaskRepo = useStore((s) => s.newTaskRepo);
 
   useEffect(() => {
     void actions.init();
@@ -123,6 +126,7 @@ export function App() {
         const ws = s.workspaces.find((w) => w.id === s.selectedWorkspace);
         if (ws && s.page === "workspace") {
           e.preventDefault();
+          if (isCloudWorkspace(ws)) { toast("Local editors are unavailable for cloud tasks.", "info"); return; }
           void api.openPath(ws.path, s.settings?.editor || undefined).catch((err) => toast(String(err)));
         }
       } else if (e.key >= "1" && e.key <= "9") {
@@ -194,6 +198,7 @@ export function App() {
       </div>
       {palette && <CommandPalette onClose={() => setPalette(false)} onShortcuts={() => setShortcuts(true)} />}
       {shortcuts && <Shortcuts onClose={() => setShortcuts(false)} />}
+      {newTaskRepo && <NewTaskDialog repoId={newTaskRepo} onClose={() => useStore.setState({ newTaskRepo: null })} />}
       {newFromRepo && <NewWorkspaceDialog repoId={newFromRepo} onClose={() => actions.openNewFrom(null)} />}
     </div>
   );

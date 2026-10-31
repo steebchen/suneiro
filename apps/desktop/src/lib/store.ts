@@ -3,6 +3,23 @@ import { api, type ChangedFile, type AgentDef, type AgentStatus, type Catalog, t
 import { applyEvents, emptyTranscript, type Transcript } from "./transcript";
 import { handleSupervisionEvents, loadInbox } from "./supervision";
 import { notifyOnce } from "./notifications";
+import type { CloudAccount, TaskLocation } from "./api";
+import { isCloudWorkspace, cloudCatalogs, mergeCloudHistory, cloudFeatures, CLOUD_IMAGE_REASON, cloudScopes } from "./cloud";
+import { noRepositoryPolicy, repositoryPolicy, RepositoryPolicy } from "./repositoryConsent";
+let cloudCatalogGeneration = 0;
+
+function isCloudSession(sessionId: string) {
+  const s = useStore.getState();
+  return isCloudWorkspace(s.workspaces.find((w) => s.sessions[w.id]?.some((session) => session.id === sessionId)));
+}
+
+const cloudConnections = new Map<string, Promise<void>>();
+
+const cloudHighwater = new Map<string, number>();
+
+const startupEvents: CoreEvent[] = [];
+const historyLive = new Map<string, CoreEvent[]>();
+const historyLoads = new Map<string, Promise<void>>();
 
 
 export type Permission = { requestId: string; toolCall: any; options: PermissionOption[] };
@@ -28,6 +45,7 @@ export type SessionView = {
   error: string | null;
   config: ConfigOption[];
   capabilities: SessionCapabilities | null;
+  cloudConnection: { connected: boolean; error: string | null } | null;
   permissions: Permission[];
   questions: PendingQuestion[];
   /** history loaded from disk (or session created in this run) */
@@ -50,6 +68,7 @@ const newView = (loaded: boolean): SessionView => ({
   error: null,
   config: [],
   capabilities: null,
+  cloudConnection: null,
   permissions: [],
   questions: [],
   loaded,
@@ -62,6 +81,12 @@ const newView = (loaded: boolean): SessionView => ({
 
 type State = {
   ready: boolean;
+  cloudAccount: CloudAccount | null;
+  cloudCatalogs: Record<string, Catalog>;
+  cloudFeatures: Record<string, boolean>;
+  cloudScopes: string[];
+  cloudRepositoryPolicy: RepositoryPolicy;
+  newTaskRepo: string | null;
   delegationRevision: Record<string, number>;
   agents: AgentDef[];
   repos: Repo[];
@@ -102,6 +127,12 @@ type State = {
 
 export const useStore = create<State>(() => ({
   ready: false,
+  cloudAccount: null,
+  cloudCatalogs: {},
+  cloudFeatures: {},
+  cloudScopes: [],
+  cloudRepositoryPolicy: { ...noRepositoryPolicy },
+  newTaskRepo: null,
   delegationRevision: {},
   agents: [],
   repos: [],
@@ -149,10 +180,24 @@ async function guard<T>(p: Promise<T>): Promise<T | undefined> {
 }
 
 function handleEvents(events: CoreEvent[]) {
+  if (!get().ready) { startupEvents.push(...events); return; }
+  events = events.map((e) => e.type === "cloudEvent" ? { ...e.event, cloudSeq: e.seq } : e).filter((e) => {
+    if (!("sessionId" in e) || e.cloudSeq === undefined) return true;
+    if (e.cloudSeq <= (cloudHighwater.get(e.sessionId) ?? -1)) return false;
+    cloudHighwater.set(e.sessionId, e.cloudSeq);
+    return true;
+  });
+  for (const e of events) {
+    if ("sessionId" in e && !get().views[e.sessionId]?.loaded) {
+      const pending = historyLive.get(e.sessionId) ?? [];
+      pending.push(e); historyLive.set(e.sessionId, pending);
+    }
+  }
   handleSupervisionEvents(events);
   const s = get();
   const attention: Attention[] = [];
   const views = { ...s.views };
+  let viewsChanged = false;
   let scriptLog = s.scriptLog;
   let changesTick = s.changesTick;
   let sessions = s.sessions;
@@ -160,9 +205,22 @@ function handleEvents(events: CoreEvent[]) {
   const bySession = new Map<string, CoreEvent[]>();
 
   for (const e of events) {
+    if (e.type === "cloudAccount") {
+      set({ cloudAccount: e.account, ...(!e.account.connected ? { cloudCatalogs: {}, cloudFeatures: {}, cloudScopes: [], cloudRepositoryPolicy: { ...noRepositoryPolicy } } : {}) });
+      if (e.account.connected) void actions.loadCloudCatalogs();
+      continue;
+    }
+    if (e.type === "sessionChanged") {
+      sessions = upsertSession(sessions, e.session);
+      continue;
+    }
     if (e.type === "sessionAdded") {
       sessions = upsertSession(sessions, e.session);
-      views[e.session.id] ??= newView(true);
+      if (!views[e.session.id]) {
+        views[e.session.id] = newView(!isCloudWorkspace(get().workspaces.find((w) => w.id === e.session.workspaceId)));
+        viewsChanged = true;
+      }
+      if (!selectedSession[e.session.workspaceId]) selectedSession = { ...selectedSession, [e.session.workspaceId]: e.session.id };
       continue;
     }
     if (e.type === "sessionHierarchyChanged") {
@@ -181,6 +239,9 @@ function handleEvents(events: CoreEvent[]) {
         else delete selectedSession[e.workspaceId];
       }
       delete views[e.sessionId];
+      viewsChanged = true;
+      historyLive.delete(e.sessionId);
+      cloudHighwater.delete(e.sessionId);
       continue;
     }
 
@@ -239,6 +300,9 @@ function handleEvents(events: CoreEvent[]) {
     let v = { ...(views[sessionId] ?? newView(true)) };
     for (const e of list) {
       switch (e.type) {
+        case "cloudConnection":
+          v.cloudConnection = { connected: e.connected, error: e.error };
+          break;
         case "sessionState":
           v.state = e.state as SessionView["state"];
           v.error = e.error;
@@ -258,14 +322,14 @@ function handleEvents(events: CoreEvent[]) {
           );
           break;
         case "permissionRequest":
-          v.permissions = [...v.permissions, { requestId: e.requestId, toolCall: e.toolCall, options: e.options }];
+          v.permissions = [...v.permissions.filter((p) => p.requestId !== e.requestId), { requestId: e.requestId, toolCall: e.toolCall, options: e.options }];
           break;
         case "permissionResolved":
           v.permissions = v.permissions.filter((p) => p.requestId !== e.requestId);
           break;
         case "question":
           v.questions = [
-            ...v.questions,
+            ...v.questions.filter((q) => q.requestId !== e.requestId),
             { requestId: e.requestId, message: e.message, schema: e.schema, toolCallId: e.toolCallId, autoResolveMs: e.autoResolveMs, receivedAt: Date.now() },
           ];
           break;
@@ -290,16 +354,21 @@ function handleEvents(events: CoreEvent[]) {
       attention.push({ sessionId, kind: asks ? "input" : "done", notificationId: finished?.type === "turnEnd" ? `turn:${sessionId}:${finished.ts}` : "" });
     }
     // Send the next queued follow-up once a turn ends normally.
-    if (finished && finished.type === "turnEnd" && finished.stopReason === "end_turn" && v.queued.length && !v.queueHeld) {
-      const [next, ...rest] = v.queued;
-      v.queued = rest;
-      setTimeout(() => void actions.send(sessionId, next.text, next.images), 0);
+    if (finished && finished.type === "turnEnd" && finished.stopReason === "end_turn" && v.queued.length && !v.queueHeld && v.cloudConnection?.connected !== false) {
+      if (isCloudSession(sessionId)) {
+        setTimeout(() => void actions.sendCloudQueued(sessionId), 0);
+      } else {
+        const [next, ...rest] = v.queued;
+        v.queued = rest;
+        setTimeout(() => void actions.send(sessionId, next.text, next.images), 0);
+      }
     }
     views[sessionId] = v;
+    viewsChanged = true;
   }
   // Verification-only batches must not invalidate chat/transcript subscriptions.
-  if (bySession.size || scriptLog !== s.scriptLog || changesTick !== s.changesTick || sessions !== s.sessions || selectedSession !== s.selectedSession) {
-    set({ ...(bySession.size || sessions !== s.sessions ? { views } : {}), scriptLog, changesTick, sessions, selectedSession });
+  if (viewsChanged || bySession.size || scriptLog !== s.scriptLog || changesTick !== s.changesTick || sessions !== s.sessions || selectedSession !== s.selectedSession) {
+    set({ ...(viewsChanged ? { views } : {}), scriptLog, changesTick, sessions, selectedSession });
   }
   if (changesTick !== s.changesTick) {
     for (const id of Object.keys(changesTick)) if (changesTick[id] !== s.changesTick[id]) scheduleDiffStats(id);
@@ -350,6 +419,37 @@ export const actions = {
     actions.setDraft(sessionId, cur ? `${cur}\n\n${text}` : text);
   },
 
+  async configureCloudSession(sessionId: string, agentId: string, model: string | null, effort: string | null = null) {
+    const session = await guard(api.configureCloudSession(sessionId, agentId, model, effort));
+    if (session) handleEvents([{ type: "sessionChanged", session }]);
+    return session;
+  },
+
+  async reconnectCloud(sessionId: string) {
+    const existing = cloudConnections.get(sessionId);
+    if (existing) return existing;
+    const connection = guard(api.connectSession(sessionId)).then(() => {});
+    cloudConnections.set(sessionId, connection);
+    try { await connection; } finally { cloudConnections.delete(sessionId); }
+  },
+
+  async loadCloudCatalogs() {
+    const generation = ++cloudCatalogGeneration;
+    const account = get().cloudAccount;
+    if (!account?.connected) return;
+    const capabilities = await guard(api.cloudCapabilities());
+    const current = get().cloudAccount;
+    if (generation === cloudCatalogGeneration && capabilities && current?.connected && current.endpoint === account.endpoint && current.subject === account.subject) {
+      set({ cloudCatalogs: cloudCatalogs(capabilities), cloudFeatures: cloudFeatures(capabilities), cloudScopes: cloudScopes(capabilities), cloudRepositoryPolicy: repositoryPolicy(capabilities) });
+    }
+  },
+
+  async refreshCloudAccount() {
+    const account = await guard(api.cloudAccount());
+    if (account) handleEvents([{ type: "cloudAccount", account }]);
+    return account;
+  },
+
   async init() {
     await api.subscribe(handleEvents);
     const [agents, repos, workspaces, settings, prs, catalogs] = await Promise.all([
@@ -377,11 +477,13 @@ export const actions = {
     for (const l of lists) for (const x of l) views[x.id] = newView(false);
     workspaces.forEach((w, i) => scheduleDiffStats(w.id, 500 + i * 150));
     set({ ready: true, prs: prs ?? {}, catalogs: catalogs ?? {}, settings, agents, repos, workspaces, sessions, selectedSession, views, selectedWorkspace: workspaces[0]?.id ?? null });
+    handleEvents(startupEvents.splice(0));
+    void actions.refreshCloudAccount().then((account) => { if (account?.connected) void guard(api.cloudRefresh()); });
   },
 
   async refreshDiffStats(workspaceId: string) {
     const ws = get().workspaces.find((w) => w.id === workspaceId);
-    if (!ws || ws.status === "creating" || ws.status === "failed") return;
+    if (!ws || isCloudWorkspace(ws) || ws.status === "creating" || ws.status === "failed") return;
     const files = await api.changedFiles(workspaceId).catch(() => null);
     if (files) actions.setDiffStats(workspaceId, files);
   },
@@ -457,26 +559,47 @@ export const actions = {
     await guard(api.reorderRepos(next.map((r) => r.id)));
   },
 
-  async createWorkspace(repoId: string) {
-    const ws = await guard(api.createWorkspace(repoId));
+  async createWorkspace(repoId: string, location?: TaskLocation) {
+    if (!location) { set({ newTaskRepo: repoId }); return; }
+    const ws = await guard(location === "cloud" ? api.createCloudWorkspace(repoId) : api.createWorkspace(repoId));
     if (ws) await actions.workspaceCreated(ws);
   },
 
   /** Workspace on an existing branch or a PR's branch. */
-  async createWorkspaceFrom(repoId: string, branch: string | null, pr: number | null) {
-    const ws = await guard(api.createWorkspaceFrom(repoId, branch, pr));
+  async createWorkspaceFrom(repoId: string, branch: string | null, pr: number | null, location: TaskLocation = "local") {
+    const ws = await guard(location === "cloud" ? api.createCloudWorkspace(repoId, branch, pr) : api.createWorkspaceFrom(repoId, branch, pr));
     if (ws) await actions.workspaceCreated(ws);
     return !!ws;
   },
 
   /** Show a new workspace and open its first chat. */
   async workspaceCreated(ws: Workspace) {
-    set({ workspaces: [ws, ...get().workspaces], sessions: { ...get().sessions, [ws.id]: [] }, selectedWorkspace: ws.id, page: "workspace" });
+    set({ workspaces: [ws, ...get().workspaces.filter((w) => w.id !== ws.id)], sessions: { ...get().sessions, [ws.id]: get().sessions[ws.id] ?? [] }, selectedWorkspace: ws.id, page: "workspace", newTaskRepo: null });
+    if (isCloudWorkspace(ws)) {
+      const list = await guard(api.listSessions(ws.id));
+      if (!list) return;
+      const s = get();
+      const views = { ...s.views };
+      for (const session of list) views[session.id] ??= newView(false);
+      set({ sessions: { ...s.sessions, [ws.id]: list }, views });
+      if (list[0]) { actions.selectSession(ws.id, list[0].id); void actions.reconnectCloud(list[0].id); }
+      return;
+    }
     await actions.newChat(ws.id);
   },
 
   /** Open a chat with the default model (first loadout entry); the composer's picker changes it later. */
   async newChat(workspaceId: string) {
+    const s = get();
+    if (isCloudWorkspace(s.workspaces.find((w) => w.id === workspaceId))) {
+      if (s.sessions[workspaceId]?.length) {
+        if (s.cloudFeatures.relatedTasks) { await actions.newRelatedChat(s.sessions[workspaceId][0].id, "sibling"); return; }
+        toast("Cloud tasks have one primary chat. Isolated related tasks are not advertised by this service.", "info"); return;
+      }
+      const workspace = s.workspaces.find((w) => w.id === workspaceId);
+      if (workspace) await actions.workspaceCreated(workspace);
+      return;
+    }
     const first = get().settings?.loadout[0];
     if (first) await actions.createSession(workspaceId, first.agent, first.model, first.effort);
     else await actions.createSession(workspaceId, get().settings?.defaultAgent ?? "claude");
@@ -507,6 +630,8 @@ export const actions = {
     applyTheme(settings.theme);
     await guard(api.saveSettings(settings));
   },
+
+
 
   /** Discover models for installed agents we have no catalog for yet. */
   async ensureCatalogs(force = false) {
@@ -583,6 +708,7 @@ export const actions = {
 
 
   async createSession(workspaceId: string, agentId: string, model?: string | null, effort?: string | null, parentSessionId?: string | null) {
+    if (isCloudWorkspace(get().workspaces.find((w) => w.id === workspaceId)) && get().sessions[workspaceId]?.length) { toast("Start a new cloud task for another agent or chat.", "info"); return; }
     const session = await guard(parentSessionId
       ? api.createChildSession(parentSessionId, workspaceId, agentId, model, effort)
       : api.createSession(workspaceId, agentId, model, effort));
@@ -611,6 +737,12 @@ export const actions = {
     const relative = Object.values(s.sessions).flat().find((x) => x.id === sessionId);
     if (!relative) return;
     const target = workspaceId ?? relative.workspaceId;
+    if (isCloudWorkspace(s.workspaces.find((w) => w.id === target))) {
+      if (!s.cloudFeatures.relatedTasks) { toast("Isolated related cloud tasks are not advertised by this service.", "info"); return; }
+      const workspace = await guard(api.createRelatedCloudWorkspace(sessionId, kind));
+      if (workspace) await actions.workspaceCreated(workspace);
+      return;
+    }
     const first = s.settings?.loadout[0];
     const create = kind === "child" ? api.createChildSession : api.createSiblingSession;
     const session = await guard(create(sessionId, target, first?.agent ?? s.settings?.defaultAgent ?? "claude", first?.model, first?.effort));
@@ -637,17 +769,31 @@ export const actions = {
   },
 
   async loadHistory(sessionId: string) {
-    const events = await guard(api.sessionEvents(sessionId));
-    if (!events) return;
-    const v = get().views[sessionId] ?? newView(false);
-    // Sessions from earlier runs only receive live events after the user
-    // prompts them, which requires the history to be shown first.
-    const transcript = applyEvents(emptyTranscript(), events);
-    set({ views: { ...get().views, [sessionId]: { ...v, transcript, loaded: true } } });
+    const existing = historyLoads.get(sessionId);
+    if (existing) return existing;
+    if (get().views[sessionId]?.loaded) return;
+    const load = (async () => {
+      const events = await guard(api.sessionEvents(sessionId));
+      if (!events) return;
+      const v = get().views[sessionId];
+      if (!v) return;
+      const pending = historyLive.get(sessionId) ?? [];
+      const merged = mergeCloudHistory(events, pending);
+      const transcript = applyEvents(emptyTranscript(), merged);
+      const highwater = merged.reduce((max, event) => Math.max(max, event.cloudSeq ?? -1), cloudHighwater.get(sessionId) ?? -1);
+      if (highwater >= 0) cloudHighwater.set(sessionId, highwater);
+      historyLive.delete(sessionId);
+      set({ views: { ...get().views, [sessionId]: { ...v, transcript, loaded: true } } });
+    })();
+    historyLoads.set(sessionId, load);
+    try { await load; } finally { historyLoads.delete(sessionId); }
   },
 
   /** Put the workspace's files back to a checkpoint (or undo a restore). */
   async restoreCheckpoint(sessionId: string, commit: string) {
+    const s = get();
+    const session = Object.values(s.sessions).flat().find((x) => x.id === sessionId);
+    if (isCloudWorkspace(s.workspaces.find((w) => w.id === session?.workspaceId))) { toast("Checkpoint restore is only available for local tasks.", "info"); return; }
     await guard(api.restoreCheckpoint(sessionId, commit));
   },
 
@@ -668,6 +814,8 @@ export const actions = {
     const v = get().views[sessionId];
     const item = v?.queued[index];
     if (!v || item === undefined) return;
+    if (v.cloudConnection?.connected === false) { toast("Reconnect the cloud task before sending follow-ups.", "info"); return; }
+    if (isCloudSession(sessionId) && v.capabilities?.steering !== true) { toast("Live steering is unavailable. This follow-up will wait for the current turn to finish.", "info"); return; }
     actions.unqueue(sessionId, index);
     try {
       await api.steer(sessionId, item.text, item.images);
@@ -676,7 +824,7 @@ export const actions = {
       if (cur) {
         const queued = cur.queued.slice();
         queued.splice(Math.min(index, queued.length), 0, item);
-        set({ views: { ...get().views, [sessionId]: { ...cur, queued } } });
+        set({ views: { ...get().views, [sessionId]: { ...cur, queued, ...(isCloudSession(sessionId) ? { queueHeld: true } : {}) } } });
       }
       toast(String(e));
     }
@@ -698,10 +846,26 @@ export const actions = {
     set({ views: { ...get().views, [sessionId]: { ...v, queued } } });
   },
 
+  async sendCloudQueued(sessionId: string) {
+    const v = get().views[sessionId];
+    if (!v || v.cloudConnection?.connected === false || v.queueHeld || !v.queued.length) return;
+    const [next, ...rest] = v.queued;
+    set({ views: { ...get().views, [sessionId]: { ...v, queued: rest } } });
+    try {
+      if (next.images.length && !sessionImagesAllowed(sessionId)) throw new Error(CLOUD_IMAGE_REASON);
+      await api.sendPrompt(sessionId, next.text, next.images);
+    } catch (e) {
+      const current = get().views[sessionId];
+      if (current) set({ views: { ...get().views, [sessionId]: { ...current, queued: [next, ...current.queued], queueHeld: true } } });
+      toast(String(e));
+    }
+  },
+
   /** Send the next queued message if the agent is idle (e.g. it finished while the queue was held). */
   flushQueue(sessionId: string) {
     const v = get().views[sessionId];
-    if (!v || v.queueHeld || !v.queued.length || v.state === "running" || v.state === "connecting") return;
+    if (!v || v.cloudConnection?.connected === false || v.queueHeld || !v.queued.length || v.state === "running" || v.state === "connecting") return;
+    if (isCloudSession(sessionId)) { void actions.sendCloudQueued(sessionId); return; }
     const [next, ...rest] = v.queued;
     set({ views: { ...get().views, [sessionId]: { ...v, queued: rest } } });
     void actions.send(sessionId, next.text, next.images);
@@ -709,6 +873,8 @@ export const actions = {
 
   async send(sessionId: string, text: string, images: string[] = []) {
     try {
+      if (!sessionImagesAllowed(sessionId) && images.length) throw new Error(CLOUD_IMAGE_REASON);
+      if (get().views[sessionId]?.cloudConnection?.connected === false) throw new Error("Reconnect the cloud task before sending a message.");
       await api.sendPrompt(sessionId, text, images);
     } catch (e) {
       const draft = get().drafts[sessionId] ?? "";
@@ -720,6 +886,7 @@ export const actions = {
 
   /** Attach image files (copied into the app's data folder). */
   async attachFiles(sessionId: string, paths: string[]) {
+    if (!sessionImagesAllowed(sessionId)) { toast(CLOUD_IMAGE_REASON, "info"); return; }
     for (const p of paths) {
       const stored = await guard(api.importAttachment(p));
       if (stored) actions.setAttachments(sessionId, [...(get().attachments[sessionId] ?? []), stored]);
@@ -728,6 +895,7 @@ export const actions = {
 
   /** Attach pasted image data. */
   async attachBlob(sessionId: string, blob: Blob) {
+    if (!sessionImagesAllowed(sessionId)) { toast(CLOUD_IMAGE_REASON, "info"); return; }
     const data = await new Promise<string>((resolve, reject) => {
       const r = new FileReader();
       r.onload = () => resolve(String(r.result).split(",", 2)[1] ?? "");
@@ -747,10 +915,10 @@ export const actions = {
   },
 
   async answerQuestion(sessionId: string, requestId: string, response: Parameters<typeof api.answerQuestion>[2]) {
-    // Hide immediately; the core confirms with questionResolved.
+    // Keep the question recoverable when the server rejects or cannot confirm the answer.
+    const accepted = await guard(api.answerQuestion(sessionId, requestId, response).then(() => true));
     const v = get().views[sessionId];
-    if (v) set({ views: { ...get().views, [sessionId]: { ...v, questions: v.questions.filter((q) => q.requestId !== requestId) } } });
-    await guard(api.answerQuestion(sessionId, requestId, response));
+    if (accepted && v) set({ views: { ...get().views, [sessionId]: { ...v, questions: v.questions.filter((q) => q.requestId !== requestId) } } });
   },
 
   async respondPermission(sessionId: string, requestId: string, optionId: string | null) {
@@ -851,6 +1019,14 @@ export function formatTokens(n: number) {
 }
 function upsertSession(sessions: Record<string, Session[]>, session: Session): Record<string, Session[]> {
   const list = sessions[session.workspaceId] ?? [];
-  if (list.some((x) => x.id === session.id)) return sessions;
+  const previous = list.find((entry) => entry.id === session.id);
+  if (previous) {
+    if ((Object.keys(session) as (keyof Session)[]).every((key) => previous[key] === session[key])) return sessions;
+    return { ...sessions, [session.workspaceId]: list.map((entry) => entry.id === session.id ? session : entry) };
+  }
   return { ...sessions, [session.workspaceId]: [...list, session] };
+}
+
+function sessionImagesAllowed(sessionId: string) {
+  return !isCloudSession(sessionId) || get().views[sessionId]?.capabilities?.images === true;
 }

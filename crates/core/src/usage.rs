@@ -26,7 +26,7 @@ pub fn save_pricing(store: &Store, pricing: &Pricing) -> anyhow::Result<()> {
     store.set_setting("pricing", &serde_json::to_string(pricing)?)
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PricedUsage {
     #[serde(flatten)]

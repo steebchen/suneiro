@@ -6,6 +6,7 @@ import { api, type ChangedFile } from "../lib/api";
 import { actions, toast, useStore } from "../lib/store";
 import { parseUnifiedDiff, type DiffLine } from "../lib/diff";
 import { highlightLine, languageFor } from "../lib/highlight";
+import { isCloudWorkspace } from "../lib/cloud";
 
 type Comment = { path: string; line: number; text: string };
 
@@ -43,6 +44,7 @@ export function ChangesPanel({ workspaceId, sessionId }: { workspaceId: string; 
   const { isViewed, toggle } = useViewed(workspaceId);
   const wsPath = useStore((s) => s.workspaces.find((w) => w.id === workspaceId)?.path);
   const editor = useStore((s) => s.settings?.editor);
+  const cloud = isCloudWorkspace(wsPath ? { path: wsPath } : null);
   const listRef = useRef<HTMLDivElement>(null);
 
   const refresh = useCallback(async () => {
@@ -197,9 +199,9 @@ export function ChangesPanel({ workspaceId, sessionId }: { workspaceId: string; 
           tick={diffTick}
           onComment={(line, text) => setComments((c) => [...c, { path: selected, line, text }])}
           onOpen={
-            wsPath && selected ? () => void api.openPath(`${wsPath}/${selected}`, editor || undefined).catch((e) => toast(String(e))) : undefined
+            !cloud && wsPath && selected ? () => void api.openPath(`${wsPath}/${selected}`, editor || undefined).catch((e) => toast(String(e))) : undefined
           }
-          onRevert={async () => {
+          onRevert={cloud ? undefined : async () => {
             await api.revertFile(workspaceId, selected).catch((e) => toast(String(e)));
             void refresh();
           }}
@@ -223,7 +225,7 @@ function FileDiff({
   path: string;
   tick: number;
   onComment: (line: number, text: string) => void;
-  onRevert: () => void;
+  onRevert?: () => void;
   onOpen?: () => void;
 }) {
   const [patch, setPatch] = useState<string | null>(null);
@@ -267,9 +269,9 @@ function FileDiff({
             <ExternalLink size={12} /> Open
           </button>
         )}
-        <button onClick={onRevert} title="Discard changes to this file" className="flex items-center gap-1 rounded px-1.5 py-0.5 text-muted hover:bg-hover hover:text-fg">
+        {onRevert && <button onClick={onRevert} title="Discard changes to this file" className="flex items-center gap-1 rounded px-1.5 py-0.5 text-muted hover:bg-hover hover:text-fg">
           <Undo2 size={12} /> Discard
-        </button>
+        </button>}
       </div>
       <div ref={scrollRef} className="selectable min-h-0 flex-1 overflow-auto bg-bg font-mono text-[11.5px]">
         <div className="relative min-w-full" style={{ height: virtualizer.getTotalSize() }}>
