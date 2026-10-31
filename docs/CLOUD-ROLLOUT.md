@@ -2,6 +2,12 @@
 
 Status: **in progress, not live**. This records actual operations, not a claim that all cloud features are complete.
 
+## Latest verified checkpoint
+
+The corrected consumer is local commit `9c43b47d6bde5d2038fdf53c80d52c51fddd5801`, explicit source tree `c3182a80792e132ffc8c41abb0ba8c92e69082bc` (152 regular files). Actual platform/Wrangler tests reproduced the old output-directory collision and passed with `main: apps/api/src/index.ts`; the resulting local worker passed real workerd health, authentication, database and filesystem smoke tests. The agent runtime, SDK and native recipe hashes were unchanged. The exclusive operator exported only that reviewed tree and pushed normal fast-forward deployment commit `aaa00db0035b31c28eff95f2e745159a57f90619`, parent `b38b6f4c39788678b0392ae00d1bd3561f45dafb`.
+
+Deployment `00028UCcv5mhK4Ft1sUt` failed at `2026-10-31T23:42:20.259Z`: both the custom build and Wrangler build completed, then **Database migrations failed** with HTTP 500/nested 404. No files were processed/uploaded. The current blocker is the dedicated Phantom application database/migrator path, not the already-verified Ploy metadata-schema migration. No further consumer edit or retry is justified until that failure is diagnosed. Remote health, final worker hash, builder cleanup and actual cost remain unproved; the locally measured worker hash is not remote attestation. Native VM1 recipe setup can proceed independently through the healthy Ploy control plane with the pinned init-only payload; SDK VM2, task activation and inference still require a healthy application deployment and separate execution gates.
+
 ## Created through Ploy CLI
 
 - Dedicated project: `00028U2Li9kVGU1PNNny` (`phantom-staging`).
@@ -63,7 +69,7 @@ The existing Ploy release path is main-branch image builds followed by an image-
 
 ## Remaining work for this rollout
 
-1. Reproduce and correct the worker-bundling overwrite-input failure without blindly enabling `allowOverwrite`, then re-establish a controlled deployment gate. The Boat creation-hash fix, baseline schema and service rollout are complete; do not rerun migrations or fabricate tracker rows.
+1. Diagnose the dedicated application-database migration failure against the exact new deployment/resource binding before another deployment. The Boat creation-hash fix, source-entry correction and platform schema are verified; do not rerun migrations, blindly enable `allowOverwrite` or fabricate tracker rows.
 2. Verify the new project can build/deploy; do not repeatedly push the same source or replay uncertain operations as a workaround.
 3. Register the native recipe and perform the actual hosted isolation/process proof.
 4. Provision scoped access and native browser login using the returned namespaced client ID.
