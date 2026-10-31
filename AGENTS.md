@@ -77,6 +77,13 @@ docs/                     RELEASING.md, README screenshots
                           nightly.yml (daily minor release if main has new commits)
 ```
 
+## Agent testing costs
+
+- For local Claude, Codex, OpenCode and other real-agent smoke or integration tests, explicitly select a lightweight, inexpensive model. Never inherit an expensive flagship/default model merely for testing.
+- Suitable examples are Sonnet 5, Gemini 3.8 Flash or GPT 6 Luna **when actually available**. Discover supported model IDs from the current CLI/provider catalog and choose an equivalent low-cost model if those examples are unavailable; do not hard-code assumed model names.
+- Never silently fall back to a costly flagship. Ask the user first if an expensive model is genuinely required or no suitable low-cost model is available.
+- Prefer deterministic fake-agent fixtures when real inference is unnecessary. This policy applies to local, sandbox and end-to-end agent tests; it does not change the product's user-selected model defaults.
+
 ## Commands
 
 ```sh
