@@ -2677,6 +2677,138 @@ async fn published_inline_workspace_results_prime_passive_cache_atomically_with_
     cloud.detach();
     Ok(())
 }
+#[tokio::test]
+async fn allocation_admission_errors_are_explicit_without_retry_timeout_or_task_replacement(
+) -> Result<()> {
+    let expired = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let ending = expired.clone();
+    let fixture=server(move|r|{
+  if r.path=="/v1/capabilities"{return Reply::ok(capabilities());}
+  if r.path=="/v1/tasks?limit=100"{return Reply::ok(json!({"tasks":[]}));}
+  if r.method=="POST" && r.path.ends_with("/messages"){let expired=ending.load(Ordering::SeqCst);return Reply{status:if expired{410}else{409},body:json!({"error":{"code":if expired{"execution_allocation_expired"}else{"execution_allocation_ending"},"message":"must-not-echo-private-server-message"}}),drop:false};}Reply::error(404)
+ }).await;
+    let (_dir, store, cloud, _, events) = setup(&fixture.endpoint);
+    cloud.connect_key("tenant-key").await?;
+    let task = uuid::Uuid::new_v4().to_string();
+    let (workspace, session) = attach(&store, &cloud, Some(&task));
+    for (is_expired, code) in [
+        (false, "execution_allocation_ending"),
+        (true, "execution_allocation_expired"),
+    ] {
+        expired.store(is_expired, Ordering::SeqCst);
+        let error = cloud
+            .prompt(&session.id, "explicit follow-up".into(), vec![])
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains(code) && error.contains("history"),
+            "allocation admission needs explicit retained-history context"
+        );
+        assert!(!error.contains("must-not-echo"));
+        assert_eq!(
+            store.cloud_link(&workspace.id)?.task_id.as_deref(),
+            Some(task.as_str())
+        );
+    }
+    assert_eq!(
+        fixture
+            .requests
+            .lock()
+            .iter()
+            .filter(|r| r.method == "POST")
+            .count(),
+        2
+    );
+    assert!(!fixture
+        .requests
+        .lock()
+        .iter()
+        .any(|r| r.path.ends_with("/cancel") || r.method == "POST" && r.path == "/v1/tasks"));
+    assert!(!events.lock().iter().any(|e| e["type"] == "turnEnd"));
+    cloud.detach();
+    Ok(())
+}
+
+#[tokio::test]
+async fn allocation_only_expiry_preserves_completed_turn_and_cached_availability_reason(
+) -> Result<()> {
+    let fixture = server(|r| {
+        if r.path == "/v1/capabilities" {
+            Reply::ok(capabilities())
+        } else if r.path == "/v1/tasks?limit=100" {
+            Reply::ok(json!({"tasks":[]}))
+        } else {
+            Reply::error(409)
+        }
+    })
+    .await;
+    let (_dir, store, cloud, _, events) = setup(&fixture.endpoint);
+    cloud.connect_key("tenant-key").await?;
+    let task = uuid::Uuid::new_v4().to_string();
+    let (workspace, session) = attach(&store, &cloud, Some(&task));
+    let link = store.cloud_link(&workspace.id)?;
+    let deadline = crate::store::now() - 1000;
+    let event = |seq, kind: &str, turn: Option<String>, payload: Value| RemoteEvent {
+        schema_version: 1,
+        id: format!("allocation-{seq}"),
+        task_id: task.clone(),
+        seq,
+        turn_id: turn,
+        ts: "2026-10-31T00:00:00Z".into(),
+        kind: kind.into(),
+        payload,
+    };
+    store.cloud_cache_page(&link,&[event(1,"turn_completed",Some("completed-turn".into()),json!({"stopReason":"end_turn"})),event(2,"status",None,json!({"status":"idle","availabilityReason":"execution_allocation_expired","executionExpiresAt":deadline})),event(3,"error",None,json!({"code":"resume_unavailable","message":"allocation no longer retained"}))])?;
+    let history = cloud.events(&session.id)?;
+    let turns: Vec<_> = history.iter().filter(|e| e["type"] == "turnEnd").collect();
+    assert_eq!(
+        turns.len(),
+        1,
+        "allocation-only interruption must not replace a completed turn outcome"
+    );
+    assert_eq!(turns[0]["stopReason"], "end_turn");
+    let cached = store.cloud_link(&workspace.id)?;
+    assert_eq!(
+        cached.projection["task"]["status"], "interrupted",
+        "legacy unavailable error must update cached availability without altering turn outcome"
+    );
+    assert_eq!(
+        cached.projection["task"]["availabilityReason"],
+        "execution_allocation_expired"
+    );
+    assert_eq!(cached.projection["task"]["executionExpiresAt"], deadline);
+    assert!(history.last().unwrap()["error"]
+        .as_str()
+        .is_some_and(|text| text.contains("allocation") && text.contains("history")));
+    store.cloud_cache_page(
+        &link,
+        &[event(
+            4,
+            "interrupted",
+            None,
+            json!({"reason":"execution_allocation_expired"}),
+        )],
+    )?;
+    assert_eq!(
+        cloud
+            .events(&session.id)?
+            .iter()
+            .filter(|e| e["type"] == "turnEnd")
+            .count(),
+        1
+    );
+    events.lock().clear();
+    assert!(cloud.connect(&session.id).await.is_err());
+    assert!(events.lock().iter().any(|e| e["type"] == "sessionState"
+        && e["error"]
+            .as_str()
+            .is_some_and(|text| text.contains("allocation") && text.contains("history"))));
+    assert!(!events.lock().iter().any(|e| e["type"] == "turnEnd"));
+    assert!(!fixture.requests.lock().iter().any(|r| r.method != "GET"));
+    cloud.detach();
+    Ok(())
+}
 #[test]
 fn diff_paths_handle_unicode_tabs_renames_and_deletions() {
     let diff = "diff --git a/old b/new\nsimilarity index 90%\nrename from old\nrename to new\n--- a/old\n+++ b/new\n@@ -1 +1 @@\n-old\n+new\ndiff --git \"a/na\\303\\257ve\\tname\" \"b/na\\303\\257ve\\tname\"\n--- \"a/na\\303\\257ve\\tname\"\n+++ \"b/na\\303\\257ve\\tname\"\n@@ -1 +1 @@\n-x\n+y\ndiff --git a/gone b/gone\ndeleted file mode 100644\n--- a/gone\n+++ /dev/null\n@@ -1 +0,0 @@\n-gone\n";

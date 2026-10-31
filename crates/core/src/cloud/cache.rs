@@ -341,6 +341,13 @@ impl Store {
             if event.seq > snapshot_seq {
                 project(&mut projection, event);
             }
+            if event.kind == "error" && event.payload["code"] == "resume_unavailable" {
+                if let Some(message) =
+                    allocation_message(projection["task"]["availabilityReason"].as_str())
+                {
+                    normalized["error"] = json!(message);
+                }
+            }
             if event.kind == "workspace_result"
                 && event.payload["error"].is_null()
                 && matches!(cache_operation(&event.payload["result"]), Ok(Some(_)))
@@ -481,6 +488,13 @@ fn read_link(row: &rusqlite::Row<'_>) -> rusqlite::Result<Link> {
         projection,
     })
 }
+pub(super) fn allocation_message(reason: Option<&str>) -> Option<&'static str> {
+    match reason {
+  Some("execution_allocation_ending")=>Some("Cloud execution allocation is ending; new work was not accepted. Saved history and recorded artifacts remain available."),
+  Some("execution_allocation_expired")=>Some("Cloud execution allocation has expired. Saved history and recorded artifacts remain available; no prompt was replayed."),
+  _=>None,
+ }
+}
 pub(super) fn state(status: &str) -> &'static str {
     match status {
         "queued" | "provisioning" | "ready" => "connecting",
@@ -492,6 +506,11 @@ pub(super) fn state(status: &str) -> &'static str {
 }
 fn normalize(session: &str, event: &RemoteEvent, ts: i64) -> Value {
     let p = &event.payload;
+    let allocation = allocation_message(
+        p["availabilityReason"]
+            .as_str()
+            .or_else(|| p["reason"].as_str()),
+    );
     let request = p.get("request").unwrap_or(p);
     let id = request["id"]
         .as_str()
@@ -505,7 +524,7 @@ fn normalize(session: &str, event: &RemoteEvent, ts: i64) -> Value {
             json!({"type":"userMessage","sessionId":session,"text":p["prompt"].as_str().or_else(||p["text"].as_str()).unwrap_or(""),"ts":ts,"images":p["attachments"].as_array().into_iter().flatten().filter_map(|a|a["id"].as_str()).filter(|id|uuid::Uuid::parse_str(id).is_ok()).map(|id|format!("phantom-attachment://{session}/{id}")).collect::<Vec<_>>()})
         }
         "status" => {
-            json!({"type":"sessionState","sessionId":session,"state":state(p["status"].as_str().unwrap_or("interrupted")),"error":if matches!(p["status"].as_str(),Some("failed"|"interrupted"|"expired")) {Some("Cloud execution stopped; reconnect for server state")} else {None}})
+            json!({"type":"sessionState","sessionId":session,"state":state(p["status"].as_str().unwrap_or("interrupted")),"error":if matches!(p["status"].as_str(),Some("failed"|"interrupted"|"expired")) {allocation.or(Some("Cloud execution stopped; reconnect for server state"))} else {None}})
         }
         "config" => {
             json!({"type":"sessionConfig","sessionId":session,"configOptions":p["configOptions"]})
@@ -518,6 +537,9 @@ fn normalize(session: &str, event: &RemoteEvent, ts: i64) -> Value {
         }
         "resolved" => {
             json!({"type":if p["kind"] == "permission" {"permissionResolved"} else {"questionResolved"},"sessionId":session,"requestId":id})
+        }
+        "interrupted" if event.turn_id.is_none() && allocation.is_some() => {
+            json!({"type":"sessionState","sessionId":session,"state":"error","error":allocation})
         }
         "turn_completed" | "turn_failed" | "cancelled" | "interrupted" => {
             json!({"type":"turnEnd","sessionId":session,"stopReason":p["stopReason"].as_str().unwrap_or(&event.kind),"ts":ts})
@@ -545,6 +567,18 @@ fn normalize(session: &str, event: &RemoteEvent, ts: i64) -> Value {
     value["cloudSeq"] = json!(event.seq);
     value
 }
+fn project_allocation(snapshot: &mut Value, payload: &Value) {
+    if let Some(reason) = payload["availabilityReason"]
+        .as_str()
+        .or_else(|| payload["reason"].as_str())
+        .filter(|reason| allocation_message(Some(reason)).is_some())
+    {
+        snapshot["task"]["availabilityReason"] = json!(reason);
+    }
+    if let Some(deadline) = payload["executionExpiresAt"].as_u64() {
+        snapshot["task"]["executionExpiresAt"] = json!(deadline);
+    }
+}
 fn project(snapshot: &mut Value, event: &RemoteEvent) {
     if !snapshot.is_object() {
         *snapshot = json!({});
@@ -553,7 +587,26 @@ fn project(snapshot: &mut Value, event: &RemoteEvent) {
         snapshot["task"] = json!({});
     }
     match event.kind.as_str() {
-        "status" => snapshot["task"]["status"] = event.payload["status"].clone(),
+        "status" => {
+            snapshot["task"]["status"] = event.payload["status"].clone();
+            project_allocation(snapshot, &event.payload);
+        }
+        "interrupted"
+            if event.turn_id.is_none()
+                && allocation_message(
+                    event.payload["availabilityReason"]
+                        .as_str()
+                        .or_else(|| event.payload["reason"].as_str()),
+                )
+                .is_some() =>
+        {
+            snapshot["task"]["status"] = json!("interrupted");
+            project_allocation(snapshot, &event.payload);
+        }
+        "error" if event.payload["code"] == "resume_unavailable" => {
+            snapshot["task"]["status"] = json!("interrupted");
+            project_allocation(snapshot, &event.payload);
+        }
         "config" => snapshot["task"]["configOptions"] = event.payload["configOptions"].clone(),
         "session" => {
             snapshot["task"]["acpSessionId"] = event.payload["sessionId"].clone();

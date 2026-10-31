@@ -1188,7 +1188,11 @@ impl Cloud {
             session_id: session.into(),
             state: cache::state(status).into(),
             error: if matches!(status, "failed" | "interrupted" | "expired") {
-                Some(format!("Cloud task {status}; no prompt was replayed"))
+                Some(
+                    cache::allocation_message(task["availabilityReason"].as_str())
+                        .map(str::to_owned)
+                        .unwrap_or_else(|| format!("Cloud task {status}; no prompt was replayed")),
+                )
             } else {
                 None
             },

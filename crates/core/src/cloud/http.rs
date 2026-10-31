@@ -131,9 +131,17 @@ pub async fn response(
                         | "stale_request"
                         | "internal_error"
                         | "service_unavailable"
+                        | "execution_allocation_ending"
+                        | "execution_allocation_expired"
                 )
             })
             .unwrap_or("http_error");
+        if let Some(message) = super::cache::allocation_message(Some(code)) {
+            bail!(
+                "Phantom {code} (HTTP {}); {message} Command was not retried.",
+                status.as_u16()
+            );
+        }
         bail!(
             "Phantom {code} (HTTP {}); command was not retried",
             status.as_u16()
