@@ -11,7 +11,7 @@ CREATE TABLE IF NOT EXISTS cloud_links (
  task_id TEXT, fingerprint TEXT NOT NULL, repository_id TEXT NOT NULL,
  remote_url TEXT NOT NULL, revision TEXT NOT NULL, cursor INTEGER NOT NULL DEFAULT 0,
  projection TEXT NOT NULL DEFAULT '{}', snapshot_seq INTEGER NOT NULL DEFAULT 0,
- parent_task_id TEXT, source_snapshot_id TEXT,
+ parent_task_id TEXT, source_snapshot_id TEXT, workspace_cache TEXT NOT NULL DEFAULT '{}',
  UNIQUE(fingerprint,task_id)
 );
 CREATE TABLE IF NOT EXISTS cloud_events (
@@ -78,6 +78,39 @@ impl Store {
                 tx.execute_batch(&format!("ALTER TABLE cloud_links ADD COLUMN {column} TEXT"))?;
             }
         }
+        if !columns.iter().any(|name| name == "workspace_cache") {
+            tx.execute_batch(
+                "ALTER TABLE cloud_links ADD COLUMN workspace_cache TEXT NOT NULL DEFAULT '{}'",
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+    pub(super) fn cloud_workspace_result(
+        &self,
+        workspace_id: &str,
+        operation: &str,
+    ) -> Result<Option<Value>> {
+        let raw: String = self.conn.lock().query_row(
+            "SELECT workspace_cache FROM cloud_links WHERE workspace_id=?1",
+            [workspace_id],
+            |r| r.get(0),
+        )?;
+        let cache: Value =
+            serde_json::from_str(&raw).context("Invalid cached cloud workspace metadata")?;
+        Ok(cache.get(operation).cloned())
+    }
+    pub(super) fn cache_cloud_workspace_result(
+        &self,
+        workspace_id: &str,
+        result: &Value,
+    ) -> Result<()> {
+        if cache_operation(result)?.is_none() {
+            return Ok(());
+        }
+        let mut conn = self.conn.lock();
+        let tx = conn.transaction()?;
+        cache_workspace_in(&tx, workspace_id, result)?;
         tx.commit()?;
         Ok(())
     }
@@ -308,6 +341,12 @@ impl Store {
             if event.seq > snapshot_seq {
                 project(&mut projection, event);
             }
+            if event.kind == "workspace_result"
+                && event.payload["error"].is_null()
+                && matches!(cache_operation(&event.payload["result"]), Ok(Some(_)))
+            {
+                cache_workspace_in(&tx, &link.workspace_id, &event.payload["result"])?;
+            }
             if event.kind == "usage" {
                 let context: (String,String,String,Option<String>) = tx.query_row("SELECT w.repo_id,s.workspace_id,s.agent_id,s.model FROM sessions s JOIN workspaces w ON w.id=s.workspace_id WHERE s.id=?1",[session],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?)))?;
                 let p = &event.payload;
@@ -381,6 +420,46 @@ impl Store {
         }
         Ok(())
     }
+}
+fn cache_operation(result: &Value) -> Result<Option<&str>> {
+    let Some(operation) = result["operation"]
+        .as_str()
+        .filter(|operation| matches!(*operation, "review" | "list"))
+    else {
+        return Ok(None);
+    };
+    anyhow::ensure!(result["revision"].as_str().is_some_and(super::valid_sha) && result["contentHash"].as_str().is_some_and(|hash|hash.len()==64 && hash.bytes().all(|b|b.is_ascii_hexdigit())),"Cloud workspace cache requires verified revision/content identity");
+    anyhow::ensure!(
+        result["files"].is_array() && (operation != "review" || result["diff"].is_string()),
+        "Cloud workspace result is not a complete materialized immutable snapshot"
+    );
+    anyhow::ensure!(
+        serde_json::to_vec(result)?.len() <= 1_000_000,
+        "Cloud workspace result exceeds the confirmed inline cache budget"
+    );
+    Ok(Some(operation))
+}
+fn cache_workspace_in(
+    conn: &rusqlite::Connection,
+    workspace_id: &str,
+    result: &Value,
+) -> Result<()> {
+    let Some(operation) = cache_operation(result)? else {
+        return Ok(());
+    };
+    let raw: String = conn.query_row(
+        "SELECT workspace_cache FROM cloud_links WHERE workspace_id=?1",
+        [workspace_id],
+        |r| r.get(0),
+    )?;
+    let mut cache: Value = serde_json::from_str(&raw)?;
+    anyhow::ensure!(cache.is_object(), "Invalid cloud workspace cache");
+    cache[operation] = result.clone();
+    conn.execute(
+        "UPDATE cloud_links SET workspace_cache=?2 WHERE workspace_id=?1",
+        params![workspace_id, cache.to_string()],
+    )?;
+    Ok(())
 }
 fn tokens(p: &Value, key: &str) -> i64 {
     p[key].as_i64().filter(|n| *n >= 0).unwrap_or(0)

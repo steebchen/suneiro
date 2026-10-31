@@ -1273,9 +1273,9 @@ impl Cloud {
     }
     pub async fn changes(&self, workspace_id: &str) -> Result<Vec<git::ChangedFile>> {
         let data = self.changes_data(workspace_id).await?;
-        let Some(files) = data["files"].as_array() else {
-            return Ok(Vec::new());
-        };
+        let files = data["files"]
+            .as_array()
+            .context("Recorded cloud review omitted file metadata; availability is unknown")?;
         files
             .iter()
             .map(|f| {
@@ -1303,15 +1303,16 @@ impl Cloud {
             .collect()
     }
     async fn changes_data(&self, workspace_id: &str) -> Result<Value> {
-        let link = self.store.cloud_link(workspace_id)?;
-        let Some(task) = link.task_id else {
+        let link = self.owned_workspace(workspace_id)?;
+        if link.task_id.is_none() {
             return Ok(json!({"diff":"","files":[],"revision":link.revision}));
-        };
-        self.read(
-            &format!("/v1/tasks/{}/changes", http::segment(&task)),
-            Some(&link.fingerprint),
-        )
-        .await
+        }
+        let result=self.store.cloud_workspace_result(workspace_id,"review")?.context("Cloud changes have no recorded immutable review yet. Open the cloud review while its existing runtime is available; passive reads never wake a task.")?;
+        ensure!(
+            result["files"].is_array() && result["diff"].is_string(),
+            "Cached cloud review content is unavailable; no live runtime was woken"
+        );
+        Ok(result)
     }
     pub async fn file_diff(&self, workspace_id: &str, path: &str) -> Result<String> {
         let data = self.changes_data(workspace_id).await?;
@@ -1324,54 +1325,33 @@ impl Cloud {
             }
         }
         // The API returns a full patch. Split by file boundary without interpreting paths as shell syntax.
-        let diff = data["diff"].as_str().unwrap_or("");
+        let diff = data["diff"]
+            .as_str()
+            .context("Recorded cloud diff is unavailable")?;
         Ok(file_patch(diff, path))
     }
     pub async fn list_files(&self, workspace_id: &str) -> Result<Vec<String>> {
-        let link = self.store.cloud_link(workspace_id)?;
-        let Some(task) = link.task_id.as_deref() else {
+        let link = self.owned_workspace(workspace_id)?;
+        if link.task_id.is_none() {
             return Ok(Vec::new());
-        };
-        let mut pending = vec![String::new()];
-        let mut visited = std::collections::HashSet::new();
-        let mut files = Vec::new();
-        while let Some(directory) = pending.pop() {
-            ensure!(
-                visited.len() < 1000 && files.len() < 20000,
-                "Cloud file listing exceeded safe limits; use a narrower server view"
-            );
-            if !visited.insert(directory.clone()) {
-                continue;
-            }
-            let data = self
-                .read(
-                    &format!(
-                        "/v1/tasks/{}/files?path={}",
-                        http::segment(task),
-                        http::segment(&directory)
-                    ),
-                    Some(&link.fingerprint),
-                )
-                .await?;
-            for file in data["files"]
-                .as_array()
-                .context("Cloud file listing omitted files")?
-            {
-                let path = file["path"].as_str().context("Cloud file omitted path")?;
-                ensure!(
-                    safe_relative_path(path),
-                    "Cloud server returned an unsafe file path"
-                );
-                if file["type"] == "directory" {
-                    pending.push(path.into());
-                } else if file["type"] == "file" {
-                    files.push(path.into());
-                }
-            }
         }
-        files.sort();
-        files.dedup();
-        Ok(files)
+        let cached=self.store.cloud_workspace_result(workspace_id,"list")?.context("Cloud file index is not cached. Passive file lookup never starts or resumes a runtime.")?;
+        let files = cached["files"]
+            .as_array()
+            .context("Cached cloud file index is unavailable")?;
+        ensure!(files.len() <= 20000, "Cloud file index exceeds safe limits");
+        let mut paths = Vec::new();
+        for file in files {
+            let path = file.as_str().context("Invalid cached cloud file path")?;
+            ensure!(
+                safe_relative_path(path),
+                "Cloud file index contains an unsafe path"
+            );
+            paths.push(path.to_owned());
+        }
+        paths.sort();
+        paths.dedup();
+        Ok(paths)
     }
 
     pub async fn archive(&self, workspace_id: &str) -> Result<()> {

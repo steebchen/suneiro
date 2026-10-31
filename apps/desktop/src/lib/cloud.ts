@@ -126,3 +126,8 @@ export function cloudScopes(value: unknown): string[] {
     (scope): scope is string => typeof scope === "string",
   );
 }
+
+export async function readCloudResource<T>(read: () => Promise<T>): Promise<{ available: true; data: T } | { available: false }> {
+  try { return { available: true, data: await read() }; }
+  catch { return { available: false }; }
+}

@@ -136,6 +136,14 @@ impl Cloud {
                 },
             )
             .await?;
+        let max_result_bytes = match caps.pointer("/limits/maxWorkspaceResultBytes") {
+            Some(value) => value
+                .as_u64()
+                .filter(|n| *n > 0)
+                .map(|n| n.min(1_000_000) as usize)
+                .context("Cloud workspace result budget is invalid")?,
+            None => 1_000_000,
+        };
         match request.operation {
             Operation::SourceSnapshot => ensure!(
                 caps["features"]["sourceSnapshots"] == true,
@@ -278,10 +286,14 @@ impl Cloud {
             );
             match command["status"].as_str() {
                 Some("completed") => {
+                    if command["result"]["error"]["code"] == "workspace_result_too_large" {
+                        bail!("Cloud workspace command {command_id} exceeded the inline result budget; no content was truncated and no fallback or replay was attempted");
+                    }
                     ensure!(!command["result"]["error"].is_object(),"Cloud workspace command {command_id} failed; reconnect to inspect its committed result");
                     let result = command["result"]["result"]
                         .as_object()
                         .context("Cloud workspace result is unavailable")?;
+                    ensure!(serde_json::to_vec(result)?.len()<=max_result_bytes,"Cloud workspace command {command_id} exceeded the serialized UTF-8 result budget; no content was truncated and no fallback or replay was attempted");
                     ensure!(
                         result.get("operation") == Some(&serde_json::to_value(request.operation)?),
                         "Cloud workspace result operation mismatch"
@@ -311,7 +323,10 @@ impl Cloud {
                             );
                         }
                     }
-                    return Ok(Value::Object(result.clone()));
+                    let result = Value::Object(result.clone());
+                    self.store
+                        .cache_cloud_workspace_result(workspace_id, &result)?;
+                    return Ok(result);
                 }
                 Some("interrupted") => bail!(
                     "Cloud workspace command {command_id} was interrupted; it was not replayed"
@@ -430,30 +445,21 @@ impl Cloud {
             .map(str::to_owned)
             .context("Cloud commit result omitted committed SHA")
     }
-    pub async fn read_file(&self, workspace_id: &str, path: &str) -> Result<String> {
+    pub async fn read_file(self: &Arc<Self>, workspace_id: &str, path: &str) -> Result<String> {
         ensure!(
             safe_relative_path(path),
             "Cloud file path must be repository-relative"
         );
-        let link = self.owned_workspace(workspace_id)?;
-        let task = link
-            .task_id
-            .as_deref()
-            .context("Cloud task has not started")?;
         let result = self
-            .read(
-                &format!(
-                    "/v1/tasks/{}/file?path={}",
-                    http::segment(task),
-                    http::segment(path)
-                ),
-                Some(&link.fingerprint),
+            .workspace_operation(
+                workspace_id,
+                json!({"operation":"read","path":path,"maxBytes":1048576}),
             )
             .await?;
         result["content"]
             .as_str()
             .map(str::to_owned)
-            .context("Cloud file response omitted content")
+            .context("Cloud file result omitted content")
     }
 }
 fn valid_pr_url(value: &str, repository: &str, number: Option<u64>) -> bool {

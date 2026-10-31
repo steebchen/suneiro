@@ -2418,6 +2418,265 @@ async fn prompt_wire_limits_are_utf8_bytes_and_one_mib_images_not_artifact_budge
     cloud.detach();
     Ok(())
 }
+#[tokio::test]
+async fn managed_workspace_reads_use_durable_commands_never_sdk_or_local_fallback() -> Result<()> {
+    let task = uuid::Uuid::new_v4().to_string();
+    let remote = task.clone();
+    let stopped = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let unavailable = stopped.clone();
+    let legacy = Arc::new(AtomicUsize::new(0));
+    let sdk = legacy.clone();
+    let commands = Arc::new(Mutex::new(HashMap::<String, Value>::new()));
+    let admitted = commands.clone();
+    let patch=String::from("diff --git a/committed.rs b/committed.rs\n--- a/committed.rs\n+++ b/committed.rs\n@@ -1 +1 @@\n-old\n+committed\ndiff --git a/dirty.rs b/dirty.rs\n--- a/dirty.rs\n+++ b/dirty.rs\n@@ -1 +1 @@\n-old\n+dirty\n");
+    let reviewed = patch.clone();
+    let fixture=server(move|r|{
+  if r.path=="/v1/capabilities"{let mut caps=capabilities();caps["features"]=json!({"workspaceCommands":true,"workspaceReview":true,"changes":false,"files":false});return Reply::ok(caps);}
+  if r.path=="/v1/tasks?limit=100"{return Reply::ok(json!({"tasks":[]}));}
+  if r.path.ends_with("/changes") || r.path.contains("/files?") || r.path.contains("/file?"){sdk.fetch_add(1,Ordering::SeqCst);return Reply::error(409);}
+  if r.method=="POST" && r.path.ends_with("/workspace"){if unavailable.load(Ordering::SeqCst){return Reply::error(409);}let operation=r.body["operation"].as_str().unwrap();let id=uuid::Uuid::new_v4().to_string();let mut result=json!({"operation":operation,"revision":"e".repeat(40),"contentHash":"c".repeat(64)});match operation{"review"=>{result["diff"]=json!(reviewed);result["files"]=json!([{"path":"committed.rs","status":"M","additions":1,"deletions":1},{"path":"dirty.rs","status":"M","additions":1,"deletions":1}]);},"list"=>result["files"]=json!(["committed.rs","dirty.rs","nested/other.rs"]),"read"=>{assert_eq!(r.body["path"],"committed.rs");result["content"]=json!("committed text");},_=>panic!("unexpected operation; baseline fileDiff must use reviewed patch")};admitted.lock().insert(id.clone(),json!({"id":id,"taskId":remote,"kind":"workspace","status":"completed","result":{"result":result}}));return Reply::ok(json!({"task":fixture_task(&remote,"idle",0),"commandId":id}));}
+  if let Some(id)=r.path.strip_prefix(&format!("/v1/tasks/{remote}/commands/")){return admitted.lock().get(id).cloned().map(|command|Reply::ok(json!({"command":command}))).unwrap_or_else(||Reply::error(404));}
+  if r.path.contains("/events?after="){return Reply::ok(json!({"events":[],"lastSeq":0,"hasMore":false}));}
+  if r.path==format!("/v1/tasks/{remote}"){return Reply::ok(snapshot(fixture_task(&remote,if unavailable.load(Ordering::SeqCst){"expired"}else{"idle"},0)));}Reply::error(404)
+ }).await;
+    let (dir, store, cloud, vault, _) = setup(&fixture.endpoint);
+    cloud.connect_key("tenant-key").await?;
+    let (workspace, _) = attach(&store, &cloud, Some(&task));
+    assert!(cloud.changes(&workspace.id).await.is_err());
+    assert!(cloud
+        .file_diff(&workspace.id, "committed.rs")
+        .await
+        .is_err());
+    assert!(cloud.list_files(&workspace.id).await.is_err());
+    assert!(commands.lock().is_empty());
+    cloud.workspace_state(&workspace.id).await?;
+    cloud
+        .workspace_operation(&workspace.id, json!({"operation":"list"}))
+        .await?;
+    let before_passive = commands.lock().len();
+    let files = cloud.changes(&workspace.id).await?;
+    assert_eq!(files.len(), 2);
+    assert_eq!(files[0].path, "committed.rs");
+    assert_eq!(
+        cloud.file_diff(&workspace.id, "committed.rs").await?,
+        file_patch(&patch, "committed.rs")
+    );
+    assert_eq!(
+        cloud.list_files(&workspace.id).await?,
+        vec!["committed.rs", "dirty.rs", "nested/other.rs"]
+    );
+    assert_eq!(commands.lock().len(), before_passive);
+    assert_eq!(
+        cloud.read_file(&workspace.id, "committed.rs").await?,
+        "committed text"
+    );
+    assert_eq!(legacy.load(Ordering::SeqCst), 0);
+    let count = commands.lock().len();
+    stopped.store(true, Ordering::SeqCst);
+    assert_eq!(cloud.changes(&workspace.id).await?.len(), 2);
+    assert!(cloud
+        .file_diff(&workspace.id, "committed.rs")
+        .await?
+        .contains("+committed"));
+    assert_eq!(cloud.list_files(&workspace.id).await?.len(), 3);
+    assert!(cloud
+        .read_file(&workspace.id, "committed.rs")
+        .await
+        .is_err());
+    assert_eq!(commands.lock().len(), count);
+    assert_eq!(legacy.load(Ordering::SeqCst), 0);
+    cloud.detach();
+    drop(cloud);
+    drop(store);
+    let reopened = Arc::new(Store::open(&dir.path().join("cloud.sqlite"))?);
+    let cloud = Cloud::with_vault(
+        reopened.clone(),
+        Emitter {
+            store: reopened.clone(),
+            sink: Arc::new(|_| {}),
+        },
+        Admissions::default(),
+        vault,
+    )?;
+    assert_eq!(cloud.changes(&workspace.id).await?.len(), 2);
+    assert_eq!(cloud.list_files(&workspace.id).await?.len(), 3);
+    assert_eq!(commands.lock().len(), count);
+    assert_eq!(legacy.load(Ordering::SeqCst), 0);
+    cloud.detach();
+    Ok(())
+}
+#[test]
+fn workspace_snapshot_cache_migrates_legacy_links_without_resetting_saved_identity() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("legacy.sqlite");
+    let store = Arc::new(Store::open(&path)?);
+    let repo = crate::Repo {
+        id: "repo".into(),
+        name: "Repo".into(),
+        path: dir.path().to_str().unwrap().into(),
+        default_branch: "main".into(),
+    };
+    store.add_repo(&repo)?;
+    let workspace = Workspace {
+        id: "legacy".into(),
+        repo_id: repo.id,
+        name: "Saved cloud".into(),
+        branch: "main".into(),
+        base_branch: "main".into(),
+        path: "phantom://legacy".into(),
+        status: "ready".into(),
+        created_at: 1,
+        title: "Keep title".into(),
+        archived_at: None,
+        unread: false,
+    };
+    store.add_workspace(&workspace)?;
+    let session = Session {
+        id: "saved-session".into(),
+        workspace_id: workspace.id.clone(),
+        agent_id: "opencode".into(),
+        acp_session_id: None,
+        title: "Saved chat".into(),
+        created_at: 1,
+        model: Some("fixture/model".into()),
+        effort: None,
+        parent_session_id: None,
+    };
+    store.add_session(&session)?;
+    let task = uuid::Uuid::new_v4().to_string();
+    store.conn.lock().execute_batch("CREATE TABLE cloud_links(workspace_id TEXT PRIMARY KEY,session_id TEXT UNIQUE,task_id TEXT,fingerprint TEXT NOT NULL,repository_id TEXT NOT NULL,remote_url TEXT NOT NULL,revision TEXT NOT NULL,cursor INTEGER NOT NULL DEFAULT 0,projection TEXT NOT NULL DEFAULT '{}',snapshot_seq INTEGER NOT NULL DEFAULT 0)")?;
+    store.conn.lock().execute("INSERT INTO cloud_links(workspace_id,session_id,task_id,fingerprint,repository_id,remote_url,revision) VALUES('legacy','saved-session',?1,'old-scope','repo','github.com/org/repo',?2)",rusqlite::params![task,"a".repeat(40)])?;
+    let vault = Arc::new(Vault::default());
+    let cloud = Cloud::with_vault(
+        store.clone(),
+        Emitter {
+            store: store.clone(),
+            sink: Arc::new(|_| {}),
+        },
+        Admissions::default(),
+        vault.clone(),
+    )?;
+    let link = store.cloud_link(&workspace.id)?;
+    assert_eq!(link.task_id.as_deref(), Some(task.as_str()));
+    assert_eq!(link.session_id.as_deref(), Some(session.id.as_str()));
+    assert_eq!(link.fingerprint, "old-scope");
+    assert_eq!(store.session(&session.id)?.title, "Saved chat");
+    assert!(store
+        .cloud_workspace_result(&workspace.id, "review")?
+        .is_none());
+    let review = json!({"operation":"review","revision":"a".repeat(40),"contentHash":"b".repeat(64),"files":[],"diff":""});
+    store.cache_cloud_workspace_result(&workspace.id, &review)?;
+    drop(cloud);
+    drop(store);
+    let store = Arc::new(Store::open(&path)?);
+    let cloud = Cloud::with_vault(
+        store.clone(),
+        Emitter {
+            store: store.clone(),
+            sink: Arc::new(|_| {}),
+        },
+        Admissions::default(),
+        vault.clone(),
+    )?;
+    assert_eq!(
+        store.cloud_workspace_result(&workspace.id, "review")?,
+        Some(review)
+    );
+    assert_eq!(
+        store.cloud_link(&workspace.id)?.task_id.as_deref(),
+        Some(task.as_str())
+    );
+    assert_eq!(vault.reads.load(Ordering::SeqCst), 0);
+    cloud.detach();
+    Ok(())
+}
+#[tokio::test]
+async fn workspace_inline_budget_counts_entire_utf8_json_and_never_caches_partial_review(
+) -> Result<()> {
+    let task = uuid::Uuid::new_v4().to_string();
+    let remote = task.clone();
+    let id = uuid::Uuid::new_v4().to_string();
+    let command = id.clone();
+    let fixture=server(move|r|{
+  if r.path=="/v1/capabilities" {let mut caps=capabilities();caps["features"]=json!({"workspaceCommands":true,"workspaceReview":true});caps["limits"]=json!({"maxWorkspaceResultBytes":1000000});return Reply::ok(caps);}
+  if r.path=="/v1/tasks?limit=100" {return Reply::ok(json!({"tasks":[]}));}
+  if r.method=="POST" && r.path.ends_with("/workspace"){return Reply::ok(json!({"task":fixture_task(&remote,"idle",0),"commandId":command}));}
+  if r.path.ends_with(&format!("/commands/{command}")){return Reply::ok(json!({"command":{"id":command,"taskId":remote,"kind":"workspace","status":"completed","result":{"result":{"operation":"review","revision":"a".repeat(40),"contentHash":"b".repeat(64),"files":[],"diff":"x".repeat(1000000)}}}}));}Reply::error(404)
+ }).await;
+    let (_dir, store, cloud, _, _) = setup(&fixture.endpoint);
+    cloud.connect_key("tenant-key").await?;
+    let (workspace, _) = attach(&store, &cloud, Some(&task));
+    let result = cloud.workspace_state(&workspace.id).await;
+    assert!(
+        result.is_err(),
+        "inline budget includes the whole serialized UTF-8 result, not just diff bytes"
+    );
+    assert!(store
+        .cloud_workspace_result(&workspace.id, "review")?
+        .is_none());
+    assert!(cloud.changes(&workspace.id).await.is_err());
+    assert_eq!(
+        fixture
+            .requests
+            .lock()
+            .iter()
+            .filter(|r| r.method == "POST")
+            .count(),
+        1
+    );
+    cloud.detach();
+    Ok(())
+}
+#[tokio::test]
+async fn published_inline_workspace_results_prime_passive_cache_atomically_with_cursor(
+) -> Result<()> {
+    let fixture = server(|r| {
+        if r.path == "/v1/capabilities" {
+            Reply::ok(capabilities())
+        } else if r.path == "/v1/tasks?limit=100" {
+            Reply::ok(json!({"tasks":[]}))
+        } else {
+            Reply::error(409)
+        }
+    })
+    .await;
+    let (_dir, store, cloud, _, _) = setup(&fixture.endpoint);
+    cloud.connect_key("tenant-key").await?;
+    let task = uuid::Uuid::new_v4().to_string();
+    let (workspace, _) = attach(&store, &cloud, Some(&task));
+    let link = store.cloud_link(&workspace.id)?;
+    let event = |seq, result: Value| RemoteEvent {
+        schema_version: 1,
+        id: format!("result-{seq}"),
+        task_id: task.clone(),
+        seq,
+        turn_id: None,
+        ts: "2026-10-31T00:00:00Z".into(),
+        kind: "workspace_result".into(),
+        payload: json!({"result":result}),
+    };
+    let review = json!({"operation":"review","revision":"a".repeat(40),"contentHash":"b".repeat(64),"files":[{"path":"src/main.rs","status":"M","additions":1,"deletions":1}],"diff":"recorded patch"});
+    let listing = json!({"operation":"list","revision":"a".repeat(40),"contentHash":"b".repeat(64),"files":["src/main.rs"]});
+    assert!(store
+        .cloud_cache_page(
+            &link,
+            &[event(1, review.clone()), event(3, listing.clone())]
+        )
+        .is_err());
+    assert!(store
+        .cloud_workspace_result(&workspace.id, "review")?
+        .is_none());
+    assert_eq!(store.cloud_link(&workspace.id)?.cursor, 0);
+    let page = [event(1, review), event(2, listing)];
+    store.cloud_cache_page(&link, &page)?;
+    assert!(store.cloud_cache_page(&link, &page)?.is_empty());
+    assert_eq!(cloud.changes(&workspace.id).await?[0].path, "src/main.rs");
+    assert_eq!(cloud.list_files(&workspace.id).await?, vec!["src/main.rs"]);
+    assert_eq!(store.cloud_link(&workspace.id)?.cursor, 2);
+    assert!(!fixture.requests.lock().iter().any(|r| r.method != "GET"));
+    cloud.detach();
+    Ok(())
+}
 #[test]
 fn diff_paths_handle_unicode_tabs_renames_and_deletions() {
     let diff = "diff --git a/old b/new\nsimilarity index 90%\nrename from old\nrename to new\n--- a/old\n+++ b/new\n@@ -1 +1 @@\n-old\n+new\ndiff --git \"a/na\\303\\257ve\\tname\" \"b/na\\303\\257ve\\tname\"\n--- \"a/na\\303\\257ve\\tname\"\n+++ \"b/na\\303\\257ve\\tname\"\n@@ -1 +1 @@\n-x\n+y\ndiff --git a/gone b/gone\ndeleted file mode 100644\n--- a/gone\n+++ /dev/null\n@@ -1 +0,0 @@\n-gone\n";
