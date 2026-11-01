@@ -16,6 +16,8 @@ import { effortOption, fastOption, modelOption } from "../lib/models";
 import { mentionAt, rankFiles, workspaceFiles } from "../lib/mentions";
 import { DelegationPanel } from "./DelegationPanel";
 import { isCloudWorkspace, CLOUD_IMAGE_REASON } from "../lib/cloud";
+import { CloudRecoveryNotice } from "./CloudRecoveryNotice";
+import { recoveryBlocksSend } from "../lib/cloudRecovery";
 
 export function Chat({ sessionId, workspaceId }: { sessionId: string; workspaceId: string }) {
   const items = useStore((s) => s.views[sessionId]?.transcript.items) ?? EMPTY;
@@ -152,6 +154,7 @@ export function Chat({ sessionId, workspaceId }: { sessionId: string; workspaceI
           ))}
         </div>
         <CloudConnectionNotice sessionId={sessionId} />
+        <CloudRecoveryNotice sessionId={sessionId} workspaceId={workspaceId} />
         {state === "error" && <RetryBar sessionId={sessionId} items={items} />}
         {state === "running" && permissions.length === 0 && questions.length === 0 && (
           <div className="mx-auto flex w-full max-w-3xl items-center gap-2 px-5 pb-4 text-xs text-muted">
@@ -361,6 +364,8 @@ function QueuedMessage({ sessionId, index, item }: { sessionId: string; index: n
   const { text, images } = item;
   const running = useStore((s) => s.views[sessionId]?.state === "running");
   const canSteer = useStore((s) => s.views[sessionId]?.capabilities?.steering);
+  const recoveryHeld = useStore((state) => state.views[sessionId]?.cloudRecoveryHold ?? false);
+  const recoveryBlocked = useStore((state) => recoveryBlocksSend(state.views[sessionId] ?? {}));
   const cloud = useStore((s) => isCloudWorkspace(s.workspaces.find((w) => s.sessions[w.id]?.some((session) => session.id === sessionId))));
   const [editing, setEditing] = useState(false);
   const [value, setValue] = useState(text);
@@ -435,13 +440,15 @@ function QueuedMessage({ sessionId, index, item }: { sessionId: string; index: n
         )}
         {text}
       </span>
-      {running && (
+      {(running || recoveryHeld) && (
         <button
-          disabled={cloud && canSteer !== true}
-          onClick={() => actions.steerQueued(sessionId, index)}
+          disabled={recoveryBlocked || cloud && running && canSteer !== true}
+          onClick={() => { if (recoveryHeld && !running) void actions.sendHeldCloudQueued(sessionId, index); else void actions.steerQueued(sessionId, index); }}
           className="flex shrink-0 items-center gap-1 rounded px-1 py-0.5 text-[11px] text-faint hover:bg-hover hover:text-fg"
           title={
-            cloud && canSteer !== true
+            recoveryHeld && !running
+              ? "Explicitly send this held follow-up after verified resource recovery. No automatic queue replay."
+              : cloud && canSteer !== true
               ? "Live steering is unavailable for this cloud task; this message waits for the turn to finish"
               : canSteer === true
               ? "Send now: the agent picks it up immediately, without stopping"
@@ -450,7 +457,7 @@ function QueuedMessage({ sessionId, index, item }: { sessionId: string; index: n
                 : "Send now: may stop the current turn if live steering is unavailable"
           }
         >
-          <CornerDownLeft size={11} /> Send now
+          <CornerDownLeft size={11} /> {recoveryHeld ? "Send explicitly" : "Send now"}
         </button>
       )}
       <button onClick={start} className="shrink-0 rounded p-0.5 text-faint hover:bg-hover hover:text-fg" title="Edit">
@@ -581,7 +588,8 @@ function Composer({ sessionId, workspaceId }: { sessionId: string; workspaceId: 
 
   const images = useStore((s) => s.attachments[sessionId]) ?? EMPTY_IMAGES;
   const imageInput = useStore((s) => s.views[sessionId]?.capabilities?.images);
-  const canSend = (!cloud || imageInput === true || images.length === 0) && (!!draft.trim() || images.length > 0);
+  const recoveryBlocked = useStore((state) => recoveryBlocksSend(state.views[sessionId] ?? {}));
+  const canSend = !recoveryBlocked && (!cloud || imageInput === true || images.length === 0) && (!!draft.trim() || images.length > 0);
   const send = () => {
     const text = draft.trim();
     if (!canSend) return;

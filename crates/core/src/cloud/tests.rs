@@ -1,4 +1,5 @@
 use super::*;
+include!("recovery_tests.rs");
 use std::sync::atomic::{AtomicUsize, Ordering};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 

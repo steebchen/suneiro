@@ -595,6 +595,9 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            cloud::cloud_recovery_preview,
+            cloud::cloud_request_recovery,
+            cloud::cloud_recovery_status,
             cloud::cloud_repository_access,
             cloud::cloud_connect_repository,
             cloud::create_related_cloud_workspace,

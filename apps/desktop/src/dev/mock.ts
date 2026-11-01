@@ -3,6 +3,10 @@ import { mockSupervision } from "./supervision";
 import type { CloudConfig, CloudAccount, CloudProviderConnection } from "../lib/api";
 import { isCloudWorkspace } from "../lib/cloud";
 import { createRepositoryConsentMock } from "./repositoryConsentMock";
+import { createRecoveryMock } from "./recoveryMock";
+const recoveryFixture = createRecoveryMock({ enabled: new URLSearchParams(location.search).has("cloud-recovery"), uncertain: new URLSearchParams(location.search).get("cloud-recovery-outcome") === "uncertain", loseAcknowledgement: new URLSearchParams(location.search).get("cloud-recovery-ack") === "lost", unavailable: new URLSearchParams(location.search).get("cloud-recovery-available") === "false", stalePreview: new URLSearchParams(location.search).has("cloud-recovery-stale") }, (workspaceId) => sessions[workspaceId]?.[0]?.id ?? null, (event) => emit(event));
+
+
 const previewCloudDrafts = new Set<string>();
 const previewCloudModels: Record<string, string[]> = { claude: ["claude-sonnet-4-6", "claude-opus-4-6"], codex: ["gpt-5-codex"], opencode: ["anthropic/claude-sonnet-4-6", "openai/gpt-5-codex"] };
 
@@ -37,7 +41,7 @@ function send(ch: Channel, message: any) {
 let events: Channel | null = null;
 const emit = (...batch: any[]) => {
   const normalized = batch.map((event) => {
-    if (!event.sessionId || event.type === "cloudConnection") return event;
+    if (!event.sessionId || event.type === "cloudConnection" || event.type === "cloudRecoveryState") return event;
     const session = Object.values(sessions).flat().find((x) => x.id === event.sessionId);
     if (!isCloudWorkspace(workspaces.find((w) => w.id === session?.workspaceId))) return event;
     const history = cloudHistory.get(event.sessionId) ?? [];
@@ -218,6 +222,7 @@ function previewReview(workspaceId: string) {
 
 const handlers: Record<string, (a: any) => any> = {
   ...supervision.handlers,
+  ...recoveryFixture.handlers,
   ...repositoryPreview.handlers,
   configure_cloud_session: (a) => {
     const session = Object.values(sessions).flat().find((entry) => entry.id === a.sessionId);
@@ -253,7 +258,7 @@ const handlers: Record<string, (a: any) => any> = {
   cloud_connect_key: (a) => { if (!a.apiKey?.trim() || !cloudConfig.endpoint) throw new Error("Configure an endpoint and tenant-scoped key."); repositoryPreview.setNativeOwner(false); cloudAccount = { ...cloudAccount, connected: true, subject: "Preview tenant" }; emit({ type: "cloudAccount", account: cloudAccount }); return { ...cloudAccount }; },
   cloud_sign_in: () => { if (!cloudConfig.endpoint) throw new Error("Configure the Phantom endpoint."); handlers.cloud_bootstrap({}); setTimeout(() => { repositoryPreview.setNativeOwner(true); cloudAccount = { ...cloudAccount, connected: true, subject: "Preview account" }; emit({ type: "cloudAccount", account: cloudAccount }); }, 1000); return "https://example.com/phantom-preview-sign-in"; },
   cloud_sign_out: () => { repositoryPreview.setNativeOwner(false); cloudAccount = { ...cloudAccount, connected: false, subject: null }; emit({ type: "cloudAccount", account: cloudAccount }); },
-  cloud_capabilities: () => { if (!cloudAccount.connected) throw new Error("Connect to Phantom first."); return { schemaVersion: 1, agents: [{ family: "claude", available: true, models: previewCloudModels.claude, credentialMode: "preview" }, { family: "codex", available: providerConnections.some((c) => c.family === "codex"), models: previewCloudModels.codex }, { family: "opencode", available: providerConnections.some((c) => c.family === "opencode"), models: previewCloudModels.opencode }], features: { providerConnections: true, subscriptionConnections: false, workspaceCommands: new URLSearchParams(location.search).has("cloud-review"), workspaceReview: new URLSearchParams(location.search).has("cloud-review"), checkpoints: new URLSearchParams(location.search).has("cloud-review"), checkpointRestore: new URLSearchParams(location.search).has("cloud-review"), relatedTasks: false, ...repositoryPreview.capabilities().features }, repositoryAccess: repositoryPreview.capabilities().repositoryAccess, auth: repositoryPreview.capabilities().auth }; },
+  cloud_capabilities: () => { if (!cloudAccount.connected) throw new Error("Connect to Phantom first."); return { schemaVersion: 1, agents: [{ family: "claude", available: true, models: previewCloudModels.claude, credentialMode: "preview" }, { family: "codex", available: providerConnections.some((c) => c.family === "codex"), models: previewCloudModels.codex }, { family: "opencode", available: providerConnections.some((c) => c.family === "opencode"), models: previewCloudModels.opencode }], features: { providerConnections: true, subscriptionConnections: false, workspaceCommands: new URLSearchParams(location.search).has("cloud-review"), workspaceReview: new URLSearchParams(location.search).has("cloud-review"), checkpoints: new URLSearchParams(location.search).has("cloud-review"), checkpointRestore: new URLSearchParams(location.search).has("cloud-review"), relatedTasks: false, ...repositoryPreview.capabilities().features, recovery: new URLSearchParams(location.search).has("cloud-recovery") }, repositoryAccess: repositoryPreview.capabilities().repositoryAccess, auth: { ...repositoryPreview.capabilities().auth, capabilities: [...repositoryPreview.capabilities().auth.capabilities, ...(new URLSearchParams(location.search).has("cloud-recovery") ? ["tasks:read", "tasks:write"] : [])] } }; },
   create_cloud_workspace: (a) => { if (!cloudAccount.connected) throw new Error("Connect to Phantom first."); const ws = handlers.create_workspace(a); const target = workspaces.find((w) => w.id === ws.id)!; target.path = ws.path = "phantom://preview/" + ws.id; target.branch = ws.branch = a.branch ?? (a.pr ? "pr-" + a.pr : ws.branch); mockCreateSession({ workspaceId: ws.id, agentId: "claude", model: "claude-sonnet-4-6", effort: null }); return ws; },
   delegation_tasks: () => [],
   delegation_messages: () => [],
@@ -312,6 +317,8 @@ const handlers: Record<string, (a: any) => any> = {
   },
   send_prompt: (a) => {
     supervision.admit(a.sessionId);
+    const recoveryWorkspace = workspaces.find((workspace) => sessions[workspace.id]?.some((session) => session.id === a.sessionId));
+    if (recoveryWorkspace && isCloudWorkspace(recoveryWorkspace)) recoveryFixture.acknowledgeSend(recoveryWorkspace.id);
     previewCloudDrafts.delete(a.sessionId);
     if (a.text.startsWith("ask")) {
       const codex = a.text.includes("codex");

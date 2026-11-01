@@ -23,7 +23,7 @@ An API key is bound server-side to a tenant, capabilities and authorized reposit
 ## Connecting
 
 1. Deploy Phantom following that repository's instructions and configure its authorized repositories, capabilities, resource limits, storage and runner image. Finish the Ploy platform changes required by the enabled capabilities; building local source does not upgrade the hosted platform.
-2. In Suneiro Settings, open Cloud and configure the Phantom HTTPS endpoint. For account sign-in, also configure the Ploy issuer and register the `suneiro-desktop` native public client on that issuer.
+2. In Suneiro Settings, open Cloud and configure the Phantom HTTPS endpoint. The operator registers a namespaced native public client with the approved loopback callback and scopes. Public deployment discovery supplies its issuer, client/audience and callback metadata; the desktop validates them before opening sign-in rather than assuming a shared fixed client ID.
 3. Use **Sign in** to open the system browser. The desktop uses a loopback callback, random state and PKCE S256. The Ploy token is app-scoped and distinct from a general Ploy platform session.
 4. For a private development/service deployment, use a tenant-scoped Phantom key instead. The key entry clears after submission. Both authentication paths store desktop credentials only in the OS credential store. Rotating native refresh credentials are consumed locally before exchange; an uncertain refresh response requires signing in again rather than replaying an old refresh token.
 5. Create a task and choose **Cloud**. Available agents/models come from the server, not from installed local CLIs. If cloud is disconnected or no suitable agent is enabled, the creation action stays unavailable with an explanation.
@@ -48,9 +48,10 @@ There are no credentials in `Settings`, localStorage, transcript rows or the com
 | Local/Cloud task choice, replay, pending questions and reconnect | Implemented; cloud needs a configured deployment. |
 | Default Ploy AI | Task-scoped renewable gateway integration; requires the upgraded Ploy broker and funded operator project. |
 | User provider connections | One encrypted API-key connection per agent family; not Claude/ChatGPT subscriptions or imported local logins. |
-| Source | Authorized public GitHub repository at a pushed SHA; private source broker and upload are not implemented. |
+| Source | Authorized public GitHub repository at a pushed SHA. Private-source/publishing code remains gated on scoped broker configuration, explicit repository consent and hosted proof; source upload is unavailable. |
 | Desktop remote review | Cloud file list and diffs; unsupported local mutation, editor and terminal actions are disabled. |
 | Desktop images, live steering and checkpoint restore | Not advertised by this initial cloud backend. |
+| Host-loss resource recovery | Explicit desktop preview/confirmation/status is implemented but unavailable until the server advertises proven private-attempt, deletion and same-session guarantees. This is not Git checkpoint restoration. |
 | Webhooks | Signed delivery requires the safe DNS-pinned Node transport. The Ploy worker does not advertise it without a supported safe egress transport; polling/SSE remain available. |
 | Public account/signup rollout | Not provisioned; native identity/client and tenant/repository authorization must be configured separately. |
 
@@ -69,6 +70,14 @@ Pending questions and permissions, session state/configuration, usage and result
 The runner is a detached, pinned ACP supervisor, not an HTTP request kept open by the desktop. Ploy scheduling reconciles desired/observed state. A workflow retry is not permission to replay a prompt. A lost runner or host can interrupt a turn; the service must show that outcome and preserve acknowledged history rather than claiming exactly-once shell execution.
 
 Signing out and app shutdown detach event readers only. Cancellation is a separate durable server action. A desktop restart therefore does not wait for cloud-only turns through the updater's local `Activity` calculation. Shared admission observation still accounts for known active cloud turns when deciding whether to admit more local/cloud work.
+
+## Explicit resource recovery
+
+Reconnecting observes the saved conversation and operation state; it never requests a new sandbox, replays a prompt or renews an allocation. When the backend advertises verified recovery, a compact chat notice can preview published backups and explicitly confirm one immutable generation/sequence/revision/content-hash selection. It is separate from archive visibility and reviewed Git checkpoint restore.
+
+Native confirmation carries the frozen displayed preview nonce and task/conversation/source/deadline. Core rejects replaced, missing or stale preview proof before inserting a receipt or POST; these native-only fields do not expand the server’s four-CAS-pin HTTP body. Core persists the private idempotency key and identity/CAS context before the recovery POST. An unknown acknowledgement is reconciled through read-only status; `stopping` or `reserved` is not ready, and `uncertain` stays blocked for authoritative resolution. Local session/task/conversation identity, original source pin, deadline, completed turns and usage remain unchanged. Recovery metadata cannot synthesize a user message, turn end, new session or question answer. Old live-review caches become stale until trusted restored data is available.
+
+Desktop-unsent follow-ups remain held after restoration until the user explicitly sends and that send is accepted. Previously accepted but definitely undispatched server work may continue under its original record; the desktop never recreates it. Native acknowledged restored/idle metadata with `requiresExplicitSend=false` is valid, but it cannot release unrelated or unseen-operation holds. The feature remains unavailable without actual backend allocation/deletion and hosted same-session proof; source integration and browser mocks are not that proof.
 
 ## Security boundaries
 

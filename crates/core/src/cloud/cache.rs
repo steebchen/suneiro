@@ -11,7 +11,7 @@ CREATE TABLE IF NOT EXISTS cloud_links (
  task_id TEXT, fingerprint TEXT NOT NULL, repository_id TEXT NOT NULL,
  remote_url TEXT NOT NULL, revision TEXT NOT NULL, cursor INTEGER NOT NULL DEFAULT 0,
  projection TEXT NOT NULL DEFAULT '{}', snapshot_seq INTEGER NOT NULL DEFAULT 0,
- parent_task_id TEXT, source_snapshot_id TEXT, workspace_cache TEXT NOT NULL DEFAULT '{}',
+ parent_task_id TEXT, source_snapshot_id TEXT, workspace_cache TEXT NOT NULL DEFAULT '{}', recovery_cache TEXT NOT NULL DEFAULT '{}',
  UNIQUE(fingerprint,task_id)
 );
 CREATE TABLE IF NOT EXISTS cloud_events (
@@ -81,6 +81,11 @@ impl Store {
         if !columns.iter().any(|name| name == "workspace_cache") {
             tx.execute_batch(
                 "ALTER TABLE cloud_links ADD COLUMN workspace_cache TEXT NOT NULL DEFAULT '{}'",
+            )?;
+        }
+        if !columns.iter().any(|name| name == "recovery_cache") {
+            tx.execute_batch(
+                "ALTER TABLE cloud_links ADD COLUMN recovery_cache TEXT NOT NULL DEFAULT '{}'",
             )?;
         }
         tx.commit()?;
@@ -340,6 +345,11 @@ impl Store {
             let mut normalized = normalize(session, event, ts);
             if event.seq > snapshot_seq {
                 project(&mut projection, event);
+            }
+            if let Some(recovery_event) =
+                super::recovery::fold_event(&tx, link, &mut projection, event)?
+            {
+                normalized = recovery_event;
             }
             if event.kind == "error" && event.payload["code"] == "resume_unavailable" {
                 if let Some(message) =

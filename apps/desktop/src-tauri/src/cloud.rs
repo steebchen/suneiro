@@ -6,6 +6,40 @@ use suneiro_core::Workspace;
 use tauri::State;
 
 #[tauri::command]
+pub async fn cloud_recovery_preview(
+    app: State<'_, App>,
+    workspace_id: String,
+) -> Res<suneiro_core::cloud::CloudRecoveryPreview> {
+    app.core
+        .cloud_recovery_preview(&workspace_id)
+        .await
+        .map_err(err)
+}
+
+#[tauri::command]
+pub async fn cloud_request_recovery(
+    app: State<'_, App>,
+    workspace_id: String,
+    request: suneiro_core::cloud::CloudRecoveryConfirmation,
+) -> Res<suneiro_core::cloud::CloudRecoveryState> {
+    app.core
+        .cloud_request_recovery(&workspace_id, request)
+        .await
+        .map_err(err)
+}
+
+#[tauri::command]
+pub async fn cloud_recovery_status(
+    app: State<'_, App>,
+    workspace_id: String,
+) -> Res<suneiro_core::cloud::CloudRecoveryState> {
+    app.core
+        .cloud_recovery_status(&workspace_id)
+        .await
+        .map_err(err)
+}
+
+#[tauri::command]
 pub fn cloud_config(app: State<'_, App>) -> CloudConfig {
     app.core.cloud_config()
 }

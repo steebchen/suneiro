@@ -1,4 +1,6 @@
 import { Channel, invoke } from "@tauri-apps/api/core";
+import type { RecoveryMetadata, RecoveryPreview, RecoveryNativeConfirmation } from "./cloudRecovery";
+
 export type Repo = { id: string; name: string; path: string; defaultBranch: string };
 
 export type Workspace = {
@@ -127,7 +129,8 @@ export type PermissionOption = { optionId: string; name: string; kind: string };
 // Raw ACP session/update payload; the transcript reducer interprets it.
 export type AcpUpdate = { sessionUpdate: string; [key: string]: any };
 
-export type CoreEvent = (| { type: "cloudConnection"; sessionId: string; connected: boolean; error: string | null }
+export type CoreEvent = (| { type: "cloudRecoveryState"; sessionId: string; state: RecoveryMetadata }
+  | { type: "cloudConnection"; sessionId: string; connected: boolean; error: string | null }
   | { type: "cloudEvent"; sessionId: string; seq: number; event: CoreEvent }
   | { type: "cloudAccount"; account: CloudAccount }
   | { type: "workspaceAdded"; workspace: Workspace }
@@ -185,6 +188,9 @@ export type RepoControls = { maxConcurrent: number; paused: boolean; warningUsd:
 export type ResourceUsage = { sessions: number; running: number; turns: number; inputTokens: number; cachedTokens: number; outputTokens: number; reportedUsd: number; estimatedUsd: number; unknownTurns: number };
 
 export const api = {
+  cloudRecoveryPreview: (workspaceId: string) => invoke<RecoveryPreview>("cloud_recovery_preview", { workspaceId }),
+  cloudRequestRecovery: (workspaceId: string, request: RecoveryNativeConfirmation) => invoke<RecoveryMetadata>("cloud_request_recovery", { workspaceId, request }),
+  cloudRecoveryStatus: (workspaceId: string) => invoke<RecoveryMetadata>("cloud_recovery_status", { workspaceId }),
   cloudCommand: (workspaceId: string, commandId: string) => invoke<unknown>("cloud_command", { workspaceId, commandId }),
   cloudWorkspaceState: (workspaceId: string) => invoke<unknown>("cloud_workspace_state", { workspaceId }),
   cloudWorkspaceOperation: (workspaceId: string, request: CloudWorkspaceRequest) => invoke<unknown>("cloud_workspace_operation", { workspaceId, request }),

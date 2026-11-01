@@ -6,8 +6,16 @@ use serde_json::Value;
 /// Everything the core reports to the UI. Session events that make up a
 /// transcript are also persisted, so the same reducer rebuilds history.
 #[derive(Debug, Clone, Serialize)]
-#[serde(tag = "type", rename_all = "camelCase", rename_all_fields = "camelCase")]
+#[serde(
+    tag = "type",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
 pub enum Event {
+    CloudRecoveryState {
+        session_id: String,
+        state: crate::cloud::CloudRecoveryState,
+    },
     CloudAccount {
         account: crate::cloud::CloudAccount,
     },
@@ -42,7 +50,6 @@ pub enum Event {
         commit: String,
     },
     /// The files were restored to the checkpoint taken before a message.
-
     CheckpointRestored {
         session_id: String,
         commit: String,
@@ -153,9 +160,6 @@ pub enum Event {
         workspace_id: String,
     },
 
-
-
-
     InboxUpdated {
         item: crate::supervision::InboxItem,
     },
@@ -178,7 +182,10 @@ impl Event {
     pub fn persist_key(&self) -> Option<&str> {
         match self {
             Event::SessionUpdate { session_id, update } => {
-                let kind = update.get("sessionUpdate").and_then(|k| k.as_str()).unwrap_or("");
+                let kind = update
+                    .get("sessionUpdate")
+                    .and_then(|k| k.as_str())
+                    .unwrap_or("");
                 let transient = matches!(kind, "available_commands_update" | "session_info_update");
                 (!transient).then_some(session_id)
             }
@@ -186,7 +193,9 @@ impl Event {
             | Event::TurnEnd { session_id, .. }
             | Event::Checkpoint { session_id, .. }
             | Event::CheckpointRestored { session_id, .. } => Some(session_id),
-            Event::SessionState { session_id, state, .. } if state == "error" => Some(session_id),
+            Event::SessionState {
+                session_id, state, ..
+            } if state == "error" => Some(session_id),
             _ => None,
         }
     }

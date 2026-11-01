@@ -59,8 +59,30 @@ impl Core {
         self.cloud.connections().await
     }
 
+    fn ensure_cloud_recovery_target(&self,workspace_id:&str)->Result<()> {
+        ensure!(self.store.workspace(workspace_id)?.is_cloud(),"workspace is not a cloud task");
+        for session in self.store.sessions(workspace_id)? {self.ensure_cloud_session_unrestricted(&session.id)?;}
+        Ok(())
+    }
+
+    pub async fn cloud_recovery_preview(&self,workspace_id:&str)->Result<crate::cloud::CloudRecoveryPreview> {
+        self.ensure_cloud_recovery_target(workspace_id)?;
+        self.cloud.recovery_preview(workspace_id).await
+    }
+
+    pub async fn cloud_request_recovery(self:&Arc<Self>,workspace_id:&str,request:crate::cloud::CloudRecoveryConfirmation)->Result<crate::cloud::CloudRecoveryState> {
+        self.ensure_cloud_recovery_target(workspace_id)?;
+        self.cloud.request_recovery(workspace_id,request).await
+    }
+
+    pub async fn cloud_recovery_status(&self,workspace_id:&str)->Result<crate::cloud::CloudRecoveryState> {
+        self.ensure_cloud_recovery_target(workspace_id)?;
+        self.cloud.recovery_status(workspace_id).await
+    }
+
     pub async fn cloud_workspace_state(&self, workspace_id: &str) -> Result<Value> {
         ensure!(self.store.workspace(workspace_id)?.is_cloud(), "workspace is not a cloud task");
+        self.cloud.ensure_recovery_idle(workspace_id)?;
         self.cloud.workspace_state(workspace_id).await
     }
 
@@ -71,6 +93,7 @@ impl Core {
         for session in self.store.sessions(workspace_id)? {
             self.ensure_cloud_session_unrestricted(&session.id)?;
         }
+        self.cloud.ensure_recovery_idle(workspace_id)?;
         self.cloud.workspace_operation(workspace_id, request).await
     }
 

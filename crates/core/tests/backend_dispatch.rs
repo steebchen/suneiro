@@ -91,6 +91,9 @@ async fn restricted_legacy_cloud_sessions_cannot_elevate_or_start() {
     assert!(core.respond_permission(&session.id, "permission", Some("allow".into())).await.unwrap_err().to_string().contains("restricted sessions"));
     assert!(core.configure_cloud_session(&session.id, "codex", Some("verified-cheap-fixture".into()), None).await.unwrap_err().to_string().contains("restricted sessions"));
     assert!(core.cloud_workspace_operation(&ws.id, json!({"operation":"commit","message":"do not elevate","confirm":true})).await.unwrap_err().to_string().contains("restricted sessions"));
+    assert!(core.cloud_recovery_preview(&ws.id).await.unwrap_err().to_string().contains("restricted sessions"));
+    assert!(core.cloud_recovery_status(&ws.id).await.unwrap_err().to_string().contains("restricted sessions"));
+    assert!(core.cloud_request_recovery(&ws.id,suneiro_core::cloud::CloudRecoveryConfirmation{preview_id:uuid::Uuid::new_v4().to_string(),task_id:"task".into(),conversation_id:"conversation".into(),source_revision:"a".repeat(40),execution_expires_at:Some(2_000_000_000_000),request:suneiro_core::cloud::CloudRecoveryRequest{generation:uuid::Uuid::new_v4().to_string(),expected_last_seq:1,expected_revision:"a".repeat(40),expected_content_hash:"b".repeat(64)}}).await.unwrap_err().to_string().contains("restricted sessions"));
     core.shutdown();
 }
 

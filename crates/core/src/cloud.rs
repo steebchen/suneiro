@@ -7,8 +7,13 @@ mod consent;
 mod draft;
 mod http;
 mod images;
+mod recovery;
 mod related;
 mod repositories;
+pub use recovery::{
+    CloudRecoveryBackup, CloudRecoveryConfirmation, CloudRecoveryPreview, CloudRecoveryRequest, CloudRecoveryState,
+    CloudRecoveryStatus,
+};
 #[cfg(test)]
 mod tests;
 mod workspace;
@@ -85,6 +90,7 @@ pub struct Cloud {
     features: Mutex<Value>,
     attachment_dir: Mutex<Option<std::path::PathBuf>>,
     permits: Mutex<HashMap<String, Permit>>,
+    recovery_emitted: Mutex<HashMap<String, Value>>,
 }
 impl Cloud {
     pub fn new(store: Arc<Store>, emitter: Emitter, admissions: Admissions) -> Result<Arc<Self>> {
@@ -129,6 +135,7 @@ impl Cloud {
             features: Mutex::new(Value::Null),
             attachment_dir: Mutex::new(None),
             permits: Mutex::new(HashMap::new()),
+            recovery_emitted: Mutex::new(HashMap::new()),
         }))
     }
     pub fn config(&self) -> CloudConfig {
@@ -203,6 +210,7 @@ impl Cloud {
             watcher.abort();
         }
         self.permits.lock().clear();
+        self.recovery_emitted.lock().clear();
         let sessions: Vec<_> = self.connections.lock().drain().map(|(id, _)| id).collect();
         for session_id in sessions {
             self.emitter.emit_remote(Event::CloudConnection {
@@ -519,6 +527,7 @@ impl Cloud {
     pub async fn connect(self: &Arc<Self>, session_id: &str) -> Result<()> {
         let epoch = self.reader_epoch.load(Ordering::SeqCst);
         let link = self.session_link(session_id)?;
+        self.emit_recovery_state(&link, true)?;
         // A validated cached projection is useful offline. Hydrate it before the
         // first await; transport failure must not erase server-owned questions/status.
         if link.task_id.is_some() && link.projection["task"]["status"].as_str().is_some() {
@@ -650,6 +659,7 @@ impl Cloud {
         );
         self.reconcile_commands(&link).await?;
         let link = self.session_link(session_id)?;
+        self.ensure_recovery_writes_allowed(&link)?;
         let permit = self
             .admissions
             .admit(&self.store, session_id, &workspace.repo_id)?;
@@ -750,6 +760,7 @@ impl Cloud {
                 return Err(error);
             }
         }
+        self.acknowledge_recovery_send(&link);
         drop(_guard);
         // Acceptance is durable even if the optional event reader disconnects.
         // Reporting a send failure here would invite a duplicate user submission.
@@ -770,6 +781,7 @@ impl Cloud {
             "Cloud reply requires text or explicit images, at most 100000 text bytes"
         );
         let link = self.session_link(session_id)?;
+        self.ensure_recovery_writes_allowed(&link)?;
         let Some(task) = link.task_id.as_deref() else {
             self.prompt(session_id, text, images).await?;
             return Ok("sent");
@@ -815,7 +827,7 @@ impl Cloud {
                 "Cloud steering command kind mismatch"
             );
             match state["status"].as_str(){
-                Some("completed")=>match state["result"]["outcome"].as_str(){Some("injected")=>return Ok("injected"),Some("promptRequired")=>bail!("The cloud turn finished before injection; send an explicit follow-up. Nothing was replayed."),_=>bail!("Cloud steering was rejected; no follow-up was submitted")},
+                Some("completed")=>match state["result"]["outcome"].as_str(){Some("injected")=>{self.acknowledge_recovery_send(&link);return Ok("injected");},Some("promptRequired")=>bail!("The cloud turn finished before injection; send an explicit follow-up. Nothing was replayed."),_=>bail!("Cloud steering was rejected; no follow-up was submitted")},
                 Some("interrupted")=>bail!("Cloud steering command was interrupted; it was not replayed"),
                 Some("accepted"|"dispatched")=>tokio::time::sleep(Duration::from_millis(250)).await,
                 _=>bail!("Invalid cloud steering command state"),
@@ -841,6 +853,7 @@ impl Cloud {
         let lock = self.lock(session_id);
         let _guard = lock.lock().await;
         let link = self.session_link(session_id)?;
+        self.ensure_recovery_writes_allowed(&link)?;
         let field = match config_id {
             "model" => "model",
             "effort" | "reasoning_effort" => "effort",
@@ -882,6 +895,7 @@ impl Cloud {
         let lock = self.lock(session_id);
         let _guard = lock.lock().await;
         let link = self.session_link(session_id)?;
+        self.ensure_recovery_writes_allowed(&link)?;
         if link.task_id.is_some() {
             self.mutate(
                 &link,
@@ -936,6 +950,7 @@ impl Cloud {
             "Cloud answer must be a response object"
         );
         let link = self.session_link(session_id)?;
+        self.ensure_recovery_writes_allowed(&link)?;
         let task = link.task_id.as_deref().context("Cloud task not started")?;
         let snapshot = self
             .read(
@@ -1028,13 +1043,19 @@ impl Cloud {
     async fn reconcile_commands(&self, link: &Link) -> Result<()> {
         let commands = {
             let conn = self.store.conn.lock();
-            let mut stmt = conn.prepare("SELECT id FROM cloud_commands WHERE workspace_id=?1 AND state IN ('pending','uncertain') ORDER BY created_at")?;
+            let mut stmt = conn.prepare("SELECT id,kind FROM cloud_commands WHERE workspace_id=?1 AND state IN ('pending','uncertain','recovery_stopping','recovery_reserved') ORDER BY created_at")?;
             let rows = stmt
-                .query_map([&link.workspace_id], |r| r.get::<_, String>(0))?
+                .query_map([&link.workspace_id], |r| {
+                    Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+                })?
                 .collect::<rusqlite::Result<Vec<_>>>()?;
             rows
         };
-        for command in commands {
+        for (command, kind) in commands {
+            if kind == "recovery" {
+                self.observe_recovery_operation(link, &command).await?;
+                continue;
+            }
             let result = self
                 .read(
                     &format!("/v1/operations/{}", http::segment(&command)),
@@ -1126,10 +1147,12 @@ impl Cloud {
                 && snapshot["task"]["source"]["revision"] == link.revision,
             "Cloud snapshot source does not match pinned repository/revision"
         );
+        self.validate_recovery_snapshot(&link, &snapshot)?;
         let previous = link.projection.clone();
         if self.store.cloud_snapshot(&link.workspace_id, &snapshot)? || force_snapshot {
             self.emit_snapshot(session, &snapshot, &previous, true)?;
         }
+        self.emit_recovery_state(&self.store.cloud_link(&link.workspace_id)?, false)?;
         let status = snapshot["task"]["status"].as_str().unwrap_or("interrupted");
         if matches!(
             status,

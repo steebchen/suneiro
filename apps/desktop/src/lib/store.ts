@@ -6,6 +6,8 @@ import { notifyOnce } from "./notifications";
 import type { CloudAccount, TaskLocation } from "./api";
 import { isCloudWorkspace, cloudCatalogs, mergeCloudHistory, cloudFeatures, CLOUD_IMAGE_REASON, cloudScopes } from "./cloud";
 import { noRepositoryPolicy, repositoryPolicy, RepositoryPolicy } from "./repositoryConsent";
+import { acknowledgeRecoverySend, foldRecoveryMetadata, parseRecoveryMetadata, parseRecoveryPreview, recoveryBlocksSend, recoveryIdentityMatches, recoveryPausesQueue, recoveryResourcesMatch, RecoveryConfirmation, RecoveryIdentity, RecoveryMetadata } from "./cloudRecovery";
+
 let cloudCatalogGeneration = 0;
 
 function isCloudSession(sessionId: string) {
@@ -46,6 +48,10 @@ export type SessionView = {
   config: ConfigOption[];
   capabilities: SessionCapabilities | null;
   cloudConnection: { connected: boolean; error: string | null } | null;
+  cloudRecovery: RecoveryMetadata | null;
+  cloudRecoveryHold: boolean;
+  cloudRecoveryPending: "requesting" | "unconfirmed" | null;
+  cloudRecoveryAcknowledgedOperation: string | null;
   permissions: Permission[];
   questions: PendingQuestion[];
   /** history loaded from disk (or session created in this run) */
@@ -69,6 +75,10 @@ const newView = (loaded: boolean): SessionView => ({
   config: [],
   capabilities: null,
   cloudConnection: null,
+  cloudRecovery: null,
+  cloudRecoveryHold: false,
+  cloudRecoveryPending: null,
+  cloudRecoveryAcknowledgedOperation: null,
   permissions: [],
   questions: [],
   loaded,
@@ -188,7 +198,7 @@ function handleEvents(events: CoreEvent[]) {
     return true;
   });
   for (const e of events) {
-    if ("sessionId" in e && !get().views[e.sessionId]?.loaded) {
+    if (e.type !== "cloudRecoveryState" && "sessionId" in e && !get().views[e.sessionId]?.loaded) {
       const pending = historyLive.get(e.sessionId) ?? [];
       pending.push(e); historyLive.set(e.sessionId, pending);
     }
@@ -208,6 +218,16 @@ function handleEvents(events: CoreEvent[]) {
     if (e.type === "cloudAccount") {
       set({ cloudAccount: e.account, ...(!e.account.connected ? { cloudCatalogs: {}, cloudFeatures: {}, cloudScopes: [], cloudRepositoryPolicy: { ...noRepositoryPolicy } } : {}) });
       if (e.account.connected) void actions.loadCloudCatalogs();
+      continue;
+    }
+    if (e.type === "cloudRecoveryState") {
+      const recoverySession = Object.values(sessions).flat().find((session) => session.id === e.sessionId);
+      if (!isCloudWorkspace(get().workspaces.find((workspace) => workspace.id === recoverySession?.workspaceId))) continue;
+      const view = views[e.sessionId];
+      if (!view) continue;
+      try { views[e.sessionId] = { ...view, ...foldRecoveryMetadata(view, parseRecoveryMetadata(e.state)) }; }
+      catch { views[e.sessionId] = { ...view, cloudRecoveryHold: true, cloudRecoveryPending: "unconfirmed" }; }
+      viewsChanged = true;
       continue;
     }
     if (e.type === "sessionChanged") {
@@ -354,7 +374,7 @@ function handleEvents(events: CoreEvent[]) {
       attention.push({ sessionId, kind: asks ? "input" : "done", notificationId: finished?.type === "turnEnd" ? `turn:${sessionId}:${finished.ts}` : "" });
     }
     // Send the next queued follow-up once a turn ends normally.
-    if (finished && finished.type === "turnEnd" && finished.stopReason === "end_turn" && v.queued.length && !v.queueHeld && v.cloudConnection?.connected !== false) {
+    if (finished && finished.type === "turnEnd" && finished.stopReason === "end_turn" && v.queued.length && !v.queueHeld && v.cloudConnection?.connected !== false && !recoveryPausesQueue(v)) {
       if (isCloudSession(sessionId)) {
         setTimeout(() => void actions.sendCloudQueued(sessionId), 0);
       } else {
@@ -417,6 +437,47 @@ export const actions = {
   appendDraft(sessionId: string, text: string) {
     const cur = get().drafts[sessionId]?.trimEnd();
     actions.setDraft(sessionId, cur ? `${cur}\n\n${text}` : text);
+  },
+
+  async previewCloudRecovery(sessionId: string) {
+    try {
+      const state = get();
+      if (!state.cloudFeatures.recovery || !state.cloudScopes.includes("tasks:read")) throw new Error("Resource recovery is not advertised.");
+      const identity = cloudRecoveryIdentity(sessionId);
+      const snapshot = parseRecoveryPreview(await api.cloudRecoveryPreview(identity.workspaceId), identity);
+      if (!recoveryIdentityMatches(identity, cloudRecoveryIdentity(sessionId))) throw new Error("Cloud identity changed.");
+      return snapshot;
+    } catch { toast("Resource recovery preview is unavailable. No recovery was requested."); return undefined; }
+  },
+
+  async requestCloudRecovery(sessionId: string, confirmation: RecoveryConfirmation) {
+    let requested = false;
+    try {
+      const state = get();
+      if (!state.cloudFeatures.recovery || !state.cloudScopes.includes("tasks:write")) throw new Error("Resource recovery is not authorized.");
+      if (state.views[sessionId] && recoveryBlocksSend(state.views[sessionId])) throw new Error("An existing recovery is pending or uncertain; check status only.");
+      if (!recoveryIdentityMatches(confirmation.identity, cloudRecoveryIdentity(sessionId))) throw new Error("Cloud identity changed; preview again.");
+      const previous = state.views[sessionId]?.cloudRecovery;
+      if (previous && !recoveryResourcesMatch(previous, confirmation.resources)) throw new Error("Task identity changed; preview again.");
+      holdCloudRecovery(sessionId, "requesting");
+      requested = true;
+      const response = parseRecoveryMetadata(await api.cloudRequestRecovery(confirmation.identity.workspaceId, confirmation.nativeRequest));
+      if (!recoveryIdentityMatches(confirmation.identity, cloudRecoveryIdentity(sessionId)) || !recoveryResourcesMatch(response, confirmation.resources)) throw new Error("Recovery identity changed.");
+      return installCloudRecovery(sessionId, response, true);
+    } catch {
+      if (requested) holdCloudRecovery(sessionId, "unconfirmed");
+      toast(requested ? "Resource recovery was not confirmed. Check recovery status; no request was replayed." : "Resource recovery was not requested. Refresh the preview and confirm again.");
+      return undefined;
+    }
+  },
+
+  async checkCloudRecovery(sessionId: string) {
+    try {
+      const identity = cloudRecoveryIdentity(sessionId);
+      const response = await api.cloudRecoveryStatus(identity.workspaceId);
+      if (!recoveryIdentityMatches(identity, cloudRecoveryIdentity(sessionId))) throw new Error("Cloud identity changed.");
+      return installCloudRecovery(sessionId, response, true);
+    } catch { holdCloudRecovery(sessionId, "unconfirmed"); toast("Resource recovery status could not be confirmed. No recovery or message was replayed."); return undefined; }
   },
 
   async configureCloudSession(sessionId: string, agentId: string, model: string | null, effort: string | null = null) {
@@ -814,8 +875,11 @@ export const actions = {
     const v = get().views[sessionId];
     const item = v?.queued[index];
     if (!v || item === undefined) return;
+    if (recoveryBlocksSend(v)) { toast("Resource recovery is still pending or uncertain. Check status before sending.", "info"); return; }
     if (v.cloudConnection?.connected === false) { toast("Reconnect the cloud task before sending follow-ups.", "info"); return; }
     if (isCloudSession(sessionId) && v.capabilities?.steering !== true) { toast("Live steering is unavailable. This follow-up will wait for the current turn to finish.", "info"); return; }
+    const recoveryHeld = v.cloudRecoveryHold === true;
+    if (recoveryHeld) set({ views: { ...get().views, [sessionId]: { ...v, ...acknowledgeRecoverySend(v) } } });
     actions.unqueue(sessionId, index);
     try {
       await api.steer(sessionId, item.text, item.images);
@@ -824,7 +888,7 @@ export const actions = {
       if (cur) {
         const queued = cur.queued.slice();
         queued.splice(Math.min(index, queued.length), 0, item);
-        set({ views: { ...get().views, [sessionId]: { ...cur, queued, ...(isCloudSession(sessionId) ? { queueHeld: true } : {}) } } });
+        set({ views: { ...get().views, [sessionId]: { ...cur, queued, ...(recoveryHeld ? { cloudRecoveryHold: true } : {}), ...(isCloudSession(sessionId) ? { queueHeld: true } : {}) } } });
       }
       toast(String(e));
     }
@@ -846,9 +910,30 @@ export const actions = {
     set({ views: { ...get().views, [sessionId]: { ...v, queued } } });
   },
 
+  async sendHeldCloudQueued(sessionId: string, index: number) {
+    if (!isCloudSession(sessionId)) return;
+    const view = get().views[sessionId];
+    const item = view?.queued[index];
+    if (!view || !item) return;
+    if (recoveryBlocksSend(view) || view.state === "running" || view.state === "connecting" || view.cloudConnection?.connected === false) { toast("Wait for confirmed resource recovery and existing server work before explicitly sending this follow-up.", "info"); return; }
+    try {
+      if (item.images.length && !sessionImagesAllowed(sessionId)) throw new Error(CLOUD_IMAGE_REASON);
+      set({ views: { ...get().views, [sessionId]: { ...view, ...acknowledgeRecoverySend(view) } } });
+      actions.unqueue(sessionId, index);
+      await api.sendPrompt(sessionId, item.text, item.images);
+    } catch {
+      const current = get().views[sessionId];
+      if (current) {
+        const queued = current.queued.includes(item) ? current.queued : [...current.queued.slice(0, index), item, ...current.queued.slice(index)];
+        set({ views: { ...get().views, [sessionId]: { ...current, queued, cloudRecoveryHold: true } } });
+      }
+      toast("The explicit follow-up could not be confirmed. It remains held; no message was replayed.");
+    }
+  },
+
   async sendCloudQueued(sessionId: string) {
     const v = get().views[sessionId];
-    if (!v || v.cloudConnection?.connected === false || v.queueHeld || !v.queued.length) return;
+    if (!v || recoveryPausesQueue(v) || v.cloudConnection?.connected === false || v.queueHeld || !v.queued.length) return;
     const [next, ...rest] = v.queued;
     set({ views: { ...get().views, [sessionId]: { ...v, queued: rest } } });
     try {
@@ -864,7 +949,7 @@ export const actions = {
   /** Send the next queued message if the agent is idle (e.g. it finished while the queue was held). */
   flushQueue(sessionId: string) {
     const v = get().views[sessionId];
-    if (!v || v.cloudConnection?.connected === false || v.queueHeld || !v.queued.length || v.state === "running" || v.state === "connecting") return;
+    if (!v || recoveryPausesQueue(v) || v.cloudConnection?.connected === false || v.queueHeld || !v.queued.length || v.state === "running" || v.state === "connecting") return;
     if (isCloudSession(sessionId)) { void actions.sendCloudQueued(sessionId); return; }
     const [next, ...rest] = v.queued;
     set({ views: { ...get().views, [sessionId]: { ...v, queued: rest } } });
@@ -872,11 +957,17 @@ export const actions = {
   },
 
   async send(sessionId: string, text: string, images: string[] = []) {
+    const before = get().views[sessionId];
+    const recoveryHeld = before?.cloudRecoveryHold === true;
     try {
+      if (before && recoveryBlocksSend(before)) throw new Error("Resource recovery is not confirmed ready. Check recovery status before sending.");
       if (!sessionImagesAllowed(sessionId) && images.length) throw new Error(CLOUD_IMAGE_REASON);
       if (get().views[sessionId]?.cloudConnection?.connected === false) throw new Error("Reconnect the cloud task before sending a message.");
+      if (recoveryHeld && before) set({ views: { ...get().views, [sessionId]: { ...get().views[sessionId], ...acknowledgeRecoverySend(before) } } });
       await api.sendPrompt(sessionId, text, images);
     } catch (e) {
+      const current = get().views[sessionId];
+      if (recoveryHeld && current) set({ views: { ...get().views, [sessionId]: { ...current, cloudRecoveryHold: true } } });
       const draft = get().drafts[sessionId] ?? "";
       actions.setDraft(sessionId, draft ? `${text}\n\n${draft}` : text);
       actions.setAttachments(sessionId, [...new Set([...images, ...(get().attachments[sessionId] ?? [])])]);
@@ -1029,4 +1120,24 @@ function upsertSession(sessions: Record<string, Session[]>, session: Session): R
 
 function sessionImagesAllowed(sessionId: string) {
   return !isCloudSession(sessionId) || get().views[sessionId]?.capabilities?.images === true;
+}
+function cloudRecoveryIdentity(sessionId: string): RecoveryIdentity {
+  const state = get();
+  const session = Object.values(state.sessions).flat().find((entry) => entry.id === sessionId);
+  const workspace = state.workspaces.find((entry) => entry.id === session?.workspaceId);
+  if (!session || !workspace || !isCloudWorkspace(workspace) || !state.cloudAccount?.connected) throw new Error("Connect this cloud conversation before resource recovery.");
+  return Object.freeze({ workspaceId: workspace.id, sessionId, endpoint: state.cloudAccount.endpoint, subject: state.cloudAccount.subject });
+}
+function holdCloudRecovery(sessionId: string, pending: "requesting" | "unconfirmed") {
+  if (!isCloudSession(sessionId)) return;
+  const view = get().views[sessionId];
+  if (view) set({ views: { ...get().views, [sessionId]: { ...view, cloudRecoveryHold: true, cloudRecoveryPending: pending } } });
+}
+function installCloudRecovery(sessionId: string, value: unknown, clearPending = false): RecoveryMetadata {
+  const metadata = parseRecoveryMetadata(value);
+  const view = get().views[sessionId];
+  if (!view) throw new Error("Recovery conversation is no longer open.");
+  const folded = foldRecoveryMetadata(view, metadata);
+  set({ views: { ...get().views, [sessionId]: { ...view, ...folded, ...(clearPending ? { cloudRecoveryPending: null } : {}) } } });
+  return metadata;
 }
