@@ -2,6 +2,12 @@
 
 Status: **staging API healthy; cloud execution not enabled**. This records actual operations, not a claim that all cloud features are complete.
 
+## Harness-recovery source checkpoint
+
+Two detached workers had failed during the harness interruption; their missing helper and snapshot tests were completed rather than treated as successful. Ploy Root authorization, snapshot-service and controller-install primitives are committed as `df5f282a5356fbfaf536235b602d2cfc8de3a447`, with independent exact-hash source approval. A separate root-run verification passed all 63 cases, including ten owned, network-disabled Linux Docker kernel fixtures; both affected package builds and lint passed with only existing warnings. The owner additionally reported the full 4,184-test suite and all 70 builds passing, with explicit follow-ups exercising gated lifecycle cases. These are local source/fixture results: the service remains unmounted and runtime capability flags remain false.
+
+The disabled native SDK-proof implementation is present on Phantom main as reviewed commit `75526a60223bc761c31488958a49f77da4f016e9`. Post-integration checks and build passed; the existing deployed API and runtime bundle hashes are unchanged. No proof migration, signing configuration, source upload, deployment or hosted enablement followed from this local integration. Source proof HTTP dispatch and the actual uncertain-ACK-safe registration caller are separately committed as `5469b08191d90e01b689bad2c1837b5def1d6f0c` and `8781b84fb5886e1d2442243aea0f7c896fcd9dd2`; their latest full fixture suite passed 611 cases with 23 gated skips. Remaining private controller and recovery wiring is still being implemented; no physical Root or hosted recovery proof is inferred.
+
 ## Managed-AI and native setup checkpoint
 
 The source-controlled AI-binding change was committed locally as `7cd8bb3b07cca23bed76acc7cc6416b3f4774388`, exported only as clean source tree `e172fb5f1ffc86a86a11dfc0826e6b7e44be5f91` (156 files). Normal deployment commit `e1738d17f8e64b669f66c06f0a621e7617d80fb9`, parent `e477d47a0072e262b47c763993df095f89b1e05e`, deployed successfully as `00028UFXiSJ0IOEwrSZL` at `2026-11-01T02:33:20.104Z`. Source `ai:true` enabled only the dedicated project; no redundant configuration RPC, plan purchase, funding or quota increase occurred. Health, native metadata and API-key checks passed; agents remain zero, execution paused and private features disabled.
