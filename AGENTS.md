@@ -83,6 +83,7 @@ docs/                     RELEASING.md, README screenshots
 - Suitable examples are Sonnet 5, Gemini 3.8 Flash or GPT 6 Luna **when actually available**. Discover supported model IDs from the current CLI/provider catalog and choose an equivalent low-cost model if those examples are unavailable; do not hard-code assumed model names.
 - Never silently fall back to a costly flagship. Ask the user first if an expensive model is genuinely required or no suitable low-cost model is available.
 - Prefer deterministic fake-agent fixtures when real inference is unnecessary. This policy applies to local, sandbox and end-to-end agent tests; it does not change the product's user-selected model defaults.
+- Isolated integration tests must bind and verify every actual database/cache configuration variable before importing clients. Container readiness alone does not bind the test process. In Ploy, `REDIS_URL` does not select the cache: explicitly pin `EDGE_REDIS_*`, `REDIS_*` and `REDIS_STREAMS_*` host/port/password families as well as `DATABASE_URL`; never fall through to inherited/shared development targets.
 
 ## Commands
 
