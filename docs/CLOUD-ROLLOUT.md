@@ -2,6 +2,14 @@
 
 Status: **staging API healthy; cloud execution not enabled**. This records actual operations, not a claim that all cloud features are complete.
 
+## Current local HTTPS qualification
+
+The private initial-lifecycle HTTP composition is committed locally in Ploy as `9d14cc61034b6936c585ae297706193ecb57d488`. An independent, single uninstrumented run passed all six HTTPS integration cases (6 passed, 0 failed, 0 skipped; 11.07s) against clean Phantom Source `701ef9b855bd91ea76be438fba116bc2edd83fa1`. It exercised real local TLS, the public relay, authenticated private HTTP, actual Source signature proofs, native PostgreSQL ownership, lost START delivery/acknowledgement reconciliation and cleanup after authorization revocation. All database/cache targets were pinned before imports; protocol deadlines, clocks and retry policy were unchanged. Provider SDK responses were synthetic. Previous overloaded and failed runs remain evidence, not combined into this pass.
+
+The reviewed Phantom startup loader is separately committed as `f3a5fe85065868d262fa48e117ddbe9ed4d47729`. Neither checkpoint is deployed or integrated into a hosted release by this qualification. Logger capture is not span-exporter proof; hosted image/process/credential/logging/expiry/deletion checks and explicit private bindings remain gates. The original staging recipe cleanup proposal is read-only and conditional: no cleanup, cancellation or provider deletion is authorized by these tests. Cloud availability remains disabled.
+
+Evidence: `.empryo/artifacts/cloud-harness-recovery/initial-full-https-independent-review.json` and `.empryo/artifacts/phantom-source-integration-review/initial-http-qualification.json`.
+
 ## Current fresh-task boundary
 
 The Source managed-gateway authorization and immutable FIRST task lineage are integrated locally as `8c2f95e1edc9081d4bb739d46467eff545c86772`; the combined suite passed 1,000 tests with 35 explicit opt-in skips. The actual normal-runtime startup/public-checkout changes are committed separately as `4acffb9a3efdaf19dc0654877d45457430991a06`, with independent 41-case verification including three offline Linux process cases. Source FIRST runner claims now have current policy/resource/funding and normalized-agent checks at the real SQL CAS, committed as `dd820deafadec2ffca5986ce0c4a3a67cbfba1e1`; its suite passed 1,015 tests with 35 opt-in skips. Coherent integration of those latter two commits is being checked, not claimed deployed.
