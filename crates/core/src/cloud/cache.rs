@@ -300,7 +300,6 @@ impl Store {
             .as_deref()
             .context("Cloud chat not attached")?;
         let task = link.task_id.as_deref().context("Cloud task not created")?;
-        let pricing = crate::usage::load_pricing(self);
         let mut conn = self.conn.lock();
         let tx = conn.transaction()?;
         let (mut cursor, projection, snapshot_seq): (u64, String, u64) = tx.query_row(
@@ -384,7 +383,7 @@ impl Store {
                     output_tokens: tokens(p, "outputTokens"),
                     cost_usd: cost,
                 };
-                normalized = json!({"type":"usage","sessionId":session,"usage":crate::usage::price(record,&pricing),"cloudSeq":event.seq});
+                normalized = json!({"type":"usage","sessionId":session,"usage":crate::usage::price(record),"cloudSeq":event.seq});
             }
             tx.execute("INSERT INTO cloud_events(workspace_id,seq,event_id,raw,normalized) VALUES(?1,?2,?3,?4,?5)",params![link.workspace_id,event.seq,event.id,raw,normalized.to_string()])?;
             cursor = event.seq;

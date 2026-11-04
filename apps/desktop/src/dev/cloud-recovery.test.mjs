@@ -115,7 +115,6 @@ async function clientFixture(options = {}) {
     detectAgents: async () => [],
     recentProjects: async () => [],
     usage: async () => [],
-    getPricing: async () => ({}),
     inbox: async () => [],
     updateStatus: async () => ({ phase: "none" }),
     cloudAccount: async () => ({

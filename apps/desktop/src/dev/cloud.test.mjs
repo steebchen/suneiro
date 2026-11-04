@@ -145,7 +145,6 @@ test("store buffers in-flight cloud history, deduplicates snapshots, and reuses 
     detectAgents: async () => [],
     recentProjects: async () => [],
     usage: async () => [],
-    getPricing: async () => ({}),
     inbox: async () => [],
     cloudAccount: async () => ({
       configured: false,
