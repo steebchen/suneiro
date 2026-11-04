@@ -2,6 +2,16 @@
 
 Status: **staging API healthy; cloud execution not enabled**. This records actual operations, not a claim that all cloud features are complete.
 
+## Verified integration checkpoints
+
+Ploy integration is published as `d393b7d840a19f2a50d008e7b8c1fe7d5329c9c1` (tree `8badb6fac41fc50cce4d4f484f85d5f0e6aa0cb7`), preserving current-main UI changes and the reviewed private backend. Owning backend checks passed: 2,810 tests, zero failures, 258 explicit opt-in skips; 14 build tasks, typechecks, lint, 118 migrations in a new owned fixture and unchanged normal UI generation. The merged UI also passed its five focused tests, typecheck, lint and actual Next build. GitHub accepted the normal non-force main push with an automatic administrator-rule-bypass warning; no bypass flags, force push or rule changes were used. Deployment is not established until the exact commit's official CI, images and deployed health converge.
+
+Phantom `6a178d3c1d94ce2d3a7b9956e64059982861d6d4` makes the normal test command serialize files while preserving both complete test globs. Its normal suite passed 1,158 tests with zero failures and 38 expected opt-in skips, plus typecheck, lint and build. The original default-fanout failures remain recorded separately. No production deadline, clock, fixture, retry policy or test filtering changed. Actual bound operator bootstrap/canary tooling and staging publication remain separate work.
+
+The separately authorized, one-shot historical `753` cleanup was rejected before machine cleanup. An explicitly approved, read-only control-plane inspection proved matching recipe/state hashes and template, but no recorded builder handle, snapshot or deletion receipt. It does not prove that no provider machine ever existed or that one was deleted. The operation stays quarantined, with no cleanup replay or name-based adoption; this historical public-software test is not a new fresh-task launch gate.
+
+The user has authorized the reviewed rollout and only Phantom-specific bindings, with at most one native image builder and one task sandbox, each with a 600-second TTL, using an available inexpensive model. No allocation is implied by this permission. Public login/execution stay closed until actual hosted security and deletion checks pass; the requested recording and Telegram delivery stay deferred until all work and rollout are complete.
+
 ## Current local HTTPS qualification
 
 The private initial-lifecycle HTTP composition is committed locally in Ploy as `9d14cc61034b6936c585ae297706193ecb57d488`. An independent, single uninstrumented run passed all six HTTPS integration cases (6 passed, 0 failed, 0 skipped; 11.07s) against clean Phantom Source `701ef9b855bd91ea76be438fba116bc2edd83fa1`. It exercised real local TLS, the public relay, authenticated private HTTP, actual Source signature proofs, native PostgreSQL ownership, lost START delivery/acknowledgement reconciliation and cleanup after authorization revocation. All database/cache targets were pinned before imports; protocol deadlines, clocks and retry policy were unchanged. Provider SDK responses were synthetic. Previous overloaded and failed runs remain evidence, not combined into this pass.
