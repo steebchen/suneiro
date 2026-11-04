@@ -559,12 +559,13 @@ impl Cloud {
     }
     async fn connect_online(self: &std::sync::Arc<Self>, session_id: &str) -> Result<()> {
         let link = self.session_link(session_id)?;
-        if !self.features.lock().is_object() {
-            self.capabilities().await?;
-        }
         self.reconcile_commands(&link).await?;
         let link = self.session_link(session_id)?;
         if link.task_id.is_some() {
+            // Catalog admission is optional when reading an already-owned task.
+            if !self.features.lock().is_object() {
+                let _ = self.capabilities().await;
+            }
             return self.sync_once(&link, true).await;
         }
         let caps = self.capabilities().await?;

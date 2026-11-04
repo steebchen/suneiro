@@ -621,6 +621,129 @@ async fn accepted_prompt_is_successful_even_when_event_reader_goes_offline() -> 
     cloud.detach();
     Ok(())
 }
+
+#[tokio::test]
+async fn existing_cloud_reads_and_cleanup_survive_invite_denial_after_restart() -> Result<()> {
+    for denied_status in [200, 403, 503] {
+        let task = uuid::Uuid::new_v4().to_string();
+        let remote = task.clone();
+        let denied = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let gate = denied.clone();
+        let fixture = server(move |request| {
+            if request.path == "/v1/capabilities" {
+                if gate.load(Ordering::SeqCst) && denied_status != 200 {
+                    return Reply::error(denied_status);
+                }
+                let mut caps = capabilities();
+                caps["features"] = json!({"imageUploads":true,"steering":true});
+                return Reply::ok(caps);
+            }
+            if request.path == "/v1/tasks?limit=100" {
+                return Reply::ok(json!({"tasks":[]}));
+            }
+            if request.path == format!("/v1/tasks/{remote}/events?after=0") {
+                return Reply::ok(json!({"events":[],"lastSeq":0,"hasMore":false}));
+            }
+            if request.path == format!("/v1/tasks/{remote}") {
+                let mut task = fixture_task(&remote, "idle", 0);
+                task["runtimeCapabilities"] =
+                    json!({"images":true,"steering":true,"steeringMode":"session_steering"});
+                return Reply::ok(snapshot(task));
+            }
+            if request.method == "POST"
+                && [
+                    format!("/v1/tasks/{remote}/cancel"),
+                    format!("/v1/tasks/{remote}/archive"),
+                ]
+                .contains(&request.path)
+            {
+                return Reply::ok(json!({"ok":true}));
+            }
+            Reply::error(404)
+        })
+        .await;
+        let (_dir, store, cloud, vault, _) = setup(&fixture.endpoint);
+        cloud.connect_key("tenant-secret").await?;
+        let (workspace, session) = attach(&store, &cloud, Some(&task));
+        cloud.detach();
+        denied.store(true, Ordering::SeqCst);
+        fixture.requests.lock().clear();
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let received = events.clone();
+        let restored = Cloud::with_vault(
+            store.clone(),
+            Emitter {
+                store: store.clone(),
+                sink: Arc::new(move |event| {
+                    received.lock().push(serde_json::to_value(event).unwrap())
+                }),
+            },
+            Admissions::default(),
+            vault,
+        )?;
+        restored.connect(&session.id).await?;
+        restored.cancel(&session.id).await?;
+        restored.archive(&workspace.id).await?;
+        restored.detach();
+        assert!(events
+            .lock()
+            .iter()
+            .any(|event| event["type"] == "cloudConnection" && event["connected"] == true));
+        assert!(events
+            .lock()
+            .iter()
+            .any(|event| event["type"] == "sessionCapabilities"
+                && event["capabilities"]["images"] == (denied_status == 200)
+                && event["capabilities"]["steering"] == (denied_status == 200)));
+        assert_eq!(
+            fixture
+                .requests
+                .lock()
+                .iter()
+                .filter(|request| request.method == "POST")
+                .count(),
+            2
+        );
+    }
+    Ok(())
+}
+#[tokio::test]
+async fn cloud_draft_connect_still_requires_current_invite_admission() -> Result<()> {
+    let denied = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let gate = denied.clone();
+    let fixture = server(move |request| {
+        if request.path == "/v1/capabilities" {
+            return if gate.load(Ordering::SeqCst) {
+                Reply::error(403)
+            } else {
+                Reply::ok(capabilities())
+            };
+        }
+        if request.path == "/v1/tasks?limit=100" {
+            return Reply::ok(json!({"tasks":[]}));
+        }
+        Reply::error(404)
+    })
+    .await;
+    let (_dir, store, cloud, _, _) = setup(&fixture.endpoint);
+    cloud.connect_key("tenant-secret").await?;
+    let (_, session) = attach(&store, &cloud, None);
+    denied.store(true, Ordering::SeqCst);
+    fixture.requests.lock().clear();
+    assert!(cloud.connect(&session.id).await.is_err());
+    cloud.detach();
+    assert!(fixture
+        .requests
+        .lock()
+        .iter()
+        .any(|request| request.path == "/v1/capabilities"));
+    assert!(!fixture
+        .requests
+        .lock()
+        .iter()
+        .any(|request| request.method != "GET"));
+    Ok(())
+}
 #[tokio::test]
 async fn offline_restart_materializes_cached_question_before_first_network_failure() -> Result<()> {
     let task = uuid::Uuid::new_v4().to_string();
