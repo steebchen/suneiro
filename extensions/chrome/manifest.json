@@ -1,0 +1,27 @@
+{
+  "manifest_version": 3,
+  "name": "Suneiro Computer Use (MVP)",
+  "version": "0.1.0",
+  "description": "Explicitly share one tab with a local Suneiro agent. Review every action.",
+  "permissions": [
+    "activeTab",
+    "scripting",
+    "nativeMessaging"
+  ],
+  "background": {
+    "service_worker": "worker.mjs",
+    "type": "module"
+  },
+  "action": {
+    "default_popup": "popup.html"
+  },
+  "commands": {
+    "stop-computer-use": {
+      "suggested_key": {
+        "default": "Ctrl+Shift+X",
+        "mac": "Command+Shift+X"
+      },
+      "description": "Stop Suneiro computer use"
+    }
+  }
+}

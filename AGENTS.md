@@ -131,6 +131,9 @@ SUNEIRO_E2E_GH_REPO=steebchen/runner-e2e-test cargo test -p suneiro-core --test 
 
 - **Delegation:** `delegation.rs` persists scoped task launches, messages and immutable reports; `delegation_bridge.rs` exposes real stdio MCP tools through a private authenticated Unix socket (no TCP). Desktop handles `--suneiro-delegation-mcp` before Tauri starts. Default isolated checkout pins caller committed HEAD; shared files are opt-in. Frozen briefs use `Agents::prompt_brief` (no implicit @file context). Restart interrupts uncertain tasks, never replays a prompt; terminal reports reconcile by task ID. Users can open related chats manually when MCP/Unix support is unavailable; ordinary model selection and chat remain the interface. Contracts, limits and opt-in real-agent check: `docs/delegation.md`.
 
+- **Computer use (developer MVP):** `computer_use.rs` exposes a provider-independent stdio MCP server (`suneiro-computer`). It is off by default; developer environment grants bind exactly one local session to either a human-started, single-controller Chrome extension socket or a macOS accessibility helper scoped to one application. Restricted reviewers get no tools. Every mutation requires native/extension human approval; observations are untrusted, snapshots expire, failures stop without retries. No screenshots, arbitrary JS/shell, clipboard or direct file-transfer tools in this draft; do not claim production availability or vendor parity. Source, setup and remaining gates: `docs/COMPUTER_USE.md`; extension tests: `pnpm --dir extensions/chrome test`; fault tests: `cargo test -p suneiro-core --test computer_use`.
+
+
 - **Platform-specific code stays isolated** (e.g. `open -a` in the Tauri layer), so Linux and Windows remain additive.
 
 ## Brand and compatibility
