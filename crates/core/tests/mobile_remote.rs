@@ -5,6 +5,7 @@ use base64::{engine::general_purpose::STANDARD, Engine};
 use serde_json::{json, Value};
 use suneiro_core::{mobile, AgentDef, Core, Event, Repo, Session, Workspace};
 use uuid::Uuid;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 fn boxed(key: &[u8], device: &str, request: &Value) -> Value {
     static NEXT: AtomicU64 = AtomicU64::new(1);
@@ -68,7 +69,14 @@ async fn encrypted_bridge_uses_existing_core_and_rejects_replays_and_unsafe_meth
     assert_ne!(key,qr_key);
     assert_eq!(client.post(format!("{endpoint}/rpc")).json(&pair_request).send().await.unwrap().status(),401);
     assert_eq!(client.post(format!("{endpoint}/rpc")).json(&json!({"device":device,"box":"invalid"})).send().await.unwrap().status(),401);
-    assert_eq!(client.post(format!("{endpoint}/rpc")).header("content-type","application/json").body(vec![b'x';1024*1024+1]).send().await.unwrap().status(),413);
+    // The server rejects an oversized Content-Length before reading the body.
+    // Sending a whole oversized reqwest body races that early close (BrokenPipe),
+    // so exercise the framing boundary with headers only, as a slow peer would.
+    let mut oversized = tokio::net::TcpStream::connect(endpoint.strip_prefix("http://").unwrap()).await.unwrap();
+    oversized.write_all(b"POST /rpc HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: 1048577\r\nConnection: close\r\n\r\n").await.unwrap();
+    let mut rejection = Vec::new();
+    tokio::time::timeout(Duration::from_secs(3), oversized.read_to_end(&mut rejection)).await.unwrap().unwrap();
+    assert!(rejection.starts_with(b"HTTP/1.1 413 "));
 
     core.store.add_repo(&Repo { id:"repo".into(),name:"same desktop".into(),path:dir.path().display().to_string(),default_branch:"main".into() }).unwrap();
     core.store.add_workspace(&Workspace { id:"workspace".into(),repo_id:"repo".into(),name:"active".into(),branch:"main".into(),base_branch:"main".into(),path:dir.path().display().to_string(),status:"ready".into(),created_at:0,title:String::new(),archived_at:None,unread:false }).unwrap();
