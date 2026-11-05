@@ -6,6 +6,7 @@ pub mod acp;
 pub mod agent;
 pub mod attachments;
 pub mod catalog;
+pub mod computer_use;
 pub mod cloud;
 mod backend;
 
