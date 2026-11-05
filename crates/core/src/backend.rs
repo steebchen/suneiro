@@ -295,8 +295,10 @@ impl crate::Emitter {
                 log::error!("cloud supervision persistence: {error:#}");
                 None
             }).unwrap_or_default();
+        crate::mobile::observe(&self.store, &event);
         (self.sink)(event);
         for change in changes {
+            crate::mobile::observe(&self.store, &change);
             (self.sink)(change);
         }
     }

@@ -18,6 +18,7 @@ pub mod delegation_bridge;
 
 pub mod env;
 pub mod events;
+pub mod mobile;
 pub mod forge;
 pub mod git;
 pub mod pty;
@@ -115,8 +116,10 @@ impl Emitter {
                 self.store.append_event(session_id, v);
             }
         }
+        mobile::observe(&self.store, &event);
         (self.sink)(event);
         for change in changes {
+            mobile::observe(&self.store, &change);
             (self.sink)(change);
         }
     }
@@ -173,6 +176,7 @@ impl Core {
         });
         core.agents.attach_core(Arc::downgrade(&core));
         core.reconcile_delegation_reports()?;
+        mobile::spawn(&core)?;
         Ok(core)
     }
 

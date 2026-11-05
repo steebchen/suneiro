@@ -138,6 +138,8 @@ SUNEIRO_E2E_GH_REPO=steebchen/runner-e2e-test cargo test -p suneiro-core --test 
 
 - **Delegation:** `delegation.rs` persists scoped task launches, messages and immutable reports; `delegation_bridge.rs` exposes real stdio MCP tools through a private authenticated Unix socket (no TCP). Desktop handles `--suneiro-delegation-mcp` before Tauri starts. Default isolated checkout pins caller committed HEAD; shared files are opt-in. Frozen briefs use `Agents::prompt_brief` (no implicit @file context). Restart interrupts uncertain tasks, never replays a prompt; terminal reports reconcile by task ID. Users can open related chats manually when MCP/Unix support is unavailable; ordinary model selection and chat remain the interface. Contracts, limits and opt-in real-agent check: `docs/delegation.md`.
 
+- **Mobile prototype:** `mobile.rs` and `mobile/{rpc,transport}.rs` provide opt-in in-process encrypted phone control; no socket on ordinary launch. The native iOS 26 app and Mac QR companion live in sibling `../suneiro-ios`. Observe both local and cloud emitter paths, preserve Core admission/dispatch, never expose credentials or unrestricted file APIs, and never replay uncertain mutations. Quick Tunnel relay is prototype-only; mobile cloud launch stays unavailable. Checks and fixture commands: `docs/MOBILE.md`.
+
 - **Platform-specific code stays isolated** (e.g. `open -a` in the Tauri layer), so Linux and Windows remain additive.
 
 ## Brand and compatibility
