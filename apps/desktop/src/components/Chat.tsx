@@ -18,6 +18,7 @@ import { DelegationPanel } from "./DelegationPanel";
 import { isCloudWorkspace, CLOUD_IMAGE_REASON } from "../lib/cloud";
 import { CloudRecoveryNotice } from "./CloudRecoveryNotice";
 import { recoveryBlocksSend } from "../lib/cloudRecovery";
+import { AgentError } from "./AgentError";
 
 export function Chat({ sessionId, workspaceId }: { sessionId: string; workspaceId: string }) {
   const items = useStore((s) => s.views[sessionId]?.transcript.items) ?? EMPTY;
@@ -303,9 +304,7 @@ const Row = memo(function Row({ item, sessionId }: { item: Item; sessionId: stri
     }
     case "error":
       return (
-        <div className="selectable my-2 rounded-md border border-del-fg/30 bg-del-bg px-3 py-2 font-mono text-xs whitespace-pre-wrap text-del-fg">
-          {item.text}
-        </div>
+        <SessionError sessionId={sessionId} text={item.text} />
       );
   }
 });
@@ -956,4 +955,12 @@ function CloudConnectionNotice({ sessionId }: { sessionId: string }) {
   const [busy, setBusy] = useState(false);
   if (!connection || connection.connected) return null;
   return <div role="status" className="mx-auto flex w-full max-w-3xl flex-wrap items-center gap-2 px-5 pb-3 text-xs text-warn"><span title={connection.error ?? undefined}>Cloud connection interrupted; task may still be running.</span><button disabled={busy} onClick={async () => { setBusy(true); try { await actions.reconnectCloud(sessionId); } finally { setBusy(false); } }} className="flex items-center gap-1 rounded border border-border px-2 py-1 text-muted hover:bg-hover hover:text-fg disabled:opacity-50"><RotateCw size={11} />Reconnect cloud task</button></div>;
+}
+function SessionError({ sessionId, text }: { sessionId: string; text: string }) {
+  const agentId = useStore((s) => Object.values(s.sessions).flat().find((session) => session.id === sessionId)?.agentId);
+  const cloud = useStore((s) => {
+    const session = Object.values(s.sessions).flat().find((entry) => entry.id === sessionId);
+    return isCloudWorkspace(s.workspaces.find((workspace) => workspace.id === session?.workspaceId));
+  });
+  return <AgentError text={text} agentId={agentId} cloud={cloud} onOpenSettings={() => actions.openSettings(true)} />;
 }
