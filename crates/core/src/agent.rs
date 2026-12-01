@@ -120,10 +120,20 @@ impl Agents {
         *self.core.lock() = Some(core);
     }
     fn delegation_servers(&self, session: &str) -> Value {
-            if self.is_reviewer(session) { return json!([]); }
-            let core = self.core.lock().as_ref().and_then(|core| core.upgrade());
-            core.map(|core| core.delegation_servers(session)).unwrap_or_else(|| json!([]))
+        if self.is_reviewer(session) {
+            return json!([]);
         }
+        let core = self.core.lock().as_ref().and_then(|core| core.upgrade());
+        let mut servers = core
+            .map(|core| core.delegation_servers(session))
+            .unwrap_or_else(|| json!([]));
+        if let Some(config) = crate::computer_use::mcp_config(session, crate::env::computer_grant()) {
+            if let Some(servers) = servers.as_array_mut() {
+                servers.push(config);
+            }
+        }
+        servers
+    }
 
     pub(crate) async fn prepare_reviewer(self: &Arc<Self>, session_id: &str) -> Result<String> {
         let s = self.get(session_id)?;
