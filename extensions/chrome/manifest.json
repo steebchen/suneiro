@@ -3,10 +3,12 @@
   "name": "Suneiro Computer Use (MVP)",
   "version": "0.1.0",
   "description": "Explicitly share one tab with a local Suneiro agent. Review every action.",
+  "minimum_chrome_version": "116",
   "permissions": [
     "activeTab",
     "scripting",
-    "nativeMessaging"
+    "nativeMessaging",
+    "storage"
   ],
   "background": {
     "service_worker": "worker.mjs",

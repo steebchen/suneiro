@@ -127,7 +127,7 @@ impl Agents {
         let mut servers = core
             .map(|core| core.delegation_servers(session))
             .unwrap_or_else(|| json!([]));
-        if let Some(config) = crate::computer_use::mcp_config(session, crate::env::login_env()) {
+        if let Some(config) = crate::computer_use::mcp_config(session, crate::env::computer_grant()) {
             if let Some(servers) = servers.as_array_mut() {
                 servers.push(config);
             }

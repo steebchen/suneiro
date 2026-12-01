@@ -1,138 +1,124 @@
-# Suneiro-owned computer use — draft MVP
+# Computer use (developer MVP)
 
-Status: developer-only, disabled by default. Not a released feature. No billed model calls, browser profile changes or OS permission grants are needed to build or run deterministic tests.
+Status: developer-only, off by default, macOS only. Not a released feature and not offered in the app UI. Nothing in this branch talks to a cloud backend.
 
-## Decision
+## Why Suneiro owns it
 
-Own the execution layer, not the model's computer-use implementation. Publish a small **stdio MCP server through ACP `mcpServers`**, alongside the existing delegation server. Claude, Codex and OpenCode can all use the same tool names and results without their proprietary computer-use plugins. This is harness-independent at the tool boundary, not a claim that every model/harness supports MCP or interprets every result equally well. Real adapter acceptance remains a release gate.
-
-Use two drivers, with different grants:
+Claude Code, Codex and OpenCode each have (or lack) their own computer-use plugins. Suneiro instead publishes one small **stdio MCP server through ACP `mcpServers`**, next to the delegation server, so every built-in agent gets the same four tools, the same consent and the same Stop. This follows OpenAI's guidance for integrators: "If you already expose UI operations through function calling or remote MCP tools, you can keep that interface" and "You provide the environment and execute the model's requests" ([OpenAI computer use guide](https://developers.openai.com/api/docs/guides/tools-computer-use)). Empryo exports its tools the same way (`empryo mcp computer-use` "publishes the same computer-use tools as an MCP server", [Empryo docs](https://empryo.com/docs/tools/computer-use)). Whether a given adapter actually surfaces MCP tools to its model is a release gate, not a claim.
 
 ```mermaid
 flowchart LR
-  A[Claude / Codex / OpenCode via ACP] --> M[Suneiro stdio MCP]
-  M --> N[macOS helper: one application]
-  M --> H[Private single-controller Unix socket]
-  H --> C[Chrome native messaging host]
-  C --> E[Suneiro MV3 extension: one tab and origin]
-  N --> AX[Apple Accessibility APIs]
-  E --> DOM[Fixed isolated-world DOM operations]
-  U[Human consent and Stop] --> N
-  U --> E
+  A[Claude / Codex / OpenCode via ACP] --> M[suneiro-computer stdio MCP]
+  M --> N[Swift helper: one macOS app]
+  M --> S[stable per-user Unix socket]
+  S --> H[Chrome native-messaging host]
+  H --> E[MV3 extension: one shared tab]
+  U[Human: approve each action, Stop] --> N & E
 ```
 
-Prefer the extension for Chrome: semantic DOM handles are cheaper and more reliable than aiming at screenshots, and its grant does not cover unrelated applications or tabs. Keep native control for desktop apps that expose accessibility controls. Do not make browser operation depend on vendor-specific CDP plugins or expose a remote debugging port.
+Two drivers: the Chrome extension (DOM handles are cheaper and sturdier than screenshots, and a grant covers one tab, not the screen) and a macOS Accessibility helper for one native app. No Chrome debugging port, no vendor plugins, no copied Empryo/Codex code: everything is built on Apple's AX and Chrome's [native messaging](https://developer.chrome.com/docs/extensions/develop/concepts/native-messaging) / [activeTab](https://developer.chrome.com/docs/extensions/develop/concepts/activeTab) APIs.
 
-## What we learned, and what we did not reverse-engineer
+## What Empryo and Codex do that we don't (yet)
 
-Research used public docs and the computer-tool contracts exposed in this environment, not private application source, extracted binaries, user sessions or credentials.
+| Capability | Empryo / Codex (documented) | Suneiro MVP |
+| --- | --- | --- |
+| Screenshots | Empryo: "Screenshots only when needed, for visual checks or when an app exposes no accessibility tree." ChatGPT/Codex: "can view screen content, take screenshots" and needs Screen Recording | None; no Screen Recording |
+| Coordinate input | Empryo "only falls back to clicking at screen coordinates when there's no better option" | None; semantic handles only |
+| Background input | Empryo's Cua Driver "clicks and types in the background. Your cursor stays put"; Codex on macOS: "running a scoped task in the background" | Chrome DOM actions don't move the cursor; native approval alerts take focus |
+| Batches / scripting | Empryo `computer_batch`, `computer_js` ("Write a short script against the screen") | One action per call, no scripts |
+| Workflows | Empryo `/computer teach` "Record a workflow by doing it yourself" | None |
+| Browser profiles | Empryo: "Load the extension in each Chrome profile … They all connect together" | One profile, one tab, one controller |
+| Targets | Empryo: displays, app windows, browser tabs; Codex: "Any App" plus "Always-allowed apps" | One tab or one app per grant, no remembered approvals |
+| Setup | Empryo "on by default", in-app setup; Codex: Settings → Computer use | Environment variables + manual install |
 
-- [Empryo computer use](https://empryo.com/docs/tools/computer-use) describes accessibility-first observation, screenshots when needed, indexed controls, observation diffs, background actions, native Cua by default, `computer_js`, batch actions and an MCP export (`empryo mcp computer-use`). Optional installed Codex/ChatGPT plugins are fallback engines, not required bundled dependencies. These are documented capabilities, not proof of their underlying source implementation.
-- The exposed Empryo contracts additionally show target discovery, permission inspection, state/screenshot/both observation, one action followed by observation and logical-coordinate fallbacks. Reusing those *design ideas* does not require reusing their implementation.
-- [Empryo's browser tool](https://empryo.com/docs/tools/browser) is a distinct embedded browser, documented as limited to localhost/private-network URLs. It is not evidence of a Chrome-extension design. Our explicit HTTP(S) tab grant is intentionally different.
-- [OpenAI computer-use guide](https://developers.openai.com/api/docs/guides/tools-computer-use) separates model/tool loop from the application's driver, permissions and cleanup. That is useful architectural precedent, not evidence that Codex's desktop computer-use engine is public source or reusable. We did not establish a public Codex app engine implementation during this research.
-- The public Codex CLI repository's license, if used later, must be checked for the exact files/version reused; it does not grant a blanket license to desktop plugins or third-party components. This draft copies no Empryo/Codex implementation. Reimplementing against Apple and Chrome's documented APIs is sufficient; binary reverse engineering is unnecessary.
-- [Chrome native messaging](https://developer.chrome.com/docs/extensions/develop/concepts/native-messaging) supplies the local IPC boundary and extension-origin allowlist. [ActiveTab](https://developer.chrome.com/docs/extensions/develop/concepts/activeTab) supplies a user-triggered, temporary tab permission.
+Both products steer away from the same targets we block: Codex "can't automate terminal apps or ChatGPT itself, since automating them could bypass ChatGPT security policies" ([ChatGPT docs](https://learn.chatgpt.com/docs/computer-use)).
 
 ## Implemented surface
 
-Four tools: `suneiro_computer_permissions`, `suneiro_computer_observe`, `suneiro_computer_act`, `suneiro_computer_stop`.
+Tools: `suneiro_computer_permissions` and `suneiro_computer_observe` (read-only), `suneiro_computer_act` (destructive: `click`, `fill` ≤ 8192 chars, `scroll` up/down), `suneiro_computer_stop`. Every act names a fresh `snapshot` and, except scroll, an `element` handle from it.
 
-| Capability | Native macOS helper | Chrome extension |
+| | Chrome extension | macOS helper |
 | --- | --- | --- |
-| Target | One already-running bundle ID | One explicitly shared tab/origin |
-| Read | Bounded AX labels/roles/actions | Bounded visible DOM labels/roles |
-| Click | Advertised `AXPress` | Fixed DOM `.click()` on supported controls |
-| Fill | Ordinary AX text controls, no `AXValue` reads | Ordinary text inputs/textarea, framework input/change events |
-| Scroll | Not implemented | Fixed up/down page scroll |
-| Approval | Native dialog for every mutation | Popup preview and Allow once for every mutation |
-| Revoke | Menu-bar Stop; disconnect | Popup Stop; Cmd/Ctrl+Shift+X; navigation/tab close/disconnect |
-| Images/global input | Not implemented | Not implemented |
+| Target | One tab the user shared from the popup; its origin | One running bundle ID (exactly one instance, bound to its pid) |
+| Observe | Visible DOM controls (≤ 400), no field values | AX tree (depth 25, ≤ 200 children per node, ≤ 400 controls), never `AXValue` |
+| Click / fill | Same-origin links and buttons; text inputs/textarea | Advertised `AXPress`; editable text controls |
+| Scroll | Page up/down | Not implemented |
+| Approval | Popup preview (badge `WAIT`); Allow arms after 1 s, needs the exact nonce, expires after 45 s | Native alert for the first observe and every action; "Deny and stop" is the default (Return/Escape), Allow enables after 1 s, auto-denies after 45 s |
+| Revoke | Popup Stop, Cmd/Ctrl+Shift+X, navigation, origin/document change, tab close/replace, service-worker restart, disconnect | Menu-bar "Suneiro CUA" → Stop, target quits/relaunches, EOF |
 
-Every action includes a fresh `snapshot` ID and, where needed, an element handle. Actions consume snapshots. Changed DOM, changed AX structure/geometry, detached controls, protected fields, unknown actions and extra action properties are rejected. Native snapshots compare geometric values, not AXValue allocation addresses. There are no raw selectors, arbitrary JavaScript, shell, global keypress, clipboard, batch-action or direct file-transfer tools. Page scripts responding to an explicitly approved click may still navigate, submit or download; the allowlist is **not** a transaction sandbox.
+A same-origin SPA URL change keeps the Chrome grant but invalidates handles; a real navigation ends it. After a service-worker restart the popup reports sharing stopped and nothing resumes.
 
-Chrome uses `activeTab`, `scripting`, `nativeMessaging` only: no `<all_urls>`, blanket host permissions, page message bridge or debugger port. The native host creates a random private 0700 directory and 0600 socket, accepts one controller, then unlinks its listening socket. Subsequent controllers cannot take over that grant. Native helpers hold an exclusive cooperative per-user lease. Same-user processes with arbitrary code execution are outside this isolation boundary.
+Driver errors are `{"error": string, "recoverable": bool}`. Recoverable ones (stale snapshot, changed/unknown element, unsupported control, a policy refusal) keep the grant: observe again. Anything else (denial, approval timeout, navigation, app gone, a second concurrent request, malformed reply, 55 s request deadline, disconnect, `stop`) closes the driver, which also withdraws a pending approval. Nothing is ever retried or replayed. After a close, Chrome mode reconnects only if the user shares a tab again; native mode needs a new agent session.
 
-Frames are bounded. Driver writes time out after 10 seconds; requests, including human approval, after 120 seconds. Extension approval expires after 90 seconds. Driver error, timeout or disconnect closes the connection without retrying or replaying an action; a fresh human grant is required. Stopping cancels pending approvals and prevents subsequent dispatch; an action already submitted to the OS/page cannot be undone.
+## Security model
 
-Observations are untrusted data, not instructions, and may be retained in the ordinary chat/tool transcript. Password/secret-labelled controls are skipped heuristically and field values are not deliberately read, but labels/page text may still contain private information. This is **not secret redaction or DLP**. Consent explicitly allows returning the scoped observation to the selected agent/model, not uploading the user's CLI credentials. Do not use this prototype on sensitive sites or applications.
+Layers: an exact-session grant (below); `SUNEIRO_COMPUTER_*` is stripped from every process Suneiro spawns, so agents, terminals and scripts never inherit it; persisted restricted reviewers get no tools; one target per grant; a human approves every mutation in UI the model cannot draw (extension popup, native alert); observations are labelled untrusted data. The extension (Chrome 116+) asks only for `activeTab`, `scripting`, `nativeMessaging` and `storage` (session marker only; no host permissions, no debugger) and runs fixed functions in Chrome's isolated world. Clicks on cross-origin links, `target=_blank`, downloads, `file:` URLs and submit buttons whose form posts cross-origin or into a new window are refused. The helper refuses System Settings, terminals (Terminal, iTerm2, Warp), Script Editor, Automator, Shortcuts, Keychain Access, SecurityAgent, loginwindow, password managers (any bundle ID containing `password`, plus 1Password/Bitwarden), Suneiro and its own bundle.
 
-## Build
+Known limits — read these before granting anything:
 
-```sh
-cargo build -p suneiro-core --bin suneiro-computer
-mkdir -p target/computer-use
-swiftc native/computer-use/main.swift -o target/computer-use/suneiro-computer-helper
-target/computer-use/suneiro-computer-helper --check
-target/computer-use/suneiro-computer-helper --self-test
-```
+- **Accessibility is attributed to the responsible (launching) app.** Launched from `pnpm dev`, the helper's AX trust belongs to your terminal; inside a packaged build it would belong to Suneiro. Any process under that app, including an agent's own shell, can then drive every app through AX without our approvals. Never grant Accessibility to Terminal, iTerm2 or Suneiro.app on a machine you care about; use a throwaway macOS user or VM and revoke the grant afterwards. A separately signed helper app (as Empryo does: "permissions belong to CuaDriver.app") is the fix, not built yet.
+- **Same-user processes can reach the socket.** The 0700 directory stops other users, not your own processes. The first local process to connect after a share becomes the controller (later ones are refused); it still needs your per-action approval.
+- **Previews contain page/app-provided text.** Visible text, `aria-label`, title, label, placeholder and AX names sit under "Text provided by the page" (or "text provided by the app"), but a page can label a Pay button "Cancel". Trust the extension-built lines above it: origin, "Opens link <URL>" and "Submits form to <METHOD> <URL>".
+- **An approved click is not a sandbox.** Page scripts may navigate, submit or fetch in response; a submitted action cannot be undone by Stop. As ChatGPT's docs put it, "sites may treat approved clicks, form submissions, and signed-in actions as coming from your account".
+- **Observations go to the model provider.** Secret-looking fields are skipped heuristically and values aren't read, but page/app text may still be private. This is not DLP; use fixture pages and apps only.
 
-Native helper compilation requires macOS/Xcode command-line tools. `--check` reads the existing accessibility permission state without requesting a grant. `--self-test` checks snapshot geometry without interacting with applications. The helper is developer-built, unsigned and unbundled; packaged permission attribution/signing is not solved here.
+## Setup (developer)
 
-### Native driver
+Paths are relative to the repo root; use absolute paths where shown.
 
-Run the helper only for an already-open, non-sensitive fixture application:
-
-```sh
-/path/to/suneiro-computer --native-helper /absolute/path/suneiro-computer-helper --app com.apple.TextEdit
-```
-
-The process speaks newline-delimited MCP JSON-RPC on stdin/stdout; logs stay on stderr. Grant Accessibility manually only if you understand the scope; there is no automatic system dialog or Screen Recording requirement. The first observation asks for consent; each mutation asks again and displays the target/new text. The menu-bar item provides Stop.
-
-### Chrome extension
-
-1. Open `chrome://extensions`, enable developer mode and **Load unpacked** → `extensions/chrome`. Note its generated extension ID.
-2. Preview, then explicitly register the exact ID and built executable:
+1. Build the MCP server / native host and the helper:
 
    ```sh
-   node scripts/install-computer-extension.mjs --extension-id YOUR_32_CHARACTER_ID --binary /absolute/path/target/debug/suneiro-computer --dry-run
-   node scripts/install-computer-extension.mjs --extension-id YOUR_32_CHARACTER_ID --binary /absolute/path/target/debug/suneiro-computer
+   cargo build -p suneiro-core --bin suneiro-computer
+   swiftc -O native/computer-use/main.swift -o target/debug/suneiro-computer-helper
+   target/debug/suneiro-computer-helper --check   # read-only AX state, requests nothing
    ```
 
-   The macOS-only installer writes `~/Library/Application Support/Google/Chrome/NativeMessagingHosts/com.suneiro.computer_use.json`, exclusively, mode 0600; existing registrations are not overwritten. It does not enable an extension or change Chrome profiles. Chrome supplies the extension origin when launching the executable, selecting native-host mode automatically.
-3. On a non-sensitive fixture HTTP(S) page, click the extension and **Share current tab**. Copy the single-use socket path from its popup. No page operation occurs until a controller connects.
-4. Configure the MCP command as `/absolute/path/suneiro-computer`, arguments `--chrome-socket /absolute/socket/from/popup`. Reopen the popup to inspect and approve each requested action; the `WAIT` badge signals an approval request.
-5. Navigation intentionally revokes access, even within the same origin. Share again to create a new socket/connection. Denial/error/disconnect likewise requires a new grant. This is deliberately stricter than a persistent browsing session.
+2. **Chrome.** Open `chrome://extensions`, enable Developer mode, **Load unpacked** → `extensions/chrome`, and note the 32-character ID. Register the native host (preview with `--dry-run` first; it refuses to overwrite an existing manifest and never touches Chrome profiles):
 
-### Connect one Suneiro chat to any built-in agent
+   ```sh
+   node scripts/install-computer-extension.mjs --extension-id <ID> --binary "$PWD/target/debug/suneiro-computer"
+   ```
 
-Developer opt-in only. Launch the desktop app from a shell with the following variables, choosing the exact existing **local session ID** you intend to grant. Never use a cloud task, sibling ID, wildcard or inferred default tab:
+   This writes `~/Library/Application Support/Google/Chrome/NativeMessagingHosts/com.suneiro.computer_use.json` (mode 0600). On a fixture HTTP(S) page, open the extension popup and click **Share current tab**; it shows the socket path and "Connected; waiting for agent". The host binds the stable socket `<TMPDIR>/sncu-<uid>/chrome.sock` (or `/tmp/sncu-<uid>/chrome.sock` when `TMPDIR` is too long for a socket path), so the MCP server finds it without configuration and re-sharing later needs no app restart. Only one host runs at a time.
 
-```sh
-export SUNEIRO_COMPUTER_SESSION='exact-session-id'
-export SUNEIRO_COMPUTER_BINARY='/absolute/path/target/debug/suneiro-computer'
-export SUNEIRO_COMPUTER_SOCKET='/absolute/socket/from/extension/popup'
-# Native alternative: unset SUNEIRO_COMPUTER_SOCKET and set both:
-# export SUNEIRO_COMPUTER_HELPER='/absolute/path/suneiro-computer-helper'
-# export SUNEIRO_COMPUTER_APP='com.apple.TextEdit'
-pnpm dev
-```
+3. **Native app (alternative).** Grant Accessibility only under the limits above, and open exactly one instance of a non-sensitive fixture app (e.g. TextEdit).
 
-The core appends the same stdio MCP definition to the local ACP session request for Claude, Codex and OpenCode. No tool is added without an exact session match and absolute paths; persisted restricted reviewers receive none. Existing sessions must reconnect after configuration changes. Environment is captured at process startup, so restart the desktop process to change it. A cloud workspace never uses this local ACP path. No new settings/commands/events or browser mock behavior are introduced; consequently this draft does not add website marketing claims.
+4. **Bind one chat.** Find the local session ID (`sqlite3 ~/Library/Application\ Support/com.suneiro.desktop/suneiro.sqlite 'select id, title from sessions'`), then start the app from that shell. Export these only for this launch, never in shell rc files, since login-shell values count as a grant too:
 
-Remove those environment variables and restart to disable registration. Closing the agent/session kills its stdio driver; Chrome must be explicitly shared again. To uninstall, remove only this extension and the exact native-host manifest installed above; do not delete Chrome profiles.
+   ```sh
+   export SUNEIRO_COMPUTER_SESSION='<exact session id>'
+   export SUNEIRO_COMPUTER_BINARY="$PWD/target/debug/suneiro-computer"   # optional; default: the app's own executable with --suneiro-computer-mcp
+   # Chrome is the default driver. For the native helper instead:
+   # export SUNEIRO_COMPUTER_HELPER="$PWD/target/debug/suneiro-computer-helper"
+   # export SUNEIRO_COMPUTER_APP=com.apple.TextEdit
+   pnpm dev
+   ```
 
-## Verification and remaining release gates
+   `SUNEIRO_COMPUTER_SOCKET` overrides the Chrome socket path (use it only if your shell's `TMPDIR` differs from Chrome's and the agent reports no shared tab at the expected path) and `SUNEIRO_COMPUTER_RUNTIME_DIR` its base directory (tests only). Only the matching session gets the `suneiro-computer` server, on its next ACP connect. The server starts without a driver and connects on the first tool call.
 
-Deterministic checks:
+5. Ask the agent to observe, then act. Approve each request in the popup (badge `WAIT`) or the native alert.
+
+Disable by quitting and relaunching without the variables. Uninstall by removing the extension and the host manifest above.
+
+Standalone use (any MCP client): `suneiro-computer --chrome`, `--chrome-socket /abs/chrome.sock`, or `--native-helper /abs/helper --app <bundle id>`; `--native-host` (or a `chrome-extension://` first argument) runs the Chrome host. The desktop executable accepts the same after `--suneiro-computer-mcp`.
+
+## Tests
+
+No browser, Accessibility grant or model call is needed; CI runs these in `.github/workflows/computer-use.yml`.
 
 ```sh
 cargo test -p suneiro-core --lib computer_use
 cargo test -p suneiro-core --test computer_use
-pnpm --dir extensions/chrome test
-cargo test --workspace
-cargo clippy --workspace --all-targets
-pnpm typecheck
+(cd extensions/chrome && node --test *.test.mjs)
+swiftc -warnings-as-errors native/computer-use/main.swift -o /tmp/sncu && /tmp/sncu --self-test
 ```
 
-The Rust tests cover fail-closed registration, strict actions, bounded MCP/native frames, MCP discovery/dispatch, failure without replay, socket permissions, real native-host IPC, single-controller consumption and cleanup, including extension disconnect after an action was dispatched. The extension tests cover origin/action/installation policy and isolated DOM snapshots, protected fields, stale handles, mutation and single-action consumption, exact/once-only approval, Stop during approval and navigation revocation. Swift has offline geometry/single-request gating regression tests and a read-only permission check. Its dedicated reader exits immediately on pipe EOF, including while a native approval dialog is open.
+The Rust tests cover grant binding, the JSON-RPC surface (cancellation, malformed frames), the driver contract and the real native-host socket path with a fake extension; the extension tests cover origin/action policy, DOM snapshots, previews, approval expiry and revocation; the Swift self-test covers sanitising, the blocklist, geometry comparison and frame limits.
 
-Before production availability:
+## Before any public release
 
-- Human-operated Chrome and macOS fixture smoke: consent/denial, Stop during approval, stopped/disconnected process, target navigation, stale controls, focus preservation and consequential-action previews. Deterministic fake DOM tests are not real Chrome isolation proof.
-- Verify actual Claude/Codex/OpenCode adapter tool discovery and no-tool restricted/cloud sessions. Use deterministic ACP fixtures where possible; any inference smoke must explicitly discover/select an inexpensive model and never inherit an expensive default.
-- Desktop-managed per-chat consent/revoke/status, packaged/signed native helper and OS permission attribution; no developer environment variables or SQLite digging in the released UX. Approval controls belong to trusted app/extension UI, not model-generated content.
-- Native screenshot capture with explicit Screen Recording consent, pixel/logical coordinate transforms, target-bound capture and safe input fallback. Screenshots/global input are intentionally absent, so this is not full Empryo/Codex computer-use parity.
-- Chrome accessibility/DOM performance, trusted-event limitations, shadow DOM/iframes, file picker/auth/payment restrictions and optional screenshot driver. Never generalize a one-origin grant into all-tabs access silently.
-- Linux/Windows native drivers and host registration. MCP is portable; this MVP's OS integration is not universal yet.
-- No cloud execution, hosted browser sessions, background automation grants or external relay in this draft.
+- Desktop consent UI: per-chat enable/revoke/status instead of environment variables and SQLite lookups.
+- Signed, separately bundled helper with its own TCC identity; Chrome Web Store listing and in-app host registration.
+- Human smoke on real Chrome and macOS fixtures, and verified tool discovery in the Claude, Codex and OpenCode adapters (inexpensive models only).
+- Optional screenshots/coordinates with explicit Screen Recording consent; Linux and Windows drivers.
