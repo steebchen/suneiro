@@ -51,9 +51,9 @@ const view = {
   commands: [],
 };
 
-test("authorization URLs permit HTTPS and loopback only, with no embedded credentials", () => {
+test("browser URLs permit HTTPS and loopback only, with no embedded credentials", () => {
   for (const url of [
-    "https://identity.example/authorize?client_id=org_demo_app",
+    "https://cloud.example.com/_ploy/auth/forgot-password",
     "http://127.0.0.1:8787/auth",
     "http://[::1]:8787/auth",
   ])

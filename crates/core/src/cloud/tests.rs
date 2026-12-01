@@ -174,8 +174,6 @@ fn setup(endpoint: &str) -> Fixture {
             "cloud_config",
             &serde_json::to_string(&CloudConfig {
                 endpoint: endpoint.into(),
-                issuer: endpoint.into(),
-                client_id: "suneiro-desktop".into(),
             })
             .unwrap(),
         )
@@ -247,8 +245,6 @@ fn disabled_cloud_never_reads_vault() {
         http::client().unwrap(),
         CloudConfig {
             endpoint: String::new(),
-            issuer: String::new(),
-            client_id: "suneiro-desktop".into(),
         },
         vault.clone(),
     );
@@ -424,67 +420,82 @@ async fn questions_use_current_version_permissions_are_explicit_and_failures_do_
     cloud.detach();
     Ok(())
 }
+/// A Ploy Auth access token fixture: a JWT whose `exp` is `ttl` seconds away.
+fn access_token(name: &str, ttl: u64) -> String {
+    use base64::Engine;
+    let exp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs()
+        + ttl;
+    let claims = base64::engine::general_purpose::URL_SAFE_NO_PAD
+        .encode(json!({"sub": name, "exp": exp}).to_string());
+    format!("eyJhbGciOiJIUzI1NiJ9.{claims}.{name}")
+}
+fn ploy_session(access: &str, refresh: &str) -> Value {
+    json!({"accessToken": access, "accessExpiresAt": "2030-01-01T00:00:00.000Z", "refreshToken": refresh, "refreshExpiresAt": "2030-01-08T00:00:00.000Z"})
+}
 #[tokio::test]
-async fn native_pkce_and_serialized_rotating_refresh() -> Result<()> {
+async fn password_sign_in_and_serialized_rotating_refresh() -> Result<()> {
     let refreshes = Arc::new(AtomicUsize::new(0));
     let count = refreshes.clone();
-    let verifier = Arc::new(Mutex::new(String::new()));
-    let captured = verifier.clone();
-    let fixture=server(move|r|{
-        if r.path=="/oauth/native/token" {
-            let pairs:HashMap<String,String>=reqwest::Url::parse(&format!("http://fixture/?{}",r.raw_body)).unwrap().query_pairs().map(|(k,v)|(k.into_owned(),v.into_owned())).collect();
-            assert_eq!(pairs["client_id"],"org_fixture_suneiro");
-            if pairs["grant_type"]=="authorization_code" {assert_eq!(pairs["code"],"single-code");*captured.lock()=pairs["code_verifier"].clone();return Reply::ok(json!({"access_token":"a1","refresh_token":"r1","expires_in":1,"scope":"openid phantom"}));}
-            assert_eq!(pairs["refresh_token"],"r1");count.fetch_add(1,Ordering::SeqCst);return Reply::ok(json!({"access_token":"a2","refresh_token":"r2","expires_in":600,"scope":"openid phantom"}));
+    let (first, second) = (access_token("a1", 30), access_token("a2", 3600));
+    let (a1, a2) = (first.clone(), second.clone());
+    let fixture = server(move |r| {
+        if r.path == "/_ploy/auth/signin" {
+            assert_eq!(r.body["email"], "ada@example.com");
+            assert_eq!(r.body["password"], "correct horse battery");
+            assert_eq!(r.body["transport"], "token");
+            assert!(!r.headers.contains_key("origin"), "token transport is refused with an Origin header");
+            return Reply::ok(json!({"user": {"id": "user-1", "email": "ada@example.com", "emailVerified": true}, "session": ploy_session(&a1, "r1")}));
         }
-        if r.path=="/oauth/native/userinfo" {return Reply::ok(json!({"sub":"subject","aud":"org_fixture_suneiro","client_id":"org_fixture_suneiro","scope":"openid phantom"}));}
+        if r.path == "/_ploy/auth/token" {
+            assert_eq!(r.body["grant_type"], "refresh_token");
+            assert_eq!(r.body["refresh_token"], "r1");
+            count.fetch_add(1, Ordering::SeqCst);
+            return Reply::ok(json!({"session": ploy_session(&a2, "r2")}));
+        }
+        if r.path == "/_ploy/auth/token/revoke" {
+            assert_eq!(r.body["token"], "r2");
+            return Reply::ok(json!({"success": true}));
+        }
         Reply::error(404)
-    }).await;
+    })
+    .await;
     let vault = Arc::new(Vault::default());
     let auth = Arc::new(auth::Auth::new(
         http::client()?,
         CloudConfig {
             endpoint: fixture.endpoint.clone(),
-            issuer: fixture.endpoint.clone(),
-            client_id: "org_fixture_suneiro".into(),
         },
         vault.clone(),
     ));
-    let (done, completed) = tokio::sync::oneshot::channel();
-    let done = Mutex::new(Some(done));
-    let authorize = auth
-        .sign_in(move |r| {
-            if let Some(tx) = done.lock().take() {
-                let _ = tx.send(r);
-            }
-        })
+    auth.sign_in(" ada@example.com ", "correct horse battery")
         .await?;
-    let authorize = reqwest::Url::parse(&authorize)?;
-    let query: HashMap<String, String> = authorize
-        .query_pairs()
-        .map(|(k, v)| (k.into_owned(), v.into_owned()))
-        .collect();
-    assert_eq!(query["code_challenge_method"], "S256");
-    assert_eq!(query["response_type"], "code");
-    let callback = format!(
-        "{}?state={}&code=single-code",
-        query["redirect_uri"], query["state"]
+    assert!(auth.account().connected);
+    assert_eq!(auth.account().subject.as_deref(), Some("ada@example.com"));
+    let stored = vault.values.lock().values().next().unwrap().clone();
+    assert!(
+        !stored.contains("correct horse battery"),
+        "passwords never enter the vault"
     );
-    let response = http::client()?.get(callback).send().await?;
-    assert!(response.status().is_success());
-    tokio::time::timeout(Duration::from_secs(5), completed).await???;
-    assert_eq!(auth::digest(&verifier.lock()), query["code_challenge"]);
-    assert!(!authorize.as_str().contains(verifier.lock().as_str()));
     let (a, b) = tokio::join!(auth.token(), auth.token());
-    assert_eq!(a?, "a2");
-    assert_eq!(b?, "a2");
+    assert_eq!(a?, second);
+    assert_eq!(b?, second);
     assert_eq!(refreshes.load(Ordering::SeqCst), 1);
     let stored = vault.values.lock().values().next().unwrap().clone();
     assert!(stored.contains("r2"));
-    assert!(!stored.contains("r1"));
+    assert!(!stored.contains("\"r1\""));
+    assert_ne!(first, second);
     auth.sign_out()?;
     assert!(vault.values.lock().is_empty());
     assert!(!auth.account().connected);
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(fixture
+        .requests
+        .lock()
+        .iter()
+        .any(|r| r.path == "/_ploy/auth/token/revoke"));
     Ok(())
 }
 #[tokio::test]
@@ -492,7 +503,7 @@ async fn lost_refresh_ack_is_consumed_once_even_after_restart() -> Result<()> {
     let refreshes = Arc::new(AtomicUsize::new(0));
     let count = refreshes.clone();
     let fixture = server(move |r| {
-        if r.path == "/oauth/native/token" {
+        if r.path == "/_ploy/auth/token" {
             count.fetch_add(1, Ordering::SeqCst);
             return Reply {
                 status: 200,
@@ -505,14 +516,9 @@ async fn lost_refresh_ack_is_consumed_once_even_after_restart() -> Result<()> {
     .await;
     let config = CloudConfig {
         endpoint: fixture.endpoint.clone(),
-        issuer: fixture.endpoint.clone(),
-        client_id: "suneiro-desktop".into(),
     };
     let vault = Arc::new(Vault::default());
-    let namespace = auth::digest(&format!(
-        "{}\n{}\n{}",
-        config.endpoint, config.issuer, config.client_id
-    ));
+    let namespace = auth::digest(&format!("ploy-auth\n{}", config.endpoint));
     vault.save(&namespace,&json!({"access":"expired-access","refresh":"single-use-refresh","expires":0,"subject":"subject"}).to_string())?;
     let auth = auth::Auth::new(http::client()?, config.clone(), vault.clone());
     assert!(auth.token().await.is_err());
@@ -530,51 +536,64 @@ async fn lost_refresh_ack_is_consumed_once_even_after_restart() -> Result<()> {
     Ok(())
 }
 #[tokio::test]
-async fn invalid_native_audience_never_enters_vault() -> Result<()> {
-    let fixture=server(|r|{
-        if r.path=="/oauth/native/token" {return Reply::ok(json!({"access_token":"wrong-audience-token","refresh_token":"wrong-audience-refresh","expires_in":600,"scope":"phantom"}));}
-        if r.path=="/oauth/native/userinfo" {return Reply::ok(json!({"sub":"subject","aud":"platform-cli","client_id":"suneiro-desktop","scope":"phantom"}));}
-        Reply::error(404)
-    }).await;
+async fn refused_or_malformed_sign_in_never_enters_vault() -> Result<()> {
+    let fixture = server(|r| {
+        if r.path != "/_ploy/auth/signin" {
+            return Reply::error(404);
+        }
+        match r.body["email"].as_str().unwrap_or("") {
+            "wrong@example.com" => Reply {
+                status: 401,
+                body: json!({"error": "Invalid credentials", "code": "invalid_credentials"}),
+                drop: false,
+            },
+            "new@example.com" => Reply {
+                status: 403,
+                body: json!({"error": "Verify", "code": "email_not_verified"}),
+                drop: false,
+            },
+            "nosession@example.com" => {
+                Reply::ok(json!({"user": {"id": "user-1", "email": "nosession@example.com"}}))
+            }
+            _ => Reply::ok(
+                json!({"user": {"id": "user-1"}, "session": ploy_session("not-a-jwt", "r1")}),
+            ),
+        }
+    })
+    .await;
     let vault = Arc::new(Vault::default());
-    let auth = Arc::new(auth::Auth::new(
+    let auth = auth::Auth::new(
         http::client()?,
         CloudConfig {
             endpoint: fixture.endpoint.clone(),
-            issuer: fixture.endpoint.clone(),
-            client_id: "suneiro-desktop".into(),
         },
         vault.clone(),
-    ));
-    let (done, completed) = tokio::sync::oneshot::channel();
-    let done = Mutex::new(Some(done));
-    let authorize = auth
-        .sign_in(move |r| {
-            if let Some(done) = done.lock().take() {
-                let _ = done.send(r);
-            }
-        })
-        .await?;
-    let url = reqwest::Url::parse(&authorize)?;
-    let pairs: HashMap<String, String> = url
-        .query_pairs()
-        .map(|(k, v)| (k.into_owned(), v.into_owned()))
-        .collect();
-    http::client()?
-        .get(format!(
-            "{}?state={}&code=fixture",
-            pairs["redirect_uri"], pairs["state"]
-        ))
-        .send()
-        .await?;
-    let result = tokio::time::timeout(Duration::from_secs(5), completed).await??;
-    assert!(result.is_err());
+    );
+    let wrong = auth
+        .sign_in("wrong@example.com", "pw")
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(wrong.contains("Wrong email or password"), "{wrong}");
+    let unverified = auth
+        .sign_in("new@example.com", "pw")
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(unverified.contains("Verify your email"), "{unverified}");
+    assert!(auth.sign_in("nosession@example.com", "pw").await.is_err());
+    assert!(auth.sign_in("bad-token@example.com", "pw").await.is_err());
+    assert!(auth.sign_in("not-an-email", "pw").await.is_err());
+    assert!(auth.sign_in("ada@example.com", "").await.is_err());
+    assert_eq!(
+        fixture.requests.lock().len(),
+        4,
+        "invalid input never reaches the server"
+    );
     assert!(vault.values.lock().is_empty());
     assert!(!auth.account().connected);
-    assert!(auth.account().error.is_some());
     Ok(())
 }
-
 #[tokio::test]
 async fn accepted_prompt_is_successful_even_when_event_reader_goes_offline() -> Result<()> {
     let id = uuid::Uuid::new_v4().to_string();
@@ -817,10 +836,7 @@ async fn offline_restart_materializes_cached_question_before_first_network_failu
     assert!(!fixture.requests.lock().iter().any(|r| r.method != "GET"));
     let config = restored.config();
     let other_vault = Arc::new(Vault::default());
-    let namespace = auth::digest(&format!(
-        "{}\n{}\n{}",
-        config.endpoint, config.issuer, config.client_id
-    ));
+    let namespace = auth::digest(&format!("ploy-auth\n{}", config.endpoint));
     other_vault.save(&namespace,&json!({"access":"other-account-key","refresh":null,"expires":u64::MAX,"subject":"different-account"}).to_string())?;
     let rejected = Arc::new(Mutex::new(Vec::new()));
     let denied = rejected.clone();
@@ -1573,18 +1589,10 @@ fn deployment_defaults_never_opt_in_or_read_vault_without_consent() -> Result<()
     assert_eq!(vault.reads.load(Ordering::SeqCst), 0);
     assert!(!cloud.account().connected);
     assert!(store.setting("cloud_auth_namespace")?.is_none());
-    for id in ["suneiro-desktop", "org_123_suneiro", &"x".repeat(128)] {
-        auth::validate_client_id(id)?;
-    }
-    for id in [
-        "",
-        "native client",
-        "org/foo",
-        "client.dot",
-        &"x".repeat(129),
-    ] {
-        assert!(auth::validate_client_id(id).is_err(), "{id}");
-    }
+    assert_eq!(
+        cloud.config().endpoint,
+        crate::cloud::DEFAULT_CLOUD_ENDPOINT
+    );
     Ok(())
 }
 
@@ -1661,10 +1669,7 @@ async fn public_repository_registration_requires_native_consent_and_never_expand
     assert!(!fixture.requests.lock().iter().any(|r| r.method == "POST"));
     let config = cloud.config();
     let vault = Arc::new(Vault::default());
-    let namespace = auth::digest(&format!(
-        "{}\n{}\n{}",
-        config.endpoint, config.issuer, config.client_id
-    ));
+    let namespace = auth::digest(&format!("ploy-auth\n{}", config.endpoint));
     vault.save(&namespace,&json!({"access":"native-access","refresh":"native-refresh","expires":u64::MAX,"subject":"native-user"}).to_string())?;
     let native = Cloud::with_vault(
         store.clone(),
@@ -1716,79 +1721,94 @@ async fn public_repository_registration_requires_native_consent_and_never_expand
     Ok(())
 }
 #[tokio::test]
-async fn native_sign_in_discovers_registered_client_and_requests_only_safe_advertised_scopes(
-) -> Result<()> {
-    let issuer = Arc::new(Mutex::new(String::new()));
-    let origin = issuer.clone();
-    let forms = Arc::new(Mutex::new(Vec::<String>::new()));
-    let captured = forms.clone();
-    let fixture=server(move|r|{
-        if r.path=="/.well-known/phantom" {assert!(!r.headers.contains_key("authorization"));return Reply::ok(json!({"schemaVersion":1,"authentication":{"mode":"bearer","native":{"issuer":origin.lock().clone(),"clientId":"org_fixture_suneiro","audience":"org_fixture_suneiro","scopes":["phantom","platform:admin"],"callbackPath":"/callback"}}}));}
-        if r.path=="/oauth/native/token" {captured.lock().push(r.raw_body.clone());return Reply::ok(json!({"access_token":"discovered-access","refresh_token":"discovered-refresh","expires_in":600,"scope":"phantom"}));}
-        if r.path=="/oauth/native/userinfo" {return Reply::ok(json!({"sub":"native-user","aud":"org_fixture_suneiro","client_id":"org_fixture_suneiro","scope":"phantom"}));}
-        if r.path=="/v1/capabilities" {return Reply::ok(capabilities());}
-        if r.path=="/v1/tasks?limit=100" {return Reply::ok(json!({"tasks":[]}));}Reply::error(404)
-    }).await;
-    *issuer.lock() = fixture.endpoint.clone();
-    let (_dir, store, cloud, vault, _) = setup(&fixture.endpoint);
-    let mut config = cloud.config();
-    config.issuer.clear();
-    cloud.save_config(&config)?;
-    cloud.bootstrap().await?;
-    let reads = vault.reads.load(Ordering::SeqCst);
-    drop(cloud);
-    let cloud = Cloud::with_vault(
-        store.clone(),
-        Emitter {
-            store: store.clone(),
-            sink: Arc::new(|_| {}),
-        },
-        Admissions::default(),
-        vault.clone(),
-    )?;
-    assert_eq!(
-        vault.reads.load(Ordering::SeqCst),
-        reads,
-        "public discovery must not opt a local-only user into OS credential access on restart"
-    );
-    let authorize = reqwest::Url::parse(&cloud.sign_in().await?)?;
-    let parameters: HashMap<String, String> = authorize
-        .query_pairs()
-        .map(|(k, v)| (k.into_owned(), v.into_owned()))
-        .collect();
-    assert_eq!(parameters["client_id"], "org_fixture_suneiro");
-    assert_eq!(parameters["scope"], "phantom");
-    http::client()?
-        .get(format!(
-            "{}?state={}&code=fixture-code",
-            parameters["redirect_uri"], parameters["state"]
-        ))
-        .send()
-        .await?;
-    tokio::time::timeout(Duration::from_secs(3), async {
-        loop {
-            if cloud.account().connected {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(20)).await;
+async fn sign_up_needs_ploy_auth_discovery_and_email_verification_before_sign_in() -> Result<()> {
+    let verified = Arc::new(AtomicUsize::new(0));
+    let state = verified.clone();
+    let access = access_token("account-access", 3600);
+    let token = access.clone();
+    let fixture = server(move |r| {
+        if r.path == "/.well-known/phantom" {
+            assert!(!r.headers.contains_key("authorization"));
+            return Reply::ok(json!({"schemaVersion":1,"authentication":{"mode":"bearer","ployAuth":{"path":"/_ploy/auth","signup":true}}}));
         }
+        if r.path == "/_ploy/auth/signup" {
+            assert_eq!(r.body["email"], "new@example.com");
+            assert!(r.body.get("transport").is_none());
+            return Reply::ok(json!({"user":{"id":"user-new","email":"new@example.com","emailVerified":false},"emailVerificationRequired":true}));
+        }
+        if r.path == "/_ploy/auth/email/verify/request" {
+            return Reply::ok(json!({"success": true}));
+        }
+        if r.path == "/_ploy/auth/signin" {
+            if state.load(Ordering::SeqCst) == 0 {
+                return Reply { status: 403, body: json!({"code":"email_not_verified"}), drop: false };
+            }
+            return Reply::ok(json!({"user":{"id":"user-new","email":"new@example.com","emailVerified":true},"session":ploy_session(&token,"account-refresh")}));
+        }
+        if r.path == "/v1/capabilities" {
+            return Reply::ok(capabilities());
+        }
+        if r.path == "/v1/tasks?limit=100" {
+            return Reply::ok(json!({"tasks":[]}));
+        }
+        Reply::error(404)
     })
-    .await?;
-    assert_eq!(cloud.config().issuer, fixture.endpoint);
-    assert_eq!(cloud.config().client_id, "org_fixture_suneiro");
-    assert!(forms.lock()[0].contains("client_id=org_fixture_suneiro"));
+    .await;
+    let (_dir, store, cloud, vault, _) = setup(&fixture.endpoint);
+    cloud.bootstrap().await?;
+    assert_eq!(
+        cloud.sign_up("new@example.com", "a long password").await?,
+        auth::SignUp::VerifyEmail
+    );
+    assert!(!cloud.account().connected);
+    cloud.resend_verification("new@example.com").await?;
+    let early = cloud
+        .sign_in("new@example.com", "a long password")
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(early.contains("Verify your email"), "{early}");
+    verified.store(1, Ordering::SeqCst);
+    let account = cloud.sign_in("new@example.com", "a long password").await?;
+    assert!(account.connected);
+    assert_eq!(account.subject.as_deref(), Some("new@example.com"));
+    assert_eq!(
+        cloud.account_page("/forgot-password")?,
+        format!("{}/_ploy/auth/forgot-password", fixture.endpoint)
+    );
     let settings: String =
         store
             .conn
             .lock()
             .query_row("SELECT group_concat(value) FROM settings", [], |r| r.get(0))?;
-    assert!(!settings.contains("discovered-access") && !settings.contains("discovered-refresh"));
+    assert!(!settings.contains("account-refresh") && !settings.contains(&access));
+    assert!(!settings.contains("a long password"));
     assert!(vault
         .values
         .lock()
         .values()
-        .any(|v| v.contains("discovered-refresh")));
+        .any(|v| v.contains("account-refresh")));
     cloud.sign_out()?;
+    Ok(())
+}
+#[tokio::test]
+async fn deployments_without_ploy_auth_are_refused_before_any_password_is_sent() -> Result<()> {
+    let fixture = server(|r| {
+        if r.path == "/.well-known/phantom" {
+            return Reply::ok(json!({"schemaVersion":1,"authentication":{"mode":"bearer"}}));
+        }
+        Reply::error(404)
+    })
+    .await;
+    let (_dir, _store, cloud, vault, _) = setup(&fixture.endpoint);
+    assert!(cloud.sign_in("ada@example.com", "pw").await.is_err());
+    assert!(cloud.sign_up("ada@example.com", "pw").await.is_err());
+    assert!(fixture
+        .requests
+        .lock()
+        .iter()
+        .all(|r| r.path == "/.well-known/phantom"));
+    assert!(vault.values.lock().is_empty());
     Ok(())
 }
 #[tokio::test]
@@ -1820,10 +1840,7 @@ async fn native_repository_consent_is_explicit_ticket_redacted_and_publish_separ
         .is_err());
     let config = manual.config();
     let vault = Arc::new(Vault::default());
-    let namespace = auth::digest(&format!(
-        "{}\n{}\n{}",
-        config.endpoint, config.issuer, config.client_id
-    ));
+    let namespace = auth::digest(&format!("ploy-auth\n{}", config.endpoint));
     vault.save(&namespace,&json!({"access":"native-broker-access","refresh":"native-broker-refresh","expires":u64::MAX,"subject":"native-owner"}).to_string())?;
     let events = Arc::new(Mutex::new(Vec::new()));
     let out = events.clone();
@@ -1935,10 +1952,7 @@ async fn lost_repository_consent_ack_never_replays_after_restart() -> Result<()>
     let config = cloud.config();
     drop(cloud);
     let vault = Arc::new(Vault::default());
-    let namespace = auth::digest(&format!(
-        "{}\n{}\n{}",
-        config.endpoint, config.issuer, config.client_id
-    ));
+    let namespace = auth::digest(&format!("ploy-auth\n{}", config.endpoint));
     vault.save(&namespace,&json!({"access":"native-access","refresh":"native-refresh","expires":u64::MAX,"subject":"native-owner"}).to_string())?;
     let cloud = Cloud::with_vault(
         store.clone(),
@@ -1997,10 +2011,7 @@ async fn repository_authority_comes_from_server_native_owner_not_local_refresh_o
     let config = initial.config();
     drop(initial);
     let vault = Arc::new(Vault::default());
-    let namespace = auth::digest(&format!(
-        "{}\n{}\n{}",
-        config.endpoint, config.issuer, config.client_id
-    ));
+    let namespace = auth::digest(&format!("ploy-auth\n{}", config.endpoint));
     vault.save(&namespace,&json!({"access":"native-looking-service-key","refresh":"locally-present-refresh","expires":u64::MAX,"subject":"claimed-native"}).to_string())?;
     let cloud = Cloud::with_vault(
         store.clone(),
@@ -2355,7 +2366,7 @@ async fn cloud_draft_rechecks_catalog_await_races_and_connect_emits_current_fami
     let fixture=server(move|r|{
   if r.path=="/v1/capabilities" {if let Some(cloud)=target.lock().upgrade(){match action.swap(0,Ordering::SeqCst){
    1=>{cloud.store.cloud_command("workspace","create",&json!({"prompt":"racing first admission"})).unwrap();},
-   2=>{let mut config=cloud.config();config.client_id="changed-registration".into();cloud.auth.change_config(config);},
+   2=>{let mut config=cloud.config();config.endpoint="http://127.0.0.1:9".into();cloud.auth.change_config(config);},
    3=>{let session=cloud.store.session("admission-race").unwrap();let workspace=cloud.store.workspace(&session.workspace_id).unwrap();*admitted.lock()=Some(cloud.admissions.admit(&cloud.store,&session.id,&workspace.repo_id).unwrap());},
    4=>{cloud.store.conn.lock().execute("UPDATE sessions SET agent_id='claude',model='claude-haiku-cheap-fixture',effort=NULL WHERE id='connect-race'",[]).unwrap();let session=cloud.store.session("connect-race").unwrap();cloud.emitter.emit_remote(Event::SessionChanged{session});},_=>{}
   }}return Reply::ok(draft_capabilities());}

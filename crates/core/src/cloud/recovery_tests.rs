@@ -448,7 +448,7 @@ async fn recovery_stale_scope_pending_questions_and_false_capability_never_provi
         [format!("review_session:{}", session.id)],
     )?;
     let mut other = cloud.config();
-    other.client_id = "different-native-client".into();
+    other.endpoint = "http://127.0.0.1:9".into();
     cloud.save_config(&other)?;
     assert!(cloud.recovery_preview(&workspace.id).await.is_err());
     assert!(!fixture.requests.lock().iter().any(|r| r.method == "POST"));

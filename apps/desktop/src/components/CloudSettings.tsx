@@ -50,7 +50,7 @@ export function TaskLocationPicker({
 export function CloudConnectionHint() {
   return (
     <p className="text-xs text-muted">
-      Connect your Phantom account in{" "}
+      Sign in to Suneiro Cloud in{" "}
       <button
         type="button"
         className="underline hover:text-fg"
@@ -151,7 +151,10 @@ export function CloudSettings() {
   const [key, setKey] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [waiting, setWaiting] = useState(false);
+  const [mode, setMode] = useState<"signIn" | "signUp">("signIn");
+  const [email, setEmail] = useState("");
+  const [password, setPassword] = useState("");
+  const [verifying, setVerifying] = useState<string | null>(null);
   useEffect(() => {
     let live = true;
     void api.cloudConfig().then(
@@ -167,9 +170,6 @@ export function CloudSettings() {
       live = false;
     };
   }, []);
-  useEffect(() => {
-    if (account?.connected) setWaiting(false);
-  }, [account?.connected]);
   const run = async (action: () => Promise<unknown>) => {
     setBusy(true);
     setError(null);
@@ -189,26 +189,44 @@ export function CloudSettings() {
     setDirty(false);
     await actions.refreshCloudAccount();
   };
+  const signedIn = async () => {
+    setPassword("");
+    setVerifying(null);
+    await actions.refreshCloudAccount();
+    await actions.loadCloudCatalogs();
+  };
+  const submit = () =>
+    void run(async () => {
+      await save();
+      if (mode === "signUp") {
+        const next = await api.cloudSignUp(email, password);
+        if (next === "verifyEmail") {
+          setVerifying(email.trim());
+          setMode("signIn");
+          return;
+        }
+      } else {
+        await api.cloudSignIn(email, password);
+      }
+      await signedIn();
+    });
   const configured = !!config?.endpoint;
   const input =
     "selectable w-full rounded-md border border-border bg-bg px-2.5 py-1.5 text-xs outline-none focus:border-accent";
   return (
     <div className="space-y-3 text-xs">
       <p className="text-muted">
-        Optional Phantom cloud tasks use your Ploy account. Local agents keep
-        using their own CLI logins; nothing is uploaded implicitly.
+        Optional cloud tasks run on Suneiro Cloud with your Suneiro account.
+        Local agents keep using their own CLI logins; nothing is uploaded
+        implicitly.
       </p>
       <div role="status" className="flex flex-wrap items-center gap-2">
         <Cloud size={14} />
         <span>
-          {account?.connected
-            ? "Connected"
-            : waiting
-              ? "Waiting for browser sign-in…"
-              : "Not connected"}
+          {account?.connected ? "Signed in" : "Not signed in"}
           {account?.connected && account.subject ? " · " + account.subject : ""}
         </span>
-        {account?.connected ? (
+        {account?.connected && (
           <>
             <button
               disabled={busy}
@@ -228,25 +246,9 @@ export function CloudSettings() {
               }
               className="rounded border border-border px-2 py-1 hover:bg-hover"
             >
-              Disconnect
+              Sign out
             </button>
           </>
-        ) : (
-          <button
-            disabled={busy || !configured}
-            onClick={() =>
-              void run(async () => {
-                await save();
-                const url = await api.cloudSignIn();
-                setConfig(await api.cloudConfig());
-                await openCloudBrowser(url);
-                setWaiting(true);
-              })
-            }
-            className="ml-auto rounded-md bg-accent px-3 py-1.5 text-accent-fg disabled:opacity-50"
-          >
-            {waiting ? "Open sign-in again" : "Sign in with browser"}
-          </button>
         )}
         {busy && <Loader2 size={12} className="animate-spin" />}
       </div>
@@ -255,9 +257,98 @@ export function CloudSettings() {
       )}
       {config && !configured && (
         <p className="text-muted">
-          Cloud browser sign-in is not configured in this build. Local tasks
-          remain available.
+          Suneiro Cloud is not configured in this build. Local tasks remain
+          available.
         </p>
+      )}
+      {configured && !account?.connected && (
+        <form
+          className="space-y-2"
+          onSubmit={(e) => {
+            e.preventDefault();
+            submit();
+          }}
+        >
+          {verifying && (
+            <p role="status" className="selectable rounded-md bg-hover px-2.5 py-2">
+              We sent a verification link to {verifying}. Open it, then sign in
+              below.{" "}
+              <button
+                type="button"
+                disabled={busy}
+                className="underline hover:text-fg"
+                onClick={() =>
+                  void run(async () => {
+                    await api.cloudResendVerification(verifying);
+                    toast("Verification email sent", "info");
+                  })
+                }
+              >
+                Send it again
+              </button>
+            </p>
+          )}
+          <div className="grid gap-2 sm:grid-cols-2">
+            <input
+              aria-label="Email"
+              type="email"
+              autoComplete="email"
+              placeholder="Email"
+              value={email}
+              onChange={(e) => setEmail(e.target.value)}
+              disabled={busy}
+              className={input}
+              required
+            />
+            <input
+              aria-label="Password"
+              type="password"
+              autoComplete={mode === "signUp" ? "new-password" : "current-password"}
+              placeholder={mode === "signUp" ? "Choose a password" : "Password"}
+              value={password}
+              onChange={(e) => setPassword(e.target.value)}
+              disabled={busy}
+              className={input}
+              required
+            />
+          </div>
+          <div className="flex flex-wrap items-center gap-3">
+            <button
+              disabled={busy || !email.trim() || !password}
+              className="rounded-md bg-accent px-3 py-1.5 text-accent-fg disabled:opacity-50"
+            >
+              {mode === "signUp" ? "Create account" : "Sign in"}
+            </button>
+            <button
+              type="button"
+              disabled={busy}
+              className="text-muted underline hover:text-fg"
+              onClick={() => {
+                setMode(mode === "signUp" ? "signIn" : "signUp");
+                setError(null);
+              }}
+            >
+              {mode === "signUp"
+                ? "I already have an account"
+                : "Create an account"}
+            </button>
+            {mode === "signIn" && (
+              <button
+                type="button"
+                disabled={busy}
+                className="text-muted underline hover:text-fg"
+                onClick={() =>
+                  void run(async () => {
+                    await save();
+                    await openCloudBrowser(await api.cloudForgotPasswordUrl());
+                  })
+                }
+              >
+                Forgot password?
+              </button>
+            )}
+          </div>
+        </form>
       )}
       {(error || account?.error) && (
         <p role="alert" className="selectable text-danger">
@@ -271,41 +362,26 @@ export function CloudSettings() {
           <summary className="cursor-pointer text-muted">
             Advanced connection settings
           </summary>
-          <button type="button" disabled={busy || !config.endpoint || dirty} onClick={() => void run(async () => { setConfig(await api.cloudBootstrap()); await actions.refreshCloudAccount(); })} className="mt-2 rounded border border-border px-2 py-1 hover:bg-hover disabled:opacity-50">Discover registered native sign-in</button>
           <p className="my-2 text-muted">
-            Use the deployment defaults unless you intentionally connect to
-            another Phantom service.
+            Use the default unless you intentionally connect to another
+            Suneiro Cloud deployment.
           </p>
-          <div className="grid gap-3 sm:grid-cols-2">
-            {(
-              [
-                ["endpoint", "Phantom endpoint"],
-                ["issuer", "Sign-in issuer"],
-                ["clientId", "OAuth client ID"],
-              ] as const
-            ).map(([id, label]) => (
-              <label key={id} className="space-y-1">
-                <span className="text-muted">{label}</span>
-                <input
-                  aria-label={label}
-                  className={input}
-                  value={config[id]}
-                  disabled={busy}
-                  onChange={(e) => {
-                    setConfig({ ...config, [id]: e.target.value });
-                    setDirty(true);
-                  }}
-                  placeholder={
-                    id === "clientId"
-                      ? "Registered native client ID"
-                      : "https://…"
-                  }
-                  autoComplete="off"
-                  spellCheck={false}
-                />
-              </label>
-            ))}
-          </div>
+          <label className="block space-y-1">
+            <span className="text-muted">Cloud endpoint</span>
+            <input
+              aria-label="Cloud endpoint"
+              className={input}
+              value={config.endpoint}
+              disabled={busy}
+              onChange={(e) => {
+                setConfig({ ...config, endpoint: e.target.value });
+                setDirty(true);
+              }}
+              placeholder="https://…"
+              autoComplete="off"
+              spellCheck={false}
+            />
+          </label>
           <button
             disabled={busy || !dirty}
             onClick={() =>

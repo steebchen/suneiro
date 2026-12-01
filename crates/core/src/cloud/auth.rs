@@ -1,19 +1,18 @@
-//! Native public-client OAuth. Secrets never enter the database or frontend.
+//! Suneiro Cloud accounts: email and password through the deployment's own
+//! Ploy Auth (`/_ploy/auth`). Secrets never enter the database or frontend.
 use super::{CloudAccount, CloudConfig};
 use anyhow::{bail, Context, Result};
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use parking_lot::Mutex;
-use rand::{rngs::OsRng, RngCore};
 use reqwest::{Client, Url};
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::sync::{
     atomic::{AtomicU64, Ordering},
     Arc,
 };
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 pub trait TokenVault: Send + Sync {
     fn load(&self, key: &str) -> Result<Option<String>>;
@@ -49,6 +48,18 @@ struct Credential {
     refresh: Option<String>,
     expires: u64,
     subject: String,
+    #[serde(default)]
+    email: Option<String>,
+}
+
+/// What a sign-up needs next.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SignUp {
+    /// Ploy Auth sent a verification email; sign in after following its link.
+    VerifyEmail,
+    /// The account is ready and signed in.
+    SignedIn,
 }
 
 pub struct Auth {
@@ -58,7 +69,6 @@ pub struct Auth {
     vault: Arc<dyn TokenVault>,
     gate: tokio::sync::Mutex<()>,
     generation: AtomicU64,
-    scopes: Mutex<String>,
     error: Mutex<Option<String>>,
 }
 
@@ -81,17 +91,6 @@ pub fn validate_url(value: &str) -> Result<Url> {
     Ok(url)
 }
 
-pub fn validate_client_id(value: &str) -> Result<()> {
-    if value.is_empty()
-        || value.len() > 128
-        || !value
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
-    {
-        bail!("Invalid native OAuth client ID");
-    }
-    Ok(())
-}
 pub fn digest(value: &str) -> String {
     URL_SAFE_NO_PAD.encode(Sha256::digest(value.as_bytes()))
 }
@@ -99,10 +98,7 @@ pub(super) fn namespace(config: &CloudConfig) -> String {
     key(config)
 }
 fn key(config: &CloudConfig) -> String {
-    digest(&format!(
-        "{}\n{}\n{}",
-        config.endpoint, config.issuer, config.client_id
-    ))
+    digest(&format!("ploy-auth\n{}", config.endpoint))
 }
 fn seconds() -> u64 {
     SystemTime::now()
@@ -110,10 +106,65 @@ fn seconds() -> u64 {
         .unwrap_or_default()
         .as_secs()
 }
-fn random() -> String {
-    let mut b = [0u8; 32];
-    OsRng.fill_bytes(&mut b);
-    URL_SAFE_NO_PAD.encode(b)
+/// The deployment's Ploy Auth URL for `path`, e.g. `/signin`.
+pub fn auth_url(config: &CloudConfig, path: &str) -> Result<String> {
+    validate_url(&config.endpoint)?;
+    Ok(format!(
+        "{}/_ploy/auth{path}",
+        config.endpoint.trim_end_matches('/')
+    ))
+}
+/// Expiry of a Ploy Auth access token. It is a JWT; only `exp` is read, the
+/// server checks the signature and the session on every request.
+fn token_expiry(token: &str) -> Option<u64> {
+    let mut parts = token.split('.');
+    let (_, payload, _) = (parts.next()?, parts.next()?, parts.next()?);
+    if parts.next().is_some() {
+        return None;
+    }
+    let claims: Value = serde_json::from_slice(&URL_SAFE_NO_PAD.decode(payload).ok()?).ok()?;
+    claims["exp"].as_u64().filter(|exp| *exp > seconds())
+}
+fn validate_email(email: &str) -> Result<String> {
+    let email = email.trim();
+    if email.len() < 3
+        || email.len() > 320
+        || !email.contains('@')
+        || email.contains(char::is_whitespace)
+    {
+        bail!("Enter a valid email address");
+    }
+    Ok(email.to_owned())
+}
+fn validate_password(password: &str) -> Result<()> {
+    if password.is_empty() || password.len() > 1024 {
+        bail!("Enter your password");
+    }
+    Ok(())
+}
+/// A user-facing message for a refused Ploy Auth request.
+async fn refusal(response: reqwest::Response) -> anyhow::Error {
+    let status = response.status().as_u16();
+    let body = super::http::read_json(response)
+        .await
+        .unwrap_or(Value::Null);
+    let code = body["code"].as_str().unwrap_or("");
+    let message = match code {
+        "invalid_credentials" => "Wrong email or password.".to_owned(),
+        "email_not_verified" => {
+            "Verify your email address first: open the link in the email we sent you, then sign in."
+                .to_owned()
+        }
+        "user_exists" => "An account with this email already exists. Sign in instead.".to_owned(),
+        "signups_disabled" => "Sign-ups are closed right now.".to_owned(),
+        "rate_limited" => "Too many attempts. Wait a minute and try again.".to_owned(),
+        _ => body["message"]
+            .as_str()
+            .filter(|m| !m.is_empty() && m.len() <= 300)
+            .map(str::to_owned)
+            .unwrap_or_else(|| format!("Suneiro Cloud refused the request (HTTP {status})")),
+    };
+    anyhow::anyhow!(message)
 }
 
 impl Auth {
@@ -142,9 +193,7 @@ impl Auth {
             Ok(c) => (c, None),
             Err(_) => (
                 None,
-                Some(
-                    "Cloud credentials unavailable; reconnect using the OS credential store".into(),
-                ),
+                Some("Cloud credentials unavailable; sign in again".into()),
             ),
         };
         Self {
@@ -154,7 +203,6 @@ impl Auth {
             vault,
             gate: tokio::sync::Mutex::new(()),
             generation: AtomicU64::new(0),
-            scopes: Mutex::new("openid profile email phantom".into()),
             error: Mutex::new(error),
         }
     }
@@ -168,22 +216,12 @@ impl Auth {
             configured: !config.endpoint.is_empty(),
             connected: credential.is_some(),
             endpoint: config.endpoint,
-            subject: credential.as_ref().map(|c| c.subject.clone()),
+            subject: credential
+                .as_ref()
+                .map(|c| c.email.clone().unwrap_or_else(|| c.subject.clone())),
             error: self.error.lock().clone(),
         }
     }
-    pub(super) fn set_scopes(&self, advertised: &[String]) -> Result<()> {
-        if !advertised.iter().any(|scope| scope == "phantom") {
-            bail!("Native client registration lacks phantom scope");
-        }
-        let requested: Vec<_> = ["openid", "profile", "email", "phantom"]
-            .into_iter()
-            .filter(|scope| advertised.iter().any(|allowed| allowed == scope))
-            .collect();
-        *self.scopes.lock() = requested.join(" ");
-        Ok(())
-    }
-
     pub fn fingerprint(&self) -> Result<String> {
         let subject = self
             .credential
@@ -198,7 +236,6 @@ impl Auth {
         *self.config.lock() = config;
         *self.credential.lock() = None;
         *self.error.lock() = None;
-        *self.scopes.lock() = "openid profile email phantom".into();
     }
     fn commit(&self, credential: Credential, generation: u64, config: &CloudConfig) -> Result<()> {
         // Serialize commits against sign-out/config changes as well as refresh callers.
@@ -224,7 +261,10 @@ impl Auth {
         if credential.refresh.is_none() || credential.expires > seconds() + 60 {
             return Ok(credential.access);
         }
-        let refresh = credential.refresh.context("Cloud sign-in expired")?;
+        let refresh = credential
+            .refresh
+            .clone()
+            .context("Cloud sign-in expired")?;
         {
             let mut current = self.credential.lock();
             if generation != self.generation.load(Ordering::SeqCst) || current.is_none() {
@@ -235,83 +275,27 @@ impl Auth {
             self.vault.remove(&key(&config))?;
             *current = None;
         }
-        let result=async {
-            let response=self.client.post(format!("{}/oauth/native/token",config.issuer)).form(&[("grant_type","refresh_token"),("client_id",&config.client_id),("refresh_token",&refresh)]).send().await.map_err(|_|anyhow::anyhow!("Cloud refresh acknowledgement uncertain; sign in again, nothing was retried"))?;
-            let next=self.read_token(response,&config).await?;
-            if next.subject!=credential.subject {bail!("Cloud refresh changed account identity; reconnect explicitly");}
-            self.commit(next.clone(),generation,&config)?;Ok(next.access)
-        }.await;
+        let result = async {
+            let response = self
+                .client
+                .post(auth_url(&config, "/token")?)
+                .json(&json!({"grant_type": "refresh_token", "refresh_token": refresh}))
+                .send()
+                .await
+                .map_err(|_| anyhow::anyhow!("Cloud refresh acknowledgement uncertain; sign in again, nothing was retried"))?;
+            if !response.status().is_success() {
+                bail!("Cloud sign-in expired; sign in again");
+            }
+            let data = super::http::read_json(response).await?;
+            let next = session(&data["session"], credential.subject.clone(), credential.email.clone())?;
+            self.commit(next.clone(), generation, &config)?;
+            Ok(next.access)
+        }
+        .await;
         if result.is_err() && generation == self.generation.load(Ordering::SeqCst) {
-            *self.error.lock()=Some("Cloud refresh was not confirmed; sign in again. A rotating refresh token is never retried.".into());
+            *self.error.lock() = Some("Cloud sign-in expired; sign in again.".into());
         }
         result
-    }
-    async fn read_token(
-        &self,
-        response: reqwest::Response,
-        config: &CloudConfig,
-    ) -> Result<Credential> {
-        if !response.status().is_success() {
-            bail!(
-                "Native OAuth token exchange rejected (HTTP {}); sign in again",
-                response.status().as_u16()
-            );
-        }
-        let data: Value = super::http::read_json(response).await?;
-        let access = data["access_token"]
-            .as_str()
-            .filter(|s| !s.is_empty())
-            .context("OAuth response omitted access token")?
-            .to_owned();
-        let refresh = data["refresh_token"]
-            .as_str()
-            .filter(|s| !s.is_empty())
-            .context("OAuth response omitted rotating refresh token")?
-            .to_owned();
-        if !data["scope"]
-            .as_str()
-            .unwrap_or("")
-            .split_whitespace()
-            .any(|s| s == "phantom")
-        {
-            bail!("OAuth grant lacks phantom scope");
-        }
-        let expires = data["expires_in"]
-            .as_u64()
-            .filter(|n| *n > 0 && *n <= 600)
-            .context("Invalid OAuth access token lifetime")?;
-        let response = self
-            .client
-            .get(format!("{}/oauth/native/userinfo", config.issuer))
-            .bearer_auth(&access)
-            .send()
-            .await
-            .context("Cloud identity verification failed")?;
-        if !response.status().is_success() {
-            bail!("Native OAuth identity rejected");
-        }
-        let identity: Value = super::http::read_json(response).await?;
-        if identity["aud"].as_str() != Some(config.client_id.as_str())
-            || identity["client_id"].as_str() != Some(config.client_id.as_str())
-            || !identity["scope"]
-                .as_str()
-                .unwrap_or("")
-                .split_whitespace()
-                .any(|s| s == "phantom")
-        {
-            bail!("Native OAuth identity audience/client/scope mismatch");
-        }
-        let subject = identity["sub"]
-            .as_str()
-            .filter(|s| !s.is_empty())
-            .context("OAuth identity omitted subject")?
-            .to_owned();
-        Ok(Credential {
-            access,
-            refresh: Some(refresh),
-            expires: seconds().saturating_add(expires),
-            subject,
-        })
     }
     pub async fn connect_key(&self, token: &str) -> Result<()> {
         let _guard = self.gate.lock().await;
@@ -349,6 +333,7 @@ impl Auth {
                 refresh: None,
                 expires: u64::MAX,
                 subject: format!("key:{tenant}:{key_id}"),
+                email: None,
             },
             generation,
             &config,
@@ -365,13 +350,15 @@ impl Auth {
         *self.error.lock() = None;
         if let (Some(credential), Ok(runtime)) = (credential, tokio::runtime::Handle::try_current())
         {
-            if let Some(refresh) = credential.refresh {
+            if let (Some(refresh), Ok(url)) = (
+                credential.refresh,
+                auth_url(&self.config(), "/token/revoke"),
+            ) {
                 let client = self.client.clone();
-                let config = self.config();
                 runtime.spawn(async move {
                     let _ = client
-                        .post(format!("{}/oauth/native/revoke", config.issuer))
-                        .form(&[("client_id", config.client_id), ("token", refresh)])
+                        .post(url)
+                        .json(&json!({"token": refresh}))
                         .send()
                         .await;
                 });
@@ -379,109 +366,104 @@ impl Auth {
         }
         Ok(())
     }
-    pub async fn sign_in(
-        self: &Arc<Self>,
-        done: impl Fn(Result<()>) + Send + 'static,
-    ) -> Result<String> {
+    /// Signs in with email and password and keeps the rotating token pair.
+    pub async fn sign_in(&self, email: &str, password: &str) -> Result<()> {
+        let email = validate_email(email)?;
+        validate_password(password)?;
         let config = self.config();
-        validate_url(&config.endpoint)?;
-        validate_url(&config.issuer)?;
-        validate_client_id(&config.client_id)?;
-        let listener = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).await?;
-        let redirect = format!(
-            "http://127.0.0.1:{}/callback",
-            listener.local_addr()?.port()
-        );
-        let state = random();
-        let verifier = random();
-        let mut authorize = Url::parse(&format!("{}/oauth/native/authorize", config.issuer))?;
-        authorize.query_pairs_mut().extend_pairs([
-            ("response_type", "code"),
-            ("client_id", &config.client_id),
-            ("redirect_uri", &redirect),
-            ("state", &state),
-            ("code_challenge", &digest(&verifier)),
-            ("code_challenge_method", "S256"),
-            ("scope", &self.scopes.lock().clone()),
-        ]);
+        let url = auth_url(&config, "/signin")?;
+        let _guard = self.gate.lock().await;
         let generation = self.generation.fetch_add(1, Ordering::SeqCst) + 1;
-        let auth = self.clone();
-        tokio::spawn(async move {
-            let result = tokio::time::timeout(Duration::from_secs(180), async {
-                loop {
-                    if generation != auth.generation.load(Ordering::SeqCst) { bail!("Cloud sign-in cancelled"); }
-                    let (mut stream, peer) = listener.accept().await?;
-                    if !peer.ip().is_loopback() { continue; }
-                    let mut bytes = Vec::new();
-                    let read = tokio::time::timeout(Duration::from_secs(5), async {
-                        while bytes.len() < 8192 && !bytes.ends_with(b"\r\n\r\n") {
-                            let mut one = [0u8; 1]; if stream.read(&mut one).await? == 0 { break; } bytes.push(one[0]);
-                        }
-                        Ok::<_, std::io::Error>(())
-                    }).await;
-                    let code = if matches!(read, Ok(Ok(()))) { callback(&bytes, &state, &redirect) } else { None };
-                    let reply = if code.is_some() { "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nConnection: close\r\n\r\nSign-in received. Return to Suneiro." } else { "HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\nInvalid sign-in callback." };
-                    let _ = tokio::time::timeout(Duration::from_secs(2), stream.write_all(reply.as_bytes())).await;
-                    let Some(code) = code else { continue; };
-                    let _guard = auth.gate.lock().await;
-                    if generation != auth.generation.load(Ordering::SeqCst) { bail!("Cloud sign-in cancelled"); }
-                    let response = auth.client.post(format!("{}/oauth/native/token", config.issuer)).form(&[
-                        ("grant_type", "authorization_code"), ("client_id", &config.client_id), ("redirect_uri", &redirect), ("code", &code), ("code_verifier", &verifier),
-                    ]).send().await.context("Native OAuth exchange failed")?;
-                    let credential = auth.read_token(response, &config).await?;
-                    auth.commit(credential, generation, &config)?;
-                    return Ok(());
-                }
-            }).await.unwrap_or_else(|_| Err(anyhow::anyhow!("Cloud sign-in timed out; try again")));
-            if result.is_err() && generation == auth.generation.load(Ordering::SeqCst) {
-                *auth.error.lock() = Some("Cloud sign-in failed or expired; try again".into());
-            }
-            done(result);
-        });
-        Ok(authorize.to_string())
+        let response = self
+            .client
+            .post(url)
+            .json(&json!({"email": email, "password": password, "transport": "token"}))
+            .send()
+            .await
+            .context("Could not reach Suneiro Cloud")?;
+        if !response.status().is_success() {
+            return Err(refusal(response).await);
+        }
+        let data = super::http::read_json(response).await?;
+        let user = &data["user"];
+        let subject = user["id"]
+            .as_str()
+            .filter(|id| !id.is_empty() && id.len() <= 512)
+            .context("Sign-in response omitted the account")?
+            .to_owned();
+        let email = user["email"].as_str().map(str::to_owned);
+        let credential = session(&data["session"], subject, email)?;
+        self.commit(credential, generation, &config)
+    }
+    /// Creates an account. Ploy Auth emails a verification link when the
+    /// deployment requires one; otherwise the new account signs in directly.
+    pub async fn sign_up(&self, email: &str, password: &str) -> Result<SignUp> {
+        let address = validate_email(email)?;
+        validate_password(password)?;
+        let response = self
+            .client
+            .post(auth_url(&self.config(), "/signup")?)
+            .json(&json!({"email": address, "password": password}))
+            .send()
+            .await
+            .context("Could not reach Suneiro Cloud")?;
+        if !response.status().is_success() {
+            return Err(refusal(response).await);
+        }
+        let data = super::http::read_json(response).await?;
+        if data["emailVerificationRequired"] == true {
+            return Ok(SignUp::VerifyEmail);
+        }
+        self.sign_in(&address, password).await?;
+        Ok(SignUp::SignedIn)
+    }
+    /// Sends the verification email again. Always succeeds for unknown
+    /// addresses, so the response does not reveal which emails have accounts.
+    pub async fn resend_verification(&self, email: &str) -> Result<()> {
+        let email = validate_email(email)?;
+        let response = self
+            .client
+            .post(auth_url(&self.config(), "/email/verify/request")?)
+            .json(&json!({"email": email}))
+            .send()
+            .await
+            .context("Could not reach Suneiro Cloud")?;
+        if !response.status().is_success() {
+            return Err(refusal(response).await);
+        }
+        Ok(())
     }
 }
 
-fn callback(bytes: &[u8], state: &str, redirect: &str) -> Option<String> {
-    let text = std::str::from_utf8(bytes).ok()?;
-    if !text.ends_with("\r\n\r\n") {
-        return None;
-    }
-    let mut parts = text.lines().next()?.split_whitespace();
-    if parts.next()? != "GET" {
-        return None;
-    }
-    let target = parts.next()?;
-    if !target.starts_with("/callback?") || parts.next()? != "HTTP/1.1" || parts.next().is_some() {
-        return None;
-    }
-    let base = Url::parse(redirect).ok()?;
-    let url = base.join(target).ok()?;
-    if url.path() != "/callback" || url.fragment().is_some() {
-        return None;
-    }
-    let pairs: Vec<_> = url.query_pairs().collect();
-    let states: Vec<_> = pairs.iter().filter(|(k, _)| k == "state").collect();
-    let codes: Vec<_> = pairs.iter().filter(|(k, _)| k == "code").collect();
-    if states.len() != 1
-        || codes.len() != 1
-        || states[0].1.as_ref() != state
-        || codes[0].1.is_empty()
-        || pairs.iter().any(|(k, _)| k == "error")
-    {
-        return None;
-    }
-    Some(codes[0].1.to_string())
+fn session(value: &Value, subject: String, email: Option<String>) -> Result<Credential> {
+    let access = value["accessToken"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .context("Sign-in response omitted the access token")?
+        .to_owned();
+    let refresh = value["refreshToken"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .context("Sign-in response omitted the refresh token")?
+        .to_owned();
+    let expires = token_expiry(&access).context("Invalid access token lifetime")?;
+    Ok(Credential {
+        access,
+        refresh: Some(refresh),
+        expires,
+        subject,
+        email,
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     #[test]
-    fn url_policy_and_callback_binding() {
+    fn url_policy() {
         for url in [
             "http://api.example.com",
-            "https://u:p@api.example.com",
+            "https://user:pass@api.example.com",
             "https://api.example.com?q=s",
             "file:///tmp/a",
             "http://localhost:9000",
@@ -495,28 +477,36 @@ mod tests {
         ] {
             assert!(validate_url(url).is_ok(), "{url}");
         }
-        let r = "http://127.0.0.1:12345/callback";
-        for target in [
-            "/other?state=secret&code=x",
-            "/callback?state=wrong&code=x",
-            "/callback?state=secret&state=secret&code=x",
-            "/callback?state=secret&code=x&code=y",
-            "http://evil/callback?state=secret&code=x",
-        ] {
-            assert!(callback(
-                format!("GET {target} HTTP/1.1\r\n\r\n").as_bytes(),
-                "secret",
-                r
+    }
+    #[test]
+    fn token_expiry_reads_only_a_future_exp() {
+        let token = |claims: Value| {
+            format!(
+                "eyJhbGciOiJIUzI1NiJ9.{}.sig",
+                URL_SAFE_NO_PAD.encode(claims.to_string())
             )
-            .is_none());
-        }
+        };
+        let future = seconds() + 3600;
+        assert_eq!(token_expiry(&token(json!({"exp": future}))), Some(future));
+        assert_eq!(token_expiry(&token(json!({"exp": 1}))), None);
+        assert_eq!(token_expiry(&token(json!({}))), None);
+        assert_eq!(token_expiry("not-a-jwt"), None);
         assert_eq!(
-            callback(
-                b"GET /callback?state=secret&code=x HTTP/1.1\r\n\r\n",
-                "secret",
-                r
-            ),
-            Some("x".into())
+            token_expiry(&format!("{}.extra", token(json!({"exp": future})))),
+            None
         );
+    }
+    #[test]
+    fn email_and_password_checks() {
+        assert!(validate_email("ada@example.com").is_ok());
+        assert_eq!(
+            validate_email("  ada@example.com ").unwrap(),
+            "ada@example.com"
+        );
+        for bad in ["", "ada", "a b@example.com"] {
+            assert!(validate_email(bad).is_err(), "{bad}");
+        }
+        assert!(validate_password("").is_err());
+        assert!(validate_password("correct horse").is_ok());
     }
 }

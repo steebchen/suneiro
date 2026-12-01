@@ -11,8 +11,8 @@ mod recovery;
 mod related;
 mod repositories;
 pub use recovery::{
-    CloudRecoveryBackup, CloudRecoveryConfirmation, CloudRecoveryPreview, CloudRecoveryRequest, CloudRecoveryState,
-    CloudRecoveryStatus,
+    CloudRecoveryBackup, CloudRecoveryConfirmation, CloudRecoveryPreview, CloudRecoveryRequest,
+    CloudRecoveryState, CloudRecoveryStatus,
 };
 #[cfg(test)]
 mod tests;
@@ -23,7 +23,7 @@ use crate::{
     Emitter, Event, Session, Store, Workspace,
 };
 use anyhow::{bail, ensure, Context, Result};
-pub use auth::{NativeVault, TokenVault};
+pub use auth::{NativeVault, SignUp, TokenVault};
 use cache::{Link, RemoteEvent};
 use parking_lot::Mutex;
 use reqwest::Method;
@@ -43,25 +43,16 @@ use std::{
 #[serde(rename_all = "camelCase", default)]
 pub struct CloudConfig {
     pub endpoint: String,
-    pub issuer: String,
-    pub client_id: String,
 }
+/// Suneiro Cloud. Accounts live on this deployment (Ploy Auth).
+pub const DEFAULT_CLOUD_ENDPOINT: &str = "https://cloud.suneiro.com";
 impl Default for CloudConfig {
     fn default() -> Self {
         Self {
             endpoint: option_env!("SUNEIRO_CLOUD_ENDPOINT")
-                .unwrap_or("")
+                .unwrap_or(DEFAULT_CLOUD_ENDPOINT)
                 .trim()
                 .trim_end_matches('/')
-                .into(),
-            issuer: option_env!("SUNEIRO_CLOUD_ISSUER")
-                .unwrap_or("")
-                .trim()
-                .trim_end_matches('/')
-                .into(),
-            client_id: option_env!("SUNEIRO_CLOUD_CLIENT_ID")
-                .unwrap_or("suneiro-desktop")
-                .trim()
                 .into(),
         }
     }
@@ -105,9 +96,12 @@ impl Cloud {
     ) -> Result<Arc<Self>> {
         store.cloud_schema()?;
         let saved_config = store.setting("cloud_config")?;
+        // Builds before Suneiro Cloud had no default endpoint and may have saved
+        // an empty one; those use the default rather than staying disconnected.
         let config: CloudConfig = saved_config
             .as_deref()
-            .and_then(|s| serde_json::from_str(s).ok())
+            .and_then(|s| serde_json::from_str::<CloudConfig>(s).ok())
+            .filter(|c| !c.endpoint.is_empty())
             .unwrap_or_default();
         let namespace = auth::namespace(&config);
         let discovered =
@@ -144,16 +138,10 @@ impl Cloud {
     pub fn save_config(&self, config: &CloudConfig) -> Result<()> {
         let config = CloudConfig {
             endpoint: config.endpoint.trim().trim_end_matches('/').into(),
-            issuer: config.issuer.trim().trim_end_matches('/').into(),
-            client_id: config.client_id.trim().into(),
         };
         if !config.endpoint.is_empty() {
             auth::validate_url(&config.endpoint)?;
         }
-        if !config.issuer.is_empty() {
-            auth::validate_url(&config.issuer)?;
-        }
-        auth::validate_client_id(&config.client_id)?;
         if config == self.config() {
             return Ok(());
         }
@@ -181,18 +169,44 @@ impl Cloud {
         self.import_tasks().await?;
         Ok(self.account())
     }
-    pub async fn sign_in(self: &Arc<Self>) -> Result<String> {
+    pub async fn sign_in(self: &Arc<Self>, email: &str, password: &str) -> Result<CloudAccount> {
         self.bootstrap().await?;
         self.store
             .set_setting("cloud_auth_namespace", &auth::namespace(&self.config()))?;
-        let weak = Arc::downgrade(self);
-        self.auth.sign_in(move |result| {
-            if let Some(cloud) = weak.upgrade() {
-                cloud.detach();
-                cloud.emit_account();
-                if result.is_ok() { tokio::spawn(async move { if cloud.import_tasks().await.is_err() { log::warn!("Cloud task import failed; reconnect to retry reading server state"); } }); }
+        self.detach();
+        let result = self.auth.sign_in(email, password).await;
+        self.emit_account();
+        result?;
+        self.signed_in();
+        Ok(self.account())
+    }
+    /// Creates a Suneiro account on this deployment.
+    pub async fn sign_up(self: &Arc<Self>, email: &str, password: &str) -> Result<auth::SignUp> {
+        self.bootstrap().await?;
+        self.store
+            .set_setting("cloud_auth_namespace", &auth::namespace(&self.config()))?;
+        self.detach();
+        let result = self.auth.sign_up(email, password).await;
+        self.emit_account();
+        if result.as_ref().is_ok_and(|r| *r == auth::SignUp::SignedIn) {
+            self.signed_in();
+        }
+        result
+    }
+    pub async fn resend_verification(&self, email: &str) -> Result<()> {
+        self.auth.resend_verification(email).await
+    }
+    /// The hosted Ploy Auth page for `path`, opened in the browser.
+    pub fn account_page(&self, path: &str) -> Result<String> {
+        auth::auth_url(&self.config(), path)
+    }
+    fn signed_in(self: &Arc<Self>) {
+        let cloud = self.clone();
+        tokio::spawn(async move {
+            if cloud.import_tasks().await.is_err() {
+                log::warn!("Cloud task import failed; reconnect to retry reading server state");
             }
-        }).await
+        });
     }
     pub fn sign_out(&self) -> Result<()> {
         self.detach();

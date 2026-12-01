@@ -298,7 +298,7 @@ test("public URL registration is explicit native-owner read-source consent, not 
   );
 });
 
-test("native bootstrap binding is explicit Core-only discovery with no frontend credential fallback", () => {
+test("bootstrap binding is explicit Core-only discovery with no frontend credential fallback", () => {
   const source = readFileSync(
     new URL("../../src-tauri/src/cloud.rs", import.meta.url),
     "utf8",
@@ -320,7 +320,8 @@ test("native bootstrap binding is explicit Core-only discovery with no frontend 
     "utf8",
   );
   assert.ok(ui.includes("const configured = !!config?.endpoint"));
-  assert.ok(ui.includes("api.cloudBootstrap()"));
+  assert.ok(ui.includes("api.cloudSignIn(email, password)"));
+  assert.ok(!ui.includes("localStorage"));
 });
 
 test(
@@ -340,7 +341,7 @@ function testDefaultRepositoryControls() {
   assert.ok(source.includes("{policy.publicRegistration &&"));
 }
 
-test("new API hooks forward exact native commands without browser bootstrap side effects", async () => {
+test("new API hooks forward exact commands without bootstrap side effects", async () => {
   const original = globalThis.window;
   const calls = [];
   globalThis.window = {
@@ -348,18 +349,14 @@ test("new API hooks forward exact native commands without browser bootstrap side
       invoke: async (command, args) => {
         calls.push({ command, args });
         return command === "cloud_bootstrap"
-          ? {
-              endpoint: "https://deployment.invalid",
-              issuer: "https://identity.invalid",
-              clientId: "org_registered",
-            }
+          ? { endpoint: "https://deployment.invalid" }
           : {};
       },
     },
   };
   try {
     const config = await api.cloudBootstrap();
-    assert.equal(config.clientId, "org_registered");
+    assert.equal(config.endpoint, "https://deployment.invalid");
     await api.cloudBeginRepositoryConnection(["read"], 86400);
     await api.cloudRepositoryConnection("11111111-1111-4111-8111-111111111111");
     await api.cloudRegisterPublicRepository(

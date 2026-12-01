@@ -16,16 +16,16 @@ sequence-bound cache            detached ACP supervisor          database / obje
 chat, questions, review    <-   status / replay / results    <-  generic platform services
 ```
 
-Phantom is developed separately in `/Users/steebchen/projects/phantom`. Its initial API authentication is a scoped bearer/API key, not a second consumer signup/payment system. Its optional Ploy identity resolver maps a trusted native app identity to an explicitly authorized tenant. Future public authentication and billing can replace the authenticator without changing task ownership.
+Phantom is developed separately in `/Users/steebchen/projects/phantom`. Suneiro accounts live on the Phantom deployment itself: Ploy Auth serves email-and-password sign-up and sign-in at `/_ploy/auth` on its origin, and Phantom maps each account to its own tenant. A scoped bearer/API key remains available for operators. Billing can be added later without changing task ownership.
 
 An API key is bound server-side to a tenant, capabilities and authorized repositories. A caller never chooses its tenant by posting a user ID. Desktop credentials must not be a shared operator-wide key.
 
 ## Connecting
 
 1. Deploy Phantom following that repository's instructions and configure its authorized repositories, capabilities, resource limits, storage and runner image. Finish the Ploy platform changes required by the enabled capabilities; building local source does not upgrade the hosted platform.
-2. In Suneiro Settings, open Cloud and configure the Phantom HTTPS endpoint. The operator registers a namespaced native public client with the approved loopback callback and scopes. Public deployment discovery supplies its issuer, client/audience and callback metadata; the desktop validates them before opening sign-in rather than assuming a shared fixed client ID.
-3. Use **Sign in** to open the system browser. The desktop uses a loopback callback, random state and PKCE S256. The Ploy token is app-scoped and distinct from a general Ploy platform session.
-4. For a private development/service deployment, use a tenant-scoped Phantom key instead. The key entry clears after submission. Both authentication paths store desktop credentials only in the OS credential store. Rotating native refresh credentials are consumed locally before exchange; an uncertain refresh response requires signing in again rather than replaying an old refresh token.
+2. In Suneiro Settings, open Cloud. The endpoint defaults to `https://cloud.suneiro.com` (override it under Advanced connection settings, or at build time with `SUNEIRO_CLOUD_ENDPOINT`). Before any password is sent, public discovery (`/.well-known/phantom`) must advertise `authentication.ployAuth.path = "/_ploy/auth"`.
+3. **Create an account** with email and password. Ploy Auth emails a verification link; after opening it, **Sign in** in the app. The desktop asks for a token pair (`"transport": "token"`), keeps it in the OS credential store and never stores the password. **Forgot password?** opens the hosted reset page in the browser. New cloud tasks also need an invitation on the Suneiro waitlist for the verified email.
+4. For a private development/service deployment, use a tenant-scoped Phantom key instead. The key entry clears after submission. Both authentication paths store desktop credentials only in the OS credential store. Rotating refresh tokens are consumed locally before the refresh request; an uncertain refresh response requires signing in again rather than replaying an old refresh token.
 5. Create a task and choose **Cloud**. Available agents/models come from the server, not from installed local CLIs. If cloud is disconnected or no suitable agent is enabled, the creation action stays unavailable with an explanation.
 
 HTTPS is required except literal loopback HTTP development endpoints. Redirects are not followed for authenticated service requests. Endpoint/account identity is bound to cached task links: reconnect the original account to operate on an older task. Signing out may retain local read-only history but cannot authorize requests.
@@ -53,7 +53,7 @@ There are no credentials in `Settings`, localStorage, transcript rows or the com
 | Desktop images, live steering and checkpoint restore | Not advertised by this initial cloud backend. |
 | Host-loss resource recovery | Explicit desktop preview/confirmation/status is implemented but unavailable until the server advertises proven private-attempt, deletion and same-session guarantees. This is not Git checkpoint restoration. |
 | Webhooks | Signed delivery requires the safe DNS-pinned Node transport. The Ploy worker does not advertise it without a supported safe egress transport; polling/SSE remain available. |
-| Public account/signup rollout | Not provisioned; native identity/client and tenant/repository authorization must be configured separately. |
+| Public account/signup rollout | Ploy Auth sign-up is open on `cloud.suneiro.com`; new cloud tasks still need a waitlist invitation for the verified email. |
 
 These are real capability limits, not alternate names for completed subscription support or a public hosted launch.
 
@@ -81,8 +81,8 @@ Desktop-unsent follow-ups remain held after restoration until the user explicitl
 
 ## Security boundaries
 
-- Ploy native OAuth uses an opt-in public client, bounded callback policy, atomically redeemed code, rotating refresh tokens and audience/scope checks. No embedded desktop client secret or unrestricted CLI session token.
-- A trusted issuer/subject mapping, not matching email addresses, identifies a cloud account. Server memberships and resource capabilities authorize tasks.
+- Accounts use the deployment's own Ploy Auth: password sign-in with a short-lived JWT access token and a rotating refresh token. Phantom checks every request through its `PLOY_AUTH` binding, so a revoked session stops working at once. No embedded desktop client secret.
+- The Ploy Auth user ID, not a matching email address, identifies a cloud account. Server memberships and resource capabilities authorize tasks.
 - The supervisor receives only task-scoped credentials. The operator's project AI token, sandbox control credentials and cross-tenant secrets must never enter an untrusted checkout.
 - Long tasks need renewable task-limited inference access. A short-lived delegated gateway token cannot simply be injected once and assumed to last forever.
 - Fencing blocks stale control-plane writes but does not by itself stop shell side effects. The service must confirm the old runner stopped before launching a replacement mutator.

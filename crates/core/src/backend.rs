@@ -37,8 +37,20 @@ impl Core {
         self.cloud.connect_key(api_key).await
     }
 
-    pub async fn cloud_sign_in(self: &Arc<Self>) -> Result<String> {
-        self.cloud.sign_in().await
+    pub async fn cloud_sign_in(&self, email: &str, password: &str) -> Result<CloudAccount> {
+        self.cloud.sign_in(email, password).await
+    }
+
+    pub async fn cloud_sign_up(&self, email: &str, password: &str) -> Result<crate::cloud::SignUp> {
+        self.cloud.sign_up(email, password).await
+    }
+
+    pub async fn cloud_resend_verification(&self, email: &str) -> Result<()> {
+        self.cloud.resend_verification(email).await
+    }
+
+    pub fn cloud_account_page(&self, path: &str) -> Result<String> {
+        self.cloud.account_page(path)
     }
 
     pub fn cloud_sign_out(&self) -> Result<()> {

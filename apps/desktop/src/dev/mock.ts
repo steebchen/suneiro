@@ -20,7 +20,7 @@ let providerConnections: CloudProviderConnection[] = [];
 const cloudHistory = new Map<string, any[]>();
 
 
-let cloudConfig: CloudConfig = { endpoint: "https://phantom.preview.invalid", issuer: "https://identity.preview.invalid", clientId: "org_preview_suneirodesktop" };
+let cloudConfig: CloudConfig = { endpoint: "https://phantom.preview.invalid" };
 let cloudAccount: CloudAccount = { configured: true, connected: false, endpoint: cloudConfig.endpoint, subject: null, error: null };
 
 
@@ -233,7 +233,7 @@ const handlers: Record<string, (a: any) => any> = {
     emit({ type: "sessionChanged", session: { ...session } });
     return { ...session };
   },
-  cloud_bootstrap: () => { cloudConfig = { ...cloudConfig, issuer: "https://identity.preview.invalid", clientId: "org_preview_suneirodesktop" }; return { ...cloudConfig }; },
+  cloud_bootstrap: () => ({ ...cloudConfig }),
   "plugin:opener|open_url": () => {},
   cloud_workspace_state: (a) => ({ operation: "review", ...structuredClone(previewReview(a.workspaceId)) }),
   cloud_checkpoints: (a) => ({ checkpoints: structuredClone(previewReview(a.workspaceId).checkpoints) }),
@@ -256,7 +256,10 @@ const handlers: Record<string, (a: any) => any> = {
   save_cloud_config: (a) => { cloudConfig = { ...a.config }; cloudAccount = { ...cloudAccount, configured: !!cloudConfig.endpoint, endpoint: cloudConfig.endpoint, connected: false, subject: null }; emit({ type: "cloudAccount", account: cloudAccount }); },
   cloud_account: () => ({ ...cloudAccount }),
   cloud_connect_key: (a) => { if (!a.apiKey?.trim() || !cloudConfig.endpoint) throw new Error("Configure an endpoint and tenant-scoped key."); repositoryPreview.setNativeOwner(false); cloudAccount = { ...cloudAccount, connected: true, subject: "Preview tenant" }; emit({ type: "cloudAccount", account: cloudAccount }); return { ...cloudAccount }; },
-  cloud_sign_in: () => { if (!cloudConfig.endpoint) throw new Error("Configure the Phantom endpoint."); handlers.cloud_bootstrap({}); setTimeout(() => { repositoryPreview.setNativeOwner(true); cloudAccount = { ...cloudAccount, connected: true, subject: "Preview account" }; emit({ type: "cloudAccount", account: cloudAccount }); }, 1000); return "https://example.com/phantom-preview-sign-in"; },
+  cloud_sign_in: (a) => { if (!cloudConfig.endpoint) throw new Error("Configure the cloud endpoint."); if (!a.email?.trim() || !a.password) throw new Error("Enter your email and password."); repositoryPreview.setNativeOwner(true); cloudAccount = { ...cloudAccount, connected: true, subject: a.email.trim() }; emit({ type: "cloudAccount", account: cloudAccount }); return cloudAccount; },
+  cloud_sign_up: (a) => { if (!a.email?.trim() || !a.password) throw new Error("Enter your email and password."); return "verifyEmail"; },
+  cloud_resend_verification: () => undefined,
+  cloud_forgot_password_url: () => cloudConfig.endpoint + "/_ploy/auth/forgot-password",
   cloud_sign_out: () => { repositoryPreview.setNativeOwner(false); cloudAccount = { ...cloudAccount, connected: false, subject: null }; emit({ type: "cloudAccount", account: cloudAccount }); },
   cloud_capabilities: () => { if (!cloudAccount.connected) throw new Error("Connect to Phantom first."); return { schemaVersion: 1, agents: [{ family: "claude", available: true, models: previewCloudModels.claude, credentialMode: "preview" }, { family: "codex", available: providerConnections.some((c) => c.family === "codex"), models: previewCloudModels.codex }, { family: "opencode", available: providerConnections.some((c) => c.family === "opencode"), models: previewCloudModels.opencode }], features: { providerConnections: true, subscriptionConnections: false, workspaceCommands: new URLSearchParams(location.search).has("cloud-review"), workspaceReview: new URLSearchParams(location.search).has("cloud-review"), checkpoints: new URLSearchParams(location.search).has("cloud-review"), checkpointRestore: new URLSearchParams(location.search).has("cloud-review"), relatedTasks: false, ...repositoryPreview.capabilities().features, recovery: new URLSearchParams(location.search).has("cloud-recovery") }, repositoryAccess: repositoryPreview.capabilities().repositoryAccess, auth: { ...repositoryPreview.capabilities().auth, capabilities: [...repositoryPreview.capabilities().auth.capabilities, ...(new URLSearchParams(location.search).has("cloud-recovery") ? ["tasks:read", "tasks:write"] : [])] } }; },
   create_cloud_workspace: (a) => { if (!cloudAccount.connected) throw new Error("Connect to Phantom first."); const ws = handlers.create_workspace(a); const target = workspaces.find((w) => w.id === ws.id)!; target.path = ws.path = "phantom://preview/" + ws.id; target.branch = ws.branch = a.branch ?? (a.pr ? "pr-" + a.pr : ws.branch); mockCreateSession({ workspaceId: ws.id, agentId: "claude", model: "claude-sonnet-4-6", effort: null }); return ws; },
