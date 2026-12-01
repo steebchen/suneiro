@@ -1,0 +1,449 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useVirtualizer } from "@tanstack/react-virtual";
+import { Loader2, MessageSquarePlus, RefreshCw } from "lucide-react";
+import clsx from "clsx";
+import { api, type CloudWorkspaceOperation } from "../lib/api";
+import {
+  parseCloudCheckpoints,
+  parseCloudReview,
+  reviewedCloudRequest,
+  type CloudCheckpoint,
+  type CloudReview,
+} from "../lib/cloudReview";
+import { actions, toast, useStore } from "../lib/store";
+
+const labels: Record<CloudWorkspaceOperation, string> = {
+  checkpoint: "Take checkpoint",
+  restore_checkpoint: "Restore checkpoint",
+  revert_file: "Discard file changes",
+  commit: "Commit changes",
+  push: "Push branch",
+  pr: "Create PR",
+};
+
+export function CloudChangesPanel({
+  workspaceId,
+  sessionId,
+}: {
+  workspaceId: string;
+  sessionId?: string;
+}) {
+  const canWrite = useStore((s) => s.cloudScopes.includes("workspace:write"));
+  const checkpoints = useStore((s) => s.cloudFeatures.checkpoints === true);
+  const restore = useStore((s) => s.cloudFeatures.checkpointRestore === true);
+  const publish = useStore(
+    (s) =>
+      s.cloudFeatures.gitPublish === true &&
+      s.cloudScopes.includes("git:publish"),
+  );
+  const [review, setReview] = useState<CloudReview | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [blocked, setBlocked] = useState(false);
+  const [operation, setOperation] = useState<CloudWorkspaceOperation | null>(
+    null,
+  );
+  const [commentLine, setCommentLine] = useState<number | null>(null);
+  const [comment, setComment] = useState("");
+  const scroll = useRef<HTMLDivElement>(null);
+  const epoch = useRef(0);
+  const refresh = useCallback(
+    async (reconnect = false) => {
+      const current = ++epoch.current;
+      setBusy(true);
+      setError(null);
+      try {
+        if (reconnect && sessionId) await actions.reconnectCloud(sessionId);
+        const snapshot = parseCloudReview(
+          await api.cloudWorkspaceState(workspaceId),
+        );
+        if (current !== epoch.current) return;
+        setReview(snapshot);
+        setBlocked(false);
+        setCommentLine(null);
+        setComment("");
+        actions.setDiffStats(workspaceId, snapshot.files);
+        if (scroll.current) scroll.current.scrollTop = 0;
+      } catch (e) {
+        if (current === epoch.current) {
+          setError(String(e));
+          setBlocked(true);
+        }
+      } finally {
+        if (current === epoch.current) setBusy(false);
+      }
+    },
+    [workspaceId, sessionId],
+  );
+  useEffect(() => {
+    void refresh();
+    return () => {
+      epoch.current++;
+    };
+  }, [refresh]);
+  const lines = useMemo(
+    () => (review?.diff ? review.diff.split("\n") : []),
+    [review],
+  );
+  const virtual = useVirtualizer({
+    count: lines.length,
+    getScrollElement: () => scroll.current,
+    estimateSize: () => 20,
+    overscan: 20,
+  });
+  const apply = async (
+    input: { path?: string; message?: string; checkpoint?: string },
+    confirmed: boolean,
+  ) => {
+    if (!review || !operation || busy || blocked) return;
+    const request = reviewedCloudRequest(review, operation, input, confirmed);
+    setBusy(true);
+    setError(null);
+    setOperation(null);
+    try {
+      await api.cloudWorkspaceOperation(workspaceId, request);
+      toast("Cloud action completed", "info");
+      await refresh();
+    } catch (e) {
+      setError(String(e));
+      setBlocked(true);
+    } finally {
+      setBusy(false);
+    }
+  };
+  const operations: CloudWorkspaceOperation[] = canWrite
+    ? [
+        "commit",
+        "revert_file",
+        ...(checkpoints ? ["checkpoint" as const] : []),
+        ...(checkpoints && restore ? ["restore_checkpoint" as const] : []),
+        ...(publish ? ["push" as const, "pr" as const] : []),
+      ]
+    : [];
+  return (
+    <div className="flex h-full min-h-0 flex-col">
+      <div className="flex flex-wrap items-center gap-2 border-b border-border px-3 py-2 text-xs">
+        <span className="text-muted">
+          {review
+            ? review.files.length +
+              " changed files · " +
+              review.revision.slice(0, 12)
+            : "Cloud changes"}
+        </span>
+        <span className="flex-1" />
+        <button
+          aria-label="Refresh cloud review"
+          disabled={busy || !!operation}
+          onClick={() => void refresh(blocked)}
+          className="rounded p-1 text-muted hover:bg-hover disabled:opacity-50"
+        >
+          {busy ? (
+            <Loader2 size={12} className="animate-spin" />
+          ) : (
+            <RefreshCw size={12} />
+          )}
+        </button>
+      </div>
+      {operations.length > 0 && (
+        <div className="flex flex-wrap gap-1 border-b border-border px-2 py-1">
+          {operations.map((item) => (
+            <button
+              key={item}
+              disabled={!review || busy || blocked}
+              onClick={() => setOperation(item)}
+              className="rounded px-2 py-1 text-xs text-muted hover:bg-hover hover:text-fg disabled:opacity-40"
+            >
+              {labels[item]}
+            </button>
+          ))}
+        </div>
+      )}
+      {error && (
+        <div
+          role="alert"
+          className="selectable border-b border-border px-3 py-2 text-xs text-danger"
+        >
+          {error}
+          <p className="mt-1 text-muted">
+            No action was replayed. Reconnect and refresh to inspect the task
+            before trying again.
+          </p>
+        </div>
+      )}
+      {!review && (
+        <p className="p-4 text-xs text-muted">
+          {busy
+            ? "Loading a revision-bound review…"
+            : "Cloud changes appear after the task starts. Reconnect and refresh when ready."}
+        </p>
+      )}
+      {review && !lines.length && (
+        <p className="p-4 text-xs text-muted">
+          No textual changes in this snapshot.
+        </p>
+      )}
+      <div
+        ref={scroll}
+        className="selectable min-h-0 flex-1 overflow-auto bg-bg font-mono text-[11.5px]"
+      >
+        <div
+          className="relative min-w-full"
+          style={{ height: virtual.getTotalSize() }}
+        >
+          {virtual.getVirtualItems().map((row) => (
+            <button
+              key={row.key}
+              type="button"
+              disabled={!sessionId}
+              aria-label={"Comment on diff line " + (row.index + 1)}
+              onClick={() => {
+                setCommentLine(row.index);
+                setComment("");
+              }}
+              className={clsx(
+                "group absolute left-0 flex h-5 min-w-full items-center whitespace-pre px-2 text-left",
+                lines[row.index].startsWith("+") &&
+                  !lines[row.index].startsWith("+++") &&
+                  "bg-add-bg text-add-fg",
+                lines[row.index].startsWith("-") &&
+                  !lines[row.index].startsWith("---") &&
+                  "bg-del-bg text-del-fg",
+                commentLine === row.index && "ring-1 ring-inset ring-accent",
+              )}
+              style={{ transform: "translateY(" + row.start + "px)" }}
+            >
+              <span className="mr-3 w-8 shrink-0 text-right text-faint">
+                {row.index + 1}
+              </span>
+              <span>{lines[row.index] || " "}</span>
+              {sessionId && (
+                <MessageSquarePlus
+                  size={11}
+                  className="ml-3 shrink-0 opacity-0 group-hover:opacity-100"
+                />
+              )}
+            </button>
+          ))}
+        </div>
+      </div>
+      {commentLine !== null && review && sessionId && (
+        <form
+          className="border-t border-border p-2 text-xs"
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (!comment.trim()) return;
+            actions.appendDraft(
+              sessionId,
+              "Please address this review comment on snapshot " +
+                review.revision +
+                " (content " +
+                review.contentHash +
+                "), unified diff line " +
+                (commentLine + 1) +
+                ":\n" +
+                lines[commentLine] +
+                "\n\n" +
+                comment.trim(),
+            );
+            setCommentLine(null);
+            setComment("");
+          }}
+        >
+          <label className="text-muted">
+            Comment on unified diff line {commentLine + 1}
+            <textarea
+              autoFocus
+              value={comment}
+              onChange={(e) => setComment(e.target.value)}
+              className="selectable mt-1 w-full resize-none rounded border border-border bg-bg p-2 text-fg"
+              rows={2}
+            />
+          </label>
+          <div className="mt-1 flex justify-end gap-2">
+            <button
+              type="button"
+              onClick={() => setCommentLine(null)}
+              className="rounded px-2 py-1 hover:bg-hover"
+            >
+              Cancel
+            </button>
+            <button
+              disabled={!comment.trim()}
+              className="rounded bg-accent px-2 py-1 text-accent-fg disabled:opacity-50"
+            >
+              Add to chat
+            </button>
+          </div>
+        </form>
+      )}
+      {operation && review && (
+        <CloudOperationDialog
+          operation={operation}
+          workspaceId={workspaceId}
+          review={review}
+          onClose={() => setOperation(null)}
+          onApply={apply}
+        />
+      )}
+    </div>
+  );
+}
+
+function CloudOperationDialog({
+  operation,
+  workspaceId,
+  review,
+  onClose,
+  onApply,
+}: {
+  operation: CloudWorkspaceOperation;
+  workspaceId: string;
+  review: CloudReview;
+  onClose: () => void;
+  onApply: (
+    input: { path?: string; message?: string; checkpoint?: string },
+    confirmed: boolean,
+  ) => Promise<void>;
+}) {
+  const [message, setMessage] = useState("");
+  const [path, setPath] = useState("");
+  const [checkpoint, setCheckpoint] = useState("");
+  const [manifests, setManifests] = useState<CloudCheckpoint[]>([]);
+  const [confirmed, setConfirmed] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  useEffect(() => {
+    if (operation !== "restore_checkpoint") return;
+    let live = true;
+    void api.cloudCheckpoints(workspaceId).then(
+      (value) => {
+        if (live) setManifests(parseCloudCheckpoints(value));
+      },
+      (e) => {
+        if (live) setError(String(e));
+      },
+    );
+    return () => {
+      live = false;
+    };
+  }, [operation, workspaceId]);
+  useEffect(() => {
+    const key = (event: KeyboardEvent) => {
+      if (event.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", key);
+    return () => window.removeEventListener("keydown", key);
+  }, [onClose]);
+  const valid =
+    confirmed &&
+    (!(["commit", "pr"] as string[]).includes(operation) || !!message.trim()) &&
+    (operation !== "revert_file" || !!path) &&
+    (operation !== "restore_checkpoint" || !!checkpoint);
+  return (
+    <div
+      className="fixed inset-0 z-50 flex items-start justify-center bg-black/30 pt-24"
+      onMouseDown={onClose}
+    >
+      <form
+        role="dialog"
+        aria-modal="true"
+        aria-label={labels[operation]}
+        className="w-[460px] space-y-3 rounded-xl border border-border bg-elevated p-4 shadow-xl"
+        onMouseDown={(e) => e.stopPropagation()}
+        onSubmit={(e) => {
+          e.preventDefault();
+          if (!valid) return;
+          void onApply({ path, message, checkpoint }, confirmed).catch((e) =>
+            setError(String(e)),
+          );
+        }}
+      >
+        <div className="font-medium">{labels[operation]}</div>
+        <p className="text-xs text-muted">
+          Applies only to reviewed revision{" "}
+          <code>{review.revision.slice(0, 12)}</code>. If its contents changed,
+          the server must reject this action.
+        </p>
+        {(["commit", "pr"] as string[]).includes(operation) && (
+          <label className="block text-xs text-muted">
+            {operation === "pr" ? "Pull request title" : "Commit message"}
+            <input
+              autoFocus
+              value={message}
+              onChange={(e) => setMessage(e.target.value)}
+              maxLength={10000}
+              className="selectable mt-1 w-full rounded border border-border bg-bg p-2 text-fg"
+            />
+          </label>
+        )}
+        {operation === "revert_file" && (
+          <label className="block text-xs text-muted">
+            File to discard
+            <select
+              aria-label="Reviewed file to discard"
+              value={path}
+              onChange={(e) => setPath(e.target.value)}
+              className="mt-1 w-full rounded border border-border bg-bg p-2 text-fg"
+            >
+              <option value="">Choose a reviewed file</option>
+              {review.files.map((file) => (
+                <option key={file.path} value={file.path}>
+                  {file.path}
+                </option>
+              ))}
+            </select>
+          </label>
+        )}
+        {operation === "restore_checkpoint" && (
+          <label className="block text-xs text-muted">
+            Immutable checkpoint
+            <select
+              aria-label="Cloud checkpoint"
+              value={checkpoint}
+              onChange={(e) => setCheckpoint(e.target.value)}
+              className="mt-1 w-full rounded border border-border bg-bg p-2 text-fg"
+            >
+              <option value="">Choose a checkpoint</option>
+              {manifests.map((manifest) => (
+                <option key={manifest.sha} value={manifest.sha}>
+                  {manifest.sha}
+                </option>
+              ))}
+            </select>
+          </label>
+        )}
+        <label className="flex items-start gap-2 text-xs">
+          <input
+            type="checkbox"
+            checked={confirmed}
+            onChange={(e) => setConfirmed(e.target.checked)}
+            className="mt-0.5"
+          />
+          <span>
+            I reviewed this snapshot and confirm this action. No automatic
+            retry.
+          </span>
+        </label>
+        {error && (
+          <p role="alert" className="selectable text-xs text-danger">
+            {error}
+          </p>
+        )}
+        <div className="flex justify-end gap-2 text-xs">
+          <button
+            type="button"
+            onClick={onClose}
+            className="rounded px-3 py-1.5 hover:bg-hover"
+          >
+            Cancel
+          </button>
+          <button
+            disabled={!valid}
+            className="rounded bg-accent px-3 py-1.5 text-accent-fg disabled:opacity-50"
+          >
+            {labels[operation]}
+          </button>
+        </div>
+      </form>
+    </div>
+  );
+}

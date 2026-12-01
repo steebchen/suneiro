@@ -15,6 +15,9 @@ import { ModelPicker, cycleEffort, toggleFast } from "./ModelPicker";
 import { effortOption, fastOption, modelOption } from "../lib/models";
 import { mentionAt, rankFiles, workspaceFiles } from "../lib/mentions";
 import { DelegationPanel } from "./DelegationPanel";
+import { isCloudWorkspace, CLOUD_IMAGE_REASON } from "../lib/cloud";
+import { CloudRecoveryNotice } from "./CloudRecoveryNotice";
+import { recoveryBlocksSend } from "../lib/cloudRecovery";
 import { AgentError } from "./AgentError";
 
 export function Chat({ sessionId, workspaceId }: { sessionId: string; workspaceId: string }) {
@@ -151,6 +154,8 @@ export function Chat({ sessionId, workspaceId }: { sessionId: string; workspaceI
             </div>
           ))}
         </div>
+        <CloudConnectionNotice sessionId={sessionId} />
+        <CloudRecoveryNotice sessionId={sessionId} workspaceId={workspaceId} />
         {state === "error" && <RetryBar sessionId={sessionId} items={items} />}
         {state === "running" && permissions.length === 0 && questions.length === 0 && (
           <div className="mx-auto flex w-full max-w-3xl items-center gap-2 px-5 pb-4 text-xs text-muted">
@@ -215,7 +220,7 @@ const EMPTY_QUESTIONS: PendingQuestion[] = [];
 function EmptyChat({ state }: { state: string }) {
   return (
     <div className="mx-auto mt-24 max-w-md text-center text-muted">
-      {state === "connecting" ? "Starting agent…" : "Describe a task. The agent works in this workspace's worktree."}
+      {state === "connecting" ? "Starting agent…" : "Describe a task. The agent works in this workspace's checkout."}
     </div>
   );
 }
@@ -306,6 +311,9 @@ const Row = memo(function Row({ item, sessionId }: { item: Item; sessionId: stri
 
 /** After an agent error: send the last message again. */
 function RetryBar({ sessionId, items }: { sessionId: string; items: Item[] }) {
+  const cloud = useStore((s) => { const session = Object.values(s.sessions).flat().find((x) => x.id === sessionId); return isCloudWorkspace(s.workspaces.find((w) => w.id === session?.workspaceId)); });
+  const [reconnecting, setReconnecting] = useState(false);
+  if (cloud) return <div className="mx-auto flex w-full max-w-3xl items-center gap-2 px-5 pb-4 text-xs text-muted"><button disabled={reconnecting} onClick={async () => { setReconnecting(true); try { await actions.reconnectCloud(sessionId); } finally { setReconnecting(false); } }} className="flex items-center gap-1 rounded-md border border-border px-2 py-1 hover:bg-hover hover:text-fg disabled:opacity-50"><RotateCw size={11} />Reconnect cloud task</button><span>Check status without resending your message.</span></div>;
   const last = [...items].reverse().find((it): it is Extract<Item, { kind: "user" }> => it.kind === "user");
   if (!last) return null;
   return (
@@ -323,6 +331,7 @@ function RetryBar({ sessionId, items }: { sessionId: string; items: Item[] }) {
 /** Put the files back to how they were before a message. Asks for a second
  * click, since changes made after it (including commits) are discarded. */
 function RestoreButton({ sessionId, commit }: { sessionId: string; commit: string }) {
+  const cloud = useStore((s) => { const session = Object.values(s.sessions).flat().find((x) => x.id === sessionId); return isCloudWorkspace(s.workspaces.find((w) => w.id === session?.workspaceId)); });
   const running = useStore((s) => s.views[sessionId]?.state === "running");
   const [arming, setArming] = useState(false);
   useEffect(() => {
@@ -330,7 +339,7 @@ function RestoreButton({ sessionId, commit }: { sessionId: string; commit: strin
     const t = setTimeout(() => setArming(false), 3000);
     return () => clearTimeout(t);
   }, [arming]);
-  if (running) return null;
+  if (running || cloud) return null;
   return (
     <button
       onClick={() => {
@@ -354,6 +363,9 @@ function QueuedMessage({ sessionId, index, item }: { sessionId: string; index: n
   const { text, images } = item;
   const running = useStore((s) => s.views[sessionId]?.state === "running");
   const canSteer = useStore((s) => s.views[sessionId]?.capabilities?.steering);
+  const recoveryHeld = useStore((state) => state.views[sessionId]?.cloudRecoveryHold ?? false);
+  const recoveryBlocked = useStore((state) => recoveryBlocksSend(state.views[sessionId] ?? {}));
+  const cloud = useStore((s) => isCloudWorkspace(s.workspaces.find((w) => s.sessions[w.id]?.some((session) => session.id === sessionId))));
   const [editing, setEditing] = useState(false);
   const [value, setValue] = useState(text);
   const ref = useRef<HTMLTextAreaElement>(null);
@@ -427,19 +439,24 @@ function QueuedMessage({ sessionId, index, item }: { sessionId: string; index: n
         )}
         {text}
       </span>
-      {running && (
+      {(running || recoveryHeld) && (
         <button
-          onClick={() => actions.steerQueued(sessionId, index)}
+          disabled={recoveryBlocked || cloud && running && canSteer !== true}
+          onClick={() => { if (recoveryHeld && !running) void actions.sendHeldCloudQueued(sessionId, index); else void actions.steerQueued(sessionId, index); }}
           className="flex shrink-0 items-center gap-1 rounded px-1 py-0.5 text-[11px] text-faint hover:bg-hover hover:text-fg"
           title={
-            canSteer === true
+            recoveryHeld && !running
+              ? "Explicitly send this held follow-up after verified resource recovery. No automatic queue replay."
+              : cloud && canSteer !== true
+              ? "Live steering is unavailable for this cloud task; this message waits for the turn to finish"
+              : canSteer === true
               ? "Send now: the agent picks it up immediately, without stopping"
               : canSteer === false
                 ? "Send now: stops the agent's current turn and sends this"
                 : "Send now: may stop the current turn if live steering is unavailable"
           }
         >
-          <CornerDownLeft size={11} /> Send now
+          <CornerDownLeft size={11} /> {recoveryHeld ? "Send explicitly" : "Send now"}
         </button>
       )}
       <button onClick={start} className="shrink-0 rounded p-0.5 text-faint hover:bg-hover hover:text-fg" title="Edit">
@@ -533,6 +550,7 @@ function PermissionPrompt({ sessionId, permission }: { sessionId: string; permis
 }
 
 function Composer({ sessionId, workspaceId }: { sessionId: string; workspaceId: string }) {
+  const cloud = useStore((s) => isCloudWorkspace(s.workspaces.find((w) => w.id === workspaceId)));
   const agentId = useStore((s) => (s.sessions[workspaceId] ?? []).find((x) => x.id === sessionId)?.agentId ?? "claude");
   const draft = useStore((s) => s.drafts[sessionId] ?? "");
   const state = useStore((s) => s.views[sessionId]?.state ?? "disconnected");
@@ -561,6 +579,7 @@ function Composer({ sessionId, workspaceId }: { sessionId: string; workspaceId: 
   }, [draft]);
 
   const queued = useStore((s) => s.views[sessionId]?.queued) ?? EMPTY_QUEUE;
+  const queueHeld = useStore((s) => s.views[sessionId]?.queueHeld ?? false);
   const commands = useStore((s) => s.views[sessionId]?.commands) ?? EMPTY_COMMANDS;
   // @file mentions anywhere, /commands at the start of the message.
   const [suggest, setSuggest] = useState<{ start: number; kind: "file" | "command"; items: Suggestion[] } | null>(null);
@@ -568,7 +587,8 @@ function Composer({ sessionId, workspaceId }: { sessionId: string; workspaceId: 
 
   const images = useStore((s) => s.attachments[sessionId]) ?? EMPTY_IMAGES;
   const imageInput = useStore((s) => s.views[sessionId]?.capabilities?.images);
-  const canSend = !!draft.trim() || images.length > 0;
+  const recoveryBlocked = useStore((state) => recoveryBlocksSend(state.views[sessionId] ?? {}));
+  const canSend = !recoveryBlocked && (!cloud || imageInput === true || images.length === 0) && (!!draft.trim() || images.length > 0);
   const send = () => {
     const text = draft.trim();
     if (!canSend) return;
@@ -583,10 +603,12 @@ function Composer({ sessionId, workspaceId }: { sessionId: string; workspaceId: 
     const files = [...e.clipboardData.files].filter((f) => f.type.startsWith("image/"));
     if (!files.length) return;
     e.preventDefault();
+    if (cloud && imageInput !== true) { toast(CLOUD_IMAGE_REASON, "info"); return; }
     for (const f of files) void actions.attachBlob(sessionId, f);
   };
 
   const pickImages = async () => {
+    if (cloud && imageInput !== true) { toast(CLOUD_IMAGE_REASON, "info"); return; }
     const picked = await openDialog({ multiple: true, title: "Attach images", filters: [{ name: "Images", extensions: ["png", "jpg", "jpeg", "gif", "webp"] }] });
     const paths = Array.isArray(picked) ? picked : picked ? [picked] : [];
     if (paths.length) await actions.attachFiles(sessionId, paths);
@@ -602,6 +624,7 @@ function Composer({ sessionId, workspaceId }: { sessionId: string; workspaceId: 
     void import("@tauri-apps/api/webview").then(({ getCurrentWebview }) =>
       getCurrentWebview()
         .onDragDropEvent((e) => {
+            if (cloud && imageInput !== true) { if (e.payload.type === "drop") toast(CLOUD_IMAGE_REASON, "info"); return; }
           if (e.payload.type === "over" || e.payload.type === "enter") setDropping(true);
           else setDropping(false);
           if (e.payload.type === "drop") {
@@ -616,7 +639,7 @@ function Composer({ sessionId, workspaceId }: { sessionId: string; workspaceId: 
       live = false;
       unlisten?.();
     };
-  }, [sessionId]);
+  }, [sessionId, cloud, imageInput]);
 
   const updateSuggestions = (text: string, caret: number) => {
     const cmd = /^\/(\S*)$/.exec(text.slice(0, caret));
@@ -681,6 +704,8 @@ function Composer({ sessionId, workspaceId }: { sessionId: string; workspaceId: 
 
   return (
     <div
+      onDragOver={(e) => { if (cloud && imageInput !== true && e.dataTransfer.types.includes("Files")) e.preventDefault(); }}
+      onDrop={(e) => { if (cloud && imageInput !== true && e.dataTransfer.files.length) { e.preventDefault(); toast(CLOUD_IMAGE_REASON, "info"); } }}
       className={clsx(
         "relative rounded-xl border bg-elevated shadow-sm focus-within:border-accent/60",
         dropping ? "border-accent border-dashed" : "border-border",
@@ -710,11 +735,13 @@ function Composer({ sessionId, workspaceId }: { sessionId: string; workspaceId: 
       )}
       {queued.length > 0 && (
         <div className="space-y-1 border-b border-border px-3 pt-2 pb-2">
+          {cloud && queueHeld && <div className="flex items-center gap-2 text-xs text-muted"><span>Cloud follow-ups paused. Check status before sending again.</span><button type="button" onClick={() => void actions.reconnectCloud(sessionId)} className="rounded border border-border px-2 py-1 hover:bg-hover">Reconnect</button></div>}
           {queued.map((q, i) => (
             <QueuedMessage key={`${i}:${q.text}`} sessionId={sessionId} index={i} item={q} />
           ))}
         </div>
       )}
+      {cloud && imageInput !== true && images.length > 0 && <p className="px-3 pt-2 text-xs text-warn">{CLOUD_IMAGE_REASON} Remove attached images to send.</p>}
       {images.length > 0 && (
         <div className="flex flex-wrap gap-2 px-3 pt-3">
           {images.map((p) => (
@@ -791,7 +818,7 @@ function Composer({ sessionId, workspaceId }: { sessionId: string; workspaceId: 
           <ConfigControl key={c.id} sessionId={sessionId} option={c} />
         ))}
         <div className="flex-1" />
-        <button onClick={() => void pickImages()} title={imageInput === false ? "Attach image files (sent as file links; this agent does not advertise image input)" : "Attach images (paste or drop; image understanding depends on the selected model)"} className="shrink-0 rounded p-1 text-faint hover:bg-hover hover:text-fg">
+        <button disabled={cloud && imageInput !== true} onClick={() => void pickImages()} title={cloud && imageInput !== true ? CLOUD_IMAGE_REASON : imageInput === false ? "Attach image files (sent as file links; this agent does not advertise image input)" : "Attach images (paste or drop; image understanding depends on the selected model)"} className="shrink-0 rounded p-1 text-faint hover:bg-hover hover:text-fg disabled:opacity-40">
           <Paperclip size={13} />
         </button>
         <SessionCost sessionId={sessionId} />
@@ -922,7 +949,18 @@ function ConfigControl({ sessionId, option }: { sessionId: string; option: Confi
     </label>
   );
 }
+
+function CloudConnectionNotice({ sessionId }: { sessionId: string }) {
+  const connection = useStore((s) => s.views[sessionId]?.cloudConnection);
+  const [busy, setBusy] = useState(false);
+  if (!connection || connection.connected) return null;
+  return <div role="status" className="mx-auto flex w-full max-w-3xl flex-wrap items-center gap-2 px-5 pb-3 text-xs text-warn"><span title={connection.error ?? undefined}>Cloud connection interrupted; task may still be running.</span><button disabled={busy} onClick={async () => { setBusy(true); try { await actions.reconnectCloud(sessionId); } finally { setBusy(false); } }} className="flex items-center gap-1 rounded border border-border px-2 py-1 text-muted hover:bg-hover hover:text-fg disabled:opacity-50"><RotateCw size={11} />Reconnect cloud task</button></div>;
+}
 function SessionError({ sessionId, text }: { sessionId: string; text: string }) {
   const agentId = useStore((s) => Object.values(s.sessions).flat().find((session) => session.id === sessionId)?.agentId);
-  return <AgentError text={text} agentId={agentId} cloud={false} onOpenSettings={() => actions.openSettings(true)} />;
+  const cloud = useStore((s) => {
+    const session = Object.values(s.sessions).flat().find((entry) => entry.id === sessionId);
+    return isCloudWorkspace(s.workspaces.find((workspace) => workspace.id === session?.workspaceId));
+  });
+  return <AgentError text={text} agentId={agentId} cloud={cloud} onOpenSettings={() => actions.openSettings(true)} />;
 }

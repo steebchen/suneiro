@@ -120,10 +120,20 @@ impl Agents {
         *self.core.lock() = Some(core);
     }
     fn delegation_servers(&self, session: &str) -> Value {
-            if self.is_reviewer(session) { return json!([]); }
-            let core = self.core.lock().as_ref().and_then(|core| core.upgrade());
-            core.map(|core| core.delegation_servers(session)).unwrap_or_else(|| json!([]))
+        if self.is_reviewer(session) {
+            return json!([]);
         }
+        let core = self.core.lock().as_ref().and_then(|core| core.upgrade());
+        let mut servers = core
+            .map(|core| core.delegation_servers(session))
+            .unwrap_or_else(|| json!([]));
+        if let Some(config) = crate::computer_use::mcp_config(session, crate::env::login_env()) {
+            if let Some(servers) = servers.as_array_mut() {
+                servers.push(config);
+            }
+        }
+        servers
+    }
 
     pub(crate) async fn prepare_reviewer(self: &Arc<Self>, session_id: &str) -> Result<String> {
         let s = self.get(session_id)?;
@@ -156,6 +166,7 @@ impl Agents {
     }
 
     fn live(&self, session: &Session, cwd: PathBuf) -> Result<Arc<LiveSession>> {
+        anyhow::ensure!(!self.store.workspace(&session.workspace_id)?.is_cloud(), "cloud sessions must use the cloud backend, never a local ACP process");
         if let Some(s) = self.sessions.lock().get(&session.id) {
             return Ok(s.clone());
         }
@@ -764,6 +775,7 @@ impl Agents {
         let mut waited = 0;
         let ws = loop {
             let Ok(ws) = self.store.workspace(workspace_id) else { return };
+            if ws.is_cloud() { return; }
             if ws.status != "creating" {
                 break ws;
             }

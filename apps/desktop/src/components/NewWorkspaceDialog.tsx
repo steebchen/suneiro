@@ -5,6 +5,9 @@ import { api, type Branch, type OpenPr } from "../lib/api";
 import { useShallow } from "zustand/react/shallow";
 import { actions, useStore } from "../lib/store";
 import { ago } from "../lib/time";
+import { TaskLocationPicker, CloudConnectionHint } from "./CloudSettings";
+import type { TaskLocation } from "../lib/api";
+import { CloudRepositoryAccess } from "./CloudRepositoryAccess";
 
 type Row = { key: string; title: string; detail: string; tag?: string; branch?: string; pr?: number };
 
@@ -19,6 +22,8 @@ export function NewWorkspaceDialog({ repoId, onClose }: { repoId: string; onClos
   const [prs, setPrs] = useState<OpenPr[] | null>(null);
   const [prError, setPrError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [location, setLocation] = useState<TaskLocation>("local");
+  const connected = useStore((s) => s.cloudAccount?.connected ?? false);
   const listRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -55,9 +60,9 @@ export function NewWorkspaceDialog({ repoId, onClose }: { repoId: string; onClos
   }, [active]);
 
   const choose = async (row: Row | undefined) => {
-    if (!row || busy) return;
+    if (!row || busy || (location === "cloud" && !connected)) return;
     setBusy(true);
-    const ok = await actions.createWorkspaceFrom(repoId, row.branch ?? null, row.pr ?? null);
+    const ok = await actions.createWorkspaceFrom(repoId, row.branch ?? null, row.pr ?? null, location);
     setBusy(false);
     if (ok) onClose();
   };
@@ -87,6 +92,8 @@ export function NewWorkspaceDialog({ repoId, onClose }: { repoId: string; onClos
             ))}
           </div>
         </div>
+        <div className="flex flex-wrap items-center gap-3 border-b border-border px-4 py-2"><TaskLocationPicker value={location} onChange={setLocation} disabled={busy} />{location === "cloud" && !connected && <CloudConnectionHint />}</div>
+        {location === "cloud" && connected && <div className="border-b border-border px-4 py-2"><CloudRepositoryAccess repoId={repoId} /></div>}
         <div className="flex items-center gap-2 border-b border-border px-4 py-2">
           <Search size={13} className="text-muted" />
           <input
@@ -118,6 +125,7 @@ export function NewWorkspaceDialog({ repoId, onClose }: { repoId: string; onClos
             rows.map((r, i) => (
               <button
                 key={r.key}
+                disabled={busy || (location === "cloud" && !connected)}
                 data-index={i}
                 onMouseMove={() => setActive(i)}
                 onClick={() => void choose(r)}

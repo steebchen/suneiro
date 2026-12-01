@@ -7,6 +7,7 @@ import { AgentIcon } from "../lib/models";
 import { Menu } from "./Menu";
 import { PR_TAB } from "./PrView";
 import { prAppearance } from "../lib/pr";
+import { isCloudWorkspace } from "../lib/cloud";
 
 type Node = { session: Session; depth: number; children: string[]; descendants: string[] };
 const EMPTY: Record<string, Session[]> = {};
@@ -84,6 +85,7 @@ export const TabHierarchy = memo(function TabHierarchy({ workspaceId, activeId }
   const workspaces = useStore((s) => s.workspaces);
   const maxDepth = useStore((s) => s.settings?.maxTabDepth ?? 4);
   const horizontal = useStore((s) => s.settings?.chatTabLayout !== "tree");
+  const relatedCloudTasks = useStore((s) => s.cloudFeatures.relatedTasks === true);
   const pr = useStore((s) => s.prs[workspaceId]);
   const tree = useMemo(() => buildTree(lists, workspaceId), [lists, workspaceId]);
   const [collapsed, setCollapsed] = useState(readCollapsed);
@@ -93,7 +95,8 @@ export const TabHierarchy = memo(function TabHierarchy({ workspaceId, activeId }
   const path = ancestors(active, tree.byId);
   const canCreateChild = !!active && path.length <= maxDepth;
   const currentWorkspace = workspaces.find((w) => w.id === workspaceId);
-  const targets = workspaces.filter((w) => w.repoId === currentWorkspace?.repoId && w.status !== "creating");
+  const cloud = isCloudWorkspace(currentWorkspace);
+    const targets = workspaces.filter((w) => !isCloudWorkspace(w) && w.repoId === currentWorkspace?.repoId && w.status !== "creating");
   useEffect(() => {
     if (!activeId) return;
     breadcrumbRef.current?.querySelector('[aria-current="page"]')?.scrollIntoView({ block: "nearest", inline: "nearest" });
@@ -215,20 +218,21 @@ export const TabHierarchy = memo(function TabHierarchy({ workspaceId, activeId }
         )}
         <button
           aria-label="New root chat"
-          title="New root chat (⌘T)"
-          onClick={() => void actions.newChat(workspaceId)}
+          disabled={cloud && (!relatedCloudTasks || !active)}
+          title={cloud ? relatedCloudTasks ? "New isolated related cloud task" : "Isolated related cloud tasks are not advertised by this service" : "New root chat (⌘T)"}
+          onClick={() => { if (cloud && active) void actions.newRelatedChat(active.id, "sibling"); else void actions.newChat(workspaceId); }}
           className="shrink-0 rounded p-1 text-muted hover:bg-hover hover:text-fg"
         >
           <Plus size={14} />
         </button>
-        {active && (
+        {active && (!cloud || relatedCloudTasks) && (
           <Menu
             label="New related chat"
             items={[
               ...(canCreateChild
                 ? [
                     {
-                      label: "Child chat",
+                      label: cloud ? "Child cloud task (isolated checkout)" : "Child chat",
                       onSelect: () => {
                         void actions.newRelatedChat(active.id, "child");
                       },
@@ -236,12 +240,12 @@ export const TabHierarchy = memo(function TabHierarchy({ workspaceId, activeId }
                   ]
                 : []),
               {
-                label: "Sibling chat",
+                label: cloud ? "Sibling cloud task (isolated checkout)" : "Sibling chat",
                 onSelect: () => {
                   void actions.newRelatedChat(active.id, "sibling");
                 },
               },
-              ...(canCreateChild
+              ...(canCreateChild && !cloud
                 ? targets
                     .filter((w) => w.id !== workspaceId)
                     .map((w) => ({

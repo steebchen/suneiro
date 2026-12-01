@@ -6,6 +6,7 @@ import { api, type ChangedFile } from "../lib/api";
 import { actions, toast, useStore } from "../lib/store";
 import { parseUnifiedDiff, type DiffLine } from "../lib/diff";
 import { highlightLine, languageFor } from "../lib/highlight";
+import { isCloudWorkspace, readCloudResource } from "../lib/cloud";
 
 type Comment = { path: string; line: number; text: string };
 
@@ -37,32 +38,40 @@ function useViewed(workspaceId: string) {
 export function ChangesPanel({ workspaceId, sessionId }: { workspaceId: string; sessionId?: string }) {
   const tick = useStore((s) => s.changesTick[workspaceId] ?? 0);
   const [files, setFiles] = useState<ChangedFile[] | null>(null);
+  const [readUnavailable, setReadUnavailable] = useState(false);
   const [selected, setSelected] = useState<string | null>(null);
   const [comments, setComments] = useState<Comment[]>([]);
   const [diffTick, setDiffTick] = useState(0);
   const { isViewed, toggle } = useViewed(workspaceId);
   const wsPath = useStore((s) => s.workspaces.find((w) => w.id === workspaceId)?.path);
   const editor = useStore((s) => s.settings?.editor);
+  const cloud = isCloudWorkspace(wsPath ? { path: wsPath } : null);
   const listRef = useRef<HTMLDivElement>(null);
 
   const refresh = useCallback(async () => {
-    try {
-      const next = await api.changedFiles(workspaceId);
-      setFiles((prev) => (JSON.stringify(prev) === JSON.stringify(next) ? prev : next));
-      actions.setDiffStats(workspaceId, next);
-      setDiffTick((t) => t + 1);
-    } catch (e) {
-      setFiles([]);
-      console.warn(e);
+    let next: ChangedFile[];
+    if (cloud) {
+      const result = await readCloudResource(() => api.changedFiles(workspaceId));
+      if (!result.available) { setReadUnavailable(true); return; }
+      next = result.data;
+    } else {
+      try { next = await api.changedFiles(workspaceId); }
+      catch (error) { setFiles([]); console.warn(error); return; }
     }
-  }, [workspaceId]);
+    setReadUnavailable(false);
+    setFiles((previous) => JSON.stringify(previous) === JSON.stringify(next) ? previous : next);
+    actions.setDiffStats(workspaceId, next);
+    setDiffTick((value) => value + 1);
+  }, [workspaceId, cloud]);
 
-  // Agents edit files with their own tools, so poll cheaply while visible.
+  // Local agents edit outside the app. Cloud fallback reads are explicit, not background wake requests.
+  const refreshTick = cloud ? 0 : tick;
   useEffect(() => {
     void refresh();
+    if (cloud) return;
     const id = setInterval(() => document.visibilityState === "visible" && void refresh(), 3000);
     return () => clearInterval(id);
-  }, [refresh, tick]);
+  }, [refresh, refreshTick, cloud]);
 
   useEffect(() => {
     if (files && (!selected || !files.some((f) => f.path === selected))) setSelected(files[0]?.path ?? null);
@@ -88,6 +97,7 @@ export function ChangesPanel({ workspaceId, sessionId }: { workspaceId: string; 
     listRef.current?.querySelector(`[data-path="${CSS.escape(next.path)}"]`)?.scrollIntoView({ block: "nearest" });
   };
 
+  if (cloud && readUnavailable) return <CloudReadUnavailable resource="changes" onRetry={() => void refresh()} />;
   if (!files) return <div className="p-4 text-muted">Loading…</div>;
   if (!files.length) return <div className="p-4 text-muted">No changes yet.</div>;
   const viewedCount = files.filter(isViewed).length;
@@ -195,11 +205,12 @@ export function ChangesPanel({ workspaceId, sessionId }: { workspaceId: string; 
           workspaceId={workspaceId}
           path={selected}
           tick={diffTick}
+          cloud={cloud}
           onComment={(line, text) => setComments((c) => [...c, { path: selected, line, text }])}
           onOpen={
-            wsPath && selected ? () => void api.openPath(`${wsPath}/${selected}`, editor || undefined).catch((e) => toast(String(e))) : undefined
+            !cloud && wsPath && selected ? () => void api.openPath(`${wsPath}/${selected}`, editor || undefined).catch((e) => toast(String(e))) : undefined
           }
-          onRevert={async () => {
+          onRevert={cloud ? undefined : async () => {
             await api.revertFile(workspaceId, selected).catch((e) => toast(String(e)));
             void refresh();
           }}
@@ -215,6 +226,7 @@ function FileDiff({
   workspaceId,
   path,
   tick,
+  cloud = false,
   onComment,
   onRevert,
   onOpen,
@@ -222,24 +234,33 @@ function FileDiff({
   workspaceId: string;
   path: string;
   tick: number;
+  cloud?: boolean;
   onComment: (line: number, text: string) => void;
-  onRevert: () => void;
+  onRevert?: () => void;
   onOpen?: () => void;
 }) {
   const [patch, setPatch] = useState<string | null>(null);
+  const [readUnavailable, setReadUnavailable] = useState(false);
+  const [retry, setRetry] = useState(0);
   const [commentAt, setCommentAt] = useState<number | null>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     let live = true;
-    api
-      .fileDiff(workspaceId, path)
-      .then((p) => live && setPatch((prev) => (prev === p ? prev : p)))
-      .catch((e) => live && setPatch(`error: ${e}`));
-    return () => {
-      live = false;
-    };
-  }, [workspaceId, path, tick]);
+    if (cloud) {
+      void readCloudResource(() => api.fileDiff(workspaceId, path)).then((result) => {
+        if (!live) return;
+        if (!result.available) { setReadUnavailable(true); return; }
+        setReadUnavailable(false);
+        setPatch((previous) => previous === result.data ? previous : result.data);
+      });
+    } else {
+      api.fileDiff(workspaceId, path)
+        .then((value) => live && setPatch((previous) => previous === value ? previous : value))
+        .catch((error) => live && setPatch(`error: ${error}`));
+    }
+    return () => { live = false; };
+  }, [workspaceId, path, tick, cloud, retry]);
 
   const language = useMemo(() => languageFor(path), [path]);
   const rows = useMemo(() => {
@@ -258,6 +279,8 @@ function FileDiff({
 
   useEffect(() => virtualizer.measure(), [commentAt, virtualizer]);
 
+  if (cloud && readUnavailable) return <CloudReadUnavailable resource="file diff" onRetry={() => setRetry((value) => value + 1)} />;
+
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       <div className="flex items-center gap-2 px-3 py-1.5 text-xs">
@@ -267,9 +290,9 @@ function FileDiff({
             <ExternalLink size={12} /> Open
           </button>
         )}
-        <button onClick={onRevert} title="Discard changes to this file" className="flex items-center gap-1 rounded px-1.5 py-0.5 text-muted hover:bg-hover hover:text-fg">
+        {onRevert && <button onClick={onRevert} title="Discard changes to this file" className="flex items-center gap-1 rounded px-1.5 py-0.5 text-muted hover:bg-hover hover:text-fg">
           <Undo2 size={12} /> Discard
-        </button>
+        </button>}
       </div>
       <div ref={scrollRef} className="selectable min-h-0 flex-1 overflow-auto bg-bg font-mono text-[11.5px]">
         <div className="relative min-w-full" style={{ height: virtualizer.getTotalSize() }}>
@@ -344,6 +367,18 @@ function CommentBox({ onSubmit, onCancel }: { onSubmit: (text: string) => void; 
         placeholder="Comment for the agent (Enter to add)"
         className="h-full flex-1 resize-none bg-transparent text-xs outline-none"
       />
+    </div>
+  );
+}
+
+export function CloudReadUnavailable({ resource, onRetry }: { resource: "changes" | "file diff"; onRetry: () => void }) {
+  return (
+    <div role="alert" className="space-y-2 p-4 text-xs text-muted">
+      <p>Cloud {resource} unavailable.</p>
+      <p>The task may be stopped, expired, or temporarily inaccessible. No local fallback was used.</p>
+      <button type="button" onClick={onRetry} className="rounded border border-border px-2 py-1 hover:bg-hover hover:text-fg">
+        Retry cloud read
+      </button>
     </div>
   );
 }

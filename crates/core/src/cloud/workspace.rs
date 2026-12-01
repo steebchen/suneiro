@@ -1,0 +1,512 @@
+//! Revision-bound Phantom workspace operations. Mutations are submitted once;
+//! command observation can stop without cancelling or replaying remote work.
+use super::{cache::Link, http, safe_relative_path, valid_sha, Cloud};
+use anyhow::{bail, ensure, Context, Result};
+use reqwest::Method;
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::{sync::Arc, time::Duration};
+
+#[derive(Clone, Copy, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+enum Operation {
+    Checkpoint,
+    RestoreCheckpoint,
+    RevertFile,
+    Commit,
+    FileDiff,
+    List,
+    Read,
+    Review,
+    SourceSnapshot,
+    Push,
+    Pr,
+}
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Request {
+    operation: Operation,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    checkpoint: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    path: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    message: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    expected_revision: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    expected_content_hash: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    confirm: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    max_bytes: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    branch: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    base: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    title: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    body: Option<String>,
+}
+impl Cloud {
+    pub(super) fn owned_workspace(&self, workspace_id: &str) -> Result<Link> {
+        let link = self.store.cloud_link(workspace_id)?;
+        let session = link
+            .session_id
+            .as_deref()
+            .context("Cloud workspace has no primary chat")?;
+        self.session_link(session)
+    }
+    pub(super) async fn require_feature(
+        &self,
+        link: &Link,
+        feature: &str,
+        scope: Option<&str>,
+    ) -> Result<Value> {
+        let caps = self
+            .read("/v1/capabilities", Some(&link.fingerprint))
+            .await?;
+        ensure!(
+            caps["features"][feature].as_bool() == Some(true),
+            "Cloud feature {feature} is not advertised; no local fallback was used"
+        );
+        if let Some(scope) = scope {
+            ensure!(
+                caps["auth"]["capabilities"]
+                    .as_array()
+                    .is_some_and(|list| list.iter().any(|s| s == scope)),
+                "Cloud account lacks {scope} permission"
+            );
+        }
+        Ok(caps)
+    }
+    pub async fn command(&self, workspace_id: &str, command_id: &str) -> Result<Value> {
+        uuid::Uuid::parse_str(command_id).context("Invalid cloud command ID")?;
+        let link = self.owned_workspace(workspace_id)?;
+        let task = link
+            .task_id
+            .as_deref()
+            .context("Cloud task has not started")?;
+        let value = self
+            .read(
+                &format!(
+                    "/v1/tasks/{}/commands/{}",
+                    http::segment(task),
+                    http::segment(command_id)
+                ),
+                Some(&link.fingerprint),
+            )
+            .await?;
+        ensure!(
+            value["command"]["id"].as_str() == Some(command_id),
+            "Cloud command response identity mismatch"
+        );
+        ensure!(
+            value["command"]["taskId"]
+                .as_str()
+                .is_none_or(|id| id == task),
+            "Cloud command task mismatch"
+        );
+        Ok(value["command"].clone())
+    }
+    pub async fn workspace_operation(
+        self: &Arc<Self>,
+        workspace_id: &str,
+        input: Value,
+    ) -> Result<Value> {
+        let request: Request =
+            serde_json::from_value(input).context("Invalid cloud workspace operation")?;
+        let link = self.owned_workspace(workspace_id)?;
+        let mutation = !matches!(
+            request.operation,
+            Operation::FileDiff | Operation::List | Operation::Read | Operation::Review
+        );
+        let publish = matches!(request.operation, Operation::Push | Operation::Pr);
+        let caps = self
+            .require_feature(
+                &link,
+                "workspaceCommands",
+                if publish {
+                    Some("git:publish")
+                } else if mutation {
+                    Some("workspace:write")
+                } else {
+                    None
+                },
+            )
+            .await?;
+        let max_result_bytes = match caps.pointer("/limits/maxWorkspaceResultBytes") {
+            Some(value) => value
+                .as_u64()
+                .filter(|n| *n > 0)
+                .map(|n| n.min(1_000_000) as usize)
+                .context("Cloud workspace result budget is invalid")?,
+            None => 1_000_000,
+        };
+        match request.operation {
+            Operation::SourceSnapshot => ensure!(
+                caps["features"]["sourceSnapshots"] == true,
+                "Cloud source snapshots are not advertised"
+            ),
+            Operation::Review => ensure!(
+                caps["features"]["workspaceReview"] == true,
+                "Atomic cloud review is not advertised"
+            ),
+            Operation::Checkpoint => ensure!(
+                caps["features"]["checkpoints"] == true,
+                "Cloud checkpoints are not advertised"
+            ),
+            Operation::RestoreCheckpoint => ensure!(
+                caps["features"]["checkpointRestore"] == true,
+                "Cloud checkpoint restore is not advertised"
+            ),
+            Operation::Push | Operation::Pr => {
+                let repository = caps["repositories"]
+                    .as_array()
+                    .and_then(|repos| repos.iter().find(|repo| repo["id"] == link.repository_id))
+                    .context("Repository is not authorized for publishing")?;
+                ensure!(repository["permissions"].as_array().is_some_and(|permissions|permissions.iter().any(|p|p=="read") && permissions.iter().any(|p|p=="publish")),"This repository has no explicit signed publish permission; read consent does not authorize publishing");
+                ensure!(
+                    caps["features"]["gitPublish"] == true,
+                    "Cloud publishing is not advertised"
+                );
+                ensure!(
+                    caps["auth"]["capabilities"]
+                        .as_array()
+                        .is_some_and(|s| s.iter().any(|s| s == "git:publish")),
+                    "Cloud account lacks git:publish permission"
+                );
+            }
+            _ => {}
+        }
+        if let Some(path) = &request.path {
+            ensure!(
+                safe_relative_path(path),
+                "Cloud workspace path must be repository-relative"
+            );
+        }
+        if let Some(sha) = &request.checkpoint {
+            ensure!(
+                valid_sha(sha),
+                "Cloud checkpoint must be its immutable manifest SHA"
+            );
+        }
+        if let Some(message) = &request.message {
+            ensure!(
+                !message.trim().is_empty() && message.len() <= 10000,
+                "Cloud operation message must contain 1–10000 bytes"
+            );
+        }
+        ensure!(
+            request.max_bytes.is_none_or(|n| n > 0 && n <= 1024 * 1024),
+            "Cloud read size exceeds safe limit"
+        );
+        if matches!(
+            request.operation,
+            Operation::RestoreCheckpoint
+                | Operation::RevertFile
+                | Operation::Commit
+                | Operation::SourceSnapshot
+                | Operation::Push
+                | Operation::Pr
+        ) {
+            ensure!(
+                request.expected_revision.as_deref().is_some_and(valid_sha),
+                "Cloud mutation requires an authoritative expected revision"
+            );
+            ensure!(
+                request
+                    .expected_content_hash
+                    .as_deref()
+                    .is_some_and(valid_hash),
+                "Cloud mutation requires an authoritative expected content hash"
+            );
+            ensure!(
+                request.confirm == Some(true),
+                "Cloud mutation requires explicit confirmation"
+            );
+        }
+        if publish {
+            ensure!(
+                request.branch.as_deref().is_some_and(valid_branch),
+                "Cloud publishing requires a non-option repository branch"
+            );
+            if request.operation == Operation::Pr {
+                ensure!(
+                    request.base.as_deref().is_some_and(valid_branch)
+                        && request
+                            .title
+                            .as_deref()
+                            .is_some_and(|s| !s.trim().is_empty() && s.len() <= 200),
+                    "Cloud PR requires an explicit base branch and title"
+                );
+            }
+            ensure!(
+                request.body.as_ref().is_none_or(|s| s.len() <= 100000),
+                "Cloud PR body exceeds safe limit"
+            );
+        } else {
+            ensure!(
+                request.branch.is_none()
+                    && request.base.is_none()
+                    && request.title.is_none()
+                    && request.body.is_none(),
+                "Publish parameters are not valid for this cloud operation"
+            );
+        }
+        let session = link
+            .session_id
+            .as_deref()
+            .context("Cloud workspace has no primary chat")?;
+        let lock = self.lock(session);
+        let guard = lock
+            .try_lock()
+            .context("Cloud session has a control request in progress")?;
+        self.start_watcher(
+            session,
+            self.reader_epoch.load(std::sync::atomic::Ordering::SeqCst),
+        );
+        let body = serde_json::to_value(&request)?;
+        let accepted = self
+            .mutate(&link, "workspace", "workspace", Method::POST, body)
+            .await?;
+        let command_id=accepted["commandId"].as_str().context("Cloud workspace acknowledgement omitted command ID; reconnect to reconcile, do not replay")?.to_owned();
+        uuid::Uuid::parse_str(&command_id).context("Invalid accepted cloud command ID")?;
+        ensure!(
+            accepted["task"]["id"].as_str() == link.task_id.as_deref(),
+            "Cloud workspace acknowledgement task mismatch"
+        );
+        drop(guard);
+        loop {
+            let command=self.command(workspace_id,&command_id).await.with_context(||format!("Cloud workspace command {command_id} is durably accepted; observation failed, no mutation was replayed"))?;
+            ensure!(
+                command["kind"] == "workspace",
+                "Cloud command is not a workspace operation"
+            );
+            match command["status"].as_str() {
+                Some("completed") => {
+                    if command["result"]["error"]["code"] == "workspace_result_too_large" {
+                        bail!("Cloud workspace command {command_id} exceeded the inline result budget; no content was truncated and no fallback or replay was attempted");
+                    }
+                    ensure!(!command["result"]["error"].is_object(),"Cloud workspace command {command_id} failed; reconnect to inspect its committed result");
+                    let result = command["result"]["result"]
+                        .as_object()
+                        .context("Cloud workspace result is unavailable")?;
+                    ensure!(serde_json::to_vec(result)?.len()<=max_result_bytes,"Cloud workspace command {command_id} exceeded the serialized UTF-8 result budget; no content was truncated and no fallback or replay was attempted");
+                    ensure!(
+                        result.get("operation") == Some(&serde_json::to_value(request.operation)?),
+                        "Cloud workspace result operation mismatch"
+                    );
+                    if publish {
+                        ensure!(
+                            result.get("branch").and_then(Value::as_str)
+                                == request.branch.as_deref()
+                                && result
+                                    .get("revision")
+                                    .and_then(Value::as_str)
+                                    .is_some_and(valid_sha),
+                            "Cloud publish result is not bound to the requested branch/revision"
+                        );
+                        if request.operation == Operation::Pr {
+                            let url = result
+                                .get("url")
+                                .and_then(Value::as_str)
+                                .context("Cloud PR completed without an authorized PR URL")?;
+                            ensure!(
+                                valid_pr_url(
+                                    url,
+                                    &link.remote_url,
+                                    result.get("number").and_then(Value::as_u64)
+                                ),
+                                "Cloud PR result URL is not bound to this repository"
+                            );
+                        }
+                    }
+                    let result = Value::Object(result.clone());
+                    self.store
+                        .cache_cloud_workspace_result(workspace_id, &result)?;
+                    return Ok(result);
+                }
+                Some("interrupted") => bail!(
+                    "Cloud workspace command {command_id} was interrupted; it was not replayed"
+                ),
+                Some("accepted" | "dispatched") => {
+                    tokio::time::sleep(Duration::from_millis(250)).await
+                }
+                _ => bail!("Cloud workspace command {command_id} returned invalid status"),
+            }
+        }
+    }
+    pub async fn checkpoint(self: &Arc<Self>, workspace_id: &str) -> Result<Value> {
+        let result = self
+            .workspace_operation(workspace_id, json!({"operation":"checkpoint"}))
+            .await?;
+        let checkpoint = &result["checkpoint"];
+        ensure!(
+            checkpoint["version"] == 1 && checkpoint["sha"].as_str().is_some_and(valid_sha),
+            "Cloud checkpoint manifest is invalid"
+        );
+        Ok(checkpoint.clone())
+    }
+    pub async fn checkpoints(&self, workspace_id: &str) -> Result<Value> {
+        let link = self.owned_workspace(workspace_id)?;
+        self.require_feature(&link, "checkpoints", None).await?;
+        let task = link
+            .task_id
+            .as_deref()
+            .context("Cloud task has not started")?;
+        self.read(
+            &format!("/v1/tasks/{}/checkpoints", http::segment(task)),
+            Some(&link.fingerprint),
+        )
+        .await
+    }
+    pub async fn workspace_state(self: &Arc<Self>, workspace_id: &str) -> Result<Value> {
+        let result = self
+            .workspace_operation(workspace_id, json!({"operation":"review"}))
+            .await?;
+        ensure!(
+            result["revision"].as_str().is_some_and(valid_sha)
+                && result["contentHash"].as_str().is_some_and(valid_hash)
+                && result["diff"].is_string()
+                && result["files"].is_array(),
+            "Cloud workspace review omitted bound content or tokens"
+        );
+        Ok(result)
+    }
+    pub async fn restore_checkpoint(
+        &self,
+        _workspace_id: &str,
+        _checkpoint: &str,
+    ) -> Result<String> {
+        bail!("Cloud restore requires the revision/content hash from the reviewed cloud workspace; use the guarded cloud operation");
+    }
+    pub async fn revert_file(&self, _workspace_id: &str, _path: &str) -> Result<()> {
+        bail!("Cloud revert requires the revision/content hash from the reviewed cloud workspace; use the guarded cloud operation");
+    }
+    pub async fn commit(&self, _workspace_id: &str, _message: &str) -> Result<String> {
+        bail!("Cloud commit requires the revision/content hash from the reviewed cloud workspace; use the guarded cloud operation");
+    }
+    pub async fn restore_checkpoint_at(
+        self: &Arc<Self>,
+        workspace_id: &str,
+        checkpoint: &str,
+        revision: &str,
+        hash: &str,
+    ) -> Result<String> {
+        ensure!(
+            valid_sha(checkpoint),
+            "Cloud checkpoint must be an immutable manifest SHA"
+        );
+        let known = self.checkpoints(workspace_id).await?;
+        ensure!(
+            known["checkpoints"].as_array().is_some_and(|list| list
+                .iter()
+                .any(|manifest| manifest["sha"] == checkpoint && manifest["version"] == 1)),
+            "Cloud checkpoint is not in this task's immutable checkpoint manifest"
+        );
+        let result=self.workspace_operation(workspace_id,json!({"operation":"restore_checkpoint","checkpoint":checkpoint,"expectedRevision":revision,"expectedContentHash":hash,"confirm":true})).await?;
+        result["undoCheckpoint"]["sha"]
+            .as_str()
+            .filter(|s| valid_sha(s))
+            .map(str::to_owned)
+            .context("Cloud restore completed without a verified undo checkpoint")
+    }
+    pub async fn revert_file_at(
+        self: &Arc<Self>,
+        workspace_id: &str,
+        path: &str,
+        revision: &str,
+        hash: &str,
+    ) -> Result<()> {
+        ensure!(
+            safe_relative_path(path),
+            "Cloud file path must be repository-relative"
+        );
+        self.workspace_operation(workspace_id,json!({"operation":"revert_file","path":path,"expectedRevision":revision,"expectedContentHash":hash,"confirm":true})).await?;
+        Ok(())
+    }
+    pub async fn commit_at(
+        self: &Arc<Self>,
+        workspace_id: &str,
+        message: &str,
+        revision: &str,
+        hash: &str,
+    ) -> Result<String> {
+        ensure!(
+            !message.trim().is_empty() && message.len() <= 10000,
+            "Cloud commit message is required"
+        );
+        let result=self.workspace_operation(workspace_id,json!({"operation":"commit","message":message,"expectedRevision":revision,"expectedContentHash":hash,"confirm":true})).await?;
+        result["commit"]
+            .as_str()
+            .filter(|s| valid_sha(s))
+            .map(str::to_owned)
+            .context("Cloud commit result omitted committed SHA")
+    }
+    pub async fn read_file(self: &Arc<Self>, workspace_id: &str, path: &str) -> Result<String> {
+        ensure!(
+            safe_relative_path(path),
+            "Cloud file path must be repository-relative"
+        );
+        let result = self
+            .workspace_operation(
+                workspace_id,
+                json!({"operation":"read","path":path,"maxBytes":1048576}),
+            )
+            .await?;
+        result["content"]
+            .as_str()
+            .map(str::to_owned)
+            .context("Cloud file result omitted content")
+    }
+}
+fn valid_pr_url(value: &str, repository: &str, number: Option<u64>) -> bool {
+    let Ok(url) = reqwest::Url::parse(value) else {
+        return false;
+    };
+    if url.scheme() != "https"
+        || url.host_str() != Some("github.com")
+        || url.port().is_some()
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.query().is_some()
+        || url.fragment().is_some()
+    {
+        return false;
+    }
+    let Some(expected) = repository.strip_prefix("github.com/") else {
+        return false;
+    };
+    let parts: Vec<_> = url.path().trim_start_matches('/').split('/').collect();
+    parts.len() == 4
+        && format!("{}/{}", parts[0], parts[1]).eq_ignore_ascii_case(expected)
+        && parts[2] == "pull"
+        && parts[3]
+            .parse::<u64>()
+            .is_ok_and(|n| n > 0 && number.is_none_or(|expected| expected == n))
+}
+fn valid_branch(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 250
+        && !value.starts_with('-')
+        && !value.starts_with('/')
+        && !value.ends_with('/')
+        && !value.ends_with('.')
+        && !value.ends_with(".lock")
+        && !value.contains("..")
+        && !value.contains("@{")
+        && !value.contains("//")
+        && !value.chars().any(|c| {
+            c.is_control()
+                || c.is_whitespace()
+                || matches!(c, '~' | '^' | ':' | '?' | '*' | '[' | '\\')
+        })
+}
+fn valid_hash(value: &str) -> bool {
+    value.len() == 64
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+}

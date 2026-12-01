@@ -1,4 +1,6 @@
 import { Channel, invoke } from "@tauri-apps/api/core";
+import type { RecoveryMetadata, RecoveryPreview, RecoveryNativeConfirmation } from "./cloudRecovery";
+
 export type Repo = { id: string; name: string; path: string; defaultBranch: string };
 
 export type Workspace = {
@@ -161,7 +163,10 @@ export type PermissionOption = { optionId: string; name: string; kind: string };
 // Raw ACP session/update payload; the transcript reducer interprets it.
 export type AcpUpdate = { sessionUpdate: string; [key: string]: any };
 
-export type CoreEvent =
+export type CoreEvent = (| { type: "cloudRecoveryState"; sessionId: string; state: RecoveryMetadata }
+  | { type: "cloudConnection"; sessionId: string; connected: boolean; error: string | null }
+  | { type: "cloudEvent"; sessionId: string; seq: number; event: CoreEvent }
+  | { type: "cloudAccount"; account: CloudAccount }
   | { type: "workspaceAdded"; workspace: Workspace }
   | { type: "delegationChanged"; sessionId: string; task: DelegatedTask }
   | { type: "sessionUpdate"; sessionId: string; update: AcpUpdate }
@@ -174,6 +179,7 @@ export type CoreEvent =
   | { type: "sessionCapabilities"; sessionId: string; capabilities: SessionCapabilities }
   | { type: "sessionTitle"; sessionId: string; title: string }
   | { type: "sessionAdded"; session: Session }
+  | { type: "sessionChanged"; session: Session }
   | { type: "sessionHierarchyChanged"; sessionId: string; parentSessionId: string | null }
   | { type: "sessionRemoved"; sessionId: string; workspaceId: string }
   | { type: "sessionMode"; sessionId: string; plan: boolean }
@@ -198,7 +204,7 @@ export type CoreEvent =
   | { type: "scriptOutput"; workspaceId: string; data: string }
   | { type: "inboxUpdated"; item: InboxItem }
   | { type: "inboxResolved"; id: string }
-  | { type: "repoControlsChanged"; repoId: string; controls: RepoControls };
+  | { type: "repoControlsChanged"; repoId: string; controls: RepoControls }) & { cloudSeq?: number };
 
 export type PrStatus = {
   number: number;
@@ -216,6 +222,36 @@ export type RepoControls = { maxConcurrent: number; paused: boolean; warningUsd:
 export type ResourceUsage = { sessions: number; running: number; turns: number; inputTokens: number; cachedTokens: number; outputTokens: number; reportedUsd: number; estimatedUsd: number; unknownTurns: number };
 
 export const api = {
+  cloudRecoveryPreview: (workspaceId: string) => invoke<RecoveryPreview>("cloud_recovery_preview", { workspaceId }),
+  cloudRequestRecovery: (workspaceId: string, request: RecoveryNativeConfirmation) => invoke<RecoveryMetadata>("cloud_request_recovery", { workspaceId, request }),
+  cloudRecoveryStatus: (workspaceId: string) => invoke<RecoveryMetadata>("cloud_recovery_status", { workspaceId }),
+  cloudCommand: (workspaceId: string, commandId: string) => invoke<unknown>("cloud_command", { workspaceId, commandId }),
+  cloudWorkspaceState: (workspaceId: string) => invoke<unknown>("cloud_workspace_state", { workspaceId }),
+  cloudWorkspaceOperation: (workspaceId: string, request: CloudWorkspaceRequest) => invoke<unknown>("cloud_workspace_operation", { workspaceId, request }),
+  cloudCheckpoints: (workspaceId: string) => invoke<unknown>("cloud_checkpoints", { workspaceId }),
+  configureCloudSession: (sessionId: string, agentId: string, model: string | null = null, effort: string | null = null) => invoke<Session>("configure_cloud_session", { sessionId, agentId, model, effort }),
+  cloudBootstrap: () => invoke<CloudConfig>("cloud_bootstrap"),
+  cloudBeginRepositoryConnection: (permissions: CloudRepositoryPermission[], ttlSeconds: number | null = null) => invoke<unknown>("cloud_begin_repository_connection", { permissions, ttlSeconds }),
+  cloudRepositoryConnection: (consentId: string) => invoke<unknown>("cloud_repository_connection", { consentId }),
+  cloudRegisterPublicRepository: (url: string) => invoke<unknown>("cloud_register_public_repository", { url }),
+  cloudRepositoryAccess: (repoId: string) => invoke<unknown>("cloud_repository_access", { repoId }),
+  cloudConnectRepository: (repoId: string) => invoke<string>("cloud_connect_repository", { repoId }),
+  createRelatedCloudWorkspace: (parentSessionId: string, relation: "child" | "sibling", agentId: string | null = null, model: string | null = null, effort: string | null = null) => invoke<Workspace>("create_related_cloud_workspace", { parentSessionId, relation, agentId, model, effort }),
+  cloudRefresh: () => invoke<void>("cloud_refresh"),
+  cloudConnections: () => invoke<CloudConnections>("cloud_connections"),
+  cloudConnectProvider: (family: CloudFamily, provider: "anthropic" | "openai", apiKey: string) => invoke<{ connection: CloudProviderConnection }>("cloud_connect_provider", { family, provider, apiKey }),
+  cloudDisconnectProvider: (family: CloudFamily) => invoke<void>("cloud_disconnect_provider", { family }),
+  cloudConfig: () => invoke<CloudConfig>("cloud_config"),
+  saveCloudConfig: (config: CloudConfig) => invoke<void>("save_cloud_config", { config }),
+  cloudAccount: () => invoke<CloudAccount>("cloud_account"),
+  cloudConnectKey: (apiKey: string) => invoke<CloudAccount>("cloud_connect_key", { apiKey }),
+  cloudSignIn: (email: string, password: string) => invoke<CloudAccount>("cloud_sign_in", { email, password }),
+  cloudSignUp: (email: string, password: string) => invoke<CloudSignUp>("cloud_sign_up", { email, password }),
+  cloudResendVerification: (email: string) => invoke<void>("cloud_resend_verification", { email }),
+  cloudForgotPasswordUrl: () => invoke<string>("cloud_forgot_password_url"),
+  cloudSignOut: () => invoke<void>("cloud_sign_out"),
+  cloudCapabilities: () => invoke<unknown>("cloud_capabilities"),
+  createCloudWorkspace: (repoId: string, branch: string | null = null, pr: number | null = null) => invoke<Workspace>("create_cloud_workspace", { repoId, branch, pr }),
   inbox: () => invoke<InboxItem[]>("supervision_inbox"),
   dismissInbox: (id: string) => invoke<void>("dismiss_inbox", { id }),
   claimNotification: (id: string) => invoke<boolean>("claim_notification", { id }),
@@ -345,4 +381,18 @@ export const api = {
 export type SessionCapabilities = { steering: boolean; images: boolean; resume: boolean; load: boolean };
 export type DelegationRequest = { requestKey: string; base: "caller_head" | "repo_default"; relation: "child" | "sibling"; isolation: "isolated" | "same_workspace"; agentId: string; model: string | null; effort: string | null; brief: string; acceptanceCriteria: string; selectedContext: string };
 export type DelegatedTask = { id: string; callerSessionId: string; sessionId: string | null; workspaceId: string | null; state: string; request: DelegationRequest; report: string | null };
+export type CloudConfig = { endpoint: string };
+export type CloudSignUp = "verifyEmail" | "signedIn";
+export type CloudAccount = { configured: boolean; connected: boolean; endpoint: string; subject: string | null; error: string | null };
+export type TaskLocation = "local" | "cloud";
+export type CloudFamily = "claude" | "codex" | "opencode";
+export type CloudProviderConnection = { id: string; family: CloudFamily; provider: "anthropic" | "openai"; version: number; status: "active" | "revoking"; createdAt: number };
+export type CloudConnections = { connections: CloudProviderConnection[]; agents: unknown[] };
+export type CloudWorkspaceOperation = "checkpoint" | "restore_checkpoint" | "revert_file" | "commit" | "push" | "pr";
+export type CloudWorkspaceRequest = { operation: CloudWorkspaceOperation; expectedRevision: string; expectedContentHash: string; confirm: true; path?: string; message?: string; checkpoint?: string };
+export type CloudRepositoryPermission = "read" | "publish";
+
+
+
+
 export type DelegationMessage = { id: number; taskId: string; senderSessionId: string; text: string };

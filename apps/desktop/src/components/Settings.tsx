@@ -10,6 +10,7 @@ import { followTheme, xtermTheme } from "../lib/xtermTheme";
 import { AgentIcon } from "../lib/models";
 import { ModelSettings } from "./ModelSettings";
 import { RepoSettings } from "./RepoSettings";
+import { CloudSettings } from "./CloudSettings";
 import { WebLinksAddon } from "@xterm/addon-web-links";
 import { openUrl } from "@tauri-apps/plugin-opener";
 
@@ -37,7 +38,8 @@ export function Settings() {
           <Section title="Agents" description="Suneiro drives the agent CLIs you already use, with your existing subscriptions. Nothing is proxied or stored by Suneiro.">
             <AgentSetup />
           </Section>
-          <Section title="Default models">
+          <Section title="Cloud"><CloudSettings /></Section>
+            <Section title="Default models">
             <ModelSettings />
             <Field label="Default to plan mode in new chats" hint="New chats start in plan mode instead of auto-accepting changes. Shift+Tab switches any time.">
               <Toggle checked={settings.planByDefault} onChange={(planByDefault) => actions.saveSettings({ planByDefault })} />

@@ -16,6 +16,8 @@ import { Menu } from "./Menu";
 
 import { TabHierarchy } from "./TabHierarchy";
 import { SavedReplyLimits } from "./SavedReplyLimits";
+import { isCloudWorkspace } from "../lib/cloud";
+import { CloudChangesPanel } from "./CloudChangesPanel";
 
 type Tab = "changes" | "terminal" | "setup";
 
@@ -33,6 +35,7 @@ export function WorkspaceView({ workspaceId }: { workspaceId: string }) {
   const hasSetupLog = useStore((s) => !!s.scriptLog[workspaceId]);
   const failed = useStore((s) => s.workspaces.find((w) => w.id === workspaceId)?.status === "failed");
   const editor = useStore((s) => s.settings?.editor);
+  const cloudReview = useStore((s) => s.cloudFeatures.workspaceReview === true && s.cloudFeatures.workspaceCommands === true);
   const sessionTitle = useStore((s) => (s.sessions[workspaceId] ?? []).find((x) => x.title)?.title ?? "");
   const [panel, setPanel] = useState(false);
   const [tab, setTab] = useState<Tab>("changes");
@@ -47,6 +50,7 @@ export function WorkspaceView({ workspaceId }: { workspaceId: string }) {
   }, [workspaceId]);
 
   if (!ws) return null;
+  const cloud = isCloudWorkspace(ws);
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
@@ -54,13 +58,13 @@ export function WorkspaceView({ workspaceId }: { workspaceId: string }) {
         <div className="flex min-w-0 items-center gap-2" data-tauri-drag-region>
           <span className="max-w-64 truncate font-medium" title={ws.title || sessionTitle || ws.name}>{ws.title || sessionTitle || ws.name}</span>
           <span className="flex items-center gap-1 truncate text-xs text-muted" data-tauri-drag-region>
-            <GitBranch size={11} /> {ws.branch} → {ws.baseBranch}
+            {cloud && <span className="rounded border border-border px-1.5 text-[10px]">Cloud</span>}<GitBranch size={11} /> {ws.branch} → {ws.baseBranch}
           </span>
-          {ws.status !== "creating" && ws.status !== "failed" && <SyncBadge workspace={ws} sessionId={chatId} />}
+          {!cloud && ws.status !== "creating" && ws.status !== "failed" && <SyncBadge workspace={ws} sessionId={chatId} />}
         </div>
         <div className="flex-1" data-tauri-drag-region />
-        {ws.status !== "creating" && ws.status !== "failed" && <PrActions workspace={ws} sessionId={chatId} />}
-        <Menu
+        {!cloud && ws.status !== "creating" && ws.status !== "failed" && <PrActions workspace={ws} sessionId={chatId} />}
+        {!cloud && <Menu
           label={
             <span className="flex items-center gap-1">
               <ExternalLink size={13} /> Open
@@ -73,9 +77,9 @@ export function WorkspaceView({ workspaceId }: { workspaceId: string }) {
             { label: "Copy path", onSelect: () => void navigator.clipboard.writeText(ws.path).then(() => toast("Path copied", "info")) },
             { label: "Copy branch name", onSelect: () => void navigator.clipboard.writeText(ws.branch).then(() => toast("Branch name copied", "info")) },
           ]}
-        />
+        />}
         <button
-          title="Archive workspace (removes the worktree, keeps the branch)"
+          title={cloud ? "Archive cloud task" : "Archive workspace (removes the worktree, keeps the branch)"}
           onClick={() => actions.archiveWorkspace(ws.id)}
           className="rounded p-1.5 text-muted hover:bg-hover hover:text-fg"
         >
@@ -114,7 +118,7 @@ export function WorkspaceView({ workspaceId }: { workspaceId: string }) {
           >
             <ResizeHandle edge="left" onPointerDown={panelSize.onPointerDown} />
             <div className="flex h-9 shrink-0 items-center gap-1 border-b border-border px-2">
-              {(["changes", "terminal", ...(hasSetupLog ? ["setup"] : [])] as Tab[]).map((t) => (
+              {(["changes", ...(!cloud ? ["terminal", ...(hasSetupLog ? ["setup"] : [])] : [])] as Tab[]).map((t) => (
                 <button
                   key={t}
                   onClick={() => setTab(t)}
@@ -129,17 +133,17 @@ export function WorkspaceView({ workspaceId }: { workspaceId: string }) {
             </div>
             {ws.status === "creating" ? (
               <div className="flex flex-1 items-center justify-center gap-2 text-muted">
-                <Loader2 size={13} className="animate-spin" /> Creating worktree…
+                <Loader2 size={13} className="animate-spin" /> {cloud ? "Creating cloud sandbox…" : "Creating worktree…"}
               </div>
             ) : (
               <>
                 <div className={clsx("min-h-0 flex-1", tab !== "changes" && "hidden")}>
-                  <ChangesPanel key={ws.id} workspaceId={ws.id} sessionId={chatId} />
+                  {cloud && cloudReview ? <CloudChangesPanel key={ws.id} workspaceId={ws.id} sessionId={chatId} /> : <ChangesPanel key={ws.id} workspaceId={ws.id} sessionId={chatId} />}
                 </div>
                 {/* Terminals stay mounted so switching tabs never loses scrollback. */}
-                <div className={clsx("min-h-0 flex-1", tab !== "terminal" && "hidden")}>
+                {!cloud && <div className={clsx("min-h-0 flex-1", tab !== "terminal" && "hidden")}>
                   <TerminalPanel workspaceId={ws.id} visible={tab === "terminal"} />
-                </div>
+                </div>}
               </>
             )}
             {tab === "setup" && <SetupLog workspaceId={ws.id} />}

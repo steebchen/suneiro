@@ -119,7 +119,7 @@ impl ResourceUsage {
 }
 
 type Active = Arc<Mutex<HashMap<String, String>>>;
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub struct Admissions {
     active: Active,
 }
@@ -169,6 +169,17 @@ impl Admissions {
             session_id: session_id.into(),
         })
     }
+    /// Account for already-running server work without admitting another turn or
+    /// rejecting observation because a repository was subsequently paused.
+    pub fn observe_running(&self, session_id: &str, repo_id: &str) -> Option<Permit> {
+        let mut active = self.active.lock();
+        if active.contains_key(session_id) {
+            return None;
+        }
+        active.insert(session_id.into(), repo_id.into());
+        Some(Permit { active: self.active.clone(), session_id: session_id.into() })
+    }
+
     pub fn running(&self, ids: &HashSet<String>) -> usize {
         self.active.lock().keys().filter(|id| ids.contains(*id)).count()
     }
@@ -368,9 +379,10 @@ impl Store {
         Ok(format!("{kind}:{session_id}:{turn}:{request_id}"))
     }
     pub fn recover_inbox(&self) -> Result<()> {
-        // Requests belong to the old process and cannot be answered after restart.
+        // Local requests belong to the old process; cloud requests remain owned
+        // by the server and can still be answered after the desktop restarts.
         self.conn.lock().execute(
-            "UPDATE supervision_inbox SET resolved=1 WHERE kind IN ('question','permission')",
+            "UPDATE supervision_inbox SET resolved=1 WHERE kind IN ('question','permission') AND NOT EXISTS (SELECT 1 FROM workspaces w WHERE w.id=supervision_inbox.workspace_id AND w.path LIKE 'phantom://%')",
             [],
         )?;
         Ok(())

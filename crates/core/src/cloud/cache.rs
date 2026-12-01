@@ -1,0 +1,745 @@
+//! SQLite is only a durable projection of server authority, never a credential vault.
+use crate::{Store, Workspace};
+use anyhow::{bail, Context, Result};
+use rusqlite::{params, OptionalExtension};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+
+const SCHEMA: &str = r#"
+CREATE TABLE IF NOT EXISTS cloud_links (
+ workspace_id TEXT PRIMARY KEY REFERENCES workspaces(id), session_id TEXT UNIQUE,
+ task_id TEXT, fingerprint TEXT NOT NULL, repository_id TEXT NOT NULL,
+ remote_url TEXT NOT NULL, revision TEXT NOT NULL, cursor INTEGER NOT NULL DEFAULT 0,
+ projection TEXT NOT NULL DEFAULT '{}', snapshot_seq INTEGER NOT NULL DEFAULT 0,
+ parent_task_id TEXT, source_snapshot_id TEXT, workspace_cache TEXT NOT NULL DEFAULT '{}', recovery_cache TEXT NOT NULL DEFAULT '{}',
+ UNIQUE(fingerprint,task_id)
+);
+CREATE TABLE IF NOT EXISTS cloud_events (
+ workspace_id TEXT NOT NULL REFERENCES cloud_links(workspace_id), seq INTEGER NOT NULL,
+ event_id TEXT NOT NULL, raw TEXT NOT NULL, normalized TEXT NOT NULL,
+ PRIMARY KEY(workspace_id,seq), UNIQUE(workspace_id,event_id)
+);
+CREATE TABLE IF NOT EXISTS cloud_commands (
+ id TEXT PRIMARY KEY, workspace_id TEXT NOT NULL REFERENCES cloud_links(workspace_id),
+ kind TEXT NOT NULL, request TEXT NOT NULL, state TEXT NOT NULL, response TEXT,
+ created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS cloud_commands_workspace ON cloud_commands(workspace_id,state);
+"#;
+
+#[derive(Clone, Debug)]
+pub struct Link {
+    pub workspace_id: String,
+    pub session_id: Option<String>,
+    pub task_id: Option<String>,
+    pub fingerprint: String,
+    pub repository_id: String,
+    pub remote_url: String,
+    pub revision: String,
+    pub cursor: u64,
+    pub projection: Value,
+}
+
+pub(super) struct RelatedBinding<'a> {
+    pub source_session_id: &'a str,
+    pub relation: &'a str,
+    pub max_depth: u8,
+    pub parent_task_id: Option<&'a str>,
+    pub source_snapshot_id: Option<&'a str>,
+}
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RemoteEvent {
+    pub schema_version: u64,
+    pub id: String,
+    pub task_id: String,
+    pub seq: u64,
+    pub turn_id: Option<String>,
+    pub ts: String,
+    #[serde(rename = "type")]
+    pub kind: String,
+    pub payload: Value,
+}
+
+impl Store {
+    pub(super) fn cloud_schema(&self) -> Result<()> {
+        let mut conn = self.conn.lock();
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        tx.execute_batch(SCHEMA)?;
+        let columns = {
+            let mut stmt = tx.prepare("PRAGMA table_info(cloud_links)")?;
+            let values = stmt
+                .query_map([], |r| r.get::<_, String>(1))?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            values
+        };
+        for column in ["parent_task_id", "source_snapshot_id"] {
+            if !columns.iter().any(|name| name == column) {
+                tx.execute_batch(&format!("ALTER TABLE cloud_links ADD COLUMN {column} TEXT"))?;
+            }
+        }
+        if !columns.iter().any(|name| name == "workspace_cache") {
+            tx.execute_batch(
+                "ALTER TABLE cloud_links ADD COLUMN workspace_cache TEXT NOT NULL DEFAULT '{}'",
+            )?;
+        }
+        if !columns.iter().any(|name| name == "recovery_cache") {
+            tx.execute_batch(
+                "ALTER TABLE cloud_links ADD COLUMN recovery_cache TEXT NOT NULL DEFAULT '{}'",
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+    pub(super) fn cloud_workspace_result(
+        &self,
+        workspace_id: &str,
+        operation: &str,
+    ) -> Result<Option<Value>> {
+        let raw: String = self.conn.lock().query_row(
+            "SELECT workspace_cache FROM cloud_links WHERE workspace_id=?1",
+            [workspace_id],
+            |r| r.get(0),
+        )?;
+        let cache: Value =
+            serde_json::from_str(&raw).context("Invalid cached cloud workspace metadata")?;
+        Ok(cache.get(operation).cloned())
+    }
+    pub(super) fn cache_cloud_workspace_result(
+        &self,
+        workspace_id: &str,
+        result: &Value,
+    ) -> Result<()> {
+        if cache_operation(result)?.is_none() {
+            return Ok(());
+        }
+        let mut conn = self.conn.lock();
+        let tx = conn.transaction()?;
+        cache_workspace_in(&tx, workspace_id, result)?;
+        tx.commit()?;
+        Ok(())
+    }
+    pub(super) fn cloud_link(&self, workspace_id: &str) -> Result<Link> {
+        let conn = self.conn.lock();
+        Ok(conn.query_row("SELECT workspace_id,session_id,task_id,fingerprint,repository_id,remote_url,revision,cursor,projection FROM cloud_links WHERE workspace_id=?1", [workspace_id], read_link)?)
+    }
+    pub(super) fn cloud_links(&self) -> Result<Vec<Link>> {
+        let conn = self.conn.lock();
+        let mut stmt = conn.prepare("SELECT workspace_id,session_id,task_id,fingerprint,repository_id,remote_url,revision,cursor,projection FROM cloud_links")?;
+        let values = stmt
+            .query_map([], read_link)?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(values)
+    }
+    pub(super) fn cloud_create(
+        &self,
+        workspace: &Workspace,
+        link: &Link,
+        session: Option<&crate::Session>,
+    ) -> Result<()> {
+        self.cloud_create_bound(workspace, link, session, None)
+    }
+    fn cloud_create_bound(
+        &self,
+        workspace: &Workspace,
+        link: &Link,
+        session: Option<&crate::Session>,
+        related: Option<&RelatedBinding<'_>>,
+    ) -> Result<()> {
+        let mut conn = self.conn.lock();
+        let tx = conn.transaction()?;
+        tx.execute("INSERT INTO workspaces(id,repo_id,name,branch,base_branch,path,status,created_at,title,archived_at,unread) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)", params![workspace.id,workspace.repo_id,workspace.name,workspace.branch,workspace.base_branch,workspace.path,workspace.status,workspace.created_at,workspace.title,workspace.archived_at,workspace.unread])?;
+        if let Some(session) = session {
+            if let Some(binding) = related {
+                let (repo,parent,status):(String,Option<String>,String)=tx.query_row("SELECT w.repo_id,s.parent_session_id,w.status FROM sessions s JOIN workspaces w ON w.id=s.workspace_id WHERE s.id=?1",[binding.source_session_id],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?)))?;
+                anyhow::ensure!(
+                    repo == workspace.repo_id && status != "archived",
+                    "Related cloud source must be an active chat in the same repository"
+                );
+                let expected = match binding.relation {
+                    "child" => Some(binding.source_session_id),
+                    "sibling" => parent.as_deref(),
+                    _ => anyhow::bail!("Related cloud relation must be child or sibling"),
+                };
+                anyhow::ensure!(
+                    session.parent_session_id.as_deref() == expected,
+                    "Related cloud parent changed during source preparation"
+                );
+                let restricted: bool = tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM settings WHERE key=?1)",
+                    [format!("review_session:{}", binding.source_session_id)],
+                    |r| r.get(0),
+                )?;
+                anyhow::ensure!(
+                    !restricted,
+                    "Restricted sessions cannot create related cloud tasks"
+                );
+                crate::store::validate_parent(
+                    &tx,
+                    &session.id,
+                    &workspace.id,
+                    expected,
+                    binding.max_depth,
+                )?;
+            } else {
+                anyhow::ensure!(
+                    session.parent_session_id.is_none(),
+                    "Related cloud chats require atomic parent validation"
+                );
+            }
+
+            tx.execute("INSERT INTO sessions(id,workspace_id,agent_id,title,created_at,model,effort,parent_session_id) VALUES(?1,?2,?3,?4,?5,?6,?7,?8)",params![session.id,session.workspace_id,session.agent_id,session.title,session.created_at,session.model,session.effort,session.parent_session_id])?;
+        }
+        tx.execute("INSERT INTO cloud_links(workspace_id,session_id,task_id,fingerprint,repository_id,remote_url,revision,projection,parent_task_id,source_snapshot_id) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)", params![link.workspace_id,link.session_id,link.task_id,link.fingerprint,link.repository_id,link.remote_url,link.revision,link.projection.to_string(),related.and_then(|r|r.parent_task_id),related.and_then(|r|r.source_snapshot_id)])?;
+        tx.commit()?;
+        Ok(())
+    }
+    pub(super) fn cloud_create_related(
+        &self,
+        workspace: &Workspace,
+        link: &Link,
+        session: &crate::Session,
+        related: &RelatedBinding<'_>,
+    ) -> Result<()> {
+        self.cloud_create_bound(workspace, link, Some(session), Some(related))
+    }
+    pub(super) fn cloud_source_ids(
+        &self,
+        workspace_id: &str,
+    ) -> Result<(Option<String>, Option<String>)> {
+        Ok(self.conn.lock().query_row(
+            "SELECT parent_task_id,source_snapshot_id FROM cloud_links WHERE workspace_id=?1",
+            [workspace_id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?)
+    }
+    pub(super) fn cloud_attach(&self, workspace_id: &str, session_id: &str) -> Result<()> {
+        let conn = self.conn.lock();
+        let changed = conn.execute("UPDATE cloud_links SET session_id=?2 WHERE workspace_id=?1 AND (session_id IS NULL OR session_id=?2) AND EXISTS(SELECT 1 FROM sessions WHERE id=?2 AND workspace_id=?1)", params![workspace_id,session_id])?;
+        if changed != 1 {
+            bail!("Cloud tasks support one primary chat; create a related cloud workspace instead");
+        }
+        Ok(())
+    }
+    pub(super) fn cloud_command(
+        &self,
+        workspace_id: &str,
+        kind: &str,
+        request: &Value,
+    ) -> Result<String> {
+        let mut conn = self.conn.lock();
+        let tx = conn.transaction()?;
+        let unresolved: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM cloud_commands WHERE workspace_id=?1 AND state IN ('pending','uncertain') AND kind IN ('create','message'))", [workspace_id], |r| r.get(0))?;
+        if unresolved && matches!(kind, "create" | "message") {
+            bail!("Previous cloud prompt acknowledgement is uncertain. Reconnect and reconcile before submitting again; nothing was replayed.");
+        }
+        let id = uuid::Uuid::new_v4().to_string();
+        tx.execute("INSERT INTO cloud_commands(id,workspace_id,kind,request,state,created_at) VALUES(?1,?2,?3,?4,'pending',?5)", params![id,workspace_id,kind,request.to_string(),crate::store::now()])?;
+        tx.commit()?;
+        Ok(id)
+    }
+    pub(super) fn cloud_unconfirmed(&self, workspace_id: &str) -> Result<bool> {
+        Ok(self.conn.lock().query_row("SELECT EXISTS(SELECT 1 FROM cloud_commands WHERE workspace_id=?1 AND state IN ('pending','uncertain') AND kind IN ('create','message'))",[workspace_id],|r|r.get(0))?)
+    }
+    pub(super) fn cloud_command_result(
+        &self,
+        id: &str,
+        response: Option<&Value>,
+        definite_rejection: bool,
+    ) -> Result<()> {
+        self.conn.lock().execute(
+            "UPDATE cloud_commands SET state=?2,response=?3 WHERE id=?1",
+            params![
+                id,
+                if response.is_some() {
+                    "accepted"
+                } else if definite_rejection {
+                    "rejected"
+                } else {
+                    "uncertain"
+                },
+                response.map(Value::to_string)
+            ],
+        )?;
+        Ok(())
+    }
+    pub(super) fn cloud_bind(&self, workspace_id: &str, task_id: &str) -> Result<()> {
+        uuid::Uuid::parse_str(task_id).context("Invalid remote task ID")?;
+        let conn = self.conn.lock();
+        let count = conn.execute("UPDATE cloud_links SET task_id=?2 WHERE workspace_id=?1 AND (task_id IS NULL OR task_id=?2)", params![workspace_id,task_id])?;
+        if count != 1 {
+            bail!("Cloud workspace already belongs to a different task");
+        }
+        Ok(())
+    }
+    pub(super) fn cloud_snapshot(&self, workspace_id: &str, snapshot: &Value) -> Result<bool> {
+        let seq = snapshot["lastSeq"]
+            .as_u64()
+            .filter(|s| *s <= i64::MAX as u64)
+            .context("Invalid cloud snapshot cursor")?;
+        let mut conn = self.conn.lock();
+        let tx = conn.transaction()?;
+        let previous: String = tx.query_row(
+            "SELECT projection FROM cloud_links WHERE workspace_id=?1",
+            [workspace_id],
+            |r| r.get(0),
+        )?;
+        let serialized = snapshot.to_string();
+        let changed = previous != serialized;
+        let count = tx.execute("UPDATE cloud_links SET projection=?2,snapshot_seq=?3 WHERE workspace_id=?1 AND snapshot_seq<=?3",params![workspace_id,serialized,seq])?;
+        tx.commit()?;
+        Ok(changed && count == 1)
+    }
+    pub(super) fn cloud_cache_page(
+        &self,
+        link: &Link,
+        events: &[RemoteEvent],
+    ) -> Result<Vec<(u64, Value)>> {
+        let session = link
+            .session_id
+            .as_deref()
+            .context("Cloud chat not attached")?;
+        let task = link.task_id.as_deref().context("Cloud task not created")?;
+        let mut conn = self.conn.lock();
+        let tx = conn.transaction()?;
+        let (mut cursor, projection, snapshot_seq): (u64, String, u64) = tx.query_row(
+            "SELECT cursor,projection,snapshot_seq FROM cloud_links WHERE workspace_id=?1",
+            [&link.workspace_id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )?;
+        let mut projection: Value = serde_json::from_str(&projection)?;
+        let mut emitted = Vec::new();
+        for event in events {
+            if event.schema_version != 1
+                || event.task_id != task
+                || event.seq == 0
+                || event.seq > i64::MAX as u64
+                || event.id.is_empty()
+            {
+                bail!("Invalid Phantom event envelope");
+            }
+            let raw = serde_json::to_string(event)?;
+            if event.seq <= cursor {
+                let old: Option<String> = tx
+                    .query_row(
+                        "SELECT raw FROM cloud_events WHERE workspace_id=?1 AND seq=?2",
+                        params![link.workspace_id, event.seq],
+                        |r| r.get(0),
+                    )
+                    .optional()?;
+                if old.as_deref() != Some(raw.as_str()) {
+                    bail!("Cloud event replay changed an immutable event");
+                }
+                continue;
+            }
+            if event.seq != cursor + 1 {
+                bail!(
+                    "Cloud event gap: expected {}, received {}; cached cursor unchanged",
+                    cursor + 1,
+                    event.seq
+                );
+            }
+            let ts: Option<i64> = tx.query_row("SELECT CAST(strftime('%s',?1) AS INTEGER)*1000 + CAST(substr(strftime('%f',?1),4,3) AS INTEGER)",[&event.ts],|r|r.get(0))?;
+            let ts = ts.context("Invalid cloud event timestamp")?;
+            let mut normalized = normalize(session, event, ts);
+            if event.seq > snapshot_seq {
+                project(&mut projection, event);
+            }
+            if let Some(recovery_event) =
+                super::recovery::fold_event(&tx, link, &mut projection, event)?
+            {
+                normalized = recovery_event;
+            }
+            if event.kind == "error" && event.payload["code"] == "resume_unavailable" {
+                if let Some(message) =
+                    allocation_message(projection["task"]["availabilityReason"].as_str())
+                {
+                    normalized["error"] = json!(message);
+                }
+            }
+            if event.kind == "workspace_result"
+                && event.payload["error"].is_null()
+                && matches!(cache_operation(&event.payload["result"]), Ok(Some(_)))
+            {
+                cache_workspace_in(&tx, &link.workspace_id, &event.payload["result"])?;
+            }
+            if event.kind == "usage" {
+                let context: (String,String,String,Option<String>) = tx.query_row("SELECT w.repo_id,s.workspace_id,s.agent_id,s.model FROM sessions s JOIN workspaces w ON w.id=s.workspace_id WHERE s.id=?1",[session],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?)))?;
+                let p = &event.payload;
+                let cost = p["costUsd"].as_f64().filter(|n| n.is_finite() && *n >= 0.0);
+                tx.execute("INSERT INTO usage(session_id,workspace_id,repo_id,agent,model,ts,input_tokens,cached_tokens,output_tokens,cost_usd) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)",params![session,context.1,context.0,context.2,p["model"].as_str().unwrap_or(context.3.as_deref().unwrap_or("")),ts,tokens(p,"inputTokens"),tokens(p,"cachedTokens"),tokens(p,"outputTokens"),cost])?;
+                let record = crate::store::UsageRecord {
+                    session_id: session.into(),
+                    workspace_id: context.1,
+                    repo_id: context.0,
+                    agent: context.2,
+                    model: p["model"]
+                        .as_str()
+                        .unwrap_or(context.3.as_deref().unwrap_or(""))
+                        .into(),
+                    ts,
+                    input_tokens: tokens(p, "inputTokens"),
+                    cached_tokens: tokens(p, "cachedTokens"),
+                    output_tokens: tokens(p, "outputTokens"),
+                    cost_usd: cost,
+                };
+                normalized = json!({"type":"usage","sessionId":session,"usage":crate::usage::price(record),"cloudSeq":event.seq});
+            }
+            tx.execute("INSERT INTO cloud_events(workspace_id,seq,event_id,raw,normalized) VALUES(?1,?2,?3,?4,?5)",params![link.workspace_id,event.seq,event.id,raw,normalized.to_string()])?;
+            cursor = event.seq;
+            emitted.push((event.seq, normalized));
+        }
+        tx.execute(
+            "UPDATE cloud_links SET cursor=?2,projection=?3 WHERE workspace_id=?1",
+            params![link.workspace_id, cursor, projection.to_string()],
+        )?;
+        tx.commit()?;
+        Ok(emitted)
+    }
+    pub(super) fn cloud_history(&self, session_id: &str) -> Result<Vec<Value>> {
+        let conn = self.conn.lock();
+        let mut stmt = conn.prepare("SELECT e.normalized FROM cloud_events e JOIN cloud_links l ON e.workspace_id=l.workspace_id WHERE l.session_id=?1 ORDER BY e.seq")?;
+        let rows = stmt
+            .query_map([session_id], |r| r.get::<_, String>(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        rows.into_iter()
+            .map(|s| Ok(serde_json::from_str(&s)?))
+            .collect()
+    }
+    pub(super) fn cloud_cached_config(
+        &self,
+        workspace_id: &str,
+        id: &str,
+        value: &Value,
+    ) -> Result<()> {
+        let conn = self.conn.lock();
+        match id {
+            "model" => {
+                conn.execute(
+                    "UPDATE sessions SET model=?2 WHERE workspace_id=?1",
+                    params![
+                        workspace_id,
+                        value.as_str().context("Model must be a string")?
+                    ],
+                )?;
+            }
+            "effort" | "reasoning_effort" => {
+                conn.execute(
+                    "UPDATE sessions SET effort=?2 WHERE workspace_id=?1",
+                    params![
+                        workspace_id,
+                        value.as_str().context("Effort must be a string")?
+                    ],
+                )?;
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+}
+fn cache_operation(result: &Value) -> Result<Option<&str>> {
+    let Some(operation) = result["operation"]
+        .as_str()
+        .filter(|operation| matches!(*operation, "review" | "list"))
+    else {
+        return Ok(None);
+    };
+    anyhow::ensure!(result["revision"].as_str().is_some_and(super::valid_sha) && result["contentHash"].as_str().is_some_and(|hash|hash.len()==64 && hash.bytes().all(|b|b.is_ascii_hexdigit())),"Cloud workspace cache requires verified revision/content identity");
+    anyhow::ensure!(
+        result["files"].is_array() && (operation != "review" || result["diff"].is_string()),
+        "Cloud workspace result is not a complete materialized immutable snapshot"
+    );
+    anyhow::ensure!(
+        serde_json::to_vec(result)?.len() <= 1_000_000,
+        "Cloud workspace result exceeds the confirmed inline cache budget"
+    );
+    Ok(Some(operation))
+}
+fn cache_workspace_in(
+    conn: &rusqlite::Connection,
+    workspace_id: &str,
+    result: &Value,
+) -> Result<()> {
+    let Some(operation) = cache_operation(result)? else {
+        return Ok(());
+    };
+    let raw: String = conn.query_row(
+        "SELECT workspace_cache FROM cloud_links WHERE workspace_id=?1",
+        [workspace_id],
+        |r| r.get(0),
+    )?;
+    let mut cache: Value = serde_json::from_str(&raw)?;
+    anyhow::ensure!(cache.is_object(), "Invalid cloud workspace cache");
+    cache[operation] = result.clone();
+    conn.execute(
+        "UPDATE cloud_links SET workspace_cache=?2 WHERE workspace_id=?1",
+        params![workspace_id, cache.to_string()],
+    )?;
+    Ok(())
+}
+fn tokens(p: &Value, key: &str) -> i64 {
+    p[key].as_i64().filter(|n| *n >= 0).unwrap_or(0)
+}
+fn read_link(row: &rusqlite::Row<'_>) -> rusqlite::Result<Link> {
+    let raw: String = row.get(8)?;
+    let projection = serde_json::from_str(&raw).map_err(|e| {
+        rusqlite::Error::FromSqlConversionFailure(8, rusqlite::types::Type::Text, Box::new(e))
+    })?;
+    Ok(Link {
+        workspace_id: row.get(0)?,
+        session_id: row.get(1)?,
+        task_id: row.get(2)?,
+        fingerprint: row.get(3)?,
+        repository_id: row.get(4)?,
+        remote_url: row.get(5)?,
+        revision: row.get(6)?,
+        cursor: row.get(7)?,
+        projection,
+    })
+}
+pub(super) fn allocation_message(reason: Option<&str>) -> Option<&'static str> {
+    match reason {
+  Some("execution_allocation_ending")=>Some("Cloud execution allocation is ending; new work was not accepted. Saved history and recorded artifacts remain available."),
+  Some("execution_allocation_expired")=>Some("Cloud execution allocation has expired. Saved history and recorded artifacts remain available; no prompt was replayed."),
+  _=>None,
+ }
+}
+pub(super) fn state(status: &str) -> &'static str {
+    match status {
+        "queued" | "provisioning" | "ready" => "connecting",
+        "running" | "cancelling" => "running",
+        "waiting_for_input" => "running",
+        "failed" | "interrupted" | "expired" => "error",
+        _ => "idle",
+    }
+}
+fn normalize(session: &str, event: &RemoteEvent, ts: i64) -> Value {
+    let p = &event.payload;
+    let allocation = allocation_message(
+        p["availabilityReason"]
+            .as_str()
+            .or_else(|| p["reason"].as_str()),
+    );
+    let request = p.get("request").unwrap_or(p);
+    let id = request["id"]
+        .as_str()
+        .or_else(|| request["requestId"].as_str())
+        .unwrap_or("");
+    let mut value = match event.kind.as_str() {
+        "acp" => {
+            json!({"type":"sessionUpdate","sessionId":session,"update":p.get("update").unwrap_or(p)})
+        }
+        "user_message" | "message" | "prompt" => {
+            json!({"type":"userMessage","sessionId":session,"text":p["prompt"].as_str().or_else(||p["text"].as_str()).unwrap_or(""),"ts":ts,"images":p["attachments"].as_array().into_iter().flatten().filter_map(|a|a["id"].as_str()).filter(|id|uuid::Uuid::parse_str(id).is_ok()).map(|id|format!("phantom-attachment://{session}/{id}")).collect::<Vec<_>>()})
+        }
+        "status" => {
+            json!({"type":"sessionState","sessionId":session,"state":state(p["status"].as_str().unwrap_or("interrupted")),"error":if matches!(p["status"].as_str(),Some("failed"|"interrupted"|"expired")) {allocation.or(Some("Cloud execution stopped; reconnect for server state"))} else {None}})
+        }
+        "config" => {
+            json!({"type":"sessionConfig","sessionId":session,"configOptions":p["configOptions"]})
+        }
+        "question" => {
+            json!({"type":"question","sessionId":session,"requestId":id,"message":request["message"].as_str().unwrap_or(""),"schema":request["schema"],"toolCallId":request["acpRequest"]["toolCallId"],"autoResolveMs":null})
+        }
+        "permission" => {
+            json!({"type":"permissionRequest","sessionId":session,"requestId":id,"toolCall":request["acpRequest"]["toolCall"],"options":request["options"]})
+        }
+        "resolved" => {
+            json!({"type":if p["kind"] == "permission" {"permissionResolved"} else {"questionResolved"},"sessionId":session,"requestId":id})
+        }
+        "interrupted" if event.turn_id.is_none() && allocation.is_some() => {
+            json!({"type":"sessionState","sessionId":session,"state":"error","error":allocation})
+        }
+        "turn_completed" | "turn_failed" | "cancelled" | "interrupted" => {
+            json!({"type":"turnEnd","sessionId":session,"stopReason":p["stopReason"].as_str().unwrap_or(&event.kind),"ts":ts})
+        }
+        "checkpoint"
+            if p["checkpoint"]["sha"]
+                .as_str()
+                .is_some_and(super::valid_sha) =>
+        {
+            json!({"type":"checkpoint","sessionId":session,"commit":p["checkpoint"]["sha"]})
+        }
+        "checkpoint_restored"
+            if p["checkpoint"].as_str().is_some_and(super::valid_sha)
+                && p["undoCheckpoint"]["sha"]
+                    .as_str()
+                    .is_some_and(super::valid_sha) =>
+        {
+            json!({"type":"checkpointRestored","sessionId":session,"commit":p["checkpoint"],"undo":p["undoCheckpoint"]["sha"],"ts":ts})
+        }
+        "error" => {
+            json!({"type":"sessionState","sessionId":session,"state":"error","error":"Cloud execution reported an error; reconnect to reconcile server state"})
+        }
+        _ => json!({"type":"cloudIgnored","sessionId":session}),
+    };
+    value["cloudSeq"] = json!(event.seq);
+    value
+}
+fn project_allocation(snapshot: &mut Value, payload: &Value) {
+    if let Some(reason) = payload["availabilityReason"]
+        .as_str()
+        .or_else(|| payload["reason"].as_str())
+        .filter(|reason| allocation_message(Some(reason)).is_some())
+    {
+        snapshot["task"]["availabilityReason"] = json!(reason);
+    }
+    if let Some(deadline) = payload["executionExpiresAt"].as_u64() {
+        snapshot["task"]["executionExpiresAt"] = json!(deadline);
+    }
+}
+fn project(snapshot: &mut Value, event: &RemoteEvent) {
+    if !snapshot.is_object() {
+        *snapshot = json!({});
+    }
+    if !snapshot["task"].is_object() {
+        snapshot["task"] = json!({});
+    }
+    match event.kind.as_str() {
+        "status" => {
+            snapshot["task"]["status"] = event.payload["status"].clone();
+            project_allocation(snapshot, &event.payload);
+        }
+        "interrupted"
+            if event.turn_id.is_none()
+                && allocation_message(
+                    event.payload["availabilityReason"]
+                        .as_str()
+                        .or_else(|| event.payload["reason"].as_str()),
+                )
+                .is_some() =>
+        {
+            snapshot["task"]["status"] = json!("interrupted");
+            project_allocation(snapshot, &event.payload);
+        }
+        "error" if event.payload["code"] == "resume_unavailable" => {
+            snapshot["task"]["status"] = json!("interrupted");
+            project_allocation(snapshot, &event.payload);
+        }
+        "config" => snapshot["task"]["configOptions"] = event.payload["configOptions"].clone(),
+        "session" => {
+            snapshot["task"]["acpSessionId"] = event.payload["sessionId"].clone();
+            if event.payload["runtimeCapabilities"].is_object() {
+                snapshot["task"]["runtimeCapabilities"] =
+                    event.payload["runtimeCapabilities"].clone();
+            }
+        }
+        "checkpoint" | "checkpoint_restored" => {
+            let manifest = if event.kind == "checkpoint" {
+                &event.payload["checkpoint"]
+            } else {
+                &event.payload["undoCheckpoint"]
+            };
+            if manifest["version"] == 1 && manifest["sha"].as_str().is_some_and(super::valid_sha) {
+                if !snapshot["task"]["checkpoints"].is_array() {
+                    snapshot["task"]["checkpoints"] = json!([]);
+                }
+                let list = snapshot["task"]["checkpoints"].as_array_mut().unwrap();
+                if !list.iter().any(|m| m["sha"] == manifest["sha"]) {
+                    list.push(manifest.clone());
+                }
+            }
+        }
+        "question" | "permission" => {
+            let mut request = event
+                .payload
+                .get("request")
+                .unwrap_or(&event.payload)
+                .clone();
+            if request["id"].is_null() {
+                request["id"] = request["requestId"].clone();
+            }
+            request["kind"] = json!(event.kind);
+            if !snapshot["pendingRequests"].is_array() {
+                snapshot["pendingRequests"] = json!([]);
+            }
+            let pending = snapshot["pendingRequests"].as_array_mut().unwrap();
+            pending.retain(|r| r["id"] != request["id"]);
+            pending.push(request);
+        }
+        "resolved" => {
+            let id = event.payload["id"]
+                .as_str()
+                .or_else(|| event.payload["requestId"].as_str())
+                .unwrap_or("");
+            if let Some(pending) = snapshot["pendingRequests"].as_array_mut() {
+                pending.retain(|r| r["id"] != id);
+            }
+        }
+        _ => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn cache_is_atomic_contiguous_and_deduplicated() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let store = Store::open(&dir.path().join("cache.sqlite"))?;
+        store.cloud_schema()?;
+        let repo = crate::Repo {
+            id: "r".into(),
+            name: "repo".into(),
+            path: dir.path().to_str().unwrap().into(),
+            default_branch: "main".into(),
+        };
+        store.add_repo(&repo)?;
+        let w = Workspace {
+            id: "w".into(),
+            repo_id: repo.id,
+            name: "Cloud".into(),
+            branch: "main".into(),
+            base_branch: "main".into(),
+            path: "phantom://w".into(),
+            status: "ready".into(),
+            created_at: 0,
+            title: String::new(),
+            archived_at: None,
+            unread: false,
+        };
+        let link = Link {
+            workspace_id: "w".into(),
+            session_id: Some("s".into()),
+            task_id: Some(uuid::Uuid::new_v4().to_string()),
+            fingerprint: "f".into(),
+            repository_id: "r".into(),
+            remote_url: "https://github.com/a/b".into(),
+            revision: "a".repeat(40),
+            cursor: 0,
+            projection: json!({}),
+        };
+        store.cloud_create(&w, &link, None)?;
+        let event = |seq| RemoteEvent {
+            schema_version: 1,
+            id: format!("e{seq}"),
+            task_id: link.task_id.clone().unwrap(),
+            seq,
+            turn_id: None,
+            ts: "2026-10-30T12:00:00.123Z".into(),
+            kind: "status".into(),
+            payload: json!({"status":"running"}),
+        };
+        assert!(store
+            .cloud_cache_page(&link, &[event(1), event(3)])
+            .is_err());
+        assert_eq!(store.cloud_link("w")?.cursor, 0);
+        assert!(store.cloud_history("s")?.is_empty());
+        assert_eq!(
+            store.cloud_cache_page(&link, &[event(1), event(2)])?.len(),
+            2
+        );
+        assert!(store
+            .cloud_cache_page(&link, &[event(1), event(2)])?
+            .is_empty());
+        assert_eq!(store.cloud_link("w")?.cursor, 2);
+        let mut changed = event(1);
+        changed.payload = json!({"status":"idle"});
+        assert!(store.cloud_cache_page(&link, &[changed]).is_err());
+        drop(store);
+        let reopened = Store::open(&dir.path().join("cache.sqlite"))?;
+        assert_eq!(reopened.cloud_link("w")?.cursor, 2);
+        assert_eq!(reopened.cloud_history("s")?.len(), 2);
+        Ok(())
+    }
+}

@@ -6,8 +6,31 @@ use serde_json::Value;
 /// Everything the core reports to the UI. Session events that make up a
 /// transcript are also persisted, so the same reducer rebuilds history.
 #[derive(Debug, Clone, Serialize)]
-#[serde(tag = "type", rename_all = "camelCase", rename_all_fields = "camelCase")]
+#[serde(
+    tag = "type",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
 pub enum Event {
+    CloudRecoveryState {
+        session_id: String,
+        state: crate::cloud::CloudRecoveryState,
+    },
+    CloudAccount {
+        account: crate::cloud::CloudAccount,
+    },
+    /// Transport health is separate from the cloud agent's authoritative state.
+    CloudConnection {
+        session_id: String,
+        connected: bool,
+        error: Option<String>,
+    },
+    /// A normalized event whose remote sequence was committed before delivery.
+    CloudEvent {
+        session_id: String,
+        seq: u64,
+        event: Value,
+    },
     SessionUpdate {
         session_id: String,
         update: Value,
@@ -27,7 +50,6 @@ pub enum Event {
         commit: String,
     },
     /// The files were restored to the checkpoint taken before a message.
-
     CheckpointRestored {
         session_id: String,
         commit: String,
@@ -124,6 +146,11 @@ pub enum Event {
     SessionAdded {
         session: crate::store::Session,
     },
+    /// Metadata-only reconfiguration of an unstarted cloud draft; its identity
+    /// and tab hierarchy do not change and no agent process is spawned.
+    SessionChanged {
+        session: crate::store::Session,
+    },
     SessionHierarchyChanged {
         session_id: String,
         parent_session_id: Option<String>,
@@ -132,9 +159,6 @@ pub enum Event {
         session_id: String,
         workspace_id: String,
     },
-
-
-
 
     InboxUpdated {
         item: crate::supervision::InboxItem,
@@ -158,7 +182,10 @@ impl Event {
     pub fn persist_key(&self) -> Option<&str> {
         match self {
             Event::SessionUpdate { session_id, update } => {
-                let kind = update.get("sessionUpdate").and_then(|k| k.as_str()).unwrap_or("");
+                let kind = update
+                    .get("sessionUpdate")
+                    .and_then(|k| k.as_str())
+                    .unwrap_or("");
                 let transient = matches!(kind, "available_commands_update" | "session_info_update");
                 (!transient).then_some(session_id)
             }
@@ -166,7 +193,9 @@ impl Event {
             | Event::TurnEnd { session_id, .. }
             | Event::Checkpoint { session_id, .. }
             | Event::CheckpointRestored { session_id, .. } => Some(session_id),
-            Event::SessionState { session_id, state, .. } if state == "error" => Some(session_id),
+            Event::SessionState {
+                session_id, state, ..
+            } if state == "error" => Some(session_id),
             _ => None,
         }
     }

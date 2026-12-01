@@ -34,6 +34,13 @@ pub struct Workspace {
     pub unread: bool,
 }
 
+impl Workspace {
+    /// Cloud locations are opaque identifiers, never local filesystem paths.
+    pub fn is_cloud(&self) -> bool {
+        self.path.starts_with("phantom://")
+    }
+}
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Session {
@@ -50,7 +57,7 @@ pub struct Session {
 }
 
 /// One agent turn's token usage and (if the agent reports it) cost.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UsageRecord {
     pub session_id: String,
@@ -184,15 +191,27 @@ impl Store {
     }
 
     pub fn remove_repo(&self, id: &str) -> Result<()> {
-        let conn = self.conn.lock();
-        conn.execute(
+        let mut conn = self.conn.lock();
+        let tx = conn.transaction()?;
+        let cloud_schema: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='cloud_links')",
+            [], |row| row.get(0),
+        )?;
+        if cloud_schema {
+            // Removing a local repository/cache never cancels its server tasks.
+            tx.execute("DELETE FROM cloud_events WHERE workspace_id IN (SELECT id FROM workspaces WHERE repo_id=?1)", [id])?;
+            tx.execute("DELETE FROM cloud_commands WHERE workspace_id IN (SELECT id FROM workspaces WHERE repo_id=?1)", [id])?;
+            tx.execute("DELETE FROM cloud_links WHERE workspace_id IN (SELECT id FROM workspaces WHERE repo_id=?1)", [id])?;
+        }
+        tx.execute(
             "DELETE FROM events WHERE session_id IN (SELECT s.id FROM sessions s JOIN workspaces w ON s.workspace_id = w.id WHERE w.repo_id = ?1)",
             [id],
         )?;
-        conn.execute("DELETE FROM sessions WHERE workspace_id IN (SELECT id FROM workspaces WHERE repo_id = ?1)", [id])?;
-        conn.execute("DELETE FROM workspace_imports WHERE workspace_id IN (SELECT id FROM workspaces WHERE repo_id = ?1)", [id])?;
-        conn.execute("DELETE FROM workspaces WHERE repo_id = ?1", [id])?;
-        conn.execute("DELETE FROM repos WHERE id = ?1", [id])?;
+        tx.execute("DELETE FROM sessions WHERE workspace_id IN (SELECT id FROM workspaces WHERE repo_id = ?1)", [id])?;
+        tx.execute("DELETE FROM workspace_imports WHERE workspace_id IN (SELECT id FROM workspaces WHERE repo_id = ?1)", [id])?;
+        tx.execute("DELETE FROM workspaces WHERE repo_id = ?1", [id])?;
+        tx.execute("DELETE FROM repos WHERE id = ?1", [id])?;
+        tx.commit()?;
         Ok(())
     }
 
@@ -584,7 +603,7 @@ fn row_to_workspace(r: &rusqlite::Row) -> rusqlite::Result<Workspace> {
     })
 }
 
-fn validate_parent(conn: &Connection, id: &str, workspace_id: &str, parent: Option<&str>, max_depth: u8) -> Result<()> {
+pub(crate) fn validate_parent(conn: &Connection, id: &str, workspace_id: &str, parent: Option<&str>, max_depth: u8) -> Result<()> {
     anyhow::ensure!((1..=8).contains(&max_depth), "maximum tab depth must be between 1 and 8");
     let (repo, status): (String, String) =
         conn.query_row("SELECT repo_id, status FROM workspaces WHERE id = ?1", [workspace_id], |r| Ok((r.get(0)?, r.get(1)?)))?;

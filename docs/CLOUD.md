@@ -1,0 +1,108 @@
+# Optional cloud tasks
+
+[Current staging rollout](CLOUD-ROLLOUT.md) · [Implementation history, verification and remaining release gates](CLOUD-STATUS.md).
+
+Suneiro's local execution remains account-free. Cloud execution is an opt-in backend: the desktop speaks to **Phantom**, which owns the task and runs its ACP agent in a **Ploy sandbox**. Quitting the desktop, losing its network connection or signing out does not cancel an accepted cloud task.
+
+This source integration does not provision or announce a public hosted service. An operator must deploy/configure Phantom and the corresponding Ploy capabilities before cloud tasks are available. The app does not silently fall back to local execution or a different paid credential.
+
+## Ownership
+
+```text
+Suneiro core                         Phantom                          Ploy
+native auth / OS vault     ->   scoped HTTP API and SDK      ->  identity and delegated AI
+workspace backend dispatch     commands / ordered events        isolated sandboxes
+sequence-bound cache            detached ACP supervisor          database / object storage
+chat, questions, review    <-   status / replay / results    <-  generic platform services
+```
+
+Phantom is developed separately in `/Users/steebchen/projects/phantom`. Suneiro accounts live on the Phantom deployment itself: Ploy Auth serves email-and-password sign-up and sign-in at `/_ploy/auth` on its origin, and Phantom maps each account to its own tenant. A scoped bearer/API key remains available for operators. Billing can be added later without changing task ownership.
+
+An API key is bound server-side to a tenant, capabilities and authorized repositories. A caller never chooses its tenant by posting a user ID. Desktop credentials must not be a shared operator-wide key.
+
+## Connecting
+
+1. Deploy Phantom following that repository's instructions and configure its authorized repositories, capabilities, resource limits, storage and runner image. Finish the Ploy platform changes required by the enabled capabilities; building local source does not upgrade the hosted platform.
+2. In Suneiro Settings, open Cloud. The endpoint defaults to `https://cloud.suneiro.com` (override it under Advanced connection settings, or at build time with `SUNEIRO_CLOUD_ENDPOINT`). Before any password is sent, public discovery (`/.well-known/phantom`) must advertise `authentication.ployAuth.path = "/_ploy/auth"`.
+3. **Create an account** with email and password. Ploy Auth emails a verification link; after opening it, **Sign in** in the app. The desktop asks for a token pair (`"transport": "token"`), keeps it in the OS credential store and never stores the password. **Forgot password?** opens the hosted reset page in the browser. New cloud tasks also need an invitation on the Suneiro waitlist for the verified email.
+4. For a private development/service deployment, use a tenant-scoped Phantom key instead. The key entry clears after submission. Both authentication paths store desktop credentials only in the OS credential store. Rotating refresh tokens are consumed locally before the refresh request; an uncertain refresh response requires signing in again rather than replaying an old refresh token.
+5. Create a task and choose **Cloud**. Available agents/models come from the server, not from installed local CLIs. If cloud is disconnected or no suitable agent is enabled, the creation action stays unavailable with an explanation.
+
+HTTPS is required except literal loopback HTTP development endpoints. Redirects are not followed for authenticated service requests. Endpoint/account identity is bound to cached task links: reconnect the original account to operate on an older task. Signing out may retain local read-only history but cannot authorize requests.
+
+There are no credentials in `Settings`, localStorage, transcript rows or the committed repository. The local-only default does not contact Phantom or access the cloud credential vault. Native credential-store errors fail closed rather than writing a plaintext fallback.
+
+## Source and task boundaries
+
+- Start from an authorized repository and a pushed, immutable commit. The initial Phantom source transport verifies public GitHub repositories anonymously; private or inaccessible sources are rejected before task acceptance, not read using the maintainer's credentials. Private-repository support needs a separately authorized, repository-scoped broker and is not implemented by copying desktop `gh` credentials. Cloud does not have unsaved local changes, ignored secrets or unpushed commits. Source upload must be a separate explicit capability; until then commit/push first.
+- Each cloud task owns an isolated checkout and one primary conversation. Follow-up turns reuse that conversation. A new independent checkout is a new task, not another chat pretending to share the first task's files.
+- Cloud workspaces use an opaque `phantom://` location. It is not a local path and cannot be opened as a local terminal/editor checkout.
+- Local git, scripts, PTYs, checkpoints and legacy reviewers must never receive a cloud location. Unsupported cloud actions are disabled or fail explicitly before starting a local process.
+- Repository authorization belongs on the server. An existing desktop `gh` login or maintainer access is not permission to expose the same repository to every cloud account.
+- Provider connections are separate consent. Local Claude/ChatGPT/OpenCode login files never upload automatically. API keys are not described as subscriptions; only provider-approved subscription flows may be advertised.
+
+## Initial supported scope
+
+| Capability | Current status |
+| --- | --- |
+| Local/Cloud task choice, replay, pending questions and reconnect | Implemented; cloud needs a configured deployment. |
+| Default Ploy AI | Task-scoped renewable gateway integration; requires the upgraded Ploy broker and funded operator project. |
+| User provider connections | One encrypted API-key connection per agent family; not Claude/ChatGPT subscriptions or imported local logins. |
+| Source | Authorized public GitHub repository at a pushed SHA. Private-source/publishing code remains gated on scoped broker configuration, explicit repository consent and hosted proof; source upload is unavailable. |
+| Desktop remote review | Cloud file list and diffs; unsupported local mutation, editor and terminal actions are disabled. |
+| Desktop images, live steering and checkpoint restore | Not advertised by this initial cloud backend. |
+| Host-loss resource recovery | Explicit desktop preview/confirmation/status is implemented but unavailable until the server advertises proven private-attempt, deletion and same-session guarantees. This is not Git checkpoint restoration. |
+| Webhooks | Signed delivery requires the safe DNS-pinned Node transport. The Ploy worker does not advertise it without a supported safe egress transport; polling/SSE remain available. |
+| Public account/signup rollout | Ploy Auth sign-up is open on `cloud.suneiro.com`; new cloud tasks still need a waitlist invitation for the verified email. |
+
+These are real capability limits, not alternate names for completed subscription support or a public hosted launch.
+
+## Durable command and event contract
+
+Phantom's server-side task/command/event state is authoritative. Desktop SQLite is a durable, rebuildable cache. Responses and event batches are size-bounded; local cache compaction is not implemented, so operators must account for retained transcript disk usage and server retention.
+
+Mutations have durable idempotency keys and are not automatically retried after a network failure or 401. After an uncertain acknowledgement, reconnect and query the persisted operation; do not create a replacement prompt under another key. Cloud task creation is lazy until the first prompt, so opening an empty task need not allocate a running sandbox.
+
+The cloud cache commits normalized events and their remote cursor atomically before UI delivery. Transport health is reported separately through `CloudConnection`, so a disconnected reader does not turn a still-running server task into a failed turn. `Event::CloudEvent` carries the session ID, remote sequence and normalized event. History includes `cloudSeq`; the UI merges only newer live events across a history request instead of overwriting streamed output. Duplicate deliveries are harmless; sequence gaps are errors/resync conditions, not permission to skip output.
+
+Pending questions and permissions, session state/configuration, usage and results are cloud state, not ephemeral desktop callbacks. Explicit answers reference the pending request/version. They survive reconnection and can be submitted by another authorized client. Questions are never auto-answered by Suneiro.
+
+The runner is a detached, pinned ACP supervisor, not an HTTP request kept open by the desktop. Ploy scheduling reconciles desired/observed state. A workflow retry is not permission to replay a prompt. A lost runner or host can interrupt a turn; the service must show that outcome and preserve acknowledged history rather than claiming exactly-once shell execution.
+
+Signing out and app shutdown detach event readers only. Cancellation is a separate durable server action. A desktop restart therefore does not wait for cloud-only turns through the updater's local `Activity` calculation. Shared admission observation still accounts for known active cloud turns when deciding whether to admit more local/cloud work.
+
+## Explicit resource recovery
+
+Reconnecting observes the saved conversation and operation state; it never requests a new sandbox, replays a prompt or renews an allocation. When the backend advertises verified recovery, a compact chat notice can preview published backups and explicitly confirm one immutable generation/sequence/revision/content-hash selection. It is separate from archive visibility and reviewed Git checkpoint restore.
+
+Native confirmation carries the frozen displayed preview nonce and task/conversation/source/deadline. Core rejects replaced, missing or stale preview proof before inserting a receipt or POST; these native-only fields do not expand the server’s four-CAS-pin HTTP body. Core persists the private idempotency key and identity/CAS context before the recovery POST. An unknown acknowledgement is reconciled through read-only status; `stopping` or `reserved` is not ready, and `uncertain` stays blocked for authoritative resolution. Local session/task/conversation identity, original source pin, deadline, completed turns and usage remain unchanged. Recovery metadata cannot synthesize a user message, turn end, new session or question answer. Old live-review caches become stale until trusted restored data is available.
+
+Desktop-unsent follow-ups remain held after restoration until the user explicitly sends and that send is accepted. Previously accepted but definitely undispatched server work may continue under its original record; the desktop never recreates it. Native acknowledged restored/idle metadata with `requiresExplicitSend=false` is valid, but it cannot release unrelated or unseen-operation holds. The feature remains unavailable without actual backend allocation/deletion and hosted same-session proof; source integration and browser mocks are not that proof.
+
+## Security boundaries
+
+- Accounts use the deployment's own Ploy Auth: password sign-in with a short-lived JWT access token and a rotating refresh token. Phantom checks every request through its `PLOY_AUTH` binding, so a revoked session stops working at once. No embedded desktop client secret.
+- The Ploy Auth user ID, not a matching email address, identifies a cloud account. Server memberships and resource capabilities authorize tasks.
+- The supervisor receives only task-scoped credentials. The operator's project AI token, sandbox control credentials and cross-tenant secrets must never enter an untrusted checkout.
+- Long tasks need renewable task-limited inference access. A short-lived delegated gateway token cannot simply be injected once and assumed to last forever.
+- Fencing blocks stale control-plane writes but does not by itself stop shell side effects. The service must confirm the old runner stopped before launching a replacement mutator.
+- Cloud inference, subscription hosting, source snapshots, remote terminal and publishing are independently negotiated capabilities. Never advertise an unavailable combination based solely on a TypeScript type or a provider's technical login support.
+
+## Verification
+
+From the Suneiro repository:
+
+```sh
+cargo test --workspace
+cargo clippy --workspace --all-targets -- -D warnings
+pnpm typecheck
+pnpm --filter desktop test
+cargo test -p suneiro-core --test backend_dispatch
+cargo test -p suneiro-core cloud::
+```
+
+`backend_dispatch` covers no-local-ACP/PTY/git fallthrough, restricted-session safety, shared admission observation and remote envelope serialization. Cloud module fixtures inject an in-memory vault and a scripted HTTP server; they must not require a real account, native keychain entry or billable model call.
+
+The browser mock exposes deterministic cloud account, capability, task and question fixtures. It is a development backend, not a hosted deployment or real-provider verification. Real platform/agent smoke tests must be separately opted into with bounded resources and accurately report which hosted Ploy version, provider auth mode and CLI/adapter versions were exercised.
+
+Before public availability, run staging disconnect/restart/cancellation/lease-loss tests, tenant isolation, provider expiry/revocation, event replay/live overlap, quota/outbox cleanup and artifact restore tests. Provider terms and gateway protocol conformance are release gates; free local use must remain functional throughout a cloud outage.

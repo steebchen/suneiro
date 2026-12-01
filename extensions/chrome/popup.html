@@ -1,0 +1,9 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><title>Suneiro Computer Use</title><link rel="stylesheet" href="popup.css">
+<body><h2>Suneiro Computer Use · draft</h2>
+<p>Share only this tab with one local agent. Page content goes to your selected model. Every action requires your approval here. No passwords, files or arbitrary scripts.</p>
+<button id="start">Share current tab</button> <button id="stop">Stop</button>
+<p id="status" role="status"></p><pre id="socket"></pre>
+<section id="review" hidden><h3>Review requested action</h3><pre id="preview"></pre><button id="approve">Allow once</button> <button id="deny">Deny and stop</button></section>
+<p>Cmd/Ctrl+Shift+X stops access. Navigation requires sharing again. A submitted action cannot be undone.</p>
+<script type="module" src="popup.mjs"></script></body></html>

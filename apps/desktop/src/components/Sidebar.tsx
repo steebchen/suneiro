@@ -30,6 +30,7 @@ import { type PrStatus, type Repo, type Workspace } from "../lib/api";
 import { BrandMark } from "./BrandMark";
 import { AddRepoMenu } from "./AddRepoMenu";
 import { openRepoSettings } from "./RepoSettings";
+import { isCloudWorkspace } from "../lib/cloud";
 
 /** Collapsed repo groups (a per-device convenience). */
 function useCollapsed() {
@@ -360,7 +361,7 @@ const WorkspaceRow = memo(function WorkspaceRow({ ws, index }: { ws: Workspace; 
         </div>
         <div className="flex items-center gap-1 pl-4 text-[11px] text-muted">
           <GitBranch size={10} className="shrink-0" />
-          <span className="min-w-0 flex-1 truncate">{ws.status === "creating" ? "Creating worktree…" : ws.branch}</span>
+          <span className="min-w-0 flex-1 truncate">{ws.status === "creating" ? (isCloudWorkspace(ws) ? "Creating cloud sandbox…" : "Creating worktree…") : (isCloudWorkspace(ws) ? "Cloud · " : "") + ws.branch}</span>
           <span className={clsx("shrink-0", showArchive && "group-hover:invisible")}>
             <DiffStat workspaceId={ws.id} />
           </span>

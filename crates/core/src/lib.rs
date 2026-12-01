@@ -6,6 +6,9 @@ pub mod acp;
 pub mod agent;
 pub mod attachments;
 pub mod catalog;
+pub mod computer_use;
+pub mod cloud;
+mod backend;
 
 pub mod capabilities;
 pub mod conductor;
@@ -17,6 +20,7 @@ pub mod delegation_bridge;
 
 pub mod env;
 pub mod events;
+pub mod mobile;
 pub mod forge;
 pub mod git;
 pub mod pty;
@@ -114,8 +118,10 @@ impl Emitter {
                 self.store.append_event(session_id, v);
             }
         }
+        mobile::observe(&self.store, &event);
         (self.sink)(event);
         for change in changes {
+            mobile::observe(&self.store, &change);
             (self.sink)(change);
         }
     }
@@ -126,6 +132,7 @@ pub struct Core {
     data_dir: PathBuf,
     pub agents: Arc<Agents>,
     pub terminals: pty::Terminals,
+    pub cloud: Arc<cloud::Cloud>,
     emitter: Emitter,
     /// Last PR info sent per workspace, to only emit changes.
     prs: parking_lot::Mutex<std::collections::HashMap<String, Value>>,
@@ -149,6 +156,9 @@ impl Core {
         };
         let delegation = Arc::new(delegation::Delegation::open(&storage::database_path(data_dir))?);
         let agents = Arc::new(Agents::new(store.clone(), emitter.clone()));
+        let cloud = cloud::Cloud::new(store.clone(), emitter.clone(), agents.admissions.clone())?;
+        let attachment_root = if data_dir.is_absolute() { data_dir.join("attachments") } else { std::env::current_dir()?.join(data_dir).join("attachments") };
+        cloud.configure_attachments(attachment_root)?;
         std::thread::spawn(|| {
             env::login_env();
         });
@@ -157,6 +167,7 @@ impl Core {
             data_dir: data_dir.to_path_buf(),
             agents,
             terminals: Default::default(),
+            cloud,
             emitter,
             prs: Default::default(),
             pr_refresh: tokio::sync::Notify::new(),
@@ -167,6 +178,7 @@ impl Core {
         });
         core.agents.attach_core(Arc::downgrade(&core));
         core.reconcile_delegation_reports()?;
+        mobile::spawn(&core)?;
         Ok(core)
     }
 
@@ -183,6 +195,7 @@ impl Core {
     }
 
     pub fn shutdown(&self) {
+        self.cloud.detach();
         self.verification.cancel_all();
         self.agents.shutdown();
         self.terminals.kill_all();
@@ -432,6 +445,12 @@ impl Core {
     /// worktree. Chat history is kept, so sessions can continue.
     pub async fn restore_workspace(self: &Arc<Self>, workspace_id: &str) -> Result<Workspace> {
         let mut ws = self.store.workspace(workspace_id)?;
+        if ws.is_cloud() {
+            self.cloud.restore(workspace_id).await?;
+            self.store.set_workspace_status(workspace_id, "ready")?;
+            self.store.set_archived_at(workspace_id, None)?;
+            return self.store.workspace(workspace_id);
+        }
         if ws.status != "archived" {
             bail!("workspace is not archived");
         }
@@ -480,6 +499,7 @@ impl Core {
         new_branch: bool,
         start_ref: Option<&str>,
     ) -> Result<Option<String>> {
+        anyhow::ensure!(!ws.is_cloud(), "cloud checkouts must be provisioned by the cloud backend");
         let path = PathBuf::from(&ws.path);
         tokio::fs::create_dir_all(path.parent().unwrap()).await?;
         if new_branch {
@@ -517,6 +537,7 @@ impl Core {
 
     /// Run a repo script inside the worktree, streaming output as `ScriptOutput`.
     async fn run_script(&self, ws: &Workspace, repo_path: &str, script: &str) -> bool {
+        if ws.is_cloud() { return false; }
         let emit = |data: String| {
             self.emitter.emit(Event::ScriptOutput {
                 workspace_id: ws.id.clone(),
@@ -564,6 +585,12 @@ impl Core {
     }
 
     pub async fn archive_workspace(&self, workspace_id: &str) -> Result<()> {
+        if self.store.workspace(workspace_id)?.is_cloud() {
+            self.cloud.archive(workspace_id).await?;
+            self.store.set_workspace_status(workspace_id, "archived")?;
+            self.store.set_archived_at(workspace_id, Some(now()))?;
+            return Ok(());
+        }
         let lock = self.agents.workspace_lock(workspace_id);
         let _guard = lock.try_lock().map_err(|_| anyhow!("workspace operation already running"))?;
         self.ensure_verification_idle(workspace_id)?;
@@ -804,6 +831,11 @@ impl Core {
         parent_session_id: Option<String>,
     ) -> Result<Session> {
         self.agents.def(agent_id)?;
+        let cloud = self.store.workspace(workspace_id)?.is_cloud();
+        anyhow::ensure!(
+            !cloud || self.store.sessions(workspace_id)?.is_empty(),
+            "each cloud task has one primary chat; create a related cloud task for another checkout"
+        );
         let settings = self.settings();
         let session = Session {
             id: uuid::Uuid::new_v4().to_string(),
@@ -820,9 +852,13 @@ impl Core {
         self.emitter.emit(Event::SessionAdded {
             session: session.clone(),
         });
-        self.agents
-            .preset(&session.id, settings.plan_by_default, model, effort)?;
-        self.agents.warm_up(&session.id);
+        if cloud {
+            self.store.set_setting(&format!("cloud_plan:{}", session.id), if settings.plan_by_default { "true" } else { "false" })?;
+            self.emitter.emit(Event::SessionMode { session_id: session.id.clone(), plan: settings.plan_by_default });
+        } else {
+            self.agents.preset(&session.id, settings.plan_by_default, model, effort)?;
+            self.agents.warm_up(&session.id);
+        }
         Ok(session)
     }
 
@@ -849,6 +885,9 @@ impl Core {
             session_id: session_id.into(),
             workspace_id: session.workspace_id.clone(),
         });
+        if self.store.workspace(&session.workspace_id)?.is_cloud() {
+            return Ok(());
+        }
         // The chat's checkpoints go with it (in the background; it's only cleanup).
         // Refs are shared by the repo, so this works even when the workspace
         // is archived (no worktree).
@@ -875,6 +914,9 @@ impl Core {
     /// the restore can be undone.
     pub async fn restore_checkpoint(&self, session_id: &str, commit: &str) -> Result<String> {
         let session = self.store.session(session_id)?;
+        if self.store.workspace(&session.workspace_id)?.is_cloud() {
+            bail!("cloud checkpoint restore requires an explicitly reviewed revision/content binding; no local process was started");
+        }
         let (_, path) = self.ws_path(&session.workspace_id)?;
         let lock = self.agents.workspace_lock(&session.workspace_id);
         let _guard = lock.try_lock().map_err(|_| anyhow!("workspace operation already running"))?;
@@ -920,7 +962,10 @@ impl Core {
         attachments::import(&self.attachments_dir(), path)
     }
 
-    pub fn attachment_data_url(&self, path: &str) -> Result<String> {
+    pub async fn attachment_data_url(&self, path: &str) -> Result<String> {
+        if path.starts_with("phantom-attachment:") {
+            return self.cloud.attachment_data(path).await;
+        }
         attachments::data_url(&self.attachments_dir(), path)
     }
 
@@ -981,7 +1026,7 @@ impl Core {
         };
         let Ok(repos) = self.store.repos() else { return };
         for repo in repos {
-            let mine: Vec<&Workspace> = workspaces.iter().filter(|w| w.repo_id == repo.id).collect();
+            let mine: Vec<&Workspace> = workspaces.iter().filter(|w| w.repo_id == repo.id && !w.is_cloud()).collect();
             if mine.is_empty() {
                 continue;
             }
@@ -1011,26 +1056,39 @@ impl Core {
 
     fn ws_path(&self, workspace_id: &str) -> Result<(Workspace, PathBuf)> {
         let ws = self.store.workspace(workspace_id)?;
+        anyhow::ensure!(!ws.is_cloud(), "this operation is not available for cloud tasks; no local process was started");
         let path = PathBuf::from(&ws.path);
         Ok((ws, path))
     }
 
     pub async fn changed_files(&self, workspace_id: &str) -> Result<Vec<git::ChangedFile>> {
+        if self.store.workspace(workspace_id)?.is_cloud() {
+            return self.cloud.changes(workspace_id).await;
+        }
         let (ws, path) = self.ws_path(workspace_id)?;
         git::changed_files(&path, &ws.base_branch).await
     }
 
     pub async fn list_files(&self, workspace_id: &str) -> Result<Vec<String>> {
+        if self.store.workspace(workspace_id)?.is_cloud() {
+            return self.cloud.list_files(workspace_id).await;
+        }
         let (_, path) = self.ws_path(workspace_id)?;
         git::list_files(&path).await
     }
 
     pub async fn file_diff(&self, workspace_id: &str, file: &str) -> Result<String> {
+        if self.store.workspace(workspace_id)?.is_cloud() {
+            return self.cloud.file_diff(workspace_id, file).await;
+        }
         let (ws, path) = self.ws_path(workspace_id)?;
         git::file_diff(&path, &ws.base_branch, file).await
     }
 
     pub async fn revert_file(&self, workspace_id: &str, file: &str) -> Result<()> {
+        if self.store.workspace(workspace_id)?.is_cloud() {
+            bail!("cloud revert requires an explicitly reviewed revision/content binding; no local process was started");
+        }
         let lock = self.agents.workspace_lock(workspace_id);
         let _guard = lock.try_lock().map_err(|_| anyhow!("workspace operation already running"))?;
         self.ensure_verification_idle(workspace_id)?;
@@ -1039,6 +1097,9 @@ impl Core {
     }
 
     pub async fn commit_all(&self, workspace_id: &str, message: &str) -> Result<()> {
+        if self.store.workspace(workspace_id)?.is_cloud() {
+            bail!("cloud commit requires an explicitly reviewed revision/content binding; no local process was started");
+        }
         let lock = self.agents.workspace_lock(workspace_id);
         let _guard = lock.try_lock().map_err(|_| anyhow!("workspace operation already running"))?;
         self.ensure_verification_idle(workspace_id)?;
