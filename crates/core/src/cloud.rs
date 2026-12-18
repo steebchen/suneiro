@@ -1677,10 +1677,7 @@ fn encode_git_path(value: &str) -> String {
     out
 }
 fn definite_rejection(error: &anyhow::Error) -> bool {
-    let text = error.to_string();
-    (400..500)
-        .filter(|n| !matches!(n, 408 | 425 | 429))
-        .any(|n| text.contains(&format!("(HTTP {n})")))
+    http::definite_rejection(error)
 }
 fn valid_sha(sha: &str) -> bool {
     sha.len() == 40

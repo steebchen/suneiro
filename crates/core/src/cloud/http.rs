@@ -57,6 +57,39 @@ pub async fn request(
 ) -> Result<Value> {
     read_json(response(client, auth, method, path, body, idempotency, fingerprint).await?).await
 }
+/// Phantom admission refusals. The server raises them before it records or
+/// starts anything, so they are definite rejections even when sent as 429:
+/// the command can be released instead of being reconciled forever.
+pub(super) const ADMISSION_REJECTIONS: &[&str] = &[
+    "project_budget_exhausted",
+    "daily_limit",
+    "concurrency_limit",
+    "admission_paused",
+    "cloud_invite_required",
+];
+
+fn admission_message(code: &str) -> Option<&'static str> {
+    Some(match code {
+        "project_budget_exhausted" => "Suneiro Cloud is at capacity right now; try again later",
+        "daily_limit" => "You reached today's cloud task limit",
+        "concurrency_limit" => "Another cloud task is still running; wait for it to finish",
+        "admission_paused" => "New cloud tasks are paused",
+        "cloud_invite_required" => "Cloud tasks need an invitation for your verified email",
+        _ => return None,
+    })
+}
+
+/// A rejection the server made before accepting the command.
+pub(super) fn definite_rejection(error: &anyhow::Error) -> bool {
+    let text = error.to_string();
+    ADMISSION_REJECTIONS
+        .iter()
+        .any(|code| text.contains(&format!("(Phantom {code}, HTTP ")))
+        || (400..500)
+            .filter(|n| !matches!(n, 408 | 425 | 429))
+            .any(|n| text.contains(&format!("(HTTP {n})")))
+}
+
 pub async fn response(
     client: &Client,
     auth: &Auth,
@@ -133,9 +166,15 @@ pub async fn response(
                         | "service_unavailable"
                         | "execution_allocation_ending"
                         | "execution_allocation_expired"
-                )
+                ) || ADMISSION_REJECTIONS.contains(code)
             })
             .unwrap_or("http_error");
+        if let Some(message) = admission_message(code) {
+            bail!(
+                "{message} (Phantom {code}, HTTP {}); the command was not accepted.",
+                status.as_u16()
+            );
+        }
         if let Some(message) = super::cache::allocation_message(Some(code)) {
             bail!(
                 "Phantom {code} (HTTP {}); {message} Command was not retried.",

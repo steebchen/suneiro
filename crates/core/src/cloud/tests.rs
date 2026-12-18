@@ -3018,3 +3018,63 @@ async fn cache_projects_pending_and_usage_atomically_and_deduplicates_cost() -> 
     cloud.detach();
     Ok(())
 }
+
+#[tokio::test]
+async fn admission_refusals_are_definite_and_free_the_chat() -> Result<()> {
+    for (status, code, text) in [
+        (429, "project_budget_exhausted", "at capacity"),
+        (429, "daily_limit", "today's cloud task limit"),
+        (409, "admission_paused", "paused"),
+        (403, "cloud_invite_required", "invitation"),
+    ] {
+        let fixture = server(move |r| {
+            if r.path == "/v1/capabilities" {
+                return Reply::ok(capabilities());
+            }
+            if r.path == "/v1/tasks?limit=100" {
+                return Reply::ok(json!({"tasks":[]}));
+            }
+            if r.method == "POST" && r.path == "/v1/tasks" {
+                return Reply {
+                    status,
+                    body: json!({"error":{"code":code,"message":"server text is not shown"}}),
+                    drop: false,
+                };
+            }
+            Reply::error(404)
+        })
+        .await;
+        let (_dir, store, cloud, _, _) = setup(&fixture.endpoint);
+        cloud.connect_key("tenant-secret").await?;
+        let (_, session) = attach(&store, &cloud, None);
+        let error = cloud
+            .prompt(&session.id, "do work".into(), vec![])
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains(text), "{code}: {error}");
+        assert!(!error.contains("server text"), "{code}: {error}");
+        assert!(!cloud.is_running(&session.id), "{code} kept the chat busy");
+        let open: i64 = store.conn.lock().query_row(
+            "SELECT COUNT(*) FROM cloud_commands WHERE state IN ('pending','uncertain')",
+            [],
+            |r| r.get(0),
+        )?;
+        assert_eq!(open, 0, "{code} left a command to reconcile");
+        // The chat accepts the next attempt instead of "agent is still working".
+        let again = cloud
+            .prompt(&session.id, "do work".into(), vec![])
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(again.contains(text), "{code}: {again}");
+        let posts = fixture
+            .requests
+            .lock()
+            .iter()
+            .filter(|r| r.method == "POST" && r.path == "/v1/tasks")
+            .count();
+        assert_eq!(posts, 2);
+    }
+    Ok(())
+}
