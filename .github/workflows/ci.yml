@@ -1,0 +1,57 @@
+# Checks for pull requests and main: Rust tests + clippy, TypeScript typecheck
+# and the desktop UI tests. macOS because the app is macOS-first (Tauri,
+# accessibility helper) and the core tests exercise the same platform paths.
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  frontend:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm typecheck
+      - run: pnpm --filter desktop test
+
+  rust:
+    runs-on: macos-latest
+    env:
+      CARGO_TERM_COLOR: always
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+      - run: pnpm install --frozen-lockfile
+      # tauri::generate_context! embeds apps/desktop/dist, so build the UI first.
+      - run: pnpm --filter desktop build
+      # Integration tests create commits in temporary repositories.
+      - run: |
+          git config --global user.name "Suneiro CI"
+          git config --global user.email "ci@suneiro.invalid"
+          git config --global init.defaultBranch main
+      - run: cargo clippy --workspace --all-targets -- -D warnings
+      - run: cargo test --workspace
