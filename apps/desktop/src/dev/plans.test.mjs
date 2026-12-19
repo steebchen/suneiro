@@ -12,7 +12,7 @@ import {
   statusLabel,
   usePlanStore,
 } from "../lib/plans.ts";
-import { Paywall } from "../components/Paywall.tsx";
+import { Paywall, PlanStatus } from "../components/Paywall.tsx";
 
 // Exactly what crates/core/src/cloud/http.rs reports for Phantom's 402.
 const PLAN_ERROR =
@@ -81,7 +81,51 @@ test("plan store requires a plan without an entitled one and after a 402", () =>
   assert.equal(usePlanStore.getState().required, true);
 
   store.reset();
-  assert.deepEqual({ current: usePlanStore.getState().current, required: usePlanStore.getState().required }, { current: null, required: false });
+  assert.deepEqual(
+    { current: usePlanStore.getState().current, required: usePlanStore.getState().required, load: usePlanStore.getState().load },
+    { current: null, required: false, load: "idle" },
+  );
+});
+
+test("plan load finishes whether Phantom advertises a plan, none, or fails", () => {
+  const store = usePlanStore.getState();
+  store.reset();
+  store.startLoading();
+  assert.equal(usePlanStore.getState().load, "loading");
+  store.setFromCapabilities({ agents: [] });
+  assert.equal(usePlanStore.getState().load, "loaded", "capabilities without a plan still finish loading");
+  assert.equal(usePlanStore.getState().current, null);
+
+  store.reset();
+  store.startLoading();
+  store.loadFailed(new Error("Phantom unreachable"));
+  assert.equal(usePlanStore.getState().load, "failed");
+  assert.equal(usePlanStore.getState().required, false);
+
+  store.reset();
+  store.startLoading();
+  store.loadFailed(PLAN_ERROR);
+  assert.equal(usePlanStore.getState().load, "loaded");
+  assert.equal(usePlanStore.getState().required, true);
+  store.reset();
+});
+
+test("plan status row never spins once capabilities answered or failed", () => {
+  const render = (props) => renderToStaticMarkup(createElement(PlanStatus, props));
+  assert.match(render({ current: null, required: false, load: "loading" }), /animate-spin/);
+  assert.equal(render({ current: null, required: false, load: "loaded" }), "", "no plan advertised hides the row");
+  const failed = render({ current: null, required: false, load: "failed" });
+  assert.match(failed, /Plan info unavailable/);
+  assert.doesNotMatch(failed, /animate-spin/);
+  assert.match(render({ current: null, required: true, load: "failed" }), /No plan/);
+  const active = render({
+    current: { status: "active", planId: "cloud-pro", currentPeriodEnd: null, entitled: true, plansUrl: PLANS_URL },
+    required: false,
+    load: "loaded",
+  });
+  assert.match(active, /Cloud Pro/);
+  assert.match(active, /Active/);
+  assert.doesNotMatch(active, /animate-spin/);
 });
 
 test("paywall renders every plan with a Choose plan action and placeholder price", () => {

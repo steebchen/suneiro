@@ -5,7 +5,9 @@ import { api } from "../lib/api";
 import { toast, useStore } from "../lib/store";
 import {
   checkoutUrl,
+  type CurrentPlan,
   PLANS,
+  type PlanLoad,
   type PlanId,
   planName,
   statusLabel,
@@ -83,58 +85,74 @@ export function PlanRequiredNotice() {
   );
 }
 
+/**
+ * The Cloud settings plan row. Spins only while capabilities are being read;
+ * hidden when Phantom advertises no plan (deployments without plans), and says
+ * so when the read failed, so it never spins forever.
+ */
+export function PlanStatus({ current, required, load }: { current: CurrentPlan | null; required: boolean; load: PlanLoad }) {
+  if (current === null && !required && load === "loaded") return null;
+  return (
+    <div role="status" aria-label="Cloud plan" className="flex flex-wrap items-center gap-2">
+      <span className="text-muted">Plan</span>
+      {current === null && required ? (
+        <span>No plan</span>
+      ) : current === null && load === "failed" ? (
+        <span className="text-muted">Plan info unavailable</span>
+      ) : current === null ? (
+        <Loader2 size={12} className="animate-spin text-muted" aria-label="Loading plan" />
+      ) : current.status === "unknown" ? (
+        <span className="text-muted">Plan status unavailable right now</span>
+      ) : (
+        <>
+          <span className="font-medium text-fg">{planName(current.planId)}</span>
+          <span
+            className={clsx(
+              "rounded px-1.5 py-0.5",
+              current.entitled ? "bg-hover text-fg" : "bg-del-bg text-del-fg",
+            )}
+          >
+            {statusLabel(current)}
+          </span>
+          {current.currentPeriodEnd && (
+            <span className="text-muted">
+              {{ active: "Renews", trialing: "Trial ends", past_due: "Period ended", canceled: "Ends", none: "" }[current.status]}{" "}
+              {new Date(current.currentPeriodEnd).toLocaleDateString()}
+            </span>
+          )}
+        </>
+      )}
+    </div>
+  );
+}
+
 /** Current plan and status for Cloud settings; shows the paywall without an active plan. */
 export function CloudPlan() {
   const connected = useStore((s) => s.cloudAccount?.connected ?? false);
   const current = usePlanStore((s) => s.current);
   const required = usePlanStore((s) => s.required);
+  const load = usePlanStore((s) => s.load);
   useEffect(() => {
     if (!connected) {
       usePlanStore.getState().reset();
       return;
     }
     let live = true;
+    usePlanStore.getState().startLoading();
     void api.cloudCapabilities().then(
       (caps) => live && usePlanStore.getState().setFromCapabilities(caps),
-      (e) => live && usePlanStore.getState().noteError(e),
+      (e) => live && usePlanStore.getState().loadFailed(e),
     );
     return () => {
       live = false;
     };
   }, [connected]);
-  if (!connected) return null;
-  const plansUrl = current?.plansUrl;
+  // Nothing to show when Phantom answered without advertising plans.
+  if (!connected || (!required && current === null && load === "loaded")) return null;
   return (
     <div className="space-y-2 border-t border-border pt-3 text-xs">
-      <div role="status" aria-label="Cloud plan" className="flex flex-wrap items-center gap-2">
-        <span className="text-muted">Plan</span>
-        {current === null && !required ? (
-          <Loader2 size={12} className="animate-spin text-muted" />
-        ) : current === null ? (
-          <span>No plan</span>
-        ) : current.status === "unknown" ? (
-          <span className="text-muted">Plan status unavailable right now</span>
-        ) : (
-          <>
-            <span className="font-medium text-fg">{planName(current.planId)}</span>
-            <span
-              className={clsx(
-                "rounded px-1.5 py-0.5",
-                current.entitled ? "bg-hover text-fg" : "bg-del-bg text-del-fg",
-              )}
-            >
-              {statusLabel(current)}
-            </span>
-            {current.currentPeriodEnd && (
-              <span className="text-muted">
-                {{ active: "Renews", trialing: "Trial ends", past_due: "Period ended", canceled: "Ends", none: "" }[current.status]}{" "}
-                {new Date(current.currentPeriodEnd).toLocaleDateString()}
-              </span>
-            )}
-          </>
-        )}
-      </div>
-      {required && <Paywall plansUrl={plansUrl} />}
+      <PlanStatus current={current} required={required} load={load} />
+      {required && <Paywall plansUrl={current?.plansUrl} />}
     </div>
   );
 }
