@@ -106,28 +106,41 @@ export function statusLabel(plan: CurrentPlan): string {
   }
 }
 
+/** Progress of the Cloud settings capabilities read; "failed" means Phantom could not be asked. */
+export type PlanLoad = "idle" | "loading" | "loaded" | "failed";
+
 interface PlanState {
   /** Current plan from capabilities, null until loaded or when not advertised. */
   current: CurrentPlan | null;
   /** Set when Phantom refused work with plan_required; drives the Cloud settings paywall. */
   required: boolean;
+  /** Whether capabilities were read; separates "still loading" from "Phantom advertises no plan". */
+  load: PlanLoad;
+  startLoading(): void;
   setFromCapabilities(value: unknown): void;
+  /** Capabilities read failed: a plan_required refusal still shows the paywall. */
+  loadFailed(error: unknown): void;
   noteError(error: unknown): boolean;
   reset(): void;
 }
 
 /** Separate from the main store so plan UI stays self-contained. */
-export const usePlanStore = create<PlanState>((set) => ({
+export const usePlanStore = create<PlanState>((set, get) => ({
   current: null,
   required: false,
+  load: "idle",
+  startLoading: () => set({ load: "loading" }),
   setFromCapabilities: (value) => {
     const current = planFromCapabilities(value);
-    set({ current, required: current !== null && current.status !== "unknown" && !current.entitled });
+    set({ current, required: current !== null && current.status !== "unknown" && !current.entitled, load: "loaded" });
+  },
+  loadFailed: (error) => {
+    set({ load: get().noteError(error) ? "loaded" : "failed" });
   },
   noteError: (error) => {
     if (!isPlanRequired(error)) return false;
     set({ required: true });
     return true;
   },
-  reset: () => set({ current: null, required: false }),
+  reset: () => set({ current: null, required: false, load: "idle" }),
 }));
