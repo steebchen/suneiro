@@ -66,6 +66,7 @@ pub(super) const ADMISSION_REJECTIONS: &[&str] = &[
     "concurrency_limit",
     "admission_paused",
     "cloud_invite_required",
+    "plan_required",
 ];
 
 fn admission_message(code: &str) -> Option<&'static str> {
@@ -75,6 +76,8 @@ fn admission_message(code: &str) -> Option<&'static str> {
         "concurrency_limit" => "Another cloud task is still running; wait for it to finish",
         "admission_paused" => "New cloud tasks are paused",
         "cloud_invite_required" => "Cloud tasks need an invitation for your verified email",
+        // The UI matches "(Phantom plan_required, " to show the plan paywall.
+        "plan_required" => "Suneiro Cloud needs an active plan; choose one to run cloud tasks",
         _ => return None,
     })
 }
@@ -164,6 +167,7 @@ pub async fn response(
                         | "stale_request"
                         | "internal_error"
                         | "service_unavailable"
+                        | "plan_admission_unavailable"
                         | "execution_allocation_ending"
                         | "execution_allocation_expired"
                 ) || ADMISSION_REJECTIONS.contains(code)

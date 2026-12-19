@@ -6,6 +6,7 @@ import { actions, toast, useStore } from "../lib/store";
 import { CloudProviders } from "./CloudProviders";
 import { openCloudBrowser } from "../lib/cloudBrowser";
 import { CloudRepositoryAccess } from "./CloudRepositoryAccess";
+import { CloudPlan } from "./Paywall";
 
 export function TaskLocationPicker({
   value,
@@ -355,6 +356,7 @@ export function CloudSettings() {
           {error || account?.error}
         </p>
       )}
+      <CloudPlan />
       <CloudProviders />
       {account?.connected && <div className="border-t border-border pt-3"><CloudRepositoryAccess /></div>}
       {config && (

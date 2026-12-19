@@ -19,6 +19,8 @@ import { isCloudWorkspace, CLOUD_IMAGE_REASON } from "../lib/cloud";
 import { CloudRecoveryNotice } from "./CloudRecoveryNotice";
 import { recoveryBlocksSend } from "../lib/cloudRecovery";
 import { AgentError } from "./AgentError";
+import { PlanRequiredNotice } from "./Paywall";
+import { isPlanRequired } from "../lib/plans";
 
 export function Chat({ sessionId, workspaceId }: { sessionId: string; workspaceId: string }) {
   const items = useStore((s) => s.views[sessionId]?.transcript.items) ?? EMPTY;
@@ -962,5 +964,6 @@ function SessionError({ sessionId, text }: { sessionId: string; text: string }) 
     const session = Object.values(s.sessions).flat().find((entry) => entry.id === sessionId);
     return isCloudWorkspace(s.workspaces.find((workspace) => workspace.id === session?.workspaceId));
   });
+  if (cloud && isPlanRequired(text)) return <PlanRequiredNotice />;
   return <AgentError text={text} agentId={agentId} cloud={cloud} onOpenSettings={() => actions.openSettings(true)} />;
 }
