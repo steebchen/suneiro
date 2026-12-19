@@ -22,6 +22,13 @@ const cloudHistory = new Map<string, any[]>();
 
 let cloudConfig: CloudConfig = { endpoint: "https://phantom.preview.invalid" };
 let cloudAccount: CloudAccount = { configured: true, connected: false, endpoint: cloudConfig.endpoint, subject: null, error: null };
+/** Phantom capabilities `plan`: `?cloud-plan=none` previews the paywall, default is an active Cloud Pro plan. */
+function mockCloudPlan() {
+  const status = new URLSearchParams(location.search).get("cloud-plan") ?? "active";
+  return status === "none"
+    ? { planId: null, status: "none", currentPeriodEnd: null, maxConcurrentTasks: null, entitled: false, plansUrl: "https://suneiro.com/pricing" }
+    : { planId: "cloud-pro", status, currentPeriodEnd: "2027-02-01T00:00:00.000Z", maxConcurrentTasks: 2, entitled: status === "active" || status === "trialing", plansUrl: "https://suneiro.com/pricing" };
+}
 
 
 // Dev-only fake backend so the UI can run in a plain browser (`pnpm dev`,
@@ -283,7 +290,7 @@ const handlers: Record<string, (a: any) => any> = {
   cloud_resend_verification: () => undefined,
   cloud_forgot_password_url: () => cloudConfig.endpoint + "/_ploy/auth/forgot-password",
   cloud_sign_out: () => { repositoryPreview.setNativeOwner(false); cloudAccount = { ...cloudAccount, connected: false, subject: null }; emit({ type: "cloudAccount", account: cloudAccount }); },
-  cloud_capabilities: () => { if (!cloudAccount.connected) throw new Error("Connect to Phantom first."); return { schemaVersion: 1, agents: [{ family: "claude", available: true, models: previewCloudModels.claude, credentialMode: "preview" }, { family: "codex", available: providerConnections.some((c) => c.family === "codex"), models: previewCloudModels.codex }, { family: "opencode", available: providerConnections.some((c) => c.family === "opencode"), models: previewCloudModels.opencode }], features: { providerConnections: true, subscriptionConnections: false, workspaceCommands: new URLSearchParams(location.search).has("cloud-review"), workspaceReview: new URLSearchParams(location.search).has("cloud-review"), checkpoints: new URLSearchParams(location.search).has("cloud-review"), checkpointRestore: new URLSearchParams(location.search).has("cloud-review"), relatedTasks: false, ...repositoryPreview.capabilities().features, recovery: new URLSearchParams(location.search).has("cloud-recovery") }, repositoryAccess: repositoryPreview.capabilities().repositoryAccess, auth: { ...repositoryPreview.capabilities().auth, capabilities: [...repositoryPreview.capabilities().auth.capabilities, ...(new URLSearchParams(location.search).has("cloud-recovery") ? ["tasks:read", "tasks:write"] : [])] } }; },
+  cloud_capabilities: () => { if (!cloudAccount.connected) throw new Error("Connect to Phantom first."); return { schemaVersion: 1, agents: [{ family: "claude", available: true, models: previewCloudModels.claude, credentialMode: "preview" }, { family: "codex", available: providerConnections.some((c) => c.family === "codex"), models: previewCloudModels.codex }, { family: "opencode", available: providerConnections.some((c) => c.family === "opencode"), models: previewCloudModels.opencode }], features: { providerConnections: true, subscriptionConnections: false, workspaceCommands: new URLSearchParams(location.search).has("cloud-review"), workspaceReview: new URLSearchParams(location.search).has("cloud-review"), checkpoints: new URLSearchParams(location.search).has("cloud-review"), checkpointRestore: new URLSearchParams(location.search).has("cloud-review"), relatedTasks: false, ...repositoryPreview.capabilities().features, recovery: new URLSearchParams(location.search).has("cloud-recovery") }, repositoryAccess: repositoryPreview.capabilities().repositoryAccess, plan: mockCloudPlan(), auth: { ...repositoryPreview.capabilities().auth, capabilities: [...repositoryPreview.capabilities().auth.capabilities, ...(new URLSearchParams(location.search).has("cloud-recovery") ? ["tasks:read", "tasks:write"] : [])] } }; },
   create_cloud_workspace: (a) => { if (!cloudAccount.connected) throw new Error("Connect to Phantom first."); const ws = handlers.create_workspace(a); const target = workspaces.find((w) => w.id === ws.id)!; target.path = ws.path = "phantom://preview/" + ws.id; target.branch = ws.branch = a.branch ?? (a.pr ? "pr-" + a.pr : ws.branch); mockCreateSession({ workspaceId: ws.id, agentId: "claude", model: "claude-sonnet-4-6", effort: null }); return ws; },
   delegation_tasks: () => [],
   delegation_messages: () => [],

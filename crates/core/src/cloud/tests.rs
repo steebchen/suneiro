@@ -3026,6 +3026,7 @@ async fn admission_refusals_are_definite_and_free_the_chat() -> Result<()> {
         (429, "daily_limit", "today's cloud task limit"),
         (409, "admission_paused", "paused"),
         (403, "cloud_invite_required", "invitation"),
+        (402, "plan_required", "(Phantom plan_required, HTTP 402)"),
     ] {
         let fixture = server(move |r| {
             if r.path == "/v1/capabilities" {
