@@ -44,8 +44,10 @@ use std::{
 pub struct CloudConfig {
     pub endpoint: String,
 }
-/// Suneiro Cloud. Accounts live on this deployment (Ploy Auth).
-pub const DEFAULT_CLOUD_ENDPOINT: &str = "https://cloud.suneiro.com";
+/// Suneiro Cloud production (Ploy project `phantom-production`). Accounts live
+/// on this deployment (Ploy Auth). Staging (`https://cloud.suneiro.com`) is a
+/// build-time `SUNEIRO_CLOUD_ENDPOINT` or Advanced connection settings override.
+pub const DEFAULT_CLOUD_ENDPOINT: &str = "https://api.cloud.suneiro.com";
 impl Default for CloudConfig {
     fn default() -> Self {
         Self {
