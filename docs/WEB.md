@@ -42,13 +42,19 @@ A task's revision comes from the public GitHub REST API (the desktop uses
 
 Phantom advertises its browser client in `GET /.well-known/phantom` as
 `authentication.web = { clientId, authorizePath, tokenPath, refreshPath, signOutPath }`.
+Phantom serves this client itself because Ploy Auth (per-deployment email and
+password accounts) has no OAuth client registry or redirect allowlist; every
+credential check still goes through Ploy Auth (Phantom `docs/WEB-CLIENTS.md`).
 
 1. *Sign in* redirects to `authorizePath` with `response_type=code`,
    `client_id`, `redirect_uri` (this app's origin + `/`), an S256
    `code_challenge` and `state`. The verifier and state are the only values
    kept across the redirect, in `sessionStorage`, and are deleted on return.
 2. Phantom's hosted page signs in with Ploy Auth and redirects back with a
-   one-time code bound to the challenge, client and redirect URI.
+   short-lived code bound to the challenge, client and redirect URI. The code
+   expires after 60 s but is not single-use: Phantom keeps no server-side code
+   state, so it can be redeemed again within that window. Redeeming it also
+   needs the PKCE verifier, which never leaves this tab.
 3. The app posts the code and verifier to `tokenPath` (credentialed CORS).
    Phantom returns the access token in the body and sets the refresh token as an
    `HttpOnly; Secure; SameSite=Strict` cookie. `app.suneiro.com` and
