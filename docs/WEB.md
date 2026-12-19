@@ -52,7 +52,7 @@ Phantom advertises its browser client in `GET /.well-known/phantom` as
 3. The app posts the code and verifier to `tokenPath` (credentialed CORS).
    Phantom returns the access token in the body and sets the refresh token as an
    `HttpOnly; Secure; SameSite=Strict` cookie. `app.suneiro.com` and
-   `cloud.suneiro.com` are the same site, so the cookie is sent to Phantom and
+   `api.cloud.suneiro.com` are the same site, so the cookie is sent to Phantom and
    never readable by script.
 4. Reloads and expiring tokens call `refreshPath`, and sign-out calls
    `signOutPath`, both with an `X-Phantom-Web: 1` header that forces a CORS
@@ -134,7 +134,7 @@ Do not deploy production from this document; it describes the setup.
    the cookie-sealing key (see Phantom `docs/WEB-CLIENTS.md`). Without an
    allowlisted origin Phantom sends no CORS headers and the browser refuses
    every call.
-2. Build: `VITE_SUNEIRO_CLOUD_ENDPOINT=https://cloud.suneiro.com pnpm --filter desktop build --mode web`.
+2. Build: `VITE_SUNEIRO_CLOUD_ENDPOINT=https://api.cloud.suneiro.com pnpm --filter desktop build --mode web` (production is also the default; use `https://cloud.suneiro.com` for a staging build).
 3. Ploy static project (same shape as Ploy's `examples/nextstatic1`), e.g. a
    `ploy.yaml` in a deploy directory:
 
@@ -146,7 +146,7 @@ Do not deploy production from this document; it describes the setup.
 
    The app only uses `/` (sign-in returns to `/?code=…&state=…`), so no SPA
    rewrites are needed.
-4. Serve with `Content-Security-Policy: default-src 'self'; connect-src 'self' https://cloud.suneiro.com https://api.github.com; img-src 'self' data: https:; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'`
+4. Serve with `Content-Security-Policy: default-src 'self'; connect-src 'self' https://api.cloud.suneiro.com https://api.github.com; img-src 'self' data: https:; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'`
    and `Referrer-Policy: no-referrer`.
 
 ## Tests
