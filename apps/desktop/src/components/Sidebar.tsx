@@ -31,6 +31,7 @@ import { BrandMark } from "./BrandMark";
 import { AddRepoMenu } from "./AddRepoMenu";
 import { openRepoSettings } from "./RepoSettings";
 import { isCloudWorkspace } from "../lib/cloud";
+import { IS_WEB } from "../lib/platform";
 
 /** Collapsed repo groups (a per-device convenience). */
 function useCollapsed() {
@@ -122,7 +123,7 @@ export function Sidebar() {
         <AddRepoMenu
           align="right"
           trigger={(open) => (
-            <button onClick={open} title="Add repository" className="rounded p-1.5 text-muted hover:bg-hover hover:text-fg">
+            <button onClick={open} title={IS_WEB ? "Add GitHub repository" : "Add repository"} className="rounded p-1.5 text-muted hover:bg-hover hover:text-fg">
               <FolderPlus size={15} />
             </button>
           )}
@@ -134,7 +135,7 @@ export function Sidebar() {
       </div>
       <div className="space-y-0.5 px-2 pb-2">
         <HomeButton />
-        <InsightsButton />
+                  {!IS_WEB && <InsightsButton />}
       </div>
       <div ref={listRef} className="flex-1 overflow-y-auto px-2 pb-3">
         {repos.map((r, i) => (
@@ -153,7 +154,7 @@ export function Sidebar() {
         ))}
       </div>
       <div className="shrink-0 border-t border-border p-2">
-        <UpdateButton />
+        {!IS_WEB && <UpdateButton />}
         <button
           onClick={() => actions.openSettings(useStore.getState().page !== "settings")}
           className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-muted hover:bg-hover hover:text-fg"
@@ -278,7 +279,7 @@ function RepoGroup({
             <Trash2 size={12} />
           </button>
         )}
-        <button
+        {!IS_WEB && <><button
           data-no-drag
           onClick={() => actions.openNewFrom(repo.id)}
           title="New workspace from a branch or pull request (⌘⇧N)"
@@ -293,7 +294,7 @@ function RepoGroup({
           className="hidden rounded p-1 hover:bg-hover hover:text-fg group-hover:block"
         >
           <SettingsIcon size={12} />
-        </button>
+        </button></>}
         <button
           data-no-drag
           onClick={() => actions.createWorkspace(repo.id)}

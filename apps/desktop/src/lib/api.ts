@@ -1,5 +1,9 @@
-import { Channel, invoke } from "@tauri-apps/api/core";
 import type { RecoveryMetadata, RecoveryPreview, RecoveryNativeConfirmation } from "./cloudRecovery";
+import { transport } from "./transport";
+
+/** Every command goes through the current transport (Tauri on desktop, Phantom on web). */
+const invoke = <T,>(command: string, args?: Record<string, unknown>) => transport().invoke<T>(command, args);
+
 
 export type Repo = { id: string; name: string; path: string; defaultBranch: string };
 
@@ -259,11 +263,7 @@ export const api = {
   saveRepoControls: (repoId: string, controls: RepoControls) => invoke<void>("save_repo_controls", { repoId, controls }),
   repoResources: (repoId: string) => invoke<ResourceUsage>("repo_resources", { repoId }),
   subtreeResources: (sessionId: string) => invoke<ResourceUsage>("subtree_resources", { sessionId }),
-  subscribe: (onEvents: (events: CoreEvent[]) => void) => {
-    const channel = new Channel<CoreEvent[]>();
-    channel.onmessage = onEvents;
-    return invoke<void>("subscribe", { channel });
-  },
+  subscribe: (onEvents: (events: CoreEvent[]) => void) => transport().subscribe(onEvents),
   delegateTask: (sessionId: string, request: DelegationRequest) => invoke<DelegatedTask>("delegate_task", { sessionId, request }),
   delegationTasks: (sessionId: string) => invoke<DelegatedTask[]>("delegation_tasks", { sessionId }),
   delegationMessages: (sessionId: string) => invoke<DelegationMessage[]>("delegation_messages", { sessionId }),
@@ -349,13 +349,7 @@ export const api = {
     command: string | null,
     onData: (data: Uint8Array) => void,
     onExit: () => void,
-  ) => {
-    const dataChannel = new Channel<ArrayBuffer>();
-    dataChannel.onmessage = (buf) => onData(new Uint8Array(buf));
-    const exitChannel = new Channel<boolean>();
-    exitChannel.onmessage = onExit;
-    return invoke<void>("terminal_open", { workspaceId, terminalId, cols, rows, command, onData: dataChannel, onExit: exitChannel });
-  },
+  ) => transport().stream("terminal_open", { workspaceId, terminalId, cols, rows, command }, onData, onExit),
   terminalWrite: (terminalId: string, data: string) => invoke<void>("terminal_write", { terminalId, data }),
   terminalResize: (terminalId: string, cols: number, rows: number) => invoke<void>("terminal_resize", { terminalId, cols, rows }),
   terminalKill: (terminalId: string) => invoke<void>("terminal_kill", { terminalId }),
@@ -369,13 +363,8 @@ export const api = {
   /** Stop waiting for work to finish before updating. */
   cancelUpdate: () => invoke<void>("cancel_update"),
   detectAgents: () => invoke<AgentStatus[]>("detect_agents"),
-  setupTerminalOpen: (terminalId: string, cols: number, rows: number, command: string, onData: (d: Uint8Array) => void, onExit: () => void) => {
-    const dataChannel = new Channel<ArrayBuffer>();
-    dataChannel.onmessage = (buf) => onData(new Uint8Array(buf));
-    const exitChannel = new Channel<boolean>();
-    exitChannel.onmessage = onExit;
-    return invoke<void>("setup_terminal_open", { terminalId, cols, rows, command, onData: dataChannel, onExit: exitChannel });
-  },
+  setupTerminalOpen: (terminalId: string, cols: number, rows: number, command: string, onData: (d: Uint8Array) => void, onExit: () => void) =>
+    transport().stream("setup_terminal_open", { terminalId, cols, rows, command }, onData, onExit),
   openPath: (path: string, appName?: string) => invoke<void>("open_path", { path, appName: appName ?? null }),
 };
 export type SessionCapabilities = { steering: boolean; images: boolean; resume: boolean; load: boolean };

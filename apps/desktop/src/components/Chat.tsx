@@ -4,7 +4,6 @@ import clsx from "clsx";
 import { ArrowDown, ArrowUp, Brain, Check, ChevronDown, ChevronRight, ChevronUp, ChevronsRight, Circle, CircleCheck, CircleDot, Clock, Copy, CornerDownLeft, History, Image as ImageIcon, ListChecks, Paperclip, RotateCw, Search, Pencil, ShieldQuestion, Square, X, Zap } from "lucide-react";
 import { actions, formatCost, formatTokens, totals, useStore, type PendingQuestion, type Permission, type Queued, type SlashCommand, toast } from "../lib/store";
 import { ImageThumb } from "./ImageThumb";
-import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { useShallow } from "zustand/react/shallow";
 import { QuestionCard } from "./QuestionCard";
 import type { Item } from "../lib/transcript";
@@ -21,6 +20,7 @@ import { recoveryBlocksSend } from "../lib/cloudRecovery";
 import { AgentError } from "./AgentError";
 import { PlanRequiredNotice } from "./Paywall";
 import { isPlanRequired } from "../lib/plans";
+import { platform } from "../lib/platform";
 
 export function Chat({ sessionId, workspaceId }: { sessionId: string; workspaceId: string }) {
   const items = useStore((s) => s.views[sessionId]?.transcript.items) ?? EMPTY;
@@ -611,8 +611,12 @@ function Composer({ sessionId, workspaceId }: { sessionId: string; workspaceId: 
 
   const pickImages = async () => {
     if (cloud && imageInput !== true) { toast(CLOUD_IMAGE_REASON, "info"); return; }
-    const picked = await openDialog({ multiple: true, title: "Attach images", filters: [{ name: "Images", extensions: ["png", "jpg", "jpeg", "gif", "webp"] }] });
-    const paths = Array.isArray(picked) ? picked : picked ? [picked] : [];
+    if (platform.kind === "web") {
+      for (const f of await platform.pickBlobs("image/png,image/jpeg,image/gif,image/webp")) await actions.attachBlob(sessionId, f);
+      ref.current?.focus();
+      return;
+    }
+    const paths = await platform.pickFiles({ title: "Attach images", filters: [{ name: "Images", extensions: ["png", "jpg", "jpeg", "gif", "webp"] }] });
     if (paths.length) await actions.attachFiles(sessionId, paths);
     ref.current?.focus();
   };
@@ -620,27 +624,16 @@ function Composer({ sessionId, workspaceId }: { sessionId: string; workspaceId: 
   // Files dropped on the window go to the open chat (Tauri delivers paths).
   const [dropping, setDropping] = useState(false);
   useEffect(() => {
-    if (!("__TAURI_INTERNALS__" in window)) return;
-    let unlisten: (() => void) | undefined;
-    let live = true;
-    void import("@tauri-apps/api/webview").then(({ getCurrentWebview }) =>
-      getCurrentWebview()
-        .onDragDropEvent((e) => {
-            if (cloud && imageInput !== true) { if (e.payload.type === "drop") toast(CLOUD_IMAGE_REASON, "info"); return; }
-          if (e.payload.type === "over" || e.payload.type === "enter") setDropping(true);
-          else setDropping(false);
-          if (e.payload.type === "drop") {
-            const paths = e.payload.paths.filter((p) => /\.(png|jpe?g|gif|webp)$/i.test(p));
-            if (paths.length) void actions.attachFiles(sessionId, paths);
-            else if (e.payload.paths.length) toast("Only images (PNG, JPEG, GIF, WebP) can be attached", "info");
-          }
-        })
-        .then((u) => (live ? (unlisten = u) : u())),
-    );
-    return () => {
-      live = false;
-      unlisten?.();
-    };
+    return platform.onFileDrop((e) => {
+      if (cloud && imageInput !== true) { if (e.type === "drop") toast(CLOUD_IMAGE_REASON, "info"); return; }
+      if (e.type === "over" || e.type === "enter") setDropping(true);
+      else setDropping(false);
+      if (e.type === "drop") {
+        const paths = e.paths.filter((p) => /\.(png|jpe?g|gif|webp)$/i.test(p));
+        if (paths.length) void actions.attachFiles(sessionId, paths);
+        else if (e.paths.length) toast("Only images (PNG, JPEG, GIF, WebP) can be attached", "info");
+      }
+    });
   }, [sessionId, cloud, imageInput]);
 
   const updateSuggestions = (text: string, caret: number) => {

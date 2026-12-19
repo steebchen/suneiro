@@ -1,6 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import clsx from "clsx";
-import { open } from "@tauri-apps/plugin-dialog";
 import { Check, CircleAlert, Loader2, RefreshCw, X } from "lucide-react";
 import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
@@ -12,12 +11,16 @@ import { ModelSettings } from "./ModelSettings";
 import { RepoSettings } from "./RepoSettings";
 import { CloudSettings } from "./CloudSettings";
 import { WebLinksAddon } from "@xterm/addon-web-links";
-import { openUrl } from "@tauri-apps/plugin-opener";
+import { IS_WEB, platform } from "../lib/platform";
+import { WebAccount } from "./WebSignIn";
+
+const openUrl = (url: string) => platform.openUrl(url);
+
 
 export function Settings() {
   const settings = useStore((s) => s.settings);
   useEffect(() => {
-    void actions.detectAgents();
+    if (!IS_WEB) void actions.detectAgents();
     const onKey = (e: KeyboardEvent) => e.key === "Escape" && actions.openSettings(false);
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
@@ -35,6 +38,24 @@ export function Settings() {
       </header>
       <div className="min-h-0 flex-1 overflow-y-auto">
         <div className="mx-auto max-w-3xl px-6 py-8">
+          {IS_WEB ? (
+            <>
+              <Section title="Cloud"><WebAccount /></Section>
+              <Section title="Appearance">
+                <Field label="Theme">
+                  <Segmented<SettingsT["theme"]>
+                    value={settings.theme}
+                    options={[
+                      ["system", "System"],
+                      ["light", "Light"],
+                      ["dark", "Dark"],
+                    ]}
+                    onChange={(theme) => actions.saveSettings({ theme })}
+                  />
+                </Field>
+              </Section>
+            </>
+          ) : (<>
           <Section title="Agents" description="Suneiro drives the agent CLIs you already use, with your existing subscriptions. Nothing is proxied or stored by Suneiro.">
             <AgentSetup />
           </Section>
@@ -65,7 +86,7 @@ export function Settings() {
                 <input readOnly value={settings.workspacesRoot} className="selectable min-w-0 flex-1 rounded-md border border-border bg-bg px-2.5 py-1.5 font-mono text-xs" />
                 <button
                   onClick={async () => {
-                    const dir = await open({ directory: true, defaultPath: settings.workspacesRoot });
+                    const dir = await platform.pickDirectory({ defaultPath: settings.workspacesRoot });
                     if (typeof dir === "string") void actions.saveSettings({ workspacesRoot: dir });
                   }}
                   className="rounded-md border border-border px-2.5 text-xs hover:bg-hover"
@@ -125,6 +146,7 @@ export function Settings() {
               </select>
             </Field>
           </Section>
+          </>)}
         </div>
       </div>
     </div>

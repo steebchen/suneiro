@@ -7,6 +7,7 @@ import type { CloudAccount, TaskLocation } from "./api";
 import { isCloudWorkspace, cloudCatalogs, mergeCloudHistory, cloudFeatures, CLOUD_IMAGE_REASON, cloudScopes } from "./cloud";
 import { noRepositoryPolicy, repositoryPolicy, RepositoryPolicy } from "./repositoryConsent";
 import { acknowledgeRecoverySend, foldRecoveryMetadata, parseRecoveryMetadata, parseRecoveryPreview, recoveryBlocksSend, recoveryIdentityMatches, recoveryPausesQueue, recoveryResourcesMatch, RecoveryConfirmation, RecoveryIdentity, RecoveryMetadata } from "./cloudRecovery";
+import { IS_WEB, platform } from "./platform";
 
 let cloudCatalogGeneration = 0;
 
@@ -526,10 +527,12 @@ export const actions = {
       api.modelCatalogs().catch(() => ({})),
     ]);
     applyTheme(settings.theme);
-    void actions.detectAgents().then(() => actions.ensureCatalogs());
-    void actions.loadRecents();
-    void actions.loadConductor();
-    void actions.loadUsage();
+    if (!IS_WEB) {
+      void actions.detectAgents().then(() => actions.ensureCatalogs());
+      void actions.loadRecents();
+      void actions.loadConductor();
+      void actions.loadUsage();
+    }
     void loadInbox().catch((e) => toast(String(e)));
     void api.updateStatus().then((update) => set({ update })).catch(() => {});
     const lists = await Promise.all(workspaces.map((w) => api.listSessions(w.id)));
@@ -655,6 +658,8 @@ export const actions = {
   },
 
   async createWorkspace(repoId: string, location?: TaskLocation) {
+    // The web app only runs cloud tasks, so there is no location to choose.
+    if (!location && IS_WEB) location = "cloud";
     if (!location) { set({ newTaskRepo: repoId }); return; }
     const ws = await guard(location === "cloud" ? api.createCloudWorkspace(repoId) : api.createWorkspace(repoId));
     if (ws) await actions.workspaceCreated(ws);
@@ -1099,17 +1104,14 @@ export function enabledAgents(s: State) {
 
 /** Dock badge: how many workspaces want attention (waiting for input or unread). */
 export function startBadgeSync() {
-  if (!("__TAURI_INTERNALS__" in window)) return;
+  if (!platform.hasBadge()) return;
   let last = -1;
   const update = async () => {
     const s = get();
     const count = s.workspaces.filter((w) => w.unread || workspaceActivity(s, w.id) === "needs-input").length;
     if (count === last) return;
     last = count;
-    try {
-      const { getCurrentWindow } = await import("@tauri-apps/api/window");
-      await getCurrentWindow().setBadgeCount(count || undefined);
-    } catch {}
+    await platform.setBadgeCount(count);
   };
   useStore.subscribe(() => void update());
   void update();

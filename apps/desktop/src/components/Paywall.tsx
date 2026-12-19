@@ -1,7 +1,6 @@
 import { useEffect } from "react";
 import { Check, Cloud, ExternalLink, Loader2 } from "lucide-react";
 import clsx from "clsx";
-import { openUrl } from "@tauri-apps/plugin-opener";
 import { api } from "../lib/api";
 import { toast, useStore } from "../lib/store";
 import {
@@ -12,10 +11,11 @@ import {
   statusLabel,
   usePlanStore,
 } from "../lib/plans";
+import { platform } from "../lib/platform";
 
 async function openPlan(planId: PlanId, plansUrl?: string) {
   try {
-    await openUrl(checkoutUrl(planId, plansUrl));
+    await platform.openUrl(checkoutUrl(planId, plansUrl));
   } catch {
     toast("Could not open suneiro.com. Visit suneiro.com/pricing in your browser.");
   }

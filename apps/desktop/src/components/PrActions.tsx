@@ -1,11 +1,14 @@
 import { useEffect, useState } from "react";
 import clsx from "clsx";
-import { openUrl } from "@tauri-apps/plugin-opener";
 import { Archive, ArrowUpRight, Check, GitMerge, GitPullRequest, Loader2, Sparkles, Upload, Wrench, X } from "lucide-react";
 import { PR_TAB } from "./PrView";
 import { api, type Workspace } from "../lib/api";
 import { checkSummary, prAppearance } from "../lib/pr";
 import { actions, toast, useStore } from "../lib/store";
+import { platform } from "../lib/platform";
+
+const openUrl = (url: string) => platform.openUrl(url);
+
 
 export function PrActions({ workspace, sessionId }: { workspace: Workspace; sessionId?: string }) {
   const pr = useStore((s) => s.prs[workspace.id]);

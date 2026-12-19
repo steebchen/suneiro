@@ -1,0 +1,116 @@
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import test from "node:test";
+import { EventLog, cloudState, normalizeEvent, projectEvent, snapshotEvents } from "../lib/phantomEvents.ts";
+import { applyEvents, emptyTranscript } from "../lib/transcript.ts";
+
+// Same mapping as crates/core/src/cloud/cache.rs `normalize` / `project` and cloud.rs `emit_snapshot`.
+const fixture = JSON.parse(readFileSync(new URL("./fixtures/phantom-task-events.json", import.meta.url), "utf8"));
+const events = fixture.pages.flatMap((p) => p.events);
+const session = "chat";
+
+function replay() {
+  const log = new EventLog(fixture.taskId, session, () => ({ agent: "claude", model: "claude-sonnet", workspaceId: "ws", repoId: "github_123" }));
+  const out = fixture.pages.flatMap((page) => log.append(page.events));
+  return { log, out };
+}
+
+test("every Phantom event type maps to the core event the desktop emits", () => {
+  const { out } = replay();
+  assert.equal(out.length, 16);
+  assert.deepEqual(out.map((e) => e.cloudSeq), events.map((e) => e.seq));
+  const bySeq = Object.fromEntries(out.map((e) => [e.cloudSeq, e]));
+  assert.deepEqual(bySeq[1], {
+    type: "userMessage",
+    sessionId: session,
+    text: "Fix the login bug",
+    ts: Date.parse("2026-12-01T10:00:00.000Z"),
+    // Only UUID attachment ids become references (cache.rs filters with Uuid::parse_str).
+    images: [`phantom-attachment://${session}/0b6e4a52-3f7c-4f0e-9a51-6c2f1d8e9b10`],
+    cloudSeq: 1,
+  });
+  assert.deepEqual(bySeq[2], { type: "sessionState", sessionId: session, state: "connecting", error: null, cloudSeq: 2 });
+  assert.equal(bySeq[3].type, "cloudIgnored", "session events only update the projection");
+  assert.equal(bySeq[4].type, "sessionConfig");
+  assert.equal(bySeq[4].configOptions[0].id, "model");
+  assert.equal(bySeq[5].state, "running");
+  assert.deepEqual(bySeq[6], { type: "sessionUpdate", sessionId: session, update: events[5].payload.update, cloudSeq: 6 });
+  assert.deepEqual(bySeq[8], { type: "question", sessionId: session, requestId: "q1", message: "Which provider?", schema: events[7].payload.request.schema, toolCallId: "tc2", autoResolveMs: null, cloudSeq: 8 });
+  assert.deepEqual(bySeq[9], { type: "questionResolved", sessionId: session, requestId: "q1", cloudSeq: 9 });
+  assert.deepEqual(bySeq[10], { type: "permissionRequest", sessionId: session, requestId: "p1", toolCall: { toolCallId: "tc3", title: "Run npm test" }, options: events[9].payload.request.options, cloudSeq: 10 });
+  assert.equal(bySeq[11].type, "usage");
+  assert.deepEqual(
+    { ...bySeq[11].usage },
+    { sessionId: session, workspaceId: "ws", repoId: "github_123", agent: "claude", model: "claude-sonnet", ts: Date.parse("2026-12-01T10:00:06.000Z"), inputTokens: 1200, cachedTokens: 300, outputTokens: 250, costUsd: 0.0123, cost: 0.0123, estimated: false },
+  );
+  assert.deepEqual(bySeq[12], { type: "checkpoint", sessionId: session, commit: "0123456789abcdef0123456789abcdef01234567", cloudSeq: 12 });
+  assert.deepEqual(bySeq[13], { type: "turnEnd", sessionId: session, stopReason: "end_turn", ts: Date.parse("2026-12-01T10:00:08.000Z"), cloudSeq: 13 });
+  assert.equal(bySeq[14].type, "cloudIgnored");
+  // A turn-less interruption with an allocation reason is a state change, not a turn end.
+  assert.deepEqual(bySeq[15], {
+    type: "sessionState",
+    sessionId: session,
+    state: "error",
+    error: "Cloud execution allocation has expired. Saved history and recorded artifacts remain available; no prompt was replayed.",
+    cloudSeq: 15,
+  });
+  // resume_unavailable takes the allocation message from the projected task.
+  assert.equal(bySeq[16].error, bySeq[15].error);
+});
+
+test("replay projects status, session capabilities, config, checkpoints and pending requests", () => {
+  const { log } = replay();
+  const task = log.snapshot.task;
+  assert.equal(task.status, "interrupted");
+  assert.equal(task.availabilityReason, "execution_allocation_expired");
+  assert.equal(task.executionExpiresAt, 1796122800000);
+  assert.equal(task.acpSessionId, "acp-1");
+  assert.deepEqual(task.runtimeCapabilities, { images: true, steering: true, steeringMode: "session_steering" });
+  assert.equal(task.checkpoints.length, 1);
+  assert.deepEqual(log.snapshot.pendingRequests.map((r) => [r.id, r.kind]), [["p1", "permission"]]);
+});
+
+test("the transcript reducer renders the normalized history", () => {
+  const { out } = replay();
+  const transcript = applyEvents(emptyTranscript(), out);
+  const text = JSON.stringify(transcript);
+  assert.match(text, /Fix the login bug/);
+  assert.match(text, /Looking at the login form\./);
+  assert.match(text, /Read src\/login\.ts/);
+});
+
+test("replays are idempotent; gaps, changed events and foreign tasks are refused", () => {
+  const { log } = replay();
+  assert.deepEqual(log.append(events.slice(0, 3)), [], "already-seen events are skipped");
+  assert.throws(() => log.append([{ ...events[0], payload: { text: "changed" } }]), /immutable/);
+  const fresh = new EventLog(fixture.taskId, session);
+  assert.throws(() => fresh.append([events[1]]), /gap: expected 1, received 2/);
+  assert.throws(() => fresh.append([{ ...events[0], taskId: "other" }]), /envelope/);
+  assert.throws(() => fresh.append([{ ...events[0], schemaVersion: 2 }]), /envelope/);
+  assert.throws(() => fresh.append([{ ...events[0], ts: "not a date" }]), /timestamp/);
+  assert.equal(fresh.cursor, 0);
+});
+
+test("snapshot events match emit_snapshot: state, negotiated capabilities, mode and open requests", () => {
+  const features = { imageUploads: true, steering: true };
+  const out = snapshotEvents(session, fixture.snapshot, { pendingRequests: [{ id: "q-old", kind: "question" }] }, features);
+  assert.deepEqual(out[0], { type: "sessionState", sessionId: session, state: "error", error: "Cloud execution allocation has expired. Saved history and recorded artifacts remain available; no prompt was replayed." });
+  assert.deepEqual(out[1].capabilities, { images: true, steering: true, resume: false, load: false });
+  assert.ok(out.some((e) => e.type === "sessionConfig"));
+  assert.ok(out.some((e) => e.type === "sessionMode" && e.plan === false));
+  assert.ok(out.some((e) => e.type === "questionResolved" && e.requestId === "q-old"));
+  assert.ok(out.some((e) => e.type === "permissionRequest" && e.requestId === "p1" && e.toolCall.title === "Run npm test"));
+  const noFeatures = snapshotEvents(session, fixture.snapshot, null, {});
+  assert.deepEqual(noFeatures[1].capabilities, { images: false, steering: false, resume: false, load: false }, "runtime support alone does not enable a feature");
+  const failed = snapshotEvents(session, { task: { status: "failed" } }, null, {});
+  assert.equal(failed[0].error, "Cloud task failed; no prompt was replayed");
+});
+
+test("status mapping and invalid checkpoints follow the core", () => {
+  assert.deepEqual(["queued", "ready", "running", "cancelling", "waiting_for_input", "failed", "expired", "idle", "archived"].map(cloudState), ["connecting", "connecting", "running", "running", "running", "error", "error", "idle", "idle"]);
+  const bad = { ...events[11], payload: { checkpoint: { version: 1, sha: "not-a-sha" } } };
+  assert.equal(normalizeEvent(session, bad, 0).type, "cloudIgnored");
+  assert.equal(projectEvent({}, bad).task.checkpoints, undefined);
+  const restored = { ...events[11], type: "checkpoint_restored", payload: { checkpoint: "0123456789abcdef0123456789abcdef01234567", undoCheckpoint: { version: 1, sha: "89abcdef0123456789abcdef0123456789abcdef" } } };
+  assert.deepEqual(normalizeEvent(session, restored, 5), { type: "checkpointRestored", sessionId: session, commit: restored.payload.checkpoint, undo: restored.payload.undoCheckpoint.sha, ts: 5, cloudSeq: 12 });
+});

@@ -1,0 +1,166 @@
+# Suneiro on the web
+
+The web app is the desktop React UI built for a browser. It runs **cloud tasks
+only**: every workspace is a Phantom task on a public GitHub repository, and the
+browser talks straight to Phantom (Suneiro Cloud) over HTTPS. There is no Rust
+core and no local process behind it.
+
+```sh
+pnpm --filter desktop build --mode web    # static SPA in apps/desktop/dist-web/
+pnpm --filter desktop dev:web             # http://localhost:1421 (needs a Phantom that allows this origin)
+VITE_SUNEIRO_CLOUD_ENDPOINT=https://phantom.example pnpm --filter desktop build --mode web
+```
+
+## How it works
+
+| Piece | Desktop | Web |
+| --- | --- | --- |
+| Backend calls (`lib/api.ts`) | `tauriTransport`: Tauri commands into the Rust core | `PhantomWebTransport` (`lib/web/phantomTransport.ts`): the same command names, served from Phantom's HTTP API |
+| Native features (`lib/platform.ts`) | `platformDesktop.ts`: Tauri opener, dialogs, notifications, dock badge, menu/update events, file drops, error reports | `web/platformWeb.ts`: `window.open`, `confirm`, file input, Web Notifications (tab hidden), Badging API; menus, updater and drops are no-ops |
+| Phantom events -> UI events | `crates/core/src/cloud/cache.rs` (`normalize`, `project`) and `cloud.rs` (`emit_snapshot`) | `lib/phantomEvents.ts`, a port of the same mapping (keep both in sync) |
+| Sign-in | Ploy Auth email/password, tokens in the OS credential store | Redirect + PKCE through Phantom's web client; access token in memory, refresh token in an HttpOnly cookie (below) |
+| Mode switch | default | `vite build --mode web` sets `import.meta.env.MODE === "web"` (`IS_WEB`) |
+
+No component imports `@tauri-apps/*` any more; they use `platform` and `api`.
+`main.tsx` installs the web platform and transport (`lib/web/boot.ts`) before
+rendering. Desktop behaviour is unchanged: `tauriTransport` and
+`platformDesktop` make exactly the calls the components made before.
+
+The web transport keeps the core's cloud rules: one primary chat per task; a
+draft becomes a task on its first prompt; history replays from sequence 0 and
+continues over SSE (`Accept: text/event-stream`, reopened from the cursor when
+Phantom closes it); replays must be gap-free and unchanged; answers carry the
+pending request's `expectedVersion`; every write has its own `Idempotency-Key`,
+and a prompt whose acknowledgement was lost is never resent (the chat refuses
+new prompts until a reload reconciles it). Everything is in memory; a reload
+rebuilds the workspace list from `GET /v1/tasks`.
+
+A task's revision comes from the public GitHub REST API (the desktop uses
+`git ls-remote`): the default branch head, a named branch, or a PR head.
+
+### Authentication
+
+Phantom advertises its browser client in `GET /.well-known/phantom` as
+`authentication.web = { clientId, authorizePath, tokenPath, refreshPath, signOutPath }`.
+
+1. *Sign in* redirects to `authorizePath` with `response_type=code`,
+   `client_id`, `redirect_uri` (this app's origin + `/`), an S256
+   `code_challenge` and `state`. The verifier and state are the only values
+   kept across the redirect, in `sessionStorage`, and are deleted on return.
+2. Phantom's hosted page signs in with Ploy Auth and redirects back with a
+   one-time code bound to the challenge, client and redirect URI.
+3. The app posts the code and verifier to `tokenPath` (credentialed CORS).
+   Phantom returns the access token in the body and sets the refresh token as an
+   `HttpOnly; Secure; SameSite=Strict` cookie. `app.suneiro.com` and
+   `cloud.suneiro.com` are the same site, so the cookie is sent to Phantom and
+   never readable by script.
+4. Reloads and expiring tokens call `refreshPath`, and sign-out calls
+   `signOutPath`, both with an `X-Phantom-Web: 1` header that forces a CORS
+   preflight (CSRF guard).
+
+Tokens are never written to `localStorage`. The only `localStorage` keys are
+per-device conveniences: the theme and the dismissed desktop banner. For
+development, *Use a tenant API key* keeps a Phantom key in memory for the tab.
+
+The server side (CORS allowlist, web client, cookie refresh) is in the Phantom
+repository, `feat/web-cors-auth`.
+
+## What is reused
+
+About **86%** of the web app's UI code is the desktop UI, and about **59%** of
+the desktop UI also runs on the web. Measured on this change with `wc -l` over
+`apps/desktop/src/{components,lib}` + `App.tsx`/`main.tsx` (tests and dev
+mocks excluded): 12,785 lines in total; about 5,000 of them only render or run
+on desktop (terminal, local changes/PR panels, Conductor import, insights,
+repository/model/agent settings, cloud recovery and review panels, the updater
+toast, Tauri platform/transport); about 7,600 shared lines (chat, transcript
+reducer, tool cards, questions, model picker, sidebar, home, command palette,
+store) plus about 1,260 web-only lines (`lib/web/*`, `WebSignIn`,
+`DesktopNudge`). Shared logic such as `phantomEvents.ts`, `transport.ts` and
+`platform.ts` is counted as shared.
+
+## Not feasible in a browser
+
+These need the user's machine, so the web app hides them and the banner points
+to the desktop app (`https://github.com/steebchen/suneiro/releases/latest/download/Suneiro.dmg`,
+`https://suneiro.com/#download`):
+
+- **Local repositories and git worktrees** (add folder, recents, workspaces
+  folder, branch prefix/renaming, sync/merge base, local checkpoints, open in
+  editor): a page cannot run `git` or read and write the file system.
+- **Local agents** (Claude Code, Codex, OpenCode CLIs, agent detection,
+  install/login terminals, the local model loadout): they are processes on the
+  user's computer, signed in with the user's own subscriptions. Local
+  credentials never leave the machine, so they cannot be used from a server
+  either.
+- **Terminals and setup/run scripts**: they need a local PTY.
+- **GitHub PR tools via `gh`** (create/merge PRs, checks, PR tab, PR-based
+  workspaces): they use the local `gh` login and a local checkout.
+- **Folder and file-path pickers, dropping files from Finder**: browsers expose
+  file contents, not paths. (Pasting and the image picker work.)
+- **Updater**: a static site is always the latest build.
+- **Conductor import**: reads Conductor's local database and worktrees.
+- **Delegation MCP bridge**: a private Unix socket between local agent
+  processes.
+- **Computer use and mobile pairing**: a local accessibility helper, Chrome
+  extension socket and in-process encrypted relay.
+- **Local usage and insights**: the desktop records usage rows in its SQLite
+  database; the web keeps nothing and shows only what the agent reports in the
+  chat.
+- **Native menus, dock badge, OS notifications, error reports**: replaced by
+  keyboard shortcuts, the Badging API where supported and Web Notifications
+  while the tab is hidden; the web build sends no telemetry.
+
+## Feasible, not in this version
+
+Phantom can serve these, but the web transport does not implement them yet; the
+features are reported as unavailable so the UI hides them:
+
+- Resource recovery (`recovery`), cloud workspace review/commit/push/PR
+  (`workspaceReview`, `workspaceCommands`), related cloud tasks and source
+  snapshots (`relatedTasks`, `sourceSnapshots`).
+- Private repositories through the browser repository consent
+  (`repositoryConnections`, `privateRepositories`) and provider API-key
+  connections: public GitHub repositories only.
+- Email/password sign-up and password reset inside the app (the hosted sign-in
+  page handles accounts).
+
+## Deploy (static hosting on Ploy as app.suneiro.com)
+
+Do not deploy production from this document; it describes the setup.
+
+1. Phantom: set the web origin allowlist to `https://app.suneiro.com`, register
+   the web client with redirect URI `https://app.suneiro.com/`, and configure
+   the cookie-sealing key (see Phantom `docs/WEB-CLIENTS.md`). Without an
+   allowlisted origin Phantom sends no CORS headers and the browser refuses
+   every call.
+2. Build: `VITE_SUNEIRO_CLOUD_ENDPOINT=https://cloud.suneiro.com pnpm --filter desktop build --mode web`.
+3. Ploy static project (same shape as Ploy's `examples/nextstatic1`), e.g. a
+   `ploy.yaml` in a deploy directory:
+
+   ```yaml
+   kind: static
+   build: pnpm install --frozen-lockfile && pnpm --filter desktop build --mode web
+   out: apps/desktop/dist-web
+   ```
+
+   The app only uses `/` (sign-in returns to `/?code=…&state=…`), so no SPA
+   rewrites are needed.
+4. Serve with `Content-Security-Policy: default-src 'self'; connect-src 'self' https://cloud.suneiro.com https://api.github.com; img-src 'self' data: https:; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'`
+   and `Referrer-Policy: no-referrer`.
+
+## Tests
+
+- `src/dev/phantom-events.test.mjs`: event normalization against
+  `src/dev/fixtures/phantom-task-events.json` (Phantom event pages and a task
+  snapshot), replay safety and snapshot events.
+- `src/dev/transport-contract.test.mjs`: both transports implement
+  `Transport`; every web command is a Tauri command called from `api.ts`; the
+  web transport against an in-memory Phantom (`src/dev/fakePhantom.ts`): drafts,
+  task creation, replay + SSE, answers with versions, uncertain sends, images,
+  public repositories, PKCE sign-in.
+- `src/dev/web-render.test.mjs`: loads the app through Vite in `web` mode,
+  backs it with the fake Phantom and renders the sign-in screen, the cloud-only
+  shell with the desktop banner and the reduced settings.
+
+All run in `pnpm --filter desktop test`.
