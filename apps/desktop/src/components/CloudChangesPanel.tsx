@@ -92,7 +92,12 @@ export function CloudChangesPanel({
     overscan: 20,
   });
   const apply = async (
-    input: { path?: string; message?: string; checkpoint?: string },
+    input: {
+      path?: string;
+      message?: string;
+      checkpoint?: string;
+      base?: string;
+    },
     confirmed: boolean,
   ) => {
     if (!review || !operation || busy || blocked) return;
@@ -301,11 +306,20 @@ function CloudOperationDialog({
   review: CloudReview;
   onClose: () => void;
   onApply: (
-    input: { path?: string; message?: string; checkpoint?: string },
+    input: {
+        path?: string;
+        message?: string;
+        checkpoint?: string;
+        base?: string;
+    },
     confirmed: boolean,
   ) => Promise<void>;
-}) {
+  }) {
   const [message, setMessage] = useState("");
+  const defaultBase = useStore(
+    (s) => s.workspaces.find((w) => w.id === workspaceId)?.baseBranch ?? "",
+  );
+  const [base, setBase] = useState(defaultBase);
   const [path, setPath] = useState("");
   const [checkpoint, setCheckpoint] = useState("");
   const [manifests, setManifests] = useState<CloudCheckpoint[]>([]);
@@ -336,6 +350,7 @@ function CloudOperationDialog({
   const valid =
     confirmed &&
     (!(["commit", "pr"] as string[]).includes(operation) || !!message.trim()) &&
+    (operation !== "pr" || !!base.trim()) &&
     (operation !== "revert_file" || !!path) &&
     (operation !== "restore_checkpoint" || !!checkpoint);
   return (
@@ -352,7 +367,7 @@ function CloudOperationDialog({
         onSubmit={(e) => {
           e.preventDefault();
           if (!valid) return;
-          void onApply({ path, message, checkpoint }, confirmed).catch((e) =>
+          void onApply({ path, message, checkpoint, base }, confirmed).catch((e) =>
             setError(String(e)),
           );
         }}
@@ -370,7 +385,26 @@ function CloudOperationDialog({
               autoFocus
               value={message}
               onChange={(e) => setMessage(e.target.value)}
-              maxLength={10000}
+              maxLength={operation === "pr" ? 200 : 10000}
+              className="selectable mt-1 w-full rounded border border-border bg-bg p-2 text-fg"
+            />
+          </label>
+        )}
+        {(operation === "push" || operation === "pr") && (
+          <p className="text-xs text-muted">
+            Pushes only this cloud task's own branch, never the default or a
+            chosen branch. Uses a single-use, repository-scoped credential that
+            the agent never sees.
+            {operation === "pr" && " Push the branch before creating the PR."}
+          </p>
+        )}
+        {operation === "pr" && (
+          <label className="block text-xs text-muted">
+            Base branch
+            <input
+              value={base}
+              onChange={(e) => setBase(e.target.value)}
+              maxLength={250}
               className="selectable mt-1 w-full rounded border border-border bg-bg p-2 text-fg"
             />
           </label>

@@ -21,6 +21,15 @@ const pathSafe = (value: string) =>
   !value.includes(String.fromCharCode(92)) &&
   !/[\u0000-\u001f]/.test(value) &&
   !value.split("/").some((part) => !part || part === "." || part === "..");
+const branchSafe = (value: string) =>
+  value.length <= 250 &&
+  /^[A-Za-z0-9][A-Za-z0-9._/-]*$/.test(value) &&
+  !value.includes("..") &&
+  !value.includes("//") &&
+  !value.endsWith("/") &&
+  !value.endsWith(".") &&
+  !value.endsWith(".lock") &&
+  !value.startsWith("phantom/task-");
 const count = (value: unknown) =>
   typeof value === "number" && Number.isSafeInteger(value) && value >= 0
     ? value
@@ -91,7 +100,12 @@ export function parseCloudCheckpoints(value: unknown): CloudCheckpoint[] {
 export function reviewedCloudRequest(
   review: CloudReview,
   operation: CloudWorkspaceOperation,
-  input: { path?: string; message?: string; checkpoint?: string },
+  input: {
+    path?: string;
+    message?: string;
+    checkpoint?: string;
+    base?: string;
+  },
   confirmed: boolean,
 ): CloudWorkspaceRequest {
   if (
@@ -128,11 +142,25 @@ export function reviewedCloudRequest(
       throw new Error("Choose a file from the reviewed snapshot.");
     request.path = input.path;
   }
-  if (operation === "commit" || operation === "pr") {
+  if (operation === "commit") {
     const message = input.message?.trim();
     if (!message || new TextEncoder().encode(message).length > 10000)
       throw new Error("A message of at most 10,000 bytes is required.");
     request.message = message;
+  }
+  // Push/PR never choose the destination branch: the cloud task publishes only its
+  // own generated branch, which the core fills in and the server enforces.
+  if (operation === "pr") {
+    const title = input.message?.trim();
+    if (!title || title.length > 200 || /[\u0000-\u001f\u007f]/.test(title))
+      throw new Error(
+        "A pull request title of at most 200 characters is required.",
+      );
+    const base = input.base?.trim();
+    if (!base || !branchSafe(base))
+      throw new Error("Choose a valid base branch for the pull request.");
+    request.title = title;
+    request.base = base;
   }
   if (operation === "restore_checkpoint") {
     if (!input.checkpoint || !sha.test(input.checkpoint))

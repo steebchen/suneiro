@@ -87,6 +87,7 @@ Desktop-unsent follow-ups remain held after restoration until the user explicitl
 - Long tasks need renewable task-limited inference access. A short-lived delegated gateway token cannot simply be injected once and assumed to last forever.
 - Fencing blocks stale control-plane writes but does not by itself stop shell side effects. The service must confirm the old runner stopped before launching a replacement mutator.
 - Cloud inference, subscription hosting, source snapshots, remote terminal and publishing are independently negotiated capabilities. Never advertise an unavailable combination based solely on a TypeScript type or a provider's technical login support.
+- Cloud push/PR (`CloudChangesPanel`) needs `gitPublish`, the `git:publish` scope and a repository whose signed permissions include `publish`. Every command is an explicit, reviewed-revision/content-bound confirmation; nothing publishes silently. The destination is never user-chosen: `cloud/workspace.rs` fills Phantom's generated `phantom/task-<remote task id>` branch and rejects any other branch (or a PR base equal to it) before sending, and Phantom enforces the same rule server-side, because selected-repository GitHub tokens are not branch-scoped. A PR sends a typed `title` and `base`; push the task branch first.
 
 ## Verification
 
