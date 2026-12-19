@@ -60,7 +60,11 @@ test("release builds upload source maps before Tauri embeds the bundle", () => {
 
 test("the desktop entry installs reporting only outside the browser mock", () => {
   const main = readFileSync(new URL("../main.tsx", import.meta.url), "utf8");
-  assert.match(main, /installErrorReporting\(\(error\) => invoke\("report_error", \{ error \}\)\);\n  boot\(\);/);
+  // Reporting goes through the platform shim; only the desktop (Tauri) branch installs it.
+  assert.match(main, /\} else \{\n  installErrorReporting\(\(error\) => platform\.reportError\(error\)\);\n  boot\(\);/);
+  assert.equal(main.match(/installErrorReporting\(/g).length, 1);
+  const desktop = readFileSync(new URL("../lib/platformDesktop.ts", import.meta.url), "utf8");
+  assert.match(desktop, /reportError: \(error\) => invoke\("report_error", \{ error \}\)/);
   const settings = readFileSync(new URL("../components/Settings.tsx", import.meta.url), "utf8");
   assert.match(settings, /Send error reports/);
 });

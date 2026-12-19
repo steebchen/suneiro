@@ -4,10 +4,13 @@ import { ArrowUpRight, Play, Plus, RotateCw, X } from "lucide-react";
 import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import { WebLinksAddon } from "@xterm/addon-web-links";
-import { openUrl } from "@tauri-apps/plugin-opener";
 import { api } from "../lib/api";
 import { toast } from "../lib/store";
 import { followTheme, xtermTheme } from "../lib/xtermTheme";
+import { platform } from "../lib/platform";
+
+const openUrl = (url: string) => platform.openUrl(url);
+
 
 type Entry = {
   id: string;

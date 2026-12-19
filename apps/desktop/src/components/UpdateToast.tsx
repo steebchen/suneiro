@@ -1,7 +1,7 @@
-import { ask } from "@tauri-apps/plugin-dialog";
 import { Download, Loader2 } from "lucide-react";
 import { api, type UpdateStatus } from "../lib/api";
 import { toast, useStore, workspaceActivity } from "../lib/store";
+import { platform } from "../lib/platform";
 
 const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
 
@@ -21,7 +21,7 @@ function busy() {
 }
 
 export async function restartNow(version: string) {
-  if (busy() && !(await ask("Agents are still working. Restarting stops them; you can continue the chats afterwards.", { title: `Restart to update to ${version}?`, okLabel: "Restart" }))) return;
+  if (busy() && !(await platform.confirm("Agents are still working. Restarting stops them; you can continue the chats afterwards.", { title: `Restart to update to ${version}?`, okLabel: "Restart" }))) return;
   api.installUpdate(false).catch((e) => toast(`Update failed: ${e}`));
 }
 

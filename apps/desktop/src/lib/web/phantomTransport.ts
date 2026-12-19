@@ -1,0 +1,767 @@
+import type { AgentDef, CloudAccount, CoreEvent, Repo, Session, Settings, Workspace } from "../api";
+import { EventLog, snapshotEvents, type RemoteEvent, type TaskSnapshot } from "../phantomEvents";
+import { UnsupportedCommand, type Transport } from "../transport";
+import { canonicalUrl, githubResolver, parseGitHubRepo, type RevisionResolver } from "./github";
+import type { WebAuth } from "./webAuth";
+
+/**
+ * The web app's backend: the cloud subset of the desktop commands, served
+ * straight from Phantom over HTTPS (bearer tokens from `WebAuth`).
+ *
+ * Mirrors the Rust core (`cloud.rs`): a cloud workspace is one Phantom task
+ * with one primary chat; a draft becomes a task on its first prompt; events
+ * replay from sequence 0 and continue over SSE; answers carry the pending
+ * request's `expectedVersion`; every write has an Idempotency-Key and is never
+ * resent after an uncertain acknowledgement. Everything is kept in memory:
+ * reloading the page rebuilds it from Phantom.
+ */
+export type PhantomWebOptions = {
+  endpoint: string;
+  auth: WebAuth;
+  fetch?: typeof fetch;
+  resolveRevision?: RevisionResolver;
+  /** Delay before reopening a closed event stream. */
+  reconnectMs?: number;
+  /** Per-device conveniences (theme); defaults to none. */
+  storage?: Pick<Storage, "getItem" | "setItem">;
+  uuid?: () => string;
+};
+
+type Link = {
+  workspace: Workspace;
+  session: Session;
+  taskId: string | null;
+  repositoryId: string;
+  revision: string;
+  plan: boolean;
+  log: EventLog | null;
+  history: CoreEvent[];
+  snapshot: TaskSnapshot | null;
+  stream: AbortController | null;
+  sync: Promise<void> | null;
+  /** A prompt whose acknowledgement was lost: never resend automatically. */
+  uncertain: boolean;
+};
+
+type Attachment = { mimeType: string; data: string };
+type CloudRepo = Repo & { url: string };
+
+const AGENT_NAMES: Record<string, string> = { claude: "Claude Code", codex: "Codex", opencode: "OpenCode" };
+/** Desktop features with no web implementation yet; hidden by reporting them unsupported. */
+const WEB_DISABLED_FEATURES = ["recovery", "workspaceReview", "workspaceCommands", "relatedTasks", "sourceSnapshots", "repositoryConnections", "privateRepositories"];
+const ARCHIVED = "archived";
+
+export class PhantomError extends Error {
+  constructor(readonly status: number, readonly code: string, message: string) {
+    super(message);
+    this.name = "PhantomError";
+  }
+  /** The server definitely refused (nothing was accepted), as opposed to an unknown outcome. */
+  get definite() {
+    return this.status >= 400 && this.status < 500 && this.status !== 408 && this.code !== "operation_uncertain";
+  }
+}
+
+export const WEB_SETTINGS: Settings = {
+  loadout: [],
+  opencodeModels: [],
+  planByDefault: false,
+  enabledAgents: ["claude", "codex", "opencode"],
+  defaultAgent: "claude",
+  branchPrefix: "",
+  workspacesRoot: "",
+  editor: "",
+  theme: "system",
+  renameBranches: false,
+  errorReports: false,
+  maxTabDepth: 1,
+  chatTabLayout: "horizontal",
+};
+
+/** Commands that are local-only by nature; the web answers with an empty value so shared UI code stays quiet. */
+const EMPTY: Record<string, () => unknown> = {
+  cached_prs: () => ({}),
+  model_catalogs: () => ({}),
+  usage: () => [],
+  detect_agents: () => [],
+  recent_projects: () => [],
+  conductor_scan: () => null,
+  supervision_inbox: () => [],
+  dismiss_inbox: () => undefined,
+  changed_files: () => [],
+  list_files: () => [],
+  delegation_tasks: () => [],
+  delegation_messages: () => [],
+  refresh_prs: () => undefined,
+  update_status: () => ({ version: null, phase: "none", activity: { agents: 0, workspaces: 0 }, automatic: false }),
+  repo_controls: () => ({ maxConcurrent: 0, paused: false, warningUsd: null, stopUsd: null, spendSince: 0 }),
+};
+
+export class PhantomWebTransport implements Transport {
+  readonly kind = "web" as const;
+  private listeners = new Set<(events: CoreEvent[]) => void>();
+  private links = new Map<string, Link>();
+  private repos = new Map<string, CloudRepo>();
+  private attachments = new Map<string, Attachment>();
+  private caps: Promise<any> | null = null;
+  private loaded: Promise<void> | null = null;
+  private settings: Settings;
+  private readonly endpoint: string;
+  private readonly fetch: typeof fetch;
+  private readonly resolveRevision: RevisionResolver;
+  private readonly uuid: () => string;
+
+  constructor(private options: PhantomWebOptions) {
+    this.endpoint = options.endpoint.replace(/\/+$/, "");
+    this.fetch = options.fetch ?? ((...args) => globalThis.fetch(...args));
+    this.resolveRevision = options.resolveRevision ?? githubResolver(this.fetch);
+    this.uuid = options.uuid ?? (() => crypto.randomUUID());
+    const theme = options.storage?.getItem("suneiro.web.theme");
+    this.settings = { ...WEB_SETTINGS, theme: theme === "light" || theme === "dark" ? theme : "system" };
+    options.auth.onChange(() => {
+      this.caps = null;
+      this.loaded = null;
+      if (!options.auth.account().connected) this.reset();
+      this.emit({ type: "cloudAccount", account: options.auth.account() });
+    });
+  }
+
+  // ---- Transport ----
+
+  async subscribe(onEvents: (events: CoreEvent[]) => void) {
+    this.listeners.add(onEvents);
+  }
+
+  async stream(command: string): Promise<void> {
+    throw new UnsupportedCommand(command, "(terminals) is not available in the web app; use the desktop app");
+  }
+
+  async invoke<T>(command: string, args: Record<string, any> = {}): Promise<T> {
+    const handler = (this.handlers as unknown as Record<string, (a: Record<string, any>) => unknown>)[command];
+    if (handler) return (await handler(args)) as T;
+    if (command in EMPTY) return EMPTY[command]() as T;
+    throw new UnsupportedCommand(command);
+  }
+
+  /** Commands the web app implements against Phantom (the "cloud subset"). */
+  readonly handlers = {
+    get_settings: () => ({ ...this.settings }),
+    save_settings: ({ settings }: { settings: Settings }) => {
+      this.settings = { ...WEB_SETTINGS, theme: settings.theme };
+      this.options.storage?.setItem("suneiro.web.theme", settings.theme);
+    },
+    list_agents: async (): Promise<AgentDef[]> => (await this.connectedCaps())?.agents?.filter((a: any) => a.available === true).map((a: any) => ({ id: a.family, name: AGENT_NAMES[a.family] ?? a.family, command: "", args: [] })) ?? [],
+    list_repos: async () => {
+      await this.load();
+      return [...this.repos.values()].map(({ url: _url, ...repo }) => repo);
+    },
+    list_workspaces: async () => (await this.workspaces()).filter((w) => w.status !== ARCHIVED),
+    list_all_workspaces: () => this.workspaces(),
+    list_sessions: ({ workspaceId }: { workspaceId: string }) => {
+      const link = this.links.get(workspaceId);
+      return link ? [{ ...link.session }] : [];
+    },
+    claim_notification: () => true,
+    set_workspace_unread: ({ workspaceId, unread }: { workspaceId: string; unread: boolean }) => {
+      const link = this.links.get(workspaceId);
+      if (link) link.workspace.unread = unread;
+    },
+    rename_workspace: ({ workspaceId, title }: { workspaceId: string; title: string }) => {
+      const link = this.need(workspaceId);
+      link.workspace.title = title;
+      this.emit({ type: "workspaceTitle", workspaceId, title });
+    },
+
+    // Account
+    cloud_config: () => ({ endpoint: this.endpoint }),
+    save_cloud_config: () => {
+      throw new Error("The web app always uses this deployment's Suneiro Cloud.");
+    },
+    cloud_bootstrap: async () => {
+      await this.options.auth.discover();
+      return { endpoint: this.endpoint };
+    },
+    cloud_account: (): CloudAccount => this.options.auth.account(),
+    cloud_sign_in: () => this.options.auth.begin(),
+    cloud_sign_out: () => this.options.auth.signOut(),
+    cloud_connect_key: async ({ apiKey }: { apiKey: string }) => {
+      const response = await this.fetch(`${this.endpoint}/v1/capabilities`, { headers: { Authorization: `Bearer ${apiKey.trim()}` }, credentials: "omit" });
+      if (!response.ok) throw new Error(`Phantom rejected this tenant key (HTTP ${response.status})`);
+      const caps = await response.json();
+      const tenant = caps?.auth?.tenantId;
+      const key = caps?.auth?.keyId;
+      if (typeof tenant !== "string" || typeof key !== "string") throw new Error("Capabilities omitted tenant identity");
+      this.options.auth.connectKey(apiKey, `key:${tenant}:${key}`);
+      return this.options.auth.account();
+    },
+    cloud_capabilities: () => this.capabilities(),
+    cloud_refresh: async () => {
+      this.caps = null;
+      this.loaded = null;
+      const before = new Set(this.links.keys());
+      await this.load();
+      for (const [id, link] of this.links) if (!before.has(id)) this.emit({ type: "workspaceAdded", workspace: { ...link.workspace } }, { type: "sessionAdded", session: { ...link.session } });
+    },
+    cloud_repository_access: ({ repoId }: { repoId: string }) => {
+      const repo = this.repos.get(repoId);
+      return repo
+        ? { provider: "github", available: true, status: "authorized", reason: null, connectUrl: null, repositoryId: repo.id, permissions: ["read"], pendingConnection: null }
+        : { provider: "github", available: false, status: "unavailable", reason: "Add the public GitHub repository first.", connectUrl: null, pendingConnection: null };
+    },
+    cloud_register_public_repository: ({ url }: { url: string }) => this.registerPublic(url),
+    clone_repo: async ({ spec }: { spec: string }) => this.toRepo(await this.addPublic(spec)),
+    add_repo: async ({ path }: { path: string }) => this.toRepo(await this.addPublic(path)),
+
+    // Tasks
+    create_cloud_workspace: (args: { repoId: string; branch: string | null; pr: number | null }) => this.createDraft(args.repoId, args.branch ?? null, args.pr ?? null),
+    configure_cloud_session: (args: { sessionId: string; agentId: string; model: string | null; effort: string | null }) => this.configureDraft(args),
+    connect_session: ({ sessionId }: { sessionId: string }) => this.connect(sessionId),
+    session_events: async ({ sessionId }: { sessionId: string }) => {
+      const link = this.bySession(sessionId);
+      if (!link.taskId) return [];
+      await this.syncOnce(link);
+      return [...link.history];
+    },
+    send_prompt: ({ sessionId, text, images }: { sessionId: string; text: string; images?: string[] }) => this.prompt(sessionId, text, images ?? []),
+    steer: ({ sessionId, text, images }: { sessionId: string; text: string; images?: string[] }) => this.steer(sessionId, text, images ?? []),
+    cancel_prompt: async ({ sessionId }: { sessionId: string }) => {
+      const link = this.bySession(sessionId);
+      if (!link.taskId) throw new Error("The cloud task has not started yet.");
+      await this.mutate(link, "POST", "cancel", {});
+    },
+    answer_question: ({ sessionId, requestId, response }: { sessionId: string; requestId: string; response: Record<string, unknown> }) => this.answer(sessionId, requestId, "question", response),
+    respond_permission: ({ sessionId, requestId, optionId }: { sessionId: string; requestId: string; optionId: string | null }) =>
+      this.answer(sessionId, requestId, "permission", { outcome: optionId ? { outcome: "selected", optionId } : { outcome: "cancelled" } }),
+    set_plan_mode: async ({ sessionId, plan }: { sessionId: string; plan: boolean }) => {
+      const link = this.bySession(sessionId);
+      if (link.taskId) await this.mutate(link, "PATCH", "config", { plan });
+      link.plan = plan;
+      this.emit({ type: "sessionMode", sessionId, plan });
+    },
+    set_config: async ({ sessionId, configId, value }: { sessionId: string; configId: string; value: unknown }) => {
+      const link = this.bySession(sessionId);
+      const field = configId === "model" ? "model" : configId === "effort" || configId === "reasoning_effort" ? "effort" : null;
+      if (!field) throw new Error("Cloud config option is not supported by this protocol");
+      if (typeof value !== "string" || !value) throw new Error("Cloud config option requires a string value");
+      if (field === "model" && !(await this.agent(link.session.agentId))?.models?.includes(value)) throw new Error("Selected cloud model is unavailable");
+      if (link.taskId) await this.mutate(link, "PATCH", "config", { [field]: value });
+    },
+    archive_workspace: async ({ workspaceId }: { workspaceId: string }) => {
+      const link = this.need(workspaceId);
+      if (link.uncertain) throw new Error("Cloud prompt acknowledgement is uncertain; reload to reconcile before archiving.");
+      if (link.taskId) await this.mutate(link, "POST", "archive", {});
+      link.stream?.abort();
+      link.workspace = { ...link.workspace, status: ARCHIVED, archivedAt: Date.now() };
+      this.emit({ type: "workspaceStatus", workspaceId, status: ARCHIVED });
+    },
+    restore_workspace: async ({ workspaceId }: { workspaceId: string }) => {
+      const link = this.need(workspaceId);
+      if (link.taskId) await this.mutate(link, "POST", "restore", {});
+      link.workspace = { ...link.workspace, status: "ready", archivedAt: null };
+      this.emit({ type: "workspaceStatus", workspaceId, status: "ready" });
+      return { ...link.workspace };
+    },
+
+    // Images
+    save_attachment: ({ mimeType, data }: { mimeType: string; data: string }) => {
+      if (!["image/png", "image/jpeg", "image/webp", "image/gif"].includes(mimeType)) throw new Error("Only PNG, JPEG, WebP and GIF images can be attached");
+      const path = `web-attachment://${this.uuid()}`;
+      this.attachments.set(path, { mimeType, data });
+      return path;
+    },
+    attachment_data_url: ({ path }: { path: string }) => this.attachmentDataUrl(path),
+  };
+
+  // ---- Events ----
+
+  private emit(...events: CoreEvent[]) {
+    for (const listener of this.listeners) listener(events);
+  }
+
+  private reset() {
+    for (const link of this.links.values()) link.stream?.abort();
+    this.links.clear();
+    this.repos.clear();
+    this.attachments.clear();
+  }
+
+  // ---- HTTP ----
+
+  private async request(method: string, path: string, body?: unknown, idempotencyKey?: string): Promise<Response> {
+    const send = async () =>
+      this.fetch(`${this.endpoint}${path}`, {
+        method,
+        credentials: "omit",
+        headers: {
+          Authorization: `Bearer ${await this.options.auth.token()}`,
+          Accept: "application/json",
+          ...(body !== undefined ? { "Content-Type": "application/json" } : {}),
+          ...(idempotencyKey ? { "Idempotency-Key": idempotencyKey } : {}),
+        },
+        body: body !== undefined ? JSON.stringify(body) : undefined,
+      });
+    let response = await send();
+    // A 401 means the token was rejected before any work: one refresh, same idempotency key.
+    if (response.status === 401 && (await this.options.auth.unauthorized())) response = await send();
+    if (!response.ok) {
+      let code = "http_error";
+      let message = `Suneiro Cloud request failed (HTTP ${response.status})`;
+      try {
+        const value = await response.json();
+        code = value?.error?.code ?? code;
+        if (typeof value?.error?.message === "string") message = `${value.error.message} (HTTP ${response.status})`;
+      } catch {}
+      throw new PhantomError(response.status, code, message);
+    }
+    return response;
+  }
+
+  private async json(method: string, path: string, body?: unknown, idempotencyKey?: string): Promise<any> {
+    const response = await this.request(method, path, body, idempotencyKey);
+    return response.status === 204 ? null : response.json();
+  }
+
+  private read = (path: string) => this.json("GET", path);
+
+  /** A write with a fresh Idempotency-Key. */
+  private write = (method: string, path: string, body: unknown) => this.json(method, path, body, this.uuid());
+
+  private mutate(link: Link, method: string, suffix: string, body: unknown) {
+    if (!link.taskId) throw new Error("The cloud task has not started yet.");
+    return this.write(method, `/v1/tasks/${encodeURIComponent(link.taskId)}/${suffix}`, body);
+  }
+
+  private async connectedCaps() {
+    if (!this.options.auth.account().connected) return null;
+    this.caps ??= this.read("/v1/capabilities").catch((e) => {
+      this.caps = null;
+      throw e;
+    });
+    return this.caps;
+  }
+
+  /** Capabilities with the features the web cannot offer turned off. */
+  private async capabilities() {
+    const caps = await this.connectedCaps();
+    if (!caps) throw new Error("Sign in to Suneiro Cloud first");
+    const features = { ...(caps.features ?? {}) };
+    for (const name of WEB_DISABLED_FEATURES) if (name in features) features[name] = false;
+    return { ...caps, features };
+  }
+
+  private async agent(family: string) {
+    return (await this.connectedCaps())?.agents?.find((a: any) => a.family === family) ?? null;
+  }
+
+  // ---- Repositories and task list ----
+
+  private toRepo({ url: _url, ...repo }: CloudRepo): Repo {
+    return repo;
+  }
+
+  private addRepository(value: any): CloudRepo | null {
+    const parsed = typeof value?.url === "string" ? parseGitHubRepo(value.url) : null;
+    if (!parsed || typeof value.id !== "string") return null;
+    const repo: CloudRepo = { id: value.id, name: value.label ?? `${parsed.owner}/${parsed.name}`, path: canonicalUrl(parsed), defaultBranch: "main", url: canonicalUrl(parsed) };
+    this.repos.set(repo.id, repo);
+    return repo;
+  }
+
+  private async registerPublic(url: string) {
+    const parsed = parseGitHubRepo(url);
+    if (!parsed) throw new Error("Enter a public GitHub repository as owner/repo or https://github.com/owner/repo");
+    const response = await this.write("POST", "/v1/repositories/public", { url: canonicalUrl(parsed) });
+    const repository = response?.repository;
+    if (repository?.visibility !== "public" || !this.addRepository(repository)) throw new Error("Server did not confirm a public GitHub repository");
+    this.caps = null;
+    return response;
+  }
+
+  private async addPublic(spec: string): Promise<CloudRepo> {
+    const parsed = parseGitHubRepo(spec);
+    if (!parsed) throw new Error("Enter a public GitHub repository as owner/repo or https://github.com/owner/repo");
+    await this.load();
+    const url = canonicalUrl(parsed).toLowerCase();
+    const known = [...this.repos.values()].find((r) => r.url.toLowerCase() === url);
+    if (known) return known;
+    const response = await this.registerPublic(spec);
+    return this.repos.get(response.repository.id)!;
+  }
+
+  private load(): Promise<void> {
+    if (!this.options.auth.account().connected) return Promise.resolve();
+    this.loaded ??= (async () => {
+      const caps = await this.connectedCaps();
+      for (const repository of caps?.repositories ?? []) this.addRepository(repository);
+      let cursor: string | undefined;
+      for (;;) {
+        const page = await this.read(`/v1/tasks?limit=100${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ""}`);
+        if (!Array.isArray(page?.tasks)) throw new Error("Cloud task list omitted tasks");
+        for (const task of page.tasks) this.importTask(task);
+        const next = typeof page.nextCursor === "string" ? page.nextCursor : undefined;
+        if (!next) break;
+        if (next === cursor) throw new Error("Cloud task pagination made no progress");
+        cursor = next;
+      }
+    })().catch((e) => {
+      this.loaded = null;
+      throw e;
+    });
+    return this.loaded;
+  }
+
+  private importTask(task: any) {
+    if (typeof task?.id !== "string" || [...this.links.values()].some((l) => l.taskId === task.id)) return;
+    const repo = this.repos.get(task.source?.repositoryId);
+    if (!repo) return;
+    const archived = task.status === ARCHIVED;
+    const created = Date.parse(task.createdAt) || Date.now();
+    const prompt = typeof task.turns?.[0]?.prompt === "string" ? task.turns[0].prompt : "";
+    const workspace: Workspace = {
+      id: task.id,
+      repoId: repo.id,
+      name: `Cloud · ${task.id.slice(0, 8)}`,
+      branch: `phantom/${task.id.slice(0, 8)}`,
+      baseBranch: repo.defaultBranch,
+      path: `phantom://${task.id}`,
+      status: archived ? ARCHIVED : "ready",
+      createdAt: created,
+      title: prompt.split("\n")[0].slice(0, 80),
+      archivedAt: archived ? Date.parse(task.updatedAt) || created : null,
+      unread: false,
+    };
+    const session: Session = { id: task.id, workspaceId: task.id, agentId: task.agent?.family ?? "claude", acpSessionId: null, title: "", createdAt: created, model: task.agent?.model ?? null, effort: task.agent?.effort ?? null, parentSessionId: null };
+    this.links.set(task.id, this.newLink(workspace, session, task.id, task.source.repositoryId, task.source.revision, task.agent?.plan === true));
+  }
+
+  private newLink(workspace: Workspace, session: Session, taskId: string | null, repositoryId: string, revision: string, plan: boolean): Link {
+    return { workspace, session, taskId, repositoryId, revision, plan, log: null, history: [], snapshot: null, stream: null, sync: null, uncertain: false };
+  }
+
+  private async workspaces() {
+    await this.load();
+    return [...this.links.values()].map((l) => ({ ...l.workspace })).sort((a, b) => b.createdAt - a.createdAt);
+  }
+
+  private need(workspaceId: string) {
+    const link = this.links.get(workspaceId);
+    if (!link) throw new Error("Cloud workspace not found");
+    return link;
+  }
+
+  private bySession(sessionId: string) {
+    for (const link of this.links.values()) if (link.session.id === sessionId) return link;
+    throw new Error("Cloud chat not found");
+  }
+
+  // ---- Drafts ----
+
+  private async createDraft(repoId: string, branch: string | null, pr: number | null) {
+    await this.load();
+    const repo = this.repos.get(repoId);
+    if (!repo) throw new Error("Add the public GitHub repository first.");
+    const caps = await this.capabilities();
+    const agent = caps.agents?.find((a: any) => a.available === true);
+    if (!agent) throw new Error("No cloud agent is available on this deployment");
+    const parsed = parseGitHubRepo(repo.url)!;
+    const source = await this.resolveRevision(parsed, branch, pr);
+    repo.defaultBranch = source.baseBranch;
+    const id = this.uuid();
+    const workspace: Workspace = { id, repoId, name: `Cloud · ${id.slice(0, 8)}`, branch: source.branch, baseBranch: source.baseBranch, path: `phantom://${id}`, status: "ready", createdAt: Date.now(), title: "", archivedAt: null, unread: false };
+    const session: Session = { id: this.uuid(), workspaceId: id, agentId: agent.family, acpSessionId: null, title: "", createdAt: Date.now(), model: agent.models?.[0] ?? null, effort: null, parentSessionId: null };
+    this.links.set(id, this.newLink(workspace, session, null, repo.id, source.revision, false));
+    return { ...workspace };
+  }
+
+  private async configureDraft({ sessionId, agentId, model, effort }: { sessionId: string; agentId: string; model: string | null; effort: string | null }) {
+    const link = this.bySession(sessionId);
+    if (link.taskId || link.uncertain) throw new Error("Task creation is pending or the cloud task already started");
+    const agent = await this.agent(agentId);
+    if (!agent || agent.available !== true) throw new Error("This agent is unavailable in cloud");
+    if (model && !agent.models?.includes(model)) throw new Error("Selected model is not advertised for this cloud agent");
+    link.session = { ...link.session, agentId, model, effort };
+    await this.emitDraftState(link);
+    return { ...link.session };
+  }
+
+  private async emitDraftState(link: Link) {
+    const caps = await this.capabilities();
+    const agent = caps.agents?.find((a: any) => a.family === link.session.agentId);
+    this.emit(
+      { type: "sessionState", sessionId: link.session.id, state: "idle", error: null },
+      { type: "sessionCapabilities", sessionId: link.session.id, capabilities: { steering: false, images: caps.features?.imageUploads === true && agent?.images === true, resume: false, load: false } },
+      { type: "sessionMode", sessionId: link.session.id, plan: link.plan },
+      { type: "cloudConnection", sessionId: link.session.id, connected: true, error: null },
+    );
+  }
+
+  // ---- Event replay and live stream ----
+
+  private async connect(sessionId: string) {
+    const link = this.bySession(sessionId);
+    if (!link.taskId) return this.emitDraftState(link);
+    await this.syncOnce(link);
+    this.startStream(link);
+  }
+
+  private ensureLog(link: Link) {
+    link.log ??= new EventLog(link.taskId!, link.session.id, () => ({ agent: link.session.agentId, model: link.session.model, workspaceId: link.workspace.id, repoId: link.repositoryId }));
+    return link.log;
+  }
+
+  private publish(link: Link, events: CoreEvent[]) {
+    if (!events.length) return;
+    link.history.push(...events);
+    this.emit(...events.map((event) => ({ type: "cloudEvent", sessionId: link.session.id, seq: event.cloudSeq!, event }) as CoreEvent));
+  }
+
+  /** Pages every event after the cursor, then reconciles the task snapshot. */
+  private syncOnce(link: Link): Promise<void> {
+    link.sync ??= (async () => {
+      const log = this.ensureLog(link);
+      for (;;) {
+        const page = await this.read(`/v1/tasks/${encodeURIComponent(link.taskId!)}/events?after=${log.cursor}`);
+        if (!Array.isArray(page?.events) || typeof page.hasMore !== "boolean" || typeof page.lastSeq !== "number") throw new Error("Invalid cloud event page");
+        const before = log.cursor;
+        this.publish(link, log.append(page.events as RemoteEvent[]));
+        if (page.lastSeq < log.cursor) throw new Error("Cloud server returned an invalid highwater cursor");
+        if (!page.hasMore) break;
+        if (log.cursor <= before) throw new Error("Cloud replay made no progress");
+      }
+      await this.reconcile(link);
+    })().finally(() => {
+      link.sync = null;
+    });
+    return link.sync;
+  }
+
+  private async reconcile(link: Link) {
+    const snapshot: TaskSnapshot = await this.read(`/v1/tasks/${encodeURIComponent(link.taskId!)}`);
+    if (snapshot?.task?.id !== link.taskId) throw new Error("Cloud snapshot task mismatch");
+    if (snapshot.task?.source?.repositoryId !== link.repositoryId || snapshot.task?.source?.revision !== link.revision) throw new Error("Cloud snapshot source does not match pinned repository/revision");
+    const caps = await this.capabilities();
+    const previous = link.snapshot;
+    link.snapshot = snapshot;
+    const status = snapshot.task?.status === ARCHIVED ? ARCHIVED : "ready";
+    const events = snapshotEvents(link.session.id, snapshot, previous, caps.features ?? {});
+    if (link.workspace.status !== status) {
+      link.workspace = { ...link.workspace, status, archivedAt: status === ARCHIVED ? Date.now() : null };
+      events.unshift({ type: "workspaceStatus", workspaceId: link.workspace.id, status });
+    }
+    if (typeof snapshot.task?.agent?.model === "string") link.session = { ...link.session, model: snapshot.task.agent.model, effort: snapshot.task.agent.effort ?? null };
+    this.emit(...events, { type: "cloudConnection", sessionId: link.session.id, connected: true, error: null });
+  }
+
+  /** Live events over SSE (`Accept: text/event-stream`), reopened from the cursor until aborted. */
+  private startStream(link: Link) {
+    if (link.stream || link.workspace.status === ARCHIVED) return;
+    const controller = new AbortController();
+    link.stream = controller;
+    void (async () => {
+      let failures = 0;
+      while (!controller.signal.aborted) {
+        try {
+          const response = await this.fetch(`${this.endpoint}/v1/tasks/${encodeURIComponent(link.taskId!)}/events?after=${this.ensureLog(link).cursor}`, {
+            headers: { Authorization: `Bearer ${await this.options.auth.token()}`, Accept: "text/event-stream" },
+            credentials: "omit",
+            signal: controller.signal,
+          });
+          if (response.status === 401 && (await this.options.auth.unauthorized())) continue;
+          if (!response.ok || !response.body) throw new Error(`Event stream failed (HTTP ${response.status})`);
+          failures = 0;
+          let changed = false;
+          for await (const event of readSse(response.body)) {
+            const fresh = this.ensureLog(link).append([event]);
+            this.publish(link, fresh);
+            changed ||= fresh.length > 0;
+          }
+          // The server closes streams after ~25s; reconcile pending requests and status, then reopen.
+          if (changed && !controller.signal.aborted) await this.syncOnce(link);
+        } catch (error) {
+          if (controller.signal.aborted) break;
+          failures++;
+          this.emit({ type: "cloudConnection", sessionId: link.session.id, connected: false, error: String(error instanceof Error ? error.message : error) });
+          try {
+            await sleep(Math.min(30_000, (this.options.reconnectMs ?? 1000) * 2 ** Math.min(failures, 5)), controller.signal);
+            await this.syncOnce(link);
+          } catch {}
+          continue;
+        }
+        await sleep(this.options.reconnectMs ?? 250, controller.signal).catch(() => {});
+      }
+      if (link.stream === controller) link.stream = null;
+    })();
+  }
+
+  // ---- Prompts and answers ----
+
+  private async prepareImages(link: Link, images: string[]) {
+    if (!images.length) return [];
+    const caps = await this.capabilities();
+    const agent = await this.agent(link.session.agentId);
+    if (caps.features?.imageUploads !== true || agent?.images !== true) throw new Error("Images are not supported by this cloud task.");
+    if (link.snapshot && link.snapshot.task?.runtimeCapabilities?.images !== true) throw new Error("Images are not supported by this cloud task.");
+    return images.map((path, i) => {
+      const image = this.attachments.get(path);
+      if (!image) throw new Error("Attach the image again; it is no longer in this tab");
+      return { name: `image-${i + 1}.${image.mimeType.split("/")[1]}`, mimeType: image.mimeType, data: image.data };
+    });
+  }
+
+  private async prompt(sessionId: string, text: string, images: string[]) {
+    if ((!text.trim() && !images.length) || new TextEncoder().encode(text).length > 100_000) throw new Error("Cloud prompt requires text or explicit images and at most 100000 text bytes");
+    const link = this.bySession(sessionId);
+    if (link.workspace.status === ARCHIVED) throw new Error("Restore the cloud workspace before replying");
+    if (link.uncertain) throw new Error("Previous cloud prompt acknowledgement is uncertain. Reload to reconcile before submitting again; nothing was replayed.");
+    const agent = await this.agent(link.session.agentId);
+    if (!agent) throw new Error("Agent not offered by this cloud service");
+    if (agent.available !== true) throw new Error("This agent is unavailable in cloud; no provider credential was substituted");
+    if (link.session.model && !agent.models?.includes(link.session.model)) throw new Error("Selected model is not advertised for this cloud agent");
+    const prepared = await this.prepareImages(link, images);
+    try {
+      if (link.taskId) {
+        const body: Record<string, unknown> = { prompt: text };
+        if (prepared.length) {
+          const ids: string[] = [];
+          for (const image of prepared) {
+            const response = await this.mutate(link, "POST", "attachments", image);
+            if (typeof response?.attachment?.id !== "string") throw new Error("Cloud image acknowledgement omitted attachment ID");
+            ids.push(response.attachment.id);
+          }
+          body.attachmentIds = ids;
+        }
+        await this.mutate(link, "POST", "messages", body);
+      } else {
+        const agentConfig: Record<string, unknown> = { family: link.session.agentId, plan: link.plan };
+        if (link.session.model) agentConfig.model = link.session.model;
+        if (link.session.effort) agentConfig.effort = link.session.effort;
+        const body: Record<string, unknown> = { source: { repositoryId: link.repositoryId, revision: link.revision }, agent: agentConfig, prompt: text };
+        if (prepared.length) body.attachments = prepared;
+        const accepted = await this.write("POST", "/v1/tasks", body);
+        const taskId = accepted?.task?.id;
+        if (typeof taskId !== "string") throw new Error("Cloud acceptance omitted task ID; reload to reconcile");
+        link.taskId = taskId;
+        if (!link.workspace.title) {
+          link.workspace.title = text.split("\n")[0].slice(0, 80);
+          this.emit({ type: "workspaceTitle", workspaceId: link.workspace.id, title: link.workspace.title });
+        }
+      }
+    } catch (error) {
+      // Only a definite refusal is safe to retry by hand; anything else may have been accepted.
+      if (!(error instanceof PhantomError && error.definite)) link.uncertain = true;
+      throw error;
+    }
+    for (const path of images) this.attachments.delete(path);
+    // Acceptance is final even if the reader fails; reporting an error here would invite a duplicate send.
+    await this.connect(sessionId).catch((e) => this.emit({ type: "cloudConnection", sessionId, connected: false, error: String(e) }));
+  }
+
+  private async steer(sessionId: string, text: string, images: string[]): Promise<"injected" | "sent"> {
+    const link = this.bySession(sessionId);
+    if (!link.taskId) {
+      await this.prompt(sessionId, text, images);
+      return "sent";
+    }
+    const snapshot = await this.read(`/v1/tasks/${encodeURIComponent(link.taskId)}`);
+    if (snapshot?.task?.status === "idle") {
+      await this.prompt(sessionId, text, images);
+      return "sent";
+    }
+    if (images.length) throw new Error("Live cloud steering is text-only; send images as an explicit follow-up after the turn");
+    const caps = await this.capabilities();
+    const runtime = snapshot?.task?.runtimeCapabilities;
+    if (caps.features?.steering !== true || snapshot?.task?.status !== "running" || runtime?.steering !== true || runtime?.steeringMode !== "session_steering")
+      throw new Error("This cloud session did not advertise safe live steering");
+    const accepted = await this.mutate(link, "POST", "steer", { prompt: text });
+    const command = accepted?.commandId;
+    if (typeof command !== "string") throw new Error("Cloud steering acknowledgement omitted command ID; reload, do not replay");
+    for (;;) {
+      const state = (await this.read(`/v1/tasks/${encodeURIComponent(link.taskId)}/commands/${encodeURIComponent(command)}`))?.command;
+      if (state?.kind !== "steer") throw new Error("Cloud steering command kind mismatch");
+      if (state.status === "completed") {
+        if (state.result?.outcome === "injected") return "injected";
+        if (state.result?.outcome === "promptRequired") throw new Error("The cloud turn finished before injection; send an explicit follow-up. Nothing was replayed.");
+        throw new Error("Cloud steering was rejected; no follow-up was submitted");
+      }
+      if (state.status === "interrupted") throw new Error("Cloud steering command was interrupted; it was not replayed");
+      if (state.status !== "accepted" && state.status !== "dispatched") throw new Error("Invalid cloud steering command state");
+      await sleep(250);
+    }
+  }
+
+  private async answer(sessionId: string, requestId: string, kind: "question" | "permission", response: Record<string, unknown>) {
+    const link = this.bySession(sessionId);
+    if (!link.taskId) throw new Error("Cloud task not started");
+    const snapshot = await this.read(`/v1/tasks/${encodeURIComponent(link.taskId)}`);
+    const pending = (snapshot?.pendingRequests ?? []).find((r: any) => r.id === requestId && r.kind === kind && r.resolvedAt == null);
+    if (!pending) throw new Error("Cloud request was resolved or is no longer pending; reconnect for current questions");
+    if (!Number.isInteger(pending.version) || pending.version <= 0) throw new Error("Invalid cloud pending-request version");
+    const optionId = (response.outcome as { optionId?: string } | undefined)?.optionId;
+    if (kind === "permission" && optionId && !pending.options?.some((o: any) => o.optionId === optionId)) throw new Error("Permission option is not offered by the pending cloud request");
+    await this.mutate(link, "POST", `${kind === "question" ? "questions" : "permissions"}/${encodeURIComponent(requestId)}/answer`, { expectedVersion: pending.version, response });
+  }
+
+  private async attachmentDataUrl(path: string) {
+    const local = this.attachments.get(path);
+    if (local) return `data:${local.mimeType};base64,${local.data}`;
+    const match = /^phantom-attachment:\/\/([^/]+)\/([0-9a-f-]{36})$/i.exec(path);
+    if (!match) throw new Error("Invalid cloud attachment reference");
+    const link = this.bySession(match[1]);
+    if (!link.taskId) throw new Error("Cloud task has not started");
+    const response = await this.request("GET", `/v1/tasks/${encodeURIComponent(link.taskId)}/attachments/${match[2]}`);
+    const mime = response.headers.get("content-type") ?? "";
+    if (!/^image\/(png|jpeg|webp|gif)$/.test(mime)) throw new Error("Cloud image response metadata mismatch");
+    const bytes = new Uint8Array(await response.arrayBuffer());
+    const expected = response.headers.get("x-attachment-sha256");
+    if (expected && crypto.subtle) {
+      const digest = [...new Uint8Array(await crypto.subtle.digest("SHA-256", bytes))].map((b) => b.toString(16).padStart(2, "0")).join("");
+      if (digest !== expected) throw new Error("Cloud image content failed manifest verification");
+    }
+    let binary = "";
+    for (const b of bytes) binary += String.fromCharCode(b);
+    return `data:${mime};base64,${btoa(binary)}`;
+  }
+
+      /** Stops every live event stream (page unload, tests). */
+      close() {
+        for (const link of this.links.values()) link.stream?.abort();
+      }
+}
+
+function sleep(ms: number, signal?: AbortSignal) {
+  return new Promise<void>((resolve, reject) => {
+    if (signal?.aborted) return reject(new Error("aborted"));
+    const timer = setTimeout(resolve, ms);
+    signal?.addEventListener("abort", () => {
+      clearTimeout(timer);
+      reject(new Error("aborted"));
+    }, { once: true });
+  });
+}
+
+/** Parses `text/event-stream` frames into Phantom events (`data:` JSON per frame). */
+export async function* readSse(body: ReadableStream<Uint8Array>): AsyncGenerator<RemoteEvent> {
+  const reader = body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "";
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true }).replace(/\r\n?/g, "\n");
+      let end: number;
+      while ((end = buffer.indexOf("\n\n")) >= 0) {
+        const frame = buffer.slice(0, end);
+        buffer = buffer.slice(end + 2);
+        const data = frame
+          .split("\n")
+          .filter((line) => line.startsWith("data:"))
+          .map((line) => line.slice(5).replace(/^ /, ""))
+          .join("\n");
+        if (data) yield JSON.parse(data) as RemoteEvent;
+      }
+    }
+  } finally {
+    reader.releaseLock();
+  }
+}

@@ -5,6 +5,7 @@ import { ArrowDownToLine, Folder, FolderOpen, Globe, Loader2 } from "lucide-reac
 import { actions, useStore } from "../lib/store";
 import { pickRepo } from "../App";
 import { useConductorPending } from "./ConductorImport";
+import { IS_WEB } from "../lib/platform";
 
 const tilde = (p: string) => p.replace(/^\/Users\/[^/]+/, "~");
 
@@ -32,7 +33,8 @@ function Popover({ anchor, align, onClose }: { anchor: HTMLElement; align: "left
   const recents = useStore((s) => s.recents);
   const conductor = useStore((s) => !!s.conductor?.detected);
   const pending = useConductorPending();
-  const [cloning, setCloning] = useState(false);
+  // The web app adds public GitHub repositories only (no folders, recents or imports).
+  const [cloning, setCloning] = useState(IS_WEB);
   const [spec, setSpec] = useState("");
   const [busy, setBusy] = useState(false);
   const [active, setActive] = useState(-1);
@@ -85,15 +87,19 @@ function Popover({ anchor, align, onClose }: { anchor: HTMLElement; align: "left
       }}
       tabIndex={-1}
     >
-      <button
-        className={row}
-        onClick={() => {
-          onClose();
-          void pickRepo();
-        }}
-      >
-        <FolderOpen size={15} className="text-muted" /> Open project…
-      </button>
+      {IS_WEB ? (
+        <div className="px-2.5 pt-1.5 pb-0.5 text-[11px] text-muted">Public GitHub repository for cloud tasks</div>
+      ) : (
+        <button
+          className={row}
+          onClick={() => {
+            onClose();
+            void pickRepo();
+          }}
+        >
+          <FolderOpen size={15} className="text-muted" /> Open project…
+        </button>
+      )}
       {cloning ? (
         <div className="flex items-center gap-2 px-2.5 py-1.5">
           <Globe size={15} className="shrink-0 text-muted" />
@@ -103,7 +109,7 @@ function Popover({ anchor, align, onClose }: { anchor: HTMLElement; align: "left
             onChange={(e) => setSpec(e.target.value)}
             onKeyDown={(e) => {
               if (e.key === "Enter") void clone();
-              if (e.key === "Escape") setCloning(false);
+              if (e.key === "Escape") (IS_WEB ? onClose() : setCloning(false));
             }}
             placeholder="owner/repo or URL"
             disabled={busy}
@@ -115,7 +121,7 @@ function Popover({ anchor, align, onClose }: { anchor: HTMLElement; align: "left
             className="flex items-center gap-1 rounded-md bg-accent px-2.5 py-1 text-xs font-medium text-accent-fg disabled:opacity-50"
           >
             {busy && <Loader2 size={11} className="animate-spin" />}
-            {busy ? "Cloning" : "Clone"}
+            {IS_WEB ? (busy ? "Adding" : "Add") : busy ? "Cloning" : "Clone"}
           </button>
         </div>
       ) : (
@@ -123,7 +129,7 @@ function Popover({ anchor, align, onClose }: { anchor: HTMLElement; align: "left
           <Globe size={15} className="text-muted" /> Clone from GitHub…
         </button>
       )}
-      {conductor && (
+      {conductor && !IS_WEB && (
         <button
           className={row}
           onClick={() => {
@@ -135,7 +141,7 @@ function Popover({ anchor, align, onClose }: { anchor: HTMLElement; align: "left
           {pending > 0 && <span className="ml-auto text-[11px] text-muted">{pending}</span>}
         </button>
       )}
-      {recents.length > 0 && (
+      {recents.length > 0 && !IS_WEB && (
         <>
           <div className="mx-1 my-1.5 h-px bg-border" />
           <div className="px-2.5 pt-0.5 pb-1 text-[11px] text-muted" title="Repositories you recently used with Claude Code or Codex">

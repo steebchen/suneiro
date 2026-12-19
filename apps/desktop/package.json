@@ -6,6 +6,8 @@
   "scripts": {
     "dev": "vite",
     "build": "vite build",
+    "dev:web": "vite --mode web",
+    "build:web": "vite build --mode web",
     "build:release": "vite build --sourcemap && node ../../scripts/posthog-symbols.mjs sourcemaps dist",
     "typecheck": "tsc --noEmit",
     "test": "tsx --test tests/*.test.mjs src/dev/*.test.mjs",
