@@ -35,7 +35,7 @@ export function WebSignIn() {
         <BrandMark size={56} className="mb-2 text-fg" />
         <div className="text-lg font-medium">Suneiro on the web</div>
         <p className="max-w-md text-center text-muted">
-          Run cloud tasks with Claude Code, Codex and OpenCode on public GitHub repositories. Local repositories, terminals and your own agent logins need the{" "}
+          Run cloud tasks with Claude Code, Codex and OpenCode on your GitHub repositories. Local repositories, terminals and your own agent logins need the{" "}
           <a className="text-accent underline" href={WEBSITE_DOWNLOAD_URL} target="_blank" rel="noreferrer">
             desktop app
           </a>
