@@ -4,6 +4,7 @@ import { PhantomWebTransport } from "../lib/web/phantomTransport.ts";
 import { WebAuth } from "../lib/web/webAuth.ts";
 import { filePatch } from "../lib/web/cloudOps.ts";
 import { reviewedCloudRequest, parseCloudReview } from "../lib/cloudReview.ts";
+import { SOURCE_REVISION_UNAVAILABLE } from "../lib/phantomEvents.ts";
 import { BROKER_ORIGIN, FAKE_BRANCHES, FAKE_DIFF, FAKE_KEY, FAKE_REPO, PRIVATE_REPO, REVISION, fakePhantom, fakeResolver } from "./fakePhantom.ts";
 
 // The web app's parity with the desktop cloud features: review/diffs/file mentions,
@@ -301,6 +302,13 @@ test("launch errors: the cloud's message is never replaced; a commit hint only f
 
     const publicTask = await run("bad-commit", FAKE_REPO.id);
     assert.ok(publicTask.length > 0 && !publicTask.some((e) => HINT.test(e)), "public sources are checked at creation: no hint");
+
+    // A Phantom that names the cause (`source_revision_unavailable`): its message, no guess.
+    next = "revision-missing";
+    const missing = await startedTask(env, PRIVATE_REPO.id, { revision: "f".repeat(40) });
+    const said = env.events.map((e) => (e.type === "cloudEvent" ? e.event : e)).filter((e) => e.type === "sessionState" && e.sessionId === missing.session.id && e.state === "error").map((e) => e.error);
+    assert.ok(said.includes(SOURCE_REVISION_UNAVAILABLE), "the cause the cloud reported is shown");
+    assert.ok(!said.some((e) => HINT.test(e)), "no hint when the cloud named the cause");
   } finally {
     env.t.close();
   }

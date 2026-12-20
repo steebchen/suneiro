@@ -1,5 +1,5 @@
 import type { AgentDef, CloudAccount, CoreEvent, Repo, Session, Settings, Workspace, Branch, OpenPr } from "../api";
-import { EventLog, allocationMessage, snapshotEvents, type RemoteEvent, type TaskSnapshot } from "../phantomEvents";
+import { EventLog, SOURCE_REVISION_UNAVAILABLE, allocationMessage, snapshotEvents, type RemoteEvent, type TaskSnapshot } from "../phantomEvents";
 import { UnsupportedCommand, type Transport } from "../transport";
 import { checkWorkspaceRequest, filePatch, reviewFiles, safeRelativePath, validBranch, validContentHash, validPrUrl, validSha, validUuid, checkConsentUrl, consentPermissions, trustedBrokerOrigin } from "./cloudOps";
 import { canonicalUrl, githubResolver, parseGitHubRepo, type RevisionResolver } from "./github";
@@ -1113,8 +1113,10 @@ export class PhantomWebTransport implements Transport {
         const status = task?.status;
         if (events.some((event) => event.type === "sessionUpdate" || event.type === "turnEnd") || (typeof status === "string" && RAN_STATUSES.has(status))) link.launched = true;
         const repo = this.repos.get(link.workspace.repoId);
-        // A cause the cloud names itself (an expired allocation) is never blamed on the commit.
-        if (link.launched || repo?.visibility !== "private" || typeof status !== "string" || allocationMessage(task?.availabilityReason)) return events;
+        // A cause the cloud names itself (an expired allocation, or `source_revision_unavailable`
+        // from a server that checks the commit at launch) needs no guess about the commit.
+        const named = [...link.history, ...events].some((event) => event.type === "sessionState" && event.error === SOURCE_REVISION_UNAVAILABLE);
+        if (link.launched || repo?.visibility !== "private" || typeof status !== "string" || allocationMessage(task?.availabilityReason) || named) return events;
         const hint = `Hint: this task ended before it ever ran. Suneiro Cloud checks a private repository's start commit only when the task launches, so check that ${link.revision.slice(0, 12)} is a commit in ${repo.name}.`;
         return events.map((event) => (event.type === "sessionState" && event.state === "error" && event.error ? { ...event, error: `${event.error}\n\n${hint}` } : event));
       }

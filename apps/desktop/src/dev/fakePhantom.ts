@@ -54,7 +54,7 @@ export const FAKE_PULLS = [
   { number: 15, title: "Fix the flaky checkout test", headRef: "fix/flaky-checkout-test", headSha: "4".repeat(40), baseRef: "develop", draft: true, crossRepository: false },
 ];
 
-export function fakePhantom(options: { endpoint?: string; agents?: any[]; features?: Record<string, boolean>; nativeOwner?: boolean; scopes?: string[]; plan?: Record<string, unknown>; listFiles?: string[]; launch?: (body: any) => "bad-commit" | "uncertain-then-runs" | "runs-then-stops" | "allocation-expired" | undefined; refs?: boolean } = {}) {
+export function fakePhantom(options: { endpoint?: string; agents?: any[]; features?: Record<string, boolean>; nativeOwner?: boolean; scopes?: string[]; plan?: Record<string, unknown>; listFiles?: string[]; launch?: (body: any) => "bad-commit" | "revision-missing" | "uncertain-then-runs" | "runs-then-stops" | "allocation-expired" | undefined; refs?: boolean } = {}) {
   const refLookups = new Map<number, number>();
   const endpoint = options.endpoint ?? "https://phantom.test";
   const requests: Recorded[] = [];
@@ -167,6 +167,11 @@ export function fakePhantom(options: { endpoint?: string; agents?: any[]; featur
         if (launch === "bad-commit" || launch === "uncertain-then-runs")
           push(task, "error", { code: "launch_uncertain", message: "Launch acknowledgement uncertain; reconciliation will inspect, never blindly resend a prompt" });
         if (launch === "bad-commit") {
+          push(task, "status", { status: "interrupted" });
+          task.status = "interrupted";
+        } else if (launch === "revision-missing") {
+          // A Phantom that reports the cause: the bootstrap found no such commit.
+          push(task, "error", { code: "source_revision_unavailable", message: "The task's start commit is not in the repository; nothing was started" });
           push(task, "status", { status: "interrupted" });
           task.status = "interrupted";
         } else if (launch === "allocation-expired") {

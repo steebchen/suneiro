@@ -81,7 +81,10 @@ These are served by Phantom exactly as for the desktop (`cloud/workspace.rs`,
   repository before the task exists (409 `revision_unavailable`, shown as the
   dialog's error). Without it, or when the broker cannot answer, Phantom checks the
   commit only when it launches the task (with its scoped grant): a well-formed but
-  wrong SHA is accepted, counts against the plan and then fails at launch. The
+  wrong SHA is accepted, counts against the plan and then fails at launch; a
+  Phantom with the same PR reports that as error code `source_revision_unavailable`,
+  which desktop and web show as "its start commit is not in the repository"
+  (`SOURCE_REVISION_UNAVAILABLE` in `phantomEvents.ts` / `cloud/cache.rs`). The
   chat always shows the cloud's own error unchanged. Only when a private task
   has ended without ever running, and the cloud named no other cause (such as
   an expired allocation), a separate hint below it asks to check that the

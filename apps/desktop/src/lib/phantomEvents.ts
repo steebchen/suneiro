@@ -31,6 +31,12 @@ export function allocationMessage(reason: unknown): string | null {
   return null;
 }
 
+/**
+ * Phantom's `source_revision_unavailable`: the launch found the task's start commit missing
+ * from the repository before anything ran. Same text as `SOURCE_REVISION_UNAVAILABLE` in cloud/cache.rs.
+ */
+export const SOURCE_REVISION_UNAVAILABLE = "Suneiro Cloud could not start this task: its start commit is not in the repository. Nothing was started; start a new task from a branch or another commit.";
+
 /** Phantom task status -> chat state. */
 export function cloudState(status: unknown): "connecting" | "running" | "error" | "idle" {
   switch (status) {
@@ -148,7 +154,7 @@ export function normalizeEvent(session: string, event: RemoteEvent, ts: number, 
       break;
     case "error":
       // EventLog swaps in the allocation message for `resume_unavailable`, from the projected task.
-      value = { type: "sessionState", sessionId: session, state: "error", error: "Cloud execution reported an error; reconnect to reconcile server state" };
+      value = { type: "sessionState", sessionId: session, state: "error", error: p.code === "source_revision_unavailable" ? SOURCE_REVISION_UNAVAILABLE : "Cloud execution reported an error; reconnect to reconcile server state" };
       break;
     case "usage": {
       const cost = typeof p.costUsd === "number" && Number.isFinite(p.costUsd) && p.costUsd >= 0 ? p.costUsd : null;
