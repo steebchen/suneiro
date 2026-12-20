@@ -46,6 +46,10 @@ setTransport({
         return cloud.repo === "authorized" ? { available: true, status: "authorized", reason: null } : { available: false, status: "unavailable", reason: "not registered" };
       case "create_cloud_workspace":
         throw new Error(cloud.refuse ?? "unexpected cloud task");
+      case "list_branches":
+        return [{ name: "feature/login", subject: "Redesign the login", updatedAt: Date.now(), remote: false }];
+      case "open_prs":
+        return [];
       default:
         throw new Error(`unscripted command ${command}`);
     }
@@ -297,4 +301,43 @@ test("a plan over its limit (plan_limit_reached) keeps Cloud the default and sta
   const fresh = read(renderToStaticMarkup(createElement(NewTaskDialog, { repoId: REPO.id, onClose: () => {} })));
   assert.deepEqual([fresh.selected, fresh.startEnabled, fresh.reason], ["cloud", true, null]);
   assert.equal(newFromInCloud().refused, false);
+});
+
+// The keyboard path: Enter in the branch filter starts the highlighted row. Rendered in a real DOM
+// (happy-dom) so the key press goes through React's handlers, as in the app.
+const { Window } = await import("happy-dom");
+const { createRoot } = await import("react-dom/client");
+globalThis.IS_REACT_ACT_ENVIRONMENT = true;
+/** Opens "New workspace from…" with Cloud picked, presses Enter in the filter, and returns whether a Cloud task was started. */
+async function enterInFilter() {
+  const win = new Window();
+  const container = win.document.createElement("div");
+  win.document.body.appendChild(container);
+  const root = createRoot(container);
+  const before = cloud.calls.filter((c) => c === "create_cloud_workspace").length;
+  try {
+    await React.act(async () => root.render(createElement(NewWorkspaceDialog, { repoId: REPO.id, onClose: () => {}, initialLocation: "cloud" })));
+    await React.act(async () => settle());
+    assert.match(container.textContent ?? "", /feature\/login/, "the branch row is listed, so Enter has a row to start");
+    const input = container.querySelector("input");
+    await React.act(async () => {
+      input.dispatchEvent(new win.KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+      await settle();
+    });
+    return cloud.calls.filter((c) => c === "create_cloud_workspace").length > before;
+  } finally {
+    await React.act(async () => root.unmount());
+    await win.happyDOM.close();
+  }
+}
+
+test("Enter in the branch filter never starts a Cloud task the cloud would refuse", async () => {
+  await reset({ plan: LAPSED });
+  await signIn();
+  assert.equal(await enterInFilter(), false, "plan lapsed: Enter starts nothing");
+  await reset();
+  assert.equal(await enterInFilter(), false, "signed out: Enter starts nothing");
+  // Control: the same key press does start when this account can start in Cloud.
+  await signIn();
+  assert.equal(await enterInFilter(), true, "a ready account starts from Enter");
 });
