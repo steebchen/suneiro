@@ -115,7 +115,7 @@ impl Cloud {
         workspace_id: &str,
         input: Value,
     ) -> Result<Value> {
-        let request: Request =
+        let mut request: Request =
             serde_json::from_value(input).context("Invalid cloud workspace operation")?;
         let link = self.owned_workspace(workspace_id)?;
         let mutation = !matches!(
@@ -228,11 +228,27 @@ impl Cloud {
             );
         }
         if publish {
+            // Installation tokens are repository-scoped, not branch-scoped: the only
+            // branch a cloud task may push is its own server-generated task branch.
+            let task = link
+                .task_id
+                .as_deref()
+                .context("Cloud task has not started; nothing to publish")?;
+            let branch = task_publish_branch(task);
+            ensure!(
+                request.branch.as_deref().is_none_or(|b| b == branch),
+                "Cloud publishing only pushes this task's own branch {branch}, never a default or chosen branch"
+            );
+            request.branch = Some(branch);
             ensure!(
                 request.branch.as_deref().is_some_and(valid_branch),
                 "Cloud publishing requires a non-option repository branch"
             );
             if request.operation == Operation::Pr {
+                ensure!(
+                    request.base != request.branch,
+                    "Cloud PR base must differ from the task branch"
+                );
                 ensure!(
                     request.base.as_deref().is_some_and(valid_branch)
                         && request
@@ -486,6 +502,10 @@ fn valid_pr_url(value: &str, repository: &str, number: Option<u64>) -> bool {
         && parts[3]
             .parse::<u64>()
             .is_ok_and(|n| n > 0 && number.is_none_or(|expected| expected == n))
+}
+/// Phantom's generated per-task publish branch (`phantom/task-<remote task id>`).
+pub(crate) fn task_publish_branch(task_id: &str) -> String {
+    format!("phantom/task-{task_id}")
 }
 fn valid_branch(value: &str) -> bool {
     !value.is_empty()

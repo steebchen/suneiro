@@ -378,7 +378,7 @@ export type CloudFamily = "claude" | "codex" | "opencode";
 export type CloudProviderConnection = { id: string; family: CloudFamily; provider: "anthropic" | "openai"; version: number; status: "active" | "revoking"; createdAt: number };
 export type CloudConnections = { connections: CloudProviderConnection[]; agents: unknown[] };
 export type CloudWorkspaceOperation = "checkpoint" | "restore_checkpoint" | "revert_file" | "commit" | "push" | "pr";
-export type CloudWorkspaceRequest = { operation: CloudWorkspaceOperation; expectedRevision: string; expectedContentHash: string; confirm: true; path?: string; message?: string; checkpoint?: string };
+export type CloudWorkspaceRequest = { operation: CloudWorkspaceOperation; expectedRevision: string; expectedContentHash: string; confirm: true; path?: string; message?: string; checkpoint?: string; base?: string; title?: string; body?: string };
 export type CloudRepositoryPermission = "read" | "publish";
 
 

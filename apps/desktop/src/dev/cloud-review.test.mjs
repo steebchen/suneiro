@@ -97,6 +97,42 @@ test("mutations use exactly the reviewed pins and require explicit confirmation"
   );
 });
 
+test("push/PR requests never choose a destination branch and PRs send typed title/base", () => {
+  const review = parseCloudReview(snapshot);
+  assert.throws(() => reviewedCloudRequest(review, "push", {}, false));
+  assert.deepEqual(reviewedCloudRequest(review, "push", {}, true), {
+    operation: "push",
+    expectedRevision: snapshot.revision,
+    expectedContentHash: snapshot.contentHash,
+    confirm: true,
+  });
+  assert.deepEqual(
+    reviewedCloudRequest(
+      review,
+      "pr",
+      { message: " Add feature ", base: "main" },
+      true,
+    ),
+    {
+      operation: "pr",
+      expectedRevision: snapshot.revision,
+      expectedContentHash: snapshot.contentHash,
+      confirm: true,
+      title: "Add feature",
+      base: "main",
+    },
+  );
+  for (const input of [
+    { message: "Title" },
+    { message: "", base: "main" },
+    { message: "x".repeat(201), base: "main" },
+    { message: "Title", base: "--force" },
+    { message: "Title", base: "a/../main" },
+    { message: "Title", base: "phantom/task-self" },
+  ])
+    assert.throws(() => reviewedCloudRequest(review, "pr", input, true));
+});
+
 test("checkpoint restore uses immutable versioned manifest SHAs, never artifact IDs", () => {
   const checkpoint = "c".repeat(40);
   assert.deepEqual(

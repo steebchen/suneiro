@@ -1539,13 +1539,13 @@ async fn publish_transport_requires_explicit_scope_pins_and_repository_bound_pr_
     let fixture=server(move|r|{
         if r.path=="/v1/capabilities" {let mut caps=capabilities();caps["features"]=json!({"workspaceCommands":true,"gitPublish":available.load(Ordering::SeqCst)});caps["auth"]["capabilities"]=json!(["tasks:read","git:publish"]);caps["repositories"][0]["permissions"]=if permissions.load(Ordering::SeqCst){json!(["read","publish"])}else{json!(["read"])};return Reply::ok(caps);}
         if r.path=="/v1/tasks?limit=100" {return Reply::ok(json!({"tasks":[]}));}
-        if r.method=="POST" && r.path.ends_with("/workspace") {assert_eq!(r.body["operation"],"pr");assert_eq!(r.body["expectedRevision"],"a".repeat(40));assert_eq!(r.body["confirm"],true);return Reply::ok(json!({"task":fixture_task(&remote,"idle",0),"commandId":cmd}));}
-        if r.path.ends_with(&format!("/commands/{cmd}")) {return Reply::ok(json!({"command":{"id":cmd,"taskId":remote,"kind":"workspace","status":"completed","result":{"result":{"operation":"pr","revision":"a".repeat(40),"branch":"phantom/reviewed","url":"https://github.com/org/repo/pull/7","number":7}}}}));}Reply::error(404)
+        if r.method=="POST" && r.path.ends_with("/workspace") {assert_eq!(r.body["operation"],"pr");assert_eq!(r.body["expectedRevision"],"a".repeat(40));assert_eq!(r.body["confirm"],true);assert_eq!(r.body["branch"],format!("phantom/task-{remote}"));return Reply::ok(json!({"task":fixture_task(&remote,"idle",0),"commandId":cmd}));}
+        if r.path.ends_with(&format!("/commands/{cmd}")) {return Reply::ok(json!({"command":{"id":cmd,"taskId":remote,"kind":"workspace","status":"completed","result":{"result":{"operation":"pr","revision":"a".repeat(40),"branch":format!("phantom/task-{remote}"),"url":"https://github.com/org/repo/pull/7","number":7}}}}));}Reply::error(404)
     }).await;
     let (_dir, store, cloud, _, _) = setup(&fixture.endpoint);
     cloud.connect_key("tenant-secret").await?;
     let (workspace, _) = attach(&store, &cloud, Some(&task));
-    let request = json!({"operation":"pr","branch":"phantom/reviewed","base":"main","title":"Reviewed change","body":"Explicit test request","expectedRevision":"a".repeat(40),"expectedContentHash":"c".repeat(64),"confirm":true});
+    let request = json!({"operation":"pr","base":"main","title":"Reviewed change","body":"Explicit test request","expectedRevision":"a".repeat(40),"expectedContentHash":"c".repeat(64),"confirm":true});
     assert!(cloud
         .workspace_operation(&workspace.id, request.clone())
         .await
@@ -1556,6 +1556,22 @@ async fn publish_transport_requires_explicit_scope_pins_and_repository_bound_pr_
         .await
         .is_err());
     granted.store(true, Ordering::SeqCst);
+    // Default, chosen or self-targeted branches are refused before any request is sent.
+    for (key, value) in [
+        ("branch", "main".to_string()),
+        ("branch", "phantom/reviewed".to_string()),
+        ("base", format!("phantom/task-{task}")),
+    ] {
+        let mut bad = request.clone();
+        bad[key] = json!(value);
+        assert!(cloud.workspace_operation(&workspace.id, bad).await.is_err());
+    }
+    let mut unconfirmed = request.clone();
+    unconfirmed["confirm"] = json!(false);
+    assert!(cloud
+        .workspace_operation(&workspace.id, unconfirmed)
+        .await
+        .is_err());
     let result = cloud.workspace_operation(&workspace.id, request).await?;
     assert_eq!(result["url"], "https://github.com/org/repo/pull/7");
     assert_eq!(
