@@ -67,10 +67,33 @@ These are served by Phantom exactly as for the desktop (`cloud/workspace.rs`,
   your browser* posts `/v1/repositories/connect` (signed-in account owner only;
   tenant keys cannot), opens the broker's one-time consent page and polls its
   status; connected repositories then appear in capabilities. No GitHub token is
-  ever stored in or readable from the browser. Because the browser cannot read a
-  private branch head, a private task starts from a commit SHA the user pastes
-  (`PrivateTaskDialog`). Phantom checks that commit only when it launches the
-  task (with its scoped grant), not when the task is created: a well-formed but
+  ever stored in or readable from the browser. A private task starts from a
+  branch or open pull request picked in `PrivateTaskDialog`, which reads
+  Phantom's owner-only ref lookup through the web-only `private_repository_refs`
+  (`GET /v1/repositories/{id}/refs?kind=branches|pulls&page=N`, answered by the
+  Ploy broker with names and commit SHAs only; unknown or unconnected
+  repositories answer 404, lookups are rate-limited per account). Three pages
+  are read first; when the repository has more, the dialog says the list is cut
+  short and offers *Load more* (up to the cloud's ten pages) or the filter. The
+  dialog sends the head it showed (`expectedRevision`): the task starts from
+  exactly that commit, and if the branch or pull request moved, the start is
+  refused and the list reloads. A fork's pull request is listed but disabled
+  ("Tasks can't start from a fork's pull request."): its code would run with read
+  access to the private repository, and its branch name would come into the
+  repository on publish; the transport refuses it too, and treats a pull request
+  not marked as same-repository as a fork. Direction-changing and zero-width
+  characters are stripped from PR titles and shown as `⟨U+…⟩` in branch names. A
+  PR task never changes the repository's default branch. Pasting a commit SHA stays as the advanced
+  *Commit* tab, and is the only way when the service does not advertise
+  `repositoryAccess.refs`. With the broker's commit lookup (steebchen/phantom#16,
+  meetploy/ploy#787) Phantom refuses a pasted SHA that is not a commit of the
+  repository before the task exists. The dialog only creates a draft chat, so
+  that 409 `revision_unavailable` arrives on the first send: a toast
+  ("PhantomError: Pinned source revision is not a commit in this repository
+  (Phantom revision_unavailable, HTTP 409)") and the message goes back into the
+  composer.
+  Without the lookup, or when the broker cannot answer, Phantom checks the
+  commit only when it launches the task (with its scoped grant): a well-formed but
   wrong SHA is accepted, counts against the plan and then fails at launch. The
   chat never shows Phantom's own error text: every cloud `error` event becomes a
   fixed Suneiro message (`phantomEvents.ts` / `cloud/cache.rs`), and nothing is
@@ -177,9 +200,6 @@ Phantom can serve these, but the web transport does not implement them yet; the
 features are reported as unavailable so the UI hides them:
 
 - Resource recovery (`recovery`) and provider API-key connections.
-- Branch or PR pickers for private repositories: resolving a private ref needs a
-  GitHub credential, and the repository broker only issues grants pinned to a
-  task and a known revision. It needs a broker-side ref lookup (Ploy) first.
 - Email/password sign-up and password reset inside the app (the hosted sign-in
   page handles accounts).
 

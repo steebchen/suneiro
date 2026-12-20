@@ -44,8 +44,11 @@ test("the web cloud subset uses the desktop command names and argument shapes", 
   const list = tauri.slice(tauri.indexOf("generate_handler!["), tauri.indexOf("])", tauri.indexOf("generate_handler![")));
   const desktop = new Set([...list.matchAll(/([a-z_]+),/g)].map((m) => m[1]));
   const apiSource = source("../lib/api.ts");
+  // The one deliberate exception: the private-repository picker reads the cloud's ref lookup
+  // (full SHAs, whether the list was cut short). The desktop lists refs with git instead.
+  const webOnly = new Set(["private_repository_refs"]);
   for (const command of Object.keys(t.handlers)) {
-    assert.ok(desktop.has(command), `${command} is a Tauri command`);
+    if (!webOnly.has(command)) assert.ok(desktop.has(command), `${command} is a Tauri command`);
     assert.ok(apiSource.includes(`"${command}"`), `${command} is called from api.ts`);
   }
 });

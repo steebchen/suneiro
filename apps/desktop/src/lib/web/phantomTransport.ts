@@ -1,7 +1,7 @@
-import type { AgentDef, CloudAccount, CoreEvent, Repo, Session, Settings, Workspace } from "../api";
+import type { AgentDef, CloudAccount, CoreEvent, Repo, Session, Settings, Workspace, Branch, OpenPr, PrivateRefs } from "../api";
 import { EventLog, snapshotEvents, type RemoteEvent, type TaskSnapshot } from "../phantomEvents";
 import { UnsupportedCommand, type Transport } from "../transport";
-import { checkWorkspaceRequest, filePatch, reviewFiles, safeRelativePath, validBranch, validContentHash, validPrUrl, validSha, validUuid, checkConsentUrl, consentPermissions, trustedBrokerOrigin } from "./cloudOps";
+import { checkWorkspaceRequest, filePatch, FORK_PR_REFUSED, reviewFiles, safeRelativePath, stripInvisible, validBranch, validContentHash, validPrUrl, validSha, validUuid, checkConsentUrl, consentPermissions, trustedBrokerOrigin } from "./cloudOps";
 import { canonicalUrl, githubResolver, parseGitHubRepo, type RevisionResolver } from "./github";
 import type { WebAuth } from "./webAuth";
 
@@ -52,6 +52,22 @@ type Link = {
 };
 
 type Attachment = { mimeType: string; data: string };
+/** A private repository's branches or open pull requests from the cloud's ref lookup (names and SHAs only). */
+type RefLookup = {
+  at: number;
+  defaultBranch: string | null;
+  branches: { name: string; sha: string }[];
+  pulls: { number: number; title: string; headRef: string; headSha: string; baseRef: string; draft: boolean; crossRepository: boolean }[];
+  /** Pages read. */
+  pages: number;
+  /** The repository has more than was read. */
+  more: boolean;
+};
+/** Pages read per lookup (100 branches or 50 pull requests each); the cloud rate-limits per account. */
+const MAX_REF_PAGES = 3;
+/** "Load more" reads up to the cloud's own bound. */
+const MAX_REF_PAGES_LIMIT = 10;
+const REF_CACHE_MS = 60_000;
 type CloudRepo = Repo & { url: string; permissions: string[] };
 
 const AGENT_NAMES: Record<string, string> = { claude: "Claude Code", codex: "Codex", opencode: "OpenCode" };
@@ -233,7 +249,8 @@ export class PhantomWebTransport implements Transport {
     // Tasks
     create_related_cloud_workspace: (args: { parentSessionId: string; relation: "child" | "sibling"; agentId?: string | null; model?: string | null; effort?: string | null }) =>
       this.createRelated(args.parentSessionId, args.relation, args.agentId ?? null, args.model ?? null, args.effort ?? null),
-    create_cloud_workspace: (args: { repoId: string; branch: string | null; pr: number | null; revision?: string | null }) => this.createDraft(args.repoId, args.branch ?? null, args.pr ?? null, args.revision ?? null),
+    create_cloud_workspace: (args: { repoId: string; branch: string | null; pr: number | null; revision?: string | null; expectedRevision?: string | null }) =>
+      this.createDraft(args.repoId, args.branch ?? null, args.pr ?? null, args.revision ?? null, args.expectedRevision ?? null),
     configure_cloud_session: (args: { sessionId: string; agentId: string; model: string | null; effort: string | null }) => this.configureDraft(args),
     connect_session: ({ sessionId }: { sessionId: string }) => this.connect(sessionId),
     session_events: async ({ sessionId }: { sessionId: string }) => {
@@ -316,6 +333,28 @@ export class PhantomWebTransport implements Transport {
       return typeof file?.diff === "string" ? file.diff : filePatch(String(review.diff ?? ""), path);
     },
     list_files: ({ workspaceId }: { workspaceId: string }) => this.listFiles(workspaceId),
+
+    // Branches and open pull requests of a connected private repository (names and SHAs only)
+    list_branches: async ({ repoId }: { repoId: string }): Promise<Branch[]> => {
+      const repo = this.privateRepo(repoId);
+      if (!repo) return [];
+      const lookup = await this.repositoryRefs(repo, "branches");
+      const first = (b: { name: string }) => (b.name === lookup.defaultBranch ? 0 : 1);
+      return [...lookup.branches].sort((a, b) => first(a) - first(b) || a.name.localeCompare(b.name)).map((b) => ({ name: b.name, remote: true, updatedAt: 0, subject: b.name === lookup.defaultBranch ? `default · ${b.sha.slice(0, 12)}` : b.sha.slice(0, 12) }));
+    },
+    open_prs: async ({ repoId }: { repoId: string }): Promise<OpenPr[]> => {
+      const repo = this.privateRepo(repoId);
+      if (!repo) return [];
+      return (await this.repositoryRefs(repo, "pulls")).pulls.map((p) => ({ number: p.number, title: p.title, headRefName: p.headRef, baseRefName: p.baseRef, author: null, isCrossRepository: p.crossRepository, isDraft: p.draft, updatedAt: "" }));
+    },
+    // The private task picker: heads with full SHAs, and whether the list was cut short.
+    private_repository_refs: async ({ repoId, kind, pages }: { repoId: string; kind: "branches" | "pulls"; pages?: number }): Promise<PrivateRefs> => {
+      const repo = this.privateRepo(repoId);
+      if (!repo) throw new Error("Only connected private repositories are listed here");
+      if (kind !== "branches" && kind !== "pulls") throw new Error("Unknown ref kind");
+      const lookup = await this.repositoryRefs(repo, kind, false, pages ?? MAX_REF_PAGES);
+      return { defaultBranch: lookup.defaultBranch, branches: lookup.branches.map((b) => ({ ...b })), pulls: lookup.pulls.map((p) => ({ ...p })), pages: lookup.pages, more: lookup.more };
+    },
   };
 
   // ---- Events ----
@@ -330,6 +369,7 @@ export class PhantomWebTransport implements Transport {
     this.repos.clear();
     this.attachments.clear();
     this.consent = null;
+    this.refLookups.clear();
   }
 
   // ---- HTTP ----
@@ -511,7 +551,8 @@ export class PhantomWebTransport implements Transport {
 
   // ---- Drafts ----
 
-  private async createDraft(repoId: string, branch: string | null, pr: number | null, revision: string | null = null) {
+  private async createDraft(repoId: string, branch: string | null, pr: number | null, revision: string | null = null, expectedRevision: string | null = null) {
+    if (expectedRevision !== null && (!validSha(expectedRevision) || revision !== null)) throw new Error("The picked head must be a full commit SHA, without a pasted commit");
     await this.load();
     const caps = await this.capabilities();
     const repo = this.repos.get(repoId);
@@ -520,18 +561,39 @@ export class PhantomWebTransport implements Transport {
     if (!agent) throw new Error("No cloud agent is available on this deployment");
     let source: { revision: string; branch: string; baseBranch: string };
     if (repo.visibility === "private") {
-      // The browser holds no GitHub credential, so it cannot look up a private branch head.
-      // The user names the commit; the cloud verifies it with its scoped grant when the task starts.
+      // The browser holds no GitHub credential. It starts from a branch or pull request the
+      // cloud's ref lookup reported (names and SHAs only), or from a commit the user pasted;
+      // either way the cloud checks the commit with its own scoped grant when the task launches.
       if (caps.features?.privateRepositories !== true) throw new Error("Private repositories are not available on this deployment");
-      if (pr !== null) throw new Error("Pull request lookup needs GitHub access the web app does not have; start from the PR head commit instead");
-      if (!validSha(revision)) throw new Error("Start a private repository task from a full 40-character commit SHA");
-      if (branch !== null && !validBranch(branch)) throw new Error("Invalid base branch name");
-      source = { revision, branch: `${revision.slice(0, 12)}`, baseBranch: branch ?? repo.defaultBranch };
+      if (revision !== null) {
+        if (pr !== null) throw new Error("Choose a pull request or a commit, not both");
+        if (!validSha(revision)) throw new Error("Start a private repository task from a full 40-character commit SHA");
+        if (branch !== null && !validBranch(branch)) throw new Error("Invalid base branch name");
+        source = { revision, branch: `${revision.slice(0, 12)}`, baseBranch: branch ?? repo.defaultBranch };
+      } else if (pr !== null) {
+        const found = (await this.repositoryRefs(repo, "pulls", true, this.refLookups.get(`${repo.id}:pulls`)?.pages)).pulls.find((p) => p.number === pr);
+        if (!found) throw new Error(`Pull request #${pr} is not open in ${repo.name}`);
+        // A fork's code would run in this sandbox with read access to the private
+        // repository, and its branch name would come into the repository on publish.
+        if (found.crossRepository) throw new Error(FORK_PR_REFUSED);
+        if (expectedRevision !== null && found.headSha !== expectedRevision)
+          throw new Error(`Pull request #${pr} has new commits since the list was loaded (now ${found.headSha.slice(0, 12)}). Pick it again.`);
+        source = { revision: found.headSha, branch: found.headRef, baseBranch: found.baseRef };
+      } else {
+        const refs = await this.repositoryRefs(repo, "branches", true, this.refLookups.get(`${repo.id}:branches`)?.pages);
+        const name = branch ?? refs.defaultBranch;
+        const found = refs.branches.find((b) => b.name === name);
+        if (!name || !found) throw new Error(branch ? `Branch ${branch} was not found in ${repo.name}` : `Choose a branch of ${repo.name}`);
+        if (expectedRevision !== null && found.sha !== expectedRevision)
+          throw new Error(`Branch ${found.name} moved since the list was loaded (now ${found.sha.slice(0, 12)}). Pick it again.`);
+        source = { revision: found.sha, branch: found.name, baseBranch: refs.defaultBranch ?? found.name };
+      }
     } else {
-      if (revision !== null) throw new Error("Public repository tasks start from the branch head GitHub reports");
+      if (revision !== null || expectedRevision !== null) throw new Error("Public repository tasks start from the branch head GitHub reports");
       source = await this.resolveRevision(parseGitHubRepo(repo.url)!, branch, pr);
+      // A branch task's base is the repository's default branch; a PR's base is not.
+      if (pr === null) repo.defaultBranch = source.baseBranch;
     }
-    repo.defaultBranch = source.baseBranch;
     const id = this.uuid();
     const workspace: Workspace = { id, repoId, name: `Cloud · ${id.slice(0, 8)}`, branch: source.branch, baseBranch: source.baseBranch, path: `phantom://${id}`, status: "ready", createdAt: Date.now(), title: "", archivedAt: null, unread: false };
     const session: Session = { id: this.uuid(), workspaceId: id, agentId: agent.family, acpSessionId: null, title: "", createdAt: Date.now(), model: agent.models?.[0] ?? null, effort: null, parentSessionId: null };
@@ -1054,6 +1116,50 @@ export class PhantomWebTransport implements Transport {
         this.links.set(id, this.newLink(workspace, session, null, source.repositoryId, revision, source.plan, { parentTaskId, sourceSnapshotId }));
         this.emit({ type: "workspaceAdded", workspace: { ...workspace } }, { type: "sessionAdded", session: { ...session } });
         return { ...workspace };
+      }
+
+      // ---- Branches and pull requests of private repositories (the cloud's ref lookup) ----
+
+        /**
+       * Branch heads or open pull requests of a connected private repository, from Phantom's
+       * owner-only ref lookup: names and commit SHAs only, never a token. `pages` pages are
+       * read (MAX_REF_PAGES by default, up to MAX_REF_PAGES_LIMIT for "load more"); `more`
+       * says the repository has more than that. A lookup younger than REF_CACHE_MS that read
+       * enough pages is reused, so the dialog and the task it starts agree on the heads and
+       * don't spend the per-account rate limit twice.
+       */
+      private async repositoryRefs(repo: CloudRepo, kind: "branches" | "pulls", reuse = false, pages = MAX_REF_PAGES): Promise<RefLookup> {
+        pages = Math.min(MAX_REF_PAGES_LIMIT, Math.max(1, Math.floor(pages)));
+        const cached = this.refLookups.get(`${repo.id}:${kind}`);
+        if (reuse && cached && Date.now() - cached.at < REF_CACHE_MS && (cached.pages >= pages || !cached.more)) return cached;
+        const caps = await this.capabilities();
+        if (caps.repositoryAccess?.refs !== true) throw new Error("This cloud service can't list branches of private repositories yet; start from a commit SHA");
+        const lookup: RefLookup = { at: Date.now(), defaultBranch: null, branches: [], pulls: [], pages: 0, more: false };
+        for (let page = 1; page <= pages; page++) {
+          const result = await this.read(`/v1/repositories/${encodeURIComponent(repo.id)}/refs?kind=${kind}&page=${page}`);
+          if (result?.repositoryId !== repo.id || result.kind !== kind || result.page !== page) throw new Error("Cloud ref lookup returned another repository or page");
+          lookup.pages = page;
+          if (page === 1 && validBranch(result.defaultBranch)) lookup.defaultBranch = result.defaultBranch;
+          for (const ref of kind === "branches" && Array.isArray(result.refs) ? result.refs.slice(0, 100) : [])
+            if (validBranch(ref?.name) && validSha(ref?.sha)) lookup.branches.push({ name: ref.name, sha: ref.sha });
+          for (const pull of kind === "pulls" && Array.isArray(result.pulls) ? result.pulls.slice(0, 50) : [])
+            if (Number.isSafeInteger(pull?.number) && pull.number > 0 && validBranch(pull.headRef) && validBranch(pull.baseRef) && validSha(pull.headSha))
+              lookup.pulls.push({ number: pull.number, title: typeof pull.title === "string" ? stripInvisible(pull.title).slice(0, 200) : "", headRef: pull.headRef, headSha: pull.headSha, baseRef: pull.baseRef, draft: pull.draft === true, crossRepository: pull.crossRepository !== false });
+          lookup.more = result.nextPage === page + 1;
+          if (!lookup.more) break;
+        }
+        if (lookup.defaultBranch) repo.defaultBranch = lookup.defaultBranch;
+        this.refLookups.set(`${repo.id}:${kind}`, lookup);
+        return lookup;
+      }
+
+    private refLookups = new Map<string, RefLookup>();
+
+      /** A connected private repository, or null for a public one (whose refs GitHub serves openly). */
+      private privateRepo(repoId: string): CloudRepo | null {
+        const repo = this.repos.get(repoId);
+        if (!repo) throw new Error("Add the GitHub repository first.");
+        return repo.visibility === "private" ? repo : null;
       }
 }
 

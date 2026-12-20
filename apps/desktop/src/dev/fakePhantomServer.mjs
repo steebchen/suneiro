@@ -15,7 +15,7 @@
  * as the user would on the broker page.
  */
 import { createServer } from "node:http";
-import { FAKE_REPO, fakePhantom } from "./fakePhantom.ts";
+import { FAKE_REPO, PRIVATE_REPO, fakePhantom } from "./fakePhantom.ts";
 
 const HOST = "127.0.0.1";
 const port = Number(process.env.PORT ?? 8787);
@@ -25,6 +25,8 @@ const phantom = fakePhantom({
   plan: { status: "active", planId: "cloud-pro", currentPeriodEnd: "2027-01-20T00:00:00.000Z", entitled: true, plansUrl: "https://suneiro.com/pricing" },
 });
 phantom.repositories[0] = { ...FAKE_REPO, url: process.env.FAKE_PUBLIC_REPO ?? "https://github.com/octocat/Hello-World", label: "octocat/Hello-World", permissions: ["read", "publish"] };
+// FAKE_PRIVATE_CONNECTED=1 starts with the private repository already connected (skips the consent step).
+if (process.env.FAKE_PRIVATE_CONNECTED) phantom.repositories.push({ ...PRIVATE_REPO });
 
 /** CORS for local dev servers only (http://localhost:<port> or http://127.0.0.1:<port>). */
 const LOCAL_ORIGIN = /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/;

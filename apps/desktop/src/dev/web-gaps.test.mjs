@@ -2,10 +2,10 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { PhantomWebTransport } from "../lib/web/phantomTransport.ts";
 import { WebAuth } from "../lib/web/webAuth.ts";
-import { filePatch } from "../lib/web/cloudOps.ts";
+import { filePatch, FORK_PR_REFUSED, revealInvisible, stripInvisible } from "../lib/web/cloudOps.ts";
 import { reviewedCloudRequest, parseCloudReview } from "../lib/cloudReview.ts";
 import { SOURCE_REVISION_UNAVAILABLE } from "../lib/phantomEvents.ts";
-import { BROKER_ORIGIN, FAKE_DIFF, FAKE_KEY, FAKE_REPO, PRIVATE_REPO, REVISION, fakePhantom, fakeResolver } from "./fakePhantom.ts";
+import { BROKER_ORIGIN, FAKE_BRANCHES, FAKE_DIFF, FAKE_KEY, FAKE_REPO, PRIVATE_REPO, REVISION, fakePhantom, fakeResolver } from "./fakePhantom.ts";
 
 // The web app's parity with the desktop cloud features: review/diffs/file mentions,
 // private repositories through browser consent, related chats and push/PR.
@@ -254,8 +254,8 @@ test("private repositories: browser consent through the cloud broker, explicit s
     assert.equal(active.selection.repository.id, PRIVATE_REPO.id);
     const repos = await env.t.invoke("list_repos");
     assert.deepEqual(repos.find((r) => r.id === PRIVATE_REPO.id), { id: PRIVATE_REPO.id, name: "octo/secret", path: "https://github.com/octo/secret", defaultBranch: "main", visibility: "private" });
-    await assert.rejects(env.t.invoke("create_cloud_workspace", { repoId: PRIVATE_REPO.id, branch: null, pr: null }), /commit SHA/);
-    await assert.rejects(env.t.invoke("create_cloud_workspace", { repoId: PRIVATE_REPO.id, branch: null, pr: 3 }), /PR head commit/);
+    await assert.rejects(env.t.invoke("create_cloud_workspace", { repoId: PRIVATE_REPO.id, branch: null, pr: 3, revision: "a".repeat(40) }), /not both/);
+    await assert.rejects(env.t.invoke("create_cloud_workspace", { repoId: PRIVATE_REPO.id, branch: null, pr: null, revision: "nope" }), /commit SHA/);
     const sha = "a".repeat(40);
     const { ws } = await startedTask(env, PRIVATE_REPO.id, { revision: sha, branch: "develop" });
     assert.equal(ws.baseBranch, "develop");
@@ -294,6 +294,103 @@ test("launch errors: the cloud's own messages, never a guess; a missing start co
     assert.ok(expired.length > 0 && expired.every((e) => /allocation has expired/.test(e)), "a cause the cloud names is shown as such");
   } finally {
     env.t.close();
+  }
+});
+
+test("private repositories: branches and pull requests come from the cloud's ref lookup, names and SHAs only", async () => {
+  const resolver = async () => {
+    throw new Error("the web app must not look up private repositories on GitHub");
+  };
+  const env = await signedIn(undefined, resolver);
+  try {
+    env.phantom.repositories.push({ ...PRIVATE_REPO });
+    await env.t.invoke("cloud_refresh");
+    const lookups = () => env.phantom.requests.filter((r) => r.path.startsWith(`/v1/repositories/${PRIVATE_REPO.id}/refs`));
+    const branches = await env.t.invoke("list_branches", { repoId: PRIVATE_REPO.id });
+    assert.equal(branches[0].name, "main", "the default branch comes first");
+    assert.match(branches[0].subject, /^default · 111111111111/);
+    assert.equal(branches.length, 300, "three pages by default");
+    assert.deepEqual(lookups().map((r) => r.path), [1, 2, 3].map((page) => `/v1/repositories/${PRIVATE_REPO.id}/refs?kind=branches&page=${page}`));
+
+    // The picker learns that the list was cut short, and can read more.
+    const cut = await env.t.invoke("private_repository_refs", { repoId: PRIVATE_REPO.id, kind: "branches" });
+    assert.deepEqual([cut.branches.length, cut.pages, cut.more], [300, 3, true]);
+    assert.ok(cut.branches.every((b) => /^[0-9a-f]{40}$/.test(b.sha)), "full SHAs, so the task starts from the one shown");
+    const all = await env.t.invoke("private_repository_refs", { repoId: PRIVATE_REPO.id, kind: "branches", pages: 6 });
+    assert.deepEqual([all.branches.length, all.pages, all.more], [FAKE_BRANCHES.length, 4, false]);
+    const capped = await env.t.invoke("private_repository_refs", { repoId: PRIVATE_REPO.id, kind: "branches", pages: 99 });
+    assert.ok(capped.pages <= 10, "never more than the cloud's ten pages");
+
+    const prs = await env.t.invoke("open_prs", { repoId: PRIVATE_REPO.id });
+    assert.deepEqual(prs.map((p) => [p.number, p.headRefName, p.baseRefName, p.isDraft, p.isCrossRepository]), [[12, "feature/login-redesign", "main", false, false], [15, "fix/flaky-checkout-test", "develop", true, false], [21, "patch-1", "main", false, true]]);
+    assert.equal(prs[2].title, "Bump deps detaerc yb", "direction overrides are stripped from titles");
+    assert.deepEqual(await env.t.invoke("list_branches", { repoId: FAKE_REPO.id }), [], "public repositories keep the GitHub path");
+
+    const created = async (args) => {
+      const before = env.phantom.requests.length;
+      const { ws } = await startedTask(env, PRIVATE_REPO.id, args);
+      return { ws, source: env.phantom.requests.slice(before).find((r) => r.method === "POST" && r.path === "/v1/tasks").body.source };
+    };
+    const before = lookups().length;
+    assert.deepEqual((await created({ branch: "develop", expectedRevision: "2".repeat(40) })).source, { repositoryId: PRIVATE_REPO.id, revision: "2".repeat(40) });
+    const fromPr = await created({ pr: 15, expectedRevision: "4".repeat(40) });
+    assert.deepEqual(fromPr.source, { repositoryId: PRIVATE_REPO.id, revision: "4".repeat(40) });
+    assert.equal(fromPr.ws.baseBranch, "develop");
+    assert.equal((await env.t.invoke("list_repos")).find((r) => r.id === PRIVATE_REPO.id).defaultBranch, "main", "a PR task never rewrites the repository's default branch");
+    assert.deepEqual((await created({})).source, { repositoryId: PRIVATE_REPO.id, revision: "1".repeat(40) }, "no choice starts from the default branch");
+    assert.equal(lookups().length, before, "a fresh lookup from the dialog is reused, not repeated");
+
+    // A fork's pull request never starts a task, so its branch name never becomes the task's.
+    const tasksBefore = env.phantom.tasks.size;
+    const workspacesBefore = (await env.t.invoke("list_workspaces")).length;
+    await assert.rejects(env.t.invoke("create_cloud_workspace", { repoId: PRIVATE_REPO.id, branch: null, pr: 21, expectedRevision: "5".repeat(40) }), (e) => e.message === FORK_PR_REFUSED);
+    await assert.rejects(env.t.invoke("create_cloud_workspace", { repoId: PRIVATE_REPO.id, branch: null, pr: 21 }), (e) => e.message === FORK_PR_REFUSED);
+    assert.equal(env.phantom.tasks.size, tasksBefore);
+    assert.equal((await env.t.invoke("list_workspaces")).length, workspacesBefore);
+
+    // The head moved after the dialog showed it: refused, never started from another commit.
+    env.phantom.branches.find((b) => b.name === "develop").sha = "a".repeat(40);
+    await env.t.invoke("private_repository_refs", { repoId: PRIVATE_REPO.id, kind: "branches" });
+    await assert.rejects(env.t.invoke("create_cloud_workspace", { repoId: PRIVATE_REPO.id, branch: "develop", pr: null, expectedRevision: "2".repeat(40) }), /develop moved since the list was loaded \(now aaaaaaaaaaaa\)\. Pick it again/);
+    env.phantom.pulls.find((p) => p.number === 12).headSha = "b".repeat(40);
+    await env.t.invoke("private_repository_refs", { repoId: PRIVATE_REPO.id, kind: "pulls" });
+    await assert.rejects(env.t.invoke("create_cloud_workspace", { repoId: PRIVATE_REPO.id, branch: null, pr: 12, expectedRevision: "3".repeat(40) }), /#12 has new commits/);
+    assert.equal(env.phantom.tasks.size, tasksBefore);
+    await assert.rejects(env.t.invoke("create_cloud_workspace", { repoId: PRIVATE_REPO.id, branch: "develop", pr: null, expectedRevision: "nope" }), /full commit SHA/);
+
+    await assert.rejects(env.t.invoke("create_cloud_workspace", { repoId: PRIVATE_REPO.id, branch: null, pr: 99 }), /#99 is not open/);
+    await assert.rejects(env.t.invoke("create_cloud_workspace", { repoId: PRIVATE_REPO.id, branch: "gone", pr: null }), /gone was not found/);
+    assert.ok(!env.phantom.requests.some((r) => JSON.stringify(r).match(/ghs_|github_pat|token=/)), "no GitHub credential is ever involved");
+  } finally {
+    env.t.close();
+  }
+});
+
+test("a tampered ref lookup is refused and without the lookup the commit SHA still works", async () => {
+  const env = await signedIn(undefined, fakeResolver, (fetch) => async (input, init = {}) => {
+    const response = await fetch(input, init);
+    if (new URL(String(input)).pathname.endsWith("/refs") && response.ok) {
+      const body = await response.json();
+      return Response.json({ ...body, repositoryId: "github_1", refs: [{ name: "main", sha: "not-a-sha" }] });
+    }
+    return response;
+  });
+  try {
+    env.phantom.repositories.push({ ...PRIVATE_REPO });
+    await env.t.invoke("cloud_refresh");
+    await assert.rejects(env.t.invoke("list_branches", { repoId: PRIVATE_REPO.id }), /another repository or page/);
+  } finally {
+    env.t.close();
+  }
+  const off = await signedIn({ refs: false });
+  try {
+    off.phantom.repositories.push({ ...PRIVATE_REPO });
+    await off.t.invoke("cloud_refresh");
+    await assert.rejects(off.t.invoke("list_branches", { repoId: PRIVATE_REPO.id }), /start from a commit SHA/);
+    const { ws } = await startedTask(off, PRIVATE_REPO.id, { revision: "a".repeat(40) });
+    assert.equal(ws.branch, "aaaaaaaaaaaa");
+  } finally {
+    off.t.close();
   }
 });
 
@@ -336,4 +433,66 @@ test("related chats: a child is a new task from a frozen snapshot of the source'
 test("filePatch picks quoted and new-file sections", () => {
   assert.match(filePatch(FAKE_DIFF, "src/hello.ts"), /Greets by name/);
   assert.equal(filePatch(FAKE_DIFF, "missing.ts"), "");
+});
+
+test("hidden and direction-changing characters can't disguise a branch name or PR title", () => {
+  const spoof = "fix\u202Etxt.exe\u202C";
+  assert.equal(stripInvisible(spoof), "fixtxt.exe");
+  assert.equal(revealInvisible(spoof), "fix⟨U+202E⟩txt.exe⟨U+202C⟩");
+  assert.equal(revealInvisible("main\u200B"), "main⟨U+200B⟩");
+  assert.equal(revealInvisible("feature/login"), "feature/login", "ordinary names are unchanged");
+  for (const c of ["\u00AD", "\u061C", "\u180E", "\u200B", "\u200C", "\u200D", "\u200E", "\u200F", "\u202A", "\u202E", "\u2060", "\u2066", "\u2069", "\uFEFF"])
+    assert.equal(stripInvisible(`a${c}b`), "ab", `U+${c.charCodeAt(0).toString(16)}`);
+});
+
+test("a pull request the lookup doesn't mark as same-repository is treated as a fork", async () => {
+  const env = await signedIn(undefined, fakeResolver, (fetch) => async (input, init = {}) => {
+    const response = await fetch(input, init);
+    if (!new URL(String(input)).search.includes("kind=pulls") || !response.ok) return response;
+    const body = await response.json();
+    return Response.json({ ...body, pulls: body.pulls.map(({ crossRepository: _drop, ...p }) => p) });
+  });
+  try {
+    env.phantom.repositories.push({ ...PRIVATE_REPO });
+    await env.t.invoke("cloud_refresh");
+    const prs = await env.t.invoke("open_prs", { repoId: PRIVATE_REPO.id });
+    assert.ok(prs.length > 0 && prs.every((p) => p.isCrossRepository));
+    await assert.rejects(env.t.invoke("create_cloud_workspace", { repoId: PRIVATE_REPO.id, branch: null, pr: 12 }), (e) => e.message === FORK_PR_REFUSED);
+  } finally {
+    env.t.close();
+  }
+});
+
+test("the picker draws every loaded branch after Load more, and the notice counts what it draws", async () => {
+  const { createElement } = await import("react");
+  const { renderToStaticMarkup } = await import("react-dom/server");
+  const { BranchRows, RefsNotice } = await import("../components/PrivateTaskDialog.tsx");
+  const env = await signedIn();
+  try {
+    env.phantom.repositories.push({ ...PRIVATE_REPO });
+    await env.t.invoke("cloud_refresh");
+    const draw = (refs, query = "") => {
+      const rows = renderToStaticMarkup(createElement(BranchRows, { refs, query, selected: null, onPick: () => {}, onStart: () => {} }));
+      const notice = renderToStaticMarkup(createElement(RefsNotice, { refs, kind: "branches", loadingMore: false, onLoadMore: () => {} }));
+      return { rows: rows.match(/data-branch-row/g)?.length ?? 0, notice };
+    };
+    const first = await env.t.invoke("private_repository_refs", { repoId: PRIVATE_REPO.id, kind: "branches" });
+    let shown = draw(first);
+    assert.equal(shown.rows, 300);
+    assert.match(shown.notice, /Showing the first 300 branches\. Filter, or load more\./);
+    // Load more: everything is loaded now, and every loaded branch is drawn.
+    const more = await env.t.invoke("private_repository_refs", { repoId: PRIVATE_REPO.id, kind: "branches", pages: first.pages + 3 });
+    assert.ok(more.branches.length > 300);
+    shown = draw(more);
+    assert.equal(shown.rows, more.branches.length, "branches past the first 300 are drawn too");
+    assert.equal(shown.notice, "", "nothing left out, so no notice");
+    // Still more in the repository: the notice's count is the number of rows drawn.
+    const partial = { ...more, branches: Array.from({ length: 600 }, (_, i) => ({ name: `topic/${i}`, sha: "c".repeat(40) })), pages: 6, more: true };
+    shown = draw(partial);
+    assert.equal(shown.rows, 600);
+    assert.match(shown.notice, /Showing the first 600 branches/);
+    assert.equal(draw(more, "release/1.31").rows, more.branches.filter((b) => b.name.includes("release/1.31")).length, "the filter narrows what is drawn");
+  } finally {
+    env.t.close();
+  }
 });

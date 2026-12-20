@@ -209,3 +209,24 @@ function encodeGitPath(value: string): string {
   }
   return `${out}"`;
 }
+
+/**
+ * Characters that reorder or hide text (bidi controls, zero-width and soft-hyphen
+ * marks): in a branch name or PR title they can make one thing look like another.
+ */
+const INVISIBLE = /[\u00AD\u061C\u180E\u200B-\u200F\u202A-\u202E\u2060-\u2069\uFEFF]/g;
+
+/** Display-only text (PR titles): drop invisible and direction-changing characters. */
+export function stripInvisible(text: string): string {
+  return text.replace(INVISIBLE, "");
+}
+
+/** Names that must stay exact (branches): show each hidden character as a visible code. */
+export function revealInvisible(text: string): string {
+  return text.replace(INVISIBLE, (c) => `⟨U+${c.charCodeAt(0).toString(16).toUpperCase().padStart(4, "0")}⟩`);
+}
+
+/** Shown for a fork's pull request: its code must not run with a private repository's access. */
+export const FORK_PR_REFUSED = "Tasks can't start from a fork's pull request.";
+
+

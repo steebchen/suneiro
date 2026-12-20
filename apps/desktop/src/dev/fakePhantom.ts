@@ -41,7 +41,27 @@ const TREE: Record<string, { name: string; type: "file" | "directory" }[]> = {
   src: [{ name: "hello.ts", type: "file" }, { name: "hello.test.ts", type: "file" }, { name: "index.ts", type: "file" }],
 };
 
-export function fakePhantom(options: { endpoint?: string; agents?: any[]; features?: Record<string, boolean>; nativeOwner?: boolean; scopes?: string[]; plan?: Record<string, unknown>; listFiles?: string[]; launch?: (body: any) => "bad-commit" | "revision-missing" | "uncertain-then-runs" | "runs-then-stops" | "allocation-expired" | undefined } = {}) {
+/** The connected private repository's branches (one with a long tail, for paging) and open pull requests. */
+export const FAKE_BRANCHES = [
+  { name: "main", sha: "1".repeat(40) },
+  { name: "develop", sha: "2".repeat(40) },
+  { name: "feature/login-redesign", sha: "3".repeat(40) },
+  { name: "fix/flaky-checkout-test", sha: "4".repeat(40) },
+  // A long tail: more than the picker's first three pages (300), so the list is cut short.
+  ...Array.from({ length: 320 }, (_, i) => ({ name: `release/1.${i}`, sha: (i % 10).toString().repeat(40) })),
+];
+export const FAKE_PULLS = [
+  { number: 12, title: "Redesign the login screen", headRef: "feature/login-redesign", headSha: "3".repeat(40), baseRef: "main", draft: false, crossRepository: false },
+  { number: 15, title: "Fix the flaky checkout test", headRef: "fix/flaky-checkout-test", headSha: "4".repeat(40), baseRef: "develop", draft: true, crossRepository: false },
+  // A fork's pull request, with a title that uses a right-to-left override to look like another.
+  { number: 21, title: "Bump deps \u202Edetaerc yb\u202C", headRef: "patch-1", headSha: "5".repeat(40), baseRef: "main", draft: false, crossRepository: true },
+];
+
+export function fakePhantom(options: { endpoint?: string; agents?: any[]; features?: Record<string, boolean>; nativeOwner?: boolean; scopes?: string[]; plan?: Record<string, unknown>; listFiles?: string[]; launch?: (body: any) => "bad-commit" | "revision-missing" | "uncertain-then-runs" | "runs-then-stops" | "allocation-expired" | undefined; refs?: boolean } = {}) {
+  const refLookups = new Map<number, number>();
+  // Per instance, so a test can move a branch head between the list and the start.
+  const branches = FAKE_BRANCHES.map((b) => ({ ...b }));
+  const pulls = FAKE_PULLS.map((p) => ({ ...p }));
   const endpoint = options.endpoint ?? "https://phantom.test";
   const requests: Recorded[] = [];
   const tasks = new Map<string, Task>();
@@ -94,12 +114,30 @@ export function fakePhantom(options: { endpoint?: string; agents?: any[]; featur
         schemaVersion: 1,
         agents,
         repositories,
-        repositoryAccess: { publicRegistration: true, privateRepositories: true, connect: { available: true, origin: BROKER_ORIGIN } },
+        repositoryAccess: { publicRegistration: true, privateRepositories: true, connect: { available: true, origin: BROKER_ORIGIN }, refs: options.refs !== false && (options.nativeOwner ?? true) },
         features: { events: true, sse: true, questions: true, permissions: true, steering: true, imageUploads: true, recovery: true, relatedTasks: true, sourceSnapshots: true, publicRepositories: true, privateRepositories: true, repositoryConnections: true, workspaceCommands: true, workspaceReview: true, checkpoints: true, checkpointRestore: true, files: true, gitPublish: true, ...options.features },
         limits: { maxWorkspaceResultBytes: 1_000_000 },
         auth: { mode: "bearer", tenantId: "tenant-1", keyId: "key-1", capabilities: scopes, nativeOwner: options.nativeOwner ?? true },
         ...(options.plan ? { plan: options.plan } : {}),
       });
+    if (resource === "repositories" && id && action === "refs" && method === "GET") {
+      // As Phantom does: owner-only, connected private repositories only (else 404), 10 pages, per-account rate limit.
+      if (options.nativeOwner === false || options.refs === false) return error(403, "repository_identity_required", "Verified native repository identity required");
+      const repo = repositories.find((r) => r.id === id && r.visibility === "private");
+      if (!repo) return error(404, "not_found", "Repository not found");
+      const minute = Math.floor(Date.now() / 60000);
+      const used = (refLookups.get(minute) ?? 0) + 1;
+      refLookups.set(minute, used);
+      if (used > 30) return error(429, "repository_refs_rate_limited", "Too many repository ref lookups; try again in a minute");
+      const kind = url.searchParams.get("kind") ?? "branches";
+      const page = Number(url.searchParams.get("page") ?? 1);
+      if (!["branches", "pulls"].includes(kind) || !Number.isInteger(page) || page < 1 || page > 10) return error(400, "invalid_request", "kind and page 1..10 required");
+      const list = kind === "branches" ? branches : pulls;
+      const per = kind === "branches" ? 100 : 50;
+      const slice = list.slice((page - 1) * per, page * per);
+      const more = page * per < list.length && page < 10;
+      return json({ repositoryId: id, kind, page, nextPage: more ? page + 1 : null, defaultBranch: "main", ...(kind === "branches" ? { refs: slice } : { pulls: slice }) });
+    }
     if (resource === "repositories" && id === "connect") {
       if (method === "POST") {
         const consentId = uuid();
@@ -256,7 +294,7 @@ export function fakePhantom(options: { endpoint?: string; agents?: any[]; featur
     push(task, kind, { request }, "t");
   };
 
-  return { endpoint, fetch: fetch as typeof globalThis.fetch, requests, tasks, ask, repositories, approve, consents };
+  return { endpoint, fetch: fetch as typeof globalThis.fetch, requests, tasks, ask, repositories, approve, consents, branches, pulls };
 }
 
 /** GitHub stand-in: every ref resolves to `REVISION`. */
