@@ -7,7 +7,8 @@ talks straight to Phantom (Suneiro Cloud) over HTTPS. There is no Rust core and
 no local process behind it.
 
 ```sh
-pnpm --filter desktop build --mode web    # static SPA in apps/desktop/dist-web/
+pnpm --filter desktop build:web:production  # app.suneiro.com build, endpoint https://api.cloud.suneiro.com
+pnpm --filter desktop build --mode web    # static SPA in apps/desktop/dist-web/ (endpoint falls back to https://cloud.suneiro.com)
 pnpm --filter desktop dev:web             # http://localhost:1421 (needs a Phantom that allows this origin)
 VITE_SUNEIRO_CLOUD_ENDPOINT=https://phantom.example pnpm --filter desktop build --mode web
 ```
@@ -129,13 +130,14 @@ credential check still goes through Ploy Auth (Phantom `docs/WEB-CLIENTS.md`).
    kept across the redirect, in `sessionStorage`, and are deleted on return.
 2. Phantom's hosted page signs in with Ploy Auth and redirects back with a
    short-lived code bound to the challenge, client and redirect URI. The code
-   expires after 60 s but is not single-use: Phantom keeps no server-side code
-   state, so it can be redeemed again within that window. Redeeming it also
-   needs the PKCE verifier, which never leaves this tab.
+   expires after 60 s and is strictly single-use: Phantom records each redeemed
+   code in `phantom_web_auth_codes`, so a replay gets `invalid_grant` (Phantom
+   `docs/WEB-CLIENTS.md`). Redeeming it also needs the PKCE verifier, which
+   never leaves this tab.
 3. The app posts the code and verifier to `tokenPath` (credentialed CORS).
    Phantom returns the access token in the body and sets the refresh token as an
    `HttpOnly; Secure; SameSite=Strict` cookie. `app.suneiro.com` and
-   `cloud.suneiro.com` are the same site, so the cookie is sent to Phantom and
+   `api.cloud.suneiro.com` are the same site, so the cookie is sent to Phantom and
    never readable by script.
 4. Reloads and expiring tokens call `refreshPath`, and sign-out calls
    `signOutPath`, both with an `X-Phantom-Web: 1` header that forces a CORS
@@ -146,7 +148,7 @@ per-device conveniences: the theme and the dismissed desktop banner. For
 development, *Use a tenant API key* keeps a Phantom key in memory for the tab.
 
 The server side (CORS allowlist, web client, cookie refresh) is in the Phantom
-repository, `feat/web-cors-auth`.
+repository (merged as phantom #9, `27a6d81`).
 
 ## What is reused
 
@@ -205,27 +207,57 @@ features are reported as unavailable so the UI hides them:
 
 ## Deploy (static hosting on Ploy as app.suneiro.com)
 
-Do not deploy production from this document; it describes the setup.
+Do not deploy production from this document without approval; it describes the
+setup and the exact commands.
 
 1. Phantom: set the web origin allowlist to `https://app.suneiro.com`, register
    the web client with redirect URI `https://app.suneiro.com/`, and configure
    the cookie-sealing key (see Phantom `docs/WEB-CLIENTS.md`). Without an
    allowlisted origin Phantom sends no CORS headers and the browser refuses
    every call.
-2. Build: `VITE_SUNEIRO_CLOUD_ENDPOINT=https://cloud.suneiro.com pnpm --filter desktop build --mode web`.
-3. Ploy static project (same shape as Ploy's `examples/nextstatic1`), e.g. a
-   `ploy.yaml` in a deploy directory:
-
-   ```yaml
-   kind: static
-   build: pnpm install --frozen-lockfile && pnpm --filter desktop build --mode web
-   out: apps/desktop/dist-web
-   ```
+2. Build: `pnpm --filter desktop build:web:production`. It pins
+   `VITE_SUNEIRO_CLOUD_ENDPOINT=https://api.cloud.suneiro.com`; without the
+   variable `lib/web/boot.ts` falls back to `https://cloud.suneiro.com`.
+3. Ploy static project `00028nRbNyoReJDwSkqH`, configured by the committed root
+   [`ploy.yaml`](../ploy.yaml) (`kind: static`, `base: apps/desktop`,
+   `build: pnpm build:web:production`, `out: dist-web`). Ploy installs from the
+   repository root (root `pnpm-workspace.yaml` and `pnpm-lock.yaml`, no lockfile
+   in `apps/desktop`) and runs the build in `base`; `out` is relative to
+   `base`. Endpoint changes go through that script, not project env vars.
 
    The app only uses `/` (sign-in returns to `/?code=…&state=…`), so no SPA
    rewrites are needed.
-4. Serve with `Content-Security-Policy: default-src 'self'; connect-src 'self' https://cloud.suneiro.com https://api.github.com; img-src 'self' data: https:; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'`
-   and `Referrer-Policy: no-referrer`.
+4. Headers: Ploy static hosting cannot send custom response headers, so web
+   builds inject `<meta>` tags instead (`webCspPlugin` in `vite.config.ts`):
+   `Content-Security-Policy: default-src 'self'; script-src 'self'; connect-src 'self' <endpoint origin> https://api.github.com; img-src 'self' data: blob: https:; style-src 'self' 'unsafe-inline'; font-src 'self' data:; object-src 'none'; base-uri 'self'; form-action 'self'`
+   and `referrer: no-referrer`. `connect-src` follows
+   `VITE_SUNEIRO_CLOUD_ENDPOINT` (`https://api.cloud.suneiro.com` for
+   production). A meta CSP cannot express `frame-ancestors`, so the static app
+   has no clickjacking header; the sign-in form lives on Phantom's origin,
+   which sends `frame-ancestors 'none'`.
+
+### Deploying app.suneiro.com
+
+From a clean `origin/main` (after the change is merged), in a worktree:
+
+```sh
+cd ~/projects/suneiro/suneiro-app
+git fetch https://github.com/steebchen/suneiro.git main:refs/remotes/origin/main
+git worktree add --no-track -b deploy/web .worktrees/web-deploy origin/main
+cd .worktrees/web-deploy
+# local pre-check: the same build Ploy runs
+pnpm install --frozen-lockfile && pnpm --filter desktop build:web:production
+grep -l 'api.cloud.suneiro.com' apps/desktop/dist-web/assets/*.js                 # must match
+grep -oh '[a-z.]*cloud\.suneiro\.com' apps/desktop/dist-web/assets/*.js | sort -u  # only api.cloud.suneiro.com
+# preview: a non-default remote branch builds a preview deployment, not the custom domain
+ploy push deploy/web --project 00028nRbNyoReJDwSkqH --remote-branch preview --ttl 10m
+# production, once the preview built and loads
+ploy push deploy/web --project 00028nRbNyoReJDwSkqH --remote-branch main --ttl 10m
+cd ../.. && git worktree remove .worktrees/web-deploy && git branch -D deploy/web
+```
+
+Each deploy is a fast-forward of the Ploy repository's `main` from the new
+`origin/main`; never use `--force`.
 
 ## Tests
 

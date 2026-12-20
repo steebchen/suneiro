@@ -8,6 +8,7 @@
     "build": "vite build",
     "dev:web": "vite --mode web",
     "build:web": "vite build --mode web",
+    "build:web:production": "VITE_SUNEIRO_CLOUD_ENDPOINT=https://api.cloud.suneiro.com vite build --mode web",
     "build:release": "vite build --sourcemap && node ../../scripts/posthog-symbols.mjs sourcemaps dist",
     "typecheck": "tsc --noEmit",
     "test": "tsx --test tests/*.test.mjs src/dev/*.test.mjs",

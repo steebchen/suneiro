@@ -107,6 +107,7 @@ pnpm build                                 # Suneiro.app + .dmg
 pnpm bump 0.2.0                            # set the version everywhere; then tag v0.2.0 to release (docs/RELEASING.md)
 pnpm --filter desktop dev                  # UI only; open http://localhost:1420 (uses dev/mock.ts)
 pnpm --filter desktop build --mode web     # web app (cloud tasks only) in apps/desktop/dist-web (docs/WEB.md)
+pnpm --filter desktop build:web:production # app.suneiro.com build (api.cloud.suneiro.com); root ploy.yaml deploys it (docs/WEB.md)
 cargo run -p suneiro-core --example detect  # what agent CLIs/logins Suneiro sees
 cargo run -p suneiro-core --example claude_smoke -- --check  # read-only Claude/Node/npx diagnostics; --catalog checks actual ACP startup; --run opts into billed fixture turns (docs/claude.md)
 cargo run -p suneiro-core --example e2e -- <repo> claude   # real end-to-end run
