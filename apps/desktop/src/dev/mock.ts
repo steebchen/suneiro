@@ -69,16 +69,18 @@ let updateListener = 0;
 const mockUpdateEvent = () => callbacks.get(updateListener)?.({ event: "update", id: 0, payload: updateStatus });
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
-const repos = [
+// `?fresh` starts like a first launch: no repositories, workspaces or chats.
+const fresh = new URLSearchParams(location.search).has("fresh");
+const repos = fresh ? [] : [
   { id: "r1", name: "acme-web", path: "/Users/dev/acme-web", defaultBranch: "main" },
   { id: "r2", name: "acme-api", path: "/Users/dev/acme-api", defaultBranch: "main" },
   { id: "r3", name: "docs", path: "/Users/dev/docs", defaultBranch: "main" },
 ];
-const workspaces = [
+const workspaces: any[] = fresh ? [] : [
   { id: "w1", repoId: "r1", name: "tokyo", branch: "suneiro/tokyo", baseBranch: "main", path: "/Users/dev/suneiro/workspaces/acme-web/tokyo", status: "ready", createdAt: Date.now() - 3 * 3600e3, title: "Add API rate limiting", archivedAt: null, unread: false },
   { id: "w2", repoId: "r1", name: "lisbon", branch: "suneiro/lisbon", baseBranch: "main", path: "/Users/dev/suneiro/workspaces/acme-web/lisbon", status: "ready", createdAt: Date.now() - 26 * 3600e3, title: "", archivedAt: null, unread: false },
 ];
-const archived: any[] = [
+const archived: any[] = fresh ? [] : [
   { id: "w9", repoId: "r1", name: "oslo", branch: "suneiro/oslo", baseBranch: "main", path: "/tmp/oslo", status: "archived", createdAt: Date.now() - 9 * 86400e3, title: "Migrate to Postgres 17", archivedAt: Date.now() - 2 * 86400e3 },
 ];
 const conductorWorkspaces: { key: string; repoName: string; repoPath: string; path: string; name: string; branch: string; baseBranch: string | null; title: string; lastActivity: number | null; archivedInConductor: boolean; chats: number; imported: string | null }[] = [
@@ -101,7 +103,7 @@ const conductorWorkspaces: { key: string; repoName: string; repoPath: string; pa
   chats: chats as number,
   imported: null,
 }));
-const sessions: Record<string, any[]> = {
+const sessions: Record<string, any[]> = fresh ? {} : {
   w1: [
     { id: "s1", workspaceId: "w1", agentId: "claude", acpSessionId: "a1", parentSessionId: null, title: "Add rate limiting to the API", createdAt: 1 },
     ...(new URLSearchParams(location.search).has("hierarchy") ? [
