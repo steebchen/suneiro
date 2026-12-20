@@ -41,7 +41,7 @@ const TREE: Record<string, { name: string; type: "file" | "directory" }[]> = {
   src: [{ name: "hello.ts", type: "file" }, { name: "hello.test.ts", type: "file" }, { name: "index.ts", type: "file" }],
 };
 
-export function fakePhantom(options: { endpoint?: string; agents?: any[]; features?: Record<string, boolean>; nativeOwner?: boolean; scopes?: string[]; plan?: Record<string, unknown>; launchFails?: (body: any) => boolean } = {}) {
+export function fakePhantom(options: { endpoint?: string; agents?: any[]; features?: Record<string, boolean>; nativeOwner?: boolean; scopes?: string[]; plan?: Record<string, unknown>; listFiles?: string[]; launch?: (body: any) => "bad-commit" | "uncertain-then-runs" | "runs-then-stops" | "allocation-expired" | undefined } = {}) {
   const endpoint = options.endpoint ?? "https://phantom.test";
   const requests: Recorded[] = [];
   const tasks = new Map<string, Task>();
@@ -124,13 +124,28 @@ export function fakePhantom(options: { endpoint?: string; agents?: any[]; featur
         const task: Task = { id: uuid(), ...(body.parentTaskId ? { parentTaskId: body.parentTaskId } : {}), source: body.source, agent: body.agent, status: "queued", lastSeq: 0, createdAt: now(), updatedAt: now(), turns: [{ id: "t", prompt: body.prompt }], pendingRequests: [], configOptions: [], runtimeCapabilities: { images: true, steering: false }, events: [] };
         tasks.set(task.id, task);
         push(task, "user_message", { text: body.prompt, attachments: (body.attachments ?? []).map((a: any, i: number) => ({ id: `0b6e4a52-3f7c-4f0e-9a51-${String(i).padStart(12, "0")}`, name: a.name, mimeType: a.mimeType })) }, "t");
-        if (options.launchFails?.(body)) {
-            // As Phantom's reconciler does when the source grant cannot check out the pinned commit.
+        // Launch paths of Phantom's reconciler: an uncertain launch it later finds running, one
+        // whose runner never came up (as when the grant cannot check out the pinned commit), a
+        // task that ran and then stopped, and an execution allocation that expired before it ran.
+        const launch = options.launch?.(body);
+        if (launch) {
           push(task, "status", { status: "provisioning" });
+          task.status = "provisioning";
+        }
+        if (launch === "bad-commit" || launch === "uncertain-then-runs")
           push(task, "error", { code: "launch_uncertain", message: "Launch acknowledgement uncertain; reconciliation will inspect, never blindly resend a prompt" });
+        if (launch === "bad-commit") {
           push(task, "status", { status: "interrupted" });
           task.status = "interrupted";
+        } else if (launch === "allocation-expired") {
+          push(task, "status", { status: "interrupted", availabilityReason: "execution_allocation_expired" });
+          task.status = "interrupted";
+          (task as any).availabilityReason = "execution_allocation_expired";
         } else respond(task, `Done: ${body.prompt}`);
+        if (launch === "runs-then-stops") {
+          push(task, "status", { status: "interrupted" });
+          task.status = "interrupted";
+        }
         return json({ task: publicTask(task), commandId: uuid() }, 202);
       }
     }
@@ -195,7 +210,7 @@ export function fakePhantom(options: { endpoint?: string; agents?: any[]; featur
       case "review":
         return { ...bound, files: [{ path: "src/hello.ts", status: "M", additions: 2, deletions: 1 }, { path: "src/hello.test.ts", status: "?", additions: 3, deletions: 0 }], diff: FAKE_DIFF };
       case "list":
-        return { ...bound, files: ["README.md", "package.json", "src/hello.test.ts", "src/hello.ts", "src/index.ts"] };
+        return { ...bound, files: options.listFiles ?? ["README.md", "package.json", "src/hello.test.ts", "src/hello.ts", "src/index.ts"] };
       case "commit":
         task.head = "d".repeat(40);
         return { ...bound, commit: task.head };

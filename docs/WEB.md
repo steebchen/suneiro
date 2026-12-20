@@ -72,9 +72,11 @@ These are served by Phantom exactly as for the desktop (`cloud/workspace.rs`,
   (`PrivateTaskDialog`). Phantom checks that commit only when it launches the
   task (with its scoped grant), not when the task is created: a well-formed but
   wrong SHA is accepted, counts against the plan and then fails at launch. The
-  web app then replaces the generic error with "could not start this task from
-  commit … check the SHA, archive this task and start a new one"
-  (`explainLaunchFailure`).
+  chat always shows the cloud's own error unchanged. Only when a private task
+  has ended without ever running, and the cloud named no other cause (such as
+  an expired allocation), a separate hint below it asks to check that the
+  commit is in the repository (`launchHint`). A task that may still start
+  (`launch_uncertain`, provisioning) gets no hint.
 - **More chats per task**: *New related chat* creates a child or sibling cloud
   task from a frozen `source_snapshot` of the source task's committed HEAD
   (`parentTaskId` + `sourceSnapshotId`), up to four levels. After a reload,

@@ -49,18 +49,46 @@ test("changes: the review lists changed files with stats, diffs split per file, 
   }
 });
 
-test("the @-mention index holds its cap even when one listing is huge", async () => {
-  const huge = Array.from({ length: 20001 }, (_, i) => ({ name: `f${i}.ts`, path: `f${i}.ts`, type: "file" }));
+// MAX_INDEX_FILES in phantomTransport.ts; the two reviewed files of the fake are src/hello.ts and src/hello.test.ts.
+const CAP = 5000;
+const REVIEWED = ["src/hello.test.ts", "src/hello.ts"];
+
+test("@-mentions, live listing: reading stops at the cap instead of walking a huge directory", async () => {
+  // Each entry counts when the transport looks at it, so walking past the cap is visible even
+  // though the final cap would hide it in the result.
+  const touched = new Set();
+  const entry = (i) => ({ get path() { touched.add(i); return `f${i}.ts`; }, name: `f${i}.ts`, type: "file" });
+  let reads = 0;
   const env = await signedIn(undefined, fakeResolver, (fetch) => async (input, init) => {
-    if (new URL(String(input)).pathname.endsWith("/files")) return Response.json({ files: [...huge, { name: "src", path: "src", type: "directory" }] });
-    return fetch(input, init);
+    if (!new URL(String(input)).pathname.endsWith("/files")) return fetch(input, init);
+    reads++;
+    const files = Array.from({ length: 20001 }, (_, i) => entry(i));
+    files.push({ name: "src", path: "src", type: "directory" });
+    return { ok: true, status: 200, json: async () => ({ files }) };
   });
   try {
     const { ws } = await startedTask(env);
     await env.t.invoke("cloud_workspace_state", { workspaceId: ws.id });
     const files = await env.t.invoke("list_files", { workspaceId: ws.id });
-    assert.equal(files.length, 5000, "never more than MAX_INDEX_FILES paths");
-    assert.ok(files.includes("src/hello.ts") && files.includes("src/hello.test.ts"), "reviewed files are always offered");
+    assert.equal(files.length, CAP);
+    assert.ok(touched.size <= CAP - REVIEWED.length, `looked at ${touched.size} entries of a 20001-entry listing`);
+    assert.equal(reads, 1, "no further directory is read once the cap is reached");
+    for (const path of REVIEWED) assert.ok(files.includes(path), "room is kept for the reviewed files");
+  } finally {
+    env.t.close();
+  }
+});
+
+test("@-mentions, recorded listing: a huge list result is capped and the reviewed files are kept first", async () => {
+  const env = await signedIn({ listFiles: Array.from({ length: 20001 }, (_, i) => `a${String(i).padStart(5, "0")}.ts`) });
+  try {
+    const { ws } = await startedTask(env);
+    await env.t.invoke("cloud_workspace_state", { workspaceId: ws.id });
+    await env.t.invoke("cloud_workspace_operation", { workspaceId: ws.id, request: { operation: "list" } });
+    const files = await env.t.invoke("list_files", { workspaceId: ws.id });
+    assert.equal(files.length, CAP, "never more than MAX_INDEX_FILES paths, however long the recorded list is");
+    for (const path of REVIEWED) assert.ok(files.includes(path), `${path}: reviewed files come before listed ones`);
+    assert.ok(!files.includes("a04998.ts"), "the listed files fill only what the reviewed files leave");
   } finally {
     env.t.close();
   }
@@ -237,22 +265,42 @@ test("private repositories: browser consent through the cloud broker, explicit s
   }
 });
 
-test("a private task whose pasted commit fails at launch explains what to do", async () => {
-  const wrong = "e".repeat(40);
-  const env = await signedIn({ launchFails: (body) => body.source.revision === wrong });
+test("launch errors: the cloud's message is never replaced; a commit hint only for a private task that ended without running", async () => {
+  let next;
+  const env = await signedIn({ launch: () => next });
+  const HINT = /\n\nHint: this task ended before it ever ran\./;
+  const run = async (scenario, repoId, revision) => {
+    next = scenario;
+    const { session } = await startedTask(env, repoId, revision ? { revision } : {});
+    // Replayed cloud events arrive wrapped in `cloudEvent`; snapshot states arrive bare.
+    const live = env.events.map((e) => (e.type === "cloudEvent" ? e.event : e)).filter((e) => e.type === "sessionState" && e.sessionId === session.id && e.state === "error").map((e) => e.error);
+    const history = (await env.t.invoke("session_events", { sessionId: session.id })).filter((e) => e.type === "sessionState" && e.state === "error").map((e) => e.error);
+    for (const error of [...live, ...history]) {
+      assert.doesNotMatch(error, /archive|could not start/i, `${scenario}: never tells anyone to archive or relabels the cloud's error`);
+      assert.match(error.split("\n\nHint:")[0], /^Cloud (execution|task)/, `${scenario}: the cloud's own message comes first, unchanged`);
+    }
+    assert.ok(!history.some((e) => HINT.test(e)), "history keeps exactly what the cloud said");
+    return live;
+  };
   try {
     env.phantom.repositories.push({ ...PRIVATE_REPO });
     await env.t.invoke("cloud_refresh");
-    const { ws, session } = await startedTask(env, PRIVATE_REPO.id, { revision: wrong });
-    const errors = env.events.filter((e) => e.type === "sessionState" && e.sessionId === session.id && e.state === "error").map((e) => e.error);
-    assert.ok(errors.length > 0, "the failed launch reaches the chat");
-    for (const error of errors) assert.match(error, /could not start this task from commit eeeeeeeeeeee of octo\/secret.*archive this task and start a new one/);
-    const history = await env.t.invoke("session_events", { sessionId: session.id });
-    assert.ok(history.some((e) => e.type === "sessionState" && /could not start this task from commit/.test(e.error ?? "")), "replayed history explains it too");
-    assert.equal(ws.repoId, PRIVATE_REPO.id);
-    // A task that ran is never relabelled as a launch failure.
-    const ok = await startedTask(env, PRIVATE_REPO.id, { revision: "a".repeat(40) });
-    assert.ok(!env.events.some((e) => e.type === "sessionState" && e.sessionId === ok.session.id && /could not start/.test(e.error ?? "")));
+    const bad = await run("bad-commit", PRIVATE_REPO.id, "e".repeat(40));
+    assert.ok(bad.some((e) => e.startsWith("Cloud task interrupted; no prompt was replayed") && HINT.test(e) && /check that eeeeeeeeeeee is a commit in octo\/secret\.$/.test(e)), "a private task that ended without running gets the hint below the cloud's message");
+    assert.ok(bad.includes("Cloud execution reported an error; reconnect to reconcile server state"), "launch_uncertain itself is shown as the cloud reported it, without a hint");
+
+    const recovered = await run("uncertain-then-runs", PRIVATE_REPO.id, "b".repeat(40));
+    assert.deepEqual(recovered, ["Cloud execution reported an error; reconnect to reconcile server state"], "launch_uncertain, then the task ran: no hint");
+
+    const ranThenStopped = await run("runs-then-stops", PRIVATE_REPO.id, "c".repeat(40));
+    assert.ok(ranThenStopped.length > 0, "the stop reaches the chat");
+    assert.ok(!ranThenStopped.some((e) => HINT.test(e)), "a task that ran is never blamed on its commit");
+
+    const expired = await run("allocation-expired", PRIVATE_REPO.id, "d".repeat(40));
+    assert.ok(expired.length > 0 && expired.every((e) => /allocation has expired/.test(e) && !HINT.test(e)), "a cause the cloud names is shown alone");
+
+    const publicTask = await run("bad-commit", FAKE_REPO.id);
+    assert.ok(publicTask.length > 0 && !publicTask.some((e) => HINT.test(e)), "public sources are checked at creation: no hint");
   } finally {
     env.t.close();
   }
