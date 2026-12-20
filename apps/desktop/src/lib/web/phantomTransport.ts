@@ -1,5 +1,5 @@
 import type { AgentDef, CloudAccount, CoreEvent, Repo, Session, Settings, Workspace, Branch, OpenPr, PrivateRefs } from "../api";
-import { EventLog, SOURCE_REVISION_UNAVAILABLE, allocationMessage, snapshotEvents, type RemoteEvent, type TaskSnapshot } from "../phantomEvents";
+import { EventLog, snapshotEvents, type RemoteEvent, type TaskSnapshot } from "../phantomEvents";
 import { UnsupportedCommand, type Transport } from "../transport";
 import { checkWorkspaceRequest, filePatch, FORK_PR_REFUSED, reviewFiles, safeRelativePath, stripInvisible, validBranch, validContentHash, validPrUrl, validSha, validUuid, checkConsentUrl, consentPermissions, trustedBrokerOrigin } from "./cloudOps";
 import { canonicalUrl, githubResolver, parseGitHubRepo, type RevisionResolver } from "./github";
@@ -49,8 +49,6 @@ type Link = {
   /** Related task: the source task and its frozen committed snapshot, sent when the task is created. */
   parentTaskId: string | null;
   sourceSnapshotId: string | null;
-  /** The runner reported a running turn at least once (so a later error is not a launch failure). */
-  launched: boolean;
 };
 
 type Attachment = { mimeType: string; data: string };
@@ -70,8 +68,6 @@ const MAX_REF_PAGES = 3;
 /** "Load more" reads up to the cloud's own bound. */
 const MAX_REF_PAGES_LIMIT = 10;
 const REF_CACHE_MS = 60_000;
-/** Phantom task statuses that mean the agent ran. */
-const RAN_STATUSES = new Set(["running", "waiting_for_input", "idle"]);
 type CloudRepo = Repo & { url: string; permissions: string[] };
 
 const AGENT_NAMES: Record<string, string> = { claude: "Claude Code", codex: "Codex", opencode: "OpenCode" };
@@ -534,7 +530,7 @@ export class PhantomWebTransport implements Transport {
   }
 
   private newLink(workspace: Workspace, session: Session, taskId: string | null, repositoryId: string, revision: string, plan: boolean, related: { parentTaskId?: string | null; sourceSnapshotId?: string | null } = {}): Link {
-    return { workspace, session, taskId, repositoryId, revision, plan, log: null, history: [], snapshot: null, stream: null, sync: null, uncertain: false, results: new Map(), control: false, parentTaskId: related.parentTaskId ?? null, sourceSnapshotId: related.sourceSnapshotId ?? null, launched: false };
+    return { workspace, session, taskId, repositoryId, revision, plan, log: null, history: [], snapshot: null, stream: null, sync: null, uncertain: false, results: new Map(), control: false, parentTaskId: related.parentTaskId ?? null, sourceSnapshotId: related.sourceSnapshotId ?? null };
   }
 
   private async workspaces() {
@@ -643,7 +639,6 @@ export class PhantomWebTransport implements Transport {
 
   private publish(link: Link, events: CoreEvent[]) {
     if (!events.length) return;
-    events = this.launchHint(link, events);
     link.history.push(...events);
     this.emit(...events.map((event) => ({ type: "cloudEvent", sessionId: link.session.id, seq: event.cloudSeq!, event }) as CoreEvent));
   }
@@ -676,7 +671,7 @@ export class PhantomWebTransport implements Transport {
     const previous = link.snapshot;
     link.snapshot = snapshot;
     const status = snapshot.task?.status === ARCHIVED ? ARCHIVED : "ready";
-    const events = this.launchHint(link, snapshotEvents(link.session.id, snapshot, previous, caps.features ?? {}), snapshot.task);
+    const events = snapshotEvents(link.session.id, snapshot, previous, caps.features ?? {});
     if (link.workspace.status !== status) {
       link.workspace = { ...link.workspace, status, archivedAt: status === ARCHIVED ? Date.now() : null };
       events.unshift({ type: "workspaceStatus", workspaceId: link.workspace.id, status });
@@ -1121,26 +1116,6 @@ export class PhantomWebTransport implements Transport {
         this.links.set(id, this.newLink(workspace, session, null, source.repositoryId, revision, source.plan, { parentTaskId, sourceSnapshotId }));
         this.emit({ type: "workspaceAdded", workspace: { ...workspace } }, { type: "sessionAdded", session: { ...session } });
         return { ...workspace };
-      }
-
-      /**
-       * The cloud's own error is always shown unchanged. A private-repository task's start
-       * commit is checked only when the task launches, so when such a task has ended (a
-       * terminal status; only those make a snapshot's state an error) without ever running, one separate hint about the commit is added
-       * below the cloud's message. A task that may still start (`launch_uncertain`,
-       * provisioning, cancelling) or that stopped for a reason the cloud names (an expired
-       * allocation) gets no hint, and nothing tells anyone to archive a task.
-       */
-      private launchHint(link: Link, events: CoreEvent[], task?: { status?: unknown; availabilityReason?: unknown }): CoreEvent[] {
-        const status = task?.status;
-        if (events.some((event) => event.type === "sessionUpdate" || event.type === "turnEnd") || (typeof status === "string" && RAN_STATUSES.has(status))) link.launched = true;
-        const repo = this.repos.get(link.workspace.repoId);
-        // A cause the cloud names itself (an expired allocation, or `source_revision_unavailable`
-        // from a server that checks the commit at launch) needs no guess about the commit.
-        const named = [...link.history, ...events].some((event) => event.type === "sessionState" && event.error === SOURCE_REVISION_UNAVAILABLE);
-        if (link.launched || repo?.visibility !== "private" || typeof status !== "string" || allocationMessage(task?.availabilityReason) || named) return events;
-        const hint = `Hint: this task ended before it ever ran. Suneiro Cloud checks a private repository's start commit only when the task launches, so check that ${link.revision.slice(0, 12)} is a commit in ${repo.name}.`;
-        return events.map((event) => (event.type === "sessionState" && event.state === "error" && event.error ? { ...event, error: `${event.error}\n\n${hint}` } : event));
       }
 
       // ---- Branches and pull requests of private repositories (the cloud's ref lookup) ----

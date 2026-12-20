@@ -162,31 +162,35 @@ export function fakePhantom(options: { endpoint?: string; agents?: any[]; featur
         const task: Task = { id: uuid(), ...(body.parentTaskId ? { parentTaskId: body.parentTaskId } : {}), source: body.source, agent: body.agent, status: "queued", lastSeq: 0, createdAt: now(), updatedAt: now(), turns: [{ id: "t", prompt: body.prompt }], pendingRequests: [], configOptions: [], runtimeCapabilities: { images: true, steering: false }, events: [] };
         tasks.set(task.id, task);
         push(task, "user_message", { text: body.prompt, attachments: (body.attachments ?? []).map((a: any, i: number) => ({ id: `0b6e4a52-3f7c-4f0e-9a51-${String(i).padStart(12, "0")}`, name: a.name, mimeType: a.mimeType })) }, "t");
-        // Launch paths of Phantom's reconciler: an uncertain launch it later finds running, one
-        // whose runner never came up (as when the grant cannot check out the pinned commit), a
-        // task that ran and then stopped, and an execution allocation that expired before it ran.
+        // Launch paths of Phantom's reconciler, with the events it actually sends:
+        // `interrupt()` while the first turn is open is an `interrupted` event on that turn
+        // (no status event); once no turn is open it is `error` `resume_unavailable`.
+        // - bad-commit: the runner never came up and no cause is named (Phantom before #16)
+        // - revision-missing: the launch names the cause, `source_revision_unavailable`
+        // - uncertain-then-runs: `launch_uncertain`, then the task runs
+        // - runs-then-stops: the task ran a turn, then its runner stopped
+        // - allocation-expired: the execution allocation ended before the agent ran
         const launch = options.launch?.(body);
+        const interruptTurn = (message: string) => {
+          push(task, "interrupted", { message }, "t");
+          task.status = "interrupted";
+        };
         if (launch) {
           push(task, "status", { status: "provisioning" });
           task.status = "provisioning";
         }
         if (launch === "bad-commit" || launch === "uncertain-then-runs")
           push(task, "error", { code: "launch_uncertain", message: "Launch acknowledgement uncertain; reconciliation will inspect, never blindly resend a prompt" });
-        if (launch === "bad-commit") {
-          push(task, "status", { status: "interrupted" });
-          task.status = "interrupted";
-        } else if (launch === "revision-missing") {
-          // A Phantom that reports the cause: the bootstrap found no such commit.
+        if (launch === "bad-commit") interruptTurn("Runner stopped or launch could not be established; no prompt replay");
+        else if (launch === "revision-missing") {
           push(task, "error", { code: "source_revision_unavailable", message: "The task's start commit is not in the repository; nothing was started" });
-          push(task, "status", { status: "interrupted" });
-          task.status = "interrupted";
+          interruptTurn("The task's start commit is not in the repository; nothing was started");
         } else if (launch === "allocation-expired") {
-          push(task, "status", { status: "interrupted", availabilityReason: "execution_allocation_expired" });
-          task.status = "interrupted";
           (task as any).availabilityReason = "execution_allocation_expired";
+          interruptTurn("Execution allocation expired");
         } else respond(task, `Done: ${body.prompt}`);
         if (launch === "runs-then-stops") {
-          push(task, "status", { status: "interrupted" });
+          push(task, "error", { code: "resume_unavailable", message: "Runner lease expired" });
           task.status = "interrupted";
         }
         return json({ task: publicTask(task), commandId: uuid() }, 202);
