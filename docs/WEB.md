@@ -72,10 +72,16 @@ These are served by Phantom exactly as for the desktop (`cloud/workspace.rs`,
   (`PrivateTaskDialog`). Phantom checks that commit only when it launches the
   task (with its scoped grant), not when the task is created: a well-formed but
   wrong SHA is accepted, counts against the plan and then fails at launch. The
-  chat shows the cloud's own errors unchanged and adds no guesses. Phantom names
-  a missing start commit with error code `source_revision_unavailable`
-  (steebchen/phantom#16), shown as "its start commit is not in the repository"
-  (`SOURCE_REVISION_UNAVAILABLE` in `phantomEvents.ts` / `cloud/cache.rs`).
+  chat never shows Phantom's own error text: every cloud `error` event becomes a
+  fixed Suneiro message (`phantomEvents.ts` / `cloud/cache.rs`), and nothing is
+  guessed from the event sequence. A Phantom that does not name the cause shows
+  "Cloud execution reported an error; reconnect to reconcile server state", then
+  "Cloud task interrupted; no prompt was replayed". A Phantom that names it
+  (error code `source_revision_unavailable`, steebchen/phantom#16) shows
+  "Suneiro Cloud could not start this task: its start commit is not in the
+  repository. Nothing was started; start a new task from a branch or another
+  commit." (`SOURCE_REVISION_UNAVAILABLE`), then "Cloud task interrupted; no
+  prompt was replayed".
 - **More chats per task**: *New related chat* creates a child or sibling cloud
   task from a frozen `source_snapshot` of the source task's committed HEAD
   (`parentTaskId` + `sourceSnapshotId`), up to four levels. After a reload,
