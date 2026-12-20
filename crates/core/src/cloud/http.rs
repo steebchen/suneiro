@@ -66,6 +66,7 @@ pub(super) const ADMISSION_REJECTIONS: &[&str] = &[
     "concurrency_limit",
     "admission_paused",
     "cloud_invite_required",
+    "email_verification_required",
     "plan_required",
 ];
 
@@ -75,7 +76,11 @@ fn admission_message(code: &str) -> Option<&'static str> {
         "daily_limit" => "You reached today's cloud task limit",
         "concurrency_limit" => "Another cloud task is still running; wait for it to finish",
         "admission_paused" => "New cloud tasks are paused",
-        "cloud_invite_required" => "Cloud tasks need an invitation for your verified email",
+        // Only deployments still in invite mode send this; sign-up is open behind the plan gate.
+        "cloud_invite_required" => "Suneiro Cloud access is not open for this account yet",
+        "email_verification_required" => {
+            "Verify your email address (check your inbox for the Ploy link), then sign in again"
+        }
         // The UI matches "(Phantom plan_required, " to show the plan paywall.
         "plan_required" => "Suneiro Cloud needs an active plan; choose one to run cloud tasks",
         _ => return None,
