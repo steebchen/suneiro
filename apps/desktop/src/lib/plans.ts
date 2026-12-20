@@ -95,6 +95,11 @@ export type CurrentPlan =
     }
   | { status: "unknown"; plansUrl: string };
 
+/** True when a cloud error says Suneiro Cloud isn't open for this account yet. */
+export function isInviteRequired(error: unknown): boolean {
+  return String(error ?? "").includes("(Phantom cloud_invite_required, ");
+}
+
 /** True when a cloud error is Phantom's paid-plan refusal. */
 export function isPlanRequired(error: unknown): boolean {
   return String(error ?? "").includes("(Phantom plan_required, ");
@@ -206,6 +211,8 @@ interface PlanState {
   current: CurrentPlan | null;
   /** Set when Phantom refused work with plan_required; drives the Cloud settings paywall. */
   required: boolean;
+  /** Set when Phantom refused work with cloud_invite_required (Cloud isn't open for this account yet). */
+  inviteRequired: boolean;
   /** Whether capabilities were read; separates "still loading" from "Phantom advertises no plan". */
   load: PlanLoad;
   /** Reason of the last plan_limit_reached refusal (which limit, when it resets); drives the upgrade prompt. */
@@ -215,12 +222,19 @@ interface PlanState {
   /** `seq` when the current capabilities read started, and when `limitReached` was noted. */
   loadSeq: number;
   limitSeq: number;
-  startLoading(): void;
-  setFromCapabilities(value: unknown): void;
+  /** Bumped by `reset` (sign-out, another account): a read or refusal from the previous account is dropped. */
+  epoch: number;
+  /** A capabilities read begins and shows as loading; returns the epoch to pass with its result. */
+  startLoading(): number;
+  /** `epoch`: the plan store's `epoch` when the read started; a result for an earlier account is ignored. */
+  setFromCapabilities(value: unknown, epoch?: number): void;
   /** Capabilities read failed: a plan_required refusal still shows the paywall. */
-  loadFailed(error: unknown): void;
-  /** Records a plan_required or plan_limit_reached refusal; false for any other error. */
-  noteError(error: unknown): boolean;
+  loadFailed(error: unknown, epoch?: number): void;
+  /**
+   * Records a plan_required, plan_limit_reached or cloud_invite_required refusal; false for any
+   * other error, or for a refusal to a call started under an earlier `epoch` (another account).
+   */
+  noteError(error: unknown, epoch?: number): boolean;
   reset(): void;
 }
 
@@ -228,13 +242,19 @@ interface PlanState {
 export const usePlanStore = create<PlanState>((set, get) => ({
   current: null,
   required: false,
+  inviteRequired: false,
   load: "idle",
   limitReached: null,
   seq: 0,
   loadSeq: 0,
   limitSeq: 0,
-  startLoading: () => set((s) => ({ load: "loading", seq: s.seq + 1, loadSeq: s.seq + 1 })),
-  setFromCapabilities: (value) => {
+  epoch: 0,
+  startLoading: () => {
+    set((s) => ({ load: "loading", seq: s.seq + 1, loadSeq: s.seq + 1 }));
+    return get().epoch;
+  },
+  setFromCapabilities: (value, epoch) => {
+    if (epoch !== undefined && epoch !== get().epoch) return;
     const current = planFromCapabilities(value);
     const { limitReached, limitSeq, loadSeq } = get();
     // A refusal noted after this read started may be newer than these capabilities.
@@ -246,10 +266,18 @@ export const usePlanStore = create<PlanState>((set, get) => ({
       limitReached: keep ? limitReached : null,
     });
   },
-  loadFailed: (error) => {
+  loadFailed: (error, epoch) => {
+    if (epoch !== undefined && epoch !== get().epoch) return;
     set({ load: get().noteError(error) ? "loaded" : "failed" });
   },
-  noteError: (error) => {
+  noteError: (error, epoch) => {
+    if (epoch !== undefined && epoch !== get().epoch) return false;
+    // An invite refusal lasts until sign-out or another account (`reset`): a later successful
+    // read can't lift it, since Phantom answers capabilities for accounts it still refuses tasks.
+    if (isInviteRequired(error)) {
+      set({ inviteRequired: true });
+      return true;
+    }
     if (isPlanLimitReached(error)) {
       set((s) => ({ limitReached: planLimitReason(error), seq: s.seq + 1, limitSeq: s.seq + 1 }));
       return true;
@@ -258,7 +286,7 @@ export const usePlanStore = create<PlanState>((set, get) => ({
     set({ required: true });
     return true;
   },
-  reset: () => set({ current: null, required: false, load: "idle", limitReached: null }),
+  reset: () => set((s) => ({ current: null, required: false, inviteRequired: false, load: "idle", limitReached: null, epoch: s.epoch + 1 })),
 }));
 /**
  * Whether fresh capabilities still show the limit behind a plan_limit_reached

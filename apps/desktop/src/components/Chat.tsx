@@ -18,7 +18,7 @@ import { isCloudWorkspace, CLOUD_IMAGE_REASON } from "../lib/cloud";
 import { CloudRecoveryNotice } from "./CloudRecoveryNotice";
 import { recoveryBlocksSend } from "../lib/cloudRecovery";
 import { AgentError } from "./AgentError";
-import { PlanLimitNotice, PlanRequiredNotice } from "./Paywall";
+import { CloudAccessPendingNotice, PlanLimitNotice, PlanRequiredNotice } from "./Paywall";
 import { isPlanLimitReached, isPlanRequired } from "../lib/plans";
 import { platform } from "../lib/platform";
 
@@ -959,5 +959,6 @@ function SessionError({ sessionId, text }: { sessionId: string; text: string }) 
   });
   if (cloud && isPlanRequired(text)) return <PlanRequiredNotice />;
   if (cloud && isPlanLimitReached(text)) return <PlanLimitNotice text={text} />;
+  if (cloud && text.includes("(Phantom cloud_invite_required, ")) return <CloudAccessPendingNotice />;
   return <AgentError text={text} agentId={agentId} cloud={cloud} onOpenSettings={() => actions.openSettings(true)} />;
 }

@@ -6,42 +6,59 @@ import { actions, toast, useStore } from "../lib/store";
 import { CloudProviders } from "./CloudProviders";
 import { openCloudBrowser } from "../lib/cloudBrowser";
 import { CloudRepositoryAccess } from "./CloudRepositoryAccess";
-import { CloudPlan } from "./Paywall";
+import { CloudPlan, PlanRequiredHint } from "./Paywall";
+import { canStart, LOCATION_DETAIL, LOCATION_HINT, LOCATION_LABEL, rememberLocation } from "../lib/taskLocation";
+import { usePlanStore } from "../lib/plans";
+import { useCloudReadiness, useTaskLocation } from "../lib/cloudReadiness";
+import type { CloudReadiness } from "../lib/taskLocation";
 
+/**
+ * Where a task runs: Cloud and this Mac as two equal choices, Cloud first. `cloud` says
+ * why Cloud isn't ready (shown under its option, so it stays visible as the other choice).
+ */
 export function TaskLocationPicker({
   value,
   onChange,
   disabled = false,
+  cloud,
 }: {
   value: TaskLocation;
   onChange: (value: TaskLocation) => void;
   disabled?: boolean;
+  cloud?: CloudReadiness;
 }) {
   return (
-    <div
-      role="group"
-      aria-label="Task location"
-      className="inline-flex rounded-md border border-border p-0.5 text-xs"
-    >
+    <div role="radiogroup" aria-label="Where the task runs" className="grid grid-cols-2 gap-2 text-xs">
       {(
         [
-          ["local", "Local", Laptop],
-          ["cloud", "Cloud", Cloud],
+          ["cloud", Cloud],
+          ["local", Laptop],
         ] as const
-      ).map(([id, label, Icon]) => (
+      ).map(([id, Icon]) => (
         <button
           type="button"
+          role="radio"
           key={id}
+          aria-checked={value === id}
           aria-pressed={value === id}
           disabled={disabled}
           onClick={() => onChange(id)}
           className={clsx(
-            "flex items-center gap-1.5 rounded px-2.5 py-1 disabled:opacity-50",
-            value === id ? "bg-hover font-medium" : "text-muted hover:text-fg",
+            "flex items-start gap-2 rounded-lg border px-3 py-2 text-left disabled:opacity-50",
+            value === id ? "border-accent bg-hover" : "border-border hover:bg-hover/60",
           )}
         >
-          <Icon size={12} />
-          {label}
+          <Icon size={14} className={clsx("mt-0.5 shrink-0", value === id ? "text-accent" : "text-muted")} />
+          <span className="min-w-0">
+            <span className="block font-medium text-fg">{LOCATION_LABEL[id]}</span>
+            <span className="block text-muted">{LOCATION_HINT[id]}</span>
+            {id === "cloud" && cloud?.reason && (
+              <span data-testid="cloud-reason" className={clsx("mt-0.5 flex items-center gap-1", cloud.blocked ? "text-warn" : "text-muted")}>
+                {cloud.checking && <Loader2 size={10} className="animate-spin" />}
+                {cloud.reason}
+              </span>
+            )}
+          </span>
         </button>
       ))}
     </div>
@@ -50,33 +67,37 @@ export function TaskLocationPicker({
 
 export function CloudConnectionHint() {
   return (
-    <p className="text-xs text-muted">
-      Sign in to Suneiro Cloud in{" "}
+    <div className="flex flex-wrap items-center gap-2 text-xs text-muted">
+      <span>Sign in to Suneiro Cloud to run this task in Cloud.</span>
       <button
         type="button"
-        className="underline hover:text-fg"
+        className="rounded-md border border-border px-2 py-1 text-fg hover:bg-hover"
         onClick={() => {
           useStore.setState({ newTaskRepo: null, newFromRepo: null });
           actions.openSettings(true);
         }}
       >
-        Cloud settings
-      </button>{" "}
-      to run this task remotely.
-    </p>
+        Sign in or create account
+      </button>
+    </div>
   );
 }
 
 export function NewTaskDialog({
   repoId,
   onClose,
+  initialLocation = null,
 }: {
   repoId: string;
   onClose: () => void;
+  /** Open with this location already chosen; it still can't start where the cloud would refuse. */
+  initialLocation?: TaskLocation | null;
 }) {
   const repo = useStore((s) => s.repos.find((r) => r.id === repoId));
-  const connected = useStore((s) => s.cloudAccount?.connected ?? false);
-  const [location, setLocation] = useState<TaskLocation>("local");
+  const readiness = useCloudReadiness(repoId);
+  // Repository connection controls only when this service offers them; otherwise they are just noise here.
+  const repositoryControls = useStore((s) => s.cloudRepositoryPolicy.connections || s.cloudRepositoryPolicy.publicRegistration);
+  const [location, setLocation, picked] = useTaskLocation(readiness, initialLocation);
   const [busy, setBusy] = useState(false);
   useEffect(() => {
     const key = (e: KeyboardEvent) => {
@@ -85,6 +106,9 @@ export function NewTaskDialog({
     window.addEventListener("keydown", key);
     return () => window.removeEventListener("keydown", key);
   }, [busy, onClose]);
+  const startable = canStart(location, readiness, picked);
+  // Until the check settles, the default could still become Cloud: wait instead of starting somewhere else.
+  const settling = !picked && readiness.checking;
   return (
     <div
       className="fixed inset-0 z-50 flex items-start justify-center bg-black/30 pt-24"
@@ -92,38 +116,28 @@ export function NewTaskDialog({
     >
       <form
         aria-label="New task"
-        className="w-[420px] rounded-xl border border-border bg-elevated p-4 shadow-2xl"
+        className="w-[460px] space-y-3 rounded-xl border border-border bg-elevated p-4 shadow-2xl"
         onMouseDown={(e) => e.stopPropagation()}
         onSubmit={async (e) => {
           e.preventDefault();
-          if (busy || (location === "cloud" && !connected)) return;
+          if (busy || !startable) return;
           setBusy(true);
           try {
+            rememberLocation(location);
             await actions.createWorkspace(repoId, location);
           } finally {
             setBusy(false);
           }
         }}
       >
-        <div className="mb-4 font-medium">
+        <div className="font-medium">
           New task{" "}
           <span className="text-xs font-normal text-muted">{repo?.name}</span>
         </div>
-        <TaskLocationPicker
-          value={location}
-          onChange={setLocation}
-          disabled={busy}
-        />
-        <div className="my-3 text-xs text-muted">
-          {location === "local"
-            ? "A separate git worktree on this computer."
-            : "A separate checkout in a Phantom cloud sandbox."}
-        </div>
-        {location === "cloud" && !connected && <CloudConnectionHint />}
-        {location === "cloud" && connected && (
-          <CloudRepositoryAccess repoId={repoId} />
-        )}
-        <div className="mt-4 flex justify-end gap-2">
+        <TaskLocationPicker value={location} onChange={setLocation} disabled={busy} cloud={readiness} />
+        <p className="text-xs text-muted">{LOCATION_DETAIL[location]}</p>
+        <CloudLocationHints location={location} repoId={repoId} repositoryControls={repositoryControls} />
+        <div className="flex justify-end gap-2 pt-1">
           <button
             type="button"
             disabled={busy}
@@ -134,10 +148,11 @@ export function NewTaskDialog({
           </button>
           <button
             autoFocus
-            disabled={busy || (location === "cloud" && !connected)}
+            disabled={busy || !startable}
             className="flex items-center gap-2 rounded-md bg-accent px-3 py-1.5 text-xs text-accent-fg disabled:opacity-50"
           >
-            {busy && <Loader2 size={12} className="animate-spin" />}Create task
+            {(busy || settling) && <Loader2 size={12} className="animate-spin" />}
+            {location === "cloud" ? "Start in Cloud" : "Start on this Mac"}
           </button>
         </div>
       </form>
@@ -152,10 +167,7 @@ export function CloudSettings() {
   const [key, setKey] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [mode, setMode] = useState<"signIn" | "signUp">("signIn");
-  const [email, setEmail] = useState("");
-  const [password, setPassword] = useState("");
-  const [verifying, setVerifying] = useState<string | null>(null);
+
   useEffect(() => {
     let live = true;
     void api.cloudConfig().then(
@@ -190,36 +202,16 @@ export function CloudSettings() {
     setDirty(false);
     await actions.refreshCloudAccount();
   };
-  const signedIn = async () => {
-    setPassword("");
-    setVerifying(null);
-    await actions.refreshCloudAccount();
-    await actions.loadCloudCatalogs();
-  };
-  const submit = () =>
-    void run(async () => {
-      await save();
-      if (mode === "signUp") {
-        const next = await api.cloudSignUp(email, password);
-        if (next === "verifyEmail") {
-          setVerifying(email.trim());
-          setMode("signIn");
-          return;
-        }
-      } else {
-        await api.cloudSignIn(email, password);
-      }
-      await signedIn();
-    });
+
   const configured = !!config?.endpoint;
   const input =
     "selectable w-full rounded-md border border-border bg-bg px-2.5 py-1.5 text-xs outline-none focus:border-accent";
   return (
     <div className="space-y-3 text-xs">
       <p className="text-muted">
-        Optional cloud tasks run on Suneiro Cloud with your Suneiro account.
-        Local agents keep using their own CLI logins; nothing is uploaded
-        implicitly.
+        Tasks in Cloud run in Suneiro Cloud with your Suneiro account, and keep
+        running when your Mac sleeps. Agents on your Mac keep using their own CLI
+        logins; nothing is uploaded implicitly.
       </p>
       <div role="status" className="flex flex-wrap items-center gap-2">
         <Cloud size={14} />
@@ -262,95 +254,7 @@ export function CloudSettings() {
           available.
         </p>
       )}
-      {configured && !account?.connected && (
-        <form
-          className="space-y-2"
-          onSubmit={(e) => {
-            e.preventDefault();
-            submit();
-          }}
-        >
-          {verifying && (
-            <p role="status" className="selectable rounded-md bg-hover px-2.5 py-2">
-              We sent a verification link to {verifying}. Open it, then sign in
-              below.{" "}
-              <button
-                type="button"
-                disabled={busy}
-                className="underline hover:text-fg"
-                onClick={() =>
-                  void run(async () => {
-                    await api.cloudResendVerification(verifying);
-                    toast("Verification email sent", "info");
-                  })
-                }
-              >
-                Send it again
-              </button>
-            </p>
-          )}
-          <div className="grid gap-2 sm:grid-cols-2">
-            <input
-              aria-label="Email"
-              type="email"
-              autoComplete="email"
-              placeholder="Email"
-              value={email}
-              onChange={(e) => setEmail(e.target.value)}
-              disabled={busy}
-              className={input}
-              required
-            />
-            <input
-              aria-label="Password"
-              type="password"
-              autoComplete={mode === "signUp" ? "new-password" : "current-password"}
-              placeholder={mode === "signUp" ? "Choose a password" : "Password"}
-              value={password}
-              onChange={(e) => setPassword(e.target.value)}
-              disabled={busy}
-              className={input}
-              required
-            />
-          </div>
-          <div className="flex flex-wrap items-center gap-3">
-            <button
-              disabled={busy || !email.trim() || !password}
-              className="rounded-md bg-accent px-3 py-1.5 text-accent-fg disabled:opacity-50"
-            >
-              {mode === "signUp" ? "Create account" : "Sign in"}
-            </button>
-            <button
-              type="button"
-              disabled={busy}
-              className="text-muted underline hover:text-fg"
-              onClick={() => {
-                setMode(mode === "signUp" ? "signIn" : "signUp");
-                setError(null);
-              }}
-            >
-              {mode === "signUp"
-                ? "I already have an account"
-                : "Create an account"}
-            </button>
-            {mode === "signIn" && (
-              <button
-                type="button"
-                disabled={busy}
-                className="text-muted underline hover:text-fg"
-                onClick={() =>
-                  void run(async () => {
-                    await save();
-                    await openCloudBrowser(await api.cloudForgotPasswordUrl());
-                  })
-                }
-              >
-                Forgot password?
-              </button>
-            )}
-          </div>
-        </form>
-      )}
+      {configured && !account?.connected && <CloudSignInForm prepare={save} />}
       {(error || account?.error) && (
         <p role="alert" className="selectable text-danger">
           {error || account?.error}
@@ -439,4 +343,140 @@ export function CloudSettings() {
       )}
     </div>
   );
+}
+/** Sign in to (or create) a Suneiro account. Used in onboarding and in Settings → Cloud. */
+export function CloudSignInForm({ prepare, initialMode = "signIn" }: { prepare?: () => Promise<void>; initialMode?: "signIn" | "signUp" }) {
+  const [mode, setMode] = useState<"signIn" | "signUp">(initialMode);
+  const [email, setEmail] = useState("");
+  const [password, setPassword] = useState("");
+  const [verifying, setVerifying] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const run = async (action: () => Promise<unknown>) => {
+    setBusy(true);
+    setError(null);
+    try {
+      await action();
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+  const input = "selectable w-full rounded-md border border-border bg-bg px-2.5 py-1.5 text-xs outline-none focus:border-accent";
+  return (
+    <form
+      aria-label={mode === "signUp" ? "Create a Suneiro account" : "Sign in to Suneiro Cloud"}
+      className="space-y-2 text-xs"
+      onSubmit={(e) => {
+        e.preventDefault();
+        void run(async () => {
+          await prepare?.();
+          if (mode === "signUp") {
+            const next = await api.cloudSignUp(email, password);
+            if (next === "verifyEmail") {
+              setVerifying(email.trim());
+              setMode("signIn");
+              return;
+            }
+          } else {
+            await api.cloudSignIn(email, password);
+          }
+          setPassword("");
+          setVerifying(null);
+          await actions.refreshCloudAccount();
+          await actions.loadCloudCatalogs();
+        });
+      }}
+    >
+      {verifying && (
+        <p role="status" className="selectable rounded-md bg-hover px-2.5 py-2">
+          We sent a verification link to {verifying}. Open it, then sign in below.{" "}
+          <button
+            type="button"
+            disabled={busy}
+            className="underline hover:text-fg"
+            onClick={() =>
+              void run(async () => {
+                await api.cloudResendVerification(verifying);
+                toast("Verification email sent", "info");
+              })
+            }
+          >
+            Send it again
+          </button>
+        </p>
+      )}
+      <div className="grid gap-2 sm:grid-cols-2">
+        <input aria-label="Email" type="email" autoComplete="email" placeholder="Email" value={email} onChange={(e) => setEmail(e.target.value)} disabled={busy} className={input} required />
+        <input
+          aria-label="Password"
+          type="password"
+          autoComplete={mode === "signUp" ? "new-password" : "current-password"}
+          placeholder={mode === "signUp" ? "Choose a password" : "Password"}
+          value={password}
+          onChange={(e) => setPassword(e.target.value)}
+          disabled={busy}
+          className={input}
+          required
+        />
+      </div>
+      <div className="flex flex-wrap items-center gap-3">
+        <button disabled={busy || !email.trim() || !password} className="flex items-center gap-1.5 rounded-md bg-accent px-3 py-1.5 text-accent-fg disabled:opacity-50">
+          {busy && <Loader2 size={12} className="animate-spin" />}
+          {mode === "signUp" ? "Create account" : "Sign in"}
+        </button>
+        <button
+          type="button"
+          disabled={busy}
+          className="text-muted underline hover:text-fg"
+          onClick={() => {
+            setMode(mode === "signUp" ? "signIn" : "signUp");
+            setError(null);
+          }}
+        >
+          {mode === "signUp" ? "I already have an account" : "Create an account"}
+        </button>
+        {mode === "signIn" && (
+          <button
+            type="button"
+            disabled={busy}
+            className="text-muted underline hover:text-fg"
+            onClick={() =>
+              void run(async () => {
+                await prepare?.();
+                await openCloudBrowser(await api.cloudForgotPasswordUrl());
+              })
+            }
+          >
+            Forgot password?
+          </button>
+        )}
+      </div>
+      {error && (
+        <p role="alert" className="selectable text-danger">
+          {error.includes("(Phantom cloud_invite_required, ") ? "Suneiro Cloud isn't open for this account yet. Tasks on this Mac keep working." : error}
+        </p>
+      )}
+    </form>
+  );
+}
+/** Cloud isn't open for this account yet (Phantom `cloud_invite_required`). */
+export function CloudInviteHint() {
+  return (
+    <div role="status" className="rounded-md border border-border bg-bg px-3 py-2 text-xs text-muted">
+      <span className="font-medium text-fg">Suneiro Cloud isn't open for this account yet.</span> Tasks on this Mac keep working.
+    </div>
+  );
+}
+/** What to do next when Cloud is chosen but this account can't start a task there yet. */
+export function CloudLocationHints({ location, repoId, repositoryControls }: { location: TaskLocation; repoId: string; repositoryControls: boolean }) {
+  const connected = useStore((s) => s.cloudAccount?.connected ?? false);
+  const planRequired = usePlanStore((s) => s.required);
+  const inviteRequired = usePlanStore((s) => s.inviteRequired);
+  if (location !== "cloud") return null;
+  if (!connected) return <CloudConnectionHint />;
+  if (inviteRequired) return <CloudInviteHint />;
+  if (planRequired) return <PlanRequiredHint />;
+  return repositoryControls ? <CloudRepositoryAccess repoId={repoId} /> : null;
 }

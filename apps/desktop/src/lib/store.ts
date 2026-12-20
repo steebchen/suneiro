@@ -8,6 +8,8 @@ import { isCloudWorkspace, cloudCatalogs, mergeCloudHistory, cloudFeatures, CLOU
 import { noRepositoryPolicy, repositoryPolicy, RepositoryPolicy } from "./repositoryConsent";
 import { acknowledgeRecoverySend, foldRecoveryMetadata, parseRecoveryMetadata, parseRecoveryPreview, recoveryBlocksSend, recoveryIdentityMatches, recoveryPausesQueue, recoveryResourcesMatch, RecoveryConfirmation, RecoveryIdentity, RecoveryMetadata } from "./cloudRecovery";
 import { IS_WEB, platform } from "./platform";
+import { usePlanStore } from "./plans";
+import { useRepoAccess } from "./taskLocation";
 
 let cloudCatalogGeneration = 0;
 
@@ -186,9 +188,14 @@ export function toast(text: string, kind: "error" | "info" = "error") {
 }
 
 async function guard<T>(p: Promise<T>): Promise<T | undefined> {
+  // The account the call was made for: a refusal that arrives after sign-out or an
+  // account switch belongs to the previous account and must not block this one.
+  const epoch = usePlanStore.getState().epoch;
   try {
     return await p;
   } catch (e) {
+    // A Cloud refusal (no plan, not invited) also steers where the next task defaults to.
+    usePlanStore.getState().noteError(e, epoch);
     toast(String(e));
     return undefined;
   }
@@ -221,7 +228,13 @@ function handleEvents(events: CoreEvent[]) {
 
   for (const e of events) {
     if (e.type === "cloudAccount") {
+      const before = get().cloudAccount;
       set({ cloudAccount: e.account, ...(!e.account.connected ? { cloudCatalogs: {}, cloudFeatures: {}, cloudScopes: [], cloudRepositoryPolicy: { ...noRepositoryPolicy } } : {}) });
+      // Plan, invite and repository answers belong to one account: forget them on sign-out or an account switch.
+      if (!e.account.connected || before?.subject !== e.account.subject || before?.endpoint !== e.account.endpoint) {
+        usePlanStore.getState().reset();
+        useRepoAccess.getState().reset();
+      }
       if (e.account.connected) void actions.loadCloudCatalogs();
       continue;
     }
@@ -331,6 +344,7 @@ function handleEvents(events: CoreEvent[]) {
         case "sessionState":
           v.state = e.state as SessionView["state"];
           v.error = e.error;
+          if (e.error) usePlanStore.getState().noteError(e.error);
           break;
         case "sessionCapabilities":
           v.capabilities = e.capabilities;
@@ -503,10 +517,13 @@ export const actions = {
     const generation = ++cloudCatalogGeneration;
     const account = get().cloudAccount;
     if (!account?.connected) return;
+    const epoch = usePlanStore.getState().epoch;
     const capabilities = await guard(api.cloudCapabilities());
     const current = get().cloudAccount;
     if (generation === cloudCatalogGeneration && capabilities && current?.connected && current.endpoint === account.endpoint && current.subject === account.subject) {
       set({ cloudCatalogs: cloudCatalogs(capabilities), cloudFeatures: cloudFeatures(capabilities), cloudScopes: cloudScopes(capabilities), cloudRepositoryPolicy: repositoryPolicy(capabilities) });
+      // The plan is shown in the sidebar and picks the default task location, so read it with the rest.
+      usePlanStore.getState().setFromCapabilities(capabilities, epoch);
       // On the web the repository list is the cloud's: newly connected private repositories appear here.
       if (IS_WEB) {
         const repos = await api.listRepos().catch(() => null);
