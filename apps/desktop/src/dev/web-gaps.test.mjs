@@ -4,6 +4,7 @@ import { PhantomWebTransport } from "../lib/web/phantomTransport.ts";
 import { WebAuth } from "../lib/web/webAuth.ts";
 import { filePatch } from "../lib/web/cloudOps.ts";
 import { reviewedCloudRequest, parseCloudReview } from "../lib/cloudReview.ts";
+import { SOURCE_REVISION_UNAVAILABLE } from "../lib/phantomEvents.ts";
 import { BROKER_ORIGIN, FAKE_DIFF, FAKE_KEY, FAKE_REPO, PRIVATE_REPO, REVISION, fakePhantom, fakeResolver } from "./fakePhantom.ts";
 
 // The web app's parity with the desktop cloud features: review/diffs/file mentions,
@@ -265,42 +266,32 @@ test("private repositories: browser consent through the cloud broker, explicit s
   }
 });
 
-test("launch errors: the cloud's message is never replaced; a commit hint only for a private task that ended without running", async () => {
+test("launch errors: the cloud's own messages, never a guess; a missing start commit is named", async () => {
   let next;
   const env = await signedIn({ launch: () => next });
-  const HINT = /\n\nHint: this task ended before it ever ran\./;
+  // Every error the chat shows for one task: replayed events (wrapped in `cloudEvent`) and snapshot states.
   const run = async (scenario, repoId, revision) => {
     next = scenario;
     const { session } = await startedTask(env, repoId, revision ? { revision } : {});
-    // Replayed cloud events arrive wrapped in `cloudEvent`; snapshot states arrive bare.
     const live = env.events.map((e) => (e.type === "cloudEvent" ? e.event : e)).filter((e) => e.type === "sessionState" && e.sessionId === session.id && e.state === "error").map((e) => e.error);
     const history = (await env.t.invoke("session_events", { sessionId: session.id })).filter((e) => e.type === "sessionState" && e.state === "error").map((e) => e.error);
     for (const error of [...live, ...history]) {
-      assert.doesNotMatch(error, /archive|could not start/i, `${scenario}: never tells anyone to archive or relabels the cloud's error`);
-      assert.match(error.split("\n\nHint:")[0], /^Cloud (execution|task)/, `${scenario}: the cloud's own message comes first, unchanged`);
+      assert.doesNotMatch(error, /archive|hint|check that/i, `${scenario}: no advice guessed from the event sequence`);
     }
-    assert.ok(!history.some((e) => HINT.test(e)), "history keeps exactly what the cloud said");
     return live;
   };
   try {
     env.phantom.repositories.push({ ...PRIVATE_REPO });
     await env.t.invoke("cloud_refresh");
-    const bad = await run("bad-commit", PRIVATE_REPO.id, "e".repeat(40));
-    assert.ok(bad.some((e) => e.startsWith("Cloud task interrupted; no prompt was replayed") && HINT.test(e) && /check that eeeeeeeeeeee is a commit in octo\/secret\.$/.test(e)), "a private task that ended without running gets the hint below the cloud's message");
-    assert.ok(bad.includes("Cloud execution reported an error; reconnect to reconcile server state"), "launch_uncertain itself is shown as the cloud reported it, without a hint");
-
-    const recovered = await run("uncertain-then-runs", PRIVATE_REPO.id, "b".repeat(40));
-    assert.deepEqual(recovered, ["Cloud execution reported an error; reconnect to reconcile server state"], "launch_uncertain, then the task ran: no hint");
-
-    const ranThenStopped = await run("runs-then-stops", PRIVATE_REPO.id, "c".repeat(40));
-    assert.ok(ranThenStopped.length > 0, "the stop reaches the chat");
-    assert.ok(!ranThenStopped.some((e) => HINT.test(e)), "a task that ran is never blamed on its commit");
-
+    // Phantom without the named cause: exactly what it reported, nothing added.
+    assert.deepEqual(new Set(await run("bad-commit", PRIVATE_REPO.id, "e".repeat(40))), new Set(["Cloud execution reported an error; reconnect to reconcile server state", "Cloud task interrupted; no prompt was replayed"]));
+    // Phantom that names the cause.
+    const missing = await run("revision-missing", PRIVATE_REPO.id, "f".repeat(40));
+    assert.ok(missing.includes(SOURCE_REVISION_UNAVAILABLE), "the named cause is shown");
+    assert.deepEqual(await run("uncertain-then-runs", PRIVATE_REPO.id, "b".repeat(40)), ["Cloud execution reported an error; reconnect to reconcile server state"]);
+    assert.ok((await run("runs-then-stops", PRIVATE_REPO.id, "c".repeat(40))).length > 0, "the stop reaches the chat");
     const expired = await run("allocation-expired", PRIVATE_REPO.id, "d".repeat(40));
-    assert.ok(expired.length > 0 && expired.every((e) => /allocation has expired/.test(e) && !HINT.test(e)), "a cause the cloud names is shown alone");
-
-    const publicTask = await run("bad-commit", FAKE_REPO.id);
-    assert.ok(publicTask.length > 0 && !publicTask.some((e) => HINT.test(e)), "public sources are checked at creation: no hint");
+    assert.ok(expired.length > 0 && expired.every((e) => /allocation has expired/.test(e)), "a cause the cloud names is shown as such");
   } finally {
     env.t.close();
   }

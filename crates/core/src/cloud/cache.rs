@@ -568,6 +568,9 @@ fn normalize(session: &str, event: &RemoteEvent, ts: i64) -> Value {
         {
             json!({"type":"checkpointRestored","sessionId":session,"commit":p["checkpoint"],"undo":p["undoCheckpoint"]["sha"],"ts":ts})
         }
+        "error" if p["code"] == "source_revision_unavailable" => {
+            json!({"type":"sessionState","sessionId":session,"state":"error","error":SOURCE_REVISION_UNAVAILABLE})
+        }
         "error" => {
             json!({"type":"sessionState","sessionId":session,"state":"error","error":"Cloud execution reported an error; reconnect to reconcile server state"})
         }
@@ -576,6 +579,9 @@ fn normalize(session: &str, event: &RemoteEvent, ts: i64) -> Value {
     value["cloudSeq"] = json!(event.seq);
     value
 }
+/// Phantom's `source_revision_unavailable`: the launch found the task's start commit
+/// missing from the repository before anything ran. Mirrored in `phantomEvents.ts`.
+pub(crate) const SOURCE_REVISION_UNAVAILABLE: &str = "Suneiro Cloud could not start this task: its start commit is not in the repository. Nothing was started; start a new task from a branch or another commit.";
 fn project_allocation(snapshot: &mut Value, payload: &Value) {
     if let Some(reason) = payload["availabilityReason"]
         .as_str()
@@ -673,6 +679,31 @@ fn project(snapshot: &mut Value, event: &RemoteEvent) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_missing_start_commit_reads_as_its_cause_other_errors_stay_generic() {
+        let event = |payload: Value| RemoteEvent {
+            schema_version: 1,
+            id: "e1".into(),
+            task_id: "t".into(),
+            seq: 1,
+            turn_id: None,
+            ts: "2026-10-30T12:00:00.123Z".into(),
+            kind: "error".into(),
+            payload,
+        };
+        let missing = normalize(
+            "s",
+            &event(json!({"code":"source_revision_unavailable","message":"x"})),
+            0,
+        );
+        assert_eq!(missing["error"], SOURCE_REVISION_UNAVAILABLE);
+        assert_eq!(missing["state"], "error");
+        let other = normalize("s", &event(json!({"code":"launch_uncertain"})), 0);
+        assert_eq!(
+            other["error"],
+            "Cloud execution reported an error; reconnect to reconcile server state"
+        );
+    }
     #[test]
     fn cache_is_atomic_contiguous_and_deduplicated() -> Result<()> {
         let dir = tempfile::tempdir()?;
