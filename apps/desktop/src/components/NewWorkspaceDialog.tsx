@@ -8,6 +8,8 @@ import { ago } from "../lib/time";
 import { TaskLocationPicker, CloudConnectionHint } from "./CloudSettings";
 import type { TaskLocation } from "../lib/api";
 import { CloudRepositoryAccess } from "./CloudRepositoryAccess";
+import { usePlanStore } from "../lib/plans";
+import { defaultLocation, rememberLocation } from "../lib/taskLocation";
 
 type Row = { key: string; title: string; detail: string; tag?: string; branch?: string; pr?: number };
 
@@ -22,8 +24,9 @@ export function NewWorkspaceDialog({ repoId, onClose }: { repoId: string; onClos
   const [prs, setPrs] = useState<OpenPr[] | null>(null);
   const [prError, setPrError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const [location, setLocation] = useState<TaskLocation>("local");
   const connected = useStore((s) => s.cloudAccount?.connected ?? false);
+  const planRequired = usePlanStore((s) => s.required);
+  const [location, setLocation] = useState<TaskLocation>(() => defaultLocation({ connected, planRequired }));
   const listRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -62,6 +65,7 @@ export function NewWorkspaceDialog({ repoId, onClose }: { repoId: string; onClos
   const choose = async (row: Row | undefined) => {
     if (!row || busy || (location === "cloud" && !connected)) return;
     setBusy(true);
+    rememberLocation(location);
     const ok = await actions.createWorkspaceFrom(repoId, row.branch ?? null, row.pr ?? null, location);
     setBusy(false);
     if (ok) onClose();

@@ -11,7 +11,8 @@ import { WorkspaceView } from "./components/WorkspaceView";
 import { Toast } from "./components/Toast";
 import { UpdateToast } from "./components/UpdateToast";
 import type { UpdateStatus } from "./lib/api";
-import { AgentSetup, Settings } from "./components/Settings";
+import { Settings } from "./components/Settings";
+import { Welcome } from "./components/Welcome";
 import { Home } from "./components/Home";
 import { Insights } from "./components/Insights";
 import { NewWorkspaceDialog } from "./components/NewWorkspaceDialog";
@@ -172,6 +173,8 @@ export function App() {
           <Insights />
         ) : selected ? (
           <WorkspaceView key={selected} workspaceId={selected} />
+        ) : !IS_WEB && !hasRepos ? (
+          <Welcome />
         ) : (
           <div className="flex flex-1 flex-col items-center justify-center gap-3" data-tauri-drag-region>
             <BrandMark size={64} className="mb-3 text-fg" />
@@ -179,7 +182,7 @@ export function App() {
             <div className="max-w-sm text-center text-muted">
               {IS_WEB
                 ? "Run Claude Code, Codex and OpenCode cloud tasks on public GitHub repositories."
-                : "Run Claude Code, Codex and OpenCode in parallel, each in its own git worktree."}
+                : "Start a task with + next to a repository. Choose Cloud to run it in Suneiro Cloud, or This Mac to run it on your Mac."}
             </div>
             <AddRepoMenu
               align="center"
@@ -190,12 +193,6 @@ export function App() {
               )}
             />
             {!IS_WEB && <ConductorHint className="mt-4 w-full max-w-lg" />}
-            {!hasRepos && !IS_WEB && (
-              <div className="mt-8 w-full max-w-lg">
-                <div className="mb-2 text-xs font-medium text-muted">Your agents</div>
-                <AgentSetup compact />
-              </div>
-            )}
           </div>
         )}
       </main>
