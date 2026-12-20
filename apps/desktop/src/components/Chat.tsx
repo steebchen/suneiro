@@ -18,8 +18,8 @@ import { isCloudWorkspace, CLOUD_IMAGE_REASON } from "../lib/cloud";
 import { CloudRecoveryNotice } from "./CloudRecoveryNotice";
 import { recoveryBlocksSend } from "../lib/cloudRecovery";
 import { AgentError } from "./AgentError";
-import { PlanRequiredNotice } from "./Paywall";
-import { isPlanRequired } from "../lib/plans";
+import { PlanLimitNotice, PlanRequiredNotice } from "./Paywall";
+import { isPlanLimitReached, isPlanRequired } from "../lib/plans";
 import { platform } from "../lib/platform";
 
 export function Chat({ sessionId, workspaceId }: { sessionId: string; workspaceId: string }) {
@@ -958,5 +958,6 @@ function SessionError({ sessionId, text }: { sessionId: string; text: string }) 
     return isCloudWorkspace(s.workspaces.find((workspace) => workspace.id === session?.workspaceId));
   });
   if (cloud && isPlanRequired(text)) return <PlanRequiredNotice />;
+  if (cloud && isPlanLimitReached(text)) return <PlanLimitNotice text={text} />;
   return <AgentError text={text} agentId={agentId} cloud={cloud} onOpenSettings={() => actions.openSettings(true)} />;
 }

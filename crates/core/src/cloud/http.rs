@@ -68,7 +68,80 @@ pub(super) const ADMISSION_REJECTIONS: &[&str] = &[
     "cloud_invite_required",
     "email_verification_required",
     "plan_required",
+    "plan_limit_reached",
 ];
+
+/// `2027-01-16T00:00:00.000Z` -> `2027-01-16 00:00 UTC`. Anything that is not
+/// a plain UTC ISO-8601 timestamp is dropped rather than shown.
+fn utc_label(value: &str) -> Option<String> {
+    let b = value.as_bytes();
+    if !(17..=30).contains(&b.len()) || !value.ends_with('Z') {
+        return None;
+    }
+    let digits = |range: std::ops::Range<usize>| b[range].iter().all(u8::is_ascii_digit);
+    let shape = digits(0..4)
+        && b[4] == b'-'
+        && digits(5..7)
+        && b[7] == b'-'
+        && digits(8..10)
+        && b[10] == b'T'
+        && digits(11..13)
+        && b[13] == b':'
+        && digits(14..16)
+        && b[16..]
+            .iter()
+            .all(|c| c.is_ascii_digit() || matches!(c, b':' | b'.' | b'Z'));
+    shape.then(|| format!("{} {} UTC", &value[..10], &value[11..16]))
+}
+
+/// User-facing text for Phantom's 402 `plan_limit_reached`: which limit, how
+/// much was used and when it resets. Only validated numbers, a known limit
+/// name and a strict UTC timestamp from `error.details` are used; server text
+/// and the server's upgrade URL are never shown. The UI matches
+/// "(Phantom plan_limit_reached, " to show the upgrade prompt.
+pub(super) fn plan_limit_message(details: Option<&Value>) -> String {
+    let field = |key: &str| details.and_then(|d| d.get(key));
+    let number = |key: &str| {
+        field(key)
+            .and_then(Value::as_u64)
+            .filter(|n| *n <= 1_000_000_000)
+    };
+    let (used, allowed) = (number("used"), number("allowed"));
+    let resets = field("resetsAt")
+        .and_then(Value::as_str)
+        .and_then(utc_label);
+    let of = |unit: &str| match (used, allowed) {
+        (Some(used), Some(allowed)) => format!(" ({used} of {allowed} {unit})"),
+        (None, Some(allowed)) => format!(" ({allowed} {unit})"),
+        _ => String::new(),
+    };
+    let reset = |verb: &str| {
+        resets
+            .as_ref()
+            .map(|at| format!("; {verb} at {at}"))
+            .unwrap_or_default()
+    };
+    let reason = match field("limit").and_then(Value::as_str) {
+        Some("dailyTurns") => format!(
+            "Daily cloud turn limit of your plan reached{}{}",
+            of("turns"),
+            reset("it resets")
+        ),
+        Some("monthlySandboxMinutes") => format!(
+            "Sandbox minutes of your plan used up for this billing period{}{}",
+            of("minutes"),
+            reset("they reset")
+        ),
+        Some("maxConcurrentTasks") => match allowed {
+            Some(1) => "Your plan runs 1 cloud task at a time; wait for it to finish".to_owned(),
+            Some(n) => format!("Your plan runs {n} cloud tasks at a time; wait for one to finish"),
+            None => "Your plan's concurrent cloud task limit is reached; wait for a task to finish"
+                .to_owned(),
+        },
+        _ => "A limit of your Suneiro Cloud plan is reached".to_owned(),
+    };
+    format!("{reason}. Upgrade your plan for higher limits")
+}
 
 fn admission_message(code: &str) -> Option<&'static str> {
     Some(match code {
@@ -178,6 +251,13 @@ pub async fn response(
                 ) || ADMISSION_REJECTIONS.contains(code)
             })
             .unwrap_or("http_error");
+        if code == "plan_limit_reached" {
+            bail!(
+                "{} (Phantom {code}, HTTP {}); the command was not accepted.",
+                plan_limit_message(data.pointer("/error/details")),
+                status.as_u16()
+            );
+        }
         if let Some(message) = admission_message(code) {
             bail!(
                 "{message} (Phantom {code}, HTTP {}); the command was not accepted.",
@@ -209,4 +289,59 @@ pub fn segment(value: &str) -> String {
             }
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn plan_limit_message_names_the_limit_usage_and_reset() {
+        let message = |details| plan_limit_message(Some(&details));
+        assert_eq!(
+            message(json!({"limit":"dailyTurns","used":100,"allowed":100,"resetsAt":"2027-01-16T00:00:00.000Z","plan":"cloud-starter","upgradeUrl":"https://evil.example"})),
+            "Daily cloud turn limit of your plan reached (100 of 100 turns); it resets at 2027-01-16 00:00 UTC. Upgrade your plan for higher limits"
+        );
+        assert_eq!(
+            message(json!({"limit":"monthlySandboxMinutes","used":2405,"allowed":2400,"resetsAt":"2027-02-05T12:30:00.000Z"})),
+            "Sandbox minutes of your plan used up for this billing period (2405 of 2400 minutes); they reset at 2027-02-05 12:30 UTC. Upgrade your plan for higher limits"
+        );
+        assert_eq!(
+            message(json!({"limit":"maxConcurrentTasks","used":1,"allowed":1,"resetsAt":null})),
+            "Your plan runs 1 cloud task at a time; wait for it to finish. Upgrade your plan for higher limits"
+        );
+        assert_eq!(
+            message(json!({"limit":"maxConcurrentTasks","used":3,"allowed":3})),
+            "Your plan runs 3 cloud tasks at a time; wait for one to finish. Upgrade your plan for higher limits"
+        );
+    }
+
+    #[test]
+    fn plan_limit_message_drops_untrusted_or_malformed_details() {
+        let text = plan_limit_message(Some(&json!({
+            "limit": "dailyTurns",
+            "used": "<script>",
+            "allowed": -1,
+            "resetsAt": "tomorrow <b>bold</b>",
+        })));
+        assert_eq!(
+            text,
+            "Daily cloud turn limit of your plan reached. Upgrade your plan for higher limits"
+        );
+        assert_eq!(
+            plan_limit_message(Some(&json!({"limit":"gold","message":"server text"}))),
+            "A limit of your Suneiro Cloud plan is reached. Upgrade your plan for higher limits"
+        );
+        assert_eq!(
+            plan_limit_message(None),
+            "A limit of your Suneiro Cloud plan is reached. Upgrade your plan for higher limits"
+        );
+        assert_eq!(
+            utc_label("2027-01-16T00:00:00Z").as_deref(),
+            Some("2027-01-16 00:00 UTC")
+        );
+        assert_eq!(utc_label("2027-01-16T00:00:00+02:00"), None);
+        assert_eq!(utc_label("2027-01-16 00:00:00Z"), None);
+    }
 }

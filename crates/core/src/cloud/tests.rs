@@ -3048,6 +3048,11 @@ async fn admission_refusals_are_definite_and_free_the_chat() -> Result<()> {
             "Verify your email address (check your inbox for the Ploy link), then sign in again (Phantom email_verification_required, HTTP 403)",
         ),
         (402, "plan_required", "(Phantom plan_required, HTTP 402)"),
+        (
+            402,
+            "plan_limit_reached",
+            "A limit of your Suneiro Cloud plan is reached. Upgrade your plan for higher limits (Phantom plan_limit_reached, HTTP 402)",
+        ),
     ] {
         let fixture = server(move |r| {
             if r.path == "/v1/capabilities" {
