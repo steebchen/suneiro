@@ -4,7 +4,7 @@ import { PhantomWebTransport } from "../lib/web/phantomTransport.ts";
 import { WebAuth } from "../lib/web/webAuth.ts";
 import { filePatch } from "../lib/web/cloudOps.ts";
 import { reviewedCloudRequest, parseCloudReview } from "../lib/cloudReview.ts";
-import { BROKER_ORIGIN, FAKE_DIFF, FAKE_KEY, FAKE_REPO, PRIVATE_REPO, REVISION, fakePhantom, fakeResolver } from "./fakePhantom.ts";
+import { BROKER_ORIGIN, FAKE_BRANCHES, FAKE_DIFF, FAKE_KEY, FAKE_REPO, PRIVATE_REPO, REVISION, fakePhantom, fakeResolver } from "./fakePhantom.ts";
 
 // The web app's parity with the desktop cloud features: review/diffs/file mentions,
 // private repositories through browser consent, related chats and push/PR.
@@ -225,8 +225,8 @@ test("private repositories: browser consent through the cloud broker, explicit s
     assert.equal(active.selection.repository.id, PRIVATE_REPO.id);
     const repos = await env.t.invoke("list_repos");
     assert.deepEqual(repos.find((r) => r.id === PRIVATE_REPO.id), { id: PRIVATE_REPO.id, name: "octo/secret", path: "https://github.com/octo/secret", defaultBranch: "main", visibility: "private" });
-    await assert.rejects(env.t.invoke("create_cloud_workspace", { repoId: PRIVATE_REPO.id, branch: null, pr: null }), /commit SHA/);
-    await assert.rejects(env.t.invoke("create_cloud_workspace", { repoId: PRIVATE_REPO.id, branch: null, pr: 3 }), /PR head commit/);
+    await assert.rejects(env.t.invoke("create_cloud_workspace", { repoId: PRIVATE_REPO.id, branch: null, pr: 3, revision: "a".repeat(40) }), /not both/);
+    await assert.rejects(env.t.invoke("create_cloud_workspace", { repoId: PRIVATE_REPO.id, branch: null, pr: null, revision: "nope" }), /commit SHA/);
     const sha = "a".repeat(40);
     const { ws } = await startedTask(env, PRIVATE_REPO.id, { revision: sha, branch: "develop" });
     assert.equal(ws.baseBranch, "develop");
@@ -255,6 +255,70 @@ test("a private task whose pasted commit fails at launch explains what to do", a
     assert.ok(!env.events.some((e) => e.type === "sessionState" && e.sessionId === ok.session.id && /could not start/.test(e.error ?? "")));
   } finally {
     env.t.close();
+  }
+});
+
+test("private repositories: branches and pull requests come from the cloud's ref lookup, names and SHAs only", async () => {
+  const resolver = async () => {
+    throw new Error("the web app must not look up private repositories on GitHub");
+  };
+  const env = await signedIn(undefined, resolver);
+  try {
+    env.phantom.repositories.push({ ...PRIVATE_REPO });
+    await env.t.invoke("cloud_refresh");
+    const lookups = () => env.phantom.requests.filter((r) => r.path.startsWith(`/v1/repositories/${PRIVATE_REPO.id}/refs`));
+    const branches = await env.t.invoke("list_branches", { repoId: PRIVATE_REPO.id });
+    assert.equal(branches[0].name, "main", "the default branch comes first");
+    assert.match(branches[0].subject, /^default · 111111111111/);
+    assert.equal(branches.length, FAKE_BRANCHES.length, "pages are followed up to the bound");
+    assert.deepEqual(lookups().map((r) => r.path), [`/v1/repositories/${PRIVATE_REPO.id}/refs?kind=branches&page=1`, `/v1/repositories/${PRIVATE_REPO.id}/refs?kind=branches&page=2`]);
+    const prs = await env.t.invoke("open_prs", { repoId: PRIVATE_REPO.id });
+    assert.deepEqual(prs.map((p) => [p.number, p.headRefName, p.baseRefName, p.isDraft]), [[12, "feature/login-redesign", "main", false], [15, "fix/flaky-checkout-test", "develop", true]]);
+    assert.deepEqual(await env.t.invoke("list_branches", { repoId: FAKE_REPO.id }), [], "public repositories keep the GitHub path");
+
+    const created = async (args) => {
+      const before = env.phantom.requests.length;
+      await startedTask(env, PRIVATE_REPO.id, args);
+      return env.phantom.requests.slice(before).find((r) => r.method === "POST" && r.path === "/v1/tasks").body.source;
+    };
+    const before = lookups().length;
+    assert.deepEqual(await created({ branch: "develop" }), { repositoryId: PRIVATE_REPO.id, revision: "2".repeat(40) });
+    assert.deepEqual(await created({ pr: 12 }), { repositoryId: PRIVATE_REPO.id, revision: "3".repeat(40) });
+    assert.deepEqual(await created({}), { repositoryId: PRIVATE_REPO.id, revision: "1".repeat(40) }, "no choice starts from the default branch");
+    assert.equal(lookups().length, before, "a fresh lookup from the dialog is reused, not repeated");
+    await assert.rejects(env.t.invoke("create_cloud_workspace", { repoId: PRIVATE_REPO.id, branch: null, pr: 99 }), /#99 is not open/);
+    await assert.rejects(env.t.invoke("create_cloud_workspace", { repoId: PRIVATE_REPO.id, branch: "gone", pr: null }), /gone was not found/);
+    assert.ok(!env.phantom.requests.some((r) => JSON.stringify(r).match(/ghs_|github_pat|token=/)), "no GitHub credential is ever involved");
+  } finally {
+    env.t.close();
+  }
+});
+
+test("a tampered ref lookup is refused and without the lookup the commit SHA still works", async () => {
+  const env = await signedIn(undefined, fakeResolver, (fetch) => async (input, init = {}) => {
+    const response = await fetch(input, init);
+    if (new URL(String(input)).pathname.endsWith("/refs") && response.ok) {
+      const body = await response.json();
+      return Response.json({ ...body, repositoryId: "github_1", refs: [{ name: "main", sha: "not-a-sha" }] });
+    }
+    return response;
+  });
+  try {
+    env.phantom.repositories.push({ ...PRIVATE_REPO });
+    await env.t.invoke("cloud_refresh");
+    await assert.rejects(env.t.invoke("list_branches", { repoId: PRIVATE_REPO.id }), /another repository or page/);
+  } finally {
+    env.t.close();
+  }
+  const off = await signedIn({ refs: false });
+  try {
+    off.phantom.repositories.push({ ...PRIVATE_REPO });
+    await off.t.invoke("cloud_refresh");
+    await assert.rejects(off.t.invoke("list_branches", { repoId: PRIVATE_REPO.id }), /start from a commit SHA/);
+    const { ws } = await startedTask(off, PRIVATE_REPO.id, { revision: "a".repeat(40) });
+    assert.equal(ws.branch, "aaaaaaaaaaaa");
+  } finally {
+    off.t.close();
   }
 });
 

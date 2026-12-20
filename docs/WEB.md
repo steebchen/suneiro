@@ -67,9 +67,16 @@ These are served by Phantom exactly as for the desktop (`cloud/workspace.rs`,
   your browser* posts `/v1/repositories/connect` (signed-in account owner only;
   tenant keys cannot), opens the broker's one-time consent page and polls its
   status; connected repositories then appear in capabilities. No GitHub token is
-  ever stored in or readable from the browser. Because the browser cannot read a
-  private branch head, a private task starts from a commit SHA the user pastes
-  (`PrivateTaskDialog`). Phantom checks that commit only when it launches the
+  ever stored in or readable from the browser. A private task starts from a
+  branch or open pull request picked in `PrivateTaskDialog`: `list_branches` /
+  `open_prs` read Phantom's owner-only ref lookup
+  (`GET /v1/repositories/{id}/refs?kind=branches|pulls&page=N`, answered by the
+  Ploy broker with names and commit SHAs only; unknown or unconnected
+  repositories answer 404, lookups are rate-limited per account). Up to three
+  pages are read per list and a lookup is reused for 60 s, so the task starts
+  from the commit the dialog showed. Pasting a commit SHA stays as the advanced
+  *Commit* tab, and is the only way when the service does not advertise
+  `repositoryAccess.refs`. Phantom checks the commit only when it launches the
   task (with its scoped grant), not when the task is created: a well-formed but
   wrong SHA is accepted, counts against the plan and then fails at launch. The
   web app then replaces the generic error with "could not start this task from
@@ -170,9 +177,6 @@ Phantom can serve these, but the web transport does not implement them yet; the
 features are reported as unavailable so the UI hides them:
 
 - Resource recovery (`recovery`) and provider API-key connections.
-- Branch or PR pickers for private repositories: resolving a private ref needs a
-  GitHub credential, and the repository broker only issues grants pinned to a
-  task and a known revision. It needs a broker-side ref lookup (Ploy) first.
 - Email/password sign-up and password reset inside the app (the hosted sign-in
   page handles accounts).
 
