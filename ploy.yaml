@@ -1,0 +1,8 @@
+# Suneiro web app (app.suneiro.com): static SPA, cloud tasks only (docs/WEB.md).
+# Ploy installs from the repo root (pnpm-workspace.yaml + root pnpm-lock.yaml)
+# and runs `build` in `base`; `out` is relative to `base`.
+kind: static
+project: 00028nRbNyoReJDwSkqH
+base: apps/desktop
+build: pnpm build:web:production
+out: dist-web
