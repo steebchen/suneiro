@@ -514,12 +514,13 @@ export const actions = {
     const generation = ++cloudCatalogGeneration;
     const account = get().cloudAccount;
     if (!account?.connected) return;
+    const epoch = usePlanStore.getState().readStarted();
     const capabilities = await guard(api.cloudCapabilities());
     const current = get().cloudAccount;
     if (generation === cloudCatalogGeneration && capabilities && current?.connected && current.endpoint === account.endpoint && current.subject === account.subject) {
       set({ cloudCatalogs: cloudCatalogs(capabilities), cloudFeatures: cloudFeatures(capabilities), cloudScopes: cloudScopes(capabilities), cloudRepositoryPolicy: repositoryPolicy(capabilities) });
       // The plan is shown in the sidebar and picks the default task location, so read it with the rest.
-      usePlanStore.getState().setFromCapabilities(capabilities);
+      usePlanStore.getState().setFromCapabilities(capabilities, epoch);
       // On the web the repository list is the cloud's: newly connected private repositories appear here.
       if (IS_WEB) {
         const repos = await api.listRepos().catch(() => null);

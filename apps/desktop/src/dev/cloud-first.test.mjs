@@ -38,9 +38,16 @@ setTransport({
     switch (command) {
       case "cloud_account":
         return { ...cloud.account };
-      case "cloud_capabilities":
+      case "cloud_capabilities": {
         if (!cloud.account.connected) throw new Error("Connect to Phantom first.");
-        return { schemaVersion: 1, agents: [], features: {}, repositoryAccess: {}, ...(cloud.plan ? { plan: cloud.plan } : {}) };
+        if (cloud.capabilitiesRefuse) throw new Error(cloud.capabilitiesRefuse);
+        // The answer for the account signed in when the read was sent.
+        const answer = { schemaVersion: 1, agents: [], features: {}, repositoryAccess: {}, ...(cloud.plan ? { plan: cloud.plan } : {}) };
+        const hold = cloud.hold;
+        cloud.hold = null;
+        if (hold) await hold;
+        return answer;
+      }
       case "cloud_repository_access":
         if (cloud.repo === "no-origin") throw new Error("Repository origin is not a supported secret-free remote");
         return cloud.repo === "authorized" ? { available: true, status: "authorized", reason: null } : { available: false, status: "unavailable", reason: "not registered" };
@@ -63,7 +70,7 @@ const { NewTaskDialog } = await load("/src/components/CloudSettings.tsx");
 const { NewWorkspaceDialog } = await load("/src/components/NewWorkspaceDialog.tsx");
 const { Welcome, cloudPoints } = await load("/src/components/Welcome.tsx");
 const { LocationTag } = await load("/src/components/LocationTag.tsx");
-const { PlanStatus, CloudAccessPendingNotice } = await load("/src/components/Paywall.tsx");
+const { PlanStatus, CloudAccessPendingNotice, CloudPlan, refreshPlan } = await load("/src/components/Paywall.tsx");
 // As after `init` (events are buffered until the store is ready).
 useStore.setState({ ready: true, repos: [REPO] });
 
@@ -86,6 +93,8 @@ async function reset({ plan = ACTIVE, repo = "authorized" } = {}) {
   cloud.plan = plan;
   cloud.repo = repo;
   cloud.refuse = null;
+  cloud.capabilitiesRefuse = null;
+  cloud.hold = null;
   await signOut();
 }
 
@@ -340,4 +349,66 @@ test("Enter in the branch filter never starts a Cloud task the cloud would refus
   // Control: the same key press does start when this account can start in Cloud.
   await signIn();
   assert.equal(await enterInFilter(), true, "a ready account starts from Enter");
+});
+
+const INVITE = "Suneiro Cloud isn't open yet (Phantom cloud_invite_required, HTTP 403)";
+test("an account invited mid-session can start in Cloud after the next capabilities read", async () => {
+  await reset();
+  await signIn();
+  cloud.refuse = INVITE;
+  await actions.createWorkspace(REPO.id, "cloud");
+  assert.equal(newTaskInCloud().startEnabled, false, "refused: Cloud is blocked");
+  // Still not invited: Phantom refuses the capabilities read itself, and Cloud stays blocked.
+  cloud.capabilitiesRefuse = INVITE;
+  await actions.loadCloudCatalogs();
+  await refreshPlan();
+  assert.equal(usePlanStore.getState().inviteRequired, true);
+  assert.equal(newTaskInCloud().startEnabled, false);
+  // Invited now: the next read succeeds (Phantom answers capabilities only for an admitted account).
+  cloud.capabilitiesRefuse = null;
+  await actions.loadCloudCatalogs();
+  assert.equal(usePlanStore.getState().inviteRequired, false);
+  const task = newTaskInCloud();
+  assert.deepEqual([task.selected, task.startEnabled, task.reason], ["cloud", true, null]);
+  // A refusal noted while a read is in flight is newer than that read's answer, so it stays.
+  let release;
+  cloud.hold = new Promise((resolve) => (release = resolve));
+  const read = refreshPlan();
+  usePlanStore.getState().noteError(INVITE);
+  release();
+  await read;
+  assert.equal(usePlanStore.getState().inviteRequired, true);
+});
+
+test("a plan read started for one account never lands in the next account", async () => {
+  // Account A has a lapsed plan; its read is still in flight when B (active plan) signs in.
+  await reset({ plan: LAPSED });
+  await signIn("a@example.com");
+  const win = new Window();
+  const container = win.document.createElement("div");
+  win.document.body.appendChild(container);
+  const root = createRoot(container);
+  try {
+    // Cloud settings reads A's plan; a direct refresh for A is in flight too.
+    let releaseSettings, releaseRefresh;
+    cloud.hold = new Promise((resolve) => (releaseSettings = resolve));
+    await React.act(async () => root.render(createElement(CloudPlan)));
+    cloud.hold = new Promise((resolve) => (releaseRefresh = resolve));
+    const refresh = refreshPlan();
+    cloud.plan = ACTIVE;
+    await signIn("b@example.com");
+    assert.equal(usePlanStore.getState().current?.status, "active", "B's own plan");
+    await React.act(async () => {
+      releaseSettings();
+      releaseRefresh();
+      await refresh;
+      await settle();
+    });
+    assert.equal(usePlanStore.getState().current?.status, "active", "A's late answers are dropped");
+    assert.equal(usePlanStore.getState().required, false);
+    assert.equal(newTaskInCloud().startEnabled, true);
+  } finally {
+    await React.act(async () => root.unmount());
+    await win.happyDOM.close();
+  }
 });

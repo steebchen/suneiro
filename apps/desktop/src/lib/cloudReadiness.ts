@@ -8,11 +8,11 @@ import { cloudReadiness, defaultLocation, useRepoAccess, type CloudReadiness, ty
 async function loadPlan() {
   const plans = usePlanStore.getState();
   if (plans.load !== "idle") return;
-  plans.startLoading();
+  const epoch = plans.startLoading();
   try {
-    usePlanStore.getState().setFromCapabilities(await api.cloudCapabilities());
+    usePlanStore.getState().setFromCapabilities(await api.cloudCapabilities(), epoch);
   } catch (e) {
-    usePlanStore.getState().loadFailed(e);
+    usePlanStore.getState().loadFailed(e, epoch);
   }
 }
 

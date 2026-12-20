@@ -113,11 +113,11 @@ export function PlanRequiredNotice() {
 
 /** Re-reads the plan Phantom advertises (after choosing a plan on the website). */
 export async function refreshPlan() {
-  usePlanStore.getState().startLoading();
+  const epoch = usePlanStore.getState().startLoading();
   try {
-    usePlanStore.getState().setFromCapabilities(await api.cloudCapabilities());
+    usePlanStore.getState().setFromCapabilities(await api.cloudCapabilities(), epoch);
   } catch (e) {
-    usePlanStore.getState().loadFailed(e);
+    usePlanStore.getState().loadFailed(e, epoch);
   }
   return !usePlanStore.getState().required;
 }
@@ -239,25 +239,27 @@ export function PlanStatus({ current, required, load }: { current: CurrentPlan |
 /** Current plan and status for Cloud settings; shows the paywall without an active plan. */
 export function CloudPlan() {
   const connected = useStore((s) => s.cloudAccount?.connected ?? false);
+  // The plan belongs to one account: re-read when it changes, and drop a read started for another.
+  const account = useStore((s) => (s.cloudAccount?.connected ? `${s.cloudAccount.endpoint ?? ""}\n${s.cloudAccount.subject ?? ""}` : null));
   const current = usePlanStore((s) => s.current);
   const required = usePlanStore((s) => s.required);
   const load = usePlanStore((s) => s.load);
   const limitReached = usePlanStore((s) => s.limitReached);
   useEffect(() => {
-    if (!connected) {
+    if (account === null) {
       usePlanStore.getState().reset();
       return;
     }
     let live = true;
-    usePlanStore.getState().startLoading();
+    const epoch = usePlanStore.getState().startLoading();
     void api.cloudCapabilities().then(
-      (caps) => live && usePlanStore.getState().setFromCapabilities(caps),
-      (e) => live && usePlanStore.getState().loadFailed(e),
+      (caps) => live && usePlanStore.getState().setFromCapabilities(caps, epoch),
+      (e) => live && usePlanStore.getState().loadFailed(e, epoch),
     );
     return () => {
       live = false;
     };
-  }, [connected]);
+  }, [account]);
   // Nothing to show when Phantom answered without advertising plans.
   if (!connected || (!required && current === null && load === "loaded")) return null;
   return (

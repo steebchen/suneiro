@@ -72,11 +72,6 @@ export function cloudReadiness(input: {
 }
 
 /**
- * The location a new task starts with: Cloud only when the app knows this account can start
- * a Cloud task now and This Mac wasn't the last choice on this device; otherwise This Mac, so
- * nobody lands on a task the cloud refuses and local work never waits for a sign-in.
- */
-/**
  * Whether a new-task dialog may start: never in Cloud when the cloud would refuse, and not
  * while the default could still turn into Cloud (one click on This Mac starts right away).
  */
