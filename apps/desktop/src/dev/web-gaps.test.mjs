@@ -66,7 +66,7 @@ test("the @-mention index holds its cap even when one listing is huge", async ()
   }
 });
 
-test("workspace commands are revision-bound, confirmed and never resent", async () => {
+test("workspace commands are validated, revision-bound and use one Idempotency-Key each", async () => {
   const env = await signedIn();
   try {
     const { ws, taskId } = await startedTask(env);
@@ -78,6 +78,107 @@ test("workspace commands are revision-bound, confirmed and never resent", async 
     assert.equal(commit.commit, "d".repeat(40));
     const posted = env.phantom.requests.filter((r) => r.path === `/v1/tasks/${taskId}/workspace`);
     assert.equal(new Set(posted.map((r) => r.headers["idempotency-key"])).size, posted.length, "one Idempotency-Key per command");
+  } finally {
+    env.t.close();
+  }
+});
+
+test("a workspace command whose reply is lost is not resent", async () => {
+  let drop = null;
+  const env = await signedIn(undefined, fakeResolver, (fetch) => async (input, init = {}) => {
+    const response = await fetch(input, init);
+    const path = new URL(String(input)).pathname;
+    if (drop === "ack" && init.method === "POST" && path.endsWith("/workspace")) throw new TypeError("network lost after send");
+    if (drop === "observe" && (init.method ?? "GET") === "GET" && path.includes("/commands/")) throw new TypeError("network lost while observing");
+    return response;
+  });
+  try {
+    const { ws, taskId } = await startedTask(env);
+    const review = parseCloudReview(await env.t.invoke("cloud_workspace_state", { workspaceId: ws.id }));
+    const commits = () => env.phantom.requests.filter((r) => r.method === "POST" && r.path === `/v1/tasks/${taskId}/workspace` && r.body.operation === "commit");
+    drop = "ack";
+    await assert.rejects(env.t.invoke("cloud_workspace_operation", { workspaceId: ws.id, request: reviewedCloudRequest(review, "commit", { message: "once" }, true) }), /network lost after send/);
+    assert.equal(commits().length, 1, "the command reached the cloud once and was not sent again");
+    drop = "observe";
+    await assert.rejects(env.t.invoke("cloud_workspace_operation", { workspaceId: ws.id, request: reviewedCloudRequest(review, "commit", { message: "twice" }, true) }), /durably accepted; observation failed, no mutation was replayed/);
+    assert.equal(commits().length, 2, "a lost observation never resubmits the command");
+    assert.notEqual(commits()[0].headers["idempotency-key"], undefined);
+  } finally {
+    env.t.close();
+  }
+});
+
+test("a tampered PR link is refused", async () => {
+  let url = null;
+  const env = await signedIn(undefined, fakeResolver, (fetch) => async (input, init = {}) => {
+    const response = await fetch(input, init);
+    if (url && new URL(String(input)).pathname.includes("/commands/")) {
+      const body = await response.json();
+      if (body.command?.payload?.operation === "pr") body.command.result.result.url = url;
+      return Response.json(body);
+    }
+    return response;
+  });
+  try {
+    env.phantom.repositories[0] = { ...FAKE_REPO, permissions: ["read", "publish"] };
+    const { ws } = await startedTask(env);
+    const review = parseCloudReview(await env.t.invoke("cloud_workspace_state", { workspaceId: ws.id }));
+    const pr = () => env.t.invoke("cloud_workspace_operation", { workspaceId: ws.id, request: reviewedCloudRequest(review, "pr", { message: "Greet", base: "main" }, true) });
+    for (const tampered of [
+      "https://github.com/evil/hello/pull/7",
+      "https://github.com.evil.test/octo/hello/pull/7",
+      "http://github.com/octo/hello/pull/7",
+      "https://user@github.com/octo/hello/pull/7",
+      "https://github.com/octo/hello/pull/7?next=https://evil.test",
+      "https://github.com/octo/hello/pull/7#x",
+      "https://github.com/octo/hello/pull/8",
+      "https://github.com/octo/hello/issues/7",
+      "javascript:alert(1)",
+    ]) {
+      url = tampered;
+      await assert.rejects(pr(), /not bound to this repository/, tampered);
+    }
+    url = null;
+    assert.equal((await pr()).url, "https://github.com/octo/hello/pull/7");
+  } finally {
+    env.t.close();
+  }
+});
+
+test("a tampered repository consent link is refused and never kept", async () => {
+  let rewrite = null;
+  const env = await signedIn(undefined, fakeResolver, (fetch) => async (input, init = {}) => {
+    const response = await fetch(input, init);
+    if (rewrite && init.method === "POST" && new URL(String(input)).pathname === "/v1/repositories/connect") {
+      const body = await response.json();
+      return Response.json({ ...body, ...rewrite(body) }, { status: 201 });
+    }
+    return response;
+  });
+  try {
+    const ticket = "A".repeat(43);
+    for (const [name, change] of [
+      ["other origin", (b) => ({ consentUrl: b.consentUrl.replace(BROKER_ORIGIN, "https://evil.test") })],
+      ["look-alike host", (b) => ({ consentUrl: b.consentUrl.replace("broker.test", "broker.test.evil.test") })],
+      ["plain http", (b) => ({ consentUrl: b.consentUrl.replace("https:", "http:") })],
+      ["user info", (b) => ({ consentUrl: b.consentUrl.replace("https://", "https://user@") })],
+      ["other path", (b) => ({ consentUrl: b.consentUrl.replace("/consent/", "/other/") })],
+      ["other consent id", (b) => ({ consentUrl: `${BROKER_ORIGIN}/repository-broker/consent/00000000-0000-4000-8000-000000000999?ticket=${ticket}` })],
+      ["extra parameter", (b) => ({ consentUrl: `${b.consentUrl}&next=https://evil.test` })],
+      ["fragment", (b) => ({ consentUrl: `${b.consentUrl}#x` })],
+      ["short ticket", (b) => ({ consentUrl: b.consentUrl.replace(ticket, "short") })],
+      ["javascript", () => ({ consentUrl: "javascript:alert(1)" })],
+      ["expired ticket", () => ({ expiresAt: Date.now() - 1000 })],
+      ["long-lived ticket", () => ({ expiresAt: Date.now() + 86_400_000 })],
+    ]) {
+      rewrite = change;
+      await assert.rejects(env.t.invoke("cloud_begin_repository_connection", { permissions: ["read"], ttlSeconds: null }), /consent URL|browser ticket/i, name);
+      const pending = (await env.t.invoke("cloud_repository_access", { repoId: FAKE_REPO.id })).pendingConnection;
+      assert.ok(!pending || (pending.status === "unconfirmed" && !("consentUrl" in pending)), `${name}: nothing usable is kept`);
+    }
+    rewrite = null;
+    const ok = await env.t.invoke("cloud_begin_repository_connection", { permissions: ["read"], ttlSeconds: null });
+    assert.equal(new URL(ok.consentUrl).origin, BROKER_ORIGIN);
   } finally {
     env.t.close();
   }
