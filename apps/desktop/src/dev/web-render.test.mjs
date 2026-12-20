@@ -83,6 +83,7 @@ test("web build renders the cloud-only shell with the desktop nudge against a fa
     const settings = render();
     assert.match(settings, /Signed in/);
     assert.match(settings, /Theme/);
+    assert.match(settings, /aria-label="Cloud plan"/, "web settings show the cloud plan like the desktop");
     for (const native of ["Workspaces folder", "Branch prefix", "Send error reports", "Agents"]) assert.ok(!settings.includes(native), `${native} setting is hidden on the web`);
     transport.close();
   } finally {
