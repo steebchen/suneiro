@@ -8,11 +8,12 @@ import { BROKER_ORIGIN, FAKE_DIFF, FAKE_KEY, FAKE_REPO, PRIVATE_REPO, REVISION, 
 
 // The web app's parity with the desktop cloud features: review/diffs/file mentions,
 // private repositories through browser consent, related chats and push/PR.
-async function signedIn(options, resolveRevision = fakeResolver) {
+/** `wrap` lets a test sit between the transport and the fake Phantom (drop replies, tamper with results). */
+async function signedIn(options, resolveRevision = fakeResolver, wrap = (fetch) => fetch) {
   const phantom = fakePhantom(options);
   const auth = new WebAuth({ endpoint: phantom.endpoint, redirectUri: "https://app.test/", fetch: phantom.fetch });
   let n = 0;
-  const t = new PhantomWebTransport({ endpoint: phantom.endpoint, auth, fetch: phantom.fetch, resolveRevision, reconnectMs: 5, uuid: () => `10000000-0000-4000-8000-${String(++n).padStart(12, "0")}` });
+  const t = new PhantomWebTransport({ endpoint: phantom.endpoint, auth, fetch: wrap(phantom.fetch), resolveRevision, reconnectMs: 5, uuid: () => `10000000-0000-4000-8000-${String(++n).padStart(12, "0")}` });
   const events = [];
   await t.subscribe((batch) => events.push(...batch));
   await t.invoke("cloud_connect_key", { apiKey: FAKE_KEY });
@@ -42,7 +43,24 @@ test("changes: the review lists changed files with stats, diffs split per file, 
     const files = await env.t.invoke("list_files", { workspaceId: ws.id });
     assert.deepEqual(files, ["README.md", "package.json", "src/hello.test.ts", "src/hello.ts", "src/index.ts"]);
     assert.ok(!env.phantom.requests.some((r) => r.path.includes("node_modules")), "dependency folders are not indexed");
-    assert.ok(env.phantom.requests.filter((r) => r.path.includes("/files?")).every((r) => r.method === "GET"), "the file index uses non-waking reads");
+    assert.ok(env.phantom.requests.filter((r) => r.path.includes("/files?")).every((r) => r.method === "GET"), "the file index only reads");
+  } finally {
+    env.t.close();
+  }
+});
+
+test("the @-mention index holds its cap even when one listing is huge", async () => {
+  const huge = Array.from({ length: 20001 }, (_, i) => ({ name: `f${i}.ts`, path: `f${i}.ts`, type: "file" }));
+  const env = await signedIn(undefined, fakeResolver, (fetch) => async (input, init) => {
+    if (new URL(String(input)).pathname.endsWith("/files")) return Response.json({ files: [...huge, { name: "src", path: "src", type: "directory" }] });
+    return fetch(input, init);
+  });
+  try {
+    const { ws } = await startedTask(env);
+    await env.t.invoke("cloud_workspace_state", { workspaceId: ws.id });
+    const files = await env.t.invoke("list_files", { workspaceId: ws.id });
+    assert.equal(files.length, 5000, "never more than MAX_INDEX_FILES paths");
+    assert.ok(files.includes("src/hello.ts") && files.includes("src/hello.test.ts"), "reviewed files are always offered");
   } finally {
     env.t.close();
   }

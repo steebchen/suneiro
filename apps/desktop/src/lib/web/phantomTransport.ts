@@ -883,41 +883,49 @@ export class PhantomWebTransport implements Transport {
       }
 
       /**
-       * Files for @-mentions. Passive: a recorded `list` result, else live directory reads that
-       * Phantom serves only while the task's runner is alive (they never wake a sandbox), else
-       * the reviewed files. Bounded so a large repository cannot flood the tab.
+       * Files for @-mentions: the reviewed files, a recorded `list` result, and live directory
+       * listings only where the cloud advertises them (`features.files`; whether such a read
+       * touches a sandbox is the cloud's decision, not the browser's). Never more than
+       * MAX_INDEX_FILES paths, however large a single listing is.
        */
       private async listFiles(workspaceId: string): Promise<string[]> {
         const link = this.need(workspaceId);
         if (!link.taskId) return [];
-        const sorted = (paths: string[]) => [...new Set(paths.filter((p) => safeRelativePath(p)))].sort();
+        const capped = (paths: unknown[]) => {
+          const unique = new Set<string>();
+          for (const path of paths) {
+            if (unique.size >= MAX_INDEX_FILES) break;
+            if (safeRelativePath(path)) unique.add(path);
+          }
+          return [...unique].sort();
+        };
+        const reviewed = reviewFiles(link.results.get("review") ?? {}).map((f) => f.path);
         const listed = link.results.get("list");
-        if (Array.isArray(listed?.files)) return sorted(listed.files.filter((p: unknown): p is string => typeof p === "string").slice(0, 20000));
-        const reviewed = () => reviewFiles(link.results.get("review") ?? {}).map((f) => f.path);
+        if (Array.isArray(listed?.files)) return capped([...reviewed, ...listed.files]);
         const caps = await this.capabilities();
-        if (caps.features?.files !== true) return sorted(reviewed());
+        if (caps.features?.files !== true) return capped(reviewed);
         const files: string[] = [];
         const queue = [""];
         let directories = 0;
         try {
-          while (queue.length && directories < MAX_INDEX_DIRECTORIES && files.length < MAX_INDEX_FILES) {
+          while (queue.length && directories < MAX_INDEX_DIRECTORIES && reviewed.length + files.length < MAX_INDEX_FILES) {
             const dir = queue.shift()!;
             directories++;
             const page = await this.read(`/v1/tasks/${encodeURIComponent(link.taskId)}/files?path=${encodeURIComponent(dir)}`);
             if (!Array.isArray(page?.files)) break;
             for (const entry of page.files) {
+              if (reviewed.length + files.length >= MAX_INDEX_FILES) break;
               const path = entry?.path;
               if (!safeRelativePath(path) || path !== (dir ? `${dir}/${entry.name}` : entry.name)) continue;
               if (entry.type === "directory") {
-                if (!SKIPPED_DIRECTORIES.has(entry.name)) queue.push(path);
+                if (!SKIPPED_DIRECTORIES.has(entry.name) && queue.length < MAX_INDEX_DIRECTORIES) queue.push(path);
               } else if (entry.type === "file") files.push(path);
             }
           }
         } catch {
-          // Not live (409) or unreachable: fall back to what was already reviewed.
-          if (!files.length) return sorted(reviewed());
+          // Live listing refused (not advertised for this task, 409) or unreachable: keep what was read.
         }
-        return sorted([...files, ...reviewed()]);
+        return capped([...reviewed, ...files]);
       }
 
       // ---- Private repositories (browser consent through the cloud's repository broker) ----
