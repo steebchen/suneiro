@@ -99,6 +99,51 @@ test("reads plan usage from capabilities and labels enforced limits", () => {
   assert.equal(planFromCapabilities({ plan: { status: "active", entitled: true, usage: { turnsToday: -1 } } }).usage, undefined);
 });
 
+test("the upgrade prompt clears once fresh capabilities show the limit reset", () => {
+  const caps = (turnsToday, entitled = true) => ({
+    plan: {
+      planId: "cloud-starter",
+      status: "active",
+      currentPeriodEnd: null,
+      entitled,
+      plansUrl: PLANS_URL,
+      usage: {
+        turnsToday,
+        sandboxMinutesThisPeriod: 10,
+        periodStart: "2027-01-01T00:00:00.000Z",
+        periodEnd: "2027-02-01T00:00:00.000Z",
+        limits: { maxConcurrentTasks: 1, monthlySandboxMinutes: 2400, dailyTurns: 100, maxTurnSeconds: 600 },
+      },
+    },
+  });
+  const store = () => usePlanStore.getState();
+  store().reset();
+  store().noteError(LIMIT_ERROR);
+  // Still used up: the prompt stays.
+  store().startLoading();
+  store().setFromCapabilities(caps(100));
+  assert.match(store().limitReached ?? "", /^Daily cloud turn limit/);
+  // A new UTC day: usage is under the limit again.
+  store().startLoading();
+  store().setFromCapabilities(caps(0));
+  assert.equal(store().limitReached, null);
+  // A refusal noted while a read is in flight is newer than its capabilities.
+  store().startLoading();
+  store().noteError(LIMIT_ERROR);
+  store().setFromCapabilities(caps(0));
+  assert.match(store().limitReached ?? "", /^Daily cloud turn limit/);
+  // Concurrency is not in usage: a later read drops it; a lapsed plan drops any.
+  store().noteError("Your plan runs 1 cloud task at a time; wait for it to finish. Upgrade your plan for higher limits (Phantom plan_limit_reached, HTTP 402)");
+  store().startLoading();
+  store().setFromCapabilities(caps(100));
+  assert.equal(store().limitReached, null);
+  store().noteError(LIMIT_ERROR);
+  store().startLoading();
+  store().setFromCapabilities(caps(100, false));
+  assert.equal(store().limitReached, null);
+  store().reset();
+});
+
 test("recognizes only Phantom's plan_required refusal", () => {
   assert.equal(isPlanRequired(PLAN_ERROR), true);
   assert.equal(isPlanRequired(new Error(PLAN_ERROR)), true);

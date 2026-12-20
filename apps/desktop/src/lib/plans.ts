@@ -210,6 +210,11 @@ interface PlanState {
   load: PlanLoad;
   /** Reason of the last plan_limit_reached refusal (which limit, when it resets); drives the upgrade prompt. */
   limitReached: string | null;
+  /** Bumped by `startLoading` and `noteError`: a capabilities read only judges refusals noted before it started. */
+  seq: number;
+  /** `seq` when the current capabilities read started, and when `limitReached` was noted. */
+  loadSeq: number;
+  limitSeq: number;
   startLoading(): void;
   setFromCapabilities(value: unknown): void;
   /** Capabilities read failed: a plan_required refusal still shows the paywall. */
@@ -225,17 +230,28 @@ export const usePlanStore = create<PlanState>((set, get) => ({
   required: false,
   load: "idle",
   limitReached: null,
-  startLoading: () => set({ load: "loading" }),
+  seq: 0,
+  loadSeq: 0,
+  limitSeq: 0,
+  startLoading: () => set((s) => ({ load: "loading", seq: s.seq + 1, loadSeq: s.seq + 1 })),
   setFromCapabilities: (value) => {
     const current = planFromCapabilities(value);
-    set({ current, required: current !== null && current.status !== "unknown" && !current.entitled, load: "loaded" });
+    const { limitReached, limitSeq, loadSeq } = get();
+    // A refusal noted after this read started may be newer than these capabilities.
+    const keep = limitReached !== null && (limitSeq > loadSeq || limitStillReached(limitReached, current));
+    set({
+      current,
+      required: current !== null && current.status !== "unknown" && !current.entitled,
+      load: "loaded",
+      limitReached: keep ? limitReached : null,
+    });
   },
   loadFailed: (error) => {
     set({ load: get().noteError(error) ? "loaded" : "failed" });
   },
   noteError: (error) => {
     if (isPlanLimitReached(error)) {
-      set({ limitReached: planLimitReason(error) });
+      set((s) => ({ limitReached: planLimitReason(error), seq: s.seq + 1, limitSeq: s.seq + 1 }));
       return true;
     }
     if (!isPlanRequired(error)) return false;
@@ -244,3 +260,27 @@ export const usePlanStore = create<PlanState>((set, get) => ({
   },
   reset: () => set({ current: null, required: false, load: "idle", limitReached: null }),
 }));
+/**
+ * Whether fresh capabilities still show the limit behind a plan_limit_reached
+ * `reason` (the core's text, see `plan_limit_message` in crates/core/src/cloud/http.rs).
+ * Daily turns and sandbox minutes are judged from `usage`; without usage they
+ * are kept. The concurrency limit frees when a task finishes and is not in
+ * usage, so a later capabilities read drops it; Phantom refuses again if it
+ * still binds.
+ */
+export function limitStillReached(reason: string, current: CurrentPlan | null): boolean {
+  if (!current || current.status === "unknown" || !current.entitled) return false;
+  const usage = current.usage;
+  if (reason.startsWith("Daily cloud turn limit")) {
+    if (!usage) return true;
+    return usage.limits.dailyTurns !== null && usage.turnsToday >= usage.limits.dailyTurns;
+  }
+  if (reason.startsWith("Sandbox minutes of your plan")) {
+    if (!usage) return true;
+    return (
+      usage.limits.monthlySandboxMinutes !== null &&
+      usage.sandboxMinutesThisPeriod >= usage.limits.monthlySandboxMinutes
+    );
+  }
+  return false;
+}
