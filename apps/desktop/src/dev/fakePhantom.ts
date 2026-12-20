@@ -10,11 +10,45 @@ export const FAKE_KEY = "phantom-test-key";
 export const FAKE_REPO = { id: "github_42", url: "https://github.com/octo/hello.git", label: "octo/hello", visibility: "public" };
 export const REVISION = "b".repeat(40);
 
-export function fakePhantom(options: { endpoint?: string; agents?: any[]; features?: Record<string, boolean> } = {}) {
+export const BROKER_ORIGIN = "https://broker.test";
+export const PRIVATE_REPO = { id: "github_77", url: "https://github.com/octo/secret", label: "octo/secret", visibility: "private", permissions: ["read", "publish"] };
+export const CONTENT_HASH = "c".repeat(64);
+/** The fake runner's working tree: one edited file and one new file. */
+export const FAKE_DIFF = [
+  "diff --git a/src/hello.ts b/src/hello.ts",
+  "index 1111111..2222222 100644",
+  "--- a/src/hello.ts",
+  "+++ b/src/hello.ts",
+  "@@ -1,3 +1,4 @@",
+  " export function hello(name: string) {",
+  '-  return "Hello " + name;',
+  "+  // Greets by name, trimmed.",
+  "+  return `Hello ${name.trim()}!`;",
+  " }",
+  "diff --git a/src/hello.test.ts b/src/hello.test.ts",
+  "new file mode 100644",
+  "index 0000000..3333333",
+  "--- /dev/null",
+  "+++ b/src/hello.test.ts",
+  "@@ -0,0 +1,3 @@",
+  '+import { hello } from "./hello";',
+  "+",
+  '+test("greets", () => expect(hello(" Ada ")).toBe("Hello Ada!"));',
+  "",
+].join("\n");
+const TREE: Record<string, { name: string; type: "file" | "directory" }[]> = {
+  "": [{ name: "README.md", type: "file" }, { name: "package.json", type: "file" }, { name: "src", type: "directory" }, { name: "node_modules", type: "directory" }],
+  src: [{ name: "hello.ts", type: "file" }, { name: "hello.test.ts", type: "file" }, { name: "index.ts", type: "file" }],
+};
+
+export function fakePhantom(options: { endpoint?: string; agents?: any[]; features?: Record<string, boolean>; nativeOwner?: boolean; scopes?: string[]; plan?: Record<string, unknown>; listFiles?: string[]; launch?: (body: any) => "bad-commit" | "revision-missing" | "uncertain-then-runs" | "runs-then-stops" | "allocation-expired" | undefined } = {}) {
   const endpoint = options.endpoint ?? "https://phantom.test";
   const requests: Recorded[] = [];
   const tasks = new Map<string, Task>();
-  const repositories = [FAKE_REPO];
+  const commands = new Map<string, Record<string, any>>();
+  const consents = new Map<string, { status: "pending" | "active" | "revoked"; permissions: string[] }>();
+  const repositories: Record<string, unknown>[] = [FAKE_REPO];
+  const scopes = options.scopes ?? ["tasks:read", "tasks:create", "tasks:write", "repositories:write", "artifacts:read", "workspace:write", "git:publish"];
   let ids = 0;
   const uuid = () => `00000000-0000-4000-8000-${String(++ids).padStart(12, "0")}`;
   const now = () => new Date(Date.UTC(2026, 11, 1, 10, 0, ids)).toISOString();
@@ -56,7 +90,26 @@ export function fakePhantom(options: { endpoint?: string; agents?: any[]; featur
     if (parts[0] !== "v1") return error(404, "not_found", "Not found");
     const [, resource, id, action, sub, subAction] = parts;
     if (resource === "capabilities")
-      return json({ schemaVersion: 1, agents, repositories, features: { events: true, sse: true, questions: true, permissions: true, steering: true, imageUploads: true, recovery: true, relatedTasks: true, publicRepositories: true, ...options.features }, auth: { mode: "bearer", tenantId: "tenant-1", keyId: "key-1", capabilities: ["tasks:read", "tasks:create", "tasks:write", "repositories:write"] } });
+      return json({
+        schemaVersion: 1,
+        agents,
+        repositories,
+        repositoryAccess: { publicRegistration: true, privateRepositories: true, connect: { available: true, origin: BROKER_ORIGIN } },
+        features: { events: true, sse: true, questions: true, permissions: true, steering: true, imageUploads: true, recovery: true, relatedTasks: true, sourceSnapshots: true, publicRepositories: true, privateRepositories: true, repositoryConnections: true, workspaceCommands: true, workspaceReview: true, checkpoints: true, checkpointRestore: true, files: true, gitPublish: true, ...options.features },
+        limits: { maxWorkspaceResultBytes: 1_000_000 },
+        auth: { mode: "bearer", tenantId: "tenant-1", keyId: "key-1", capabilities: scopes, nativeOwner: options.nativeOwner ?? true },
+        ...(options.plan ? { plan: options.plan } : {}),
+      });
+    if (resource === "repositories" && id === "connect") {
+      if (method === "POST") {
+        const consentId = uuid();
+        consents.set(consentId, { status: "pending", permissions: body.permissions });
+        return json({ consentId, consentUrl: `${BROKER_ORIGIN}/repository-broker/consent/${consentId}?ticket=${"A".repeat(43)}`, expiresAt: Date.now() + 300_000 }, 201);
+      }
+      const consent = consents.get(action);
+      if (!consent) return error(404, "not_found", "Consent not found");
+      return json({ status: consent.status, ...(consent.status === "active" ? { selection: { repository: { ...PRIVATE_REPO, permissions: consent.permissions } } } : {}) });
+    }
     if (resource === "repositories" && id === "public" && method === "POST") {
       const name = String(body?.url ?? "").replace("https://github.com/", "");
       const repo = { id: `github_${100 + repositories.length}`, url: `https://github.com/${name}`, label: name, visibility: "public" };
@@ -68,10 +121,40 @@ export function fakePhantom(options: { endpoint?: string; agents?: any[]; featur
       if (method === "GET") return json({ tasks: [...tasks.values()].map(publicTask) });
       if (method === "POST") {
         if (!repositories.some((r) => r.id === body?.source?.repositoryId)) return error(403, "repository_forbidden", "Repository not authorized");
-        const task: Task = { id: uuid(), source: body.source, agent: body.agent, status: "queued", lastSeq: 0, createdAt: now(), updatedAt: now(), turns: [{ id: "t", prompt: body.prompt }], pendingRequests: [], configOptions: [], runtimeCapabilities: { images: true, steering: false }, events: [] };
+        const task: Task = { id: uuid(), ...(body.parentTaskId ? { parentTaskId: body.parentTaskId } : {}), source: body.source, agent: body.agent, status: "queued", lastSeq: 0, createdAt: now(), updatedAt: now(), turns: [{ id: "t", prompt: body.prompt }], pendingRequests: [], configOptions: [], runtimeCapabilities: { images: true, steering: false }, events: [] };
         tasks.set(task.id, task);
         push(task, "user_message", { text: body.prompt, attachments: (body.attachments ?? []).map((a: any, i: number) => ({ id: `0b6e4a52-3f7c-4f0e-9a51-${String(i).padStart(12, "0")}`, name: a.name, mimeType: a.mimeType })) }, "t");
-        respond(task, `Done: ${body.prompt}`);
+        // Launch paths of Phantom's reconciler, with the events it actually sends:
+        // `interrupt()` while the first turn is open is an `interrupted` event on that turn
+        // (no status event); once no turn is open it is `error` `resume_unavailable`.
+        // - bad-commit: the runner never came up and no cause is named (Phantom before #16)
+        // - revision-missing: the launch names the cause, `source_revision_unavailable`
+        // - uncertain-then-runs: `launch_uncertain`, then the task runs
+        // - runs-then-stops: the task ran a turn, then its runner stopped
+        // - allocation-expired: the execution allocation ended before the agent ran
+        const launch = options.launch?.(body);
+        const interruptTurn = (message: string) => {
+          push(task, "interrupted", { message }, "t");
+          task.status = "interrupted";
+        };
+        if (launch) {
+          push(task, "status", { status: "provisioning" });
+          task.status = "provisioning";
+        }
+        if (launch === "bad-commit" || launch === "uncertain-then-runs")
+          push(task, "error", { code: "launch_uncertain", message: "Launch acknowledgement uncertain; reconciliation will inspect, never blindly resend a prompt" });
+        if (launch === "bad-commit") interruptTurn("Runner stopped or launch could not be established; no prompt replay");
+        else if (launch === "revision-missing") {
+          push(task, "error", { code: "source_revision_unavailable", message: "The task's start commit is not in the repository; nothing was started" });
+          interruptTurn("The task's start commit is not in the repository; nothing was started");
+        } else if (launch === "allocation-expired") {
+          (task as any).availabilityReason = "execution_allocation_expired";
+          interruptTurn("Execution allocation expired");
+        } else respond(task, `Done: ${body.prompt}`);
+        if (launch === "runs-then-stops") {
+          push(task, "error", { code: "resume_unavailable", message: "Runner lease expired" });
+          task.status = "interrupted";
+        }
         return json({ task: publicTask(task), commandId: uuid() }, 202);
       }
     }
@@ -111,7 +194,54 @@ export function fakePhantom(options: { endpoint?: string; agents?: any[]; featur
       return json({ task: publicTask(task), commandId: uuid() });
     }
     if (action === "config" && method === "PATCH") return json({ task: publicTask(task), commandId: uuid() });
+    if (action === "workspace" && method === "POST") {
+      if (task.status !== "idle") return error(409, "workspace_busy", "Workspace operation requires an idle task with no pending controls");
+      const command = { id: uuid(), taskId: task.id, kind: "workspace", status: "completed", payload: body, result: { result: workspace(task, body) } };
+      commands.set(command.id, command);
+      return json({ task: publicTask(task), commandId: command.id }, 202);
+    }
+    if (action === "commands" && sub && method === "GET") {
+      const command = commands.get(sub);
+      return command && command.taskId === task.id ? json({ command }) : error(404, "not_found", "Command not found");
+    }
+    if (action === "files" && method === "GET") {
+      const dir = url.searchParams.get("path") ?? "";
+      return json({ files: (TREE[dir] ?? []).map((f) => ({ ...f, path: dir ? `${dir}/${f.name}` : f.name })) });
+    }
+    if (action === "checkpoints" && method === "GET") return json({ checkpoints: task.checkpoints ?? [] });
     return error(404, "not_found", "Route not found");
+  };
+
+  /** What the runner returns for a workspace command on the fake tree. */
+  const workspace = (task: Task, input: Record<string, any>): Record<string, unknown> => {
+    const bound = { operation: input.operation, revision: task.head ?? REVISION, contentHash: CONTENT_HASH };
+    switch (input.operation) {
+      case "review":
+        return { ...bound, files: [{ path: "src/hello.ts", status: "M", additions: 2, deletions: 1 }, { path: "src/hello.test.ts", status: "?", additions: 3, deletions: 0 }], diff: FAKE_DIFF };
+      case "list":
+        return { ...bound, files: options.listFiles ?? ["README.md", "package.json", "src/hello.test.ts", "src/hello.ts", "src/index.ts"] };
+      case "commit":
+        task.head = "d".repeat(40);
+        return { ...bound, commit: task.head };
+      case "checkpoint":
+        (task.checkpoints ??= []).push({ version: 1, sha: "e".repeat(40) });
+        return { ...bound, checkpoint: { version: 1, sha: "e".repeat(40) } };
+      case "push":
+        return { ...bound, branch: input.branch };
+      case "pr":
+        return { ...bound, branch: input.branch, url: `${String(repositories.find((r) => r.id === task.source.repositoryId)?.url ?? FAKE_REPO.url).replace(/\.git$/, "")}/pull/7`, number: 7 };
+      case "source_snapshot":
+        return { ...bound, sourceSnapshot: { version: 1, id: uuid(), tenantId: "tenant-1", repositoryId: task.source.repositoryId, parentTaskId: task.id, revision: bound.revision, sha256: "f".repeat(64), size: 2048, expiresAt: Date.now() + 3_600_000 } };
+      default:
+        return bound;
+    }
+  };
+
+  /** The user approves a browser consent on the broker: the private repository becomes authorized. */
+  const approve = (consentId: string) => {
+    const consent = consents.get(consentId)!;
+    consent.status = "active";
+    if (!repositories.some((r) => r.id === PRIVATE_REPO.id)) repositories.push({ ...PRIVATE_REPO, permissions: consent.permissions });
   };
 
   /** Puts a question (or permission) in front of the user, as the runner would. */
@@ -126,7 +256,7 @@ export function fakePhantom(options: { endpoint?: string; agents?: any[]; featur
     push(task, kind, { request }, "t");
   };
 
-  return { endpoint, fetch: fetch as typeof globalThis.fetch, requests, tasks, ask, repositories };
+  return { endpoint, fetch: fetch as typeof globalThis.fetch, requests, tasks, ask, repositories, approve, consents };
 }
 
 /** GitHub stand-in: every ref resolves to `REVISION`. */

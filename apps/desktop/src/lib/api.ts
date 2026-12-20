@@ -5,7 +5,8 @@ import { transport } from "./transport";
 const invoke = <T,>(command: string, args?: Record<string, unknown>) => transport().invoke<T>(command, args);
 
 
-export type Repo = { id: string; name: string; path: string; defaultBranch: string };
+/** `visibility` is set by the web app for cloud repositories (private ones need an explicit start commit there). */
+export type Repo = { id: string; name: string; path: string; defaultBranch: string; visibility?: "public" | "private" };
 
 export type Workspace = {
   id: string;
@@ -255,7 +256,9 @@ export const api = {
   cloudForgotPasswordUrl: () => invoke<string>("cloud_forgot_password_url"),
   cloudSignOut: () => invoke<void>("cloud_sign_out"),
   cloudCapabilities: () => invoke<unknown>("cloud_capabilities"),
-  createCloudWorkspace: (repoId: string, branch: string | null = null, pr: number | null = null) => invoke<Workspace>("create_cloud_workspace", { repoId, branch, pr }),
+  /** `revision` (web, private repositories only): the explicit commit a task starts from. */
+  createCloudWorkspace: (repoId: string, branch: string | null = null, pr: number | null = null, revision: string | null = null) =>
+    invoke<Workspace>("create_cloud_workspace", { repoId, branch, pr, ...(revision ? { revision } : {}) }),
   inbox: () => invoke<InboxItem[]>("supervision_inbox"),
   dismissInbox: (id: string) => invoke<void>("dismiss_inbox", { id }),
   claimNotification: (id: string) => invoke<boolean>("claim_notification", { id }),

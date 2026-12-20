@@ -15,11 +15,11 @@ import {
   usageLabel,
   usePlanStore,
 } from "../lib/plans";
-import { platform } from "../lib/platform";
+import { IS_WEB, platform } from "../lib/platform";
 
 async function openPlan(planId: PlanId, plansUrl?: string) {
   try {
-    await platform.openUrl(checkoutUrl(planId, plansUrl));
+    await platform.openUrl(checkoutUrl(planId, plansUrl, IS_WEB ? "web" : "desktop"));
   } catch {
     toast("Could not open suneiro.com. Visit suneiro.com/pricing in your browser.");
   }

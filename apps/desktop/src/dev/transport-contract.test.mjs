@@ -84,7 +84,7 @@ test("capabilities hide features the web does not implement", async () => {
   const { t } = await signedIn();
   const caps = await t.invoke("cloud_capabilities");
   assert.equal(caps.features.recovery, false);
-  assert.equal(caps.features.relatedTasks, false);
+  for (const shared of ["relatedTasks", "workspaceReview", "workspaceCommands", "repositoryConnections", "privateRepositories"]) assert.equal(caps.features[shared], true, `${shared} passes through`);
   assert.equal(caps.features.steering, true);
   assert.deepEqual((await t.invoke("list_agents")).map((a) => a.id), ["claude", "codex"]);
 });

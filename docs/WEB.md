@@ -1,9 +1,10 @@
 # Suneiro on the web
 
 The web app is the desktop React UI built for a browser. It runs **cloud tasks
-only**: every workspace is a Phantom task on a public GitHub repository, and the
-browser talks straight to Phantom (Suneiro Cloud) over HTTPS. There is no Rust
-core and no local process behind it.
+only**: every workspace is a Phantom task on a public GitHub repository or a
+private one connected through the cloud's repository broker, and the browser
+talks straight to Phantom (Suneiro Cloud) over HTTPS. There is no Rust core and
+no local process behind it.
 
 ```sh
 pnpm --filter desktop build --mode web    # static SPA in apps/desktop/dist-web/
@@ -26,8 +27,8 @@ No component imports `@tauri-apps/*` any more; they use `platform` and `api`.
 rendering. Desktop behaviour is unchanged: `tauriTransport` and
 `platformDesktop` make exactly the calls the components made before.
 
-The web transport keeps the core's cloud rules: one primary chat per task; a
-draft becomes a task on its first prompt; history replays from sequence 0 and
+The web transport keeps the core's cloud rules: one conversation per task (more
+chats are related tasks, below); a draft becomes a task on its first prompt; history replays from sequence 0 and
 continues over SSE (`Accept: text/event-stream`, reopened from the cursor when
 Phantom closes it); replays must be gap-free and unchanged; answers carry the
 pending request's `expectedVersion`; every write has its own `Idempotency-Key`,
@@ -35,8 +36,61 @@ and a prompt whose acknowledgement was lost is never resent (the chat refuses
 new prompts until a reload reconciles it). Everything is in memory; a reload
 rebuilds the workspace list from `GET /v1/tasks`.
 
-A task's revision comes from the public GitHub REST API (the desktop uses
+A public task's revision comes from the public GitHub REST API (the desktop uses
 `git ls-remote`): the default branch head, a named branch, or a PR head.
+
+### Same as the desktop's cloud features
+
+These are served by Phantom exactly as for the desktop (`cloud/workspace.rs`,
+`cloud/consent.rs`, `cloud/related.rs`); the web transport ports the same checks
+(`lib/web/cloudOps.ts`):
+
+- **Changes and diffs**: the Changes panel (`CloudChangesPanel`) asks for a
+  revision-bound `review` workspace command and shows the changed files, stats
+  and unified diff; `changed_files`/`file_diff` answer from that review.
+  Commit, discard file, checkpoints and restore use the reviewed revision and
+  content hash and an explicit confirmation; nothing is resubmitted after an
+  uncertain acknowledgement.
+- **File mentions** (`@`): the files from the task's review, plus a recorded
+  `list` result, plus live directory listings (`GET /v1/tasks/:id/files`) only
+  where the cloud advertises them (`features.files`). Whether such a listing
+  touches a sandbox is the cloud's decision; the browser cannot promise it, and
+  Phantom's production configuration does not advertise it, so on the web
+  @-mentions normally offer the reviewed files. The index never holds more than
+  5000 paths, however large one listing is, and skips dependency folders.
+- **Push and PR**: `push`/`pr` workspace commands, only when the repository
+  carries the `publish` permission, `gitPublish` is advertised and the account
+  has `git:publish`. They always target the task's own `phantom/task-<id>`
+  branch, and a PR result must be `https://github.com/<this repo>/pull/<n>`. The
+  credential is a short-lived broker grant inside Phantom; the browser never sees it.
+- **Private repositories**: Settings → Cloud → *Connect selected repositories in
+  your browser* posts `/v1/repositories/connect` (signed-in account owner only;
+  tenant keys cannot), opens the broker's one-time consent page and polls its
+  status; connected repositories then appear in capabilities. No GitHub token is
+  ever stored in or readable from the browser. Because the browser cannot read a
+  private branch head, a private task starts from a commit SHA the user pastes
+  (`PrivateTaskDialog`). Phantom checks that commit only when it launches the
+  task (with its scoped grant), not when the task is created: a well-formed but
+  wrong SHA is accepted, counts against the plan and then fails at launch. The
+  chat never shows Phantom's own error text: every cloud `error` event becomes a
+  fixed Suneiro message (`phantomEvents.ts` / `cloud/cache.rs`), and nothing is
+  guessed from the event sequence. A Phantom that does not name the cause shows
+  "Cloud execution reported an error; reconnect to reconcile server state", then
+  "Cloud task interrupted; no prompt was replayed". A Phantom that names it
+  (error code `source_revision_unavailable`, steebchen/phantom#16) shows
+  "Suneiro Cloud could not start this task: its start commit is not in the
+  repository. Nothing was started; start a new task from a branch or another
+  commit." (`SOURCE_REVISION_UNAVAILABLE`), then "Cloud task interrupted; no
+  prompt was replayed".
+- **More chats per task**: *New related chat* creates a child or sibling cloud
+  task from a frozen `source_snapshot` of the source task's committed HEAD
+  (`parentTaskId` + `sourceSnapshotId`), up to four levels. After a reload,
+  related tasks hang under their source again through the task's
+  `parentTaskId`; Phantom does not record child vs. sibling, so a sibling of a
+  root comes back as a child.
+- **Plan status**: Settings → Cloud shows the plan Phantom advertises in
+  capabilities (`CloudPlan`), and the plan cards when a plan is required.
+  "Choose plan" opens `suneiro.com/pricing?plan=…&source=web`.
 
 ### Authentication
 
@@ -122,12 +176,10 @@ to the desktop app (`https://github.com/steebchen/suneiro/releases/latest/downlo
 Phantom can serve these, but the web transport does not implement them yet; the
 features are reported as unavailable so the UI hides them:
 
-- Resource recovery (`recovery`), cloud workspace review/commit/push/PR
-  (`workspaceReview`, `workspaceCommands`), related cloud tasks and source
-  snapshots (`relatedTasks`, `sourceSnapshots`).
-- Private repositories through the browser repository consent
-  (`repositoryConnections`, `privateRepositories`) and provider API-key
-  connections: public GitHub repositories only.
+- Resource recovery (`recovery`) and provider API-key connections.
+- Branch or PR pickers for private repositories: resolving a private ref needs a
+  GitHub credential, and the repository broker only issues grants pinned to a
+  task and a known revision. It needs a broker-side ref lookup (Ploy) first.
 - Email/password sign-up and password reset inside the app (the hosted sign-in
   page handles accounts).
 
@@ -165,8 +217,22 @@ Do not deploy production from this document; it describes the setup.
   web transport against an in-memory Phantom (`src/dev/fakePhantom.ts`): drafts,
   task creation, replay + SSE, answers with versions, uncertain sends, images,
   public repositories, PKCE sign-in.
+- `src/dev/web-gaps.test.mjs`: review, per-file diffs and the mention index;
+  revision-bound commands; push/PR on the task branch only with a bound PR URL;
+  private-repository consent (owner only, no ticket kept, no GitHub lookups) and
+  explicit start commits; related tasks from source snapshots and their
+  hierarchy after a reload.
 - `src/dev/web-render.test.mjs`: loads the app through Vite in `web` mode,
   backs it with the fake Phantom and renders the sign-in screen, the cloud-only
   shell with the desktop banner and the reduced settings.
 
 All run in `pnpm --filter desktop test`.
+
+To click through the web build against the same fake in a real browser:
+
+```sh
+cd apps/desktop
+npx tsx src/dev/fakePhantomServer.mjs                                  # http://127.0.0.1:8787 (127.0.0.1 only)
+VITE_SUNEIRO_CLOUD_ENDPOINT=http://127.0.0.1:8787 pnpm dev:web         # sign in with "Use a tenant API key": phantom-test-key
+curl -X POST 127.0.0.1:8787/__approve                                  # approve pending private-repo consents
+```

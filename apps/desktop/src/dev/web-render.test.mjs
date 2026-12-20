@@ -49,7 +49,7 @@ test("web build renders the cloud-only shell with the desktop nudge against a fa
       mod("/src/dev/fakePhantom.ts"),
     ]);
     assert.equal(IS_WEB, true, "vite --mode web turns on the web branches");
-    const phantom = fake.fakePhantom();
+    const phantom = fake.fakePhantom({ plan: { planId: "cloud-pro", status: "active", currentPeriodEnd: "2027-02-01T00:00:00.000Z", entitled: true, plansUrl: "https://suneiro.com/pricing" } });
     const auth = new WebAuth({ endpoint: phantom.endpoint, redirectUri: "https://app.test/", fetch: phantom.fetch });
     const transport = new PhantomWebTransport({ endpoint: phantom.endpoint, auth, fetch: phantom.fetch, resolveRevision: fake.fakeResolver });
     setPlatform(webPlatform);
@@ -80,9 +80,14 @@ test("web build renders the cloud-only shell with the desktop nudge against a fa
     for (const native of ["Insights", "Update available", "Open project", "Import from Conductor"]) assert.ok(!html.includes(native), `${native} is hidden on the web`);
 
     store.useStore.setState({ page: "settings" });
+    // The plan as Cloud settings reads it (its effect does not run in a server render).
+    (await mod("/src/lib/plans.ts")).usePlanStore.getState().setFromCapabilities(await transport.invoke("cloud_capabilities"));
     const settings = render();
     assert.match(settings, /Signed in/);
     assert.match(settings, /Theme/);
+    assert.match(settings, /aria-label="Cloud plan"/, "web settings show the cloud plan like the desktop");
+    assert.match(settings, /Cloud Pro/, "the plan itself, not a loading spinner");
+    assert.doesNotMatch(settings, /aria-label="Loading plan"/);
     for (const native of ["Workspaces folder", "Branch prefix", "Send error reports", "Agents"]) assert.ok(!settings.includes(native), `${native} setting is hidden on the web`);
     transport.close();
   } finally {

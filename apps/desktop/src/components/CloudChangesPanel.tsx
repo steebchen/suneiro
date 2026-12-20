@@ -106,8 +106,8 @@ export function CloudChangesPanel({
     setError(null);
     setOperation(null);
     try {
-      await api.cloudWorkspaceOperation(workspaceId, request);
-      toast("Cloud action completed", "info");
+      const result = (await api.cloudWorkspaceOperation(workspaceId, request)) as { url?: unknown } | null;
+      toast(request.operation === "pr" && typeof result?.url === "string" ? `Pull request opened: ${result.url}` : "Cloud action completed", "info");
       await refresh();
     } catch (e) {
       setError(String(e));
