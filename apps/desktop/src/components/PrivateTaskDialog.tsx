@@ -67,12 +67,6 @@ export function PrivateTaskDialog({ repoId, onClose }: { repoId: string; onClose
     return () => window.removeEventListener("keydown", key);
   }, [onClose]);
   const q = query.trim().toLowerCase();
-  const sortedBranches = useMemo(() => {
-    const list = branches?.branches ?? [];
-    const first = (b: { name: string }) => (b.name === branches?.defaultBranch ? 0 : 1);
-    return [...list].sort((a, b) => first(a) - first(b) || a.name.localeCompare(b.name));
-  }, [branches]);
-  const shownBranches = useMemo(() => sortedBranches.filter((b) => !q || b.name.toLowerCase().includes(q)).slice(0, 300), [sortedBranches, q]);
   const shownPrs = useMemo(() => (prs?.pulls ?? []).filter((p) => !q || `${p.number} ${p.title} ${p.headRef}`.toLowerCase().includes(q)), [prs, q]);
   const sha = revision.trim().toLowerCase();
   const valid = tab === "branch" ? !!branch : tab === "pr" ? pr !== null : SHA.test(sha) && !!base.trim();
@@ -98,7 +92,6 @@ export function PrivateTaskDialog({ repoId, onClose }: { repoId: string; onClose
     setLoadingMore(false);
   };
   const loading = tab === "branch" ? branches === null : tab === "pr" ? prs === null : false;
-  const noun = tab === "branch" ? "branches" : "pull requests";
   return (
     <div className="fixed inset-0 z-50 flex items-start justify-center bg-black/30 px-4 pt-20" onMouseDown={onClose}>
       <form
@@ -161,24 +154,7 @@ export function PrivateTaskDialog({ repoId, onClose }: { repoId: string; onClose
               <Loader2 size={13} className="animate-spin" /> Asking Suneiro Cloud…
             </div>
           ) : tab === "branch" ? (
-            shownBranches.length ? (
-              shownBranches.map((b) => (
-                <button
-                  key={b.name}
-                  type="button"
-                  aria-pressed={branch?.name === b.name}
-                  onClick={() => setBranch({ name: b.name, sha: b.sha })}
-                  onDoubleClick={() => void start()}
-                  className={clsx("flex w-full items-center gap-3 rounded-md px-3 py-1.5 text-left", branch?.name === b.name ? "bg-hover" : "hover:bg-hover/60")}
-                >
-                  <GitBranch size={13} className="shrink-0 text-muted" />
-                  <span className="min-w-0 flex-1 truncate text-[13px]">{revealInvisible(b.name)}</span>
-                  <span className="shrink-0 font-mono text-[11px] text-muted">{b.name === branches?.defaultBranch ? `default · ${b.sha.slice(0, 12)}` : b.sha.slice(0, 12)}</span>
-                </button>
-              ))
-            ) : (
-              <p className="px-3 py-3 text-muted">{query ? "Nothing matches." : "No branches."}</p>
-            )
+            <BranchRows refs={branches ?? EMPTY} query={query} selected={branch?.name ?? null} onPick={setBranch} onStart={() => void start()} />
           ) : tab === "pr" ? (
             shownPrs.length ? (
               shownPrs.map((p) => (
@@ -233,18 +209,7 @@ export function PrivateTaskDialog({ repoId, onClose }: { repoId: string; onClose
               {lookupError && <p className="text-muted">{lookupError}</p>}
             </div>
           )}
-          {current?.more && !loading && (
-            <div role="status" className="flex flex-wrap items-center gap-2 px-3 py-2 text-muted">
-              <span>
-                Showing the first {tab === "branch" ? current.branches.length : current.pulls.length} {noun}. {current.pages < MAX_PAGES ? "Filter, or load more." : "Filter, or start from a commit SHA for the rest."}
-              </span>
-              {current.pages < MAX_PAGES && (
-                <button type="button" onClick={() => void loadMore()} disabled={loadingMore} className="flex items-center gap-1 rounded border border-border px-2 py-0.5 text-fg hover:bg-hover disabled:opacity-50">
-                  {loadingMore && <Loader2 size={11} className="animate-spin" />} Load more
-                </button>
-              )}
-            </div>
-          )}
+          {current && !loading && tab !== "commit" && <RefsNotice refs={current} kind={tab === "branch" ? "branches" : "pulls"} loadingMore={loadingMore} onLoadMore={() => void loadMore()} />}
         </div>
         <div className="flex flex-wrap items-center justify-end gap-2 border-t border-border px-4 py-2">
           <span className="mr-auto text-muted">
@@ -261,3 +226,55 @@ export function PrivateTaskDialog({ repoId, onClose }: { repoId: string; onClose
     </div>
   );
 }
+
+/** Every loaded branch that matches the filter, default branch first. Nothing loaded is left undrawn. */
+export function BranchRows({ refs, query, selected, onPick, onStart }: { refs: PrivateRefs; query: string; selected: string | null; onPick: (branch: { name: string; sha: string }) => void; onStart: () => void }) {
+  const q = query.trim().toLowerCase();
+  const rows = useMemo(() => {
+    const first = (b: { name: string }) => (b.name === refs.defaultBranch ? 0 : 1);
+    return [...refs.branches].sort((a, b) => first(a) - first(b) || a.name.localeCompare(b.name)).filter((b) => !q || b.name.toLowerCase().includes(q));
+  }, [refs, q]);
+  if (!rows.length) return <p className="px-3 py-3 text-muted">{q ? "Nothing matches." : "No branches."}</p>;
+  return (
+    <>
+      {rows.map((b) => (
+        <button
+          key={b.name}
+          type="button"
+          data-branch-row=""
+          aria-pressed={selected === b.name}
+          onClick={() => onPick({ name: b.name, sha: b.sha })}
+          onDoubleClick={onStart}
+          className={clsx("flex w-full items-center gap-3 rounded-md px-3 py-1.5 text-left", selected === b.name ? "bg-hover" : "hover:bg-hover/60")}
+        >
+          <GitBranch size={13} className="shrink-0 text-muted" />
+          <span className="min-w-0 flex-1 truncate text-[13px]">{revealInvisible(b.name)}</span>
+          <span className="shrink-0 font-mono text-[11px] text-muted">{b.name === refs.defaultBranch ? `default · ${b.sha.slice(0, 12)}` : b.sha.slice(0, 12)}</span>
+        </button>
+      ))}
+    </>
+  );
+}
+
+/**
+ * Says when the repository has more than was loaded. Every loaded entry is drawn, so the
+ * count here is the number of rows the list holds.
+ */
+export function RefsNotice({ refs, kind, loadingMore, onLoadMore }: { refs: PrivateRefs; kind: "branches" | "pulls"; loadingMore: boolean; onLoadMore: () => void }) {
+  if (!refs.more) return null;
+  const count = kind === "branches" ? refs.branches.length : refs.pulls.length;
+  const noun = kind === "branches" ? "branches" : "pull requests";
+  return (
+    <div role="status" className="flex flex-wrap items-center gap-2 px-3 py-2 text-muted">
+      <span>
+        Showing the first {count} {noun}. {refs.pages < MAX_PAGES ? "Filter, or load more." : "Filter, or start from a commit SHA for the rest."}
+      </span>
+      {refs.pages < MAX_PAGES && (
+        <button type="button" onClick={onLoadMore} disabled={loadingMore} className="flex items-center gap-1 rounded border border-border px-2 py-0.5 text-fg hover:bg-hover disabled:opacity-50">
+          {loadingMore && <Loader2 size={11} className="animate-spin" />} Load more
+        </button>
+      )}
+    </div>
+  );
+}
+

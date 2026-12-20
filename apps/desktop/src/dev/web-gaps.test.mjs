@@ -479,3 +479,37 @@ test("a pull request the lookup doesn't mark as same-repository is treated as a 
     env.t.close();
   }
 });
+
+test("the picker draws every loaded branch after Load more, and the notice counts what it draws", async () => {
+  const { createElement } = await import("react");
+  const { renderToStaticMarkup } = await import("react-dom/server");
+  const { BranchRows, RefsNotice } = await import("../components/PrivateTaskDialog.tsx");
+  const env = await signedIn();
+  try {
+    env.phantom.repositories.push({ ...PRIVATE_REPO });
+    await env.t.invoke("cloud_refresh");
+    const draw = (refs, query = "") => {
+      const rows = renderToStaticMarkup(createElement(BranchRows, { refs, query, selected: null, onPick: () => {}, onStart: () => {} }));
+      const notice = renderToStaticMarkup(createElement(RefsNotice, { refs, kind: "branches", loadingMore: false, onLoadMore: () => {} }));
+      return { rows: rows.match(/data-branch-row/g)?.length ?? 0, notice };
+    };
+    const first = await env.t.invoke("private_repository_refs", { repoId: PRIVATE_REPO.id, kind: "branches" });
+    let shown = draw(first);
+    assert.equal(shown.rows, 300);
+    assert.match(shown.notice, /Showing the first 300 branches\. Filter, or load more\./);
+    // Load more: everything is loaded now, and every loaded branch is drawn.
+    const more = await env.t.invoke("private_repository_refs", { repoId: PRIVATE_REPO.id, kind: "branches", pages: first.pages + 3 });
+    assert.ok(more.branches.length > 300);
+    shown = draw(more);
+    assert.equal(shown.rows, more.branches.length, "branches past the first 300 are drawn too");
+    assert.equal(shown.notice, "", "nothing left out, so no notice");
+    // Still more in the repository: the notice's count is the number of rows drawn.
+    const partial = { ...more, branches: Array.from({ length: 600 }, (_, i) => ({ name: `topic/${i}`, sha: "c".repeat(40) })), pages: 6, more: true };
+    shown = draw(partial);
+    assert.equal(shown.rows, 600);
+    assert.match(shown.notice, /Showing the first 600 branches/);
+    assert.equal(draw(more, "release/1.31").rows, more.branches.filter((b) => b.name.includes("release/1.31")).length, "the filter narrows what is drawn");
+  } finally {
+    env.t.close();
+  }
+});
