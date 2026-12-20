@@ -23,7 +23,7 @@ An API key is bound server-side to a tenant, capabilities and authorized reposit
 ## Connecting
 
 1. Deploy Phantom following that repository's instructions and configure its authorized repositories, capabilities, resource limits, storage and runner image. Finish the Ploy platform changes required by the enabled capabilities; building local source does not upgrade the hosted platform.
-2. In Suneiro Settings, open Cloud. The endpoint defaults to `https://cloud.suneiro.com` (override it under Advanced connection settings, or at build time with `SUNEIRO_CLOUD_ENDPOINT`). Before any password is sent, public discovery (`/.well-known/phantom`) must advertise `authentication.ployAuth.path = "/_ploy/auth"`.
+2. In Suneiro Settings, open Cloud. The endpoint defaults to production, `https://api.cloud.suneiro.com` (override it under Advanced connection settings, or at build time with `SUNEIRO_CLOUD_ENDPOINT`; staging is `https://cloud.suneiro.com`). Accounts are per deployment: a staging account does not sign in to production. Before any password is sent, public discovery (`/.well-known/phantom`) must advertise `authentication.ployAuth.path = "/_ploy/auth"`.
 3. **Create an account** with email and password. Ploy Auth emails a verification link; after opening it, **Sign in** in the app. The desktop asks for a token pair (`"transport": "token"`), keeps it in the OS credential store and never stores the password. **Forgot password?** opens the hosted reset page in the browser. New cloud tasks also need an invitation on the Suneiro waitlist for the verified email.
 4. For a private development/service deployment, use a tenant-scoped Phantom key instead. The key entry clears after submission. Both authentication paths store desktop credentials only in the OS credential store. Rotating refresh tokens are consumed locally before the refresh request; an uncertain refresh response requires signing in again rather than replaying an old refresh token.
 5. Create a task and choose **Cloud**. Available agents/models come from the server, not from installed local CLIs. If cloud is disconnected or no suitable agent is enabled, the creation action stays unavailable with an explanation.
@@ -53,7 +53,7 @@ There are no credentials in `Settings`, localStorage, transcript rows or the com
 | Desktop images, live steering and checkpoint restore | Not advertised by this initial cloud backend. |
 | Host-loss resource recovery | Explicit desktop preview/confirmation/status is implemented but unavailable until the server advertises proven private-attempt, deletion and same-session guarantees. This is not Git checkpoint restoration. |
 | Webhooks | Signed delivery requires the safe DNS-pinned Node transport. The Ploy worker does not advertise it without a supported safe egress transport; polling/SSE remain available. |
-| Public account/signup rollout | Ploy Auth sign-up is open on `cloud.suneiro.com`; new cloud tasks still need a waitlist invitation for the verified email. |
+| Public account/signup rollout | Ploy Auth sign-up is open on `api.cloud.suneiro.com` (production) and `cloud.suneiro.com` (staging); new cloud tasks still need a waitlist invitation for the verified email. |
 
 These are real capability limits, not alternate names for completed subscription support or a public hosted launch.
 
