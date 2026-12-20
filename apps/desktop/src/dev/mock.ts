@@ -27,7 +27,21 @@ function mockCloudPlan() {
   const status = new URLSearchParams(location.search).get("cloud-plan") ?? "active";
   return status === "none"
     ? { planId: null, status: "none", currentPeriodEnd: null, maxConcurrentTasks: null, entitled: false, plansUrl: "https://suneiro.com/pricing" }
-    : { planId: "cloud-pro", status, currentPeriodEnd: "2027-02-01T00:00:00.000Z", maxConcurrentTasks: 2, entitled: status === "active" || status === "trialing", plansUrl: "https://suneiro.com/pricing" };
+    : {
+        planId: "cloud-pro",
+        status,
+        currentPeriodEnd: "2027-02-01T00:00:00.000Z",
+        maxConcurrentTasks: 3,
+        entitled: status === "active" || status === "trialing",
+        plansUrl: "https://suneiro.com/pricing",
+        usage: {
+          turnsToday: 12,
+          sandboxMinutesThisPeriod: 340,
+          periodStart: "2027-01-01T00:00:00.000Z",
+          periodEnd: "2027-02-01T00:00:00.000Z",
+          limits: { maxConcurrentTasks: 3, monthlySandboxMinutes: 9000, dailyTurns: 400, maxTurnSeconds: 600 },
+        },
+      };
 }
 
 
@@ -69,16 +83,18 @@ let updateListener = 0;
 const mockUpdateEvent = () => callbacks.get(updateListener)?.({ event: "update", id: 0, payload: updateStatus });
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
-const repos = [
+// `?fresh` starts like a first launch: no repositories, workspaces or chats.
+const fresh = new URLSearchParams(location.search).has("fresh");
+const repos = fresh ? [] : [
   { id: "r1", name: "acme-web", path: "/Users/dev/acme-web", defaultBranch: "main" },
   { id: "r2", name: "acme-api", path: "/Users/dev/acme-api", defaultBranch: "main" },
   { id: "r3", name: "docs", path: "/Users/dev/docs", defaultBranch: "main" },
 ];
-const workspaces = [
+const workspaces: any[] = fresh ? [] : [
   { id: "w1", repoId: "r1", name: "tokyo", branch: "suneiro/tokyo", baseBranch: "main", path: "/Users/dev/suneiro/workspaces/acme-web/tokyo", status: "ready", createdAt: Date.now() - 3 * 3600e3, title: "Add API rate limiting", archivedAt: null, unread: false },
   { id: "w2", repoId: "r1", name: "lisbon", branch: "suneiro/lisbon", baseBranch: "main", path: "/Users/dev/suneiro/workspaces/acme-web/lisbon", status: "ready", createdAt: Date.now() - 26 * 3600e3, title: "", archivedAt: null, unread: false },
 ];
-const archived: any[] = [
+const archived: any[] = fresh ? [] : [
   { id: "w9", repoId: "r1", name: "oslo", branch: "suneiro/oslo", baseBranch: "main", path: "/tmp/oslo", status: "archived", createdAt: Date.now() - 9 * 86400e3, title: "Migrate to Postgres 17", archivedAt: Date.now() - 2 * 86400e3 },
 ];
 const conductorWorkspaces: { key: string; repoName: string; repoPath: string; path: string; name: string; branch: string; baseBranch: string | null; title: string; lastActivity: number | null; archivedInConductor: boolean; chats: number; imported: string | null }[] = [
@@ -101,7 +117,7 @@ const conductorWorkspaces: { key: string; repoName: string; repoPath: string; pa
   chats: chats as number,
   imported: null,
 }));
-const sessions: Record<string, any[]> = {
+const sessions: Record<string, any[]> = fresh ? {} : {
   w1: [
     { id: "s1", workspaceId: "w1", agentId: "claude", acpSessionId: "a1", parentSessionId: null, title: "Add rate limiting to the API", createdAt: 1 },
     ...(new URLSearchParams(location.search).has("hierarchy") ? [
@@ -253,6 +269,12 @@ const handlers: Record<string, (a: any) => any> = {
   ...supervision.handlers,
   ...recoveryFixture.handlers,
   ...repositoryPreview.handlers,
+  // Repositories are reachable from the preview cloud, unless `?cloud-repositories` previews the
+  // consent flow or `?cloud-repo=unreachable` previews a repository the cloud can't reach.
+  cloud_repository_access: (a) =>
+    new URLSearchParams(location.search).has("cloud-repositories") || new URLSearchParams(location.search).get("cloud-repo") === "unreachable"
+      ? repositoryPreview.handlers.cloud_repository_access(a)
+      : { provider: "github", available: true, status: "authorized", reason: null, connectUrl: null, pendingConnection: repositoryPreview.pending() },
   configure_cloud_session: (a) => {
     const session = Object.values(sessions).flat().find((entry) => entry.id === a.sessionId);
     if (!session || !isCloudWorkspace(workspaces.find((workspace) => workspace.id === session.workspaceId)) || !previewCloudDrafts.has(session.id)) throw new Error("Only an unused cloud draft can change agent. Start an explicit isolated related task instead.");

@@ -3041,8 +3041,18 @@ async fn admission_refusals_are_definite_and_free_the_chat() -> Result<()> {
         (429, "project_budget_exhausted", "at capacity"),
         (429, "daily_limit", "today's cloud task limit"),
         (409, "admission_paused", "paused"),
-        (403, "cloud_invite_required", "invitation"),
+        (403, "cloud_invite_required", "not open for this account yet"),
+        (
+            403,
+            "email_verification_required",
+            "Verify your email address (check your inbox for the Ploy link), then sign in again (Phantom email_verification_required, HTTP 403)",
+        ),
         (402, "plan_required", "(Phantom plan_required, HTTP 402)"),
+        (
+            402,
+            "plan_limit_reached",
+            "A limit of your Suneiro Cloud plan is reached. Upgrade your plan for higher limits (Phantom plan_limit_reached, HTTP 402)",
+        ),
     ] {
         let fixture = server(move |r| {
             if r.path == "/v1/capabilities" {

@@ -18,6 +18,7 @@ import { TabHierarchy } from "./TabHierarchy";
 import { SavedReplyLimits } from "./SavedReplyLimits";
 import { isCloudWorkspace } from "../lib/cloud";
 import { CloudChangesPanel } from "./CloudChangesPanel";
+import { LocationTag } from "./LocationTag";
 
 type Tab = "changes" | "terminal" | "setup";
 
@@ -58,7 +59,7 @@ export function WorkspaceView({ workspaceId }: { workspaceId: string }) {
         <div className="flex min-w-0 items-center gap-2" data-tauri-drag-region>
           <span className="max-w-64 truncate font-medium" title={ws.title || sessionTitle || ws.name}>{ws.title || sessionTitle || ws.name}</span>
           <span className="flex items-center gap-1 truncate text-xs text-muted" data-tauri-drag-region>
-            {cloud && <span className="rounded border border-border px-1.5 text-[10px]">Cloud</span>}<GitBranch size={11} /> {ws.branch} → {ws.baseBranch}
+            <LocationTag workspace={ws} chip /><GitBranch size={11} /> {ws.branch} → {ws.baseBranch}
           </span>
           {!cloud && ws.status !== "creating" && ws.status !== "failed" && <SyncBadge workspace={ws} sessionId={chatId} />}
         </div>

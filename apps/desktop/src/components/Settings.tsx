@@ -64,10 +64,10 @@ export function Settings() {
               </Section>
             </>
           ) : (<>
-          <Section title="Agents" description="Suneiro drives the agent CLIs you already use, with your existing subscriptions. Nothing is proxied or stored by Suneiro.">
+          <Section title="Suneiro Cloud"><CloudSettings /></Section>
+          <Section title="Agents on this Mac" description="For tasks on this Mac, Suneiro drives the agent CLIs you already use, with your existing subscriptions. Nothing is proxied or stored by Suneiro.">
             <AgentSetup />
           </Section>
-          <Section title="Cloud"><CloudSettings /></Section>
             <Section title="Default models">
             <ModelSettings />
             <Field label="Default to plan mode in new chats" hint="New chats start in plan mode instead of auto-accepting changes. Shift+Tab switches any time.">
