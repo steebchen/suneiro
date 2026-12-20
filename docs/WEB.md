@@ -51,10 +51,13 @@ These are served by Phantom exactly as for the desktop (`cloud/workspace.rs`,
   Commit, discard file, checkpoints and restore use the reviewed revision and
   content hash and an explicit confirmation; nothing is resubmitted after an
   uncertain acknowledgement.
-- **File mentions** (`@`): a recorded `list` result, else Phantom's live
-  directory reads (`GET /v1/tasks/:id/files`, served only while the task's
-  runner is alive, never waking a sandbox; bounded, dependency folders skipped),
-  else the reviewed files.
+- **File mentions** (`@`): the files from the task's review, plus a recorded
+  `list` result, plus live directory listings (`GET /v1/tasks/:id/files`) only
+  where the cloud advertises them (`features.files`). Whether such a listing
+  touches a sandbox is the cloud's decision; the browser cannot promise it, and
+  Phantom's production configuration does not advertise it, so on the web
+  @-mentions normally offer the reviewed files. The index never holds more than
+  5000 paths, however large one listing is, and skips dependency folders.
 - **Push and PR**: `push`/`pr` workspace commands, only when the repository
   carries the `publish` permission, `gitPublish` is advertised and the account
   has `git:publish`. They always target the task's own `phantom/task-<id>`
