@@ -5,11 +5,9 @@ import { api, type Branch, type OpenPr } from "../lib/api";
 import { useShallow } from "zustand/react/shallow";
 import { actions, useStore } from "../lib/store";
 import { ago } from "../lib/time";
-import { TaskLocationPicker, CloudConnectionHint } from "./CloudSettings";
-import type { TaskLocation } from "../lib/api";
-import { CloudRepositoryAccess } from "./CloudRepositoryAccess";
-import { usePlanStore } from "../lib/plans";
-import { defaultLocation, rememberLocation } from "../lib/taskLocation";
+import { TaskLocationPicker, CloudLocationHints } from "./CloudSettings";
+import { useCloudReadiness, useTaskLocation } from "../lib/cloudReadiness";
+import { canStart, rememberLocation } from "../lib/taskLocation";
 
 type Row = { key: string; title: string; detail: string; tag?: string; branch?: string; pr?: number };
 
@@ -24,9 +22,12 @@ export function NewWorkspaceDialog({ repoId, onClose }: { repoId: string; onClos
   const [prs, setPrs] = useState<OpenPr[] | null>(null);
   const [prError, setPrError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const connected = useStore((s) => s.cloudAccount?.connected ?? false);
-  const planRequired = usePlanStore((s) => s.required);
-  const [location, setLocation] = useState<TaskLocation>(() => defaultLocation({ connected, planRequired }));
+  const readiness = useCloudReadiness(repoId);
+  const repositoryControls = useStore((s) => s.cloudRepositoryPolicy.connections || s.cloudRepositoryPolicy.publicRegistration);
+  const [location, setLocation, picked] = useTaskLocation(readiness);
+  // Same rules as the new-task dialog: never start in Cloud when the cloud would refuse, and
+  // don't start anywhere while the default could still become Cloud.
+  const blocked = !canStart(location, readiness, picked);
   const listRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -63,7 +64,7 @@ export function NewWorkspaceDialog({ repoId, onClose }: { repoId: string; onClos
   }, [active]);
 
   const choose = async (row: Row | undefined) => {
-    if (!row || busy || (location === "cloud" && !connected)) return;
+    if (!row || busy || blocked) return;
     setBusy(true);
     rememberLocation(location);
     const ok = await actions.createWorkspaceFrom(repoId, row.branch ?? null, row.pr ?? null, location);
@@ -96,8 +97,8 @@ export function NewWorkspaceDialog({ repoId, onClose }: { repoId: string; onClos
             ))}
           </div>
         </div>
-        <div className="flex flex-wrap items-center gap-3 border-b border-border px-4 py-2"><TaskLocationPicker value={location} onChange={setLocation} disabled={busy} />{location === "cloud" && !connected && <CloudConnectionHint />}</div>
-        {location === "cloud" && connected && <div className="border-b border-border px-4 py-2"><CloudRepositoryAccess repoId={repoId} /></div>}
+        <div className="border-b border-border px-4 py-2"><TaskLocationPicker value={location} onChange={setLocation} disabled={busy} cloud={readiness} /></div>
+        {location === "cloud" && readiness.reason && !readiness.checking && <div className="border-b border-border px-4 py-2"><CloudLocationHints location={location} repoId={repoId} repositoryControls={repositoryControls} /></div>}
         <div className="flex items-center gap-2 border-b border-border px-4 py-2">
           <Search size={13} className="text-muted" />
           <input
@@ -129,7 +130,7 @@ export function NewWorkspaceDialog({ repoId, onClose }: { repoId: string; onClos
             rows.map((r, i) => (
               <button
                 key={r.key}
-                disabled={busy || (location === "cloud" && !connected)}
+                disabled={busy || blocked}
                 data-index={i}
                 onMouseMove={() => setActive(i)}
                 onClick={() => void choose(r)}

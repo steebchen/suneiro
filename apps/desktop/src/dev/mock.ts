@@ -255,6 +255,12 @@ const handlers: Record<string, (a: any) => any> = {
   ...supervision.handlers,
   ...recoveryFixture.handlers,
   ...repositoryPreview.handlers,
+  // Repositories are reachable from the preview cloud, unless `?cloud-repositories` previews the
+  // consent flow or `?cloud-repo=unreachable` previews a repository the cloud can't reach.
+  cloud_repository_access: (a) =>
+    new URLSearchParams(location.search).has("cloud-repositories") || new URLSearchParams(location.search).get("cloud-repo") === "unreachable"
+      ? repositoryPreview.handlers.cloud_repository_access(a)
+      : { provider: "github", available: true, status: "authorized", reason: null, connectUrl: null, pendingConnection: repositoryPreview.pending() },
   configure_cloud_session: (a) => {
     const session = Object.values(sessions).flat().find((entry) => entry.id === a.sessionId);
     if (!session || !isCloudWorkspace(workspaces.find((workspace) => workspace.id === session.workspaceId)) || !previewCloudDrafts.has(session.id)) throw new Error("Only an unused cloud draft can change agent. Start an explicit isolated related task instead.");

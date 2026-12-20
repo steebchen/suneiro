@@ -48,6 +48,11 @@ export type CurrentPlan =
   | { status: PlanStatus; planId: string | null; currentPeriodEnd: string | null; entitled: boolean; plansUrl: string }
   | { status: "unknown"; plansUrl: string };
 
+/** True when a cloud error says Suneiro Cloud isn't open for this account yet. */
+export function isInviteRequired(error: unknown): boolean {
+  return String(error ?? "").includes("(Phantom cloud_invite_required, ");
+}
+
 /** True when a cloud error is Phantom's paid-plan refusal. */
 export function isPlanRequired(error: unknown): boolean {
   return String(error ?? "").includes("(Phantom plan_required, ");
@@ -114,6 +119,8 @@ interface PlanState {
   current: CurrentPlan | null;
   /** Set when Phantom refused work with plan_required; drives the Cloud settings paywall. */
   required: boolean;
+  /** Set when Phantom refused work with cloud_invite_required (Cloud isn't open for this account yet). */
+  inviteRequired: boolean;
   /** Whether capabilities were read; separates "still loading" from "Phantom advertises no plan". */
   load: PlanLoad;
   startLoading(): void;
@@ -128,6 +135,7 @@ interface PlanState {
 export const usePlanStore = create<PlanState>((set, get) => ({
   current: null,
   required: false,
+  inviteRequired: false,
   load: "idle",
   startLoading: () => set({ load: "loading" }),
   setFromCapabilities: (value) => {
@@ -138,9 +146,13 @@ export const usePlanStore = create<PlanState>((set, get) => ({
     set({ load: get().noteError(error) ? "loaded" : "failed" });
   },
   noteError: (error) => {
+    if (isInviteRequired(error)) {
+      set({ inviteRequired: true });
+      return true;
+    }
     if (!isPlanRequired(error)) return false;
     set({ required: true });
     return true;
   },
-  reset: () => set({ current: null, required: false, load: "idle" }),
+  reset: () => set({ current: null, required: false, inviteRequired: false, load: "idle" }),
 }));

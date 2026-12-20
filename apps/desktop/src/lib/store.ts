@@ -9,6 +9,7 @@ import { noRepositoryPolicy, repositoryPolicy, RepositoryPolicy } from "./reposi
 import { acknowledgeRecoverySend, foldRecoveryMetadata, parseRecoveryMetadata, parseRecoveryPreview, recoveryBlocksSend, recoveryIdentityMatches, recoveryPausesQueue, recoveryResourcesMatch, RecoveryConfirmation, RecoveryIdentity, RecoveryMetadata } from "./cloudRecovery";
 import { IS_WEB, platform } from "./platform";
 import { usePlanStore } from "./plans";
+import { useRepoAccess } from "./taskLocation";
 
 let cloudCatalogGeneration = 0;
 
@@ -190,6 +191,8 @@ async function guard<T>(p: Promise<T>): Promise<T | undefined> {
   try {
     return await p;
   } catch (e) {
+    // A Cloud refusal (no plan, not invited) also steers where the next task defaults to.
+    usePlanStore.getState().noteError(e);
     toast(String(e));
     return undefined;
   }
@@ -222,9 +225,14 @@ function handleEvents(events: CoreEvent[]) {
 
   for (const e of events) {
     if (e.type === "cloudAccount") {
+      const before = get().cloudAccount;
       set({ cloudAccount: e.account, ...(!e.account.connected ? { cloudCatalogs: {}, cloudFeatures: {}, cloudScopes: [], cloudRepositoryPolicy: { ...noRepositoryPolicy } } : {}) });
+      // Plan, invite and repository answers belong to one account: forget them on sign-out or an account switch.
+      if (!e.account.connected || before?.subject !== e.account.subject || before?.endpoint !== e.account.endpoint) {
+        usePlanStore.getState().reset();
+        useRepoAccess.getState().reset();
+      }
       if (e.account.connected) void actions.loadCloudCatalogs();
-    else usePlanStore.getState().reset();
       continue;
     }
     if (e.type === "cloudRecoveryState") {
@@ -333,6 +341,7 @@ function handleEvents(events: CoreEvent[]) {
         case "sessionState":
           v.state = e.state as SessionView["state"];
           v.error = e.error;
+          if (e.error) usePlanStore.getState().noteError(e.error);
           break;
         case "sessionCapabilities":
           v.capabilities = e.capabilities;

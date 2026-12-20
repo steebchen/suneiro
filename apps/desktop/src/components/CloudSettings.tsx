@@ -7,18 +7,25 @@ import { CloudProviders } from "./CloudProviders";
 import { openCloudBrowser } from "../lib/cloudBrowser";
 import { CloudRepositoryAccess } from "./CloudRepositoryAccess";
 import { CloudPlan, PlanRequiredHint } from "./Paywall";
-import { defaultLocation, LOCATION_DETAIL, LOCATION_HINT, LOCATION_LABEL, rememberLocation } from "../lib/taskLocation";
+import { canStart, LOCATION_DETAIL, LOCATION_HINT, LOCATION_LABEL, rememberLocation } from "../lib/taskLocation";
 import { usePlanStore } from "../lib/plans";
+import { useCloudReadiness, useTaskLocation } from "../lib/cloudReadiness";
+import type { CloudReadiness } from "../lib/taskLocation";
 
-/** Where a task runs: Cloud and this Mac as two equal choices, Cloud first. */
+/**
+ * Where a task runs: Cloud and this Mac as two equal choices, Cloud first. `cloud` says
+ * why Cloud isn't ready (shown under its option, so it stays visible as the other choice).
+ */
 export function TaskLocationPicker({
   value,
   onChange,
   disabled = false,
+  cloud,
 }: {
   value: TaskLocation;
   onChange: (value: TaskLocation) => void;
   disabled?: boolean;
+  cloud?: CloudReadiness;
 }) {
   return (
     <div role="radiogroup" aria-label="Where the task runs" className="grid grid-cols-2 gap-2 text-xs">
@@ -45,6 +52,12 @@ export function TaskLocationPicker({
           <span className="min-w-0">
             <span className="block font-medium text-fg">{LOCATION_LABEL[id]}</span>
             <span className="block text-muted">{LOCATION_HINT[id]}</span>
+            {id === "cloud" && cloud?.reason && (
+              <span data-testid="cloud-reason" className={clsx("mt-0.5 flex items-center gap-1", cloud.blocked ? "text-warn" : "text-muted")}>
+                {cloud.checking && <Loader2 size={10} className="animate-spin" />}
+                {cloud.reason}
+              </span>
+            )}
           </span>
         </button>
       ))}
@@ -78,11 +91,10 @@ export function NewTaskDialog({
   onClose: () => void;
 }) {
   const repo = useStore((s) => s.repos.find((r) => r.id === repoId));
-  const connected = useStore((s) => s.cloudAccount?.connected ?? false);
-  const planRequired = usePlanStore((s) => s.required);
+  const readiness = useCloudReadiness(repoId);
   // Repository connection controls only when this service offers them; otherwise they are just noise here.
   const repositoryControls = useStore((s) => s.cloudRepositoryPolicy.connections || s.cloudRepositoryPolicy.publicRegistration);
-  const [location, setLocation] = useState<TaskLocation>(() => defaultLocation({ connected, planRequired }));
+  const [location, setLocation, picked] = useTaskLocation(readiness);
   const [busy, setBusy] = useState(false);
   useEffect(() => {
     const key = (e: KeyboardEvent) => {
@@ -91,7 +103,9 @@ export function NewTaskDialog({
     window.addEventListener("keydown", key);
     return () => window.removeEventListener("keydown", key);
   }, [busy, onClose]);
-  const blocked = location === "cloud" && (!connected || planRequired);
+  const startable = canStart(location, readiness, picked);
+  // Until the check settles, the default could still become Cloud: wait instead of starting somewhere else.
+  const settling = !picked && readiness.checking;
   return (
     <div
       className="fixed inset-0 z-50 flex items-start justify-center bg-black/30 pt-24"
@@ -103,7 +117,7 @@ export function NewTaskDialog({
         onMouseDown={(e) => e.stopPropagation()}
         onSubmit={async (e) => {
           e.preventDefault();
-          if (busy || blocked) return;
+          if (busy || !startable) return;
           setBusy(true);
           try {
             rememberLocation(location);
@@ -117,11 +131,9 @@ export function NewTaskDialog({
           New task{" "}
           <span className="text-xs font-normal text-muted">{repo?.name}</span>
         </div>
-        <TaskLocationPicker value={location} onChange={setLocation} disabled={busy} />
+        <TaskLocationPicker value={location} onChange={setLocation} disabled={busy} cloud={readiness} />
         <p className="text-xs text-muted">{LOCATION_DETAIL[location]}</p>
-        {location === "cloud" && !connected && <CloudConnectionHint />}
-        {location === "cloud" && connected && planRequired && <PlanRequiredHint />}
-        {location === "cloud" && connected && !planRequired && repositoryControls && <CloudRepositoryAccess repoId={repoId} />}
+        <CloudLocationHints location={location} repoId={repoId} repositoryControls={repositoryControls} />
         <div className="flex justify-end gap-2 pt-1">
           <button
             type="button"
@@ -133,10 +145,10 @@ export function NewTaskDialog({
           </button>
           <button
             autoFocus
-            disabled={busy || blocked}
+            disabled={busy || !startable}
             className="flex items-center gap-2 rounded-md bg-accent px-3 py-1.5 text-xs text-accent-fg disabled:opacity-50"
           >
-            {busy && <Loader2 size={12} className="animate-spin" />}
+            {(busy || settling) && <Loader2 size={12} className="animate-spin" />}
             {location === "cloud" ? "Start in Cloud" : "Start on this Mac"}
           </button>
         </div>
@@ -440,9 +452,28 @@ export function CloudSignInForm({ prepare, initialMode = "signIn" }: { prepare?:
       </div>
       {error && (
         <p role="alert" className="selectable text-danger">
-          {error.includes("(Phantom cloud_invite_required, ") ? "Suneiro Cloud isn't open for this account yet. You'll get an email when it's ready; tasks on this Mac keep working." : error}
+          {error.includes("(Phantom cloud_invite_required, ") ? "Suneiro Cloud isn't open for this account yet. Tasks on this Mac keep working." : error}
         </p>
       )}
     </form>
   );
+}
+/** Cloud isn't open for this account yet (Phantom `cloud_invite_required`). */
+export function CloudInviteHint() {
+  return (
+    <div role="status" className="rounded-md border border-border bg-bg px-3 py-2 text-xs text-muted">
+      <span className="font-medium text-fg">Suneiro Cloud isn't open for this account yet.</span> Tasks on this Mac keep working.
+    </div>
+  );
+}
+/** What to do next when Cloud is chosen but this account can't start a task there yet. */
+export function CloudLocationHints({ location, repoId, repositoryControls }: { location: TaskLocation; repoId: string; repositoryControls: boolean }) {
+  const connected = useStore((s) => s.cloudAccount?.connected ?? false);
+  const planRequired = usePlanStore((s) => s.required);
+  const inviteRequired = usePlanStore((s) => s.inviteRequired);
+  if (location !== "cloud") return null;
+  if (!connected) return <CloudConnectionHint />;
+  if (inviteRequired) return <CloudInviteHint />;
+  if (planRequired) return <PlanRequiredHint />;
+  return repositoryControls ? <CloudRepositoryAccess repoId={repoId} /> : null;
 }

@@ -1,29 +1,221 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { createElement } from "react";
+import React, { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
+import { fileURLToPath } from "node:url";
+import { createServer } from "vite";
 
-// Cloud-first desktop: where new tasks run by default, and that every task says where it runs.
+// Cloud-first desktop, driven through the real store, plan store and screens: where a new
+// task runs by default, what blocks Cloud, and what onboarding promises.
+
+// Server rendering reads a store's server snapshot (zustand: its initial state); render the live state instead.
+const useSyncExternalStore = React.useSyncExternalStore;
+React.useSyncExternalStore = (subscribe, getSnapshot) => useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
 const memory = new Map();
+globalThis.window ??= globalThis;
 globalThis.localStorage = { getItem: (k) => memory.get(k) ?? null, setItem: (k, v) => memory.set(k, String(v)), removeItem: (k) => memory.delete(k) };
-const { defaultLocation, rememberLocation, LOCATION_LABEL, LOCATION_HINT } = await import("../lib/taskLocation.ts");
-const { LocationTag } = await import("../components/LocationTag.tsx");
-const { PlanStatus } = await import("../components/Paywall.tsx");
+globalThis.document ??= { documentElement: { dataset: {} }, hidden: false, title: "" };
+globalThis.addEventListener ??= () => {};
+globalThis.removeEventListener ??= () => {};
 
-test("new tasks default to Cloud for a signed-in account with a plan, otherwise this Mac", () => {
+const ACTIVE = { planId: "cloud-pro", status: "active", currentPeriodEnd: "2027-02-01T00:00:00.000Z", entitled: true, plansUrl: "https://suneiro.com/pricing" };
+const LAPSED = { ...ACTIVE, status: "canceled", entitled: false };
+const REPO = { id: "repo-1", name: "octo/hello", path: "/Users/dev/hello", defaultBranch: "main" };
+
+/** The backend the store talks to: one scripted Suneiro Cloud account. */
+const cloud = { account: { configured: true, connected: false, endpoint: "https://cloud.test", subject: null, error: null }, plan: ACTIVE, repo: "authorized", refuse: null, calls: [] };
+// The real modules through Vite (the screens import assets like the brand mark), as the app loads them.
+const server = await createServer({ root: fileURLToPath(new URL("../..", import.meta.url)), logLevel: "silent", appType: "custom", server: { middlewareMode: true, hmr: false, watch: null } });
+test.after(() => server.close());
+const load = (path) => server.ssrLoadModule(path);
+const { setTransport } = await load("/src/lib/transport.ts");
+setTransport({
+  kind: "tauri",
+  subscribe: async () => {},
+  stream: async () => {},
+  invoke: async (command, args) => {
+    cloud.calls.push(command);
+    switch (command) {
+      case "cloud_account":
+        return { ...cloud.account };
+      case "cloud_capabilities":
+        if (!cloud.account.connected) throw new Error("Connect to Phantom first.");
+        return { schemaVersion: 1, agents: [], features: {}, repositoryAccess: {}, ...(cloud.plan ? { plan: cloud.plan } : {}) };
+      case "cloud_repository_access":
+        if (cloud.repo === "no-origin") throw new Error("Repository origin is not a supported secret-free remote");
+        return cloud.repo === "authorized" ? { available: true, status: "authorized", reason: null } : { available: false, status: "unavailable", reason: "not registered" };
+      case "create_cloud_workspace":
+        throw new Error(cloud.refuse ?? "unexpected cloud task");
+      default:
+        throw new Error(`unscripted command ${command}`);
+    }
+  },
+});
+const { actions, useStore } = await load("/src/lib/store.ts");
+const { usePlanStore } = await load("/src/lib/plans.ts");
+const { useRepoAccess, rememberLocation, canStart, cloudReadiness, LOCATION_LABEL, LOCATION_HINT } = await load("/src/lib/taskLocation.ts");
+const { checkRepoAccess } = await load("/src/lib/cloudReadiness.ts");
+const { NewTaskDialog } = await load("/src/components/CloudSettings.tsx");
+const { NewWorkspaceDialog } = await load("/src/components/NewWorkspaceDialog.tsx");
+const { Welcome, cloudPoints } = await load("/src/components/Welcome.tsx");
+const { LocationTag } = await load("/src/components/LocationTag.tsx");
+const { PlanStatus, CloudAccessPendingNotice } = await load("/src/components/Paywall.tsx");
+// As after `init` (events are buffered until the store is ready).
+useStore.setState({ ready: true, repos: [REPO] });
+
+const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
+async function signIn(subject = "dev@example.com") {
+  cloud.account = { ...cloud.account, connected: true, subject };
+  await actions.refreshCloudAccount();
+  await actions.loadCloudCatalogs();
+  await checkRepoAccess(REPO.id);
+  await settle();
+}
+async function signOut() {
+  cloud.account = { ...cloud.account, connected: false, subject: null };
+  await actions.refreshCloudAccount();
+  await settle();
+}
+/** A fresh device and account: nothing remembered, nothing refused. */
+async function reset({ plan = ACTIVE, repo = "authorized" } = {}) {
   memory.clear();
-  assert.equal(defaultLocation({ connected: true, planRequired: false }), "cloud");
-  assert.equal(defaultLocation({ connected: true, planRequired: true }), "local", "no plan: never default into a refusal");
-  assert.equal(defaultLocation({ connected: false, planRequired: false }), "local", "local work never needs a sign-in");
+  cloud.plan = plan;
+  cloud.repo = repo;
+  cloud.refuse = null;
+  await signOut();
+}
+
+/** What a dialog shows: which location is selected, the Cloud reason, and whether Start is enabled. */
+function read(html) {
+  const [cloudChecked, localChecked] = [...html.matchAll(/role="radio" aria-checked="(true|false)"/g)].map((m) => m[1] === "true");
+  const reason = html.match(/data-testid="cloud-reason"[^>]*>(.*?)<\/(span|p)>/)?.[1]?.replace(/<[^>]+>/g, "").replace(/&#x27;/g, "'") ?? null;
+  const label = html.match(/Start in Cloud|Start on this Mac/)?.[0] ?? null;
+  const tag = label ? html.slice(html.lastIndexOf("<button", html.indexOf(label)), html.indexOf(">", html.lastIndexOf("<button", html.indexOf(label)))) : null;
+  return { selected: cloudChecked ? "cloud" : localChecked ? "local" : null, reason, start: label, startEnabled: tag ? !/ disabled=""/.test(tag) : null };
+}
+const newTask = () => read(renderToStaticMarkup(createElement(NewTaskDialog, { repoId: REPO.id, onClose: () => {} })));
+const newFrom = () => read(renderToStaticMarkup(createElement(NewWorkspaceDialog, { repoId: REPO.id, onClose: () => {} })));
+const welcome = (props = {}) => renderToStaticMarkup(createElement(Welcome, props));
+
+test("signed in with an active plan and a reachable repository: Cloud is the default and can start", async () => {
+  await reset();
+  await signIn();
+  assert.equal(usePlanStore.getState().load, "loaded", "loadCloudCatalogs reads the plan");
+  assert.deepEqual(newTask(), { selected: "cloud", reason: null, start: "Start in Cloud", startEnabled: true });
+  assert.equal(newFrom().selected, "cloud");
+  assert.match(welcome(), /Add a repository to start a Cloud task/);
 });
 
-test("the last choice is remembered, and a remembered Cloud choice never blocks local work while signed out", () => {
-  memory.clear();
-  rememberLocation("local");
-  assert.equal(defaultLocation({ connected: true, planRequired: false }), "local");
+test("signed out: This Mac is the default, Cloud says why, and local work starts right away", async () => {
+  await reset();
   rememberLocation("cloud");
-  assert.equal(defaultLocation({ connected: true, planRequired: true }), "cloud", "the user chose Cloud last time");
-  assert.equal(defaultLocation({ connected: false, planRequired: false }), "local");
+  const dialog = newTask();
+  assert.deepEqual(dialog, { selected: "local", reason: "Sign in to Suneiro Cloud to run tasks there.", start: "Start on this Mac", startEnabled: true });
+  assert.equal(newFrom().selected, "local");
+  assert.match(welcome(), /Create account|Sign up|Email/i);
+  assert.ok(!cloud.calls.includes("create_cloud_workspace"));
+});
+
+test("plan lapsed: This Mac by default even after choosing Cloud last time, and Cloud is blocked", async () => {
+  await reset({ plan: LAPSED });
+  rememberLocation("cloud");
+  await signIn();
+  assert.equal(usePlanStore.getState().required, true);
+  const dialog = newTask();
+  assert.equal(dialog.selected, "local", "the remembered Cloud choice never lands on a refusal");
+  assert.equal(dialog.reason, "This account needs a Cloud plan to start tasks there.");
+  assert.equal(newFrom().selected, "local");
+  const readiness = cloudReadiness({ connected: true, plan: usePlanStore.getState().current, planRequired: true, inviteRequired: false, planLoad: "loaded", repo: { state: "authorized" } });
+  assert.equal(canStart("cloud", readiness, true), false, "picking Cloud does not start a task the cloud refuses");
+  assert.equal(canStart("local", readiness, true), true);
+  const html = welcome();
+  assert.doesNotMatch(html, /start a Cloud task/);
+  assert.match(html, /Cloud needs an active plan/);
+});
+
+test("invite required: a refused Cloud task blocks Cloud until sign-out, without promising an email", async () => {
+  await reset();
+  await signIn();
+  cloud.refuse = "Suneiro Cloud isn't open yet (Phantom cloud_invite_required, HTTP 403)";
+  await actions.createWorkspace(REPO.id, "cloud");
+  assert.equal(usePlanStore.getState().inviteRequired, true, "the store learns the refusal");
+  rememberLocation("cloud");
+  const dialog = newTask();
+  assert.equal(dialog.selected, "local");
+  assert.equal(dialog.reason, "Suneiro Cloud isn't open for this account yet.");
+  const html = welcome();
+  assert.match(html, /isn(’|'|&#x27;)t open for this account yet/);
+  assert.doesNotMatch(html, /start a Cloud task/);
+  assert.doesNotMatch(renderToStaticMarkup(createElement(CloudAccessPendingNotice)), /email/i);
+  await signOut();
+  assert.equal(usePlanStore.getState().inviteRequired, false, "sign-out forgets the refusal");
+  assert.deepEqual(useRepoAccess.getState().access, {}, "and the repository answers");
+});
+
+test("no plan advertised or repository unreachable: Cloud is never the default", async () => {
+  await reset({ plan: null });
+  await signIn();
+  assert.equal(usePlanStore.getState().current, null);
+  let dialog = newTask();
+  assert.equal(dialog.selected, "local");
+  assert.equal(dialog.reason, "Suneiro Cloud hasn't confirmed that this account can start tasks.");
+  assert.equal(dialog.startEnabled, true);
+  assert.doesNotMatch(welcome(), /start a Cloud task/);
+
+  await reset({ repo: "denied" });
+  await signIn();
+  dialog = newTask();
+  assert.equal(dialog.selected, "local");
+  assert.equal(dialog.reason, "Suneiro Cloud can't reach this repository yet.");
+
+  await reset({ repo: "no-origin" });
+  await signIn();
+  assert.match(newTask().reason, /no GitHub origin/);
+});
+
+test("the remembered choice: This Mac stays This Mac, Cloud returns once Cloud is ready", async () => {
+  await reset();
+  await signIn();
+  rememberLocation("local");
+  assert.equal(newTask().selected, "local");
+  assert.equal(newFrom().selected, "local");
+  rememberLocation("cloud");
+  assert.equal(newTask().selected, "cloud");
+});
+
+test("account switch and sign-out reset the plan store; a new sign-in reads it again", async () => {
+  await reset({ plan: LAPSED });
+  await signIn("a@example.com");
+  assert.equal(usePlanStore.getState().required, true);
+  cloud.plan = ACTIVE;
+  cloud.account = { ...cloud.account, subject: "b@example.com" };
+  await actions.refreshCloudAccount();
+  await settle();
+  await settle();
+  assert.equal(usePlanStore.getState().required, false, "another account's lapsed plan is not carried over");
+  assert.equal(usePlanStore.getState().current?.status, "active");
+  await signOut();
+  assert.deepEqual({ current: usePlanStore.getState().current, required: usePlanStore.getState().required, load: usePlanStore.getState().load }, { current: null, required: false, load: "idle" });
+});
+
+test("while Cloud is still being checked, the dialog waits instead of starting somewhere else", async () => {
+  await reset();
+  cloud.account = { ...cloud.account, connected: true, subject: "dev@example.com" };
+  await actions.refreshCloudAccount();
+  useRepoAccess.getState().reset();
+  usePlanStore.setState({ load: "loading" });
+  const dialog = newTask();
+  assert.equal(dialog.reason, "Checking Suneiro Cloud…");
+  assert.equal(dialog.startEnabled, false);
+  assert.equal(canStart("local", cloudReadiness({ connected: true, plan: null, planRequired: false, inviteRequired: false, planLoad: "loading" }), true), true, "one click on This Mac starts right away");
+});
+
+test("onboarding only names the clients that work today", () => {
+  assert.deepEqual(cloudPoints({ web: false, iphone: false }), ["Tasks run in Suneiro Cloud and keep going when your Mac sleeps", "Follow and answer them from this Mac", "Needs a Suneiro account and a Cloud plan"]);
+  assert.match(cloudPoints({ web: true, iphone: true })[1], /from this Mac, the web or your iPhone/);
+  assert.match(cloudPoints({ web: false, iphone: true })[1], /from this Mac, your iPhone$/);
+  const html = welcome();
+  assert.doesNotMatch(html, /iPhone|the web/, "this build promises neither");
 });
 
 test("tasks are labelled Cloud or This Mac with the shared wording", () => {

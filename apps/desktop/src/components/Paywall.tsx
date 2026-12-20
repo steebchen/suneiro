@@ -232,7 +232,7 @@ export function CloudAccessPendingNotice() {
       <div className="flex items-center gap-2 font-medium text-fg">
         <Cloud size={14} /> Suneiro Cloud isn't open for this account yet
       </div>
-      <p className="text-muted">Your message was not sent. Cloud access is opening in stages; you'll get an email when it's ready. Tasks on this Mac keep working.</p>
+      <p className="text-muted">Your message was not sent. Tasks on this Mac keep working.</p>
       <button type="button" onClick={() => void platform.openUrl("https://suneiro.com").catch(() => {})} className="flex items-center gap-1 text-accent underline">
         suneiro.com <ExternalLink size={10} />
       </button>

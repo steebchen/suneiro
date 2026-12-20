@@ -1,29 +1,29 @@
-import { useEffect, useState } from "react";
-import { Check, ChevronDown, ChevronRight, Cloud, FolderPlus, Laptop } from "lucide-react";
+import { useState } from "react";
+import { Check, ChevronDown, ChevronRight, Cloud, FolderPlus, Laptop, Loader2 } from "lucide-react";
 import { useStore } from "../lib/store";
 import { usePlanStore } from "../lib/plans";
+import { useCloudReadiness } from "../lib/cloudReadiness";
 import { BrandMark } from "./BrandMark";
 import { AddRepoMenu } from "./AddRepoMenu";
 import { AgentSetup } from "./Settings";
-import { CloudSignInForm } from "./CloudSettings";
+import { CloudInviteHint, CloudSignInForm } from "./CloudSettings";
 import { ConductorHint } from "./ConductorImport";
-import { PlanRequiredHint, PlanStatus, refreshPlan } from "./Paywall";
+import { PlanRequiredHint, PlanStatus } from "./Paywall";
 
 /**
  * First launch on the desktop: Suneiro Cloud is the main path (sign in or create an
  * account), working on this Mac is the clear second choice. Nobody has to sign in to
  * use the agents on their Mac.
  */
-export function Welcome() {
+export function Welcome({ clients = CLOUD_CLIENTS }: { clients?: CloudClients } = {}) {
   const account = useStore((s) => s.cloudAccount);
   const connected = account?.connected ?? false;
   const current = usePlanStore((s) => s.current);
   const required = usePlanStore((s) => s.required);
+  const inviteRequired = usePlanStore((s) => s.inviteRequired);
   const load = usePlanStore((s) => s.load);
+  const readiness = useCloudReadiness();
   const [agents, setAgents] = useState(false);
-  useEffect(() => {
-    if (connected && load === "idle") void refreshPlan();
-  }, [connected, load]);
   return (
     <div className="flex flex-1 flex-col items-center overflow-y-auto px-6 py-12" data-tauri-drag-region>
       <BrandMark size={56} className="mb-4 text-fg" />
@@ -37,7 +37,7 @@ export function Welcome() {
             <span className="rounded bg-accent px-1.5 py-0.5 text-[10px] font-medium text-accent-fg">Recommended</span>
           </div>
           <ul className="space-y-1 text-xs text-muted">
-            {["Tasks run in Suneiro Cloud and keep going when your Mac sleeps", "Follow and answer them from this Mac, the web or your iPhone", "Needs a Suneiro account and a Cloud plan"].map((line) => (
+            {cloudPoints(clients).map((line) => (
               <li key={line} className="flex gap-1.5">
                 <Check size={12} className="mt-0.5 shrink-0 text-accent" />
                 {line}
@@ -54,9 +54,11 @@ export function Welcome() {
                 <Check size={13} className="text-accent" /> Signed in{account.subject ? ` as ${account.subject}` : ""}
               </div>
               <PlanStatus current={current} required={required} load={load} />
-              {required ? (
+              {inviteRequired ? (
+                <CloudInviteHint />
+              ) : required ? (
                 <PlanRequiredHint />
-              ) : (
+              ) : readiness.ready ? (
                 <AddRepoMenu
                   align="left"
                   trigger={(open) => (
@@ -65,6 +67,11 @@ export function Welcome() {
                     </button>
                   )}
                 />
+              ) : (
+                <p role="status" data-testid="cloud-reason" className="flex items-center gap-1.5 text-muted">
+                  {readiness.checking && <Loader2 size={12} className="animate-spin" />}
+                  {readiness.reason}
+                </p>
               )}
             </div>
           )}
@@ -92,4 +99,20 @@ export function Welcome() {
       <ConductorHint className="mt-6 w-full max-w-3xl" />
     </div>
   );
+}
+/**
+ * Other places a Cloud task can be followed from. Off until each is live, so onboarding
+ * only promises what works today; turn one on with its build flag when it ships.
+ */
+export type CloudClients = { web: boolean; iphone: boolean };
+export const CLOUD_CLIENTS: CloudClients = {
+  web: import.meta.env?.VITE_SUNEIRO_WEB_LIVE === "1",
+  iphone: import.meta.env?.VITE_SUNEIRO_IPHONE_LIVE === "1",
+};
+
+/** The Cloud card's points, true for this build. */
+export function cloudPoints(clients: CloudClients): string[] {
+  const elsewhere = [clients.web && "the web", clients.iphone && "your iPhone"].filter(Boolean) as string[];
+  const follow = elsewhere.length ? `Follow and answer them from this Mac, ${elsewhere.join(" or ")}` : "Follow and answer them from this Mac";
+  return ["Tasks run in Suneiro Cloud and keep going when your Mac sleeps", follow, "Needs a Suneiro account and a Cloud plan"];
 }
