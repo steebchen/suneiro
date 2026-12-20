@@ -225,7 +225,7 @@ To click through the web build against the same fake in a real browser:
 
 ```sh
 cd apps/desktop
-npx tsx src/dev/fakePhantomServer.mjs                                  # http://localhost:8787
-VITE_SUNEIRO_CLOUD_ENDPOINT=http://localhost:8787 pnpm dev:web         # sign in with "Use a tenant API key": phantom-test-key
-curl -X POST localhost:8787/__approve                                  # approve pending private-repo consents
+npx tsx src/dev/fakePhantomServer.mjs                                  # http://127.0.0.1:8787 (127.0.0.1 only)
+VITE_SUNEIRO_CLOUD_ENDPOINT=http://127.0.0.1:8787 pnpm dev:web         # sign in with "Use a tenant API key": phantom-test-key
+curl -X POST 127.0.0.1:8787/__approve                                  # approve pending private-repo consents
 ```
