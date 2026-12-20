@@ -219,22 +219,22 @@ interface PlanState {
   limitReached: string | null;
   /** Bumped by `startLoading` and `noteError`: a capabilities read only judges refusals noted before it started. */
   seq: number;
-  /** `seq` when the current capabilities read started, and when `limitReached` / `inviteRequired` was noted. */
+  /** `seq` when the current capabilities read started, and when `limitReached` was noted. */
   loadSeq: number;
   limitSeq: number;
-  inviteSeq: number;
-  /** Bumped by `reset` (sign-out, another account): a read started for the previous account is dropped. */
+  /** Bumped by `reset` (sign-out, another account): a read or refusal from the previous account is dropped. */
   epoch: number;
   /** A capabilities read begins and shows as loading; returns the epoch to pass with its result. */
   startLoading(): number;
-  /** A capabilities read begins without a loading state (the catalog read); returns the epoch. */
-  readStarted(): number;
-  /** `epoch`: from `startLoading`/`readStarted`; a result for an earlier account is ignored. */
+  /** `epoch`: the plan store's `epoch` when the read started; a result for an earlier account is ignored. */
   setFromCapabilities(value: unknown, epoch?: number): void;
   /** Capabilities read failed: a plan_required refusal still shows the paywall. */
   loadFailed(error: unknown, epoch?: number): void;
-  /** Records a plan_required, plan_limit_reached or cloud_invite_required refusal; false for any other error. */
-  noteError(error: unknown): boolean;
+  /**
+   * Records a plan_required, plan_limit_reached or cloud_invite_required refusal; false for any
+   * other error, or for a refusal to a call started under an earlier `epoch` (another account).
+   */
+  noteError(error: unknown, epoch?: number): boolean;
   reset(): void;
 }
 
@@ -248,20 +248,15 @@ export const usePlanStore = create<PlanState>((set, get) => ({
   seq: 0,
   loadSeq: 0,
   limitSeq: 0,
-  inviteSeq: 0,
   epoch: 0,
   startLoading: () => {
     set((s) => ({ load: "loading", seq: s.seq + 1, loadSeq: s.seq + 1 }));
     return get().epoch;
   },
-  readStarted: () => {
-    set((s) => ({ seq: s.seq + 1, loadSeq: s.seq + 1 }));
-    return get().epoch;
-  },
   setFromCapabilities: (value, epoch) => {
     if (epoch !== undefined && epoch !== get().epoch) return;
     const current = planFromCapabilities(value);
-    const { limitReached, limitSeq, inviteRequired, inviteSeq, loadSeq } = get();
+    const { limitReached, limitSeq, loadSeq } = get();
     // A refusal noted after this read started may be newer than these capabilities.
     const keep = limitReached !== null && (limitSeq > loadSeq || limitStillReached(limitReached, current));
     set({
@@ -269,18 +264,18 @@ export const usePlanStore = create<PlanState>((set, get) => ({
       required: current !== null && current.status !== "unknown" && !current.entitled,
       load: "loaded",
       limitReached: keep ? limitReached : null,
-      // Phantom answers capabilities only for an account it admits (otherwise 403
-      // cloud_invite_required), so a read that succeeds means the account is in now.
-      inviteRequired: inviteRequired && inviteSeq > loadSeq,
     });
   },
   loadFailed: (error, epoch) => {
     if (epoch !== undefined && epoch !== get().epoch) return;
     set({ load: get().noteError(error) ? "loaded" : "failed" });
   },
-  noteError: (error) => {
+  noteError: (error, epoch) => {
+    if (epoch !== undefined && epoch !== get().epoch) return false;
+    // An invite refusal lasts until sign-out or another account (`reset`): a later successful
+    // read can't lift it, since Phantom answers capabilities for accounts it still refuses tasks.
     if (isInviteRequired(error)) {
-      set((s) => ({ inviteRequired: true, seq: s.seq + 1, inviteSeq: s.seq + 1 }));
+      set({ inviteRequired: true });
       return true;
     }
     if (isPlanLimitReached(error)) {

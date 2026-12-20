@@ -80,6 +80,11 @@ export function canStart(location: TaskLocation, readiness: CloudReadiness, pick
   return picked || !readiness.checking;
 }
 
+/**
+ * The location a new task starts with: Cloud only when the app knows this account can start
+ * a Cloud task now and This Mac wasn't the last choice on this device; otherwise This Mac, so
+ * nobody lands on a task the cloud refuses and local work never waits for a sign-in.
+ */
 export function defaultLocation(readiness: CloudReadiness): TaskLocation {
   if (rememberedLocation() === "local") return "local";
   return readiness.ready ? "cloud" : "local";

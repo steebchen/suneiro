@@ -40,12 +40,13 @@ setTransport({
         return { ...cloud.account };
       case "cloud_capabilities": {
         if (!cloud.account.connected) throw new Error("Connect to Phantom first.");
-        if (cloud.capabilitiesRefuse) throw new Error(cloud.capabilitiesRefuse);
-        // The answer for the account signed in when the read was sent.
+        // The answer (or refusal) for the account signed in when the read was sent.
+        const refuse = cloud.capabilitiesRefuse;
         const answer = { schemaVersion: 1, agents: [], features: {}, repositoryAccess: {}, ...(cloud.plan ? { plan: cloud.plan } : {}) };
         const hold = cloud.hold;
         cloud.hold = null;
         if (hold) await hold;
+        if (refuse) throw new Error(refuse);
         return answer;
       }
       case "cloud_repository_access":
@@ -352,32 +353,83 @@ test("Enter in the branch filter never starts a Cloud task the cloud would refus
 });
 
 const INVITE = "Suneiro Cloud isn't open yet (Phantom cloud_invite_required, HTTP 403)";
-test("an account invited mid-session can start in Cloud after the next capabilities read", async () => {
+const PLAN_REQUIRED = "Suneiro Cloud needs a plan (Phantom plan_required, HTTP 402)";
+const PLAN_LIMIT = "Daily cloud turn limit of your plan reached (100 of 100 turns); it resets at 2027-01-16 00:00 UTC. Upgrade your plan for higher limits (Phantom plan_limit_reached, HTTP 402); the command was not accepted.";
+
+/** A pending Phantom answer for the next call, released by the test. */
+function holdNext() {
+  let release;
+  cloud.hold = new Promise((resolve) => (release = resolve));
+  return () => release();
+}
+
+// Account A's guarded capabilities read is refused, and the refusal arrives after B signed in:
+// before B's own read answers, or after. It belongs to A and must not block B.
+for (const [name, refusal] of [["cloud_invite_required", INVITE], ["plan_required", PLAN_REQUIRED], ["plan_limit_reached", PLAN_LIMIT]])
+  for (const order of ["before", "after"])
+    test(`a ${name} refusal to the previous account arriving ${order} the next account's read never blocks it`, async () => {
+      await reset();
+      await signIn("a@example.com");
+      cloud.capabilitiesRefuse = refusal;
+      const releaseA = holdNext();
+      const readA = actions.loadCloudCatalogs();
+      // B signs in (an active plan); its own read is held too, so the order is the test's.
+      cloud.capabilitiesRefuse = null;
+      cloud.account = { ...cloud.account, connected: true, subject: "b@example.com" };
+      const releaseB = holdNext();
+      await actions.refreshCloudAccount();
+      const [first, second] = order === "before" ? [releaseA, releaseB] : [releaseB, releaseA];
+      first();
+      await settle();
+      second();
+      await readA;
+      await settle();
+      await checkRepoAccess(REPO.id);
+      const plans = usePlanStore.getState();
+      assert.deepEqual([plans.inviteRequired, plans.required, plans.limitReached, plans.current?.status], [false, false, null, "active"], "B carries none of A's refusal");
+      const task = newTaskInCloud();
+      assert.deepEqual([task.selected, task.startEnabled, task.reason], ["cloud", true, null], "B can start in Cloud");
+    });
+
+test("a refused invite stays until sign-out or another account, even after a successful read", async () => {
   await reset();
   await signIn();
   cloud.refuse = INVITE;
   await actions.createWorkspace(REPO.id, "cloud");
-  assert.equal(newTaskInCloud().startEnabled, false, "refused: Cloud is blocked");
-  // Still not invited: Phantom refuses the capabilities read itself, and Cloud stays blocked.
-  cloud.capabilitiesRefuse = INVITE;
   await actions.loadCloudCatalogs();
   await refreshPlan();
   assert.equal(usePlanStore.getState().inviteRequired, true);
   assert.equal(newTaskInCloud().startEnabled, false);
-  // Invited now: the next read succeeds (Phantom answers capabilities only for an admitted account).
-  cloud.capabilitiesRefuse = null;
-  await actions.loadCloudCatalogs();
-  assert.equal(usePlanStore.getState().inviteRequired, false);
-  const task = newTaskInCloud();
-  assert.deepEqual([task.selected, task.startEnabled, task.reason], ["cloud", true, null]);
-  // A refusal noted while a read is in flight is newer than that read's answer, so it stays.
-  let release;
-  cloud.hold = new Promise((resolve) => (release = resolve));
-  const read = refreshPlan();
-  usePlanStore.getState().noteError(INVITE);
-  release();
-  await read;
-  assert.equal(usePlanStore.getState().inviteRequired, true);
+  await signIn("other@example.com");
+  assert.equal(usePlanStore.getState().inviteRequired, false, "another account starts unrefused");
+});
+
+test("the plan read that opens a dialog for one account never lands in the next account", async () => {
+  // Account A (lapsed plan) has no plan read yet; opening the dialog starts `loadPlan`.
+  await reset({ plan: LAPSED });
+  await signIn("a@example.com");
+  usePlanStore.getState().reset();
+  const win = new Window();
+  const container = win.document.createElement("div");
+  win.document.body.appendChild(container);
+  const root = createRoot(container);
+  try {
+    const releaseA = holdNext();
+    await React.act(async () => root.render(createElement(NewTaskDialog, { repoId: REPO.id, onClose: () => {} })));
+    assert.equal(usePlanStore.getState().load, "loading", "the dialog started A's plan read");
+    cloud.plan = ACTIVE;
+    await React.act(async () => signIn("b@example.com"));
+    assert.equal(usePlanStore.getState().current?.status, "active", "B's own plan");
+    await React.act(async () => {
+      releaseA();
+      await settle();
+    });
+    assert.equal(usePlanStore.getState().current?.status, "active", "A's late plan is dropped");
+    assert.equal(usePlanStore.getState().required, false);
+  } finally {
+    await React.act(async () => root.unmount());
+    await win.happyDOM.close();
+  }
 });
 
 test("a plan read started for one account never lands in the next account", async () => {

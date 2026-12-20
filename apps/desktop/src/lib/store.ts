@@ -188,11 +188,14 @@ export function toast(text: string, kind: "error" | "info" = "error") {
 }
 
 async function guard<T>(p: Promise<T>): Promise<T | undefined> {
+  // The account the call was made for: a refusal that arrives after sign-out or an
+  // account switch belongs to the previous account and must not block this one.
+  const epoch = usePlanStore.getState().epoch;
   try {
     return await p;
   } catch (e) {
     // A Cloud refusal (no plan, not invited) also steers where the next task defaults to.
-    usePlanStore.getState().noteError(e);
+    usePlanStore.getState().noteError(e, epoch);
     toast(String(e));
     return undefined;
   }
@@ -514,7 +517,7 @@ export const actions = {
     const generation = ++cloudCatalogGeneration;
     const account = get().cloudAccount;
     if (!account?.connected) return;
-    const epoch = usePlanStore.getState().readStarted();
+    const epoch = usePlanStore.getState().epoch;
     const capabilities = await guard(api.cloudCapabilities());
     const current = get().cloudAccount;
     if (generation === cloudCatalogGeneration && capabilities && current?.connected && current.endpoint === account.endpoint && current.subject === account.subject) {
