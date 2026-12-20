@@ -87,14 +87,23 @@ These are served by Phantom exactly as for the desktop (`cloud/workspace.rs`,
   *Commit* tab, and is the only way when the service does not advertise
   `repositoryAccess.refs`. With the broker's commit lookup (steebchen/phantom#16,
   meetploy/ploy#787) Phantom refuses a pasted SHA that is not a commit of the
-  repository before the task exists (409 `revision_unavailable`, shown as the
-  dialog's error). Without it, or when the broker cannot answer, Phantom checks the
+  repository before the task exists. The dialog only creates a draft chat, so
+  that 409 `revision_unavailable` arrives on the first send: a toast ("Pinned
+  source revision is not a commit in this repository (Phantom
+  revision_unavailable, HTTP 409)") and the message goes back into the composer.
+  Without the lookup, or when the broker cannot answer, Phantom checks the
   commit only when it launches the task (with its scoped grant): a well-formed but
-  wrong SHA is accepted, counts against the plan and then fails at launch; a
-  Phantom with the same PR reports that as error code `source_revision_unavailable`,
-  which desktop and web show as "its start commit is not in the repository"
-  (`SOURCE_REVISION_UNAVAILABLE` in `phantomEvents.ts` / `cloud/cache.rs`). The
-  chat shows the cloud's own errors unchanged and adds no guesses.
+  wrong SHA is accepted, counts against the plan and then fails at launch. The
+  chat never shows Phantom's own error text: every cloud `error` event becomes a
+  fixed Suneiro message (`phantomEvents.ts` / `cloud/cache.rs`), and nothing is
+  guessed from the event sequence. A Phantom that does not name the cause shows
+  "Cloud execution reported an error; reconnect to reconcile server state", then
+  "Cloud task interrupted; no prompt was replayed". A Phantom that names it
+  (error code `source_revision_unavailable`, steebchen/phantom#16) shows
+  "Suneiro Cloud could not start this task: its start commit is not in the
+  repository. Nothing was started; start a new task from a branch or another
+  commit." (`SOURCE_REVISION_UNAVAILABLE`), then "Cloud task interrupted; no
+  prompt was replayed".
 - **More chats per task**: *New related chat* creates a child or sibling cloud
   task from a frozen `source_snapshot` of the source task's committed HEAD
   (`parentTaskId` + `sourceSnapshotId`), up to four levels. After a reload,
