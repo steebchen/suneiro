@@ -161,6 +161,17 @@ export type OpenPr = {
   updatedAt: string;
 };
 
+/** Web: one private repository's branches or open pull requests from the cloud's ref lookup. */
+export type PrivateRefs = {
+  defaultBranch: string | null;
+  branches: { name: string; sha: string }[];
+  pulls: { number: number; title: string; headRef: string; headSha: string; baseRef: string; draft: boolean; crossRepository: boolean }[];
+  /** Pages read (100 branches or 50 pull requests each). */
+  pages: number;
+  /** The repository has more than was read. */
+  more: boolean;
+};
+
 export type SyncStatus = { ahead: number; behind: number; merging: boolean; conflicts: string[] };
 
 export type PermissionOption = { optionId: string; name: string; kind: string };
@@ -256,9 +267,14 @@ export const api = {
   cloudForgotPasswordUrl: () => invoke<string>("cloud_forgot_password_url"),
   cloudSignOut: () => invoke<void>("cloud_sign_out"),
   cloudCapabilities: () => invoke<unknown>("cloud_capabilities"),
-  /** `revision` (web, private repositories only): the explicit commit a task starts from. */
-  createCloudWorkspace: (repoId: string, branch: string | null = null, pr: number | null = null, revision: string | null = null) =>
-    invoke<Workspace>("create_cloud_workspace", { repoId, branch, pr, ...(revision ? { revision } : {}) }),
+  /**
+   * Web, private repositories only: `revision` is an explicit commit to start from;
+   * `expectedRevision` is the head the picker showed for `branch`/`pr` (refused if it moved).
+   */
+  createCloudWorkspace: (repoId: string, branch: string | null = null, pr: number | null = null, revision: string | null = null, expectedRevision: string | null = null) =>
+    invoke<Workspace>("create_cloud_workspace", { repoId, branch, pr, ...(revision ? { revision } : {}), ...(expectedRevision ? { expectedRevision } : {}) }),
+  /** Web: a connected private repository's branches or open pull requests (names and SHAs only). */
+  privateRepositoryRefs: (repoId: string, kind: "branches" | "pulls", pages?: number) => invoke<PrivateRefs>("private_repository_refs", { repoId, kind, ...(pages ? { pages } : {}) }),
   inbox: () => invoke<InboxItem[]>("supervision_inbox"),
   dismissInbox: (id: string) => invoke<void>("dismiss_inbox", { id }),
   claimNotification: (id: string) => invoke<boolean>("claim_notification", { id }),

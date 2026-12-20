@@ -1,64 +1,65 @@
 import { useEffect, useMemo, useState } from "react";
 import clsx from "clsx";
 import { GitBranch, GitCommitHorizontal, GitPullRequest, Loader2, Lock, Search } from "lucide-react";
-import { api, type Branch, type OpenPr } from "../lib/api";
+import { api, type PrivateRefs } from "../lib/api";
 import { actions, useStore } from "../lib/store";
+import { FORK_PR_REFUSED, revealInvisible } from "../lib/web/cloudOps";
 
 const SHA = /^[0-9a-f]{40}$/;
 type Tab = "branch" | "pr" | "commit";
+/** The cloud lists at most 10 pages (1,000 branches or 500 pull requests). */
+const MAX_PAGES = 10;
+const EMPTY: PrivateRefs = { defaultBranch: null, branches: [], pulls: [], pages: 0, more: false };
 
 /**
  * Web: start a cloud task on a connected private repository. Branches and open pull
  * requests come from the cloud's owner-only ref lookup (names and commit SHAs only;
- * the browser never holds a GitHub token). Pasting a commit SHA stays available as an
- * advanced option. Either way the cloud checks the commit with its own access when
- * the task launches.
+ * the browser never holds a GitHub token). The task starts from exactly the head shown
+ * here; if it moved meanwhile, the start is refused and the list reloads. A fork's pull
+ * request is listed but can't be picked. Pasting a commit SHA stays an advanced option.
  */
 export function PrivateTaskDialog({ repoId, onClose }: { repoId: string; onClose: () => void }) {
   const repo = useStore((s) => s.repos.find((r) => r.id === repoId));
   const [tab, setTab] = useState<Tab>("branch");
-  const [branches, setBranches] = useState<Branch[] | null>(null);
-  const [prs, setPrs] = useState<OpenPr[] | null>(null);
+  const [branches, setBranches] = useState<PrivateRefs | null>(null);
+  const [prs, setPrs] = useState<PrivateRefs | null>(null);
   const [lookupError, setLookupError] = useState<string | null>(null);
+  const [loadingMore, setLoadingMore] = useState(false);
   const [query, setQuery] = useState("");
-  const [branch, setBranch] = useState<string | null>(null);
-  const [pr, setPr] = useState<number | null>(null);
+  const [branch, setBranch] = useState<{ name: string; sha: string } | null>(null);
+  const [pr, setPr] = useState<{ number: number; sha: string } | null>(null);
   const [revision, setRevision] = useState("");
   const [base, setBase] = useState(repo?.defaultBranch ?? "main");
   const [busy, setBusy] = useState(false);
+  const load = async (kind: "branches" | "pulls", pages?: number) => {
+    try {
+      const refs = await api.privateRepositoryRefs(repoId, kind, pages);
+      setLookupError(null);
+      if (kind === "branches") {
+        setBranches(refs);
+        // Keep a pick only if it is still at the head that was shown; else the default branch.
+        setBranch((current) => {
+          const kept = current && refs.branches.find((b) => b.name === current.name && b.sha === current.sha);
+          if (kept) return current;
+          const first = refs.branches.find((b) => b.name === refs.defaultBranch) ?? refs.branches[0];
+          return first ? { name: first.name, sha: first.sha } : null;
+        });
+      } else {
+        setPrs(refs);
+        setPr((current) => (current && refs.pulls.some((p) => p.number === current.number && p.headSha === current.sha && !p.crossRepository) ? current : null));
+      }
+    } catch (e) {
+      if (kind === "branches") setBranches(EMPTY);
+      else setPrs(EMPTY);
+      setLookupError(e instanceof Error ? e.message : String(e));
+      if (kind === "branches") setTab("commit");
+    }
+  };
   useEffect(() => {
-    let live = true;
-    api.listBranches(repoId).then(
-      (list) => {
-        if (!live) return;
-        setBranches(list);
-        setBranch((current) => current ?? list[0]?.name ?? null);
-      },
-      (e) => {
-        if (!live) return;
-        setBranches([]);
-        setLookupError(e instanceof Error ? e.message : String(e));
-        setTab("commit");
-      },
-    );
-    return () => {
-      live = false;
-    };
+    void load("branches");
   }, [repoId]);
   useEffect(() => {
-    if (tab !== "pr" || prs) return;
-    let live = true;
-    api.openPrs(repoId).then(
-      (list) => live && setPrs(list),
-      (e) => {
-        if (!live) return;
-        setPrs([]);
-        setLookupError(e instanceof Error ? e.message : String(e));
-      },
-    );
-    return () => {
-      live = false;
-    };
+    if (tab === "pr" && !prs) void load("pulls");
   }, [tab, prs, repoId]);
   useEffect(() => {
     const key = (event: KeyboardEvent) => event.key === "Escape" && onClose();
@@ -66,8 +67,13 @@ export function PrivateTaskDialog({ repoId, onClose }: { repoId: string; onClose
     return () => window.removeEventListener("keydown", key);
   }, [onClose]);
   const q = query.trim().toLowerCase();
-  const shownBranches = useMemo(() => (branches ?? []).filter((b) => !q || b.name.toLowerCase().includes(q)).slice(0, 200), [branches, q]);
-  const shownPrs = useMemo(() => (prs ?? []).filter((p) => !q || `${p.number} ${p.title} ${p.headRefName}`.toLowerCase().includes(q)), [prs, q]);
+  const sortedBranches = useMemo(() => {
+    const list = branches?.branches ?? [];
+    const first = (b: { name: string }) => (b.name === branches?.defaultBranch ? 0 : 1);
+    return [...list].sort((a, b) => first(a) - first(b) || a.name.localeCompare(b.name));
+  }, [branches]);
+  const shownBranches = useMemo(() => sortedBranches.filter((b) => !q || b.name.toLowerCase().includes(q)).slice(0, 300), [sortedBranches, q]);
+  const shownPrs = useMemo(() => (prs?.pulls ?? []).filter((p) => !q || `${p.number} ${p.title} ${p.headRef}`.toLowerCase().includes(q)), [prs, q]);
   const sha = revision.trim().toLowerCase();
   const valid = tab === "branch" ? !!branch : tab === "pr" ? pr !== null : SHA.test(sha) && !!base.trim();
   const start = async () => {
@@ -76,11 +82,23 @@ export function PrivateTaskDialog({ repoId, onClose }: { repoId: string; onClose
     const ok =
       tab === "commit"
         ? await actions.createCloudTaskAt(repoId, sha, base.trim())
-        : await actions.createWorkspaceFrom(repoId, tab === "branch" ? branch : null, tab === "pr" ? pr : null, "cloud");
+        : tab === "branch"
+          ? await actions.createCloudTaskFrom(repoId, branch!.name, null, branch!.sha)
+          : await actions.createCloudTaskFrom(repoId, null, pr!.number, pr!.sha);
     setBusy(false);
     if (ok) onClose();
+    // Refused (for example, the head moved): show the current heads so the user can pick again.
+    else if (tab !== "commit") void load(tab === "branch" ? "branches" : "pulls", (tab === "branch" ? branches : prs)?.pages);
+  };
+  const current = tab === "branch" ? branches : tab === "pr" ? prs : null;
+  const loadMore = async () => {
+    if (!current || loadingMore) return;
+    setLoadingMore(true);
+    await load(tab === "branch" ? "branches" : "pulls", Math.min(MAX_PAGES, current.pages + 3));
+    setLoadingMore(false);
   };
   const loading = tab === "branch" ? branches === null : tab === "pr" ? prs === null : false;
+  const noun = tab === "branch" ? "branches" : "pull requests";
   return (
     <div className="fixed inset-0 z-50 flex items-start justify-center bg-black/30 px-4 pt-20" onMouseDown={onClose}>
       <form
@@ -148,14 +166,14 @@ export function PrivateTaskDialog({ repoId, onClose }: { repoId: string; onClose
                 <button
                   key={b.name}
                   type="button"
-                  aria-pressed={branch === b.name}
-                  onClick={() => setBranch(b.name)}
+                  aria-pressed={branch?.name === b.name}
+                  onClick={() => setBranch({ name: b.name, sha: b.sha })}
                   onDoubleClick={() => void start()}
-                  className={clsx("flex w-full items-center gap-3 rounded-md px-3 py-1.5 text-left", branch === b.name ? "bg-hover" : "hover:bg-hover/60")}
+                  className={clsx("flex w-full items-center gap-3 rounded-md px-3 py-1.5 text-left", branch?.name === b.name ? "bg-hover" : "hover:bg-hover/60")}
                 >
                   <GitBranch size={13} className="shrink-0 text-muted" />
-                  <span className="min-w-0 flex-1 truncate text-[13px]">{b.name}</span>
-                  <span className="shrink-0 font-mono text-[11px] text-muted">{b.subject}</span>
+                  <span className="min-w-0 flex-1 truncate text-[13px]">{revealInvisible(b.name)}</span>
+                  <span className="shrink-0 font-mono text-[11px] text-muted">{b.name === branches?.defaultBranch ? `default · ${b.sha.slice(0, 12)}` : b.sha.slice(0, 12)}</span>
                 </button>
               ))
             ) : (
@@ -167,10 +185,14 @@ export function PrivateTaskDialog({ repoId, onClose }: { repoId: string; onClose
                 <button
                   key={p.number}
                   type="button"
-                  aria-pressed={pr === p.number}
-                  onClick={() => setPr(p.number)}
-                  onDoubleClick={() => void start()}
-                  className={clsx("flex w-full items-center gap-3 rounded-md px-3 py-1.5 text-left", pr === p.number ? "bg-hover" : "hover:bg-hover/60")}
+                  disabled={p.crossRepository}
+                  aria-pressed={pr?.number === p.number}
+                  onClick={() => !p.crossRepository && setPr({ number: p.number, sha: p.headSha })}
+                  onDoubleClick={() => !p.crossRepository && void start()}
+                  className={clsx(
+                    "flex w-full items-center gap-3 rounded-md px-3 py-1.5 text-left",
+                    p.crossRepository ? "cursor-not-allowed opacity-60" : pr?.number === p.number ? "bg-hover" : "hover:bg-hover/60",
+                  )}
                 >
                   <GitPullRequest size={13} className="shrink-0 text-muted" />
                   <div className="min-w-0 flex-1">
@@ -178,10 +200,10 @@ export function PrivateTaskDialog({ repoId, onClose }: { repoId: string; onClose
                       #{p.number} {p.title}
                     </div>
                     <div className="truncate text-[11px] text-muted">
-                      {p.headRefName} → {p.baseRefName}
+                      {p.crossRepository ? FORK_PR_REFUSED : `${revealInvisible(p.headRef)} → ${revealInvisible(p.baseRef)} · ${p.headSha.slice(0, 12)}`}
                     </div>
                   </div>
-                  {(p.isDraft || p.isCrossRepository) && <span className="shrink-0 rounded border border-border px-1.5 text-[10px] text-muted">{p.isCrossRepository ? "fork" : "draft"}</span>}
+                  {(p.draft || p.crossRepository) && <span className="shrink-0 rounded border border-border px-1.5 text-[10px] text-muted">{p.crossRepository ? "fork" : "draft"}</span>}
                 </button>
               ))
             ) : (
@@ -189,7 +211,7 @@ export function PrivateTaskDialog({ repoId, onClose }: { repoId: string; onClose
             )
           ) : (
             <div className="space-y-3 px-3 py-2">
-              <p className="text-muted">Advanced: start from an exact commit. Suneiro Cloud checks it with its own access when the task launches.</p>
+              <p className="text-muted">Advanced: start from an exact commit. Suneiro Cloud checks it with its own access before the task starts.</p>
               <label className="block text-muted">
                 Commit SHA
                 <input
@@ -211,9 +233,23 @@ export function PrivateTaskDialog({ repoId, onClose }: { repoId: string; onClose
               {lookupError && <p className="text-muted">{lookupError}</p>}
             </div>
           )}
+          {current?.more && !loading && (
+            <div role="status" className="flex flex-wrap items-center gap-2 px-3 py-2 text-muted">
+              <span>
+                Showing the first {tab === "branch" ? current.branches.length : current.pulls.length} {noun}. {current.pages < MAX_PAGES ? "Filter, or load more." : "Filter, or start from a commit SHA for the rest."}
+              </span>
+              {current.pages < MAX_PAGES && (
+                <button type="button" onClick={() => void loadMore()} disabled={loadingMore} className="flex items-center gap-1 rounded border border-border px-2 py-0.5 text-fg hover:bg-hover disabled:opacity-50">
+                  {loadingMore && <Loader2 size={11} className="animate-spin" />} Load more
+                </button>
+              )}
+            </div>
+          )}
         </div>
         <div className="flex flex-wrap items-center justify-end gap-2 border-t border-border px-4 py-2">
-          <span className="mr-auto text-muted">Runs in Suneiro Cloud. No GitHub token reaches this browser.</span>
+          <span className="mr-auto text-muted">
+            {tab === "branch" && branch ? `Starts at ${branch.sha.slice(0, 12)}.` : tab === "pr" && pr ? `Starts at ${pr.sha.slice(0, 12)}.` : "Runs in Suneiro Cloud."} No GitHub token reaches this browser.
+          </span>
           <button type="button" onClick={onClose} className="rounded px-3 py-1.5 hover:bg-hover">
             Cancel
           </button>

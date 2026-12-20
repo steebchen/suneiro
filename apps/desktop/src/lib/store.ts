@@ -679,6 +679,13 @@ export const actions = {
     return !!ws;
   },
 
+  /** Web, private repository: a cloud task from a picked branch or PR, at exactly the head the picker showed. */
+  async createCloudTaskFrom(repoId: string, branch: string | null, pr: number | null, expectedRevision: string) {
+    const ws = await guard(api.createCloudWorkspace(repoId, branch, pr, null, expectedRevision));
+    if (ws) await actions.workspaceCreated(ws);
+    return !!ws;
+  },
+
   /** Web, private repository: a cloud task from an explicit commit (the cloud verifies it). */
   async createCloudTaskAt(repoId: string, revision: string, baseBranch: string | null) {
     const ws = await guard(api.createCloudWorkspace(repoId, baseBranch, null, revision));

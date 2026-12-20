@@ -47,15 +47,21 @@ export const FAKE_BRANCHES = [
   { name: "develop", sha: "2".repeat(40) },
   { name: "feature/login-redesign", sha: "3".repeat(40) },
   { name: "fix/flaky-checkout-test", sha: "4".repeat(40) },
-  ...Array.from({ length: 120 }, (_, i) => ({ name: `release/1.${i}`, sha: (i % 10).toString().repeat(40) })),
+  // A long tail: more than the picker's first three pages (300), so the list is cut short.
+  ...Array.from({ length: 320 }, (_, i) => ({ name: `release/1.${i}`, sha: (i % 10).toString().repeat(40) })),
 ];
 export const FAKE_PULLS = [
   { number: 12, title: "Redesign the login screen", headRef: "feature/login-redesign", headSha: "3".repeat(40), baseRef: "main", draft: false, crossRepository: false },
   { number: 15, title: "Fix the flaky checkout test", headRef: "fix/flaky-checkout-test", headSha: "4".repeat(40), baseRef: "develop", draft: true, crossRepository: false },
+  // A fork's pull request, with a title that uses a right-to-left override to look like another.
+  { number: 21, title: "Bump deps \u202Edetaerc yb\u202C", headRef: "patch-1", headSha: "5".repeat(40), baseRef: "main", draft: false, crossRepository: true },
 ];
 
 export function fakePhantom(options: { endpoint?: string; agents?: any[]; features?: Record<string, boolean>; nativeOwner?: boolean; scopes?: string[]; plan?: Record<string, unknown>; listFiles?: string[]; launch?: (body: any) => "bad-commit" | "revision-missing" | "uncertain-then-runs" | "runs-then-stops" | "allocation-expired" | undefined; refs?: boolean } = {}) {
   const refLookups = new Map<number, number>();
+  // Per instance, so a test can move a branch head between the list and the start.
+  const branches = FAKE_BRANCHES.map((b) => ({ ...b }));
+  const pulls = FAKE_PULLS.map((p) => ({ ...p }));
   const endpoint = options.endpoint ?? "https://phantom.test";
   const requests: Recorded[] = [];
   const tasks = new Map<string, Task>();
@@ -126,7 +132,7 @@ export function fakePhantom(options: { endpoint?: string; agents?: any[]; featur
       const kind = url.searchParams.get("kind") ?? "branches";
       const page = Number(url.searchParams.get("page") ?? 1);
       if (!["branches", "pulls"].includes(kind) || !Number.isInteger(page) || page < 1 || page > 10) return error(400, "invalid_request", "kind and page 1..10 required");
-      const list = kind === "branches" ? FAKE_BRANCHES : FAKE_PULLS;
+      const list = kind === "branches" ? branches : pulls;
       const per = kind === "branches" ? 100 : 50;
       const slice = list.slice((page - 1) * per, page * per);
       const more = page * per < list.length && page < 10;
@@ -284,7 +290,7 @@ export function fakePhantom(options: { endpoint?: string; agents?: any[]; featur
     push(task, kind, { request }, "t");
   };
 
-  return { endpoint, fetch: fetch as typeof globalThis.fetch, requests, tasks, ask, repositories, approve, consents };
+  return { endpoint, fetch: fetch as typeof globalThis.fetch, requests, tasks, ask, repositories, approve, consents, branches, pulls };
 }
 
 /** GitHub stand-in: every ref resolves to `REVISION`. */

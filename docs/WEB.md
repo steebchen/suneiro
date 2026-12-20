@@ -68,13 +68,22 @@ These are served by Phantom exactly as for the desktop (`cloud/workspace.rs`,
   tenant keys cannot), opens the broker's one-time consent page and polls its
   status; connected repositories then appear in capabilities. No GitHub token is
   ever stored in or readable from the browser. A private task starts from a
-  branch or open pull request picked in `PrivateTaskDialog`: `list_branches` /
-  `open_prs` read Phantom's owner-only ref lookup
+  branch or open pull request picked in `PrivateTaskDialog`, which reads
+  Phantom's owner-only ref lookup through the web-only `private_repository_refs`
   (`GET /v1/repositories/{id}/refs?kind=branches|pulls&page=N`, answered by the
   Ploy broker with names and commit SHAs only; unknown or unconnected
-  repositories answer 404, lookups are rate-limited per account). Up to three
-  pages are read per list and a lookup is reused for 60 s, so the task starts
-  from the commit the dialog showed. Pasting a commit SHA stays as the advanced
+  repositories answer 404, lookups are rate-limited per account). Three pages
+  are read first; when the repository has more, the dialog says the list is cut
+  short and offers *Load more* (up to the cloud's ten pages) or the filter. The
+  dialog sends the head it showed (`expectedRevision`): the task starts from
+  exactly that commit, and if the branch or pull request moved, the start is
+  refused and the list reloads. A fork's pull request is listed but disabled
+  ("Tasks can't start from a fork's pull request"): its code would run with read
+  access to the private repository, and its branch name would come into the
+  repository on publish; the transport refuses it too, and treats a pull request
+  not marked as same-repository as a fork. Direction-changing and zero-width
+  characters are stripped from PR titles and shown as `⟨U+…⟩` in branch names. A
+  PR task never changes the repository's default branch. Pasting a commit SHA stays as the advanced
   *Commit* tab, and is the only way when the service does not advertise
   `repositoryAccess.refs`. With the broker's commit lookup (steebchen/phantom#16,
   meetploy/ploy#787) Phantom refuses a pasted SHA that is not a commit of the
