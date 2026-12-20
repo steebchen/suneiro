@@ -86,15 +86,18 @@ export function CloudConnectionHint() {
 export function NewTaskDialog({
   repoId,
   onClose,
+  initialLocation = null,
 }: {
   repoId: string;
   onClose: () => void;
+  /** Open with this location already chosen; it still can't start where the cloud would refuse. */
+  initialLocation?: TaskLocation | null;
 }) {
   const repo = useStore((s) => s.repos.find((r) => r.id === repoId));
   const readiness = useCloudReadiness(repoId);
   // Repository connection controls only when this service offers them; otherwise they are just noise here.
   const repositoryControls = useStore((s) => s.cloudRepositoryPolicy.connections || s.cloudRepositoryPolicy.publicRegistration);
-  const [location, setLocation, picked] = useTaskLocation(readiness);
+  const [location, setLocation, picked] = useTaskLocation(readiness, initialLocation);
   const [busy, setBusy] = useState(false);
   useEffect(() => {
     const key = (e: KeyboardEvent) => {

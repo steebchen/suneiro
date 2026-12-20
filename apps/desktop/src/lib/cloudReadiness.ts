@@ -54,7 +54,8 @@ export function useCloudReadiness(repoId?: string): CloudReadiness {
  * the current readiness, so a check that finishes after the dialog opens can still pick Cloud.
  * The third value says whether the user picked.
  */
-export function useTaskLocation(readiness: CloudReadiness): [TaskLocation, (location: TaskLocation) => void, boolean] {
-  const [picked, setPicked] = useState<TaskLocation | null>(null);
+export function useTaskLocation(readiness: CloudReadiness, initial: TaskLocation | null = null): [TaskLocation, (location: TaskLocation) => void, boolean] {
+  // `initial` opens the dialog with a location already chosen (e.g. "start a Cloud task").
+  const [picked, setPicked] = useState<TaskLocation | null>(initial);
   return [picked ?? defaultLocation(readiness), setPicked, picked !== null];
 }

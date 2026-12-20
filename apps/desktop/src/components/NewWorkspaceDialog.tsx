@@ -7,12 +7,13 @@ import { actions, useStore } from "../lib/store";
 import { ago } from "../lib/time";
 import { TaskLocationPicker, CloudLocationHints } from "./CloudSettings";
 import { useCloudReadiness, useTaskLocation } from "../lib/cloudReadiness";
+import type { TaskLocation } from "../lib/api";
 import { canStart, rememberLocation } from "../lib/taskLocation";
 
 type Row = { key: string; title: string; detail: string; tag?: string; branch?: string; pr?: number };
 
 /** Start a workspace on an existing branch or a pull request. */
-export function NewWorkspaceDialog({ repoId, onClose }: { repoId: string; onClose: () => void }) {
+export function NewWorkspaceDialog({ repoId, onClose, initialLocation = null }: { repoId: string; onClose: () => void; initialLocation?: TaskLocation | null }) {
   const repo = useStore((s) => s.repos.find((r) => r.id === repoId));
   const used = useStore(useShallow((s) => s.workspaces.filter((w) => w.repoId === repoId).map((w) => w.branch)));
   const [tab, setTab] = useState<"branch" | "pr">("branch");
@@ -24,7 +25,7 @@ export function NewWorkspaceDialog({ repoId, onClose }: { repoId: string; onClos
   const [busy, setBusy] = useState(false);
   const readiness = useCloudReadiness(repoId);
   const repositoryControls = useStore((s) => s.cloudRepositoryPolicy.connections || s.cloudRepositoryPolicy.publicRegistration);
-  const [location, setLocation, picked] = useTaskLocation(readiness);
+  const [location, setLocation, picked] = useTaskLocation(readiness, initialLocation);
   // Same rules as the new-task dialog: never start in Cloud when the cloud would refuse, and
   // don't start anywhere while the default could still become Cloud.
   const blocked = !canStart(location, readiness, picked);
@@ -119,7 +120,7 @@ export function NewWorkspaceDialog({ repoId, onClose }: { repoId: string; onClos
           />
           {busy && <Loader2 size={13} className="animate-spin text-muted" />}
         </div>
-        <div ref={listRef} className="min-h-24 flex-1 overflow-y-auto p-1">
+        <div ref={listRef} aria-disabled={blocked} data-start-refused={blocked ? "" : undefined} className="min-h-24 flex-1 overflow-y-auto p-1">
           {loading ? (
             <div className="flex items-center gap-2 px-3 py-3 text-muted">
               <Loader2 size={13} className="animate-spin" /> Loading…

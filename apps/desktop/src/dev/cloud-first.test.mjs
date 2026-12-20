@@ -229,3 +229,60 @@ test("a missing plan reads once, not twice", () => {
   const html = renderToStaticMarkup(createElement(PlanStatus, { current: { status: "none", planId: null, currentPeriodEnd: null, entitled: false, plansUrl: "https://suneiro.com/pricing" }, required: true, load: "loaded" }));
   assert.equal(html.match(/No plan/g)?.length, 1);
 });
+
+// Cloud picked in the dialog while the cloud would refuse: the start is refused on screen, with the reason.
+const newTaskInCloud = () => {
+  const html = renderToStaticMarkup(createElement(NewTaskDialog, { repoId: REPO.id, onClose: () => {}, initialLocation: "cloud" }));
+  return { ...read(html), html: html.replace(/&#x27;/g, "'") };
+};
+const newFromInCloud = () => {
+  const html = renderToStaticMarkup(createElement(NewWorkspaceDialog, { repoId: REPO.id, onClose: () => {}, initialLocation: "cloud" }));
+  return { ...read(html), refused: html.includes("data-start-refused"), html: html.replace(/&#x27;/g, "'") };
+};
+
+test("Cloud picked while the plan has lapsed: neither dialog starts, and both say why", async () => {
+  await reset({ plan: LAPSED });
+  await signIn();
+  const task = newTaskInCloud();
+  assert.deepEqual([task.selected, task.start, task.startEnabled], ["cloud", "Start in Cloud", false]);
+  assert.equal(task.reason, "This account needs a Cloud plan to start tasks there.");
+  assert.match(task.html, /Cloud needs an active plan/);
+  const from = newFromInCloud();
+  assert.equal(from.selected, "cloud");
+  assert.equal(from.refused, true, "branch and PR rows can't start a task");
+  assert.equal(from.reason, "This account needs a Cloud plan to start tasks there.");
+  assert.match(from.html, /Cloud needs an active plan/);
+});
+
+test("Cloud picked while an invite is required: neither dialog starts, and both say why", async () => {
+  await reset();
+  await signIn();
+  cloud.refuse = "Suneiro Cloud isn't open yet (Phantom cloud_invite_required, HTTP 403)";
+  await actions.createWorkspace(REPO.id, "cloud");
+  const task = newTaskInCloud();
+  assert.deepEqual([task.selected, task.startEnabled], ["cloud", false]);
+  assert.equal(task.reason, "Suneiro Cloud isn't open for this account yet.");
+  assert.match(task.html, /Suneiro Cloud isn't open for this account yet\.<\/span> Tasks on this Mac keep working/);
+  const from = newFromInCloud();
+  assert.equal(from.refused, true);
+  assert.equal(from.reason, "Suneiro Cloud isn't open for this account yet.");
+});
+
+test("Cloud picked while signed out: neither dialog starts, and both offer sign-in", async () => {
+  await reset();
+  const task = newTaskInCloud();
+  assert.deepEqual([task.selected, task.startEnabled], ["cloud", false]);
+  assert.equal(task.reason, "Sign in to Suneiro Cloud to run tasks there.");
+  assert.match(task.html, /Sign in or create account/);
+  const from = newFromInCloud();
+  assert.equal(from.refused, true);
+  assert.match(from.html, /Sign in or create account/);
+});
+
+test("Cloud picked when this account can start there: both dialogs start (the refusals above are not the default)", async () => {
+  await reset();
+  await signIn();
+  const task = newTaskInCloud();
+  assert.deepEqual([task.selected, task.startEnabled, task.reason], ["cloud", true, null]);
+  assert.equal(newFromInCloud().refused, false);
+});
