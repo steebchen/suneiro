@@ -1,4 +1,4 @@
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
 import { Check, Cloud, ExternalLink, Loader2 } from "lucide-react";
 import clsx from "clsx";
 import { api } from "../lib/api";
@@ -10,6 +10,7 @@ import {
   type PlanLoad,
   type PlanId,
   planName,
+  safePlansUrl,
   statusLabel,
   usePlanStore,
 } from "../lib/plans";
@@ -80,7 +81,64 @@ export function PlanRequiredNotice() {
   return (
     <div className="my-2 rounded-md border border-border bg-elevated px-3 py-3">
       <Paywall compact />
-      <p className="mt-2 text-xs text-muted">Your message was not sent. Send it again once your plan is active.</p>
+      <PlanNextSteps sent={false} />
+    </div>
+  );
+}
+
+/** Re-reads the plan Phantom advertises (after choosing a plan on the website). */
+export async function refreshPlan() {
+  usePlanStore.getState().startLoading();
+  try {
+    usePlanStore.getState().setFromCapabilities(await api.cloudCapabilities());
+  } catch (e) {
+    usePlanStore.getState().loadFailed(e);
+  }
+  return !usePlanStore.getState().required;
+}
+
+/** What to do when Cloud needs a plan, in plain steps. */
+function PlanNextSteps({ sent }: { sent: boolean }) {
+  const [busy, setBusy] = useState(false);
+  return (
+    <div className="mt-2 space-y-1.5 text-xs text-muted">
+      <ol className="list-decimal space-y-0.5 pl-4">
+        <li>Choose a plan on suneiro.com.</li>
+        <li>Come back and check your plan.</li>
+        <li>{sent ? "Start the task again." : "Send your message again. It was not sent."}</li>
+      </ol>
+      <p>Tasks on this Mac don't need a plan and keep working.</p>
+      <button
+        type="button"
+        disabled={busy}
+        onClick={async () => {
+          setBusy(true);
+          const ok = await refreshPlan();
+          setBusy(false);
+          toast(ok ? "Your plan is active. Cloud tasks are ready." : "No active plan yet.", "info");
+        }}
+        className="flex items-center gap-1.5 rounded-md border border-border px-2 py-1 text-fg hover:bg-hover disabled:opacity-50"
+      >
+        {busy && <Loader2 size={11} className="animate-spin" />}I chose a plan, check again
+      </button>
+    </div>
+  );
+}
+
+/** Compact plan-required state for the new-task dialog. */
+export function PlanRequiredHint() {
+  const current = usePlanStore((s) => s.current);
+  return (
+    <div role="status" className="space-y-2 rounded-md border border-border bg-bg px-3 py-2 text-xs">
+      <div className="font-medium text-fg">Cloud needs an active plan</div>
+      <div className="flex flex-wrap gap-2">
+        {PLANS.map((plan) => (
+          <button key={plan.id} type="button" onClick={() => void openPlan(plan.id, current?.plansUrl)} className="flex items-center gap-1 rounded-md bg-accent px-2 py-1 text-accent-fg">
+            {plan.name} <ExternalLink size={10} />
+          </button>
+        ))}
+      </div>
+      <PlanNextSteps sent />
     </div>
   );
 }
@@ -152,7 +210,16 @@ export function CloudPlan() {
   return (
     <div className="space-y-2 border-t border-border pt-3 text-xs">
       <PlanStatus current={current} required={required} load={load} />
+      {current && current.status !== "unknown" && !required && (
+        <div className="flex flex-wrap items-center gap-2 text-muted">
+          <span>{PLANS.find((plan) => plan.id === current.planId)?.features.slice(0, 2).join(" · ")}</span>
+          <button type="button" className="underline hover:text-fg" onClick={() => void platform.openUrl(safePlansUrl(current.plansUrl)).catch(() => toast("Could not open suneiro.com. Visit suneiro.com/pricing in your browser."))}>
+            Change plan
+          </button>
+        </div>
+      )}
       {required && <Paywall plansUrl={current?.plansUrl} />}
+      {required && <PlanNextSteps sent />}
     </div>
   );
 }

@@ -8,6 +8,7 @@ import { isCloudWorkspace, cloudCatalogs, mergeCloudHistory, cloudFeatures, CLOU
 import { noRepositoryPolicy, repositoryPolicy, RepositoryPolicy } from "./repositoryConsent";
 import { acknowledgeRecoverySend, foldRecoveryMetadata, parseRecoveryMetadata, parseRecoveryPreview, recoveryBlocksSend, recoveryIdentityMatches, recoveryPausesQueue, recoveryResourcesMatch, RecoveryConfirmation, RecoveryIdentity, RecoveryMetadata } from "./cloudRecovery";
 import { IS_WEB, platform } from "./platform";
+import { usePlanStore } from "./plans";
 
 let cloudCatalogGeneration = 0;
 
@@ -223,6 +224,7 @@ function handleEvents(events: CoreEvent[]) {
     if (e.type === "cloudAccount") {
       set({ cloudAccount: e.account, ...(!e.account.connected ? { cloudCatalogs: {}, cloudFeatures: {}, cloudScopes: [], cloudRepositoryPolicy: { ...noRepositoryPolicy } } : {}) });
       if (e.account.connected) void actions.loadCloudCatalogs();
+    else usePlanStore.getState().reset();
       continue;
     }
     if (e.type === "cloudRecoveryState") {
@@ -507,6 +509,8 @@ export const actions = {
     const current = get().cloudAccount;
     if (generation === cloudCatalogGeneration && capabilities && current?.connected && current.endpoint === account.endpoint && current.subject === account.subject) {
       set({ cloudCatalogs: cloudCatalogs(capabilities), cloudFeatures: cloudFeatures(capabilities), cloudScopes: cloudScopes(capabilities), cloudRepositoryPolicy: repositoryPolicy(capabilities) });
+      // The plan is shown in the sidebar and picks the default task location, so read it with the rest.
+      usePlanStore.getState().setFromCapabilities(capabilities);
     }
   },
 
