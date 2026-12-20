@@ -80,6 +80,8 @@ export function NewTaskDialog({
   const repo = useStore((s) => s.repos.find((r) => r.id === repoId));
   const connected = useStore((s) => s.cloudAccount?.connected ?? false);
   const planRequired = usePlanStore((s) => s.required);
+  // Repository connection controls only when this service offers them; otherwise they are just noise here.
+  const repositoryControls = useStore((s) => s.cloudRepositoryPolicy.connections || s.cloudRepositoryPolicy.publicRegistration);
   const [location, setLocation] = useState<TaskLocation>(() => defaultLocation({ connected, planRequired }));
   const [busy, setBusy] = useState(false);
   useEffect(() => {
@@ -119,7 +121,7 @@ export function NewTaskDialog({
         <p className="text-xs text-muted">{LOCATION_DETAIL[location]}</p>
         {location === "cloud" && !connected && <CloudConnectionHint />}
         {location === "cloud" && connected && planRequired && <PlanRequiredHint />}
-        {location === "cloud" && connected && !planRequired && <CloudRepositoryAccess repoId={repoId} />}
+        {location === "cloud" && connected && !planRequired && repositoryControls && <CloudRepositoryAccess repoId={repoId} />}
         <div className="flex justify-end gap-2 pt-1">
           <button
             type="button"
@@ -438,7 +440,7 @@ export function CloudSignInForm({ prepare, initialMode = "signIn" }: { prepare?:
       </div>
       {error && (
         <p role="alert" className="selectable text-danger">
-          {error}
+          {error.includes("(Phantom cloud_invite_required, ") ? "Suneiro Cloud isn't open for this account yet. You'll get an email when it's ready; tasks on this Mac keep working." : error}
         </p>
       )}
     </form>

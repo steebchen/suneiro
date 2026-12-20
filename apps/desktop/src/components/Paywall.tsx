@@ -38,7 +38,7 @@ export function Paywall({ plansUrl, compact = false }: { plansUrl?: string; comp
       </div>
       {!compact && (
         <p className="text-muted">
-          Cloud tasks run in Suneiro sandboxes and need a paid plan. Local agents stay free and keep using your own logins.
+          Tasks in Cloud run in Suneiro Cloud sandboxes and need a paid plan. Tasks on this Mac stay free and keep using your own logins.
         </p>
       )}
       <div className="grid gap-2 sm:grid-cols-2">
@@ -161,6 +161,8 @@ export function PlanStatus({ current, required, load }: { current: CurrentPlan |
         <Loader2 size={12} className="animate-spin text-muted" aria-label="Loading plan" />
       ) : current.status === "unknown" ? (
         <span className="text-muted">Plan status unavailable right now</span>
+      ) : current.status === "none" ? (
+        <span className="rounded bg-del-bg px-1.5 py-0.5 text-del-fg">No plan</span>
       ) : (
         <>
           <span className="font-medium text-fg">{planName(current.planId)}</span>
@@ -220,6 +222,20 @@ export function CloudPlan() {
       )}
       {required && <Paywall plansUrl={current?.plansUrl} />}
       {required && <PlanNextSteps sent />}
+    </div>
+  );
+}
+/** Shown in a cloud chat when the account has no Suneiro Cloud access yet (Phantom `cloud_invite_required`). */
+export function CloudAccessPendingNotice() {
+  return (
+    <div role="status" className="my-2 space-y-1.5 rounded-md border border-border bg-elevated px-3 py-3 text-xs">
+      <div className="flex items-center gap-2 font-medium text-fg">
+        <Cloud size={14} /> Suneiro Cloud isn't open for this account yet
+      </div>
+      <p className="text-muted">Your message was not sent. Cloud access is opening in stages; you'll get an email when it's ready. Tasks on this Mac keep working.</p>
+      <button type="button" onClick={() => void platform.openUrl("https://suneiro.com").catch(() => {})} className="flex items-center gap-1 text-accent underline">
+        suneiro.com <ExternalLink size={10} />
+      </button>
     </div>
   );
 }
