@@ -286,3 +286,15 @@ test("Cloud picked when this account can start there: both dialogs start (the re
   assert.deepEqual([task.selected, task.startEnabled, task.reason], ["cloud", true, null]);
   assert.equal(newFromInCloud().refused, false);
 });
+
+// As #24 on main: a plan over one of its limits is still entitled. Only the refused turn shows the
+// upgrade prompt (PlanLimitNotice); the dialogs neither block Cloud nor change the default, since limits reset.
+test("a plan over its limit (plan_limit_reached) keeps Cloud the default and startable", async () => {
+  await reset();
+  await signIn();
+  assert.equal(usePlanStore.getState().noteError("Daily cloud turn limit of your plan reached (100 of 100 turns); it resets at 2027-01-16 00:00 UTC. Upgrade your plan for higher limits (Phantom plan_limit_reached, HTTP 402); the command was not accepted."), true);
+  assert.match(usePlanStore.getState().limitReached ?? "", /^Daily cloud turn limit/);
+  const fresh = read(renderToStaticMarkup(createElement(NewTaskDialog, { repoId: REPO.id, onClose: () => {} })));
+  assert.deepEqual([fresh.selected, fresh.startEnabled, fresh.reason], ["cloud", true, null]);
+  assert.equal(newFromInCloud().refused, false);
+});

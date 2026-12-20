@@ -9,9 +9,11 @@ import {
   PLANS,
   type PlanLoad,
   type PlanId,
+  planLimitReason,
   planName,
   safePlansUrl,
   statusLabel,
+  usageLabel,
   usePlanStore,
 } from "../lib/plans";
 import { IS_WEB, platform } from "../lib/platform";
@@ -25,23 +27,42 @@ async function openPlan(planId: PlanId, plansUrl?: string) {
 }
 
 /**
- * Plan picker shown when Phantom answers 402 plan_required. There is no free
- * plan; "Choose plan" opens the website checkout (which explains billing is
- * coming until it is wired).
+ * Plan picker shown when Phantom answers 402 plan_required, and as the upgrade
+ * prompt for 402 plan_limit_reached (`limitReason` says which limit and when
+ * it resets). There is no free plan; "Choose plan" opens the website checkout
+ * (which explains billing is coming until it is wired).
  */
-export function Paywall({ plansUrl, compact = false }: { plansUrl?: string; compact?: boolean }) {
+export function Paywall({
+  plansUrl,
+  compact = false,
+  limitReason,
+  currentPlanId,
+}: {
+  plansUrl?: string;
+  compact?: boolean;
+  limitReason?: string;
+  currentPlanId?: string | null;
+}) {
   return (
-    <div role="region" aria-label="Choose a Suneiro Cloud plan" className="space-y-2 text-xs">
+    <div
+      role="region"
+      aria-label={limitReason ? "Upgrade your Suneiro Cloud plan" : "Choose a Suneiro Cloud plan"}
+      className="space-y-2 text-xs"
+    >
       <div className="flex items-center gap-2 font-medium text-fg">
         <Cloud size={14} />
-        Suneiro Cloud needs an active plan
+        {limitReason ? "Plan limit reached" : "Suneiro Cloud needs an active plan"}
       </div>
-      {!compact && (
-        <p className="text-muted">
-          Tasks in Cloud run in Suneiro Cloud sandboxes and need a paid plan. Tasks on this Mac stay free and keep using your own logins.
-        </p>
+      {limitReason ? (
+        <p className="text-fg">{limitReason}</p>
+      ) : (
+        !compact && (
+          <p className="text-muted">
+            Tasks in Cloud run in Suneiro Cloud sandboxes and need a paid plan. Tasks on this Mac stay free and keep using your own logins.
+          </p>
+        )
       )}
-      <div className="grid gap-2 sm:grid-cols-2">
+      <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
         {PLANS.map((plan) => (
           <div key={plan.id} className="flex flex-col rounded-lg border border-border bg-bg p-3">
             <div className="flex items-baseline justify-between gap-2">
@@ -59,13 +80,17 @@ export function Paywall({ plansUrl, compact = false }: { plansUrl?: string; comp
                 </li>
               ))}
             </ul>
-            <button
-              type="button"
-              onClick={() => void openPlan(plan.id, plansUrl)}
-              className="mt-3 flex items-center justify-center gap-1.5 rounded-md bg-accent px-3 py-1.5 text-accent-fg"
-            >
-              Choose plan <ExternalLink size={11} />
-            </button>
+            {plan.id === currentPlanId ? (
+              <span className="mt-3 rounded-md border border-border px-3 py-1.5 text-center text-muted">Current plan</span>
+            ) : (
+              <button
+                type="button"
+                onClick={() => void openPlan(plan.id, plansUrl)}
+                className="mt-3 flex items-center justify-center gap-1.5 rounded-md bg-accent px-3 py-1.5 text-accent-fg"
+              >
+                {limitReason ? "Upgrade" : "Choose plan"} <ExternalLink size={11} />
+              </button>
+            )}
           </div>
         ))}
       </div>
@@ -143,6 +168,26 @@ export function PlanRequiredHint() {
   );
 }
 
+/** Shown in a cloud chat in place of the raw error when Phantom answers 402 plan_limit_reached: which limit, when it resets, and an upgrade prompt. */
+export function PlanLimitNotice({ text }: { text: string }) {
+  const reason = planLimitReason(text);
+  const current = usePlanStore((s) => s.current);
+  useEffect(() => {
+    usePlanStore.getState().noteError(text);
+  }, [text]);
+  return (
+    <div className="my-2 rounded-md border border-border bg-elevated px-3 py-3">
+      <Paywall
+        compact
+        limitReason={reason}
+        plansUrl={current?.plansUrl}
+        currentPlanId={current && current.status !== "unknown" ? current.planId : null}
+      />
+      <p className="mt-2 text-xs text-muted">Your message was not sent. Send it again after the limit resets or once you upgrade.</p>
+    </div>
+  );
+}
+
 /**
  * The Cloud settings plan row. Spins only while capabilities are being read;
  * hidden when Phantom advertises no plan (deployments without plans), and says
@@ -180,6 +225,11 @@ export function PlanStatus({ current, required, load }: { current: CurrentPlan |
               {new Date(current.currentPeriodEnd).toLocaleDateString()}
             </span>
           )}
+          {current.usage && usageLabel(current.usage) && (
+            <span className="text-muted" title={`Sandbox minutes reset ${new Date(current.usage.periodEnd).toLocaleDateString()}`}>
+              {usageLabel(current.usage)}
+            </span>
+          )}
         </>
       )}
     </div>
@@ -192,6 +242,7 @@ export function CloudPlan() {
   const current = usePlanStore((s) => s.current);
   const required = usePlanStore((s) => s.required);
   const load = usePlanStore((s) => s.load);
+  const limitReached = usePlanStore((s) => s.limitReached);
   useEffect(() => {
     if (!connected) {
       usePlanStore.getState().reset();
@@ -212,7 +263,8 @@ export function CloudPlan() {
   return (
     <div className="space-y-2 border-t border-border pt-3 text-xs">
       <PlanStatus current={current} required={required} load={load} />
-      {current && current.status !== "unknown" && !required && (
+      {/* An entitled plan: its features and "Change plan", unless the limit prompt below already offers the plans. */}
+      {current && current.status !== "unknown" && !required && !limitReached && (
         <div className="flex flex-wrap items-center gap-2 text-muted">
           <span>{PLANS.find((plan) => plan.id === current.planId)?.features.slice(0, 2).join(" · ")}</span>
           <button type="button" className="underline hover:text-fg" onClick={() => void platform.openUrl(safePlansUrl(current.plansUrl)).catch(() => toast("Could not open suneiro.com. Visit suneiro.com/pricing in your browser."))}>
@@ -220,7 +272,17 @@ export function CloudPlan() {
           </button>
         </div>
       )}
-      {required && <Paywall plansUrl={current?.plansUrl} />}
+      {required ? (
+        <Paywall plansUrl={current?.plansUrl} />
+      ) : (
+        limitReached && (
+          <Paywall
+            plansUrl={current?.plansUrl}
+            limitReason={limitReached}
+            currentPlanId={current && current.status !== "unknown" ? current.planId : null}
+          />
+        )
+      )}
       {required && <PlanNextSteps sent />}
     </div>
   );
