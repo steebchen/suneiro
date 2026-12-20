@@ -78,7 +78,7 @@ These are served by Phantom exactly as for the desktop (`cloud/workspace.rs`,
   dialog sends the head it showed (`expectedRevision`): the task starts from
   exactly that commit, and if the branch or pull request moved, the start is
   refused and the list reloads. A fork's pull request is listed but disabled
-  ("Tasks can't start from a fork's pull request"): its code would run with read
+  ("Tasks can't start from a fork's pull request."): its code would run with read
   access to the private repository, and its branch name would come into the
   repository on publish; the transport refuses it too, and treats a pull request
   not marked as same-repository as a fork. Direction-changing and zero-width
@@ -88,9 +88,10 @@ These are served by Phantom exactly as for the desktop (`cloud/workspace.rs`,
   `repositoryAccess.refs`. With the broker's commit lookup (steebchen/phantom#16,
   meetploy/ploy#787) Phantom refuses a pasted SHA that is not a commit of the
   repository before the task exists. The dialog only creates a draft chat, so
-  that 409 `revision_unavailable` arrives on the first send: a toast ("Pinned
-  source revision is not a commit in this repository (Phantom
-  revision_unavailable, HTTP 409)") and the message goes back into the composer.
+  that 409 `revision_unavailable` arrives on the first send: a toast
+  ("PhantomError: Pinned source revision is not a commit in this repository
+  (Phantom revision_unavailable, HTTP 409)") and the message goes back into the
+  composer.
   Without the lookup, or when the broker cannot answer, Phantom checks the
   commit only when it launches the task (with its scoped grant): a well-formed but
   wrong SHA is accepted, counts against the plan and then fails at launch. The
