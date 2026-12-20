@@ -36,7 +36,8 @@ Docker and worker fixtures cleaned only their own containers, volumes, processes
 4. **Full cloud desktop parity:** images, active-turn steering, remote terminal and desktop checkpoint restoration are not advertised by this initial backend. Phantom's guarded workspace API is broader than the desktop integration.
 5. **Safe worker webhooks:** Node delivery is signed and DNS-pinned; workerd registration/delivery stays disabled until a safe transport exists. Polling/SSE and durable questions are available independently.
 6. **Infrastructure/provider proof:** billed provider/gateway conformance, full off-device checkout/CLI-state recovery, native OS-keychain live exercise and a hosted staging soak remain unverified.
-7. **Public-service scale:** normalized append-only storage, larger retention/recovery policies and self-service repository onboarding remain beyond the bounded, allowlisted beta.
+7. **Open sign-up behind the plan gate (staged):** the desktop handles Phantom's `plan` access mode (anyone can sign up, no waitlist/invitation; new work needs a verified email, 403 `email_verification_required`, and a paid plan, 402 `plan_required`; no free plan). It takes effect per deployment when Phantom runs with `access.mode=plan` and plan enforcement on. Production is not switched yet; 403 `cloud_invite_required` stays handled for deployments still in invite mode.
+8. **Public-service scale:** normalized append-only storage, larger retention/recovery policies and self-service repository onboarding remain beyond the bounded, allowlisted beta.
 
 ## Repositories and next entry points
 

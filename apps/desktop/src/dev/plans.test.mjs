@@ -30,7 +30,11 @@ test("catalog has no free plan and only placeholder prices", () => {
 test("recognizes only Phantom's plan_required refusal", () => {
   assert.equal(isPlanRequired(PLAN_ERROR), true);
   assert.equal(isPlanRequired(new Error(PLAN_ERROR)), true);
-  assert.equal(isPlanRequired("Cloud tasks need an invitation (Phantom cloud_invite_required, HTTP 403)"), false);
+  assert.equal(isPlanRequired("Suneiro Cloud access is not open for this account yet (Phantom cloud_invite_required, HTTP 403)"), false);
+  assert.equal(
+    isPlanRequired("Verify your email address (check your inbox for the Ploy link), then sign in again (Phantom email_verification_required, HTTP 403)"),
+    false,
+  );
   assert.equal(isPlanRequired("agent said plan_required"), false);
   assert.equal(isPlanRequired(undefined), false);
 });
