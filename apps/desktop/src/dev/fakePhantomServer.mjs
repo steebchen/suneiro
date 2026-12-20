@@ -1,0 +1,42 @@
+/**
+ * Serves the in-memory fake Phantom over HTTP (with CORS) so the web build can run
+ * against it in a real browser:
+ *
+ *   npx tsx src/dev/fakePhantomServer.mjs           # http://localhost:8787
+ *   VITE_SUNEIRO_CLOUD_ENDPOINT=http://localhost:8787 pnpm --filter desktop dev:web
+ *
+ * Sign in with "Use a tenant API key" and the key `phantom-test-key`. The public
+ * repository is a real public GitHub repository (the web resolves its head with the
+ * GitHub REST API). `POST /__approve` approves pending private-repository consents,
+ * as the user would on the broker page.
+ */
+import { createServer } from "node:http";
+import { FAKE_REPO, fakePhantom } from "./fakePhantom.ts";
+
+const port = Number(process.env.PORT ?? 8787);
+const endpoint = `http://localhost:${port}`;
+const phantom = fakePhantom({
+  endpoint,
+  plan: { status: "active", planId: "cloud-pro", currentPeriodEnd: "2027-01-20T00:00:00.000Z", entitled: true, plansUrl: "https://suneiro.com/pricing" },
+});
+phantom.repositories[0] = { ...FAKE_REPO, url: process.env.FAKE_PUBLIC_REPO ?? "https://github.com/octocat/Hello-World", label: "octocat/Hello-World", permissions: ["read", "publish"] };
+
+const cors = {
+  "Access-Control-Allow-Origin": "*",
+  "Access-Control-Allow-Methods": "GET, POST, PATCH, DELETE, OPTIONS",
+  "Access-Control-Allow-Headers": "Authorization, Content-Type, Accept, Idempotency-Key, X-Phantom-Web",
+};
+
+createServer(async (req, res) => {
+  if (req.method === "OPTIONS") return res.writeHead(204, cors).end();
+  if (req.url === "/__approve" && req.method === "POST") {
+    for (const [id, consent] of phantom.consents) if (consent.status === "pending") phantom.approve(id);
+    return res.writeHead(204, cors).end();
+  }
+  const chunks = [];
+  for await (const chunk of req) chunks.push(chunk);
+  const headers = Object.fromEntries(Object.entries(req.headers).flatMap(([k, v]) => (typeof v === "string" ? [[k, v]] : [])));
+  const response = await phantom.fetch(`${endpoint}${req.url}`, { method: req.method, headers, body: chunks.length ? Buffer.concat(chunks).toString("utf8") : undefined });
+  res.writeHead(response.status, { ...cors, "Content-Type": response.headers.get("content-type") ?? "application/json" });
+  res.end(Buffer.from(await response.arrayBuffer()));
+}).listen(port, () => console.log(`fake Phantom on ${endpoint} (key phantom-test-key)`));
