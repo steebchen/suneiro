@@ -13,6 +13,8 @@ import { CloudSettings } from "./CloudSettings";
 import { WebLinksAddon } from "@xterm/addon-web-links";
 import { IS_WEB, platform } from "../lib/platform";
 import { WebAccount } from "./WebSignIn";
+import { CloudPlan } from "./Paywall";
+import { CloudRepositoryAccess } from "./CloudRepositoryAccess";
 
 const openUrl = (url: string) => platform.openUrl(url);
 
@@ -40,7 +42,13 @@ export function Settings() {
         <div className="mx-auto max-w-3xl px-6 py-8">
           {IS_WEB ? (
             <>
-              <Section title="Cloud"><WebAccount /></Section>
+              <Section title="Cloud">
+                <div className="space-y-3 text-xs">
+                  <WebAccount />
+                  <CloudPlan />
+                  <div className="border-t border-border pt-3"><CloudRepositoryAccess /></div>
+                </div>
+              </Section>
               <Section title="Appearance">
                 <Field label="Theme">
                   <Segmented<SettingsT["theme"]>

@@ -520,6 +520,11 @@ export const actions = {
       set({ cloudCatalogs: cloudCatalogs(capabilities), cloudFeatures: cloudFeatures(capabilities), cloudScopes: cloudScopes(capabilities), cloudRepositoryPolicy: repositoryPolicy(capabilities) });
       // The plan is shown in the sidebar and picks the default task location, so read it with the rest.
       usePlanStore.getState().setFromCapabilities(capabilities);
+      // On the web the repository list is the cloud's: newly connected private repositories appear here.
+      if (IS_WEB) {
+        const repos = await api.listRepos().catch(() => null);
+        if (repos && generation === cloudCatalogGeneration) set({ repos: [...get().repos.filter((r) => !repos.some((x) => x.id === r.id)), ...repos] });
+      }
     }
   },
 
@@ -671,7 +676,9 @@ export const actions = {
   },
 
   async createWorkspace(repoId: string, location?: TaskLocation) {
-    // The web app only runs cloud tasks, so there is no location to choose.
+    // The web app only runs cloud tasks, so there is no location to choose. A private
+    // repository asks for its start commit (the browser cannot read private branches).
+    if (IS_WEB && get().repos.find((r) => r.id === repoId)?.visibility === "private") { set({ newTaskRepo: repoId }); return; }
     if (!location && IS_WEB) location = "cloud";
     if (!location) { set({ newTaskRepo: repoId }); return; }
     const ws = await guard(location === "cloud" ? api.createCloudWorkspace(repoId) : api.createWorkspace(repoId));
@@ -681,6 +688,13 @@ export const actions = {
   /** Workspace on an existing branch or a PR's branch. */
   async createWorkspaceFrom(repoId: string, branch: string | null, pr: number | null, location: TaskLocation = "local") {
     const ws = await guard(location === "cloud" ? api.createCloudWorkspace(repoId, branch, pr) : api.createWorkspaceFrom(repoId, branch, pr));
+    if (ws) await actions.workspaceCreated(ws);
+    return !!ws;
+  },
+
+  /** Web, private repository: a cloud task from an explicit commit (the cloud verifies it). */
+  async createCloudTaskAt(repoId: string, revision: string, baseBranch: string | null) {
+    const ws = await guard(api.createCloudWorkspace(repoId, baseBranch, null, revision));
     if (ws) await actions.workspaceCreated(ws);
     return !!ws;
   },

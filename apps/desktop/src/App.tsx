@@ -23,6 +23,7 @@ import { isCloudWorkspace } from "./lib/cloud";
 import { IS_WEB, platform } from "./lib/platform";
 import { DesktopNudge } from "./components/DesktopNudge";
 import { WebSignIn } from "./components/WebSignIn";
+import { PrivateTaskDialog } from "./components/PrivateTaskDialog";
 
 export async function pickRepo() {
       if (IS_WEB) return;
@@ -181,7 +182,7 @@ export function App() {
             <div className="text-lg font-medium">{hasRepos ? "No workspace selected" : "Welcome to Suneiro"}</div>
             <div className="max-w-sm text-center text-muted">
               {IS_WEB
-                ? "Run Claude Code, Codex and OpenCode cloud tasks on public GitHub repositories."
+                ? "Run Claude Code, Codex and OpenCode cloud tasks on your GitHub repositories."
                 : "Start a task with + next to a repository. Choose Cloud to run it in Suneiro Cloud, or This Mac to run it on your Mac."}
             </div>
             <AddRepoMenu
@@ -202,7 +203,7 @@ export function App() {
       </div>
       {palette && <CommandPalette onClose={() => setPalette(false)} onShortcuts={() => setShortcuts(true)} />}
       {shortcuts && <Shortcuts onClose={() => setShortcuts(false)} />}
-      {newTaskRepo && <NewTaskDialog repoId={newTaskRepo} onClose={() => useStore.setState({ newTaskRepo: null })} />}
+      {newTaskRepo && (IS_WEB ? <PrivateTaskDialog repoId={newTaskRepo} onClose={() => useStore.setState({ newTaskRepo: null })} /> : <NewTaskDialog repoId={newTaskRepo} onClose={() => useStore.setState({ newTaskRepo: null })} />)}
       {newFromRepo && <NewWorkspaceDialog repoId={newFromRepo} onClose={() => actions.openNewFrom(null)} />}
       {conductorImport && <ConductorImportDialog onClose={() => actions.openConductorImport(false)} />}
     </div>
