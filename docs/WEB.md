@@ -76,12 +76,17 @@ These are served by Phantom exactly as for the desktop (`cloud/workspace.rs`,
   pages are read per list and a lookup is reused for 60 s, so the task starts
   from the commit the dialog showed. Pasting a commit SHA stays as the advanced
   *Commit* tab, and is the only way when the service does not advertise
-  `repositoryAccess.refs`. Phantom checks the commit only when it launches the
-  task (with its scoped grant), not when the task is created: a well-formed but
+  `repositoryAccess.refs`. With the broker's commit lookup (steebchen/phantom#16,
+  meetploy/ploy#787) Phantom refuses a pasted SHA that is not a commit of the
+  repository before the task exists (409 `revision_unavailable`, shown as the
+  dialog's error). Without it, or when the broker cannot answer, Phantom checks the
+  commit only when it launches the task (with its scoped grant): a well-formed but
   wrong SHA is accepted, counts against the plan and then fails at launch. The
-  web app then replaces the generic error with "could not start this task from
-  commit … check the SHA, archive this task and start a new one"
-  (`explainLaunchFailure`).
+  chat always shows the cloud's own error unchanged. Only when a private task
+  has ended without ever running, and the cloud named no other cause (such as
+  an expired allocation), a separate hint below it asks to check that the
+  commit is in the repository (`launchHint`). A task that may still start
+  (`launch_uncertain`, provisioning) gets no hint.
 - **More chats per task**: *New related chat* creates a child or sibling cloud
   task from a frozen `source_snapshot` of the source task's committed HEAD
   (`parentTaskId` + `sourceSnapshotId`), up to four levels. After a reload,

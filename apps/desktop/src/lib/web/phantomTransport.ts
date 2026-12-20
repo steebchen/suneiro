@@ -1,5 +1,5 @@
 import type { AgentDef, CloudAccount, CoreEvent, Repo, Session, Settings, Workspace, Branch, OpenPr } from "../api";
-import { EventLog, snapshotEvents, type RemoteEvent, type TaskSnapshot } from "../phantomEvents";
+import { EventLog, allocationMessage, snapshotEvents, type RemoteEvent, type TaskSnapshot } from "../phantomEvents";
 import { UnsupportedCommand, type Transport } from "../transport";
 import { checkWorkspaceRequest, filePatch, reviewFiles, safeRelativePath, validBranch, validContentHash, validPrUrl, validSha, validUuid, checkConsentUrl, consentPermissions, trustedBrokerOrigin } from "./cloudOps";
 import { canonicalUrl, githubResolver, parseGitHubRepo, type RevisionResolver } from "./github";
@@ -66,6 +66,8 @@ type RefLookup = {
 /** Pages read per lookup (100 branches or 50 pull requests each); the cloud rate-limits per account. */
 const MAX_REF_PAGES = 3;
 const REF_CACHE_MS = 60_000;
+/** Phantom task statuses that mean the agent ran. */
+const RAN_STATUSES = new Set(["running", "waiting_for_input", "idle"]);
 type CloudRepo = Repo & { url: string; permissions: string[] };
 
 const AGENT_NAMES: Record<string, string> = { claude: "Claude Code", codex: "Codex", opencode: "OpenCode" };
@@ -619,7 +621,7 @@ export class PhantomWebTransport implements Transport {
 
   private publish(link: Link, events: CoreEvent[]) {
     if (!events.length) return;
-    events = this.explainLaunchFailure(link, events);
+    events = this.launchHint(link, events);
     link.history.push(...events);
     this.emit(...events.map((event) => ({ type: "cloudEvent", sessionId: link.session.id, seq: event.cloudSeq!, event }) as CoreEvent));
   }
@@ -652,7 +654,7 @@ export class PhantomWebTransport implements Transport {
     const previous = link.snapshot;
     link.snapshot = snapshot;
     const status = snapshot.task?.status === ARCHIVED ? ARCHIVED : "ready";
-    const events = this.explainLaunchFailure(link, snapshotEvents(link.session.id, snapshot, previous, caps.features ?? {}));
+    const events = this.launchHint(link, snapshotEvents(link.session.id, snapshot, previous, caps.features ?? {}), snapshot.task);
     if (link.workspace.status !== status) {
       link.workspace = { ...link.workspace, status, archivedAt: status === ARCHIVED ? Date.now() : null };
       events.unshift({ type: "workspaceStatus", workspaceId: link.workspace.id, status });
@@ -934,9 +936,10 @@ export class PhantomWebTransport implements Transport {
       private async listFiles(workspaceId: string): Promise<string[]> {
         const link = this.need(workspaceId);
         if (!link.taskId) return [];
-        const capped = (paths: unknown[]) => {
+        // Reviewed files always come first; the rest fill what they leave.
+    const capped = (reviewed: string[], others: unknown[]) => {
           const unique = new Set<string>();
-          for (const path of paths) {
+          for (const path of [...reviewed, ...others]) {
             if (unique.size >= MAX_INDEX_FILES) break;
             if (safeRelativePath(path)) unique.add(path);
           }
@@ -944,9 +947,9 @@ export class PhantomWebTransport implements Transport {
         };
         const reviewed = reviewFiles(link.results.get("review") ?? {}).map((f) => f.path);
         const listed = link.results.get("list");
-        if (Array.isArray(listed?.files)) return capped([...reviewed, ...listed.files]);
+        if (Array.isArray(listed?.files)) return capped(reviewed, listed.files);
         const caps = await this.capabilities();
-        if (caps.features?.files !== true) return capped(reviewed);
+        if (caps.features?.files !== true) return capped(reviewed, []);
         const files: string[] = [];
         const queue = [""];
         let directories = 0;
@@ -968,7 +971,7 @@ export class PhantomWebTransport implements Transport {
         } catch {
           // Live listing refused (not advertised for this task, 409) or unreachable: keep what was read.
         }
-        return capped([...reviewed, ...files]);
+        return capped(reviewed, files);
       }
 
       // ---- Private repositories (browser consent through the cloud's repository broker) ----
@@ -1099,22 +1102,21 @@ export class PhantomWebTransport implements Transport {
       }
 
       /**
-       * A private-repository task starts from a commit the user pasted, and Phantom checks that
-       * commit only when it launches the task. If the task stops before it ever ran, say so
-       * plainly instead of the generic cloud error, so nobody is left with a reserved task and
-       * no explanation.
+       * The cloud's own error is always shown unchanged. A private-repository task's start
+       * commit is checked only when the task launches, so when such a task has ended (a
+       * terminal status; only those make a snapshot's state an error) without ever running, one separate hint about the commit is added
+       * below the cloud's message. A task that may still start (`launch_uncertain`,
+       * provisioning, cancelling) or that stopped for a reason the cloud names (an expired
+       * allocation) gets no hint, and nothing tells anyone to archive a task.
        */
-      private explainLaunchFailure(link: Link, events: CoreEvent[]): CoreEvent[] {
+      private launchHint(link: Link, events: CoreEvent[], task?: { status?: unknown; availabilityReason?: unknown }): CoreEvent[] {
+        const status = task?.status;
+        if (events.some((event) => event.type === "sessionUpdate" || event.type === "turnEnd") || (typeof status === "string" && RAN_STATUSES.has(status))) link.launched = true;
         const repo = this.repos.get(link.workspace.repoId);
-        return events.map((event) => {
-          if (event.type !== "sessionState") return event;
-          if (event.state === "running") link.launched = true;
-          if (event.state !== "error" || link.launched || repo?.visibility !== "private") return event;
-          return {
-            ...event,
-            error: `Suneiro Cloud could not start this task from commit ${link.revision.slice(0, 12)} of ${repo.name}. For a private repository the commit is checked only when the task launches. Check that the full SHA is a commit in ${repo.name}, then archive this task and start a new one.`,
-          };
-        });
+        // A cause the cloud names itself (an expired allocation) is never blamed on the commit.
+        if (link.launched || repo?.visibility !== "private" || typeof status !== "string" || allocationMessage(task?.availabilityReason)) return events;
+        const hint = `Hint: this task ended before it ever ran. Suneiro Cloud checks a private repository's start commit only when the task launches, so check that ${link.revision.slice(0, 12)} is a commit in ${repo.name}.`;
+        return events.map((event) => (event.type === "sessionState" && event.state === "error" && event.error ? { ...event, error: `${event.error}\n\n${hint}` } : event));
       }
 
       // ---- Branches and pull requests of private repositories (the cloud's ref lookup) ----
