@@ -49,6 +49,8 @@ type Link = {
   /** Related task: the source task and its frozen committed snapshot, sent when the task is created. */
   parentTaskId: string | null;
   sourceSnapshotId: string | null;
+  /** The runner reported a running turn at least once (so a later error is not a launch failure). */
+  launched: boolean;
 };
 
 type Attachment = { mimeType: string; data: string };
@@ -490,7 +492,7 @@ export class PhantomWebTransport implements Transport {
   }
 
   private newLink(workspace: Workspace, session: Session, taskId: string | null, repositoryId: string, revision: string, plan: boolean, related: { parentTaskId?: string | null; sourceSnapshotId?: string | null } = {}): Link {
-    return { workspace, session, taskId, repositoryId, revision, plan, log: null, history: [], snapshot: null, stream: null, sync: null, uncertain: false, results: new Map(), control: false, parentTaskId: related.parentTaskId ?? null, sourceSnapshotId: related.sourceSnapshotId ?? null };
+    return { workspace, session, taskId, repositoryId, revision, plan, log: null, history: [], snapshot: null, stream: null, sync: null, uncertain: false, results: new Map(), control: false, parentTaskId: related.parentTaskId ?? null, sourceSnapshotId: related.sourceSnapshotId ?? null, launched: false };
   }
 
   private async workspaces() {
@@ -577,6 +579,7 @@ export class PhantomWebTransport implements Transport {
 
   private publish(link: Link, events: CoreEvent[]) {
     if (!events.length) return;
+    events = this.explainLaunchFailure(link, events);
     link.history.push(...events);
     this.emit(...events.map((event) => ({ type: "cloudEvent", sessionId: link.session.id, seq: event.cloudSeq!, event }) as CoreEvent));
   }
@@ -609,7 +612,7 @@ export class PhantomWebTransport implements Transport {
     const previous = link.snapshot;
     link.snapshot = snapshot;
     const status = snapshot.task?.status === ARCHIVED ? ARCHIVED : "ready";
-    const events = snapshotEvents(link.session.id, snapshot, previous, caps.features ?? {});
+    const events = this.explainLaunchFailure(link, snapshotEvents(link.session.id, snapshot, previous, caps.features ?? {}));
     if (link.workspace.status !== status) {
       link.workspace = { ...link.workspace, status, archivedAt: status === ARCHIVED ? Date.now() : null };
       events.unshift({ type: "workspaceStatus", workspaceId: link.workspace.id, status });
@@ -1053,6 +1056,25 @@ export class PhantomWebTransport implements Transport {
         this.links.set(id, this.newLink(workspace, session, null, source.repositoryId, revision, source.plan, { parentTaskId, sourceSnapshotId }));
         this.emit({ type: "workspaceAdded", workspace: { ...workspace } }, { type: "sessionAdded", session: { ...session } });
         return { ...workspace };
+      }
+
+      /**
+       * A private-repository task starts from a commit the user pasted, and Phantom checks that
+       * commit only when it launches the task. If the task stops before it ever ran, say so
+       * plainly instead of the generic cloud error, so nobody is left with a reserved task and
+       * no explanation.
+       */
+      private explainLaunchFailure(link: Link, events: CoreEvent[]): CoreEvent[] {
+        const repo = this.repos.get(link.workspace.repoId);
+        return events.map((event) => {
+          if (event.type !== "sessionState") return event;
+          if (event.state === "running") link.launched = true;
+          if (event.state !== "error" || link.launched || repo?.visibility !== "private") return event;
+          return {
+            ...event,
+            error: `Suneiro Cloud could not start this task from commit ${link.revision.slice(0, 12)} of ${repo.name}. For a private repository the commit is checked only when the task launches. Check that the full SHA is a commit in ${repo.name}, then archive this task and start a new one.`,
+          };
+        });
       }
 }
 

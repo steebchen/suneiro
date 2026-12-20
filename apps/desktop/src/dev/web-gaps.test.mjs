@@ -136,6 +136,27 @@ test("private repositories: browser consent through the cloud broker, explicit s
   }
 });
 
+test("a private task whose pasted commit fails at launch explains what to do", async () => {
+  const wrong = "e".repeat(40);
+  const env = await signedIn({ launchFails: (body) => body.source.revision === wrong });
+  try {
+    env.phantom.repositories.push({ ...PRIVATE_REPO });
+    await env.t.invoke("cloud_refresh");
+    const { ws, session } = await startedTask(env, PRIVATE_REPO.id, { revision: wrong });
+    const errors = env.events.filter((e) => e.type === "sessionState" && e.sessionId === session.id && e.state === "error").map((e) => e.error);
+    assert.ok(errors.length > 0, "the failed launch reaches the chat");
+    for (const error of errors) assert.match(error, /could not start this task from commit eeeeeeeeeeee of octo\/secret.*archive this task and start a new one/);
+    const history = await env.t.invoke("session_events", { sessionId: session.id });
+    assert.ok(history.some((e) => e.type === "sessionState" && /could not start this task from commit/.test(e.error ?? "")), "replayed history explains it too");
+    assert.equal(ws.repoId, PRIVATE_REPO.id);
+    // A task that ran is never relabelled as a launch failure.
+    const ok = await startedTask(env, PRIVATE_REPO.id, { revision: "a".repeat(40) });
+    assert.ok(!env.events.some((e) => e.type === "sessionState" && e.sessionId === ok.session.id && /could not start/.test(e.error ?? "")));
+  } finally {
+    env.t.close();
+  }
+});
+
 test("private repository consent needs the signed-in account owner", async () => {
   const env = await signedIn({ nativeOwner: false });
   await assert.rejects(env.t.invoke("cloud_begin_repository_connection", { permissions: ["read"], ttlSeconds: null }), /account owner/);

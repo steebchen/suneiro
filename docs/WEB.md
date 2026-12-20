@@ -69,8 +69,12 @@ These are served by Phantom exactly as for the desktop (`cloud/workspace.rs`,
   status; connected repositories then appear in capabilities. No GitHub token is
   ever stored in or readable from the browser. Because the browser cannot read a
   private branch head, a private task starts from a commit SHA the user pastes
-  (`PrivateTaskDialog`); Phantom verifies it with its scoped grant when the
-  task is created.
+  (`PrivateTaskDialog`). Phantom checks that commit only when it launches the
+  task (with its scoped grant), not when the task is created: a well-formed but
+  wrong SHA is accepted, counts against the plan and then fails at launch. The
+  web app then replaces the generic error with "could not start this task from
+  commit … check the SHA, archive this task and start a new one"
+  (`explainLaunchFailure`).
 - **More chats per task**: *New related chat* creates a child or sibling cloud
   task from a frozen `source_snapshot` of the source task's committed HEAD
   (`parentTaskId` + `sourceSnapshotId`), up to four levels. After a reload,
