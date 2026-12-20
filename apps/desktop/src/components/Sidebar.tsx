@@ -20,8 +20,7 @@ import {
   Pencil,
   Plus,
   Settings as SettingsIcon,
-  Trash2,
-} from "lucide-react";
+  Trash2, Cloud } from "lucide-react";
 import { checkSummary, prAppearance } from "../lib/pr";
 import { useResizable } from "../lib/resize";
 import { ResizeHandle } from "./ResizeHandle";
@@ -32,6 +31,8 @@ import { AddRepoMenu } from "./AddRepoMenu";
 import { openRepoSettings } from "./RepoSettings";
 import { isCloudWorkspace } from "../lib/cloud";
 import { IS_WEB } from "../lib/platform";
+import { LocationTag } from "./LocationTag";
+import { planName, statusLabel, usePlanStore } from "../lib/plans";
 
 /** Collapsed repo groups (a per-device convenience). */
 function useCollapsed() {
@@ -155,6 +156,7 @@ export function Sidebar() {
       </div>
       <div className="shrink-0 border-t border-border p-2">
         {!IS_WEB && <UpdateButton />}
+        <CloudAccountButton />
         <button
           onClick={() => actions.openSettings(useStore.getState().page !== "settings")}
           className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-muted hover:bg-hover hover:text-fg"
@@ -361,8 +363,9 @@ const WorkspaceRow = memo(function WorkspaceRow({ ws, index }: { ws: Workspace; 
           </span>
         </div>
         <div className="flex items-center gap-1 pl-4 text-[11px] text-muted">
-          <GitBranch size={10} className="shrink-0" />
-          <span className="min-w-0 flex-1 truncate">{ws.status === "creating" ? (isCloudWorkspace(ws) ? "Creating cloud sandbox…" : "Creating worktree…") : (isCloudWorkspace(ws) ? "Cloud · " : "") + ws.branch}</span>
+          <LocationTag workspace={ws} />
+          <span className="text-faint">·</span>
+          <span className="min-w-0 flex-1 truncate">{ws.status === "creating" ? (isCloudWorkspace(ws) ? "Creating cloud sandbox…" : "Creating worktree…") : ws.branch}</span>
           <span className={clsx("shrink-0", showArchive && "group-hover:invisible")}>
             <DiffStat workspaceId={ws.id} />
           </span>
@@ -502,4 +505,28 @@ function StatusDot({ activity, setup }: { activity: ReturnType<typeof workspaceA
           idle: "bg-faint/50",
         }[activity];
   return <span className={clsx("h-2 w-2 shrink-0 rounded-full", cls)} />;
+}
+/** The Suneiro Cloud account and plan, one click from anywhere: sign in, choose a plan, or see the current plan. */
+function CloudAccountButton() {
+  const account = useStore((s) => s.cloudAccount);
+  const current = usePlanStore((s) => s.current);
+  const required = usePlanStore((s) => s.required);
+  if (!account?.configured) return null;
+  const label = !account.connected
+    ? "Sign in to Suneiro Cloud"
+    : required
+      ? "Choose a Cloud plan"
+      : current && current.status !== "unknown"
+        ? `${planName(current.planId)} · ${statusLabel(current)}`
+        : "Suneiro Cloud";
+  return (
+    <button
+      onClick={() => actions.openSettings(true)}
+      title={account.connected ? `Suneiro Cloud${account.subject ? " · " + account.subject : ""}` : "Sign in or create a Suneiro account"}
+      className={clsx("flex w-full items-center gap-2 rounded-md px-2 py-1.5 hover:bg-hover", required ? "text-warn" : account.connected ? "text-fg" : "text-accent")}
+    >
+      <Cloud size={14} /> <span className="truncate">{label}</span>
+      {account.connected && !required && <span className="ml-auto size-1.5 shrink-0 rounded-full bg-accent" aria-label="Signed in" />}
+    </button>
+  );
 }
