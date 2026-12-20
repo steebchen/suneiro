@@ -27,7 +27,21 @@ function mockCloudPlan() {
   const status = new URLSearchParams(location.search).get("cloud-plan") ?? "active";
   return status === "none"
     ? { planId: null, status: "none", currentPeriodEnd: null, maxConcurrentTasks: null, entitled: false, plansUrl: "https://suneiro.com/pricing" }
-    : { planId: "cloud-pro", status, currentPeriodEnd: "2027-02-01T00:00:00.000Z", maxConcurrentTasks: 2, entitled: status === "active" || status === "trialing", plansUrl: "https://suneiro.com/pricing" };
+    : {
+        planId: "cloud-pro",
+        status,
+        currentPeriodEnd: "2027-02-01T00:00:00.000Z",
+        maxConcurrentTasks: 3,
+        entitled: status === "active" || status === "trialing",
+        plansUrl: "https://suneiro.com/pricing",
+        usage: {
+          turnsToday: 12,
+          sandboxMinutesThisPeriod: 340,
+          periodStart: "2027-01-01T00:00:00.000Z",
+          periodEnd: "2027-02-01T00:00:00.000Z",
+          limits: { maxConcurrentTasks: 3, monthlySandboxMinutes: 9000, dailyTurns: 400, maxTurnSeconds: 600 },
+        },
+      };
 }
 
 

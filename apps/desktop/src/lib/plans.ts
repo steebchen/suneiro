@@ -3,31 +3,57 @@ import { create } from "zustand";
 /**
  * Suneiro Cloud plans. There is no free plan: Phantom answers new cloud work
  * without an active plan with 402 `plan_required`, which the core reports as
- * "(Phantom plan_required, HTTP 402)".
+ * "(Phantom plan_required, HTTP 402)". An entitled plan that used up one of
+ * its limits gets 402 `plan_limit_reached`; the core reports which limit and
+ * when it resets, ending in "(Phantom plan_limit_reached, HTTP 402)".
  *
  * Mirror of the accounts service catalog (`suneiro-waitlist/src/plans.ts`,
- * served at `GET /v1/plans`). Prices are placeholders until billing is wired;
- * show `priceDisplay` verbatim.
+ * served at `GET /v1/plans`). Prices and limits are placeholders until pricing
+ * is final; show `priceDisplay` verbatim.
  */
-export type PlanId = "cloud-pro" | "cloud-team";
+export type PlanId = "cloud-starter" | "cloud-pro" | "cloud-team";
+export interface PlanLimits {
+  maxConcurrentTasks: number;
+  monthlySandboxMinutes: number;
+  dailyTurns: number;
+  maxTurnSeconds: number;
+}
 export interface Plan {
   id: PlanId;
   name: string;
   description: string;
   priceDisplay: string;
   pricePlaceholder: boolean;
-  entitlements: { maxConcurrentTasks: number; monthlySandboxMinutes: number };
+  entitlements: PlanLimits;
+  limitsPlaceholder: boolean;
   features: string[];
 }
 export const PLANS: readonly Plan[] = [
+  {
+    id: "cloud-starter",
+    name: "Cloud Starter",
+    description: "For trying agents in the cloud, one task at a time.",
+    priceDisplay: "Price TBA",
+    pricePlaceholder: true,
+    entitlements: { maxConcurrentTasks: 1, monthlySandboxMinutes: 2400, dailyTurns: 100, maxTurnSeconds: 600 },
+    limitsPlaceholder: true,
+    features: ["1 cloud task at a time", "2,400 sandbox minutes per month", "100 turns per day", "Claude Code, Codex and OpenCode"],
+  },
   {
     id: "cloud-pro",
     name: "Cloud Pro",
     description: "For individual developers running agents in the cloud.",
     priceDisplay: "Price TBA",
     pricePlaceholder: true,
-    entitlements: { maxConcurrentTasks: 2, monthlySandboxMinutes: 3000 },
-    features: ["2 cloud tasks at once", "3,000 sandbox minutes per month", "Claude Code, Codex and OpenCode", "Desktop, web and mobile apps"],
+    entitlements: { maxConcurrentTasks: 3, monthlySandboxMinutes: 9000, dailyTurns: 400, maxTurnSeconds: 600 },
+    limitsPlaceholder: true,
+    features: [
+      "3 cloud tasks at once",
+      "9,000 sandbox minutes per month",
+      "400 turns per day",
+      "Claude Code, Codex and OpenCode",
+      "Desktop, web and mobile apps",
+    ],
   },
   {
     id: "cloud-team",
@@ -35,8 +61,15 @@ export const PLANS: readonly Plan[] = [
     description: "For heavy users and small teams running many agents.",
     priceDisplay: "Price TBA",
     pricePlaceholder: true,
-    entitlements: { maxConcurrentTasks: 5, monthlySandboxMinutes: 10000 },
-    features: ["5 cloud tasks at once", "10,000 sandbox minutes per month", "Claude Code, Codex and OpenCode", "Priority support"],
+    entitlements: { maxConcurrentTasks: 8, monthlySandboxMinutes: 30000, dailyTurns: 1500, maxTurnSeconds: 600 },
+    limitsPlaceholder: true,
+    features: [
+      "8 cloud tasks at once",
+      "30,000 sandbox minutes per month",
+      "1,500 turns per day",
+      "Claude Code, Codex and OpenCode",
+      "Priority support",
+    ],
   },
 ];
 
@@ -44,13 +77,41 @@ export const PLANS_URL = "https://suneiro.com/pricing";
 const ALLOWED_PLANS_ORIGIN = "https://suneiro.com";
 
 export type PlanStatus = "active" | "trialing" | "past_due" | "canceled" | "none";
+/** Capabilities `plan.usage`: usage against the plan's limits (null limit = not enforced). */
+export interface PlanUsage {
+  turnsToday: number;
+  sandboxMinutesThisPeriod: number;
+  periodEnd: string;
+  limits: { dailyTurns: number | null; monthlySandboxMinutes: number | null };
+}
 export type CurrentPlan =
-  | { status: PlanStatus; planId: string | null; currentPeriodEnd: string | null; entitled: boolean; plansUrl: string }
+  | {
+      status: PlanStatus;
+      planId: string | null;
+      currentPeriodEnd: string | null;
+      entitled: boolean;
+      plansUrl: string;
+      usage?: PlanUsage;
+    }
   | { status: "unknown"; plansUrl: string };
 
 /** True when a cloud error is Phantom's paid-plan refusal. */
 export function isPlanRequired(error: unknown): boolean {
   return String(error ?? "").includes("(Phantom plan_required, ");
+}
+
+const PLAN_LIMIT_MARKER = " (Phantom plan_limit_reached, ";
+
+/** True when a cloud error is Phantom's refusal for a used-up plan limit. */
+export function isPlanLimitReached(error: unknown): boolean {
+  return String(error ?? "").includes(PLAN_LIMIT_MARKER);
+}
+
+/** The core's explanation of a plan_limit_reached refusal (which limit, when it resets), without the protocol suffix. */
+export function planLimitReason(error: unknown): string {
+  const text = String(error ?? "");
+  const at = text.indexOf(PLAN_LIMIT_MARKER);
+  return (at >= 0 ? text.slice(0, at) : text).replace(/^Error:\s*/, "").trim();
 }
 
 /** Only suneiro.com pages may be opened from server-provided plan URLs. */
@@ -82,13 +143,44 @@ export function planFromCapabilities(value: unknown): CurrentPlan | null {
   const plansUrl = safePlansUrl(p.plansUrl);
   if (p.status === "unknown") return { status: "unknown", plansUrl };
   if (!STATUSES.includes(p.status as PlanStatus)) return null;
+  const usage = usageFrom(p.usage);
   return {
     status: p.status as PlanStatus,
     planId: typeof p.planId === "string" ? p.planId : null,
     currentPeriodEnd: typeof p.currentPeriodEnd === "string" ? p.currentPeriodEnd : null,
     entitled: p.entitled === true,
     plansUrl,
+    ...(usage ? { usage } : {}),
   };
+}
+
+const count = (value: unknown): value is number => Number.isSafeInteger(value) && (value as number) >= 0;
+const limit = (value: unknown): number | null => (count(value) ? value : null);
+
+function usageFrom(value: unknown): PlanUsage | undefined {
+  if (!value || typeof value !== "object") return undefined;
+  const u = value as Record<string, unknown>;
+  const limits = (u.limits && typeof u.limits === "object" ? u.limits : {}) as Record<string, unknown>;
+  if (!count(u.turnsToday) || !count(u.sandboxMinutesThisPeriod) || typeof u.periodEnd !== "string") return undefined;
+  if (Number.isNaN(Date.parse(u.periodEnd))) return undefined;
+  return {
+    turnsToday: u.turnsToday,
+    sandboxMinutesThisPeriod: u.sandboxMinutesThisPeriod,
+    periodEnd: u.periodEnd,
+    limits: { dailyTurns: limit(limits.dailyTurns), monthlySandboxMinutes: limit(limits.monthlySandboxMinutes) },
+  };
+}
+
+/** "12 / 100 turns today · 340 / 2,400 sandbox min", only for enforced limits. */
+export function usageLabel(usage: PlanUsage): string {
+  const parts: string[] = [];
+  if (usage.limits.dailyTurns !== null)
+    parts.push(`${usage.turnsToday.toLocaleString("en-US")} / ${usage.limits.dailyTurns.toLocaleString("en-US")} turns today`);
+  if (usage.limits.monthlySandboxMinutes !== null)
+    parts.push(
+      `${usage.sandboxMinutesThisPeriod.toLocaleString("en-US")} / ${usage.limits.monthlySandboxMinutes.toLocaleString("en-US")} sandbox min`,
+    );
+  return parts.join(" · ");
 }
 
 export function planName(planId: string | null): string {
@@ -116,10 +208,13 @@ interface PlanState {
   required: boolean;
   /** Whether capabilities were read; separates "still loading" from "Phantom advertises no plan". */
   load: PlanLoad;
+  /** Reason of the last plan_limit_reached refusal (which limit, when it resets); drives the upgrade prompt. */
+  limitReached: string | null;
   startLoading(): void;
   setFromCapabilities(value: unknown): void;
   /** Capabilities read failed: a plan_required refusal still shows the paywall. */
   loadFailed(error: unknown): void;
+  /** Records a plan_required or plan_limit_reached refusal; false for any other error. */
   noteError(error: unknown): boolean;
   reset(): void;
 }
@@ -129,6 +224,7 @@ export const usePlanStore = create<PlanState>((set, get) => ({
   current: null,
   required: false,
   load: "idle",
+  limitReached: null,
   startLoading: () => set({ load: "loading" }),
   setFromCapabilities: (value) => {
     const current = planFromCapabilities(value);
@@ -138,9 +234,13 @@ export const usePlanStore = create<PlanState>((set, get) => ({
     set({ load: get().noteError(error) ? "loaded" : "failed" });
   },
   noteError: (error) => {
+    if (isPlanLimitReached(error)) {
+      set({ limitReached: planLimitReason(error) });
+      return true;
+    }
     if (!isPlanRequired(error)) return false;
     set({ required: true });
     return true;
   },
-  reset: () => set({ current: null, required: false, load: "idle" }),
+  reset: () => set({ current: null, required: false, load: "idle", limitReached: null }),
 }));
