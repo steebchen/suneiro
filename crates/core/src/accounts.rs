@@ -150,7 +150,14 @@ pub struct Accounts {
     /// Account each chat's agent process was started with.
     sessions: Mutex<HashMap<String, String>>,
     /// Accounts a chat was refused on, and with which model.
-    refused: Mutex<HashMap<(String, String), (Option<String>, Hold)>>,
+    refused: Mutex<HashMap<(String, String), Refusal>>,
+}
+
+/// A limit the provider enforced on a chat. It counts for the model it was
+/// met with, because another model can have quota left.
+struct Refusal {
+    model: Option<String>,
+    hold: Hold,
 }
 
 /// Sent instead of the user's message when a chat moves on in the middle of a
@@ -269,7 +276,7 @@ impl Accounts {
         let free = |a: &&&Account| {
             let refused = session_id
                 .and_then(|id| refused.get(&(id.to_string(), a.id.clone())))
-                .is_some_and(|(with, hold)| *with == model && hold.until > now);
+                .is_some_and(|r| r.model == model && r.hold.until > now);
             !refused && a.limits.hold(model.as_deref(), false, now).is_none()
         };
         usable
@@ -475,7 +482,7 @@ pub(crate) fn start(core: &Mutex<Option<Weak<Core>>>, session_id: &str, agent_id
     if let Some(before) = before.filter(|before| *before != id) {
         let list = accounts.list(p.id)?;
         let label = |id: &str| list.iter().find(|a| a.id == id).map(Account::label);
-        let hold = accounts.refused.lock().get(&(session_id.to_string(), before.clone())).map(|(_, hold)| hold.clone());
+        let hold = accounts.refused.lock().get(&(session_id.to_string(), before.clone())).map(|r| r.hold.clone());
         let hold = hold.or_else(|| accounts.hold(p, &before, None)).filter(|h| h.until > crate::store::now());
         let to = label(&id).unwrap_or_default();
         core.emitter.emit(Event::AccountSwitched {
@@ -528,7 +535,7 @@ pub(crate) async fn should_continue(core: &Mutex<Option<Weak<Core>>>, session_id
         hold = accounts.hold(p, &id, model.as_deref());
     }
     let Some(hold) = hold else { return false };
-    accounts.refused.lock().insert((session_id.to_string(), id.clone()), (model, hold));
+    accounts.refused.lock().insert((session_id.to_string(), id.clone()), Refusal { model, hold });
     accounts.choose(p, Some(session_id)) != id
 }
 
