@@ -853,10 +853,13 @@ impl Agents {
         tokio::spawn(async move {
             let _permit = permit;
             let mut result = async {
-                if crate::accounts::should_move(&this.core, &s.id, &s.agent.id) {
-                    crate::accounts::disconnect(&s.transport, &s.conn).await;
-                }
+                let moving = crate::accounts::should_move(&this.core, &s.id, &s.agent.id);
+                let chosen = if moving { crate::accounts::disconnect(&this.store, &s.id, &s.transport, &s.conn).await } else { None };
                 let conn = this.connect(&s).await?;
+                if chosen.is_some() {
+                    *s.initial.lock() = chosen;
+                    this.apply_initial(&s, &conn).await?;
+                }
                 this.checkpoint(&s).await;
                 let acp_id = s.acp_session_id.lock().clone().unwrap_or_default();
                 let literal = !expand_context || this.is_reviewer(&s.id) || this.store.setting(&format!("literal_context:{}", s.id))?.is_some();
@@ -892,8 +895,10 @@ impl Agents {
             while crate::accounts::should_continue(&this.core, &s.id, &s.agent.id, &result).await {
                 this.record_usage(&s, &json!({}));
                 result = async {
-                    crate::accounts::disconnect(&s.transport, &s.conn).await;
+                    let chosen = crate::accounts::disconnect(&this.store, &s.id, &s.transport, &s.conn).await;
                     let conn = this.connect(&s).await?;
+                    *s.initial.lock() = chosen;
+                    this.apply_initial(&s, &conn).await?;
                     let acp_id = s.acp_session_id.lock().clone().unwrap_or_default();
                     let prompt = json!([{"type": "text", "text": crate::accounts::CONTINUE}]);
                     let r = conn.request("session/prompt", json!({"sessionId": acp_id, "prompt": prompt})).await?;
