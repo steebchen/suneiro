@@ -160,6 +160,11 @@ pub enum Event {
         workspace_id: String,
     },
 
+    /// Notes to Root that wait until the user writes to it again (loop limit).
+    RootStatus {
+        held: usize,
+    },
+
     InboxUpdated {
         item: crate::supervision::InboxItem,
     },

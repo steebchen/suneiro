@@ -10,6 +10,7 @@ import { acknowledgeRecoverySend, foldRecoveryMetadata, parseRecoveryMetadata, p
 import { IS_WEB, platform } from "./platform";
 import { usePlanStore } from "./plans";
 import { useRepoAccess } from "./taskLocation";
+import { ROOT_ID } from "./root";
 
 let cloudCatalogGeneration = 0;
 
@@ -122,7 +123,9 @@ type State = {
   attachments: Record<string, string[]>;
   settings: Settings | null;
   agentStatus: AgentStatus[] | null;
-  page: "workspace" | "settings" | "home" | "insights";
+  page: "workspace" | "settings" | "home" | "insights" | "root";
+  /** notes to Root waiting until the user writes to it */
+  rootHeld: number;
   /** latest PR per workspace; missing = not fetched yet, null = no PR */
   prs: Record<string, PrStatus | null>;
   /** models/efforts per agent, discovered from the agents themselves */
@@ -167,6 +170,7 @@ export const useStore = create<State>(() => ({
   settings: null,
   agentStatus: null,
   page: "workspace",
+  rootHeld: 0,
   prs: {},
   catalogs: {},
   recents: [],
@@ -288,6 +292,10 @@ function handleEvents(events: CoreEvent[]) {
       continue;
     }
     if (e.type === "inboxResolved" || e.type === "repoControlsChanged") continue;
+    if (e.type === "rootStatus") {
+      set({ rootHeld: e.held });
+      continue;
+    }
 
     if (e.type === "workspaceAdded") {
       set({ workspaces: [e.workspace, ...get().workspaces.filter((w) => w.id !== e.workspace.id)] });
@@ -434,6 +442,10 @@ type Attention = { sessionId: string; kind: "done" | "input"; notificationId: st
 /** Bold the workspace in the sidebar and post a macOS notification. */
 function notifyAttention(a: Attention) {
   const s = get();
+  if (a.sessionId === ROOT_ID) {
+    if (a.kind === "done") void notifyOnce(a.notificationId, "Root", "Has an update for you");
+    return;
+  }
   const ws = s.workspaces.find((w) => (s.sessions[w.id] ?? []).some((x) => x.id === a.sessionId));
   if (!ws) return;
   if (!ws.unread) void actions.markUnread(ws.id, true);
@@ -444,6 +456,7 @@ function notifyAttention(a: Attention) {
 
 function isVisible(sessionId: string) {
   const s = get();
+  if (sessionId === ROOT_ID || s.page === "root") return sessionId === ROOT_ID && s.page === "root" && document.hasFocus();
   const ws = s.selectedWorkspace;
   return !!ws && s.selectedSession[ws] === sessionId && document.hasFocus();
 }
@@ -540,13 +553,15 @@ export const actions = {
 
   async init() {
     await api.subscribe(handleEvents);
-    const [agents, repos, workspaces, settings, prs, catalogs] = await Promise.all([
+    const [agents, repos, workspaces, settings, prs, catalogs, root] = await Promise.all([
       api.listAgents(),
       api.listRepos(),
       api.listWorkspaces(),
       api.getSettings(),
       api.cachedPrs().catch(() => ({})),
       api.modelCatalogs().catch(() => ({})),
+      // The web app has no Root yet (docs/ROOT.md).
+      IS_WEB ? null : api.rootChat().catch(() => null),
     ]);
     applyTheme(settings.theme);
     if (!IS_WEB) {
@@ -567,9 +582,29 @@ export const actions = {
     const views: Record<string, SessionView> = {};
     for (const l of lists) for (const x of l) views[x.id] = newView(false);
     workspaces.forEach((w, i) => scheduleDiffStats(w.id, 500 + i * 150));
-    set({ ready: true, prs: prs ?? {}, catalogs: catalogs ?? {}, settings, agents, repos, workspaces, sessions, selectedSession, views, selectedWorkspace: workspaces[0]?.id ?? null });
+    if (root) {
+      sessions[ROOT_ID] = [root.session];
+      views[ROOT_ID] = newView(false);
+    }
+    set({ ready: true, rootHeld: root?.held ?? 0, prs: prs ?? {}, catalogs: catalogs ?? {}, settings, agents, repos, workspaces, sessions, selectedSession, views, selectedWorkspace: workspaces[0]?.id ?? null });
     handleEvents(startupEvents.splice(0));
     void actions.refreshCloudAccount().then((account) => { if (account?.connected) void guard(api.cloudRefresh()); });
+  },
+
+  openRoot() {
+    if (!get().sessions[ROOT_ID]) { toast("Root could not be opened. Restart Suneiro and try again."); return; }
+    set({ page: "root" });
+    actions.selectSession(ROOT_ID, ROOT_ID);
+  },
+
+  /** Open one chat of a workspace (from Root's links). */
+  openChat(workspaceId: string, sessionId: string) {
+    if (!get().workspaces.some((w) => w.id === workspaceId)) {
+      toast("This chat is archived. Restore it from Home to open it.", "info");
+      return;
+    }
+    actions.selectWorkspace(workspaceId);
+    if (get().sessions[workspaceId]?.some((x) => x.id === sessionId)) actions.selectSession(workspaceId, sessionId);
   },
 
   async refreshDiffStats(workspaceId: string) {

@@ -140,7 +140,11 @@ CREATE TABLE IF NOT EXISTS settings (
 );
 "#;
 
-pub struct Store { pub(crate) conn: Mutex<Connection>, writer: mpsc::Sender<(String, Value)>, }
+pub struct Store {
+    pub(crate) conn: Mutex<Connection>,
+    writer: mpsc::Sender<(String, Value)>,
+    pub(crate) root: crate::root::State,
+}
 
 impl Store {
     pub fn open(path: &Path) -> Result<Self> {
@@ -150,9 +154,10 @@ impl Store {
         let conn = Connection::open(path)?;
         conn.execute_batch(SCHEMA)?;
         conn.execute_batch(crate::supervision::SCHEMA)?;
+        conn.execute_batch(crate::root::SCHEMA)?;
         migrate(&conn)?;
         let writer = spawn_event_writer(Connection::open(path)?);
-        Ok(Self { conn: Mutex::new(conn), writer })
+        Ok(Self { conn: Mutex::new(conn), writer, root: Default::default() })
     }
 
     pub fn add_repo(&self, repo: &Repo) -> Result<()> {
@@ -174,7 +179,7 @@ impl Store {
 
     pub fn repos(&self) -> Result<Vec<Repo>> {
         let conn = self.conn.lock();
-        let mut stmt = conn.prepare("SELECT id, name, path, default_branch FROM repos ORDER BY position, name")?;
+        let mut stmt = conn.prepare("SELECT id, name, path, default_branch FROM repos WHERE id != 'root' ORDER BY position, name")?;
         let rows = stmt.query_map([], row_to_repo)?;
         Ok(rows.collect::<Result<_, _>>()?)
     }
@@ -191,6 +196,7 @@ impl Store {
     }
 
     pub fn remove_repo(&self, id: &str) -> Result<()> {
+        anyhow::ensure!(!crate::root::is_root(id), "the Root chat can't be removed");
         let mut conn = self.conn.lock();
         let tx = conn.transaction()?;
         let cloud_schema: bool = tx.query_row(
@@ -297,7 +303,7 @@ impl Store {
     pub fn workspaces(&self) -> Result<Vec<Workspace>> {
         let conn = self.conn.lock();
         let mut stmt = conn.prepare(
-            "SELECT id, repo_id, name, branch, base_branch, path, status, created_at, title, archived_at, unread FROM workspaces WHERE status != 'archived' ORDER BY created_at DESC",
+            "SELECT id, repo_id, name, branch, base_branch, path, status, created_at, title, archived_at, unread FROM workspaces WHERE status != 'archived' AND id != 'root' ORDER BY created_at DESC",
         )?;
         let rows = stmt.query_map([], row_to_workspace)?;
         Ok(rows.collect::<Result<_, _>>()?)
@@ -307,7 +313,7 @@ impl Store {
     pub fn all_workspaces(&self) -> Result<Vec<Workspace>> {
         let conn = self.conn.lock();
         let mut stmt = conn.prepare(
-            "SELECT id, repo_id, name, branch, base_branch, path, status, created_at, title, archived_at, unread FROM workspaces ORDER BY COALESCE(archived_at, created_at) DESC",
+            "SELECT id, repo_id, name, branch, base_branch, path, status, created_at, title, archived_at, unread FROM workspaces WHERE id != 'root' ORDER BY COALESCE(archived_at, created_at) DESC",
         )?;
         let rows = stmt.query_map([], row_to_workspace)?;
         Ok(rows.collect::<Result<_, _>>()?)
@@ -480,9 +486,31 @@ impl Store {
     }
 
     pub fn events(&self, session_id: &str) -> Result<Vec<Value>> {
+        self.query_events("SELECT data FROM events WHERE session_id = ?1 ORDER BY seq", &[&session_id])
+    }
+
+    /// The last `limit` events, oldest first.
+    pub fn recent_events(&self, session_id: &str, limit: usize) -> Result<Vec<Value>> {
+        self.query_events(
+            "SELECT data FROM (SELECT seq, data FROM events WHERE session_id = ?1 ORDER BY seq DESC LIMIT ?2) ORDER BY seq",
+            &[&session_id, &(limit as i64)],
+        )
+    }
+
+    /// Events whose stored JSON contains `text` (ASCII case-insensitive).
+    pub fn events_containing(&self, session_id: &str, text: &str) -> Result<Vec<Value>> {
+        let quoted = serde_json::to_string(text)?;
+        let pattern = quoted[1..quoted.len() - 1].replace('!', "!!").replace('%', "!%").replace('_', "!_");
+        self.query_events(
+            "SELECT data FROM events WHERE session_id = ?1 AND data LIKE ?2 ESCAPE '!' ORDER BY seq",
+            &[&session_id, &format!("%{pattern}%")],
+        )
+    }
+
+    fn query_events(&self, sql: &str, params: &[&dyn rusqlite::ToSql]) -> Result<Vec<Value>> {
         let conn = self.conn.lock();
-        let mut stmt = conn.prepare("SELECT data FROM events WHERE session_id = ?1 ORDER BY seq")?;
-        let rows = stmt.query_map([session_id], |r| r.get::<_, String>(0))?;
+        let mut stmt = conn.prepare(sql)?;
+        let rows = stmt.query_map(params, |r| r.get::<_, String>(0))?;
         let mut out = Vec::new();
         for row in rows {
             if let Ok(v) = serde_json::from_str(&row?) {

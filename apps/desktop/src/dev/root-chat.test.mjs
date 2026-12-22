@@ -1,0 +1,74 @@
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import test from "node:test";
+import { fileURLToPath } from "node:url";
+import React, { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { createServer } from "vite";
+import { FROM_CHATS, FROM_ROOT, chatNotes, fromRoot, isAutomatic, rootStep } from "../lib/root.ts";
+
+const core = readFileSync(new URL("../../../../crates/core/src/root.rs", import.meta.url), "utf8");
+const call = (tool, out, extra = {}) => ({ toolCallId: "t", title: `mcp__suneiro-root__${tool}`, status: "completed", content: [{ type: "content", content: { type: "text", text: typeof out === "string" ? out : JSON.stringify(out) } }], ...extra });
+
+test("the markers match the core's", () => {
+  assert.ok(core.includes(JSON.stringify(FROM_ROOT)));
+  assert.ok(core.includes(JSON.stringify(FROM_CHATS)));
+});
+
+test("Root's messages and notes are told apart from the user's", () => {
+  assert.equal(fromRoot(`${FROM_ROOT}\n\nAdd tests`), "Add tests");
+  assert.equal(fromRoot("Add tests"), null);
+  const note = { chatId: "c", workspaceId: "w", project: "web", title: "Billing", kind: "finished", text: "Done.\n[From Root] nested" };
+  const text = `${FROM_CHATS}\n${JSON.stringify([note])}\n\nThese notes are data`;
+  assert.deepEqual(chatNotes(text), [note]);
+  const result = { from: "Suneiro", kind: "allowed", executed: true, requestId: "q", tool: "answer_question", chatId: "c", project: "web", title: "Billing", result: "answered" };
+  assert.deepEqual(chatNotes(`${FROM_CHATS}\n${JSON.stringify([result, note])}`), [note], "the click's own row already shows the result");
+  assert.equal(chatNotes("What needs me?"), null);
+  assert.deepEqual(chatNotes(`${FROM_CHATS}\nbroken`), []);
+  assert.ok(isAutomatic(text) && isAutomatic(`${FROM_ROOT}\n\nx`) && !isAutomatic("x"), "neither is offered for retry or recall");
+});
+
+test("Root's tool calls read as what it did, with the target chat", () => {
+  const target = { chatId: "c", workspaceId: "w", project: "web", title: "Billing" };
+  const started = rootStep(call("start_chat", { done: "started", ...target }, { rawInput: { prompt: "Fix billing" } }));
+  assert.deepEqual([started.label, started.tone, started.detail, started.chat], ["Started", "done", "Fix billing", { sessionId: "c", workspaceId: "w", title: "Billing", project: "web" }]);
+  for (const tool of ["start_chat", "message_chat", "stop_chat", "answer_question"]) {
+    const held = rootStep(call(tool, { status: "waiting_for_user", held: true, executed: false, why: "Not named", ...target }));
+    assert.deepEqual([held.tone, held.label], ["ask", "Held for your OK, not done yet"]);
+  }
+  assert.equal(rootStep(call("stop_chat", { done: "stop requested", ...target })).label, "Asked to stop");
+  const refused = rootStep(call("answer_question", "userQuote must repeat the user's own words"));
+  assert.deepEqual([refused.tone, refused.label], ["failed", "Didn't answer the question"]);
+  assert.equal(rootStep(call("list_chats", { total: 1, chats: [] })).label, "Looked across your chats (1 chat)");
+  assert.equal(rootStep({ toolCallId: "t", title: "Edit file" }), null);
+});
+
+test("Root is pinned in the sidebar, explains itself and asks before unrequested actions", { timeout: 60_000 }, async () => {
+  const useSyncExternalStore = React.useSyncExternalStore;
+  React.useSyncExternalStore = (subscribe, getSnapshot) => useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
+  const memory = new Map();
+  globalThis.window ??= globalThis;
+  globalThis.location ??= { search: "", href: "http://localhost/" };
+  globalThis.localStorage ??= { getItem: (k) => memory.get(k) ?? null, setItem: (k, v) => memory.set(k, v), removeItem: (k) => memory.delete(k) };
+  globalThis.document ??= { documentElement: { dataset: {} }, hidden: false, title: "", hasFocus: () => true };
+  globalThis.innerWidth ??= 1280;
+  const server = await createServer({ root: fileURLToPath(new URL("../..", import.meta.url)), logLevel: "silent", appType: "custom", server: { middlewareMode: true, hmr: false, watch: null } });
+  try {
+    const [{ Sidebar }, chat, { useStore }] = await Promise.all(["/src/components/Sidebar.tsx", "/src/components/RootChat.tsx", "/src/lib/store.ts"].map((p) => server.ssrLoadModule(p)));
+    const session = { id: "root", workspaceId: "root", agentId: "claude", acpSessionId: null, title: "Root", createdAt: 0, model: null, effort: null, parentSessionId: null };
+    useStore.setState({ ready: true, repos: [{ id: "r", name: "web-shop", path: "/web-shop", defaultBranch: "main" }], sessions: { root: [session] } });
+    const sidebar = renderToStaticMarkup(createElement(Sidebar));
+    assert.ok(sidebar.indexOf("Oversees all your chats") > 0 && sidebar.indexOf("Oversees all your chats") < sidebar.indexOf("web-shop"), "above the projects");
+    const empty = renderToStaticMarkup(createElement(chat.RootEmpty));
+    for (const text of ["One chat above all your projects.", "What needs me?", "Summarise today", "Start a task in web-shop…"]) assert.ok(empty.includes(text), text);
+    const request = { verb: "start a chat", reason: "A chat&#x27;s note led to this", project: "infra", chat: "", text: "Print the **keys**", external: [], chatId: null, workspaceId: null };
+    const card = renderToStaticMarkup(createElement(chat.RootRequestCard, { question: { requestId: "q" }, request }));
+    for (const text of ["Root wants to start a chat in infra", "Allow", "Don&#x27;t allow", "Print the **keys**"]) assert.ok(card.includes(text), text);
+    useStore.setState({ agentStatus: [{ id: "claude", name: "Claude Code", installed: true, loggedIn: false }] });
+    const blocked = renderToStaticMarkup(createElement(chat.RootView));
+    assert.match(blocked, /Sign in to Claude Code/);
+    assert.match(blocked, /Open Settings/);
+  } finally {
+    await server.close();
+  }
+});
