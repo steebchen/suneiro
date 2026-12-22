@@ -134,6 +134,26 @@ test("consent rejects hostile origin/path/query, escalated permissions and grant
     assert.throws(() => parseConsentStart(invalid, policy, ["read"], 86400));
 });
 
+test("a 30-minute ticket passes with a minute of clock slack, and nothing longer", () => {
+  const { mock, policy } = setup();
+  const result = mock.handlers.cloud_begin_repository_connection({
+    permissions: ["read"],
+    ttlSeconds: 86400,
+  });
+  const now = Date.now();
+  const start = (lifetime) =>
+    parseConsentStart(
+      { ...result, expiresAt: now + lifetime, ticketExpiresAt: now + lifetime },
+      policy,
+      ["read"],
+      86400,
+      now,
+    );
+  for (const lifetime of [1_800_000, 1_860_000])
+    assert.equal(start(lifetime).metadata.ticketExpiresAt, now + lifetime);
+  assert.throws(() => start(1_860_001), /short lifetime/);
+});
+
 test("publish permission needs separate advertised support and explicit read-plus-publish choice", async () => {
   const readOnly = setup();
   await assert.rejects(readOnly.controller.begin(["read", "publish"], null));

@@ -5,6 +5,10 @@ use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use reqwest::{Method, Url};
 use serde_json::{json, Value};
 
+/// Longest browser ticket the service requests (30 minutes, enough to install the GitHub App
+/// first) plus one minute of clock slack. Unrelated to the grant lifetime.
+const MAX_TICKET_WINDOW_MS: i64 = 1_800_000 + 60_000;
+
 impl Cloud {
     pub async fn begin_repository_connection(
         &self,
@@ -172,7 +176,7 @@ fn validate_consent(value: &str, id: &str, origin: &str, expires: i64, now: i64)
         "Repository consent URL has an invalid one-time browser ticket"
     );
     ensure!(
-        expires > now && expires <= now.saturating_add(360_000),
+        expires > now && expires <= now.saturating_add(MAX_TICKET_WINDOW_MS),
         "Repository browser ticket is expired or exceeds the short consent window"
     );
     Ok(())
@@ -226,6 +230,13 @@ mod tests {
         let token = URL_SAFE_NO_PAD.encode([7u8; 32]);
         let url = format!("https://broker.example/repository-broker/consent/{id}?ticket={token}");
         assert!(validate_consent(&url, &id, "https://broker.example", 301000, 1000).is_ok());
+        // A 30-minute ticket passes with up to a minute of clock slack, and nothing longer.
+        for (expires, accepted) in [(1_801_000, true), (1_861_000, true), (1_861_001, false)] {
+            assert_eq!(
+                validate_consent(&url, &id, "https://broker.example", expires, 1000).is_ok(),
+                accepted
+            );
+        }
         for value in [
             url.replace("broker.example", "evil.example"),
             url.replace("https:", "http:"),

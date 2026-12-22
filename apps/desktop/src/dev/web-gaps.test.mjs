@@ -199,6 +199,7 @@ test("a tampered repository consent link is refused and never kept", async () =>
       ["javascript", () => ({ consentUrl: "javascript:alert(1)" })],
       ["expired ticket", () => ({ expiresAt: Date.now() - 1000 })],
       ["long-lived ticket", () => ({ expiresAt: Date.now() + 86_400_000 })],
+      ["ticket past the 30-minute window and its slack", () => ({ expiresAt: Date.now() + 1_870_000 })],
     ]) {
       rewrite = change;
       await assert.rejects(env.t.invoke("cloud_begin_repository_connection", { permissions: ["read"], ttlSeconds: null }), /consent URL|browser ticket/i, name);
@@ -208,6 +209,10 @@ test("a tampered repository consent link is refused and never kept", async () =>
     rewrite = null;
     const ok = await env.t.invoke("cloud_begin_repository_connection", { permissions: ["read"], ttlSeconds: null });
     assert.equal(new URL(ok.consentUrl).origin, BROKER_ORIGIN);
+    const expiresAt = Date.now() + 1_800_000;
+    rewrite = () => ({ expiresAt });
+    const long = await env.t.invoke("cloud_begin_repository_connection", { permissions: ["read"], ttlSeconds: null });
+    assert.equal(long.ticketExpiresAt, expiresAt, "a 30-minute ticket is accepted");
   } finally {
     env.t.close();
   }
