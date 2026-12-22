@@ -91,6 +91,8 @@ export type CurrentPlan =
       currentPeriodEnd: string | null;
       entitled: boolean;
       plansUrl: string;
+      /** Whether the plan ends instead of renewing; left out while the server doesn't say. */
+      cancelAtPeriodEnd?: boolean;
       usage?: PlanUsage;
     }
   | { status: "unknown"; plansUrl: string };
@@ -155,6 +157,7 @@ export function planFromCapabilities(value: unknown): CurrentPlan | null {
     currentPeriodEnd: typeof p.currentPeriodEnd === "string" ? p.currentPeriodEnd : null,
     entitled: p.entitled === true,
     plansUrl,
+    ...(typeof p.cancelAtPeriodEnd === "boolean" ? { cancelAtPeriodEnd: p.cancelAtPeriodEnd } : {}),
     ...(usage ? { usage } : {}),
   };
 }

@@ -2,6 +2,7 @@ import { setPlatform } from "../platform";
 import { setTransport } from "../transport";
 import { PhantomWebTransport } from "./phantomTransport";
 import { webPlatform } from "./platformWeb";
+import { noteReturn } from "./billing";
 import { WebAuth } from "./webAuth";
 
 /** Suneiro Cloud deployment the web build talks to (`VITE_SUNEIRO_CLOUD_ENDPOINT`). */
@@ -16,8 +17,9 @@ export async function bootWeb() {
   webAuth = auth;
   setPlatform(webPlatform);
   setTransport(new PhantomWebTransport({ endpoint: WEB_CLOUD_ENDPOINT, auth, storage: localStorage, draftStorage: sessionStorage }));
+  const url = new URL(location.href);
+  if (noteReturn(url)) history.replaceState(null, "", "/");
   try {
-    const url = new URL(location.href);
     if (await auth.complete(url)) history.replaceState(null, "", "/");
     else await auth.resume();
   } catch (e) {

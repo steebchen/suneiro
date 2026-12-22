@@ -20,7 +20,8 @@ import { recoveryBlocksSend } from "../lib/cloudRecovery";
 import { AgentError } from "./AgentError";
 import { CloudTaskFailure } from "./CloudTaskFailure";
 import { CloudAccessPendingNotice, PlanLimitNotice, PlanRequiredNotice } from "./Paywall";
-import { isPlanLimitReached, isPlanRequired } from "../lib/plans";
+import { PlanGate } from "./WebBilling";
+import { isPlanLimitReached, isPlanRequired, planLimitReason, usePlanStore } from "../lib/plans";
 import { IS_WEB, platform } from "../lib/platform";
 
 export function Chat({ sessionId, workspaceId }: { sessionId: string; workspaceId: string }) {
@@ -596,7 +597,10 @@ function Composer({ sessionId, workspaceId }: { sessionId: string; workspaceId: 
   const images = useStore((s) => s.attachments[sessionId]) ?? EMPTY_IMAGES;
   const imageInput = useStore((s) => s.views[sessionId]?.capabilities?.images);
   const recoveryBlocked = useStore((state) => recoveryBlocksSend(state.views[sessionId] ?? {}));
-  const canSend = !recoveryBlocked && (!cloud || imageInput === true || images.length === 0) && (!!draft.trim() || images.length > 0);
+  // Web: a task can't start without a plan. The message stays here instead of being sent and refused.
+  const started = useStore((s) => !!s.views[sessionId]?.cloudConnection?.taskId || (s.views[sessionId]?.transcript.items.length ?? 0) > 0);
+  const planNeeded = usePlanStore((s) => IS_WEB && s.required) && cloud;
+  const canSend = !(planNeeded && !started) && !recoveryBlocked && (!cloud || imageInput === true || images.length === 0) && (!!draft.trim() || images.length > 0);
   const send = () => {
     const text = draft.trim();
     if (!canSend) return;
@@ -704,6 +708,8 @@ function Composer({ sessionId, workspaceId }: { sessionId: string; workspaceId: 
   };
 
   return (
+    <>
+    {planNeeded && <PlanGate where={started ? "task" : "draft"} className="mb-2" />}
     <div
       onDragOver={(e) => { if (cloud && imageInput !== true && e.dataTransfer.types.includes("Files")) e.preventDefault(); }}
       onDrop={(e) => { if (cloud && imageInput !== true && e.dataTransfer.files.length) { e.preventDefault(); toast(CLOUD_IMAGE_REASON, "info"); } }}
@@ -832,7 +838,7 @@ function Composer({ sessionId, workspaceId }: { sessionId: string; workspaceId: 
           <button
             onClick={send}
             disabled={!canSend}
-            title="Send (Enter)"
+            title={planNeeded && !started ? "Starting a Cloud task needs an active plan" : "Send (Enter)"}
             className="rounded-md bg-accent p-1.5 text-accent-fg disabled:opacity-40"
           >
             <ArrowUp size={14} />
@@ -840,6 +846,7 @@ function Composer({ sessionId, workspaceId }: { sessionId: string; workspaceId: 
         )}
       </div>
     </div>
+    </>
   );
 }
 
@@ -963,8 +970,9 @@ function SessionError({ sessionId, text }: { sessionId: string; text: string }) 
     const session = Object.values(s.sessions).flat().find((entry) => entry.id === sessionId);
     return isCloudWorkspace(s.workspaces.find((workspace) => workspace.id === session?.workspaceId));
   });
-  if (cloud && isPlanRequired(text)) return <PlanRequiredNotice />;
-  if (cloud && isPlanLimitReached(text)) return <PlanLimitNotice text={text} />;
+  // The web explains a missing plan above the composer (PlanGate).
+  if (cloud && isPlanRequired(text)) return IS_WEB ? null : <PlanRequiredNotice />;
+  if (cloud && isPlanLimitReached(text)) return IS_WEB ? <AgentError text={planLimitReason(text)} agentId={agentId} cloud onOpenSettings={() => {}} /> : <PlanLimitNotice text={text} />;
   if (cloud && text.includes("(Phantom cloud_invite_required, ")) return <CloudAccessPendingNotice />;
   return <AgentError text={text} agentId={agentId} cloud={cloud} onOpenSettings={() => actions.openSettings(true)} />;
 }

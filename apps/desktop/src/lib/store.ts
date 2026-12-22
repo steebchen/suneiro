@@ -8,7 +8,7 @@ import { isCloudWorkspace, cloudCatalogs, mergeCloudHistory, cloudFeatures, CLOU
 import { noRepositoryPolicy, repositoryPolicy, RepositoryPolicy } from "./repositoryConsent";
 import { acknowledgeRecoverySend, foldRecoveryMetadata, parseRecoveryMetadata, parseRecoveryPreview, recoveryBlocksSend, recoveryIdentityMatches, recoveryPausesQueue, recoveryResourcesMatch, RecoveryConfirmation, RecoveryIdentity, RecoveryMetadata } from "./cloudRecovery";
 import { IS_WEB, platform } from "./platform";
-import { usePlanStore } from "./plans";
+import { isPlanLimitReached, isPlanRequired, planLimitReason, usePlanStore } from "./plans";
 import { useRepoAccess } from "./taskLocation";
 
 let cloudCatalogGeneration = 0;
@@ -124,7 +124,8 @@ type State = {
   attachments: Record<string, string[]>;
   settings: Settings | null;
   agentStatus: AgentStatus[] | null;
-  page: "workspace" | "settings" | "home" | "insights";
+  /** "account" and "billing" exist on the web only. */
+  page: "workspace" | "settings" | "home" | "insights" | "account" | "billing";
   /** latest PR per workspace; missing = not fetched yet, null = no PR */
   prs: Record<string, PrStatus | null>;
   /** models/efforts per agent, discovered from the agents themselves */
@@ -202,6 +203,20 @@ async function guard<T>(p: Promise<T>): Promise<T | undefined> {
     toast(String(e));
     return undefined;
   }
+}
+
+/**
+ * A message that was not accepted. On the web a missing plan is explained above the composer
+ * (`PlanGate`), where the message now is again, instead of with the server's text.
+ */
+function reportUnsent(e: unknown) {
+  if (IS_WEB) {
+    const text = e instanceof Error ? e.message : String(e);
+    usePlanStore.getState().noteError(text);
+    if (isPlanRequired(text)) return void actions.explainPlanRefusal();
+    if (isPlanLimitReached(text)) return toast(planLimitReason(text));
+  }
+  toast(String(e));
 }
 
 function handleEvents(events: CoreEvent[]) {
@@ -535,6 +550,30 @@ export const actions = {
     }
   },
 
+  /** Web: asks Suneiro Cloud again for the plan and whether billing is available; false when it could not answer. */
+  async readPlan(): Promise<boolean> {
+    const epoch = usePlanStore.getState().startLoading();
+    try {
+      const capabilities = await api.cloudCapabilities(true);
+      if (epoch !== usePlanStore.getState().epoch) return false;
+      usePlanStore.getState().setFromCapabilities(capabilities, epoch);
+      set({ cloudFeatures: cloudFeatures(capabilities) });
+      return true;
+    } catch (e) {
+      usePlanStore.getState().loadFailed(e, epoch);
+      return false;
+    }
+  },
+
+  /** Web: Suneiro Cloud refused a message for want of a plan; read which state the plan is in now. */
+  async explainPlanRefusal() {
+    await actions.readPlan();
+    const { current, required } = usePlanStore.getState();
+    if (current && current.status !== "unknown" && current.entitled) toast("Your plan is active now. Send your message again.", "info");
+    // The refusal stands when the plan is not reported or can't be checked.
+    else if (!required) usePlanStore.setState({ required: true });
+  },
+
   async refreshCloudAccount() {
     const account = await guard(api.cloudAccount());
     if (account) handleEvents([{ type: "cloudAccount", account }]);
@@ -827,6 +866,15 @@ export const actions = {
     set({ page: open ? "settings" : "workspace" });
   },
 
+  /** Web only, like `openAccount`. */
+  openBilling() {
+    set({ page: "billing" });
+  },
+
+  openAccount() {
+    set({ page: "account" });
+  },
+
   openHome() {
     set({ page: "home" });
   },
@@ -988,7 +1036,7 @@ export const actions = {
         queued.splice(Math.min(index, queued.length), 0, item);
         set({ views: { ...get().views, [sessionId]: { ...cur, queued, ...(recoveryHeld ? { cloudRecoveryHold: true } : {}), ...(isCloudSession(sessionId) ? { queueHeld: true } : {}) } } });
       }
-      toast(String(e));
+      reportUnsent(e);
     }
   },
 
@@ -1040,7 +1088,7 @@ export const actions = {
     } catch (e) {
       const current = get().views[sessionId];
       if (current) set({ views: { ...get().views, [sessionId]: { ...current, queued: [next, ...current.queued], queueHeld: true } } });
-      toast(String(e));
+      reportUnsent(e);
     }
   },
 
@@ -1069,7 +1117,7 @@ export const actions = {
       const draft = get().drafts[sessionId] ?? "";
       actions.setDraft(sessionId, draft ? `${text}\n\n${draft}` : text);
       actions.setAttachments(sessionId, [...new Set([...images, ...(get().attachments[sessionId] ?? [])])]);
-      toast(String(e));
+      reportUnsent(e);
     }
   },
 

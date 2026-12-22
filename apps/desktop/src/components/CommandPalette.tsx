@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import clsx from "clsx";
-import { ArrowDownToLine, ArrowRight, ChartColumn, FolderPlus, GitBranch, House, Keyboard, ListChecks, Plus, Search, Settings as SettingsIcon } from "lucide-react";
+import { ArrowDownToLine, ArrowRight, ChartColumn, CreditCard, FolderPlus, GitBranch, House, Keyboard, ListChecks, Plus, Search, Settings as SettingsIcon, UserRound } from "lucide-react";
 import { actions, useStore } from "../lib/store";
 import { AgentIcon, effortName, findModel, modelName } from "../lib/models";
 import { pickRepo } from "../App";
@@ -85,6 +85,11 @@ export function CommandPalette({ onClose, onShortcuts }: { onClose: () => void; 
         run: () => actions.openNewFrom(r.id),
       });
     }
+    if (IS_WEB)
+      out.push(
+        { id: "billing", label: "Billing: your Cloud plan", icon: <CreditCard size={13} />, group: "Go to", run: () => actions.openBilling() },
+        { id: "account", label: "Account", icon: <UserRound size={13} />, group: "Go to", run: () => actions.openAccount() },
+      );
     const native = ["insights", "add-repo"];
     out.push(...[
       { id: "home", label: "Home: all workspaces", icon: <House size={13} />, group: "Go to", run: () => actions.openHome() },

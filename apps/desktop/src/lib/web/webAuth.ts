@@ -15,7 +15,7 @@ import { noteCloudError } from "./support";
 export type WebAuthMetadata = { clientId: string; authorizePath: string; tokenPath: string; refreshPath: string; signOutPath: string; accounts: { path: string; signup: boolean } | null };
 /** The deployment's hosted pages. */
 export type AuthPage = "signIn" | "signUp" | "resetPassword";
-type Access = { token: string; expiresAt: number; subject: string | null };
+type Access = { token: string; expiresAt: number; subject: string | null; email: string | null };
 type Pending = { verifier: string; state: string; redirectUri: string; expiresAt?: number };
 
 const PENDING_KEY = "suneiro.webAuth.pending";
@@ -78,7 +78,7 @@ export class WebAuth {
 
   account(): CloudAccount {
     const subject = this.key?.subject ?? this.access?.subject ?? null;
-    return { configured: !!this.endpoint, connected: !!(this.key || this.access), endpoint: this.endpoint, subject, error: this.error };
+    return { configured: !!this.endpoint, connected: !!(this.key || this.access), endpoint: this.endpoint, subject, error: this.error, ...(!this.key && this.access?.email ? { email: this.access.email } : {}) };
   }
 
   /** `GET /.well-known/phantom`: the deployment must advertise its web client. */
@@ -209,7 +209,7 @@ export class WebAuth {
     const token = value?.accessToken;
     const expiresAt = value?.expiresAt;
     if (typeof token !== "string" || !token || typeof expiresAt !== "number") throw new Error("Sign-in response omitted the access token");
-    this.access = { token, expiresAt, subject: typeof value.subject === "string" ? value.subject : null };
+    this.access = { token, expiresAt, subject: typeof value.subject === "string" ? value.subject : null, email: typeof value.email === "string" && value.email.length <= 320 && value.email.includes("@") ? value.email : null };
     this.error = null;
     this.changed();
   }

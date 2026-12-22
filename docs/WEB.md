@@ -109,8 +109,8 @@ These are served by Phantom exactly as for the desktop (`cloud/workspace.rs`,
   `parentTaskId`; Phantom does not record child vs. sibling, so a sibling of a
   root comes back as a child.
 - **Plan status**: Settings → Cloud shows the plan Phantom advertises in
-  capabilities (`CloudPlan`), and the plan cards when a plan is required.
-  "Choose plan" opens `suneiro.com/pricing?plan=…&source=web`.
+  capabilities (`PlanStatus`) and links to *Billing* (below). The desktop's plan
+  cards (`Paywall.tsx`) do not appear on the web.
 
 ### Authentication
 
@@ -238,6 +238,46 @@ features are reported as unavailable so the UI hides them:
 - Email/password sign-up and password reset inside the app (the hosted pages
   handle accounts, below).
 
+## Account and billing
+
+Two pages next to Settings (`page: "account" | "billing"`), opened from the
+sidebar, Settings → Cloud and the command palette. State and wording live in
+`lib/web/billing.ts`, the pages in `WebAccountPage.tsx` and `WebBilling.tsx`.
+
+- **Account**: account ID, email (only if the sign-in answer carries `email`;
+  Phantom sends none today), *Sign out*, and *Change password* through the hosted
+  reset page. There is no API to delete an account, so that section points to
+  support.
+- **Billing** reads the plan from `GET /v1/capabilities` (`plan`,
+  `features.billing`) and says it in plain words: state, paid until, cancelled at
+  the period's end, failed payment, ended. *Subscribe* is
+  `POST /v1/billing/checkout {planId}`, *Manage billing* is
+  `POST /v1/billing/portal` (steebchen/phantom#35); both answer with a hosted page
+  that opens in the same tab. Without `features.billing`, or after a 503, the page
+  says that billing isn't available and shows neither button.
+- **What is never shown**: a price, an amount or a limit the API did not send.
+  Capabilities carry no plan list, so the choices are the three known plan IDs by
+  name only; the hosted checkout shows the price. Usage is shown as reported.
+- **Coming back**: set the accounts service's `CHECKOUT_SUCCESS_URL` to
+  `https://app.suneiro.com/?checkout=success`, `CHECKOUT_CANCEL_URL` to
+  `https://app.suneiro.com/?checkout=canceled` and `PORTAL_RETURN_URL` to
+  `https://app.suneiro.com/?billing=return`. The plain address works too, for the
+  tab that left. The result only decides what the page says and how long it waits:
+  up to 60 s after a finished checkout (15 s otherwise) it reads the plan every
+  3 s; only an entitled plan from Phantom counts as active. While a finished
+  checkout is unconfirmed, *Subscribe* is not offered again. Focusing the window
+  re-reads the plan too, for one bought elsewhere.
+- **Drafts**: before leaving, the unsent drafts, their text and the open task are
+  kept in this tab's sessionStorage (at most an hour, for the same account,
+  removed once the plan is active or on sign-out). Images are not kept; the page
+  says so when there are some.
+- **Without an active plan** nothing is started: `PlanGate` above a new task's
+  composer, in the private-repository dialog and on the empty start screen says so
+  and leads to Billing; the send button of an unstarted draft is off, and a refusal
+  (402 `plan_required`) puts the message back. Existing tasks and their history
+  stay. Phantom refuses new messages to existing tasks as well, so their composer
+  says that; whether to accept one is left to Phantom.
+
 ## Deploy (static hosting on Ploy as app.suneiro.com)
 
 Do not deploy production from this document without approval; it describes the
@@ -310,6 +350,10 @@ Each deploy is a fast-forward of the Ploy repository's `main` from the new
 - `src/dev/web-open.test.mjs`: hosted account pages and the email link's tab,
   support details, one specific message per failed task, the way back from GitHub
   (also after a reload), and the sidebar on narrow screens.
+- `src/dev/web-billing.test.mjs`: billing calls and refusals, the plan in words,
+  no price or limit that the API did not send, billing unavailable, what a missing
+  plan blocks, the way through a hosted page and back (wait, late, left, reload,
+  signed out, another account), the account page, and the unchanged desktop paywall.
 - `src/dev/web-render.test.mjs`: loads the app through Vite in `web` mode,
   backs it with the fake Phantom and renders the sign-in screen, the cloud-only
   shell with the desktop banner and the reduced settings.
@@ -323,5 +367,7 @@ cd apps/desktop
 npx tsx src/dev/fakePhantomServer.mjs                                  # http://127.0.0.1:8787 (127.0.0.1 only)
 VITE_SUNEIRO_CLOUD_ENDPOINT=http://127.0.0.1:8787 pnpm dev:web         # sign in with "Use a tenant API key": phantom-test-key
 curl -X POST 127.0.0.1:8787/__approve                                  # approve pending private-repo consents
+# FAKE_SESSION=1 FAKE_BILLING=1 FAKE_PLAN=none (before the first command) starts signed in, with billing and no plan
+curl -X POST '127.0.0.1:8787/__plan?status=active'                     # what a payment's webhook would do; also past_due, canceled, cancel=1, billing=0
 # a message starting with "fail:turn-fails" (or another launch of fakePhantom.ts) makes the task fail that way
 ```

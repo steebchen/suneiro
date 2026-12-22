@@ -20,7 +20,7 @@ import {
   Pencil,
   Plus,
   Settings as SettingsIcon,
-  Trash2, Cloud } from "lucide-react";
+  Trash2, Cloud, UserRound } from "lucide-react";
 import { checkSummary, prAppearance } from "../lib/pr";
 import { useResizable } from "../lib/resize";
 import { ResizeHandle } from "./ResizeHandle";
@@ -166,6 +166,7 @@ export function Sidebar({ drawer = false, onNavigate }: { drawer?: boolean; onNa
       <div className="shrink-0 border-t border-border p-2">
         {!IS_WEB && <UpdateButton />}
         <CloudAccountButton />
+        {IS_WEB && <AccountButton />}
         {IS_WEB && <SupportButton />}
         <button
           data-navigates
@@ -518,6 +519,16 @@ function StatusDot({ activity, setup }: { activity: ReturnType<typeof workspaceA
         }[activity];
   return <span className={clsx("h-2 w-2 shrink-0 rounded-full", cls)} />;
 }
+/** Web: the account page. */
+function AccountButton() {
+  const active = useStore((s) => s.page === "account");
+  return (
+    <button data-navigates onClick={() => actions.openAccount()} className={clsx("flex w-full items-center gap-2 rounded-md px-2 py-1.5 hover:bg-hover hover:text-fg", active ? "bg-hover text-fg" : "text-muted")}>
+      <UserRound size={14} className="shrink-0" /> Account
+    </button>
+  );
+}
+
 /** The Suneiro Cloud account and plan, one click from anywhere: sign in, choose a plan, or see the current plan. */
 function CloudAccountButton() {
   const account = useStore((s) => s.cloudAccount);
@@ -527,15 +538,15 @@ function CloudAccountButton() {
   const label = !account.connected
     ? "Sign in to Suneiro Cloud"
     : required
-      ? "Choose a Cloud plan"
+      ? IS_WEB ? (current?.status === "past_due" ? "Payment failed" : "No active plan") : "Choose a Cloud plan"
       : current && current.status !== "unknown"
         ? `${planName(current.planId)} · ${statusLabel(current)}`
         : "Suneiro Cloud";
   return (
     <button
       data-navigates
-      onClick={() => actions.openSettings(true)}
-      title={account.connected ? `Suneiro Cloud${account.subject ? " · " + account.subject : ""}` : "Sign in or create a Suneiro account"}
+      onClick={() => (IS_WEB ? actions.openBilling() : actions.openSettings(true))}
+      title={IS_WEB ? "Billing" : account.connected ? `Suneiro Cloud${account.subject ? " · " + account.subject : ""}` : "Sign in or create a Suneiro account"}
       className={clsx("flex w-full items-center gap-2 rounded-md px-2 py-1.5 hover:bg-hover", required ? "text-warn" : account.connected ? "text-fg" : "text-accent")}
     >
       <Cloud size={14} /> <span className="truncate">{label}</span>

@@ -221,7 +221,7 @@ export function PlanStatus({ current, required, load }: { current: CurrentPlan |
           </span>
           {current.currentPeriodEnd && (
             <span className="text-muted">
-              {{ active: "Renews", trialing: "Trial ends", past_due: "Period ended", canceled: "Ends", none: "" }[current.status]}{" "}
+              {{ active: current.cancelAtPeriodEnd ? "Ends" : "Renews", trialing: "Trial ends", past_due: "Period ended", canceled: "Ends", none: "" }[current.status]}{" "}
               {new Date(current.currentPeriodEnd).toLocaleDateString()}
             </span>
           )}
