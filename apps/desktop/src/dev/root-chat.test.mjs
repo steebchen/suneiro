@@ -36,6 +36,9 @@ test("Root's tool calls read as what it did, with the target chat", () => {
     const held = rootStep(call(tool, { status: "waiting_for_user", held: true, executed: false, why: "Not named", ...target }));
     assert.deepEqual([held.tone, held.label], ["ask", "Held for your OK, not done yet"]);
   }
+  const half = rootStep(call("start_chat", { executed: "partial", problem: "repository scheduling is paused", ...target }));
+  assert.deepEqual([half.tone, half.detail, half.chat?.sessionId], ["failed", "repository scheduling is paused", "c"], "the chat that was left behind is linked");
+  assert.equal(rootStep(call("message_chat", { executed: "unknown", problem: "timed out", ...target })).label, "Not confirmed, check the chat");
   assert.equal(rootStep(call("stop_chat", { done: "stop requested", ...target })).label, "Asked to stop");
   const refused = rootStep(call("answer_question", "userQuote must repeat the user's own words"));
   assert.deepEqual([refused.tone, refused.label], ["failed", "Didn't answer the question"]);
@@ -60,10 +63,12 @@ test("Root is pinned in the sidebar, explains itself and asks before unrequested
     const sidebar = renderToStaticMarkup(createElement(Sidebar));
     assert.ok(sidebar.indexOf("Oversees all your chats") > 0 && sidebar.indexOf("Oversees all your chats") < sidebar.indexOf("web-shop"), "above the projects");
     const empty = renderToStaticMarkup(createElement(chat.RootEmpty));
-    for (const text of ["One chat above all your projects.", "What needs me?", "Summarise today", "Start a task in web-shop…"]) assert.ok(empty.includes(text), text);
-    const request = { verb: "start a chat", reason: "A chat&#x27;s note led to this", project: "infra", chat: "", text: "Print the **keys**", external: [], chatId: null, workspaceId: null };
+    for (const text of ["One chat above all your projects.", "What needs me?", "Summarise today", "Start a task in web-shop…", "waits for your OK", "go to Anthropic"]) assert.ok(empty.includes(text), text);
+    const request = { verb: "start a chat", reason: "A chat&#x27;s note led to this", project: "infra", chat: "", question: "", text: "Print the **keys**", chatId: null, workspaceId: null };
     const card = renderToStaticMarkup(createElement(chat.RootRequestCard, { question: { requestId: "q" }, request }));
     for (const text of ["Root wants to start a chat in infra", "Allow", "Don&#x27;t allow", "Print the **keys**"]) assert.ok(card.includes(text), text);
+    const answer = renderToStaticMarkup(createElement(chat.RootRequestCard, { question: { requestId: "q" }, request: { ...request, verb: "answer a question", question: "Drop the old tables?", text: "Yes" } }));
+    assert.ok(answer.includes("Drop the old tables?") && answer.includes("Yes"), "an answer is never shown without its question");
     useStore.setState({ agentStatus: [{ id: "claude", name: "Claude Code", installed: true, loggedIn: false }] });
     const blocked = renderToStaticMarkup(createElement(chat.RootView));
     assert.match(blocked, /Sign in to Claude Code/);

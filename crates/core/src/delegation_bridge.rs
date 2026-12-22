@@ -257,7 +257,8 @@ pub(crate) mod local {
     async fn dispatch(core: &Arc<Core>, caller: &str, params: &Value) -> Result<Value> {
         let args = &params["arguments"];
         if crate::root::is_root(caller) {
-            return core.root_tool(params["name"].as_str().unwrap_or(""), args).await;
+            // With its cause: Root has to be able to say why something didn't work.
+            return core.root_tool(params["name"].as_str().unwrap_or(""), args).await.map_err(|e| anyhow::anyhow!("{e:#}"));
         }
         let field = |key: &str| -> Result<&str> { args[key].as_str().ok_or_else(|| anyhow::anyhow!("missing {key}")) };
         Ok(match params["name"].as_str().unwrap_or("") {

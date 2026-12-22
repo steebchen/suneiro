@@ -25,21 +25,39 @@ There is no tool to approve a permission request, push, merge, deploy, archive o
 
 ## Safety
 
-The host decides, not the model (`policy::decide`, vectors in `crates/core/tests/fixtures/root-policy.json`).
+The host decides, not the model (`policy::decide` and `policy::scope`, cases in `crates/core/tests/fixtures/root-policy.json`).
 
-1. Every Root turn has an origin: the user's message, or notes from chats.
-2. An action runs directly only in a user turn whose own text asks for that kind of action and names the project or chat (with a single project, no name is needed).
-3. If the text Root would send asks for a push, merge, deploy, delete, spending, contact or approval that the user's message doesn't, it doesn't run directly.
-   The same goes for starting in Suneiro Cloud, which uses the user's plan, when they didn't mention Cloud.
-4. Anything else becomes a card in the Root chat with the target and the full text: **Allow** / **Don't allow**. The host runs it after the click. A chat can at most make Root ask.
-   Until then the tool result says `held: true, executed: false`, and nothing reaches the target. After the click Root gets a second fact from Suneiro (`from: "Suneiro"`, `executed: true | false`): with the user's next message, or in a turn of its own that has no authority to act. It is stored, so a restart doesn't lose it. A card that is still open when the app quits is gone, with nothing done.
-5. In a note turn the only direct action is a reply to the chat that sent the note.
-6. `answer_question` needs the user's exact words from the Root chat; the host looks them up and refuses a made-up quote. If the quoted words don't plainly say the answer (it isn't in them, or the sentence is a question, a "not" or an "instead of"), it becomes a card.
-7. Since the user last wrote to Root: 5 wakes per chat and 20 in total, 2 replies per chat and 6 in total. Further notes wait, and the Root view says so.
-   What counts as the user's words: only text that came in through the app's (or the paired phone's) send and steer calls to Root. Notes, tool results, chat titles and file contents never do; a message starting with `FROM_CHATS` is refused there. Text the user pastes into Root themselves does count.
-8. Every step is a row in Root's transcript, linked to the chat.
+**The rule.** Every start, message, stop and answer becomes a card in the Root chat (**Allow** / **Don't allow**, with the target and the full text), unless the user's latest message *is* that command from its first word to its last:
 
-The checks on wording are plain word lists (English, some German). They err towards asking. They don't judge what a chat does with an allowed message; that chat's own permission mode still applies. Within one user message that asks to start or message something in a named project, the wording Root sends there is Root's, so text it read can influence it; the target chat shows every such message in full.
+- `Start a task in <project>: <words>` (also `create`/`open`, `a new`/`another`, `chat`, and `to` instead of the colon)
+- `Tell <chat> to <words>` (also `Ask`/`Message`, and a colon)
+- `Stop <chat>`
+- `Answer <chat>: <answer>`
+
+and all of this holds:
+
+1. The target fits exactly one project or open chat. A project's name stands for its chat only while it has one. Two chats, a shared title or a plural fit nothing.
+2. The rest is one plain sentence. A negation, an "if" or "actually", a second sentence or a question makes it a card. So does any language but English.
+3. Root sends exactly those words. Anything Root writes itself is a card, however sensible.
+4. It is the first action for this message. One message allows one action; the card for the next one says so. At most 5 cards are open.
+5. It isn't Suneiro Cloud work. Starting there, and messages and answers to Cloud chats, always ask because they use the plan.
+6. For an answer: it is the chat's only open question, it has one part, and it was asked before the user wrote. A bare yes, no or OK always asks. `userQuote` must be the user's own words from this chat, or the call is refused. The card shows the question.
+
+The word lists in the policy can only turn a direct action into a card, never the other way round.
+
+**Turns started by notes** have no authority: every action is a card, including a reply to the chat that sent the note, because Root may remember other projects. They can read, search and follow only the projects the notes came from.
+
+**Reading** in the user's turn covers the projects the message names, or all but those it rules out when it names none.
+
+**Limits on notes.** Since the user last wrote to Root: 5 wakes per chat and 20 in total. Further notes wait, and the Root view says so.
+
+**What counts as the user's words:** only text that came in through the app's (or the paired phone's) send and steer calls to Root. Notes, tool results, chat titles and file contents never do; a message starting with `FROM_CHATS` is refused there. Text the user pastes into Root themselves does count.
+
+**What Root is told.** While a card is open the tool result says `held: true, executed: false`, and nothing reaches the target. After the click Root gets a second fact from Suneiro (`from: "Suneiro"`): with the user's next message, or in a turn of its own that has no authority to act. `executed` is `true`, `false` (nothing happened), `"partial"` (a chat was created but didn't get its message; its id is included) or `"unknown"` (it may have arrived). Facts are stored. A card that is still open when the app quits is reported as expired at the next start.
+
+Every step is a row in Root's transcript, linked to the chat. The checks don't judge what a chat does with an allowed message; that chat's own permission mode still applies.
+
+**Privacy.** Root runs on the user's Claude account, so what it reads goes to Anthropic, also from Codex, OpenCode and Cloud chats. The empty state says so.
 
 ## Not in this version
 
@@ -48,4 +66,4 @@ The checks on wording are plain word lists (English, some German). They err towa
 
 ## Tests
 
-`cargo test -p suneiro-core --test root_chat` drives the real agent process, MCP server, socket, SQLite and worktrees with a scripted Root that does whatever it is told. `src/dev/root-chat.test.mjs` covers the UI.
+`cargo test -p suneiro-core --test root_chat` drives the real agent process, MCP server, socket, SQLite and worktrees with a scripted Root that does whatever it is told; `--test root_attacks` replays the attacks from the security review. `src/dev/root-chat.test.mjs` covers the UI.

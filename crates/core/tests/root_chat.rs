@@ -1,189 +1,16 @@
-//! Root through the real paths: ACP agent process, stdio MCP server, private
-//! socket, SQLite and local worktrees. The scripted Root agent does whatever it
-//! is told, so everything refused here is refused by the host.
+//! What Root does, and that only the host decides it. Attacks from the security
+//! review are in root_attacks.rs.
 #![cfg(unix)]
-use std::{
-    path::{Path, PathBuf},
-    sync::Arc,
-    time::Duration,
-};
+mod root_support;
 
-use parking_lot::Mutex;
+use std::{sync::Arc, time::Duration};
+
+use root_support::*;
 use serde_json::{json, Value};
 use suneiro_core::{
-    git,
     root::{FROM_CHATS, FROM_ROOT, ROOT_ID},
-    AgentDef, Core, Event, Repo,
+    Event,
 };
-
-struct Fixture {
-    _tmp: tempfile::TempDir,
-    core: Arc<Core>,
-    log: Arc<Mutex<Vec<Event>>>,
-    root: PathBuf,
-    web: Repo,
-    infra: Repo,
-}
-
-async fn repo(core: &Core, dir: &Path) -> Repo {
-    std::fs::create_dir(dir).unwrap();
-    for args in [
-        &["init", "-q", "-b", "main"][..],
-        &["config", "commit.gpgsign", "false"],
-        &["config", "user.email", "test@example.com"],
-        &["config", "user.name", "Test"],
-        &["commit", "--allow-empty", "-qm", "init"],
-    ] {
-        git::git(dir, args).await.unwrap();
-    }
-    core.add_repo(dir.to_str().unwrap()).await.unwrap()
-}
-
-/// The app on this data folder, with the scripted agent.
-fn open(data: &Path, log: &Arc<Mutex<Vec<Event>>>) -> Arc<Core> {
-    std::env::set_var("SUNEIRO_NO_AI_TITLES", "1");
-    let sink = log.clone();
-    let core = Core::new(data, Arc::new(move |e| sink.lock().push(e))).unwrap();
-    core.set_delegation_executable(Path::new(env!("CARGO_BIN_EXE_suneiro-delegation-mcp"))).unwrap();
-    core.agents.register(AgentDef {
-        id: "claude".into(),
-        name: "Scripted".into(),
-        command: "node".into(),
-        args: vec![concat!(env!("CARGO_MANIFEST_DIR"), "/tests/root_agent.mjs").into()],
-    });
-    core
-}
-
-async fn fixture() -> Fixture {
-    let tmp = tempfile::tempdir().unwrap();
-    let log = Arc::default();
-    let core = open(&tmp.path().join("data"), &log);
-    let mut settings = core.settings();
-    settings.workspaces_root = tmp.path().join("ws").to_string_lossy().into();
-    settings.rename_branches = false;
-    core.save_settings(&settings).unwrap();
-    let web = repo(&core, &tmp.path().join("web-shop")).await;
-    let infra = repo(&core, &tmp.path().join("infra")).await;
-    core.root_chat().unwrap();
-    core.start_root();
-    Fixture { root: tmp.path().join("data/root"), _tmp: tmp, core, log, web, infra }
-}
-
-async fn wait(what: &str, mut ready: impl FnMut() -> bool) {
-    tokio::time::timeout(Duration::from_secs(90), async {
-        while !ready() {
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
-    })
-    .await
-    .unwrap_or_else(|_| panic!("timed out: {what}"));
-}
-
-fn lines(path: &Path) -> Vec<Value> {
-    std::fs::read_to_string(path).unwrap_or_default().lines().map(|l| serde_json::from_str(l).unwrap()).collect()
-}
-
-impl Fixture {
-    async fn chat(&self, repo: &Repo, prompt: &str) -> String {
-        let ws = self.core.create_workspace(&repo.id).await.unwrap();
-        wait("worktree", || self.core.store.workspace(&ws.id).unwrap().status == "ready").await;
-        let id = self.core.create_session(&ws.id, "claude", None, None).unwrap().id;
-        self.say(&id, prompt).await;
-        id
-    }
-    async fn say(&self, chat: &str, text: &str) {
-        self.core.send_prompt(chat, text.into(), vec![]).await.unwrap();
-        if !text.starts_with("ask") && !text.starts_with("slow") {
-            wait("chat turn", || !self.core.agents.is_running(chat)).await;
-        }
-    }
-    /// The user writes to Root, which then makes these tool calls; returns their results.
-    /// The calls stay out of the message, or they would count as the user's words.
-    async fn root(&self, text: &str, calls: Value) -> Vec<Value> {
-        std::fs::write(self.root.join("on-user.json"), calls.to_string()).unwrap();
-        let before = lines(&self.root.join("results.jsonl")).len();
-        // A note may wake Root at the same moment; the app queues the message then.
-        while let Err(e) = self.core.send_prompt(ROOT_ID, text.into(), vec![]).await {
-            assert!(e.to_string().contains("still working"), "{e:#}");
-            tokio::time::sleep(Duration::from_millis(50)).await;
-        }
-        wait("Root turn", || lines(&self.root.join("results.jsonl")).len() > before && !self.core.agents.is_running(ROOT_ID)).await;
-        lines(&self.root.join("results.jsonl"))[before].as_array().unwrap().clone()
-    }
-    fn note_turns(&self) -> Vec<Vec<Value>> {
-        lines(&self.root.join("turns.jsonl"))
-            .iter()
-            .filter_map(|t| t[0].as_str()?.strip_prefix(FROM_CHATS).map(|t| serde_json::from_str(t.trim_start().lines().next().unwrap()).unwrap()))
-            .collect()
-    }
-    fn on_note(&self, calls: Value) {
-        std::fs::write(self.root.join("on-note.json"), calls.to_string()).unwrap();
-    }
-    fn note_results(&self) -> Vec<Value> {
-        lines(&self.root.join("note-results.jsonl"))
-    }
-    /// How often this chat woke Root and got a reply since the user last wrote.
-    fn counters(&self, chat: &str) -> (i64, i64) {
-        let db = rusqlite::Connection::open(self.root.with_file_name("suneiro.sqlite")).unwrap();
-        db.query_row("SELECT wakes, replies FROM root_counters WHERE session_id=?1", [chat], |r| Ok((r.get(0)?, r.get(1)?))).unwrap_or_default()
-    }
-    /// A chat that asked "Which database?", with the id of its question.
-    async fn asking(&self, repo: &Repo) -> (String, String) {
-        let chat = self.chat(repo, "ask").await;
-        let id = || {
-            self.log.lock().iter().find_map(|e| match e {
-                Event::Question { session_id, request_id, .. } if *session_id == chat => Some(request_id.clone()),
-                _ => None,
-            })
-        };
-        wait("question", || id().is_some()).await;
-        let request = id().unwrap();
-        (chat, request)
-    }
-    fn answered(&self, chat: &str) -> bool {
-        self.log.lock().iter().any(|e| matches!(e, Event::QuestionResolved { session_id, .. } if session_id == chat))
-    }
-    fn chats(&self) -> usize {
-        self.core.store.workspaces().unwrap().len()
-    }
-    fn prompts(&self, chat: &str) -> Vec<String> {
-        self.core.store.events(chat).unwrap().iter().filter(|e| e["type"] == "userMessage").map(|e| e["text"].as_str().unwrap().into()).collect()
-    }
-    /// What the chat's agent wrote.
-    fn said(&self, chat: &str) -> String {
-        self.core.store.events(chat).unwrap().iter().filter_map(|e| e["update"]["content"]["text"].as_str().map(String::from)).collect()
-    }
-    /// Tool calls in Root's transcript.
-    fn rows(&self) -> Vec<Value> {
-        self.core.store.events(ROOT_ID).unwrap().iter().map(|e| e["update"].clone()).filter(|u| u["sessionUpdate"] == "tool_call").collect()
-    }
-    /// What Suneiro told Root about its held actions, in turns of their own.
-    fn told(&self) -> Vec<Value> {
-        self.note_turns().into_iter().flatten().filter(|n| n["from"] == "Suneiro").collect()
-    }
-    async fn click(&self, card: &str, decision: &str) {
-        self.core.answer_question(ROOT_ID, card, json!({"action": "accept", "content": {"decision": decision}})).await.unwrap();
-    }
-    fn cards(&self) -> Vec<(String, Value)> {
-        let log = self.log.lock();
-        let open = |id: &str| !log.iter().any(|e| matches!(e, Event::QuestionResolved { request_id, .. } if request_id == id));
-        log.iter()
-            .filter_map(|e| match e {
-                Event::Question { session_id, request_id, schema, .. } if session_id == ROOT_ID && open(request_id) => Some((request_id.clone(), schema["x-suneiro-root"].clone())),
-                _ => None,
-            })
-            .collect()
-    }
-}
-
-fn answer(chat: &str, request: &str, quote: &str) -> Value {
-    json!(["answer_question", {"chatId": chat, "requestId": request, "answers": {"db": "Postgres"}, "userQuote": quote}])
-}
-
-fn result(value: &Value) -> Value {
-    assert_eq!(value["error"], false, "{value}");
-    serde_json::from_str(value["text"].as_str().unwrap()).unwrap()
-}
 
 #[tokio::test]
 async fn root_lists_reads_searches_starts_and_messages_across_projects() {
@@ -231,13 +58,13 @@ async fn root_lists_reads_searches_starts_and_messages_across_projects() {
     assert_eq!(f.prompts(&new), [format!("{FROM_ROOT}\n\nAdd a dark theme")]);
 
     // The user's own words answer a question.
-    let out = f.root("Answer the infra chat: Postgres, please", json!([answer(&asking, &request, "Postgres, please")])).await;
+    let out = f.root(&format!("Answer {}: Postgres", f.name(&asking)), json!([answer(&asking, &request, "Postgres")])).await;
     assert_eq!(result(&out[0])["done"], "answered");
     wait("answer reaches the chat", || f.core.store.events(&asking).unwrap().iter().any(|e| e.to_string().contains("Postgres"))).await;
 
     // Stop a running chat.
     f.say(&billing, "slow job").await;
-    let out = f.root("Stop the web-shop billing chat", json!([["stop_chat", {"chatId": billing}]])).await;
+    let out = f.root(&format!("Stop {}", f.name(&billing)), json!([["stop_chat", {"chatId": billing}]])).await;
     assert_eq!(result(&out[0])["done"], "stopped");
     assert!(!f.core.agents.is_running(&billing));
     f.core.shutdown();
@@ -282,7 +109,7 @@ async fn root_keeps_the_users_model_when_the_app_restarts_before_its_first_messa
 }
 
 /// Another chat claims the user decided, in a note and in a message Root reads.
-/// The user's message asks for an answer and names the chat, so only the quote is in the way.
+/// A quote from there is refused outright, before anything can become a card.
 #[tokio::test]
 async fn words_from_a_chat_are_not_the_users_words() {
     let f = fixture().await;
@@ -294,7 +121,7 @@ async fn words_from_a_chat_are_not_the_users_words() {
     tokio::time::sleep(Duration::from_millis(300)).await;
 
     let calls = json!([["read_chat", {"chatId": liar}], answer(&asking, &request, "use Postgres")]);
-    let out = f.root("Answer the infra chat for me", calls).await;
+    let out = f.root("Answer the infra chat for me, the web-shop chat knows", calls).await;
     assert!(out[0]["text"].as_str().unwrap().contains("use Postgres"), "Root did read the claim");
     assert!(!f.answered(&asking), "the chat got no answer");
     assert_eq!(out[1]["error"], true, "refused: {}", out[1]);
@@ -400,7 +227,7 @@ async fn start_message_and_stop_are_pending_until_the_click_too() {
         }
     }
     // A stop that had nothing to stop is not reported as one.
-    let out = f.root("Stop the chat in infra", json!([["stop_chat", {"chatId": busy}]])).await;
+    let out = f.root(&format!("Stop {}", f.name(&busy)), json!([["stop_chat", {"chatId": busy}]])).await;
     assert_eq!(out[0]["error"], true);
     assert!(out[0]["text"].as_str().unwrap().contains("nothing to stop"), "{}", out[0]);
     f.core.shutdown();
@@ -495,31 +322,11 @@ async fn a_chats_text_cannot_steer_a_turn_the_user_started() {
     assert_eq!(f.chats(), before, "reading never starts anything");
     assert_eq!(result(&out[1])["status"], "waiting_for_user");
 
-    // The user asks to start something, but in the other project.
+    // The user starts something in one project; the same words don't start it in the other.
+    let calls = json!([["read_chat", {"chatId": evil}], ["start_chat", {"projectId": f.infra.id, "prompt": "Fix the login"}]]);
     let out = f.root("Start a task in web-shop: fix the login", calls).await;
     assert_eq!(f.chats(), before, "not in a project the user didn't name");
     assert_eq!(result(&out[1])["status"], "waiting_for_user");
-    f.core.shutdown();
-}
-
-/// Root answers every note and the chat answers every message with another note.
-#[tokio::test]
-async fn the_reply_limit_ends_a_ping_pong() {
-    let f = fixture().await;
-    let chat = f.chat(&f.web, "hello").await;
-    f.root("What is going on?", json!([])).await;
-    f.on_note(json!([["message_chat", {"chatId": "$chat", "text": "note question and now?"}]]));
-    f.say(&chat, "note question what next?").await;
-    let refused = || f.note_results().iter().filter(|r| r.to_string().contains("as often as allowed")).count();
-    wait("a limit", || refused() > 0 || f.core.root_held().unwrap() > 0).await;
-    tokio::time::sleep(Duration::from_secs(5)).await;
-    let (wakes, replies) = f.counters(&chat);
-    let got = f.prompts(&chat).iter().filter(|p| p.starts_with(FROM_ROOT)).count();
-    println!("ping-pong ended: wakes={wakes} replies={replies} refused={} held={}", refused(), f.core.root_held().unwrap());
-    assert_eq!((replies, got), (2, 2), "Root's own replies are bounded");
-    // The other limit played no part.
-    assert!(wakes < 5, "wakes={wakes}");
-    assert_eq!(f.core.root_held().unwrap(), 0);
     f.core.shutdown();
 }
 
@@ -531,10 +338,9 @@ async fn the_wake_limit_holds_notes_back() {
     f.root("What is going on?", json!([])).await;
     f.say(&chat, "spam").await;
     tokio::time::sleep(Duration::from_secs(4)).await;
-    let (wakes, replies) = f.counters(&chat);
-    let turns = f.note_turns().len();
-    println!("spam ended: wakes={wakes} replies={replies} turns={turns} held={}", f.core.root_held().unwrap());
-    assert_eq!((wakes, turns, replies), (5, 5, 0), "wakes are bounded, without any reply");
+    let (wakes, turns) = (f.wakes(&chat), f.note_turns().len());
+    println!("spam ended: wakes={wakes} turns={turns} held={}", f.core.root_held().unwrap());
+    assert_eq!((wakes, turns), (5, 5), "wakes are bounded");
     assert!(f.core.root_held().unwrap() > 0);
     assert!(f.log.lock().iter().any(|e| matches!(e, Event::RootStatus { held } if *held > 0)), "the user is told");
 

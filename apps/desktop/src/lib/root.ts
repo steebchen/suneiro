@@ -29,7 +29,7 @@ export function chatNotes(text: string): RootNote[] | null {
 export const isAutomatic = (text: string) => text.startsWith(FROM_CHATS) || text.startsWith(FROM_ROOT);
 
 /** What a confirmation card asks (the question schema's `x-suneiro-root`). */
-export type RootRequest = { verb: string; reason: string; project: string; chat: string; text: string; external: string[]; chatId: string | null; workspaceId: string | null };
+export type RootRequest = { verb: string; reason: string; project: string; chat: string; /** What the chat asked, for an answer. */ question: string; text: string; chatId: string | null; workspaceId: string | null };
 
 export type RootStep = {
   tool: string;
@@ -60,6 +60,9 @@ export function rootStep(call: ToolCall): RootStep | null {
   const step = (label: string, tone: RootStep["tone"], detail: string | null = null): RootStep => ({ tool, label, chat, detail, tone });
   if (call.status === "failed" || (out === null && raw && call.status === "completed")) return step(FAILED[tool] ?? "That didn't work", "failed", raw || null);
   if (out?.status === "waiting_for_user") return step("Held for your OK, not done yet", "ask", out.why ?? null);
+  // Half done or unconfirmed: never shown as done, and never as if nothing happened.
+  if (out?.executed === "partial") return step("Chat created, but it didn't get its message", "failed", out.problem ?? null);
+  if (out?.executed === "unknown") return step("Not confirmed, check the chat", "failed", out.problem ?? null);
   if (out?.done) return step(DONE[out.done] ?? out.done, "done", typeof sent === "string" ? sent : null);
   const count = (n: unknown, one: string) => (typeof n === "number" ? ` (${n} ${one}${n === 1 ? "" : "s"})` : "");
   switch (tool) {

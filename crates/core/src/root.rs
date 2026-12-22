@@ -19,7 +19,7 @@ use crate::{
     store::{now, Repo, Session, Workspace},
     Core, Event, Store,
 };
-use policy::{decide, external, Action, Decision, Origin};
+use policy::{decide, scope, Action, Decision, Name, Origin};
 pub use tools::definitions;
 
 pub(crate) fn instructions() -> &'static str {
@@ -38,10 +38,8 @@ pub const FROM_CHATS: &str = "[Notes from chats]";
 /// host writes it: chats can't use this kind.
 const RESULT: &str = "result";
 
-/// Since the user last wrote: how often one chat (all chats) may wake Root, and
-/// how often Root may answer one chat (all chats) on its own.
+/// How often one chat (all chats) may wake Root since the user last wrote.
 const WAKES: (i64, i64) = (5, 20);
-const REPLIES: (i64, i64) = (2, 6);
 const MAX_NOTE: usize = 2000;
 const MAX_HELD: i64 = 20;
 const MAX_CARDS: usize = 5;
@@ -53,7 +51,8 @@ CREATE TABLE IF NOT EXISTS root_notes (
  text TEXT NOT NULL, created_at INTEGER NOT NULL, delivered INTEGER NOT NULL DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS root_follow (session_id TEXT PRIMARY KEY, since INTEGER NOT NULL);
-CREATE TABLE IF NOT EXISTS root_counters (session_id TEXT PRIMARY KEY, wakes INTEGER NOT NULL DEFAULT 0, replies INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS root_counters (session_id TEXT PRIMARY KEY, wakes INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS root_cards (request_id TEXT PRIMARY KEY, running INTEGER NOT NULL DEFAULT 0, fact TEXT NOT NULL);
 "#;
 
 /// A question or permission request a chat is waiting on.
@@ -62,6 +61,7 @@ struct Ask {
     kind: &'static str,
     message: String,
     schema: Value,
+    at: i64,
 }
 
 /// Something Root wants to do.
@@ -142,11 +142,11 @@ pub(crate) fn observe(store: &Store, event: &Event) {
                 }
             }
             Event::Question { session_id, request_id, message, schema, .. } if !is_root(session_id) => {
-                store.root_ask(session_id, request_id, Ask { kind: "question", message: message.clone(), schema: schema.clone() })?;
+                store.root_ask(session_id, request_id, Ask { kind: "question", message: message.clone(), schema: schema.clone(), at: now() })?;
             }
             Event::PermissionRequest { session_id, request_id, tool_call, .. } if !is_root(session_id) => {
                 let title = tool_call["title"].as_str().unwrap_or("a tool");
-                store.root_ask(session_id, request_id, Ask { kind: "permission", message: title.into(), schema: Value::Null })?;
+                store.root_ask(session_id, request_id, Ask { kind: "permission", message: title.into(), schema: Value::Null, at: now() })?;
             }
             Event::QuestionResolved { session_id, request_id } | Event::PermissionResolved { session_id, request_id } => {
                 state.asks.lock().remove(&(session_id.clone(), request_id.clone()));
@@ -264,27 +264,42 @@ impl Store {
         Ok(())
     }
 
-    /// (this chat, all chats) for a counter column.
-    fn root_count(&self, column: &str, session_id: &str) -> Result<(i64, i64)> {
+    /// How often this chat, and all chats, woke Root since the user last wrote.
+    fn root_wakes(&self, session_id: &str) -> Result<(i64, i64)> {
         Ok(self.conn.lock().query_row(
-            &format!("SELECT COALESCE(SUM(CASE WHEN session_id=?1 THEN {column} END),0), COALESCE(SUM({column}),0) FROM root_counters"),
+            "SELECT COALESCE(SUM(CASE WHEN session_id=?1 THEN wakes END),0), COALESCE(SUM(wakes),0) FROM root_counters",
             [session_id],
             |r| Ok((r.get(0)?, r.get(1)?)),
         )?)
     }
 
-    /// Whether Root may still answer this chat without hearing from the user.
-    fn root_may_reply(&self, session_id: &str) -> Result<bool> {
-        let (own, total) = self.root_count("replies", session_id)?;
-        Ok(own < REPLIES.0 && total < REPLIES.1)
+    fn root_woke(&self, session_id: &str) -> Result<()> {
+        self.conn.lock().execute("INSERT INTO root_counters VALUES (?1,1) ON CONFLICT(session_id) DO UPDATE SET wakes=wakes+1", [session_id])?;
+        Ok(())
     }
 
-    fn root_bump(&self, column: &str, session_id: &str) -> Result<()> {
-        self.conn.lock().execute(
-            &format!("INSERT INTO root_counters (session_id,{column}) VALUES (?1,1) ON CONFLICT(session_id) DO UPDATE SET {column}={column}+1"),
-            [session_id],
-        )?;
+    /// Remember an open card, so that a restart can't lose it silently.
+    fn root_card(&self, request_id: &str, fact: &Value) -> Result<()> {
+        self.conn.lock().execute("INSERT INTO root_cards (request_id,fact) VALUES (?1,?2)", params![request_id, fact.to_string()])?;
         Ok(())
+    }
+
+    fn root_card_running(&self, request_id: &str) -> Result<()> {
+        self.conn.lock().execute("UPDATE root_cards SET running=1 WHERE request_id=?1", [request_id])?;
+        Ok(())
+    }
+
+    fn root_card_done(&self, request_id: &str) -> Result<()> {
+        self.conn.lock().execute("DELETE FROM root_cards WHERE request_id=?1", [request_id])?;
+        Ok(())
+    }
+
+    /// Cards left over from an earlier run, as (id, was being carried out, fact).
+    fn root_left_cards(&self) -> Result<Vec<(String, bool, String)>> {
+        let conn = self.conn.lock();
+        let mut stmt = conn.prepare("SELECT request_id,running,fact FROM root_cards ORDER BY rowid")?;
+        let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
     /// Undelivered notes as (id, chat, kind, text): those that may wake Root now, and how many must wait.
@@ -298,7 +313,7 @@ impl Store {
         };
         let (mut due, mut held) = (Vec::new(), 0);
         for note in all {
-            let (own, total) = self.root_count("wakes", &note.1)?;
+            let (own, total) = self.root_wakes(&note.1)?;
             if own >= WAKES.0 || total >= WAKES.1 {
                 held += 1;
             } else if due.len() < BATCH {
@@ -318,7 +333,7 @@ impl Store {
             .filter(|t| !t.starts_with(FROM_CHATS))
             .map(String::from)
             .collect();
-        if let Some(Origin::User(text)) = &*self.root.origin.lock() {
+        if let Some(Origin::User { text, .. }) = &*self.root.origin.lock() {
             words.push(text.clone());
         }
         let skip = words.len().saturating_sub(20);
@@ -384,6 +399,9 @@ impl Core {
 
     /// Deliver notes from chats to Root while the app runs. Must be called once, inside a tokio runtime.
     pub fn start_root(self: &Arc<Self>) {
+        if let Err(e) = self.root_expire_cards() {
+            log::warn!("root cards: {e:#}");
+        }
         let weak = Arc::downgrade(self);
         tokio::spawn(async move {
             loop {
@@ -397,6 +415,34 @@ impl Core {
                     log::warn!("root wake: {e:#}");
                 }
             }
+        });
+    }
+
+    /// Cards don't survive a restart. Root and the user learn what became of them.
+    fn root_expire_cards(&self) -> Result<()> {
+        for (id, running, fact) in self.store.root_left_cards()? {
+            let mut fact: Value = serde_json::from_str(&fact)?;
+            let (kind, executed, text) = if running {
+                ("unknown", json!("unknown"), "Suneiro closed while it was doing this. It may or may not have happened; check the chat.")
+            } else {
+                ("expired", json!(false), "Suneiro closed before the user decided. Nothing was done; ask again if it is still wanted.")
+            };
+            fact["kind"] = json!(kind);
+            fact["executed"] = executed;
+            fact["result"] = json!(text);
+            self.store.root_result(&id, &fact)?;
+            self.store.root_card_done(&id)?;
+            self.root_row(&id, fact["tool"].as_str().unwrap_or(""), &Value::Null, false, text);
+        }
+        Ok(())
+    }
+
+    /// What became of a held action, as a row in Root's transcript.
+    fn root_row(&self, request_id: &str, tool: &str, args: &Value, ok: bool, text: &str) {
+        self.emitter.emit(Event::SessionUpdate {
+            session_id: ROOT_ID.into(),
+            update: json!({"sessionUpdate": "tool_call", "toolCallId": request_id, "title": format!("mcp__{MCP_SERVER}__{tool}"), "status": if ok { "completed" } else { "failed" },
+                "rawInput": args, "content": [{"type": "content", "content": {"type": "text", "text": text}}]}),
         });
     }
 
@@ -417,8 +463,11 @@ impl Core {
         }
         let mut chats = Vec::new();
         let mut notes: Vec<Value> = results.iter().map(|(_, fact)| serde_json::from_str(fact)).collect::<serde_json::Result<_>>()?;
+        // Only these projects are open to this turn.
+        let mut projects: Vec<String> = notes.iter().filter_map(|n| n["projectId"].as_str().map(String::from)).collect();
         for (_, id, kind, text) in &due {
             let Ok((repo, ws, session)) = self.root_target(id) else { continue };
+            projects.push(repo.id.clone());
             notes.push(json!({"chatId": id, "workspaceId": ws.id, "project": repo.name, "title": title(&ws, &session), "kind": kind, "text": text}));
             if !chats.contains(id) {
                 chats.push(id.clone());
@@ -428,14 +477,14 @@ impl Core {
         if notes.is_empty() {
             return self.store.root_delivered(&ids);
         }
-        let before = self.store.root.origin.lock().replace(Origin::Notes(chats.clone()));
+        let before = self.store.root.origin.lock().replace(Origin::Notes { projects });
         let text = format!("{FROM_CHATS}\n{}\n\n{}", Value::from(notes), tools::NOTES_FOOTER);
         if let Err(e) = self.agents.prompt_brief(ROOT_ID, text) {
             *self.store.root.origin.lock() = before;
             return Err(e);
         }
         for id in &chats {
-            self.store.root_bump("wakes", id)?;
+            self.store.root_woke(id)?;
         }
         self.store.root_delivered(&ids)
     }
@@ -452,7 +501,7 @@ impl Core {
             self.agents.note_session(ROOT_ID, &format!("Result of an action you requested, from Suneiro, not from the user: {fact}"))?;
             self.store.root_delivered(&[id])?;
         }
-        let before = self.store.root.origin.lock().replace(Origin::User(text.clone()));
+        let before = self.store.root.origin.lock().replace(Origin::User { text: text.clone(), at: now(), spent: false });
         if let Err(e) = self.agents.prompt_with(ROOT_ID, text, images) {
             *self.store.root.origin.lock() = before;
             return Err(e);
@@ -468,7 +517,7 @@ impl Core {
             return Ok("sent".into());
         }
         let _gate = self.store.root.gate.lock().await;
-        let before = self.store.root.origin.lock().replace(Origin::User(text.clone()));
+        let before = self.store.root.origin.lock().replace(Origin::User { text: text.clone(), at: now(), spent: false });
         match self.agents.steer_with(ROOT_ID, text, images).await {
             Ok(how) => {
                 self.root_heard_user()?;
@@ -509,6 +558,7 @@ impl Core {
             "search_chats" => self.root_search(args),
             "follow_chat" => {
                 let (repo, ws, session) = self.root_target(field(args, "chatId")?)?;
+                self.root_readable(&repo)?;
                 let follow = args["follow"].as_bool().unwrap_or(true);
                 self.store.root_follow(&session.id, follow)?;
                 Ok(outcome(if follow { "following" } else { "not following" }, &repo, &ws, &session))
@@ -544,46 +594,89 @@ impl Core {
         Ok(Act { tool: tool.into(), args: args.clone(), repo, chat, text })
     }
 
+    /// Names the user can call a project (when starting) or an open chat, each with its id.
+    /// A project's name stands for its chat only while it has exactly one; otherwise it
+    /// stands for nothing a command can target, and still keeps a chat with that title from taking it.
+    fn root_names(&self, starting: bool) -> Result<Vec<Name>> {
+        let mut out = Vec::new();
+        let mut add = |name: &str, id: &str| out.push(Name { name: name.into(), id: id.into() });
+        let workspaces = self.store.workspaces()?;
+        for repo in self.store.repos()? {
+            let mut id = repo.id.clone();
+            if !starting {
+                let mut chats = Vec::new();
+                for ws in workspaces.iter().filter(|w| w.repo_id == repo.id) {
+                    for session in self.store.sessions(&ws.id)? {
+                        add(&title(ws, &session), &session.id);
+                        chats.push(session.id);
+                    }
+                }
+                id = if chats.len() == 1 { chats.remove(0) } else { format!("project:{}", repo.id) };
+            }
+            add(&repo.name, &id);
+            if let Some((_, short)) = repo.name.rsplit_once('/') {
+                add(short, &id);
+            }
+        }
+        Ok(out)
+    }
+
     /// Run the action, or put it in front of the user.
     async fn root_judge(self: &Arc<Self>, act: Act) -> Result<Value> {
-        let origin = self.store.root.origin.lock().clone().ok_or_else(|| anyhow!("no Root turn is running"))?;
-        let chat_id = act.chat.as_ref().map(|(_, s)| s.id.clone());
-        let chat_title = act.chat.as_ref().map(|(w, s)| title(w, s)).unwrap_or_default();
-        let from_note_chat = matches!((&origin, &chat_id), (Origin::Notes(chats), Some(id)) if chats.contains(id));
-        let cloud = act.chat.is_none() && act.args["where"] == "cloud";
-        let decision = decide(
-            &origin,
-            &Action {
-                tool: &act.tool,
-                project: &act.repo.name,
-                chat: &chat_title,
-                text: &act.text,
-                quote: act.args["userQuote"].as_str().unwrap_or(""),
-                answers: &leaves(&act.args["answers"]),
-                only_project: self.store.repos()?.len() == 1,
-                from_note_chat,
-                cloud,
-            },
-            &self.store.root_user_words()?,
-        );
+        let answering = act.tool == "answer_question";
+        let cloud = act.chat.as_ref().map(|(w, _)| w.is_cloud()).unwrap_or(act.args["where"] == "cloud");
+        let values = leaves(&act.args["answers"]);
+        let mut asked: Option<Ask> = None;
+        let mut one_question = values.len() == 1;
+        if let (true, Some((_, session))) = (answering, &act.chat) {
+            let request_id = field(&act.args, "requestId")?;
+            let asks = self.store.root.asks.lock();
+            let open: Vec<_> = asks.iter().filter(|((s, _), _)| *s == session.id).collect();
+            let ask = open.iter().find(|((_, id), _)| id == request_id).map(|(_, a)| (*a).clone());
+            let ask = ask.ok_or_else(|| anyhow!("This question is no longer open."))?;
+            ensure!(ask.kind == "question", "This is a permission request. Only the user can approve it, in that chat.");
+            one_question &= open.len() == 1 && question_keys(&ask.schema).len() <= 1;
+            asked = Some(ask);
+        }
+        let names = self.root_names(act.tool == "start_chat")?;
+        let words = self.store.root_user_words()?;
+        let action = Action {
+            tool: &act.tool,
+            target: act.chat.as_ref().map(|(_, s)| &s.id).unwrap_or(&act.repo.id),
+            text: if answering { values.first().map(String::as_str).unwrap_or("") } else { &act.text },
+            quote: act.args["userQuote"].as_str().unwrap_or(""),
+            asked_at: asked.as_ref().map(|a| a.at).unwrap_or_default(),
+            one_question,
+            cloud,
+        };
+        let decision = {
+            // One lock for deciding and spending, so parallel calls can't both use the message.
+            let mut origin = self.store.root.origin.lock();
+            let origin = origin.as_mut().ok_or_else(|| anyhow!("no Root turn is running"))?;
+            let decision = decide(origin, &action, &names, &words);
+            if let (Decision::Allow, Origin::User { spent, .. }) = (&decision, origin) {
+                *spent = true;
+            }
+            decision
+        };
         match decision {
             Decision::Refuse(reason) => bail!("{reason}"),
-            Decision::Allow => {
-                if let (Origin::Notes(_), Some(id)) = (&origin, &chat_id) {
-                    ensure!(
-                        self.store.root_may_reply(id)?,
-                        "You already replied to chats on your own as often as allowed. Tell the user what is open instead; it continues when they write to you."
-                    );
-                    self.store.root_bump("replies", id)?;
-                }
-                self.root_run(&act).await
-            }
+            Decision::Allow => self.root_run(&act).await,
             Decision::Confirm(reason) => {
                 let id = uuid::Uuid::new_v4().to_string();
-                // The answers themselves, not the JSON around them.
-                let shown = if act.tool == "answer_question" { leaves(&act.args["answers"]).join("\n") } else { act.text.clone() };
+                let (chat_id, workspace_id) = act.chat.as_ref().map(|(w, s)| (s.id.clone(), w.id.clone())).unzip();
+                let chat_title = act.chat.as_ref().map(|(w, s)| title(w, s)).unwrap_or_default();
+                // The question and the answers themselves, not the JSON around them.
+                let (question, shown) = match &asked {
+                    Some(ask) => question_and_answer(ask, &act.args["answers"]),
+                    None => (String::new(), act.text.clone()),
+                };
                 let mut cards = self.store.root.cards.lock();
                 ensure!(cards.len() < MAX_CARDS, "The user already has {MAX_CARDS} of your requests open. Wait for their answers.");
+                self.store.root_card(
+                    &id,
+                    &json!({"from": "Suneiro", "requestId": id, "tool": act.tool, "projectId": act.repo.id, "project": act.repo.name, "title": chat_title, "chatId": chat_id}),
+                )?;
                 cards.insert(id.clone(), act.clone());
                 drop(cards);
                 let verb = match act.tool.as_str() {
@@ -602,8 +695,8 @@ impl Core {
                         "required": ["decision"],
                         "properties": {"decision": {"type": "string", "oneOf": [{"const": "allow", "title": "Allow"}, {"const": "deny", "title": "Don't allow"}]}},
                         "x-suneiro-root": {
-                            "verb": verb, "reason": reason, "project": act.repo.name, "chat": chat_title, "text": shown,
-                            "external": external(&act.text), "chatId": chat_id, "workspaceId": act.chat.as_ref().map(|(w, _)| &w.id),
+                            "verb": verb, "reason": reason, "project": act.repo.name, "chat": chat_title, "question": question, "text": shown,
+                            "chatId": chat_id, "workspaceId": workspace_id,
                         }
                     }),
                     tool_call_id: None,
@@ -611,7 +704,7 @@ impl Core {
                 });
                 Ok(json!({
                     "status": "waiting_for_user", "held": true, "executed": false, "requestId": id, "why": reason,
-                    "project": act.repo.name, "title": chat_title, "chatId": chat_id, "workspaceId": act.chat.as_ref().map(|(w, _)| &w.id),
+                    "project": act.repo.name, "title": chat_title, "chatId": chat_id, "workspaceId": workspace_id,
                     "next": "Nothing was sent or changed. It is held until the user clicks Allow on the card in this Root chat. Say that it waits for their click. You get the result as a note from Suneiro after the click; don't call the tool again.",
                 }))
             }
@@ -623,28 +716,37 @@ impl Core {
         let act = self.store.root.cards.lock().remove(request_id).ok_or_else(|| anyhow!("this request is no longer open"))?;
         self.emitter.emit(Event::QuestionResolved { session_id: ROOT_ID.into(), request_id: request_id.into() });
         let allowed = response["action"] == "accept" && response["content"]["decision"] == "allow";
-        let result = if allowed { self.root_run(&act).await } else { Err(anyhow!("The user did not allow this.")) };
-        let (status, text) = match &result {
-            Ok(value) => ("completed", value.to_string()),
-            Err(e) => ("failed", format!("{e:#}")),
+        let result = if allowed {
+            self.store.root_card_running(request_id)?;
+            self.root_run(&act).await
+        } else {
+            Err(anyhow!("The user did not allow this."))
         };
-        self.emitter.emit(Event::SessionUpdate {
-            session_id: ROOT_ID.into(),
-            update: json!({"sessionUpdate": "tool_call", "toolCallId": request_id, "title": format!("mcp__{MCP_SERVER}__{}", act.tool), "status": status,
-                "rawInput": act.args, "content": [{"type": "content", "content": {"type": "text", "text": text}}]}),
-        });
+        // Err means nothing happened. A half-finished or uncertain action says so in `executed`.
+        let (executed, text) = match &result {
+            Ok(value) => (value["executed"].clone(), value.to_string()),
+            Err(e) => (json!(false), format!("{e:#}")),
+        };
+        self.root_row(request_id, &act.tool, &act.args, result.is_ok(), &text);
         let target = result.as_ref().ok();
         let of = |key: &str, held: Option<String>| target.map(|v| v[key].clone()).unwrap_or_else(|| json!(held));
+        let kind = match &executed {
+            _ if !allowed => "declined",
+            Value::Bool(true) => "allowed",
+            Value::String(partial) => partial.as_str(),
+            _ => "failed",
+        };
         self.store.root_result(
             request_id,
             &json!({
-                "from": "Suneiro", "kind": if !allowed { "declined" } else if result.is_ok() { "allowed" } else { "failed" },
-                "executed": result.is_ok(), "requestId": request_id, "tool": act.tool, "project": act.repo.name,
+                "from": "Suneiro", "kind": kind, "executed": executed, "requestId": request_id, "tool": act.tool,
+                "projectId": act.repo.id, "project": act.repo.name,
                 "title": of("title", act.chat.as_ref().map(|(w, s)| title(w, s))),
                 "chatId": of("chatId", act.chat.as_ref().map(|(_, s)| s.id.clone())),
-                "result": target.map(|v| v["done"].clone()).unwrap_or_else(|| json!(clip(&text, 500))),
+                "result": target.map(|v| if v["done"].is_null() { v["problem"].clone() } else { v["done"].clone() }).unwrap_or_else(|| json!(clip(&text, 500))),
             }),
         )?;
+        self.store.root_card_done(request_id)?;
         self.root_heard_user()?;
         if allowed {
             result.map(|_| ())
@@ -653,8 +755,10 @@ impl Core {
         }
     }
 
+    /// Do it. An error means nothing happened; anything less certain is an Ok value that says so.
     async fn root_run(self: &Arc<Self>, act: &Act) -> Result<Value> {
         let Some((ws, session)) = &act.chat else { return self.root_start(act).await };
+        let unsure = |e: anyhow::Error| Ok(unfinished("unknown", &e, &act.repo, ws, Some(session)));
         let done = match act.tool.as_str() {
             "message_chat" => {
                 self.store.root_follow(&session.id, true)?;
@@ -666,9 +770,11 @@ impl Core {
                         ws.is_cloud() || self.agents.can_steer(&session.id),
                         "This chat is busy and its agent can't take messages mid-turn. You'll get a note when it finishes; send it then."
                     );
-                    self.steer(&session.id, text, vec![]).await?;
-                } else {
-                    self.send_prompt(&session.id, text, vec![]).await?;
+                    if let Err(e) = self.steer(&session.id, text, vec![]).await {
+                        return unsure(e);
+                    }
+                } else if let Err(e) = self.send_prompt(&session.id, text, vec![]).await {
+                    return if self.root_unconfirmed(ws) { unsure(e) } else { Err(e) };
                 }
                 "message sent"
             }
@@ -676,7 +782,9 @@ impl Core {
                 // A Cloud chat may run without this Mac knowing; the server decides there.
                 let local = !ws.is_cloud();
                 ensure!(!local || self.agents.is_running(&session.id), "This chat isn't running, so there is nothing to stop.");
-                self.cancel_prompt(&session.id).await?;
+                if let Err(e) = self.cancel_prompt(&session.id).await {
+                    return unsure(e);
+                }
                 // Killing an agent that ignores the stop takes a moment to show.
                 for _ in 0..40 {
                     if !local || !self.agents.is_running(&session.id) {
@@ -696,10 +804,13 @@ impl Core {
                 }
                 self.store.root_follow(&session.id, true)?;
                 let response = json!({"action": "accept", "content": act.args["answers"]});
-                if ws.is_cloud() {
-                    self.cloud.answer_question(&session.id, request_id, response).await?;
+                let sent = if ws.is_cloud() {
+                    self.cloud.answer_question(&session.id, request_id, response).await
                 } else {
-                    self.agents.answer_question(&session.id, request_id, response).await?;
+                    self.agents.answer_question(&session.id, request_id, response).await
+                };
+                if let Err(e) = sent {
+                    return unsure(e);
                 }
                 "answered"
             }
@@ -708,11 +819,18 @@ impl Core {
         Ok(outcome(done, &act.repo, ws, session))
     }
 
+    /// Suneiro Cloud never confirmed the last prompt, so it may have arrived.
+    fn root_unconfirmed(&self, ws: &Workspace) -> bool {
+        ws.is_cloud() && self.cloud.unconfirmed(&ws.id).unwrap_or(true)
+    }
+
     async fn root_start(self: &Arc<Self>, act: &Act) -> Result<Value> {
+        // Checked first, so that a full or paused project doesn't end up with an empty chat.
+        self.agents.admissions.check(&self.store, &act.repo.id).context("nothing was created")?;
         let (ws, session) = if act.args["where"] == "cloud" {
             let ws = self.create_cloud_workspace(&act.repo.id, None, None).await?;
-            let session = self.store.sessions(&ws.id)?.into_iter().next().context("the cloud task has no chat")?;
-            (ws, session)
+            let session = self.store.sessions(&ws.id)?.into_iter().next();
+            (ws, session.context("the cloud task has no chat"))
         } else {
             let settings = self.settings();
             let (agent, model, effort) = match settings.loadout.first() {
@@ -722,15 +840,24 @@ impl Core {
             self.agents.def(&agent)?;
             let ws = self.create_workspace(&act.repo.id).await?;
             self.emitter.emit(Event::WorkspaceAdded { workspace: ws.clone() });
-            let session = self.create_session(&ws.id, &agent, model, effort)?;
+            let session = self.create_session(&ws.id, &agent, model, effort);
             (ws, session)
         };
-        self.store.root_follow(&session.id, true)?;
-        self.send_prompt(&session.id, from_root(&act.text), vec![])
-            .await
-            .with_context(|| format!("the chat was created ({}) but its first message could not be sent", session.id))?;
-        let ws = self.store.workspace(&ws.id)?;
-        let session = self.store.session(&session.id)?;
+        // From here on something exists, whatever happens.
+        let session = match session {
+            Ok(session) => session,
+            Err(e) => return Ok(unfinished("partial", &e, &act.repo, &ws, None)),
+        };
+        let sent = match self.store.root_follow(&session.id, true) {
+            Ok(()) => self.send_prompt(&session.id, from_root(&act.text), vec![]).await,
+            Err(e) => Err(e),
+        };
+        if let Err(e) = sent {
+            let kind = if self.root_unconfirmed(&ws) { "unknown" } else { "partial" };
+            return Ok(unfinished(kind, &e, &act.repo, &ws, Some(&session)));
+        }
+        let ws = self.store.workspace(&ws.id).unwrap_or(ws);
+        let session = self.store.session(&session.id).unwrap_or(session);
         Ok(outcome("started", &act.repo, &ws, &session))
     }
 
@@ -770,25 +897,61 @@ impl Core {
         Ok(events.split_off(skip))
     }
 
+    /// Projects this turn may read: what the user's message is about, or where the notes came from.
+    fn root_scope(&self) -> Result<Vec<String>> {
+        let origin = self.store.root.origin.lock().clone();
+        Ok(match origin {
+            Some(Origin::User { text, .. }) => scope(&text, &self.root_names(true)?),
+            Some(Origin::Notes { projects }) => projects,
+            None => vec![],
+        })
+    }
+
+    fn root_readable(&self, repo: &Repo) -> Result<()> {
+        if self.root_scope()?.contains(&repo.id) {
+            return Ok(());
+        }
+        let notes = matches!(&*self.store.root.origin.lock(), Some(Origin::Notes { .. }));
+        bail!(
+            "You can't read {} in this turn: {}",
+            repo.name,
+            if notes { "it was started by a note from another project. If the user needs this, ask them." } else { "the user's message isn't about it. If you need it, ask them to name it." }
+        )
+    }
+
     fn root_projects(&self) -> Result<Value> {
+        // Every name helps to start a chat; a note turn gets only its own projects.
+        let notes = matches!(&*self.store.root.origin.lock(), Some(Origin::Notes { .. }));
+        let scope = self.root_scope()?;
         let workspaces = self.store.workspaces()?;
         let projects: Vec<Value> = self
             .store
             .repos()?
             .into_iter()
-            .map(|r| json!({"projectId": r.id, "name": r.name, "path": r.path, "openChats": workspaces.iter().filter(|w| w.repo_id == r.id).count()}))
+            .filter(|r| !notes || scope.contains(&r.id))
+            .map(|r| json!({"projectId": r.id, "name": r.name, "path": r.path, "readable": scope.contains(&r.id), "openChats": workspaces.iter().filter(|w| w.repo_id == r.id).count()}))
             .collect();
         Ok(json!({"now": local_time(now()), "projects": projects}))
     }
 
+    /// The readable projects, or just the one asked for.
+    fn root_repos(&self, args: &Value) -> Result<HashMap<String, Repo>> {
+        let scope = self.root_scope()?;
+        let mut repos: HashMap<String, Repo> = self.store.repos()?.into_iter().map(|r| (r.id.clone(), r)).collect();
+        if let Some(id) = args["projectId"].as_str() {
+            self.root_readable(repos.get(id).ok_or_else(|| anyhow!("unknown project; use list_projects"))?)?;
+            repos.retain(|key, _| key == id);
+        }
+        repos.retain(|key, _| scope.contains(key));
+        Ok(repos)
+    }
+
     fn root_list(&self, args: &Value) -> Result<Value> {
-        let repos: HashMap<String, Repo> = self.store.repos()?.into_iter().map(|r| (r.id.clone(), r)).collect();
+        let repos = self.root_repos(args)?;
+        let only: Vec<&String> = repos.values().map(|r| &r.name).collect();
         let mut chats = Vec::new();
         for ws in self.store.workspaces()? {
             let Some(repo) = repos.get(&ws.repo_id) else { continue };
-            if args["projectId"].as_str().is_some_and(|id| id != repo.id) {
-                continue;
-            }
             for session in self.store.sessions(&ws.id)? {
                 let mut state = self.root_state(&session);
                 let seen = tools::digest(&self.root_events(&ws, &session, 300)?);
@@ -822,11 +985,12 @@ impl Core {
         chats.sort_by_key(|(updated, _)| -updated);
         let total = chats.len();
         let chats: Vec<Value> = chats.into_iter().take(60).map(|(_, v)| v).collect();
-        Ok(json!({"note": tools::DATA, "now": local_time(now()), "total": total, "chats": chats}))
+        Ok(json!({"note": tools::DATA, "now": local_time(now()), "projects": only, "total": total, "chats": chats}))
     }
 
     fn root_read(&self, args: &Value) -> Result<Value> {
         let (repo, ws, session) = self.root_target(field(args, "chatId")?)?;
+        self.root_readable(&repo)?;
         let limit = args["limit"].as_u64().unwrap_or(20).clamp(1, 60) as usize;
         let before = args["before"].as_u64().map(|n| n as usize);
         let messages = tools::messages(&if ws.is_cloud() { self.cloud.events(&session.id)? } else { self.store.events(&session.id)? });
@@ -843,10 +1007,7 @@ impl Core {
         let query = field(args, "query")?.trim().to_lowercase();
         ensure!(query.chars().count() >= 2, "query is too short");
         let mut hits = Vec::new();
-        for repo in self.store.repos()? {
-            if args["projectId"].as_str().is_some_and(|id| id != repo.id) {
-                continue;
-            }
+        for repo in self.root_repos(args)?.into_values() {
             for ws in self.store.all_workspaces()?.into_iter().filter(|w| w.repo_id == repo.id) {
                 for session in self.store.sessions(&ws.id)? {
                     let events = if ws.is_cloud() { self.cloud.events(&session.id).unwrap_or_default() } else { self.store.events_containing(&session.id, &query)? };
@@ -895,25 +1056,96 @@ fn title(ws: &Workspace, session: &Session) -> String {
 
 /// What an action did, with what the UI needs to link to the chat.
 fn outcome(done: &str, repo: &Repo, ws: &Workspace, session: &Session) -> Value {
-    json!({"done": done, "chatId": session.id, "workspaceId": ws.id, "project": repo.name, "title": title(ws, session)})
+    json!({"done": done, "executed": true, "chatId": session.id, "workspaceId": ws.id, "project": repo.name, "title": title(ws, session)})
+}
+
+/// An action that left something behind ("partial") or may have arrived ("unknown").
+fn unfinished(executed: &str, problem: &anyhow::Error, repo: &Repo, ws: &Workspace, session: Option<&Session>) -> Value {
+    let next = if executed == "partial" {
+        "The new chat exists, but it never got its message. Tell the user; don't start another one."
+    } else {
+        "It may or may not have arrived. Tell the user, and check the chat before trying again."
+    };
+    json!({
+        "executed": executed, "problem": clip(&format!("{problem:#}"), 500), "chatId": session.map(|s| &s.id), "workspaceId": ws.id,
+        "project": repo.name, "title": session.map(|s| title(ws, s)).unwrap_or_else(|| ws.name.clone()), "next": next,
+    })
+}
+
+/// The questions in a form, without the free-text fields that go with them
+/// (same rules as apps/desktop/src/lib/questions.ts).
+fn question_keys(schema: &Value) -> Vec<&String> {
+    let Some(fields) = schema["properties"].as_object() else { return vec![] };
+    fields
+        .iter()
+        .filter(|(key, field)| {
+            let custom = key.strip_suffix("_custom").is_some_and(|base| fields.contains_key(base));
+            !custom && field["_meta"]["codex"]["role"] != "user_note"
+        })
+        .map(|(key, _)| key)
+        .collect()
+}
+
+/// What the chat asked and what would be answered, as text for the card.
+fn question_and_answer(ask: &Ask, answers: &Value) -> (String, String) {
+    let keys = question_keys(&ask.schema);
+    let label = |key: &str| {
+        let field = &ask.schema["properties"][key];
+        // Codex puts the question in the title, Claude in the description.
+        let order = if field["_meta"]["codex"].is_object() { ["title", "description"] } else { ["description", "title"] };
+        order.iter().find_map(|k| field[*k].as_str()).filter(|s| !s.trim().is_empty()).unwrap_or(key).to_string()
+    };
+    let mut question: Vec<String> = Some(ask.message.trim().to_string()).filter(|m| !m.is_empty()).into_iter().collect();
+    for key in &keys {
+        let field = &ask.schema["properties"][key.as_str()];
+        // A lone question's text is the message itself; its title is only a short header.
+        let header = keys.len() == 1 && !question.is_empty() && field["description"].is_null() && !field["_meta"]["codex"].is_object();
+        let label = label(key);
+        if !header && label != **key && !question.contains(&label) {
+            question.push(label);
+        }
+    }
+    let answers = answers.as_object();
+    let many = answers.is_some_and(|a| a.len() > 1);
+    let lines: Vec<String> = answers
+        .into_iter()
+        .flatten()
+        .map(|(key, value)| {
+            let value = leaves(value).join(", ");
+            if many || !keys.contains(&key) { format!("{}: {value}", label(key)) } else { value }
+        })
+        .collect();
+    (question.join("\n"), lines.join("\n"))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    #[test]
+    fn a_card_shows_the_question_and_the_answer() {
+        let ask = |message: &str, properties: Value| Ask { kind: "question", message: message.into(), schema: json!({"properties": properties}), at: 0 };
+        let one = json!({"question_0": {"title": "Currency", "type": "string"}, "question_0_custom": {"title": "Other", "description": "Type your own answer"}});
+        let claude = ask("Which currency?", one);
+        assert_eq!(question_keys(&claude.schema), ["question_0"]);
+        assert_eq!(question_and_answer(&claude, &json!({"question_0": "EUR"})), ("Which currency?".into(), "EUR".into()));
+        let own = question_and_answer(&claude, &json!({"question_0_custom": "CHF"}));
+        assert_eq!(own.1, "Type your own answer: CHF");
+        let codex = |title: &str| json!({"title": title, "description": "Header", "_meta": {"codex": {}}});
+        let codex = ask("", json!({"a": codex("Which database?"), "b": codex("Drop the old tables?")}));
+        assert_eq!(
+            question_and_answer(&codex, &json!({"a": "Postgres", "b": "Yes"})),
+            ("Which database?\nDrop the old tables?".into(), "Which database?: Postgres\nDrop the old tables?: Yes".into())
+        );
+    }
+
     /// The limits per chat are covered end to end in tests/root_chat.rs.
     #[test]
     fn many_chats_together_are_limited_too() {
         let tmp = tempfile::tempdir().unwrap();
         let store = Store::open(&tmp.path().join("t.sqlite")).unwrap();
-        for i in 0..REPLIES.1 {
-            assert!(store.root_may_reply(&format!("c{i}")).unwrap());
-            store.root_bump("replies", &format!("c{i}")).unwrap();
-        }
-        assert!(!store.root_may_reply("another").unwrap());
         for i in 0..WAKES.1 {
-            store.root_bump("wakes", &format!("c{i}")).unwrap();
+            store.root_woke(&format!("c{i}")).unwrap();
         }
         store.root_note("another", "question", "hi", None).unwrap();
         let (due, held) = store.root_due().unwrap();

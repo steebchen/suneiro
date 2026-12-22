@@ -19,8 +19,8 @@ export function rootMock(emit: (...events: CoreEvent[]) => void) {
         if (/^start/i.test(text)) {
           emit({
             type: "question", sessionId: ROOT_ID, requestId: `card-${++n}`, message: "Root wants to start a chat in runner", toolCallId: null, autoResolveMs: null,
-            schema: { type: "object", properties: { decision: { type: "string", oneOf: [{ const: "allow", title: "Allow" }, { const: "deny", title: "Don't allow" }] } }, "x-suneiro-root": { verb: "start a chat", reason: "Your last message didn't name this project or chat.", project: "runner", chat: "", text: "Add a dark theme.", external: [], chatId: null, workspaceId: null } },
-          }, tool("start_chat", { prompt: "Add a dark theme." }, { status: "waiting_for_user", held: true, executed: false, why: "Your last message didn't name this project or chat." }), say("I need your OK for that; see the card below."), ...end());
+            schema: { type: "object", properties: { decision: { type: "string", oneOf: [{ const: "allow", title: "Allow" }, { const: "deny", title: "Don't allow" }] } }, "x-suneiro-root": { verb: "start a chat", reason: "Your last message isn't a clear command for exactly this.", project: "runner", chat: "", question: "", text: "Add a dark theme.", chatId: null, workspaceId: null } },
+          }, tool("start_chat", { prompt: "Add a dark theme." }, { status: "waiting_for_user", held: true, executed: false, why: "Your last message isn't a clear command for exactly this." }), say("I need your OK for that; see the card below."), ...end());
           return;
         }
         emit(tool("list_chats", {}, { total: 3, chats: [] }), say("**Nothing is blocked.** This is the browser preview, so Root only shows sample answers."), ...end());

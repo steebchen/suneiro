@@ -234,6 +234,10 @@ impl Cloud {
             });
         }
     }
+    /// The last prompt or task creation was never confirmed or rejected by the server.
+    pub(crate) fn unconfirmed(&self, workspace_id: &str) -> Result<bool> {
+        self.store.cloud_unconfirmed(workspace_id)
+    }
     pub fn is_running(&self, session_id: &str) -> bool {
         self.permits.lock().contains_key(session_id)
     }

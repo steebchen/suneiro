@@ -84,7 +84,7 @@ export function RootView() {
       )}
       {held > 0 && (
         <div className="border-b border-border bg-panel px-4 py-2 text-xs text-muted">
-          {held} note{held === 1 ? "" : "s"} from chats {held === 1 ? "is" : "are"} waiting. Root pauses after a few exchanges without you; write to it to continue.
+          {held} note{held === 1 ? "" : "s"} from chats {held === 1 ? "is" : "are"} waiting. Root pauses after a few notes without you; write to it to continue.
         </div>
       )}
       {session ? <Chat key={session.id} sessionId={session.id} workspaceId={ROOT_ID} /> : <div className="flex flex-1 items-center justify-center text-muted"><Loader2 size={14} className="animate-spin" /></div>}
@@ -110,7 +110,10 @@ export function RootEmpty() {
       <RootMark size={44} />
       <h2 className="mt-4 text-[17px] font-medium">{ROOT_TAGLINE}</h2>
       <p className="mt-1.5 leading-relaxed text-muted">
-        Ask what is going on, or say what to start. Root reads your chats, starts new ones and passes on your messages. It asks you before anything you didn't ask for.
+        Ask what is going on, or say what to start. A plain command like “Stop the billing chat” runs right away, one per message. Everything else, and all Suneiro Cloud work, waits for your OK.
+      </p>
+      <p className="mt-2 text-xs leading-relaxed text-muted">
+        Root runs on your Claude account, so the chats it reads go to Anthropic, also those from Codex, OpenCode and Suneiro Cloud.
       </p>
       <div className="mt-5 flex flex-wrap justify-center gap-2">
         {ideas.map(([label, run]) => (
@@ -207,9 +210,14 @@ export function RootRequestCard({ question, request }: { question: PendingQuesti
         {request.chatId && request.workspaceId && <OpenChat workspaceId={request.workspaceId} sessionId={request.chatId} title={request.chat || "chat"} project="" />}
       </div>
       <p className="mt-1 text-xs text-muted">{request.reason}</p>
+      {request.question && (
+        <div className="selectable mt-2 max-h-40 overflow-y-auto text-[12.5px] whitespace-pre-wrap">
+          <span className="text-muted">The chat asks: </span>{request.question}
+        </div>
+      )}
       {request.text && (
         // Plain text on purpose: formatting could hide part of what will be sent.
-        <div className="selectable mt-2 max-h-56 overflow-y-auto rounded-md border border-border bg-bg px-3 py-2 text-[12.5px] whitespace-pre-wrap">{request.text}</div>
+        <div aria-label={request.question ? "Answer" : "Text"} className="selectable mt-2 max-h-56 overflow-y-auto rounded-md border border-border bg-bg px-3 py-2 text-[12.5px] whitespace-pre-wrap">{request.text}</div>
       )}
       <div className="mt-3 flex gap-2">
         <button onClick={() => decide("allow")} className="flex items-center gap-1 rounded-md bg-accent px-3 py-1.5 text-xs font-medium text-accent-fg">

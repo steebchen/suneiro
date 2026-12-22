@@ -141,6 +141,24 @@ impl Admissions {
         if active.contains_key(session_id) {
             bail!("agent is still working");
         }
+        Self::allowed(store, repo_id, &active)?;
+        store.conn.lock().execute(
+            "INSERT INTO supervision_turns VALUES (?1,1) ON CONFLICT(session_id) DO UPDATE SET turn=turn+1",
+            [session_id],
+        )?;
+        active.insert(session_id.into(), repo_id.into());
+        Ok(Permit {
+            active: self.active.clone(),
+            session_id: session_id.into(),
+        })
+    }
+
+    /// Whether a new turn would be admitted now, without admitting one.
+    pub fn check(&self, store: &Store, repo_id: &str) -> Result<()> {
+        Self::allowed(store, repo_id, &self.active.lock())
+    }
+
+    fn allowed(store: &Store, repo_id: &str, active: &HashMap<String, String>) -> Result<()> {
         let controls = store.repo_controls(repo_id)?;
         if controls.paused {
             bail!("repository scheduling is paused");
@@ -159,15 +177,7 @@ impl Admissions {
                 bail!("observed spend stop threshold reached; change repository controls to continue (unknown costs may be missing)");
             }
         }
-        store.conn.lock().execute(
-            "INSERT INTO supervision_turns VALUES (?1,1) ON CONFLICT(session_id) DO UPDATE SET turn=turn+1",
-            [session_id],
-        )?;
-        active.insert(session_id.into(), repo_id.into());
-        Ok(Permit {
-            active: self.active.clone(),
-            session_id: session_id.into(),
-        })
+        Ok(())
     }
     /// Account for already-running server work without admitting another turn or
     /// rejecting observation because a repository was subsequently paused.
