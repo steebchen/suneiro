@@ -171,9 +171,10 @@ export function createRepositoryConsentMock(options: Options = {}) {
           : "unavailable",
       reason:
         options.enabled && nativeOwner
-          ? "Choose repositories in explicit browser consent; read does not authorize publishing."
-          : "An approved repository browser connection is not available for this account.",
+          ? "Suneiro Cloud needs access to this repository on GitHub."
+          : "Private repositories can't be connected on this service yet.",
       connectUrl: null,
+      repositoryUrl: "https://github.com/preview/selected",
       pendingConnection: pending(),
     }),
   };

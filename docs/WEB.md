@@ -64,8 +64,8 @@ These are served by Phantom exactly as for the desktop (`cloud/workspace.rs`,
   has `git:publish`. They always target the task's own `phantom/task-<id>`
   branch, and a PR result must be `https://github.com/<this repo>/pull/<n>`. The
   credential is a short-lived broker grant inside Phantom; the browser never sees it.
-- **Private repositories**: Settings → Cloud → *Connect selected repositories in
-  your browser* posts `/v1/repositories/connect` (signed-in account owner only;
+- **Private repositories**: Settings → Cloud → *Give access on GitHub in your
+  browser* posts `/v1/repositories/connect` (signed-in account owner only;
   tenant keys cannot), opens the broker's one-time consent page and polls its
   status; connected repositories then appear in capabilities. No GitHub token is
   ever stored in or readable from the browser. A private task starts from a

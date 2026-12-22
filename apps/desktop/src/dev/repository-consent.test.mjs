@@ -330,7 +330,7 @@ test(
 );
 function testDefaultRepositoryControls() {
   const html = renderToStaticMarkup(createElement(CloudRepositoryAccess));
-  assert.ok(!html.includes("Open repository consent in browser"));
+  assert.ok(!html.includes("Open browser to give access on GitHub"));
   assert.ok(!html.includes("Register public source"));
   assert.ok(html.includes("API keys cannot expand repository access"));
   const source = readFileSync(

@@ -94,8 +94,13 @@ impl Cloud {
                 );
             }
         }
+        // Offered for public registration only when the service doesn't already list it as private.
+        let public_url = authorized
+            .is_none()
+            .then(|| format!("https://{origin}"))
+            .filter(|url| ensure_public_url(url).is_ok());
         Ok(
-            json!({"provider":"github","available":broker_ready,"status":if broker_ready{"authorizationRequired"}else{"unavailable"},"reason":if broker_ready{"Choose selected repositories in the approved browser consent. Read access does not authorize publishing."}else{"An approved private-repository browser connection is not available from this service."},"connectUrl":null,"pendingConnection":pending}),
+            json!({"provider":"github","available":broker_ready,"status":if broker_ready{"authorizationRequired"}else{"unavailable"},"reason":if broker_ready{"Suneiro Cloud needs access to this repository on GitHub."}else{"Private repositories can't be connected on this service yet."},"connectUrl":null,"repositoryUrl":public_url,"pendingConnection":pending}),
         )
     }
     pub async fn connect_repository(&self, repo_id: &str) -> Result<String> {
