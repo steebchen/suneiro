@@ -124,12 +124,19 @@ pub struct AcpConnection {
 }
 
 impl AcpConnection {
-    pub fn spawn(
+    pub fn spawn(program: &str, args: &[String], cwd: &Path) -> Result<(Arc<Self>, mpsc::UnboundedReceiver<Incoming>)> {
+        Self::spawn_as(program, args, cwd, &Default::default())
+    }
+
+    /// Start the agent with one of the user's accounts.
+    pub fn spawn_as(
         program: &str,
         args: &[String],
         cwd: &Path,
+        account: &crate::accounts::AccountEnv,
     ) -> Result<(Arc<Self>, mpsc::UnboundedReceiver<Incoming>)> {
         let mut cmd = tokio_command(program);
+        account.apply(&mut cmd);
         cmd.args(args)
             .current_dir(cwd)
             .stdin(Stdio::piped())

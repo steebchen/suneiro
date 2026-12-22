@@ -7,6 +7,8 @@ import { api, type AgentStatus, type Settings as SettingsT } from "../lib/api";
 import { actions, useStore, toast } from "../lib/store";
 import { followTheme, xtermTheme } from "../lib/xtermTheme";
 import { AgentIcon } from "../lib/models";
+import { ACCOUNT_PROVIDERS, loadAccounts } from "../lib/accounts";
+import { AgentAccounts } from "./AgentAccounts";
 import { ModelSettings } from "./ModelSettings";
 import { RepoSettings } from "./RepoSettings";
 import { CloudSettings } from "./CloudSettings";
@@ -65,7 +67,7 @@ export function Settings() {
             </>
           ) : (<>
           <Section title="Suneiro Cloud"><CloudSettings /></Section>
-          <Section title="Agents on this Mac" description="For tasks on this Mac, Suneiro drives the agent CLIs you already use, with your existing subscriptions. Nothing is proxied or stored by Suneiro.">
+          <Section title="Agents on this Mac" description="For tasks on this Mac, Suneiro drives the agent CLIs you already use, with your existing subscriptions. The CLIs keep the logins themselves; Suneiro only remembers which accounts you added and their order.">
             <AgentSetup />
           </Section>
             <Section title="Default models">
@@ -165,12 +167,12 @@ export function Settings() {
 export function AgentSetup({ compact = false }: { compact?: boolean }) {
   const statuses = useStore((s) => s.agentStatus);
   const settings = useStore((s) => s.settings);
-  const [running, setRunning] = useState<{ agentId: string; title: string; command: string } | null>(null);
+  const [running, setRunning] = useState<{ agentId: string; title: string; command: string; shown?: string; onExit?: () => Promise<void> } | null>(null);
   const [checking, setChecking] = useState(false);
 
   const recheck = async () => {
     setChecking(true);
-    await actions.detectAgents();
+    await Promise.all([actions.detectAgents(), compact ? null : loadAccounts().catch((e) => toast(String(e)))]);
     setChecking(false);
   };
 
@@ -188,6 +190,9 @@ export function AgentSetup({ compact = false }: { compact?: boolean }) {
     if (on) void actions.ensureCatalogs();
   };
 
+  // Its logins are listed one by one below the card instead.
+  const hasAccounts = (a: AgentStatus) => !compact && a.installed && a.id in ACCOUNT_PROVIDERS;
+
   return (
     <div className="space-y-2">
       {statuses.map((a) => (
@@ -199,20 +204,23 @@ export function AgentSetup({ compact = false }: { compact?: boolean }) {
                 <span className="font-medium">{a.name}</span>
                 {a.version && <span className="text-xs text-faint">v{a.version}</span>}
               </div>
-              <StatusLine status={a} />
+              {!hasAccounts(a) && <StatusLine status={a} />}
             </div>
-            <AgentActions status={a} onRun={(title, command) => setRunning({ agentId: a.id, title, command })} />
+            {!hasAccounts(a) && <AgentActions status={a} onRun={(title, command) => setRunning({ agentId: a.id, title, command })} />}
             {!compact && (
               <>
                 <Toggle checked={settings.enabledAgents.includes(a.id)} onChange={(on) => toggle(a.id, on)} />
               </>
             )}
           </div>
+          {hasAccounts(a) && <AgentAccounts provider={a.id} onRun={(run) => setRunning({ agentId: a.id, ...run })} />}
           {running?.agentId === a.id && (
             <SetupTerminal
               key={running.command}
               title={running.title}
               command={running.command}
+              shown={running.shown}
+              onExit={running.onExit}
               onClose={() => {
                 setRunning(null);
                 void recheck();
@@ -270,9 +278,10 @@ function AgentActions({ status: a, onRun }: { status: AgentStatus; onRun: (title
 }
 
 /** Runs an install/login command in a real pty so interactive prompts and browser OAuth work. */
-function SetupTerminal({ title, command, onClose }: { title: string; command: string; onClose: () => void }) {
+function SetupTerminal({ title, command, shown = command, onExit, onClose }: { title: string; command: string; shown?: string; onExit?: () => Promise<void>; onClose: () => void }) {
   const ref = useRef<HTMLDivElement>(null);
   const [done, setDone] = useState(false);
+  const cancelled = useRef(false);
 
   useEffect(() => {
     const openLink = (_event: MouseEvent, uri: string) => {
@@ -295,15 +304,18 @@ function SetupTerminal({ title, command, onClose }: { title: string; command: st
     fit.fit();
     const id = `setup:${crypto.randomUUID()}`;
     term.onData((d) => void api.terminalWrite(id, d).catch(() => {}));
-    term.write(`\x1b[2m$ ${command}\x1b[0m\r\n`);
+    term.write(`\x1b[2m$ ${shown}\x1b[0m\r\n`);
     api
       .setupTerminalOpen(id, term.cols, term.rows, command, (d) => term.write(d), () => {
         term.write("\r\n\x1b[2m[finished]\x1b[0m\r\n");
         setDone(true);
+        // Also runs after "Cancel", so an unfinished sign-in is cleaned up.
+        void onExit?.().then(() => onClose(), (e) => !cancelled.current && toast(String(e)));
       })
       .catch((e) => term.write(`\x1b[31m${e}\x1b[0m\r\n`));
     term.focus();
     return () => {
+      cancelled.current = true;
       void api.terminalKill(id).catch(() => {});
       unfollow();
       term.dispose();

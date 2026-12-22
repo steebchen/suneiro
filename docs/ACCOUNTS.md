@@ -1,0 +1,24 @@
+# Several accounts of one provider
+
+Settings → Agents on this Mac lists the user's Claude logins in their order. A chat uses the first account that is signed in; a change of order or a sign-out applies from the chat's next message. Claude is the only provider so far. Another one needs an entry in `PROVIDERS` (`crates/core/src/accounts.rs`), its status format, and an entry in `ACCOUNT_PROVIDERS` (`apps/desktop/src/lib/accounts.ts`).
+
+## Where a login lives
+
+| | Login kept by | Directory |
+| --- | --- | --- |
+| `own` | The user's Claude Code, also used in their terminal | `CLAUDE_CONFIG_DIR` or `~/.claude` |
+| Added accounts | Claude Code again, one Keychain entry per directory on macOS | `<app data>/accounts/claude/<uuid>`, mode 0700 |
+
+This is Claude Code's documented way to stay signed in to several accounts. Sign-in, refresh and sign-out run `claude auth login`, `status` and `logout` in that directory. Suneiro never reads, copies, logs or stores a password, code or token; its database holds each account's id, email, organization id, plan and position.
+
+An added account links the user's own conversations (`projects`), settings, `CLAUDE.md`, agents, commands, skills and plugins, so a chat can resume on another account. MCP servers are copied into its `.claude.json` when an agent starts, because that file also holds the login's identity. An MCP server that needs its own browser sign-in needs it once per account.
+
+Added accounts start without `ANTHROPIC_API_KEY` and the other credentials that Claude Code prefers over a login. Only the user's first account may be something other than a subscription, so skipping a signed-out account never starts to cost money.
+
+## Limits
+
+- Signing out waits until no chat is working on the account. An idle chat's process drops the login at its next message.
+- Signing out `own` also signs out the user's terminal. The app says so first.
+- Sign-ins that were cancelled, or cut off when the app quit, are signed out and removed at the next check.
+
+Tests: `cargo test -p suneiro-core --test accounts` and `apps/desktop/src/dev/accounts.test.mjs`, with a fake CLI and a fake agent.

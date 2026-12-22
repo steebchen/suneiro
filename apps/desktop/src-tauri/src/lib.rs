@@ -11,6 +11,7 @@ use tauri::ipc::{Channel, InvokeResponseBody};
 use tauri::{Emitter, Manager, RunEvent, State};
 
 
+mod accounts;
 mod supervision;
 
 mod delegation;
@@ -646,6 +647,13 @@ pub fn run() {
             cloud::create_cloud_workspace,
 
 
+            accounts::accounts,
+            accounts::session_accounts,
+            accounts::refresh_accounts,
+            accounts::begin_sign_in,
+            accounts::finish_sign_in,
+            accounts::order_accounts,
+            accounts::sign_out_account,
             supervision::subtree_resources,
             supervision::supervision_inbox,
             supervision::dismiss_inbox,

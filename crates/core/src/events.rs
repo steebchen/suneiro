@@ -74,6 +74,16 @@ pub enum Event {
         session_id: String,
         capabilities: crate::capabilities::SessionCapabilities,
     },
+    /// Accounts of one subscription provider, in the user's order.
+    Accounts {
+        provider: String,
+        accounts: Vec<crate::accounts::Account>,
+    },
+    /// The account a chat's agent process was started with.
+    SessionAccount {
+        session_id: String,
+        account_id: String,
+    },
     SessionTitle {
         session_id: String,
         title: String,

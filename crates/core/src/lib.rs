@@ -2,6 +2,7 @@
 //! and GitHub integration. Deliberately free of any UI framework so it can back
 //! the desktop app, a CLI or a headless daemon.
 
+pub mod accounts;
 pub mod acp;
 pub mod agent;
 pub mod attachments;
@@ -133,6 +134,7 @@ pub struct Core {
     pub agents: Arc<Agents>,
     pub terminals: pty::Terminals,
     pub cloud: Arc<cloud::Cloud>,
+    pub accounts: Arc<accounts::Accounts>,
     emitter: Emitter,
     /// Last PR info sent per workspace, to only emit changes.
     prs: parking_lot::Mutex<std::collections::HashMap<String, Value>>,
@@ -159,6 +161,7 @@ impl Core {
         let cloud = cloud::Cloud::new(store.clone(), emitter.clone(), agents.admissions.clone())?;
         let attachment_root = if data_dir.is_absolute() { data_dir.join("attachments") } else { std::env::current_dir()?.join(data_dir).join("attachments") };
         cloud.configure_attachments(attachment_root)?;
+        let accounts = Arc::new(accounts::Accounts::new(store.clone(), data_dir));
         std::thread::spawn(|| {
             env::login_env();
         });
@@ -168,6 +171,7 @@ impl Core {
             agents,
             terminals: Default::default(),
             cloud,
+            accounts,
             emitter,
             prs: Default::default(),
             pr_refresh: tokio::sync::Notify::new(),

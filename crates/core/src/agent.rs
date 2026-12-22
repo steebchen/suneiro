@@ -261,7 +261,8 @@ impl Agents {
         tokio::time::timeout(std::time::Duration::from_secs(300), ready)
             .await
             .map_err(|_| anyhow!("workspace setup timed out after 5 minutes; see the Setup tab"))??;
-        let (conn, rx) = AcpConnection::spawn(&s.agent.command, &s.agent.args, &s.cwd)?;
+        let account = crate::accounts::start(&self.core, &s.id, &s.agent.id)?;
+        let (conn, rx) = AcpConnection::spawn_as(&s.agent.command, &s.agent.args, &s.cwd, &account)?;
         let mut attempt = Connecting(Some(conn.clone()));
         *s.transport.lock() = Some(conn.clone());
         self.resolve_requests(s);
@@ -852,6 +853,9 @@ impl Agents {
         tokio::spawn(async move {
             let _permit = permit;
             let result = async {
+                if crate::accounts::should_move(&this.core, &s.id, &s.agent.id) {
+                    crate::accounts::disconnect(&s.transport, &s.conn).await;
+                }
                 let conn = this.connect(&s).await?;
                 this.checkpoint(&s).await;
                 let acp_id = s.acp_session_id.lock().clone().unwrap_or_default();

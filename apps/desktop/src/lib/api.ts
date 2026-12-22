@@ -114,6 +114,18 @@ export type Settings = {
   chatTabLayout: "horizontal" | "tree";
 };
 
+/** One login of a subscription provider. Labels only, never a token. */
+export type Account = {
+  id: string;
+  email: string | null;
+  organization: string | null;
+  plan: string | null;
+  /** null until the CLI has been asked once */
+  signedIn: boolean | null;
+  /** false when the login is billed per use (an API key) */
+  subscription: boolean;
+};
+
 export type AgentStatus = {
   id: string;
   name: string;
@@ -183,6 +195,8 @@ export type CoreEvent = (| { type: "cloudRecoveryState"; sessionId: string; stat
   | { type: "cloudConnection"; sessionId: string; connected: boolean; error: string | null }
   | { type: "cloudEvent"; sessionId: string; seq: number; event: CoreEvent }
   | { type: "cloudAccount"; account: CloudAccount }
+  | { type: "accounts"; provider: string; accounts: Account[] }
+  | { type: "sessionAccount"; sessionId: string; accountId: string }
   | { type: "workspaceAdded"; workspace: Workspace }
   | { type: "delegationChanged"; sessionId: string; task: DelegatedTask }
   | { type: "sessionUpdate"; sessionId: string; update: AcpUpdate }
@@ -382,6 +396,15 @@ export const api = {
   /** Stop waiting for work to finish before updating. */
   cancelUpdate: () => invoke<void>("cancel_update"),
   detectAgents: () => invoke<AgentStatus[]>("detect_agents"),
+  accounts: (provider: string) => invoke<Account[]>("accounts", { provider }),
+  /** Account each started chat uses, by session id. */
+  sessionAccounts: () => invoke<Record<string, string>>("session_accounts"),
+  refreshAccounts: (provider: string) => invoke<Account[]>("refresh_accounts", { provider }),
+  /** Command for the sign-in terminal; without `accountId` it adds an account. */
+  beginSignIn: (provider: string, accountId: string | null) => invoke<{ id: string; command: string }>("begin_sign_in", { provider, accountId }),
+  finishSignIn: (provider: string, accountId: string) => invoke<Account[]>("finish_sign_in", { provider, accountId }),
+  orderAccounts: (provider: string, accountIds: string[]) => invoke<Account[]>("order_accounts", { provider, accountIds }),
+  signOutAccount: (provider: string, accountId: string) => invoke<Account[]>("sign_out_account", { provider, accountId }),
   setupTerminalOpen: (terminalId: string, cols: number, rows: number, command: string, onData: (d: Uint8Array) => void, onExit: () => void) =>
     transport().stream("setup_terminal_open", { terminalId, cols, rows, command }, onData, onExit),
   openPath: (path: string, appName?: string) => invoke<void>("open_path", { path, appName: appName ?? null }),
