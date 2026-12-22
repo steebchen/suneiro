@@ -1,6 +1,6 @@
 # Several accounts of one provider
 
-Settings → Agents on this Mac lists the user's Claude logins in their order. A chat uses the first account that is signed in; a change of order or a sign-out applies from the chat's next message. Claude is the only provider so far. Another one needs an entry in `PROVIDERS` (`crates/core/src/accounts.rs`), its status format, and an entry in `ACCOUNT_PROVIDERS` (`apps/desktop/src/lib/accounts.ts`).
+Settings → Agents on this Mac lists the user's Claude logins in their order. A chat uses the first account that is signed in and not at a limit; a change of order or a sign-out applies from the chat's next message. Claude is the only provider so far. Another one needs an entry in `PROVIDERS` (`crates/core/src/accounts.rs`), its status format, and an entry in `ACCOUNT_PROVIDERS` (`apps/desktop/src/lib/accounts.ts`).
 
 ## Where a login lives
 
@@ -15,7 +15,26 @@ An added account links the user's own conversations (`projects`), settings, `CLA
 
 Added accounts start without `ANTHROPIC_API_KEY` and the other credentials that Claude Code prefers over a login. Only the user's first account may be something other than a subscription, so skipping a signed-out account never starts to cost money.
 
-## Limits
+## Fallback
+
+- **At a limit:** the agent's turn fails, and Claude Code's own numbers have to confirm that a plan limit is used up. Then the agent process stops, starts on the next account, resumes the same conversation and is asked to continue. The user's message is not sent twice, because it is already part of the conversation. A short rate limit without a used-up plan switches nothing.
+- **Back:** when the limit's reported reset time has passed, the chat's next message uses the higher account again. A running turn is never moved for this.
+- **One model's limit** (such as "weekly · Opus") only moves chats that use that model.
+- **No account left:** the chat stays where it is and shows the provider's error.
+- **Money:** fallback only goes to subscription logins the user added, in their order. When Claude Code reports that a chat now draws on paid usage credits, that account counts as out and the next message goes to the next account. Without another account, Claude Code behaves as the user set it up at Anthropic.
+- **What the user sees:** a line in the conversation names both accounts, the limit and its reset time, and the composer shows the chat's account.
+- **What a switch costs:** background commands of the old process stop, and the new account reads the conversation without a prompt cache.
+
+## Where the numbers come from
+
+| Source | When | Contains |
+| --- | --- | --- |
+| Claude Code's `get_usage` request, the data behind `/usage` | App start, opening Settings, Re-check, after a sign-in, and to confirm a limit | 5h, weekly and per-model windows: percent and reset time |
+| `rate_limit_event`, passed on by the ACP adapter | With an answer, while a chat runs | The window that applied: status, reset time, percent |
+
+`get_usage` is marked experimental in Anthropic's SDK and may change; an answer that can't be read keeps the last numbers with their time. A window without a number is stored as unknown. Usage on other devices shows up at the next check.
+
+## Sign-out
 
 - Signing out waits until no chat is working on the account. An idle chat's process drops the login at its next message.
 - Signing out `own` also signs out the user's terminal. The app says so first.

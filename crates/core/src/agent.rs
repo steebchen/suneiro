@@ -852,7 +852,7 @@ impl Agents {
         let this = self.clone();
         tokio::spawn(async move {
             let _permit = permit;
-            let result = async {
+            let mut result = async {
                 if crate::accounts::should_move(&this.core, &s.id, &s.agent.id) {
                     crate::accounts::disconnect(&s.transport, &s.conn).await;
                 }
@@ -889,6 +889,17 @@ impl Agents {
                 }
                 r
             }.await;
+            while crate::accounts::should_continue(&this.core, &s.id, &s.agent.id, &result).await {
+                this.record_usage(&s, &json!({}));
+                result = async {
+                    crate::accounts::disconnect(&s.transport, &s.conn).await;
+                    let conn = this.connect(&s).await?;
+                    let acp_id = s.acp_session_id.lock().clone().unwrap_or_default();
+                    let prompt = json!([{"type": "text", "text": crate::accounts::CONTINUE}]);
+                    let r = conn.request("session/prompt", json!({"sessionId": acp_id, "prompt": prompt})).await?;
+                    conn.drain().await.map(|()| r)
+                }.await;
+            }
             s.running.store(false, Ordering::SeqCst);
             if let Ok(r) = &result {
                 this.record_usage(&s, r);

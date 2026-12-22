@@ -12,6 +12,20 @@ if (args === "auth status --json") {
   console.log(JSON.stringify(now ? { loggedIn: true, authMethod: "claude.ai", subscriptionType: "max", orgId: "org", ...now } : { loggedIn: false, authMethod: "none" }));
   process.exit(now ? 0 : 1);
 }
+if (args.startsWith("-p --input-format stream-json")) {
+  // The real CLI's control protocol: one JSON answer per request.
+  const readline = await import("node:readline");
+  for await (const line of readline.createInterface({ input: process.stdin })) {
+    const { request_id, request } = JSON.parse(line);
+    let response = {};
+    if (request.subtype === "get_usage") {
+      fs.appendFileSync(path.join(home, "usage-reads"), "x");
+      try { response = JSON.parse(fs.readFileSync(path.join(home, "fake-usage.json"), "utf8")); } catch { response = { rate_limits_available: true, rate_limits: null }; }
+    }
+    console.log(JSON.stringify({ type: "control_response", response: { subtype: "success", request_id, response } }));
+  }
+  process.exit(0);
+}
 if (args === "auth logout") {
   if (fs.existsSync(path.join(home, "logout-fails"))) process.exit(1);
   fs.rmSync(login, { force: true });

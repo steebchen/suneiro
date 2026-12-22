@@ -58,7 +58,7 @@ export function AccountList({ provider, accounts, onRun }: { provider: string; a
   return (
     <div className="mt-3 border-t border-border pt-3">
       <div className="flex items-center gap-3">
-        <p className="min-w-0 flex-1 text-xs text-muted">Suneiro uses the first account that is signed in, from your next message on.</p>
+        <p className="min-w-0 flex-1 text-xs text-muted">Suneiro tries these accounts from top to bottom. At a limit the next one takes over; after the reset the higher one is used again.</p>
         <button
           onClick={() => void signIn(null)}
           disabled={busy}

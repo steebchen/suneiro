@@ -152,6 +152,8 @@ impl Core {
         let store = Arc::new(Store::open(&storage::database_path(data_dir))?);
 
         store.recover_inbox()?;
+        let accounts = Arc::new(accounts::Accounts::new(store.clone(), data_dir));
+        let sink = accounts.watch(sink);
         let emitter = Emitter {
             store: store.clone(),
             sink,
@@ -161,7 +163,6 @@ impl Core {
         let cloud = cloud::Cloud::new(store.clone(), emitter.clone(), agents.admissions.clone())?;
         let attachment_root = if data_dir.is_absolute() { data_dir.join("attachments") } else { std::env::current_dir()?.join(data_dir).join("attachments") };
         cloud.configure_attachments(attachment_root)?;
-        let accounts = Arc::new(accounts::Accounts::new(store.clone(), data_dir));
         std::thread::spawn(|| {
             env::login_env();
         });

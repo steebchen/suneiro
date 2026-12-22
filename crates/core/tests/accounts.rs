@@ -78,6 +78,51 @@ impl Fixture {
         self.core.accounts.list("claude").unwrap().iter().map(|a| a.label()).collect()
     }
 
+    /// Make the provider refuse this account, saying so in the answer.
+    fn refuse(&self, id: &str, resets_at_ms: i64) {
+        let info = serde_json::json!({"info": {"status": "rejected", "rateLimitType": "five_hour", "resetsAt": resets_at_ms / 1000}});
+        std::fs::write(self.own_or(id).join("fake-limit.json"), info.to_string()).unwrap();
+    }
+
+    fn allow(&self, id: &str) {
+        std::fs::remove_file(self.own_or(id).join("fake-limit.json")).unwrap();
+    }
+
+    fn own_or(&self, id: &str) -> PathBuf {
+        if id == OWN { self.dir.path().join("own") } else { self.home(id) }
+    }
+
+    fn switches(&self) -> Vec<(String, Option<String>)> {
+        self.log
+            .lock()
+            .iter()
+            .filter_map(|e| match e {
+                Event::AccountSwitched { to, limit, .. } => Some((to.clone(), limit.clone())),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Send a message and return the error the turn ended with.
+    async fn fails(&self, text: &str) -> String {
+        self.log.lock().clear();
+        self.core.agents.prompt("s", text.into()).unwrap();
+        tokio::time::timeout(Duration::from_secs(20), async {
+            loop {
+                let error = self.log.lock().iter().find_map(|e| match e {
+                    Event::SessionState { error: Some(e), .. } => Some(e.clone()),
+                    _ => None,
+                });
+                if let Some(error) = error {
+                    return error;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("the turn failed")
+    }
+
     /// Send a message and return the agent's answer.
     async fn say(&self, text: &str) -> String {
         self.log.lock().clear();
@@ -106,6 +151,85 @@ impl Fixture {
 
 fn sign_in(home: &Path, email: &str) {
     std::fs::write(home.join("fake-login.json"), format!(r#"{{"email":"{email}"}}"#)).unwrap();
+}
+
+const HOUR: i64 = 3_600_000;
+const CONTINUED: &str = "The account used until now reached its usage limit, so this conversation continues on another account. Nothing was lost. Continue exactly where you stopped.";
+
+fn now() -> i64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as i64
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_chat_at_its_limit_continues_on_the_next_account_and_returns_after_the_reset() {
+    let f = Fixture::new();
+    f.core.refresh_accounts("claude").await.unwrap();
+    f.add("second@example.test").await;
+    assert_eq!(f.say("one").await, "own@example.test heard one");
+
+    let reset = now() + 4_000;
+    f.refuse(OWN, reset);
+    let answer = f.say("two").await;
+    assert_eq!(answer, format!("second@example.test heard one,two,{CONTINUED}"), "the message is not sent twice");
+    assert_eq!(f.switches(), [("second@example.test".to_string(), Some("5h".to_string()))]);
+    assert!(!f.log.lock().iter().any(|e| matches!(e, Event::SessionState { state, .. } if state == "error")));
+
+    assert!(f.say("three").await.starts_with("second@example.test"), "stays there until the reset");
+    assert!(f.switches().is_empty());
+
+    f.allow(OWN);
+    tokio::time::sleep(Duration::from_millis((reset - now()).max(0) as u64 + 1_100)).await;
+    assert!(f.say("four").await.starts_with("own@example.test"), "back to the first account");
+    assert_eq!(f.switches(), [("own@example.test".to_string(), None)]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn with_every_account_at_its_limit_the_provider_error_is_shown() {
+    let f = Fixture::new();
+    f.core.refresh_accounts("claude").await.unwrap();
+    let second = f.add("second@example.test").await;
+    f.refuse(OWN, now() + HOUR);
+    f.refuse(&second, now() + HOUR);
+    assert!(f.fails("one").await.contains("You've hit your limit"));
+    assert_eq!(f.core.session_accounts()["s"], second);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_limit_never_moves_a_chat_to_a_login_billed_per_use() {
+    let f = Fixture::new();
+    std::fs::write(f.dir.path().join("own/fake-login.json"), r#"{"email":"own@example.test","authMethod":"api_key"}"#).unwrap();
+    f.core.refresh_accounts("claude").await.unwrap();
+    let second = f.add("second@example.test").await;
+    f.core.order_accounts("claude", &[second.clone(), OWN.into()]).unwrap();
+    f.refuse(&second, now() + HOUR);
+    assert!(f.fails("one").await.contains("You've hit your limit"));
+    assert_eq!(f.core.session_accounts()["s"], second);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_short_rate_limit_without_a_used_up_plan_does_not_switch() {
+    let f = Fixture::new();
+    f.core.refresh_accounts("claude").await.unwrap();
+    f.add("second@example.test").await;
+    std::fs::write(f.dir.path().join("own/fake-limit.json"), "{}").unwrap();
+    std::fs::write(f.dir.path().join("own/fake-usage.json"), r#"{"rate_limits_available":true,"rate_limits":{"five_hour":{"utilization":20,"resets_at":"2099-01-01T00:00:00Z"}}}"#).unwrap();
+    assert!(f.fails("one").await.contains("You've hit your limit"));
+    assert_eq!(f.core.session_accounts()["s"], OWN);
+
+    // The same error with a used-up plan, which only the usage report shows.
+    std::fs::write(f.dir.path().join("own/fake-usage.json"), r#"{"rate_limits_available":true,"rate_limits":{"seven_day":{"utilization":100,"resets_at":"2099-01-01T00:00:00Z"}}}"#).unwrap();
+    assert!(f.say("two").await.starts_with("second@example.test"));
+    assert_eq!(f.switches(), [("second@example.test".to_string(), Some("weekly".to_string()))]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_chat_that_started_to_use_paid_credits_moves_on_with_the_next_message() {
+    let f = Fixture::new();
+    f.core.refresh_accounts("claude").await.unwrap();
+    f.add("second@example.test").await;
+    std::fs::write(f.dir.path().join("own/fake-paid.json"), "").unwrap();
+    assert!(f.say("one").await.starts_with("own@example.test"));
+    assert!(f.say("two").await.starts_with("second@example.test"));
 }
 
 #[tokio::test(flavor = "multi_thread")]

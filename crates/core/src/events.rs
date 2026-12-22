@@ -84,6 +84,17 @@ pub enum Event {
         session_id: String,
         account_id: String,
     },
+    /// The chat continues on another account. `limit` names what the account
+    /// before ran into; without it the order or a sign-in changed, or a
+    /// higher account is available again.
+    AccountSwitched {
+        session_id: String,
+        from: Option<String>,
+        to: String,
+        limit: Option<String>,
+        resets_at: Option<i64>,
+        ts: i64,
+    },
     SessionTitle {
         session_id: String,
         title: String,
@@ -202,6 +213,7 @@ impl Event {
             Event::UserMessage { session_id, .. }
             | Event::TurnEnd { session_id, .. }
             | Event::Checkpoint { session_id, .. }
+            | Event::AccountSwitched { session_id, .. }
             | Event::CheckpointRestored { session_id, .. } => Some(session_id),
             Event::SessionState {
                 session_id, state, ..

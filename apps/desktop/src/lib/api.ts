@@ -114,6 +114,17 @@ export type Settings = {
   chatTabLayout: "horizontal" | "tree";
 };
 
+/** One plan limit as the provider reports it; `used` is null when it reports none. */
+export type Limit = { key: string; label: string; used: number | null; resetsAt: number | null; out: boolean };
+export type Limits = {
+  windows: Limit[];
+  checkedAt: number | null;
+  /** this login has no plan limits, e.g. an API key */
+  unavailable: boolean;
+  /** past the plan limit and using credits the user pays extra for */
+  paid: boolean;
+};
+
 /** One login of a subscription provider. Labels only, never a token. */
 export type Account = {
   id: string;
@@ -124,6 +135,7 @@ export type Account = {
   signedIn: boolean | null;
   /** false when the login is billed per use (an API key) */
   subscription: boolean;
+  limits: Limits;
 };
 
 export type AgentStatus = {
@@ -197,6 +209,7 @@ export type CoreEvent = (| { type: "cloudRecoveryState"; sessionId: string; stat
   | { type: "cloudAccount"; account: CloudAccount }
   | { type: "accounts"; provider: string; accounts: Account[] }
   | { type: "sessionAccount"; sessionId: string; accountId: string }
+  | { type: "accountSwitched"; sessionId: string; from: string | null; to: string; limit: string | null; resetsAt: number | null; ts: number }
   | { type: "workspaceAdded"; workspace: Workspace }
   | { type: "delegationChanged"; sessionId: string; task: DelegatedTask }
   | { type: "sessionUpdate"; sessionId: string; update: AcpUpdate }

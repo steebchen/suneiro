@@ -1,8 +1,19 @@
-import type { Account, CoreEvent } from "../lib/api";
+import type { Account, CoreEvent, Limits } from "../lib/api";
 
 /** Several Claude accounts for the browser preview; a sign-in succeeds after a moment. */
 export function mockAccounts(emit: (...events: CoreEvent[]) => unknown) {
-  const account = (id: string, email: string): Account => ({ id, email, organization: "org", plan: "max", signedIn: true, subscription: true });
+  const hour = 3600_000;
+  const limits = (id: string): Limits => ({
+    windows: [
+      { key: "five_hour", label: "5h", used: id === "own" ? 0 : null, resetsAt: null, out: false },
+      { key: "seven_day", label: "weekly", used: id === "own" ? 100 : 31, resetsAt: Date.now() + (id === "own" ? 24 : 70) * hour, out: id === "own" },
+      { key: "model:fable", label: "weekly · Fable", used: id === "own" ? 49 : 78, resetsAt: Date.now() + (id === "own" ? 24 : 70) * hour, out: false },
+    ],
+    checkedAt: Date.now(),
+    unavailable: false,
+    paid: false,
+  });
+  const account = (id: string, email: string): Account => ({ id, email, organization: "org", plan: "max", signedIn: true, subscription: true, limits: limits(id) });
   let accounts = [account("own", "dev@example.com"), account("a2", "studio@example.com")];
   let next = 3;
   const changed = () => {

@@ -4,9 +4,11 @@ import test from "node:test";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { AccountList } from "../components/AgentAccounts.tsx";
+import { AccountSwitch } from "../components/ChatAccount.tsx";
+import { applyEvents, emptyTranscript } from "../lib/transcript.ts";
 import { handleAccountEvents, moved, useAccounts } from "../lib/accounts.ts";
 
-const account = (id, email, extra = {}) => ({ id, email, organization: "o", plan: "max", signedIn: true, subscription: true, ...extra });
+const account = (id, email, extra = {}) => ({ id, email, organization: "o", plan: "max", signedIn: true, subscription: true, limits: { windows: [], checkedAt: null, unavailable: false, paid: false }, ...extra });
 const list = [account("own", "own@example.test"), account("a", "a@example.test"), account("b", "b@example.test")];
 const render = (accounts) => renderToStaticMarkup(createElement(AccountList, { provider: "claude", accounts, onRun() {} }));
 
@@ -38,6 +40,16 @@ test("the list and each chat's account follow the core's events", () => {
   handleAccountEvents([{ type: "accounts", provider: "claude", accounts: list }, { type: "sessionAccount", sessionId: "s", accountId: "a" }]);
   assert.equal(useAccounts.getState().lists.claude, list);
   assert.equal(useAccounts.getState().sessions.s, "a");
+});
+
+test("a switch is part of the conversation and says which limit was reached", () => {
+  const event = { type: "accountSwitched", sessionId: "s", from: "a@example.test", to: "b@example.test", limit: "5h", resetsAt: Date.now() + 3600_000, ts: 1 };
+  const { items } = applyEvents(emptyTranscript(), [{ type: "userMessage", sessionId: "s", text: "hi", ts: 0 }, event]);
+  assert.equal(items[1].kind, "account");
+  assert.match(renderToStaticMarkup(createElement(AccountSwitch, { item: items[1] })), /a@example.test reached its 5h limit \(resets .*Now using b@example.test/);
+  const back = renderToStaticMarkup(createElement(AccountSwitch, { item: { ...items[1], limit: null } }));
+  assert.doesNotMatch(back, /limit/);
+  assert.match(back, /Now using b@example.test/);
 });
 
 test("every account command the UI calls exists in the desktop app", () => {

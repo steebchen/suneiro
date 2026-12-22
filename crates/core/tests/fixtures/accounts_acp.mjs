@@ -22,6 +22,17 @@ readline.createInterface({ input: process.stdin }).on("line", (line) => {
   if (method === "session/prompt") {
     const said = [...JSON.parse(fs.readFileSync(file(params.sessionId), "utf8")), params.prompt[0].text];
     fs.writeFileSync(file(params.sessionId), JSON.stringify(said));
+    // Like the real adapter: the message is kept, then the turn fails.
+    const limit = path.join(home, "fake-limit.json");
+    if (fs.existsSync(limit)) {
+      const { info, message } = JSON.parse(fs.readFileSync(limit, "utf8"));
+      if (info) send({ method: "session/update", params: { sessionId: params.sessionId, update: { sessionUpdate: "usage_update", used: 1, size: 10, _meta: { "_claude/rateLimit": info } } } });
+      return send({ id, error: { code: -32603, message: message ?? "Internal error: You've hit your limit · resets 1am", data: { errorKind: "rate_limit" } } });
+    }
+    if (fs.existsSync(path.join(home, "fake-paid.json"))) {
+      const info = { status: "allowed", isUsingOverage: true, rateLimitType: "five_hour", resetsAt: Math.floor(Date.now() / 1000) + 3600 };
+      send({ method: "session/update", params: { sessionId: params.sessionId, update: { sessionUpdate: "usage_update", used: 1, size: 10, _meta: { "_claude/rateLimit": info } } } });
+    }
     send({ method: "session/update", params: { sessionId: params.sessionId, update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: email + " heard " + said.join(",") } } } });
     return reply({ stopReason: "end_turn" });
   }

@@ -23,6 +23,10 @@ use crate::events::Event;
 use crate::store::Store;
 use crate::Core;
 
+mod limits;
+pub use limits::{Limit, Limits};
+use limits::Hold;
+
 /// The login the user's CLI already has, also used in their terminal.
 pub const OWN: &str = "own";
 
@@ -94,11 +98,12 @@ pub struct Account {
     pub signed_in: Option<bool>,
     /// Signed in with a subscription, not with an API key billed per use.
     pub subscription: bool,
+    pub limits: Limits,
 }
 
 impl Default for Account {
     fn default() -> Self {
-        Self { id: String::new(), email: None, organization: None, plan: None, signed_in: None, subscription: true }
+        Self { id: String::new(), email: None, organization: None, plan: None, signed_in: None, subscription: true, limits: Limits::default() }
     }
 }
 
@@ -144,13 +149,23 @@ pub struct Accounts {
     pending: Mutex<Vec<String>>,
     /// Account each chat's agent process was started with.
     sessions: Mutex<HashMap<String, String>>,
+    /// Accounts a chat was refused on, and with which model.
+    refused: Mutex<HashMap<(String, String), (Option<String>, Hold)>>,
 }
+
+/// Sent instead of the user's message when a chat moves on in the middle of a
+/// turn: that message is already part of the conversation.
+pub(crate) const CONTINUE: &str = "The account used until now reached its usage limit, so this conversation continues on another account. Nothing was lost. Continue exactly where you stopped.";
 
 /// Account for one-off CLI calls (titles, commit messages) that have no chat.
 static ONE_OFF: RwLock<Option<AccountEnv>> = RwLock::new(None);
 
 pub(crate) fn one_off_env() -> AccountEnv {
     ONE_OFF.read().clone().unwrap_or_default()
+}
+
+fn session_key(session_id: &str) -> String {
+    format!("session_account:{session_id}")
 }
 
 fn list_key(provider: &str) -> String {
@@ -176,6 +191,7 @@ impl Accounts {
             lists: Mutex::new(lists),
             pending: Mutex::default(),
             sessions: Mutex::default(),
+            refused: Mutex::default(),
         }
     }
 
@@ -233,18 +249,78 @@ impl Accounts {
         Ok(list.clone())
     }
 
-    /// The first account in the user's order that can be used. Only the user's
-    /// first choice may be something other than a subscription, so moving down
-    /// the list never starts to cost money.
-    fn choose(&self, p: &Provider) -> String {
+    /// The first account in the user's order that is signed in and not at a
+    /// limit; when all are, a chat stays where it is. Only the user's first
+    /// choice may be something other than a subscription, so moving down the
+    /// list never starts to cost money.
+    fn choose(&self, p: &Provider, session_id: Option<&str>) -> String {
+        let model = session_id.and_then(|id| self.store.session(id).ok()).and_then(|s| s.model);
+        let current = session_id.and_then(|id| self.account_of(id));
+        let now = crate::store::now();
         let lists = self.lists.lock();
         let list = lists.get(p.id).map(Vec::as_slice).unwrap_or_default();
-        list.iter()
+        let usable: Vec<&Account> = list
+            .iter()
             .enumerate()
-            .find(|(i, a)| if *i == 0 { a.signed_in != Some(false) } else { a.signed_in == Some(true) && a.subscription })
+            .filter(|(i, a)| if *i == 0 { a.signed_in != Some(false) } else { a.signed_in == Some(true) && a.subscription })
             .map(|(_, a)| a)
+            .collect();
+        let refused = self.refused.lock();
+        let free = |a: &&&Account| {
+            let refused = session_id
+                .and_then(|id| refused.get(&(id.to_string(), a.id.clone())))
+                .is_some_and(|(with, hold)| *with == model && hold.until > now);
+            !refused && a.limits.hold(model.as_deref(), false, now).is_none()
+        };
+        usable
+            .iter()
+            .find(free)
+            .or_else(|| usable.iter().find(|a| Some(&a.id) == current.as_ref()))
+            .or(usable.first())
+            .copied()
             .or(list.first())
             .map_or_else(|| OWN.into(), |a| a.id.clone())
+    }
+
+    /// The account a chat used last, also before a restart.
+    fn account_of(&self, session_id: &str) -> Option<String> {
+        let live = self.sessions.lock().get(session_id).cloned();
+        live.or_else(|| self.store.setting(&session_key(session_id)).ok().flatten())
+    }
+
+    /// Forward events to the UI, keeping the limits agents report on the way.
+    pub(crate) fn watch(self: &Arc<Self>, sink: crate::Sink) -> crate::Sink {
+        let accounts = self.clone();
+        Arc::new(move |event| {
+            let changed = accounts.observe(&event);
+            sink(event);
+            if let Some(changed) = changed {
+                sink(changed);
+            }
+        })
+    }
+
+    fn observe(&self, event: &Event) -> Option<Event> {
+        let Event::SessionUpdate { session_id, update } = event else { return None };
+        let info = update["_meta"].get("_claude/rateLimit")?;
+        let id = self.sessions.lock().get(session_id).cloned()?;
+        let p = provider("claude").ok()?;
+        let accounts = self
+            .update(p, |list| {
+                if let Some(a) = list.iter_mut().find(|a| a.id == id) {
+                    a.limits.observe(info, crate::store::now());
+                }
+            })
+            .ok()?;
+        Some(Event::Accounts { provider: p.id.into(), accounts })
+    }
+
+    async fn read_limits(&self, p: &Provider, id: &str) -> Option<Limits> {
+        limits::read(&self.program(p), &self.env(p, id)).await
+    }
+
+    fn hold(&self, p: &Provider, id: &str, model: Option<&str>) -> Option<Hold> {
+        self.list(p.id).ok()?.iter().find(|a| a.id == id)?.limits.hold(model, true, crate::store::now())
     }
 
     async fn status(&self, p: &Provider, id: &str) -> Option<Account> {
@@ -326,6 +402,7 @@ fn parse_status(id: &str, stdout: &[u8]) -> Option<Account> {
         plan: text("subscriptionType"),
         signed_in: Some(signed_in),
         subscription: v["authMethod"] == "claude.ai",
+        limits: Limits::default(),
     })
 }
 
@@ -386,10 +463,30 @@ fn upgrade(core: &Mutex<Option<Weak<Core>>>) -> Option<Arc<Core>> {
 /// Choose the account for a chat whose agent process is about to start.
 pub(crate) fn start(core: &Mutex<Option<Weak<Core>>>, session_id: &str, agent_id: &str) -> Result<AccountEnv> {
     let (Ok(p), Some(core)) = (provider(agent_id), upgrade(core)) else { return Ok(AccountEnv::default()) };
-    let id = core.accounts.choose(p);
-    core.accounts.prepare(p, &id)?;
-    core.accounts.sessions.lock().insert(session_id.into(), id.clone());
+    let accounts = &core.accounts;
+    let id = accounts.choose(p, Some(session_id));
+    accounts.prepare(p, &id)?;
+    let before = accounts.account_of(session_id);
+    accounts.sessions.lock().insert(session_id.into(), id.clone());
+    if before.as_ref() != Some(&id) {
+        accounts.store.set_setting(&session_key(session_id), &id)?;
+    }
     core.emitter.emit(Event::SessionAccount { session_id: session_id.into(), account_id: id.clone() });
+    if let Some(before) = before.filter(|before| *before != id) {
+        let list = accounts.list(p.id)?;
+        let label = |id: &str| list.iter().find(|a| a.id == id).map(Account::label);
+        let hold = accounts.refused.lock().get(&(session_id.to_string(), before.clone())).map(|(_, hold)| hold.clone());
+        let hold = hold.or_else(|| accounts.hold(p, &before, None)).filter(|h| h.until > crate::store::now());
+        let to = label(&id).unwrap_or_default();
+        core.emitter.emit(Event::AccountSwitched {
+            session_id: session_id.into(),
+            from: label(&before),
+            to,
+            limit: hold.as_ref().map(|h| h.label.clone()),
+            resets_at: hold.map(|h| h.until),
+            ts: crate::store::now(),
+        });
+    }
     Ok(core.accounts.env(p, &id))
 }
 
@@ -398,7 +495,41 @@ pub(crate) fn start(core: &Mutex<Option<Weak<Core>>>, session_id: &str, agent_id
 pub(crate) fn should_move(core: &Mutex<Option<Weak<Core>>>, session_id: &str, agent_id: &str) -> bool {
     let (Ok(p), Some(core)) = (provider(agent_id), upgrade(core)) else { return false };
     let current = core.accounts.sessions.lock().get(session_id).cloned();
-    current.is_some_and(|current| current != core.accounts.choose(p))
+    current.is_some_and(|current| current != core.accounts.choose(p, Some(session_id)))
+}
+
+/// After a failed turn: whether the account is at a limit and another one can
+/// take over. The agent's error alone is not enough, because a short rate
+/// limit looks the same; the provider's own numbers have to confirm it.
+pub(crate) async fn should_continue(core: &Mutex<Option<Weak<Core>>>, session_id: &str, agent_id: &str, result: &Result<Value>) -> bool {
+    let Err(error) = result else { return false };
+    let (Ok(p), Some(core)) = (provider(agent_id), upgrade(core)) else { return false };
+    let accounts = &core.accounts;
+    // Only an answer from the agent about usage; not a crash, a timeout, a
+    // cancel or an unrelated refusal.
+    let text = format!("{error:#}").to_lowercase();
+    if !text.contains("agent error") || !(text.contains("limit") || text.contains("usage")) || accounts.list(p.id).map_or(0, |l| l.len()) < 2 {
+        return false;
+    }
+    let Some(id) = accounts.sessions.lock().get(session_id).cloned() else { return false };
+    let model = accounts.store.session(session_id).ok().and_then(|s| s.model);
+    let mut hold = accounts.hold(p, &id, model.as_deref());
+    if hold.is_none() {
+        let fresh = accounts.read_limits(p, &id).await;
+        if let Some(fresh) = fresh {
+            if let Ok(list) = accounts.update(p, |list| {
+                if let Some(a) = list.iter_mut().find(|a| a.id == id) {
+                    a.limits.replace(fresh);
+                }
+            }) {
+                core.accounts_changed(p, list);
+            }
+        }
+        hold = accounts.hold(p, &id, model.as_deref());
+    }
+    let Some(hold) = hold else { return false };
+    accounts.refused.lock().insert((session_id.to_string(), id.clone()), (model, hold));
+    accounts.choose(p, Some(session_id)) != id
 }
 
 /// Stop a chat's agent process without reporting it as a crash; the next
@@ -418,27 +549,42 @@ impl Core {
     }
 
     fn accounts_changed(&self, p: &Provider, accounts: Vec<Account>) -> Vec<Account> {
-        *ONE_OFF.write() = Some(self.accounts.env(p, &self.accounts.choose(p)));
+        *ONE_OFF.write() = Some(self.accounts.env(p, &self.accounts.choose(p, None)));
         self.emitter.emit(Event::Accounts { provider: p.id.into(), accounts: accounts.clone() });
         accounts
     }
 
-    /// Ask the provider's CLI who is signed in, for every account.
+    /// Ask the provider's CLI who is signed in and what the limits are, for
+    /// every account.
     pub async fn refresh_accounts(&self, id: &str) -> Result<Vec<Account>> {
         let p = provider(id)?;
         self.accounts.discard_abandoned(p).await;
         let mut checks = tokio::task::JoinSet::new();
         for account in self.accounts.list(id)? {
             let accounts = self.accounts.clone();
-            checks.spawn(async move { accounts.status(p, &account.id).await });
+            checks.spawn(async move {
+                let status = accounts.status(p, &account.id).await?;
+                let limits = if status.signed_in == Some(true) { accounts.read_limits(p, &account.id).await } else { Some(Limits::default()) };
+                Some((status, limits))
+            });
         }
-        let found: Vec<Account> = checks.join_all().await.into_iter().flatten().collect();
+        let found: Vec<(Account, Option<Limits>)> = checks.join_all().await.into_iter().flatten().collect();
         let accounts = self.accounts.update(p, |list| {
-            for new in found {
+            for (new, limits) in found {
                 let Some(old) = list.iter_mut().find(|a| a.id == new.id) else { continue };
                 // Keep the label of a login that expired, so it can be told apart.
                 let label = (old.email.take(), old.organization.take());
+                let known = std::mem::take(&mut old.limits);
+                // The same directory can be signed in to another account.
+                let same = label.0 == new.email && label.1 == new.organization;
                 *old = new;
+                if same {
+                    old.limits = known;
+                }
+                // No answer keeps the last known numbers with their time.
+                if let Some(limits) = limits {
+                    old.limits.replace(limits);
+                }
                 if old.signed_in == Some(false) && old.id != OWN {
                     (old.email, old.organization) = label;
                 }
@@ -496,7 +642,8 @@ impl Core {
         }
         let accounts = self.accounts.update(p, |list| list.extend(status))?;
         self.accounts.pending.lock().retain(|a| a != account);
-        Ok(self.accounts_changed(p, accounts))
+        self.accounts_changed(p, accounts);
+        self.refresh_accounts(id).await
     }
 
     /// Save the user's order. `ids` must name every account exactly once.

@@ -21,6 +21,7 @@ import { AgentError } from "./AgentError";
 import { CloudAccessPendingNotice, PlanLimitNotice, PlanRequiredNotice } from "./Paywall";
 import { isPlanLimitReached, isPlanRequired } from "../lib/plans";
 import { platform } from "../lib/platform";
+import { AccountSwitch, ChatAccount } from "./ChatAccount";
 
 export function Chat({ sessionId, workspaceId }: { sessionId: string; workspaceId: string }) {
   const items = useStore((s) => s.views[sessionId]?.transcript.items) ?? EMPTY;
@@ -247,6 +248,8 @@ const Row = memo(function Row({ item, sessionId }: { item: Item; sessionId: stri
           </div>
         </div>
       );
+    case "account":
+      return <AccountSwitch item={item} />;
     case "restored":
       return (
         <div className="flex items-center gap-2 py-2 text-[11px] text-faint">
@@ -816,6 +819,7 @@ function Composer({ sessionId, workspaceId }: { sessionId: string; workspaceId: 
         <button disabled={cloud && imageInput !== true} onClick={() => void pickImages()} title={cloud && imageInput !== true ? CLOUD_IMAGE_REASON : imageInput === false ? "Attach image files (sent as file links; this agent does not advertise image input)" : "Attach images (paste or drop; image understanding depends on the selected model)"} className="shrink-0 rounded p-1 text-faint hover:bg-hover hover:text-fg disabled:opacity-40">
           <Paperclip size={13} />
         </button>
+        {!cloud && <ChatAccount sessionId={sessionId} agentId={agentId} />}
         <SessionCost sessionId={sessionId} />
         {usage && usage.size > 0 && <ContextUsage used={usage.used} size={usage.size} />}
         {running ? (
