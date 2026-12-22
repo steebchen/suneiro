@@ -34,6 +34,10 @@ Added accounts start without `ANTHROPIC_API_KEY` and the other credentials that 
 
 `get_usage` is marked experimental in Anthropic's SDK and may change; an answer that can't be read keeps the last numbers with their time. A window without a number is stored as unknown. Usage on other devices shows up at the next check.
 
+## Bars
+
+Settings shows one bar per window the provider reports, with the percent used, "out", and the time to the reset. "not reported" means Claude Code gave no number. "reset" means the window ended after the last report. The line below the bars says when the numbers were read.
+
 ## Sign-out
 
 - Signing out waits until no chat is working on the account. An idle chat's process drops the login at its next message.

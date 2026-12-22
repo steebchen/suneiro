@@ -4,6 +4,7 @@ import { api, type Account } from "../lib/api";
 import { ACCOUNT_PROVIDERS, OWN_ACCOUNT, accountName, loadAccounts, moved, useAccounts } from "../lib/accounts";
 import { platform } from "../lib/platform";
 import { toast } from "../lib/store";
+import { LimitBars } from "./LimitBars";
 
 /** Runs a sign-in command in the card's terminal. */
 export type RunSignIn = (run: { title: string; command: string; shown: string; onExit: () => Promise<void> }) => void;
@@ -97,6 +98,7 @@ export function AccountList({ provider, accounts, onRun }: { provider: string; a
                 </button>
               )}
             </div>
+            <LimitBars limits={a.limits} signedIn={a.signedIn === true} />
           </li>
         ))}
       </ol>
