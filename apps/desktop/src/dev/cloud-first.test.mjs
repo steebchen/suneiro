@@ -409,6 +409,7 @@ test("an unreachable repository with connections available: says to give access 
     const buttons = [...access.querySelectorAll("button")].map((b) => b.textContent.trim());
     assert.ok(buttons.includes("Open browser to give access on GitHub"), buttons.join(", "));
     assert.ok(buttons.includes("Refresh repository access"));
+    assert.match(access.textContent, /browser link lasts at most 30 minutes/);
     assert.doesNotMatch(access.textContent, /register it below|Private repositories can't/);
   });
   assert.ok(!cloud.calls.includes("cloud_begin_repository_connection"));

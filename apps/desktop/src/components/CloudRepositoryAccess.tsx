@@ -285,7 +285,7 @@ export function CloudRepositoryAccess({ repoId }: { repoId?: string }) {
               </select>
             </label>
             <p>
-              The one-time browser link lasts at most six minutes. It is
+              The one-time browser link lasts at most 30 minutes. It is
               separate from the requested access lifetime and is never saved.
             </p>
             <button
