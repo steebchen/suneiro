@@ -540,13 +540,20 @@ pub(crate) async fn should_continue(core: &Mutex<Option<Weak<Core>>>, session_id
 }
 
 /// Stop a chat's agent process without reporting it as a crash; the next
-/// connect resumes the same conversation.
-pub(crate) async fn disconnect(transport: &Mutex<Option<Arc<AcpConnection>>>, conn: &tokio::sync::Mutex<Option<Arc<AcpConnection>>>) {
+/// connect resumes the same conversation. Returns the chat's model and effort,
+/// because the new process starts from its own defaults.
+pub(crate) async fn disconnect(
+    store: &Store,
+    session_id: &str,
+    transport: &Mutex<Option<Arc<AcpConnection>>>,
+    conn: &tokio::sync::Mutex<Option<Arc<AcpConnection>>>,
+) -> Option<(Option<String>, Option<String>)> {
     let mut conn = conn.lock().await;
     transport.lock().take();
     if let Some(conn) = conn.take() {
         conn.kill();
     }
+    store.session(session_id).ok().map(|s| (s.model, s.effort))
 }
 
 impl Core {

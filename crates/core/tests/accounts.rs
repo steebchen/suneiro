@@ -164,15 +164,21 @@ fn now() -> i64 {
 async fn a_chat_at_its_limit_continues_on_the_next_account_and_returns_after_the_reset() {
     let f = Fixture::new();
     f.core.refresh_accounts("claude").await.unwrap();
-    f.add("second@example.test").await;
+    let second = f.add("second@example.test").await;
     assert_eq!(f.say("one").await, "own@example.test heard one");
 
+    f.core.agents.set_config("s", "model", "opus".into()).await.unwrap();
+    f.core.agents.set_config("s", "effort", "max".into()).await.unwrap();
     let reset = now() + 4_000;
     f.refuse(OWN, reset);
     let answer = f.say("two").await;
     assert_eq!(answer, format!("second@example.test heard one,two,{CONTINUED}"), "the message is not sent twice");
     assert_eq!(f.switches(), [("second@example.test".to_string(), Some("5h".to_string()))]);
     assert!(!f.log.lock().iter().any(|e| matches!(e, Event::SessionState { state, .. } if state == "error")));
+
+    let prompted_with = |home: PathBuf| std::fs::read_to_string(home.join("prompted-with.json")).unwrap();
+    let chosen = r#"{"model":"opus","effort":"max"}"#;
+    assert_eq!(prompted_with(f.home(&second)), chosen, "the chat keeps its model and effort");
 
     assert!(f.say("three").await.starts_with("second@example.test"), "stays there until the reset");
     assert!(f.switches().is_empty());
@@ -181,6 +187,7 @@ async fn a_chat_at_its_limit_continues_on_the_next_account_and_returns_after_the
     tokio::time::sleep(Duration::from_millis((reset - now()).max(0) as u64 + 1_100)).await;
     assert!(f.say("four").await.starts_with("own@example.test"), "back to the first account");
     assert_eq!(f.switches(), [("own@example.test".to_string(), None)]);
+    assert_eq!(prompted_with(f.own_or(OWN)), chosen);
 }
 
 #[tokio::test(flavor = "multi_thread")]

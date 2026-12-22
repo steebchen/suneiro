@@ -8,18 +8,27 @@ const home = process.env.CLAUDE_CONFIG_DIR ?? process.argv[2];
 const send = (msg) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...msg }) + "\n");
 const file = (id) => path.join(home, "projects", id + ".json");
 const email = JSON.parse(fs.readFileSync(path.join(home, "fake-login.json"), "utf8")).email;
+// Like the real adapter, a new process starts from its own model and effort.
+const picked = { model: "default", effort: "medium" };
+const option = (id, category, values) => ({ id, category, type: "select", currentValue: picked[id], options: values.map((value) => ({ value, name: value })) });
+const config = () => ({ configOptions: [option("model", "model", ["default", "sonnet", "opus"]), option("effort", "thought_level", ["medium", "max"])] });
 readline.createInterface({ input: process.stdin }).on("line", (line) => {
   const { id, method, params } = JSON.parse(line);
   const reply = (result) => send({ id, result });
   if (method === "initialize") return reply({ protocolVersion: 1, agentCapabilities: { sessionCapabilities: { resume: {} } } });
   if (method === "session/new") {
     fs.writeFileSync(file("conversation"), "[]");
-    return reply({ sessionId: "conversation" });
+    return reply({ sessionId: "conversation", ...config() });
   }
   if (method === "session/resume") {
-    return fs.existsSync(file(params.sessionId)) ? reply({}) : send({ id, error: { code: -32002, message: "Resource not found" } });
+    return fs.existsSync(file(params.sessionId)) ? reply(config()) : send({ id, error: { code: -32002, message: "Resource not found" } });
+  }
+  if (method === "session/set_config_option") {
+    picked[params.configId] = params.value;
+    return reply(config());
   }
   if (method === "session/prompt") {
+    fs.writeFileSync(path.join(home, "prompted-with.json"), JSON.stringify(picked));
     const said = [...JSON.parse(fs.readFileSync(file(params.sessionId), "utf8")), params.prompt[0].text];
     fs.writeFileSync(file(params.sessionId), JSON.stringify(said));
     // Like the real adapter: the message is kept, then the turn fails.
