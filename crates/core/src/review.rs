@@ -96,6 +96,7 @@ impl Core {
 
     /// User-selected findings/failures become an ordinary actionable task, never shell text.
     pub fn verification_task(&self, workspace_id: &str, text: &str) -> Result<Session> {
+        self.ws_path(workspace_id)?;
         self.ensure_verification_idle(workspace_id)?;
         if text.trim().is_empty() || text.len() > 64 * 1024 {
             bail!("select task context between 1 and 65536 bytes");

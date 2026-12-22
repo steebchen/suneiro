@@ -1,7 +1,6 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import clsx from "clsx";
 import DOMPurify from "dompurify";
-import { openUrl } from "@tauri-apps/plugin-opener";
 import {
   ArrowUpRight,
   Check,
@@ -19,6 +18,10 @@ import {
 import { api } from "../lib/api";
 import { useStore } from "../lib/store";
 import { checkSummary } from "../lib/pr";
+import { platform } from "../lib/platform";
+
+const openUrl = (url: string) => platform.openUrl(url);
+
 
 type Tab = "description" | "activity" | "checks";
 

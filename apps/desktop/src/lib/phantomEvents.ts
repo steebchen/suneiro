@@ -1,0 +1,328 @@
+/**
+ * Phantom task events -> Suneiro core events. A TypeScript port of the Rust
+ * core's `cloud/cache.rs` (`normalize`, `project`, `state`) and the snapshot
+ * part of `cloud.rs` (`emit_snapshot`), so the web app renders cloud tasks with
+ * the same transcript reducer as the desktop. Keep both in sync.
+ */
+import type { CoreEvent, Usage } from "./api";
+
+/** Envelope of `GET /v1/tasks/{id}/events` (schema version 1). */
+export type RemoteEvent = {
+  schemaVersion: number;
+  id: string;
+  taskId: string;
+  seq: number;
+  turnId?: string | null;
+  ts: string;
+  type: string;
+  payload: Record<string, any>;
+};
+
+export type TaskSnapshot = { task?: Record<string, any>; lastSeq?: number; pendingRequests?: Record<string, any>[] };
+
+const SHA = /^[0-9a-f]{40}$/;
+export const validSha = (value: unknown): value is string => typeof value === "string" && SHA.test(value);
+
+export function allocationMessage(reason: unknown): string | null {
+  if (reason === "execution_allocation_ending")
+    return "Cloud execution allocation is ending; new work was not accepted. Saved history and recorded artifacts remain available.";
+  if (reason === "execution_allocation_expired")
+    return "Cloud execution allocation has expired. Saved history and recorded artifacts remain available; no prompt was replayed.";
+  return null;
+}
+
+/**
+ * Phantom's `source_revision_unavailable`: the launch found the task's start commit missing
+ * from the repository before anything ran. Same text as `SOURCE_REVISION_UNAVAILABLE` in cloud/cache.rs.
+ */
+export const SOURCE_REVISION_UNAVAILABLE = "Suneiro Cloud could not start this task: its start commit is not in the repository. Nothing was started; start a new task from a branch or another commit.";
+
+/** Phantom task status -> chat state. */
+export function cloudState(status: unknown): "connecting" | "running" | "error" | "idle" {
+  switch (status) {
+    case "queued":
+    case "provisioning":
+    case "ready":
+      return "connecting";
+    case "running":
+    case "cancelling":
+    case "waiting_for_input":
+      return "running";
+    case "failed":
+    case "interrupted":
+    case "expired":
+      return "error";
+    default:
+      return "idle";
+  }
+}
+
+const str = (value: unknown): string | null => (typeof value === "string" ? value : null);
+const nonNegative = (value: unknown) => (typeof value === "number" && Number.isInteger(value) && value >= 0 ? value : 0);
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/** Milliseconds of an event's RFC 3339 timestamp; throws on an invalid one (like the core). */
+export function eventTime(ts: string): number {
+  const ms = Date.parse(ts);
+  if (!Number.isFinite(ms)) throw new Error("Invalid cloud event timestamp");
+  return ms;
+}
+
+/** Validates the envelope against the task it was read from. */
+export function checkEnvelope(event: RemoteEvent, taskId: string) {
+  if (
+    event?.schemaVersion !== 1 ||
+    event.taskId !== taskId ||
+    !Number.isSafeInteger(event.seq) ||
+    event.seq <= 0 ||
+    typeof event.id !== "string" ||
+    !event.id ||
+    typeof event.type !== "string" ||
+    !event.payload ||
+    typeof event.payload !== "object"
+  )
+    throw new Error("Invalid Phantom event envelope");
+}
+
+/** One Phantom event as the core event the transcript reducer understands. */
+export function normalizeEvent(session: string, event: RemoteEvent, ts: number, context: { agent?: string; model?: string | null; workspaceId?: string; repoId?: string } = {}): CoreEvent {
+  const p = event.payload ?? {};
+  const allocation = allocationMessage(str(p.availabilityReason) ?? str(p.reason));
+  const request = p.request ?? p;
+  const id = str(request.id) ?? str(request.requestId) ?? "";
+  let value: any;
+  switch (event.type) {
+    case "acp":
+      value = { type: "sessionUpdate", sessionId: session, update: p.update ?? p };
+      break;
+    case "user_message":
+    case "message":
+    case "prompt":
+      value = {
+        type: "userMessage",
+        sessionId: session,
+        text: str(p.prompt) ?? str(p.text) ?? "",
+        ts,
+        images: (Array.isArray(p.attachments) ? p.attachments : [])
+          .map((a: any) => str(a?.id))
+          .filter((a: string | null): a is string => !!a && UUID.test(a))
+          .map((a: string) => `phantom-attachment://${session}/${a}`),
+      };
+      break;
+    case "status": {
+      const status = str(p.status) ?? "interrupted";
+      value = {
+        type: "sessionState",
+        sessionId: session,
+        state: cloudState(status),
+        error: ["failed", "interrupted", "expired"].includes(status) ? (allocation ?? "Cloud execution stopped; reconnect for server state") : null,
+      };
+      break;
+    }
+    case "config":
+      value = { type: "sessionConfig", sessionId: session, configOptions: p.configOptions ?? null };
+      break;
+    case "question":
+      value = { type: "question", sessionId: session, requestId: id, message: str(request.message) ?? "", schema: request.schema ?? null, toolCallId: request.acpRequest?.toolCallId ?? null, autoResolveMs: null };
+      break;
+    case "permission":
+      value = { type: "permissionRequest", sessionId: session, requestId: id, toolCall: request.acpRequest?.toolCall ?? null, options: request.options ?? null };
+      break;
+    case "resolved":
+      value = { type: p.kind === "permission" ? "permissionResolved" : "questionResolved", sessionId: session, requestId: id };
+      break;
+    case "interrupted":
+      if (event.turnId == null && allocation) {
+        value = { type: "sessionState", sessionId: session, state: "error", error: allocation };
+        break;
+      }
+      value = { type: "turnEnd", sessionId: session, stopReason: str(p.stopReason) ?? event.type, ts };
+      break;
+    case "turn_completed":
+    case "turn_failed":
+    case "cancelled":
+      value = { type: "turnEnd", sessionId: session, stopReason: str(p.stopReason) ?? event.type, ts };
+      break;
+    case "checkpoint":
+      value = validSha(p.checkpoint?.sha) ? { type: "checkpoint", sessionId: session, commit: p.checkpoint.sha } : { type: "cloudIgnored", sessionId: session };
+      break;
+    case "checkpoint_restored":
+      value =
+        validSha(p.checkpoint) && validSha(p.undoCheckpoint?.sha)
+          ? { type: "checkpointRestored", sessionId: session, commit: p.checkpoint, undo: p.undoCheckpoint.sha, ts }
+          : { type: "cloudIgnored", sessionId: session };
+      break;
+    case "error":
+      // EventLog swaps in the allocation message for `resume_unavailable`, from the projected task.
+      value = { type: "sessionState", sessionId: session, state: "error", error: p.code === "source_revision_unavailable" ? SOURCE_REVISION_UNAVAILABLE : "Cloud execution reported an error; reconnect to reconcile server state" };
+      break;
+    case "usage": {
+      const cost = typeof p.costUsd === "number" && Number.isFinite(p.costUsd) && p.costUsd >= 0 ? p.costUsd : null;
+      const usage: Usage = {
+        sessionId: session,
+        workspaceId: context.workspaceId ?? "",
+        repoId: context.repoId ?? "",
+        agent: context.agent ?? "",
+        model: str(p.model) ?? context.model ?? "",
+        ts,
+        inputTokens: nonNegative(p.inputTokens),
+        cachedTokens: nonNegative(p.cachedTokens),
+        outputTokens: nonNegative(p.outputTokens),
+        costUsd: cost,
+        // The web app has no price catalog: only agent-reported cost is shown.
+        cost,
+        estimated: false,
+      };
+      value = { type: "usage", sessionId: session, usage };
+      break;
+    }
+    default:
+      value = { type: "cloudIgnored", sessionId: session };
+  }
+  value.cloudSeq = event.seq;
+  return value as CoreEvent;
+}
+
+/** Folds an event into the task snapshot (status, config, pending questions, checkpoints). */
+export function projectEvent(snapshot: TaskSnapshot, event: RemoteEvent): TaskSnapshot {
+  const next: TaskSnapshot = { ...snapshot, task: { ...(snapshot.task ?? {}) } };
+  const task = next.task!;
+  const p = event.payload ?? {};
+  const allocation = () => {
+    const reason = str(p.availabilityReason) ?? str(p.reason);
+    if (reason && allocationMessage(reason)) task.availabilityReason = reason;
+    if (typeof p.executionExpiresAt === "number") task.executionExpiresAt = p.executionExpiresAt;
+  };
+  switch (event.type) {
+    case "status":
+      task.status = p.status;
+      allocation();
+      break;
+    case "interrupted":
+      if (event.turnId == null && allocationMessage(str(p.availabilityReason) ?? str(p.reason))) {
+        task.status = "interrupted";
+        allocation();
+      }
+      break;
+    case "error":
+      if (p.code === "resume_unavailable") {
+        task.status = "interrupted";
+        allocation();
+      }
+      break;
+    case "config":
+      task.configOptions = p.configOptions;
+      break;
+    case "session":
+      task.acpSessionId = p.sessionId;
+      if (p.runtimeCapabilities && typeof p.runtimeCapabilities === "object") task.runtimeCapabilities = p.runtimeCapabilities;
+      break;
+    case "checkpoint":
+    case "checkpoint_restored": {
+      const manifest = event.type === "checkpoint" ? p.checkpoint : p.undoCheckpoint;
+      if (manifest?.version === 1 && validSha(manifest.sha)) {
+        const list = Array.isArray(task.checkpoints) ? [...task.checkpoints] : [];
+        if (!list.some((m: any) => m.sha === manifest.sha)) list.push(manifest);
+        task.checkpoints = list;
+      }
+      break;
+    }
+    case "question":
+    case "permission": {
+      const request = { ...(p.request ?? p) };
+      if (request.id == null) request.id = request.requestId;
+      request.kind = event.type;
+      next.pendingRequests = [...(next.pendingRequests ?? []).filter((r) => r.id !== request.id), request];
+      break;
+    }
+    case "resolved": {
+      const id = str(p.id) ?? str(p.requestId) ?? "";
+      if (next.pendingRequests) next.pendingRequests = next.pendingRequests.filter((r) => r.id !== id);
+      break;
+    }
+  }
+  return next;
+}
+
+/**
+ * Events derived from a task snapshot (state, capabilities, config, mode and
+ * open questions), as the core emits after every sync. `previous` resolves
+ * questions that are no longer pending.
+ */
+export function snapshotEvents(session: string, snapshot: TaskSnapshot, previous: TaskSnapshot | null, features: Record<string, unknown>): CoreEvent[] {
+  const task = snapshot.task ?? {};
+  const status = str(task.status) ?? "interrupted";
+  const out: CoreEvent[] = [
+    {
+      type: "sessionState",
+      sessionId: session,
+      state: cloudState(status),
+      error: ["failed", "interrupted", "expired"].includes(status) ? (allocationMessage(task.availabilityReason) ?? `Cloud task ${status}; no prompt was replayed`) : null,
+    },
+    {
+      type: "sessionCapabilities",
+      sessionId: session,
+      capabilities: {
+        images: features.imageUploads === true && task.runtimeCapabilities?.images === true,
+        steering: features.steering === true && task.runtimeCapabilities?.steering === true && task.runtimeCapabilities?.steeringMode === "session_steering",
+        resume: false,
+        load: false,
+      },
+    },
+  ];
+  if (Array.isArray(task.configOptions)) out.push({ type: "sessionConfig", sessionId: session, configOptions: task.configOptions });
+  if (typeof task.agent?.plan === "boolean") out.push({ type: "sessionMode", sessionId: session, plan: task.agent.plan });
+  const pending = snapshot.pendingRequests ?? [];
+  for (const request of previous?.pendingRequests ?? []) {
+    if (!pending.some((r) => r.id === request.id && r.resolvedAt == null)) {
+      const requestId = str(request.id) ?? "";
+      out.push(request.kind === "permission" ? { type: "permissionResolved", sessionId: session, requestId } : { type: "questionResolved", sessionId: session, requestId });
+    }
+  }
+  for (const request of pending.filter((r) => r.resolvedAt == null)) {
+    const requestId = str(request.id);
+    if (!requestId) throw new Error("Cloud pending request omitted ID");
+    if (request.kind === "permission")
+      out.push({ type: "permissionRequest", sessionId: session, requestId, toolCall: request.acpRequest?.toolCall ?? null, options: request.options ?? null });
+    else if (request.kind === "question")
+      out.push({ type: "question", sessionId: session, requestId, message: str(request.message) ?? "", schema: request.schema ?? null, toolCallId: str(request.acpRequest?.toolCallId), autoResolveMs: null });
+  }
+  return out;
+}
+
+/**
+ * Ordered, gap-free replay of one task's events (the core's `cloud_cache_page`
+ * without SQLite): replays must not change an event, and the cursor only moves
+ * one sequence number at a time.
+ */
+export class EventLog {
+  cursor = 0;
+  snapshot: TaskSnapshot = {};
+  private raw = new Map<number, string>();
+
+  constructor(readonly taskId: string, readonly session: string, private context: () => Parameters<typeof normalizeEvent>[3] = () => ({})) {}
+
+  /** Adds events in order; returns the normalized new ones. Throws on gaps or changed replays. */
+  append(events: RemoteEvent[]): CoreEvent[] {
+    const out: CoreEvent[] = [];
+    for (const event of events) {
+      checkEnvelope(event, this.taskId);
+      const raw = JSON.stringify(event);
+      if (event.seq <= this.cursor) {
+        if (this.raw.get(event.seq) !== raw) throw new Error("Cloud event replay changed an immutable event");
+        continue;
+      }
+      if (event.seq !== this.cursor + 1) throw new Error(`Cloud event gap: expected ${this.cursor + 1}, received ${event.seq}`);
+      const normalized = normalizeEvent(this.session, event, eventTime(event.ts), this.context());
+      this.snapshot = projectEvent(this.snapshot, event);
+      if (event.type === "error" && event.payload?.code === "resume_unavailable") {
+        const message = allocationMessage(this.snapshot.task?.availabilityReason);
+        if (message) (normalized as any).error = message;
+      }
+      this.raw.set(event.seq, raw);
+      this.cursor = event.seq;
+      out.push(normalized);
+    }
+    return out;
+  }
+}

@@ -1,0 +1,314 @@
+import { create } from "zustand";
+
+/**
+ * Suneiro Cloud plans. There is no free plan: Phantom answers new cloud work
+ * without an active plan with 402 `plan_required`, which the core reports as
+ * "(Phantom plan_required, HTTP 402)". An entitled plan that used up one of
+ * its limits gets 402 `plan_limit_reached`; the core reports which limit and
+ * when it resets, ending in "(Phantom plan_limit_reached, HTTP 402)".
+ *
+ * Mirror of the accounts service catalog (`suneiro-waitlist/src/plans.ts`,
+ * served at `GET /v1/plans`). Prices and limits are placeholders until pricing
+ * is final; show `priceDisplay` verbatim.
+ */
+export type PlanId = "cloud-starter" | "cloud-pro" | "cloud-team";
+export interface PlanLimits {
+  maxConcurrentTasks: number;
+  monthlySandboxMinutes: number;
+  dailyTurns: number;
+  maxTurnSeconds: number;
+}
+export interface Plan {
+  id: PlanId;
+  name: string;
+  description: string;
+  priceDisplay: string;
+  pricePlaceholder: boolean;
+  entitlements: PlanLimits;
+  limitsPlaceholder: boolean;
+  features: string[];
+}
+export const PLANS: readonly Plan[] = [
+  {
+    id: "cloud-starter",
+    name: "Cloud Starter",
+    description: "For trying agents in the cloud, one task at a time.",
+    priceDisplay: "Price TBA",
+    pricePlaceholder: true,
+    entitlements: { maxConcurrentTasks: 1, monthlySandboxMinutes: 2400, dailyTurns: 100, maxTurnSeconds: 600 },
+    limitsPlaceholder: true,
+    features: ["1 cloud task at a time", "2,400 sandbox minutes per month", "100 turns per day", "Claude Code, Codex and OpenCode"],
+  },
+  {
+    id: "cloud-pro",
+    name: "Cloud Pro",
+    description: "For individual developers running agents in the cloud.",
+    priceDisplay: "Price TBA",
+    pricePlaceholder: true,
+    entitlements: { maxConcurrentTasks: 3, monthlySandboxMinutes: 9000, dailyTurns: 400, maxTurnSeconds: 600 },
+    limitsPlaceholder: true,
+    features: [
+      "3 cloud tasks at once",
+      "9,000 sandbox minutes per month",
+      "400 turns per day",
+      "Claude Code, Codex and OpenCode",
+      "Desktop, web and mobile apps",
+    ],
+  },
+  {
+    id: "cloud-team",
+    name: "Cloud Team",
+    description: "For heavy users and small teams running many agents.",
+    priceDisplay: "Price TBA",
+    pricePlaceholder: true,
+    entitlements: { maxConcurrentTasks: 8, monthlySandboxMinutes: 30000, dailyTurns: 1500, maxTurnSeconds: 600 },
+    limitsPlaceholder: true,
+    features: [
+      "8 cloud tasks at once",
+      "30,000 sandbox minutes per month",
+      "1,500 turns per day",
+      "Claude Code, Codex and OpenCode",
+      "Priority support",
+    ],
+  },
+];
+
+export const PLANS_URL = "https://suneiro.com/pricing";
+const ALLOWED_PLANS_ORIGIN = "https://suneiro.com";
+
+export type PlanStatus = "active" | "trialing" | "past_due" | "canceled" | "none";
+/** Capabilities `plan.usage`: usage against the plan's limits (null limit = not enforced). */
+export interface PlanUsage {
+  turnsToday: number;
+  sandboxMinutesThisPeriod: number;
+  periodEnd: string;
+  limits: { dailyTurns: number | null; monthlySandboxMinutes: number | null };
+}
+export type CurrentPlan =
+  | {
+      status: PlanStatus;
+      planId: string | null;
+      currentPeriodEnd: string | null;
+      entitled: boolean;
+      plansUrl: string;
+      usage?: PlanUsage;
+    }
+  | { status: "unknown"; plansUrl: string };
+
+/** True when a cloud error says Suneiro Cloud isn't open for this account yet. */
+export function isInviteRequired(error: unknown): boolean {
+  return String(error ?? "").includes("(Phantom cloud_invite_required, ");
+}
+
+/** True when a cloud error is Phantom's paid-plan refusal. */
+export function isPlanRequired(error: unknown): boolean {
+  return String(error ?? "").includes("(Phantom plan_required, ");
+}
+
+const PLAN_LIMIT_MARKER = " (Phantom plan_limit_reached, ";
+
+/** True when a cloud error is Phantom's refusal for a used-up plan limit. */
+export function isPlanLimitReached(error: unknown): boolean {
+  return String(error ?? "").includes(PLAN_LIMIT_MARKER);
+}
+
+/** The core's explanation of a plan_limit_reached refusal (which limit, when it resets), without the protocol suffix. */
+export function planLimitReason(error: unknown): string {
+  const text = String(error ?? "");
+  const at = text.indexOf(PLAN_LIMIT_MARKER);
+  return (at >= 0 ? text.slice(0, at) : text).replace(/^Error:\s*/, "").trim();
+}
+
+/** Only suneiro.com pages may be opened from server-provided plan URLs. */
+export function safePlansUrl(value: unknown): string {
+  if (typeof value !== "string") return PLANS_URL;
+  try {
+    const url = new URL(value);
+    return url.origin === ALLOWED_PLANS_ORIGIN ? url.toString() : PLANS_URL;
+  } catch {
+    return PLANS_URL;
+  }
+}
+
+/** Website checkout entry for a plan. The website explains that billing is coming until it is wired. */
+export function checkoutUrl(planId: PlanId, plansUrl: string = PLANS_URL, source = "desktop"): string {
+  const url = new URL(safePlansUrl(plansUrl));
+  url.searchParams.set("plan", planId);
+  url.searchParams.set("source", source);
+  return url.toString();
+}
+
+const STATUSES: readonly PlanStatus[] = ["active", "trialing", "past_due", "canceled", "none"];
+
+/** Reads Phantom's capabilities `plan`; null when the server does not advertise plans. */
+export function planFromCapabilities(value: unknown): CurrentPlan | null {
+  const plan = value && typeof value === "object" ? (value as { plan?: unknown }).plan : undefined;
+  if (!plan || typeof plan !== "object") return null;
+  const p = plan as Record<string, unknown>;
+  const plansUrl = safePlansUrl(p.plansUrl);
+  if (p.status === "unknown") return { status: "unknown", plansUrl };
+  if (!STATUSES.includes(p.status as PlanStatus)) return null;
+  const usage = usageFrom(p.usage);
+  return {
+    status: p.status as PlanStatus,
+    planId: typeof p.planId === "string" ? p.planId : null,
+    currentPeriodEnd: typeof p.currentPeriodEnd === "string" ? p.currentPeriodEnd : null,
+    entitled: p.entitled === true,
+    plansUrl,
+    ...(usage ? { usage } : {}),
+  };
+}
+
+const count = (value: unknown): value is number => Number.isSafeInteger(value) && (value as number) >= 0;
+const limit = (value: unknown): number | null => (count(value) ? value : null);
+
+function usageFrom(value: unknown): PlanUsage | undefined {
+  if (!value || typeof value !== "object") return undefined;
+  const u = value as Record<string, unknown>;
+  const limits = (u.limits && typeof u.limits === "object" ? u.limits : {}) as Record<string, unknown>;
+  if (!count(u.turnsToday) || !count(u.sandboxMinutesThisPeriod) || typeof u.periodEnd !== "string") return undefined;
+  if (Number.isNaN(Date.parse(u.periodEnd))) return undefined;
+  return {
+    turnsToday: u.turnsToday,
+    sandboxMinutesThisPeriod: u.sandboxMinutesThisPeriod,
+    periodEnd: u.periodEnd,
+    limits: { dailyTurns: limit(limits.dailyTurns), monthlySandboxMinutes: limit(limits.monthlySandboxMinutes) },
+  };
+}
+
+/** "12 / 100 turns today · 340 / 2,400 sandbox min", only for enforced limits. */
+export function usageLabel(usage: PlanUsage): string {
+  const parts: string[] = [];
+  if (usage.limits.dailyTurns !== null)
+    parts.push(`${usage.turnsToday.toLocaleString("en-US")} / ${usage.limits.dailyTurns.toLocaleString("en-US")} turns today`);
+  if (usage.limits.monthlySandboxMinutes !== null)
+    parts.push(
+      `${usage.sandboxMinutesThisPeriod.toLocaleString("en-US")} / ${usage.limits.monthlySandboxMinutes.toLocaleString("en-US")} sandbox min`,
+    );
+  return parts.join(" · ");
+}
+
+export function planName(planId: string | null): string {
+  return PLANS.find((plan) => plan.id === planId)?.name ?? (planId ? planId : "No plan");
+}
+
+export function statusLabel(plan: CurrentPlan): string {
+  switch (plan.status) {
+    case "active": return "Active";
+    case "trialing": return "Trial";
+    case "past_due": return "Payment overdue";
+    case "canceled": return "Canceled";
+    case "none": return "No plan";
+    default: return "Unavailable";
+  }
+}
+
+/** Progress of the Cloud settings capabilities read; "failed" means Phantom could not be asked. */
+export type PlanLoad = "idle" | "loading" | "loaded" | "failed";
+
+interface PlanState {
+  /** Current plan from capabilities, null until loaded or when not advertised. */
+  current: CurrentPlan | null;
+  /** Set when Phantom refused work with plan_required; drives the Cloud settings paywall. */
+  required: boolean;
+  /** Set when Phantom refused work with cloud_invite_required (Cloud isn't open for this account yet). */
+  inviteRequired: boolean;
+  /** Whether capabilities were read; separates "still loading" from "Phantom advertises no plan". */
+  load: PlanLoad;
+  /** Reason of the last plan_limit_reached refusal (which limit, when it resets); drives the upgrade prompt. */
+  limitReached: string | null;
+  /** Bumped by `startLoading` and `noteError`: a capabilities read only judges refusals noted before it started. */
+  seq: number;
+  /** `seq` when the current capabilities read started, and when `limitReached` was noted. */
+  loadSeq: number;
+  limitSeq: number;
+  /** Bumped by `reset` (sign-out, another account): a read or refusal from the previous account is dropped. */
+  epoch: number;
+  /** A capabilities read begins and shows as loading; returns the epoch to pass with its result. */
+  startLoading(): number;
+  /** `epoch`: the plan store's `epoch` when the read started; a result for an earlier account is ignored. */
+  setFromCapabilities(value: unknown, epoch?: number): void;
+  /** Capabilities read failed: a plan_required refusal still shows the paywall. */
+  loadFailed(error: unknown, epoch?: number): void;
+  /**
+   * Records a plan_required, plan_limit_reached or cloud_invite_required refusal; false for any
+   * other error, or for a refusal to a call started under an earlier `epoch` (another account).
+   */
+  noteError(error: unknown, epoch?: number): boolean;
+  reset(): void;
+}
+
+/** Separate from the main store so plan UI stays self-contained. */
+export const usePlanStore = create<PlanState>((set, get) => ({
+  current: null,
+  required: false,
+  inviteRequired: false,
+  load: "idle",
+  limitReached: null,
+  seq: 0,
+  loadSeq: 0,
+  limitSeq: 0,
+  epoch: 0,
+  startLoading: () => {
+    set((s) => ({ load: "loading", seq: s.seq + 1, loadSeq: s.seq + 1 }));
+    return get().epoch;
+  },
+  setFromCapabilities: (value, epoch) => {
+    if (epoch !== undefined && epoch !== get().epoch) return;
+    const current = planFromCapabilities(value);
+    const { limitReached, limitSeq, loadSeq } = get();
+    // A refusal noted after this read started may be newer than these capabilities.
+    const keep = limitReached !== null && (limitSeq > loadSeq || limitStillReached(limitReached, current));
+    set({
+      current,
+      required: current !== null && current.status !== "unknown" && !current.entitled,
+      load: "loaded",
+      limitReached: keep ? limitReached : null,
+    });
+  },
+  loadFailed: (error, epoch) => {
+    if (epoch !== undefined && epoch !== get().epoch) return;
+    set({ load: get().noteError(error) ? "loaded" : "failed" });
+  },
+  noteError: (error, epoch) => {
+    if (epoch !== undefined && epoch !== get().epoch) return false;
+    // An invite refusal lasts until sign-out or another account (`reset`): a later successful
+    // read can't lift it, since Phantom answers capabilities for accounts it still refuses tasks.
+    if (isInviteRequired(error)) {
+      set({ inviteRequired: true });
+      return true;
+    }
+    if (isPlanLimitReached(error)) {
+      set((s) => ({ limitReached: planLimitReason(error), seq: s.seq + 1, limitSeq: s.seq + 1 }));
+      return true;
+    }
+    if (!isPlanRequired(error)) return false;
+    set({ required: true });
+    return true;
+  },
+  reset: () => set((s) => ({ current: null, required: false, inviteRequired: false, load: "idle", limitReached: null, epoch: s.epoch + 1 })),
+}));
+/**
+ * Whether fresh capabilities still show the limit behind a plan_limit_reached
+ * `reason` (the core's text, see `plan_limit_message` in crates/core/src/cloud/http.rs).
+ * Daily turns and sandbox minutes are judged from `usage`; without usage they
+ * are kept. The concurrency limit frees when a task finishes and is not in
+ * usage, so a later capabilities read drops it; Phantom refuses again if it
+ * still binds.
+ */
+export function limitStillReached(reason: string, current: CurrentPlan | null): boolean {
+  if (!current || current.status === "unknown" || !current.entitled) return false;
+  const usage = current.usage;
+  if (reason.startsWith("Daily cloud turn limit")) {
+    if (!usage) return true;
+    return usage.limits.dailyTurns !== null && usage.turnsToday >= usage.limits.dailyTurns;
+  }
+  if (reason.startsWith("Sandbox minutes of your plan")) {
+    if (!usage) return true;
+    return (
+      usage.limits.monthlySandboxMinutes !== null &&
+      usage.sandboxMinutesThisPeriod >= usage.limits.monthlySandboxMinutes
+    );
+  }
+  return false;
+}

@@ -1,5 +1,12 @@
-import { Channel, invoke } from "@tauri-apps/api/core";
-export type Repo = { id: string; name: string; path: string; defaultBranch: string };
+import type { RecoveryMetadata, RecoveryPreview, RecoveryNativeConfirmation } from "./cloudRecovery";
+import { transport } from "./transport";
+
+/** Every command goes through the current transport (Tauri on desktop, Phantom on web). */
+const invoke = <T,>(command: string, args?: Record<string, unknown>) => transport().invoke<T>(command, args);
+
+
+/** `visibility` is set by the web app for cloud repositories (private ones need an explicit start commit there). */
+export type Repo = { id: string; name: string; path: string; defaultBranch: string; visibility?: "public" | "private" };
 
 export type Workspace = {
   id: string;
@@ -154,6 +161,17 @@ export type OpenPr = {
   updatedAt: string;
 };
 
+/** Web: one private repository's branches or open pull requests from the cloud's ref lookup. */
+export type PrivateRefs = {
+  defaultBranch: string | null;
+  branches: { name: string; sha: string }[];
+  pulls: { number: number; title: string; headRef: string; headSha: string; baseRef: string; draft: boolean; crossRepository: boolean }[];
+  /** Pages read (100 branches or 50 pull requests each). */
+  pages: number;
+  /** The repository has more than was read. */
+  more: boolean;
+};
+
 export type SyncStatus = { ahead: number; behind: number; merging: boolean; conflicts: string[] };
 
 export type PermissionOption = { optionId: string; name: string; kind: string };
@@ -161,7 +179,10 @@ export type PermissionOption = { optionId: string; name: string; kind: string };
 // Raw ACP session/update payload; the transcript reducer interprets it.
 export type AcpUpdate = { sessionUpdate: string; [key: string]: any };
 
-export type CoreEvent =
+export type CoreEvent = (| { type: "cloudRecoveryState"; sessionId: string; state: RecoveryMetadata }
+  | { type: "cloudConnection"; sessionId: string; connected: boolean; error: string | null }
+  | { type: "cloudEvent"; sessionId: string; seq: number; event: CoreEvent }
+  | { type: "cloudAccount"; account: CloudAccount }
   | { type: "workspaceAdded"; workspace: Workspace }
   | { type: "delegationChanged"; sessionId: string; task: DelegatedTask }
   | { type: "sessionUpdate"; sessionId: string; update: AcpUpdate }
@@ -174,6 +195,7 @@ export type CoreEvent =
   | { type: "sessionCapabilities"; sessionId: string; capabilities: SessionCapabilities }
   | { type: "sessionTitle"; sessionId: string; title: string }
   | { type: "sessionAdded"; session: Session }
+  | { type: "sessionChanged"; session: Session }
   | { type: "sessionHierarchyChanged"; sessionId: string; parentSessionId: string | null }
   | { type: "sessionRemoved"; sessionId: string; workspaceId: string }
   | { type: "sessionMode"; sessionId: string; plan: boolean }
@@ -198,7 +220,7 @@ export type CoreEvent =
   | { type: "scriptOutput"; workspaceId: string; data: string }
   | { type: "inboxUpdated"; item: InboxItem }
   | { type: "inboxResolved"; id: string }
-  | { type: "repoControlsChanged"; repoId: string; controls: RepoControls };
+  | { type: "repoControlsChanged"; repoId: string; controls: RepoControls }) & { cloudSeq?: number };
 
 export type PrStatus = {
   number: number;
@@ -216,6 +238,43 @@ export type RepoControls = { maxConcurrent: number; paused: boolean; warningUsd:
 export type ResourceUsage = { sessions: number; running: number; turns: number; inputTokens: number; cachedTokens: number; outputTokens: number; reportedUsd: number; estimatedUsd: number; unknownTurns: number };
 
 export const api = {
+  cloudRecoveryPreview: (workspaceId: string) => invoke<RecoveryPreview>("cloud_recovery_preview", { workspaceId }),
+  cloudRequestRecovery: (workspaceId: string, request: RecoveryNativeConfirmation) => invoke<RecoveryMetadata>("cloud_request_recovery", { workspaceId, request }),
+  cloudRecoveryStatus: (workspaceId: string) => invoke<RecoveryMetadata>("cloud_recovery_status", { workspaceId }),
+  cloudCommand: (workspaceId: string, commandId: string) => invoke<unknown>("cloud_command", { workspaceId, commandId }),
+  cloudWorkspaceState: (workspaceId: string) => invoke<unknown>("cloud_workspace_state", { workspaceId }),
+  cloudWorkspaceOperation: (workspaceId: string, request: CloudWorkspaceRequest) => invoke<unknown>("cloud_workspace_operation", { workspaceId, request }),
+  cloudCheckpoints: (workspaceId: string) => invoke<unknown>("cloud_checkpoints", { workspaceId }),
+  configureCloudSession: (sessionId: string, agentId: string, model: string | null = null, effort: string | null = null) => invoke<Session>("configure_cloud_session", { sessionId, agentId, model, effort }),
+  cloudBootstrap: () => invoke<CloudConfig>("cloud_bootstrap"),
+  cloudBeginRepositoryConnection: (permissions: CloudRepositoryPermission[], ttlSeconds: number | null = null) => invoke<unknown>("cloud_begin_repository_connection", { permissions, ttlSeconds }),
+  cloudRepositoryConnection: (consentId: string) => invoke<unknown>("cloud_repository_connection", { consentId }),
+  cloudRegisterPublicRepository: (url: string) => invoke<unknown>("cloud_register_public_repository", { url }),
+  cloudRepositoryAccess: (repoId: string) => invoke<unknown>("cloud_repository_access", { repoId }),
+  cloudConnectRepository: (repoId: string) => invoke<string>("cloud_connect_repository", { repoId }),
+  createRelatedCloudWorkspace: (parentSessionId: string, relation: "child" | "sibling", agentId: string | null = null, model: string | null = null, effort: string | null = null) => invoke<Workspace>("create_related_cloud_workspace", { parentSessionId, relation, agentId, model, effort }),
+  cloudRefresh: () => invoke<void>("cloud_refresh"),
+  cloudConnections: () => invoke<CloudConnections>("cloud_connections"),
+  cloudConnectProvider: (family: CloudFamily, provider: "anthropic" | "openai", apiKey: string) => invoke<{ connection: CloudProviderConnection }>("cloud_connect_provider", { family, provider, apiKey }),
+  cloudDisconnectProvider: (family: CloudFamily) => invoke<void>("cloud_disconnect_provider", { family }),
+  cloudConfig: () => invoke<CloudConfig>("cloud_config"),
+  saveCloudConfig: (config: CloudConfig) => invoke<void>("save_cloud_config", { config }),
+  cloudAccount: () => invoke<CloudAccount>("cloud_account"),
+  cloudConnectKey: (apiKey: string) => invoke<CloudAccount>("cloud_connect_key", { apiKey }),
+  cloudSignIn: (email: string, password: string) => invoke<CloudAccount>("cloud_sign_in", { email, password }),
+  cloudSignUp: (email: string, password: string) => invoke<CloudSignUp>("cloud_sign_up", { email, password }),
+  cloudResendVerification: (email: string) => invoke<void>("cloud_resend_verification", { email }),
+  cloudForgotPasswordUrl: () => invoke<string>("cloud_forgot_password_url"),
+  cloudSignOut: () => invoke<void>("cloud_sign_out"),
+  cloudCapabilities: () => invoke<unknown>("cloud_capabilities"),
+  /**
+   * Web, private repositories only: `revision` is an explicit commit to start from;
+   * `expectedRevision` is the head the picker showed for `branch`/`pr` (refused if it moved).
+   */
+  createCloudWorkspace: (repoId: string, branch: string | null = null, pr: number | null = null, revision: string | null = null, expectedRevision: string | null = null) =>
+    invoke<Workspace>("create_cloud_workspace", { repoId, branch, pr, ...(revision ? { revision } : {}), ...(expectedRevision ? { expectedRevision } : {}) }),
+  /** Web: a connected private repository's branches or open pull requests (names and SHAs only). */
+  privateRepositoryRefs: (repoId: string, kind: "branches" | "pulls", pages?: number) => invoke<PrivateRefs>("private_repository_refs", { repoId, kind, ...(pages ? { pages } : {}) }),
   inbox: () => invoke<InboxItem[]>("supervision_inbox"),
   dismissInbox: (id: string) => invoke<void>("dismiss_inbox", { id }),
   claimNotification: (id: string) => invoke<boolean>("claim_notification", { id }),
@@ -223,11 +282,7 @@ export const api = {
   saveRepoControls: (repoId: string, controls: RepoControls) => invoke<void>("save_repo_controls", { repoId, controls }),
   repoResources: (repoId: string) => invoke<ResourceUsage>("repo_resources", { repoId }),
   subtreeResources: (sessionId: string) => invoke<ResourceUsage>("subtree_resources", { sessionId }),
-  subscribe: (onEvents: (events: CoreEvent[]) => void) => {
-    const channel = new Channel<CoreEvent[]>();
-    channel.onmessage = onEvents;
-    return invoke<void>("subscribe", { channel });
-  },
+  subscribe: (onEvents: (events: CoreEvent[]) => void) => transport().subscribe(onEvents),
   delegateTask: (sessionId: string, request: DelegationRequest) => invoke<DelegatedTask>("delegate_task", { sessionId, request }),
   delegationTasks: (sessionId: string) => invoke<DelegatedTask[]>("delegation_tasks", { sessionId }),
   delegationMessages: (sessionId: string) => invoke<DelegationMessage[]>("delegation_messages", { sessionId }),
@@ -313,13 +368,7 @@ export const api = {
     command: string | null,
     onData: (data: Uint8Array) => void,
     onExit: () => void,
-  ) => {
-    const dataChannel = new Channel<ArrayBuffer>();
-    dataChannel.onmessage = (buf) => onData(new Uint8Array(buf));
-    const exitChannel = new Channel<boolean>();
-    exitChannel.onmessage = onExit;
-    return invoke<void>("terminal_open", { workspaceId, terminalId, cols, rows, command, onData: dataChannel, onExit: exitChannel });
-  },
+  ) => transport().stream("terminal_open", { workspaceId, terminalId, cols, rows, command }, onData, onExit),
   terminalWrite: (terminalId: string, data: string) => invoke<void>("terminal_write", { terminalId, data }),
   terminalResize: (terminalId: string, cols: number, rows: number) => invoke<void>("terminal_resize", { terminalId, cols, rows }),
   terminalKill: (terminalId: string) => invoke<void>("terminal_kill", { terminalId }),
@@ -333,16 +382,25 @@ export const api = {
   /** Stop waiting for work to finish before updating. */
   cancelUpdate: () => invoke<void>("cancel_update"),
   detectAgents: () => invoke<AgentStatus[]>("detect_agents"),
-  setupTerminalOpen: (terminalId: string, cols: number, rows: number, command: string, onData: (d: Uint8Array) => void, onExit: () => void) => {
-    const dataChannel = new Channel<ArrayBuffer>();
-    dataChannel.onmessage = (buf) => onData(new Uint8Array(buf));
-    const exitChannel = new Channel<boolean>();
-    exitChannel.onmessage = onExit;
-    return invoke<void>("setup_terminal_open", { terminalId, cols, rows, command, onData: dataChannel, onExit: exitChannel });
-  },
+  setupTerminalOpen: (terminalId: string, cols: number, rows: number, command: string, onData: (d: Uint8Array) => void, onExit: () => void) =>
+    transport().stream("setup_terminal_open", { terminalId, cols, rows, command }, onData, onExit),
   openPath: (path: string, appName?: string) => invoke<void>("open_path", { path, appName: appName ?? null }),
 };
 export type SessionCapabilities = { steering: boolean; images: boolean; resume: boolean; load: boolean };
 export type DelegationRequest = { requestKey: string; base: "caller_head" | "repo_default"; relation: "child" | "sibling"; isolation: "isolated" | "same_workspace"; agentId: string; model: string | null; effort: string | null; brief: string; acceptanceCriteria: string; selectedContext: string };
 export type DelegatedTask = { id: string; callerSessionId: string; sessionId: string | null; workspaceId: string | null; state: string; request: DelegationRequest; report: string | null };
+export type CloudConfig = { endpoint: string };
+export type CloudSignUp = "verifyEmail" | "signedIn";
+export type CloudAccount = { configured: boolean; connected: boolean; endpoint: string; subject: string | null; error: string | null };
+export type TaskLocation = "local" | "cloud";
+export type CloudFamily = "claude" | "codex" | "opencode";
+export type CloudProviderConnection = { id: string; family: CloudFamily; provider: "anthropic" | "openai"; version: number; status: "active" | "revoking"; createdAt: number };
+export type CloudConnections = { connections: CloudProviderConnection[]; agents: unknown[] };
+export type CloudWorkspaceOperation = "checkpoint" | "restore_checkpoint" | "revert_file" | "commit" | "push" | "pr";
+export type CloudWorkspaceRequest = { operation: CloudWorkspaceOperation; expectedRevision: string; expectedContentHash: string; confirm: true; path?: string; message?: string; checkpoint?: string; base?: string; title?: string; body?: string };
+export type CloudRepositoryPermission = "read" | "publish";
+
+
+
+
 export type DelegationMessage = { id: number; taskId: string; senderSessionId: string; text: string };

@@ -63,7 +63,7 @@ pub fn catalog_price(model: &str) -> Option<ModelPrice> {
         .or_else(|| base.split('/').next().and_then(find))
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PricedUsage {
     #[serde(flatten)]

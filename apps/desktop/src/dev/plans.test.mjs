@@ -1,0 +1,258 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import {
+  checkoutUrl,
+  isPlanLimitReached,
+  isPlanRequired,
+  PLANS,
+  PLANS_URL,
+  planFromCapabilities,
+  planLimitReason,
+  safePlansUrl,
+  statusLabel,
+  usageLabel,
+  usePlanStore,
+} from "../lib/plans.ts";
+import { Paywall, PlanStatus } from "../components/Paywall.tsx";
+
+// Exactly what crates/core/src/cloud/http.rs reports for Phantom's 402.
+const PLAN_ERROR =
+  "Suneiro Cloud needs an active plan; choose one to run cloud tasks (Phantom plan_required, HTTP 402); the command was not accepted.";
+
+// Exactly what crates/core/src/cloud/http.rs reports for Phantom's 402 plan_limit_reached.
+const LIMIT_ERROR =
+  "Daily cloud turn limit of your plan reached (100 of 100 turns); it resets at 2027-01-16 00:00 UTC. Upgrade your plan for higher limits (Phantom plan_limit_reached, HTTP 402); the command was not accepted.";
+
+test("catalog has no free plan and only placeholder prices", () => {
+  assert.deepEqual(PLANS.map((p) => p.id), ["cloud-starter", "cloud-pro", "cloud-team"]);
+  for (const plan of PLANS) {
+    assert.equal(plan.pricePlaceholder, true);
+    assert.equal(plan.limitsPlaceholder, true);
+    assert.ok(plan.entitlements.maxConcurrentTasks >= 1);
+    assert.doesNotMatch(plan.priceDisplay, /free|\$0/i);
+  }
+});
+
+test("catalog mirrors the accounts service limits", () => {
+  assert.deepEqual(Object.fromEntries(PLANS.map((p) => [p.id, p.entitlements])), {
+    "cloud-starter": { maxConcurrentTasks: 1, monthlySandboxMinutes: 2400, dailyTurns: 100, maxTurnSeconds: 600 },
+    "cloud-pro": { maxConcurrentTasks: 3, monthlySandboxMinutes: 9000, dailyTurns: 400, maxTurnSeconds: 600 },
+    "cloud-team": { maxConcurrentTasks: 8, monthlySandboxMinutes: 30000, dailyTurns: 1500, maxTurnSeconds: 600 },
+  });
+});
+
+test("recognizes plan_limit_reached and keeps only the core's explanation", () => {
+  assert.equal(isPlanLimitReached(LIMIT_ERROR), true);
+  assert.equal(isPlanLimitReached(new Error(LIMIT_ERROR)), true);
+  assert.equal(isPlanRequired(LIMIT_ERROR), false);
+  assert.equal(isPlanLimitReached(PLAN_ERROR), false);
+  assert.equal(isPlanLimitReached("agent said plan_limit_reached"), false);
+  assert.equal(
+    planLimitReason(new Error(LIMIT_ERROR)),
+    "Daily cloud turn limit of your plan reached (100 of 100 turns); it resets at 2027-01-16 00:00 UTC. Upgrade your plan for higher limits",
+  );
+});
+
+test("a plan limit refusal records an upgrade prompt, not the no-plan paywall", () => {
+  const store = usePlanStore.getState();
+  store.reset();
+  assert.equal(store.noteError(LIMIT_ERROR), true);
+  assert.equal(usePlanStore.getState().required, false);
+  assert.match(usePlanStore.getState().limitReached ?? "", /^Daily cloud turn limit/);
+  store.reset();
+  assert.equal(usePlanStore.getState().limitReached, null);
+});
+
+test("upgrade prompt names the limit and marks the current plan", () => {
+  const html = renderToStaticMarkup(
+    createElement(Paywall, { limitReason: planLimitReason(LIMIT_ERROR), currentPlanId: "cloud-starter", compact: true }),
+  );
+  assert.match(html, /Plan limit reached/);
+  assert.match(html, /resets at 2027-01-16 00:00 UTC/);
+  assert.match(html, /Current plan/);
+  assert.equal(html.match(/<button[^>]*>Upgrade/g)?.length, PLANS.length - 1);
+  assert.doesNotMatch(html, /needs an active plan/);
+});
+
+test("reads plan usage from capabilities and labels enforced limits", () => {
+  const plan = planFromCapabilities({
+    plan: {
+      planId: "cloud-pro",
+      status: "active",
+      currentPeriodEnd: null,
+      entitled: true,
+      plansUrl: PLANS_URL,
+      usage: {
+        turnsToday: 12,
+        sandboxMinutesThisPeriod: 3400,
+        periodStart: "2027-01-01T00:00:00.000Z",
+        periodEnd: "2027-02-01T00:00:00.000Z",
+        limits: { maxConcurrentTasks: 3, monthlySandboxMinutes: 9000, dailyTurns: 400, maxTurnSeconds: 600 },
+      },
+    },
+  });
+  assert.equal(usageLabel(plan.usage), "12 / 400 turns today · 3,400 / 9,000 sandbox min");
+  const html = renderToStaticMarkup(createElement(PlanStatus, { current: plan, required: false, load: "loaded" }));
+  assert.match(html, /12 \/ 400 turns today/);
+  assert.equal(planFromCapabilities({ plan: { status: "active", entitled: true, usage: { turnsToday: -1 } } }).usage, undefined);
+});
+
+test("the upgrade prompt clears once fresh capabilities show the limit reset", () => {
+  const caps = (turnsToday, entitled = true) => ({
+    plan: {
+      planId: "cloud-starter",
+      status: "active",
+      currentPeriodEnd: null,
+      entitled,
+      plansUrl: PLANS_URL,
+      usage: {
+        turnsToday,
+        sandboxMinutesThisPeriod: 10,
+        periodStart: "2027-01-01T00:00:00.000Z",
+        periodEnd: "2027-02-01T00:00:00.000Z",
+        limits: { maxConcurrentTasks: 1, monthlySandboxMinutes: 2400, dailyTurns: 100, maxTurnSeconds: 600 },
+      },
+    },
+  });
+  const store = () => usePlanStore.getState();
+  store().reset();
+  store().noteError(LIMIT_ERROR);
+  // Still used up: the prompt stays.
+  store().startLoading();
+  store().setFromCapabilities(caps(100));
+  assert.match(store().limitReached ?? "", /^Daily cloud turn limit/);
+  // A new UTC day: usage is under the limit again.
+  store().startLoading();
+  store().setFromCapabilities(caps(0));
+  assert.equal(store().limitReached, null);
+  // A refusal noted while a read is in flight is newer than its capabilities.
+  store().startLoading();
+  store().noteError(LIMIT_ERROR);
+  store().setFromCapabilities(caps(0));
+  assert.match(store().limitReached ?? "", /^Daily cloud turn limit/);
+  // Concurrency is not in usage: a later read drops it; a lapsed plan drops any.
+  store().noteError("Your plan runs 1 cloud task at a time; wait for it to finish. Upgrade your plan for higher limits (Phantom plan_limit_reached, HTTP 402)");
+  store().startLoading();
+  store().setFromCapabilities(caps(100));
+  assert.equal(store().limitReached, null);
+  store().noteError(LIMIT_ERROR);
+  store().startLoading();
+  store().setFromCapabilities(caps(100, false));
+  assert.equal(store().limitReached, null);
+  store().reset();
+});
+
+test("recognizes only Phantom's plan_required refusal", () => {
+  assert.equal(isPlanRequired(PLAN_ERROR), true);
+  assert.equal(isPlanRequired(new Error(PLAN_ERROR)), true);
+  assert.equal(isPlanRequired("Suneiro Cloud access is not open for this account yet (Phantom cloud_invite_required, HTTP 403)"), false);
+  assert.equal(
+    isPlanRequired("Verify your email address (check your inbox for the Ploy link), then sign in again (Phantom email_verification_required, HTTP 403)"),
+    false,
+  );
+  assert.equal(isPlanRequired("agent said plan_required"), false);
+  assert.equal(isPlanRequired(undefined), false);
+});
+
+test("checkout opens only suneiro.com with the chosen plan", () => {
+  assert.equal(checkoutUrl("cloud-pro"), "https://suneiro.com/pricing?plan=cloud-pro&source=desktop");
+  assert.equal(checkoutUrl("cloud-team", "https://evil.example/pay"), "https://suneiro.com/pricing?plan=cloud-team&source=desktop");
+  assert.equal(safePlansUrl("javascript:alert(1)"), PLANS_URL);
+  assert.equal(safePlansUrl("https://suneiro.com/pricing?x=1"), "https://suneiro.com/pricing?x=1");
+});
+
+test("reads the plan Phantom advertises in capabilities", () => {
+  assert.equal(planFromCapabilities({ agents: [] }), null);
+  assert.equal(planFromCapabilities({ plan: { status: "gold" } }), null);
+  assert.deepEqual(planFromCapabilities({ plan: { status: "unknown", plansUrl: "https://suneiro.com/pricing" } }), {
+    status: "unknown",
+    plansUrl: "https://suneiro.com/pricing",
+  });
+  const plan = planFromCapabilities({
+    plan: { planId: "cloud-pro", status: "trialing", currentPeriodEnd: "2027-02-01T00:00:00Z", entitled: true, plansUrl: "https://evil.example" },
+  });
+  assert.deepEqual(plan, {
+    status: "trialing",
+    planId: "cloud-pro",
+    currentPeriodEnd: "2027-02-01T00:00:00Z",
+    entitled: true,
+    plansUrl: PLANS_URL,
+  });
+  assert.equal(statusLabel(plan), "Trial");
+});
+
+test("plan store requires a plan without an entitled one and after a 402", () => {
+  const store = usePlanStore.getState();
+  store.reset();
+  store.setFromCapabilities({ plan: { planId: "cloud-pro", status: "active", currentPeriodEnd: null, entitled: true, plansUrl: PLANS_URL } });
+  assert.equal(usePlanStore.getState().required, false);
+  assert.equal(usePlanStore.getState().current?.status, "active");
+
+  store.setFromCapabilities({ plan: { planId: null, status: "none", currentPeriodEnd: null, entitled: false, plansUrl: PLANS_URL } });
+  assert.equal(usePlanStore.getState().required, true);
+
+  store.setFromCapabilities({ plan: { status: "unknown", plansUrl: PLANS_URL } });
+  assert.equal(usePlanStore.getState().required, false, "an unreachable plan service is not a paywall");
+
+  assert.equal(store.noteError("Phantom concurrency_limit (HTTP 429)"), false);
+  assert.equal(usePlanStore.getState().required, false);
+  assert.equal(store.noteError(PLAN_ERROR), true);
+  assert.equal(usePlanStore.getState().required, true);
+
+  store.reset();
+  assert.deepEqual(
+    { current: usePlanStore.getState().current, required: usePlanStore.getState().required, load: usePlanStore.getState().load },
+    { current: null, required: false, load: "idle" },
+  );
+});
+
+test("plan load finishes whether Phantom advertises a plan, none, or fails", () => {
+  const store = usePlanStore.getState();
+  store.reset();
+  store.startLoading();
+  assert.equal(usePlanStore.getState().load, "loading");
+  store.setFromCapabilities({ agents: [] });
+  assert.equal(usePlanStore.getState().load, "loaded", "capabilities without a plan still finish loading");
+  assert.equal(usePlanStore.getState().current, null);
+
+  store.reset();
+  store.startLoading();
+  store.loadFailed(new Error("Phantom unreachable"));
+  assert.equal(usePlanStore.getState().load, "failed");
+  assert.equal(usePlanStore.getState().required, false);
+
+  store.reset();
+  store.startLoading();
+  store.loadFailed(PLAN_ERROR);
+  assert.equal(usePlanStore.getState().load, "loaded");
+  assert.equal(usePlanStore.getState().required, true);
+  store.reset();
+});
+
+test("plan status row never spins once capabilities answered or failed", () => {
+  const render = (props) => renderToStaticMarkup(createElement(PlanStatus, props));
+  assert.match(render({ current: null, required: false, load: "loading" }), /animate-spin/);
+  assert.equal(render({ current: null, required: false, load: "loaded" }), "", "no plan advertised hides the row");
+  const failed = render({ current: null, required: false, load: "failed" });
+  assert.match(failed, /Plan info unavailable/);
+  assert.doesNotMatch(failed, /animate-spin/);
+  assert.match(render({ current: null, required: true, load: "failed" }), /No plan/);
+  const active = render({
+    current: { status: "active", planId: "cloud-pro", currentPeriodEnd: null, entitled: true, plansUrl: PLANS_URL },
+    required: false,
+    load: "loaded",
+  });
+  assert.match(active, /Cloud Pro/);
+  assert.match(active, /Active/);
+  assert.doesNotMatch(active, /animate-spin/);
+});
+
+test("paywall renders every plan with a Choose plan action and placeholder price", () => {
+  const html = renderToStaticMarkup(createElement(Paywall, {}));
+  for (const plan of PLANS) assert.match(html, new RegExp(plan.name));
+  assert.equal(html.match(/Choose plan/g)?.length, PLANS.length);
+  assert.match(html, /Price TBA/);
+  assert.match(html, /needs an active plan/);
+});

@@ -23,7 +23,7 @@ function fixture(phase = "waiting", dismissed = null) {
       cancelUpdate: async () => { calls.push("cancel"); },
       installUpdate: async (idle) => { calls.push(idle ? "idle" : "restart"); },
     } },
-    "@tauri-apps/plugin-dialog": { ask: async () => true },
+    "../lib/platform": { platform: { confirm: async () => true }, IS_WEB: false },
     "lucide-react": { Download: () => null, Loader2: () => null },
   };
   function load(file, name) {

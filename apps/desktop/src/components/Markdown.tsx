@@ -1,8 +1,11 @@
 import { memo, useMemo } from "react";
 import { marked } from "marked";
 import DOMPurify from "dompurify";
-import { openUrl } from "@tauri-apps/plugin-opener";
 import { highlightBlock } from "../lib/highlight";
+import { platform } from "../lib/platform";
+
+const openUrl = (url: string) => platform.openUrl(url);
+
 
 marked.setOptions({ gfm: true, breaks: false });
 marked.use({

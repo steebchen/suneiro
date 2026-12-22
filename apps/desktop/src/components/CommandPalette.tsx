@@ -5,6 +5,7 @@ import { ArrowDownToLine, ArrowRight, ChartColumn, FolderPlus, GitBranch, House,
 import { actions, useStore } from "../lib/store";
 import { AgentIcon, effortName, findModel, modelName } from "../lib/models";
 import { pickRepo } from "../App";
+import { IS_WEB } from "../lib/platform";
 
 type Command = { id: string; label: string; hint?: string; icon: React.ReactNode; group: string; run: () => void };
 
@@ -75,7 +76,7 @@ export function CommandPalette({ onClose, onShortcuts }: { onClose: () => void; 
         group: "Actions",
         run: () => actions.createWorkspace(r.id),
       });
-      out.push({
+      if (!IS_WEB) out.push({
         id: `new-from:${r.id}`,
         label: `New workspace in ${r.name} from a branch or PR`,
         hint: r.id === ws?.repoId ? "⌘⇧N" : undefined,
@@ -84,13 +85,14 @@ export function CommandPalette({ onClose, onShortcuts }: { onClose: () => void; 
         run: () => actions.openNewFrom(r.id),
       });
     }
-    out.push(
+    const native = ["insights", "add-repo"];
+    out.push(...[
       { id: "home", label: "Home: all workspaces", icon: <House size={13} />, group: "Go to", run: () => actions.openHome() },
       { id: "insights", label: "Insights: cost and usage", icon: <ChartColumn size={13} />, group: "Go to", run: () => actions.openInsights() },
       { id: "settings", label: "Settings", hint: "⌘,", icon: <SettingsIcon size={13} />, group: "Go to", run: () => actions.openSettings(true) },
       { id: "shortcuts", label: "Keyboard shortcuts", hint: "⌘/", icon: <Keyboard size={13} />, group: "Go to", run: onShortcuts },
       { id: "add-repo", label: "Add repository…", hint: "⇧⌘O", icon: <FolderPlus size={13} />, group: "Actions", run: () => void pickRepo() },
-    );
+    ].filter((c) => !IS_WEB || !native.includes(c.id)));
     if (s.conductor?.detected) {
       out.push({ id: "import-conductor", label: "Import from Conductor…", icon: <ArrowDownToLine size={13} />, group: "Actions", run: () => actions.openConductorImport() });
     }

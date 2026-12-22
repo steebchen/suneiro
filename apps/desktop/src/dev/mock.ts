@@ -1,5 +1,48 @@
 
 import { mockSupervision } from "./supervision";
+import type { CloudConfig, CloudAccount, CloudProviderConnection } from "../lib/api";
+import { isCloudWorkspace } from "../lib/cloud";
+import { createRepositoryConsentMock } from "./repositoryConsentMock";
+import { createRecoveryMock } from "./recoveryMock";
+const recoveryFixture = createRecoveryMock({ enabled: new URLSearchParams(location.search).has("cloud-recovery"), uncertain: new URLSearchParams(location.search).get("cloud-recovery-outcome") === "uncertain", loseAcknowledgement: new URLSearchParams(location.search).get("cloud-recovery-ack") === "lost", unavailable: new URLSearchParams(location.search).get("cloud-recovery-available") === "false", stalePreview: new URLSearchParams(location.search).has("cloud-recovery-stale") }, (workspaceId) => sessions[workspaceId]?.[0]?.id ?? null, (event) => emit(event));
+
+
+const previewCloudDrafts = new Set<string>();
+const previewCloudModels: Record<string, string[]> = { claude: ["claude-sonnet-4-6", "claude-opus-4-6"], codex: ["gpt-5-codex"], opencode: ["anthropic/claude-sonnet-4-6", "openai/gpt-5-codex"] };
+
+const repositoryPreview = createRepositoryConsentMock({ enabled: new URLSearchParams(location.search).has("cloud-repositories"), publish: new URLSearchParams(location.search).has("cloud-repository-publish"), status: new URLSearchParams(location.search).get("cloud-consent") === "active" ? "active" : new URLSearchParams(location.search).get("cloud-consent") === "revoked" ? "revoked" : "pending", loseAcknowledgement: new URLSearchParams(location.search).get("cloud-consent") === "lost" });
+
+
+const previewReviews = new Map<string, { revision: string; contentHash: string; files: { path: string; status: string; additions: number; deletions: number }[]; diff: string; checkpoints: { version: number; sha: string }[] }>();
+
+let providerConnections: CloudProviderConnection[] = [];
+
+const cloudHistory = new Map<string, any[]>();
+
+
+let cloudConfig: CloudConfig = { endpoint: "https://phantom.preview.invalid" };
+let cloudAccount: CloudAccount = { configured: true, connected: false, endpoint: cloudConfig.endpoint, subject: null, error: null };
+/** Phantom capabilities `plan`: `?cloud-plan=none` previews the paywall, default is an active Cloud Pro plan. */
+function mockCloudPlan() {
+  const status = new URLSearchParams(location.search).get("cloud-plan") ?? "active";
+  return status === "none"
+    ? { planId: null, status: "none", currentPeriodEnd: null, maxConcurrentTasks: null, entitled: false, plansUrl: "https://suneiro.com/pricing" }
+    : {
+        planId: "cloud-pro",
+        status,
+        currentPeriodEnd: "2027-02-01T00:00:00.000Z",
+        maxConcurrentTasks: 3,
+        entitled: status === "active" || status === "trialing",
+        plansUrl: "https://suneiro.com/pricing",
+        usage: {
+          turnsToday: 12,
+          sandboxMinutesThisPeriod: 340,
+          periodStart: "2027-01-01T00:00:00.000Z",
+          periodEnd: "2027-02-01T00:00:00.000Z",
+          limits: { maxConcurrentTasks: 3, monthlySandboxMinutes: 9000, dailyTurns: 400, maxTurnSeconds: 600 },
+        },
+      };
+}
 
 
 // Dev-only fake backend so the UI can run in a plain browser (`pnpm dev`,
@@ -17,7 +60,19 @@ function send(ch: Channel, message: any) {
 }
 
 let events: Channel | null = null;
-const emit = (...batch: any[]) => events && send(events, [...batch, ...supervision.observe(batch)]);
+const emit = (...batch: any[]) => {
+  const normalized = batch.map((event) => {
+    if (!event.sessionId || event.type === "cloudConnection" || event.type === "cloudRecoveryState") return event;
+    const session = Object.values(sessions).flat().find((x) => x.id === event.sessionId);
+    if (!isCloudWorkspace(workspaces.find((w) => w.id === session?.workspaceId))) return event;
+    const history = cloudHistory.get(event.sessionId) ?? [];
+    const seq = history.length + 1;
+    const inner = { ...event, cloudSeq: seq };
+    history.push(inner); cloudHistory.set(event.sessionId, history);
+    return { type: "cloudEvent", sessionId: event.sessionId, seq, event: inner };
+  });
+  if (events) send(events, [...normalized, ...supervision.observe(batch)]);
+};
 // `?update` in the URL pretends a new version is available; `?update=launch`
 // that it's installing on its own at launch.
 const updateParam = new URLSearchParams(location.search).get("update");
@@ -28,16 +83,18 @@ let updateListener = 0;
 const mockUpdateEvent = () => callbacks.get(updateListener)?.({ event: "update", id: 0, payload: updateStatus });
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
-const repos = [
+// `?fresh` starts like a first launch: no repositories, workspaces or chats.
+const fresh = new URLSearchParams(location.search).has("fresh");
+const repos = fresh ? [] : [
   { id: "r1", name: "acme-web", path: "/Users/dev/acme-web", defaultBranch: "main" },
   { id: "r2", name: "acme-api", path: "/Users/dev/acme-api", defaultBranch: "main" },
   { id: "r3", name: "docs", path: "/Users/dev/docs", defaultBranch: "main" },
 ];
-const workspaces = [
+const workspaces: any[] = fresh ? [] : [
   { id: "w1", repoId: "r1", name: "tokyo", branch: "suneiro/tokyo", baseBranch: "main", path: "/Users/dev/suneiro/workspaces/acme-web/tokyo", status: "ready", createdAt: Date.now() - 3 * 3600e3, title: "Add API rate limiting", archivedAt: null, unread: false },
   { id: "w2", repoId: "r1", name: "lisbon", branch: "suneiro/lisbon", baseBranch: "main", path: "/Users/dev/suneiro/workspaces/acme-web/lisbon", status: "ready", createdAt: Date.now() - 26 * 3600e3, title: "", archivedAt: null, unread: false },
 ];
-const archived: any[] = [
+const archived: any[] = fresh ? [] : [
   { id: "w9", repoId: "r1", name: "oslo", branch: "suneiro/oslo", baseBranch: "main", path: "/tmp/oslo", status: "archived", createdAt: Date.now() - 9 * 86400e3, title: "Migrate to Postgres 17", archivedAt: Date.now() - 2 * 86400e3 },
 ];
 const conductorWorkspaces: { key: string; repoName: string; repoPath: string; path: string; name: string; branch: string; baseBranch: string | null; title: string; lastActivity: number | null; archivedInConductor: boolean; chats: number; imported: string | null }[] = [
@@ -60,7 +117,7 @@ const conductorWorkspaces: { key: string; repoName: string; repoPath: string; pa
   chats: chats as number,
   imported: null,
 }));
-const sessions: Record<string, any[]> = {
+const sessions: Record<string, any[]> = fresh ? {} : {
   w1: [
     { id: "s1", workspaceId: "w1", agentId: "claude", acpSessionId: "a1", parentSessionId: null, title: "Add rate limiting to the API", createdAt: 1 },
     ...(new URLSearchParams(location.search).has("hierarchy") ? [
@@ -191,9 +248,75 @@ function usageRows() {
   return rows.sort((a, b) => a.ts - b.ts);
 }
 
+function mockSessionConfig(sessionId: string) {
+  const session = Object.values(sessions).flat().find((x) => x.id === sessionId);
+  if (!session || !isCloudWorkspace(workspaces.find((w) => w.id === session.workspaceId))) return config;
+  return [{ id: "model", name: "Model", category: "model", type: "select", currentValue: session.model, options: (previewCloudModels[session.agentId] ?? []).map((value) => ({ value, name: value })) }];
+}
+
+function previewReview(workspaceId: string) {
+  let review = previewReviews.get(workspaceId);
+  if (!review) {
+    review = { revision: "a".repeat(40), contentHash: "b".repeat(64), files: [{ path: "src/server/limiter.ts", status: "M", additions: 12, deletions: 1 }], diff: patch, checkpoints: [] };
+    previewReviews.set(workspaceId, review);
+  }
+  return review;
+}
+
+
+
 const handlers: Record<string, (a: any) => any> = {
   ...supervision.handlers,
+  ...recoveryFixture.handlers,
+  ...repositoryPreview.handlers,
+  // Repositories are reachable from the preview cloud, unless `?cloud-repositories` previews the
+  // consent flow or `?cloud-repo=unreachable` previews a repository the cloud can't reach.
+  cloud_repository_access: (a) =>
+    new URLSearchParams(location.search).has("cloud-repositories") || new URLSearchParams(location.search).get("cloud-repo") === "unreachable"
+      ? repositoryPreview.handlers.cloud_repository_access(a)
+      : { provider: "github", available: true, status: "authorized", reason: null, connectUrl: null, pendingConnection: repositoryPreview.pending() },
+  configure_cloud_session: (a) => {
+    const session = Object.values(sessions).flat().find((entry) => entry.id === a.sessionId);
+    if (!session || !isCloudWorkspace(workspaces.find((workspace) => workspace.id === session.workspaceId)) || !previewCloudDrafts.has(session.id)) throw new Error("Only an unused cloud draft can change agent. Start an explicit isolated related task instead.");
+    const agent = handlers.cloud_capabilities({}).agents.find((entry: any) => entry.family === a.agentId && entry.available === true);
+    if (!agent || typeof a.model !== "string" || !agent.models.includes(a.model)) throw new Error("The selected cloud agent/model is not advertised.");
+    session.agentId = a.agentId; session.model = a.model; session.effort = a.effort ?? null;
+    emit({ type: "sessionChanged", session: { ...session } });
+    return { ...session };
+  },
+  cloud_bootstrap: () => ({ ...cloudConfig }),
+  "plugin:opener|open_url": () => {},
+  cloud_workspace_state: (a) => ({ operation: "review", ...structuredClone(previewReview(a.workspaceId)) }),
+  cloud_checkpoints: (a) => ({ checkpoints: structuredClone(previewReview(a.workspaceId).checkpoints) }),
+  cloud_workspace_operation: (a) => {
+    const state = previewReview(a.workspaceId);
+    const request = a.request;
+    if (request.confirm !== true || request.expectedRevision !== state.revision || request.expectedContentHash !== state.contentHash) throw new Error("The reviewed cloud snapshot changed. Refresh and review before trying again.");
+    if (request.operation === "push" || request.operation === "pr") throw new Error("Publishing is unavailable in this preview.");
+    if (request.operation === "checkpoint") { const checkpoint = { version: 1, sha: crypto.randomUUID().replaceAll("-", "") + "a".repeat(8) }; state.checkpoints.push(checkpoint); return { operation: request.operation, checkpoint }; }
+    state.contentHash = crypto.randomUUID().replaceAll("-", "").repeat(2);
+    if (request.operation === "commit") { state.revision = crypto.randomUUID().replaceAll("-", "") + "a".repeat(8); state.files = []; state.diff = ""; }
+    if (request.operation === "revert_file") { state.files = state.files.filter((file) => file.path !== request.path); state.diff = ""; }
+    return { operation: request.operation, revision: state.revision, contentHash: state.contentHash };
+  },
+  cloud_refresh: () => {},
+  cloud_connections: () => ({ connections: structuredClone(providerConnections), agents: [] }),
+  cloud_connect_provider: (a) => { if (!cloudAccount.connected || !a.apiKey?.trim()) throw new Error("Connect your cloud account and supply a provider API key."); const connection = { id: crypto.randomUUID(), family: a.family, provider: a.provider, version: 1, status: "active" as const, createdAt: Date.now() }; providerConnections = [...providerConnections.filter((c) => c.family !== a.family), connection]; return { connection }; },
+  cloud_disconnect_provider: (a) => { providerConnections = providerConnections.filter((c) => c.family !== a.family); },
+  cloud_config: () => ({ ...cloudConfig }),
+  save_cloud_config: (a) => { cloudConfig = { ...a.config }; cloudAccount = { ...cloudAccount, configured: !!cloudConfig.endpoint, endpoint: cloudConfig.endpoint, connected: false, subject: null }; emit({ type: "cloudAccount", account: cloudAccount }); },
+  cloud_account: () => ({ ...cloudAccount }),
+  cloud_connect_key: (a) => { if (!a.apiKey?.trim() || !cloudConfig.endpoint) throw new Error("Configure an endpoint and tenant-scoped key."); repositoryPreview.setNativeOwner(false); cloudAccount = { ...cloudAccount, connected: true, subject: "Preview tenant" }; emit({ type: "cloudAccount", account: cloudAccount }); return { ...cloudAccount }; },
+  cloud_sign_in: (a) => { if (!cloudConfig.endpoint) throw new Error("Configure the cloud endpoint."); if (!a.email?.trim() || !a.password) throw new Error("Enter your email and password."); repositoryPreview.setNativeOwner(true); cloudAccount = { ...cloudAccount, connected: true, subject: a.email.trim() }; emit({ type: "cloudAccount", account: cloudAccount }); return cloudAccount; },
+  cloud_sign_up: (a) => { if (!a.email?.trim() || !a.password) throw new Error("Enter your email and password."); return "verifyEmail"; },
+  cloud_resend_verification: () => undefined,
+  cloud_forgot_password_url: () => cloudConfig.endpoint + "/_ploy/auth/forgot-password",
+  cloud_sign_out: () => { repositoryPreview.setNativeOwner(false); cloudAccount = { ...cloudAccount, connected: false, subject: null }; emit({ type: "cloudAccount", account: cloudAccount }); },
+  cloud_capabilities: () => { if (!cloudAccount.connected) throw new Error("Connect to Phantom first."); return { schemaVersion: 1, agents: [{ family: "claude", available: true, models: previewCloudModels.claude, credentialMode: "preview" }, { family: "codex", available: providerConnections.some((c) => c.family === "codex"), models: previewCloudModels.codex }, { family: "opencode", available: providerConnections.some((c) => c.family === "opencode"), models: previewCloudModels.opencode }], features: { providerConnections: true, subscriptionConnections: false, workspaceCommands: new URLSearchParams(location.search).has("cloud-review"), workspaceReview: new URLSearchParams(location.search).has("cloud-review"), checkpoints: new URLSearchParams(location.search).has("cloud-review"), checkpointRestore: new URLSearchParams(location.search).has("cloud-review"), relatedTasks: false, ...repositoryPreview.capabilities().features, recovery: new URLSearchParams(location.search).has("cloud-recovery") }, repositoryAccess: repositoryPreview.capabilities().repositoryAccess, plan: mockCloudPlan(), auth: { ...repositoryPreview.capabilities().auth, capabilities: [...repositoryPreview.capabilities().auth.capabilities, ...(new URLSearchParams(location.search).has("cloud-recovery") ? ["tasks:read", "tasks:write"] : [])] } }; },
+  create_cloud_workspace: (a) => { if (!cloudAccount.connected) throw new Error("Connect to Phantom first."); const ws = handlers.create_workspace(a); const target = workspaces.find((w) => w.id === ws.id)!; target.path = ws.path = "phantom://preview/" + ws.id; target.branch = ws.branch = a.branch ?? (a.pr ? "pr-" + a.pr : ws.branch); mockCreateSession({ workspaceId: ws.id, agentId: "claude", model: "claude-sonnet-4-6", effort: null }); return ws; },
   delegation_tasks: () => [],
+  // Web-only (the private task picker reads the cloud's ref lookup); the desktop lists refs with git.
+  private_repository_refs: () => { throw new Error("private_repository_refs is only available in the web app"); },
   delegation_messages: () => [],
   delegate_task: () => { throw new Error("Task launch requires the desktop backend; browser preview cannot run agents."); },
   delegation_send: () => { throw new Error("Task messaging requires the desktop backend."); },
@@ -229,7 +352,7 @@ const handlers: Record<string, (a: any) => any> = {
     return { ...ws };
   },
   list_sessions: (a) => structuredClone(sessions[a.workspaceId] ?? []),
-  session_events: (a) => structuredClone(sessionHistory(a.sessionId)),
+  session_events: (a) => { const session = Object.values(sessions).flat().find((x) => x.id === a.sessionId); return structuredClone(isCloudWorkspace(workspaces.find((w) => w.id === session?.workspaceId)) ? cloudHistory.get(a.sessionId) ?? [] : sessionHistory(a.sessionId)); },
   get_settings: () => settings,
   save_settings: (a) => void (settings = a.settings),
   report_error: () => undefined,
@@ -251,6 +374,9 @@ const handlers: Record<string, (a: any) => any> = {
   },
   send_prompt: (a) => {
     supervision.admit(a.sessionId);
+    const recoveryWorkspace = workspaces.find((workspace) => sessions[workspace.id]?.some((session) => session.id === a.sessionId));
+    if (recoveryWorkspace && isCloudWorkspace(recoveryWorkspace)) recoveryFixture.acknowledgeSend(recoveryWorkspace.id);
+    previewCloudDrafts.delete(a.sessionId);
     if (a.text.startsWith("ask")) {
       const codex = a.text.includes("codex");
       emit({ type: "userMessage", sessionId: a.sessionId, text: a.text, ts: Date.now() }, { type: "sessionState", sessionId: a.sessionId, state: "running", error: null });
@@ -267,7 +393,11 @@ const handlers: Record<string, (a: any) => any> = {
             question_1: { type: "array", title: "Routes", description: "Which routes should be limited?", items: { anyOf: [{ const: "/api/public", title: "/api/public" }, { const: "/api/auth", title: "/api/auth" }, { const: "/api/admin", title: "/api/admin" }] } },
             question_1_custom: { type: "string", title: "Other", description: "Type your own answer to add to your selection above (optional)." },
           } };
-      setTimeout(() => emit({ type: "question", sessionId: a.sessionId, requestId: `q${Date.now()}`, message: codex ? "Codex needs your input to continue." : "Please answer the following questions.", schema, toolCallId: null, autoResolveMs: codex ? 60000 : null }), 300);
+      setTimeout(() => {
+        emit({ type: "question", sessionId: a.sessionId, requestId: "q" + Date.now(), message: codex ? "Codex needs your input to continue." : "Please answer the following questions.", schema, toolCallId: null, autoResolveMs: codex ? 60000 : null });
+        const session = Object.values(sessions).flat().find((x) => x.id === a.sessionId);
+        if (a.text.includes("disconnect") && isCloudWorkspace(workspaces.find((w) => w.id === session?.workspaceId))) emit({ type: "cloudConnection", sessionId: a.sessionId, connected: false, error: "Preview connection interrupted. Reconnect to check task status." });
+      }, 300);
       return;
     }
     const ws = workspaces.find((w) => sessions[w.id]?.some((x) => x.id === a.sessionId));
@@ -419,7 +549,16 @@ const handlers: Record<string, (a: any) => any> = {
     return a.handler;
   },
   "plugin:event|unlisten": () => {},
-  connect_session: () => {},
+  connect_session: (a) => {
+    const session = Object.values(sessions).flat().find((x) => x.id === a.sessionId);
+    if (!isCloudWorkspace(workspaces.find((w) => w.id === session?.workspaceId))) return;
+    const pending = new Map<string, any>();
+    for (const event of cloudHistory.get(a.sessionId) ?? []) {
+      if (event.type === "question") pending.set(event.requestId, event);
+      if (event.type === "questionResolved") pending.delete(event.requestId);
+    }
+    emit({ type: "sessionConfig", sessionId: a.sessionId, configOptions: mockSessionConfig(a.sessionId) }, { type: "cloudConnection", sessionId: a.sessionId, connected: true, error: null }, { type: "sessionCapabilities", sessionId: a.sessionId, capabilities: { steering: false, images: false, resume: true, load: true } }, { type: "sessionState", sessionId: a.sessionId, state: pending.size ? "running" : "idle", error: null }, ...pending.values());
+  },
   recent_projects: () => [
     { path: "/Users/dev/projects/obsidian", name: "obsidian", lastUsed: Date.now() },
     { path: "/Users/dev/projects/example-project", name: "example-project", lastUsed: Date.now() },
@@ -468,6 +607,12 @@ const handlers: Record<string, (a: any) => any> = {
     if (ws) ws.unread = a.unread;
   },
   set_config: (a) => {
+    const session = Object.values(sessions).flat().find((x) => x.id === a.sessionId);
+    if (session && isCloudWorkspace(workspaces.find((w) => w.id === session.workspaceId))) {
+      if (a.configId === "model") session.model = a.value;
+      emit({ type: "sessionConfig", sessionId: a.sessionId, configOptions: mockSessionConfig(a.sessionId) });
+      return;
+    }
     const o: any = config.find((c) => c.id === a.configId);
     if (o) o.currentValue = a.value;
     emit({ type: "sessionConfig", sessionId: a.sessionId, configOptions: config.map((c) => ({ ...c })) });
@@ -521,6 +666,7 @@ export {};
 function mockCreateSession(a: any, parentSessionId: string | null = null) {
   const ws = workspaces.find((w) => w.id === a.workspaceId);
   if (!ws) throw new Error("workspace does not exist");
+  if (isCloudWorkspace(ws) && sessions[ws.id]?.length) throw new Error("Cloud tasks have one primary chat.");
   let next = parentSessionId;
   let depth = 0;
   const seen = new Set<string>();
@@ -535,7 +681,8 @@ function mockCreateSession(a: any, parentSessionId: string | null = null) {
   }
   const x = { id: crypto.randomUUID(), workspaceId: a.workspaceId, agentId: a.agentId, acpSessionId: null, title: "", createdAt: Date.now(), parentSessionId, model: a.model ?? null, effort: a.effort ?? null };
   sessions[a.workspaceId] = [...(sessions[a.workspaceId] ?? []), x];
+  if (isCloudWorkspace(ws)) previewCloudDrafts.add(x.id);
   emit({ type: "sessionAdded", session: x });
-  setTimeout(() => emit({ type: "sessionCapabilities", sessionId: x.id, capabilities: { steering: false, images: false, resume: true, load: false } }, { type: "sessionConfig", sessionId: x.id, configOptions: config }, { type: "sessionUpdate", sessionId: x.id, update: commands }, { type: "sessionState", sessionId: x.id, state: "idle", error: null }), 200);
+  setTimeout(() => emit({ type: "sessionCapabilities", sessionId: x.id, capabilities: { steering: false, images: false, resume: true, load: false } }, { type: "sessionConfig", sessionId: x.id, configOptions: mockSessionConfig(x.id) }, { type: "sessionUpdate", sessionId: x.id, update: commands }, { type: "sessionState", sessionId: x.id, state: "idle", error: null }), 200);
   return { ...x };
 }

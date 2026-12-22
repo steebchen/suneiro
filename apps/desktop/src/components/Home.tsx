@@ -6,6 +6,7 @@ import { api, type Workspace } from "../lib/api";
 import { actions, useStore } from "../lib/store";
 import { ago } from "../lib/time";
 import { ConductorHint } from "./ConductorImport";
+import { LocationTag } from "./LocationTag";
 
 type Filter = "active" | "archived" | "all";
 
@@ -150,6 +151,8 @@ function Row({ ws, busy, onRun }: { ws: Workspace; busy: boolean; onRun: (fn: ()
       <div className="min-w-0 flex-1">
         <div className={clsx("truncate", archived ? "text-muted" : "font-medium")}>{ws.title || sessionTitle || ws.name}</div>
         <div className="mt-0.5 flex items-center gap-1.5 text-[11px] text-muted">
+          <LocationTag workspace={ws} />
+          <span className="text-faint">·</span>
           <GitBranch size={10} className="shrink-0" />
           <span className="truncate">{ws.branch}</span>
           <span className="text-faint">·</span>

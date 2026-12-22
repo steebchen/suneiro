@@ -1,0 +1,301 @@
+/**
+ * Deterministic in-memory Phantom for web-transport tests: the subset of the
+ * HTTP API the web app uses, as a `fetch` function. Requests are recorded.
+ */
+type Event = { schemaVersion: 1; id: string; taskId: string; seq: number; turnId: string | null; ts: string; type: string; payload: Record<string, unknown> };
+type Task = Record<string, any> & { id: string; events: Event[] };
+export type Recorded = { method: string; path: string; headers: Record<string, string>; body: any };
+
+export const FAKE_KEY = "phantom-test-key";
+export const FAKE_REPO = { id: "github_42", url: "https://github.com/octo/hello.git", label: "octo/hello", visibility: "public" };
+export const REVISION = "b".repeat(40);
+
+export const BROKER_ORIGIN = "https://broker.test";
+export const PRIVATE_REPO = { id: "github_77", url: "https://github.com/octo/secret", label: "octo/secret", visibility: "private", permissions: ["read", "publish"] };
+export const CONTENT_HASH = "c".repeat(64);
+/** The fake runner's working tree: one edited file and one new file. */
+export const FAKE_DIFF = [
+  "diff --git a/src/hello.ts b/src/hello.ts",
+  "index 1111111..2222222 100644",
+  "--- a/src/hello.ts",
+  "+++ b/src/hello.ts",
+  "@@ -1,3 +1,4 @@",
+  " export function hello(name: string) {",
+  '-  return "Hello " + name;',
+  "+  // Greets by name, trimmed.",
+  "+  return `Hello ${name.trim()}!`;",
+  " }",
+  "diff --git a/src/hello.test.ts b/src/hello.test.ts",
+  "new file mode 100644",
+  "index 0000000..3333333",
+  "--- /dev/null",
+  "+++ b/src/hello.test.ts",
+  "@@ -0,0 +1,3 @@",
+  '+import { hello } from "./hello";',
+  "+",
+  '+test("greets", () => expect(hello(" Ada ")).toBe("Hello Ada!"));',
+  "",
+].join("\n");
+const TREE: Record<string, { name: string; type: "file" | "directory" }[]> = {
+  "": [{ name: "README.md", type: "file" }, { name: "package.json", type: "file" }, { name: "src", type: "directory" }, { name: "node_modules", type: "directory" }],
+  src: [{ name: "hello.ts", type: "file" }, { name: "hello.test.ts", type: "file" }, { name: "index.ts", type: "file" }],
+};
+
+/** The connected private repository's branches (one with a long tail, for paging) and open pull requests. */
+export const FAKE_BRANCHES = [
+  { name: "main", sha: "1".repeat(40) },
+  { name: "develop", sha: "2".repeat(40) },
+  { name: "feature/login-redesign", sha: "3".repeat(40) },
+  { name: "fix/flaky-checkout-test", sha: "4".repeat(40) },
+  // A long tail: more than the picker's first three pages (300), so the list is cut short.
+  ...Array.from({ length: 320 }, (_, i) => ({ name: `release/1.${i}`, sha: (i % 10).toString().repeat(40) })),
+];
+export const FAKE_PULLS = [
+  { number: 12, title: "Redesign the login screen", headRef: "feature/login-redesign", headSha: "3".repeat(40), baseRef: "main", draft: false, crossRepository: false },
+  { number: 15, title: "Fix the flaky checkout test", headRef: "fix/flaky-checkout-test", headSha: "4".repeat(40), baseRef: "develop", draft: true, crossRepository: false },
+  // A fork's pull request, with a title that uses a right-to-left override to look like another.
+  { number: 21, title: "Bump deps \u202Edetaerc yb\u202C", headRef: "patch-1", headSha: "5".repeat(40), baseRef: "main", draft: false, crossRepository: true },
+];
+
+export function fakePhantom(options: { endpoint?: string; agents?: any[]; features?: Record<string, boolean>; nativeOwner?: boolean; scopes?: string[]; plan?: Record<string, unknown>; listFiles?: string[]; launch?: (body: any) => "bad-commit" | "revision-missing" | "uncertain-then-runs" | "runs-then-stops" | "allocation-expired" | undefined; refs?: boolean } = {}) {
+  const refLookups = new Map<number, number>();
+  // Per instance, so a test can move a branch head between the list and the start.
+  const branches = FAKE_BRANCHES.map((b) => ({ ...b }));
+  const pulls = FAKE_PULLS.map((p) => ({ ...p }));
+  const endpoint = options.endpoint ?? "https://phantom.test";
+  const requests: Recorded[] = [];
+  const tasks = new Map<string, Task>();
+  const commands = new Map<string, Record<string, any>>();
+  const consents = new Map<string, { status: "pending" | "active" | "revoked"; permissions: string[] }>();
+  const repositories: Record<string, unknown>[] = [FAKE_REPO];
+  const scopes = options.scopes ?? ["tasks:read", "tasks:create", "tasks:write", "repositories:write", "artifacts:read", "workspace:write", "git:publish"];
+  let ids = 0;
+  const uuid = () => `00000000-0000-4000-8000-${String(++ids).padStart(12, "0")}`;
+  const now = () => new Date(Date.UTC(2026, 11, 1, 10, 0, ids)).toISOString();
+  const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
+  const error = (status: number, code: string, message: string) => json({ error: { code, message } }, status);
+  const agents = options.agents ?? [
+    { family: "claude", available: true, models: ["claude-cheap"], images: true },
+    { family: "codex", available: true, models: ["gpt-cheap"], images: false },
+  ];
+  const publicTask = ({ events: _e, ...task }: Task) => task;
+  const push = (task: Task, type: string, payload: Record<string, unknown>, turnId: string | null = null) => {
+    const seq = task.events.length + 1;
+    task.events.push({ schemaVersion: 1, id: `${task.id}-e${seq}`, taskId: task.id, seq, turnId, ts: now(), type, payload });
+    task.lastSeq = seq;
+  };
+  /** Simulates the runner finishing a turn. */
+  const respond = (task: Task, text: string) => {
+    push(task, "status", { status: "running" }, "t");
+    push(task, "acp", { update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text } } }, "t");
+    push(task, "turn_completed", { stopReason: "end_turn" }, "t");
+    push(task, "status", { status: "idle" });
+    task.status = "idle";
+  };
+
+  const fetch = async (input: RequestInfo | URL, init: RequestInit = {}): Promise<Response> => {
+    const url = new URL(String(input));
+    const method = (init.method ?? "GET").toUpperCase();
+    const headers = Object.fromEntries(Object.entries((init.headers ?? {}) as Record<string, string>).map(([k, v]) => [k.toLowerCase(), v]));
+    const body = typeof init.body === "string" ? JSON.parse(init.body) : undefined;
+    const path = url.pathname + url.search;
+    requests.push({ method, path, headers, body });
+    if (!url.href.startsWith(endpoint)) return error(404, "not_found", "unknown host");
+    if (url.pathname === "/.well-known/phantom")
+      return json({ schemaVersion: 1, authentication: { mode: "bearer", web: { clientId: "suneiro-web", authorizePath: "/v1/web-auth/authorize", tokenPath: "/v1/web-auth/token", refreshPath: "/v1/web-auth/refresh", signOutPath: "/v1/web-auth/signout" } } });
+    if (url.pathname === "/v1/web-auth/refresh") return error(401, "unauthorized", "No web session");
+    if (headers.authorization !== `Bearer ${FAKE_KEY}`) return error(401, "unauthorized", "Unauthorized");
+    if (method !== "GET" && !headers["idempotency-key"]) return error(400, "idempotency_key_required", "Valid Idempotency-Key required");
+    const parts = url.pathname.split("/").filter(Boolean).map(decodeURIComponent);
+    if (parts[0] !== "v1") return error(404, "not_found", "Not found");
+    const [, resource, id, action, sub, subAction] = parts;
+    if (resource === "capabilities")
+      return json({
+        schemaVersion: 1,
+        agents,
+        repositories,
+        repositoryAccess: { publicRegistration: true, privateRepositories: true, connect: { available: true, origin: BROKER_ORIGIN }, refs: options.refs !== false && (options.nativeOwner ?? true) },
+        features: { events: true, sse: true, questions: true, permissions: true, steering: true, imageUploads: true, recovery: true, relatedTasks: true, sourceSnapshots: true, publicRepositories: true, privateRepositories: true, repositoryConnections: true, workspaceCommands: true, workspaceReview: true, checkpoints: true, checkpointRestore: true, files: true, gitPublish: true, ...options.features },
+        limits: { maxWorkspaceResultBytes: 1_000_000 },
+        auth: { mode: "bearer", tenantId: "tenant-1", keyId: "key-1", capabilities: scopes, nativeOwner: options.nativeOwner ?? true },
+        ...(options.plan ? { plan: options.plan } : {}),
+      });
+    if (resource === "repositories" && id && action === "refs" && method === "GET") {
+      // As Phantom does: owner-only, connected private repositories only (else 404), 10 pages, per-account rate limit.
+      if (options.nativeOwner === false || options.refs === false) return error(403, "repository_identity_required", "Verified native repository identity required");
+      const repo = repositories.find((r) => r.id === id && r.visibility === "private");
+      if (!repo) return error(404, "not_found", "Repository not found");
+      const minute = Math.floor(Date.now() / 60000);
+      const used = (refLookups.get(minute) ?? 0) + 1;
+      refLookups.set(minute, used);
+      if (used > 30) return error(429, "repository_refs_rate_limited", "Too many repository ref lookups; try again in a minute");
+      const kind = url.searchParams.get("kind") ?? "branches";
+      const page = Number(url.searchParams.get("page") ?? 1);
+      if (!["branches", "pulls"].includes(kind) || !Number.isInteger(page) || page < 1 || page > 10) return error(400, "invalid_request", "kind and page 1..10 required");
+      const list = kind === "branches" ? branches : pulls;
+      const per = kind === "branches" ? 100 : 50;
+      const slice = list.slice((page - 1) * per, page * per);
+      const more = page * per < list.length && page < 10;
+      return json({ repositoryId: id, kind, page, nextPage: more ? page + 1 : null, defaultBranch: "main", ...(kind === "branches" ? { refs: slice } : { pulls: slice }) });
+    }
+    if (resource === "repositories" && id === "connect") {
+      if (method === "POST") {
+        const consentId = uuid();
+        consents.set(consentId, { status: "pending", permissions: body.permissions });
+        return json({ consentId, consentUrl: `${BROKER_ORIGIN}/repository-broker/consent/${consentId}?ticket=${"A".repeat(43)}`, expiresAt: Date.now() + 300_000 }, 201);
+      }
+      const consent = consents.get(action);
+      if (!consent) return error(404, "not_found", "Consent not found");
+      return json({ status: consent.status, ...(consent.status === "active" ? { selection: { repository: { ...PRIVATE_REPO, permissions: consent.permissions } } } : {}) });
+    }
+    if (resource === "repositories" && id === "public" && method === "POST") {
+      const name = String(body?.url ?? "").replace("https://github.com/", "");
+      const repo = { id: `github_${100 + repositories.length}`, url: `https://github.com/${name}`, label: name, visibility: "public" };
+      repositories.push(repo);
+      return json({ repository: repo }, 201);
+    }
+    if (resource !== "tasks") return error(404, "not_found", "Not found");
+    if (!id) {
+      if (method === "GET") return json({ tasks: [...tasks.values()].map(publicTask) });
+      if (method === "POST") {
+        if (!repositories.some((r) => r.id === body?.source?.repositoryId)) return error(403, "repository_forbidden", "Repository not authorized");
+        const task: Task = { id: uuid(), ...(body.parentTaskId ? { parentTaskId: body.parentTaskId } : {}), source: body.source, agent: body.agent, status: "queued", lastSeq: 0, createdAt: now(), updatedAt: now(), turns: [{ id: "t", prompt: body.prompt }], pendingRequests: [], configOptions: [], runtimeCapabilities: { images: true, steering: false }, events: [] };
+        tasks.set(task.id, task);
+        push(task, "user_message", { text: body.prompt, attachments: (body.attachments ?? []).map((a: any, i: number) => ({ id: `0b6e4a52-3f7c-4f0e-9a51-${String(i).padStart(12, "0")}`, name: a.name, mimeType: a.mimeType })) }, "t");
+        // Launch paths of Phantom's reconciler, with the events it actually sends:
+        // `interrupt()` while the first turn is open is an `interrupted` event on that turn
+        // (no status event); once no turn is open it is `error` `resume_unavailable`.
+        // - bad-commit: the runner never came up and no cause is named (Phantom before #16)
+        // - revision-missing: the launch names the cause, `source_revision_unavailable`
+        // - uncertain-then-runs: `launch_uncertain`, then the task runs
+        // - runs-then-stops: the task ran a turn, then its runner stopped
+        // - allocation-expired: the execution allocation ended before the agent ran
+        const launch = options.launch?.(body);
+        const interruptTurn = (message: string) => {
+          push(task, "interrupted", { message }, "t");
+          task.status = "interrupted";
+        };
+        if (launch) {
+          push(task, "status", { status: "provisioning" });
+          task.status = "provisioning";
+        }
+        if (launch === "bad-commit" || launch === "uncertain-then-runs")
+          push(task, "error", { code: "launch_uncertain", message: "Launch acknowledgement uncertain; reconciliation will inspect, never blindly resend a prompt" });
+        if (launch === "bad-commit") interruptTurn("Runner stopped or launch could not be established; no prompt replay");
+        else if (launch === "revision-missing") {
+          push(task, "error", { code: "source_revision_unavailable", message: "The task's start commit is not in the repository; nothing was started" });
+          interruptTurn("The task's start commit is not in the repository; nothing was started");
+        } else if (launch === "allocation-expired") {
+          (task as any).availabilityReason = "execution_allocation_expired";
+          interruptTurn("Execution allocation expired");
+        } else respond(task, `Done: ${body.prompt}`);
+        if (launch === "runs-then-stops") {
+          push(task, "error", { code: "resume_unavailable", message: "Runner lease expired" });
+          task.status = "interrupted";
+        }
+        return json({ task: publicTask(task), commandId: uuid() }, 202);
+      }
+    }
+    const task = tasks.get(id);
+    if (!task) return error(404, "not_found", "Task not found");
+    const snapshot = () => json({ task: publicTask(task), lastSeq: task.lastSeq, pendingRequests: task.pendingRequests });
+    if (!action && method === "GET") return snapshot();
+    if (action === "events") {
+      const after = Number(url.searchParams.get("after") ?? 0);
+      const page = task.events.filter((e) => e.seq > after);
+      if (headers.accept?.includes("text/event-stream")) {
+        const text = page.map((e) => `id: ${e.seq}\nevent: ${e.type}\ndata: ${JSON.stringify(e)}\n\n`).join("") + ": keepalive\n\n";
+        return new Response(new Blob([text]).stream(), { headers: { "Content-Type": "text/event-stream" } });
+      }
+      return json({ events: page, lastSeq: task.lastSeq, hasMore: false });
+    }
+    if (action === "messages" && method === "POST") {
+      push(task, "user_message", { text: body.prompt, attachments: (body.attachmentIds ?? []).map((a: string) => ({ id: a })) }, "t2");
+      respond(task, `Reply: ${body.prompt}`);
+      return json({ task: publicTask(task), commandId: uuid() }, 202);
+    }
+    if (action === "attachments" && method === "POST") return json({ attachment: { id: `0b6e4a52-3f7c-4f0e-9a51-${String(++ids).padStart(12, "0")}`, mimeType: body.mimeType } }, 201);
+    if (action === "cancel" && method === "POST") {
+      push(task, "cancelled", { stopReason: "cancelled" }, "t");
+      return json({ task: publicTask(task), commandId: uuid() });
+    }
+    if ((action === "questions" || action === "permissions") && subAction === "answer" && method === "POST") {
+      const pending = task.pendingRequests.find((r: any) => r.id === sub);
+      if (!pending) return error(404, "not_found", "Request not pending");
+      if (pending.version !== body.expectedVersion) return error(409, "version_conflict", "Request changed");
+      task.pendingRequests = task.pendingRequests.filter((r: any) => r.id !== sub);
+      push(task, "resolved", { id: sub, kind: action === "questions" ? "question" : "permission" }, "t");
+      return json({ task: publicTask(task), commandId: uuid() });
+    }
+    if ((action === "archive" || action === "restore") && method === "POST") {
+      task.status = action === "archive" ? "archived" : "idle";
+      return json({ task: publicTask(task), commandId: uuid() });
+    }
+    if (action === "config" && method === "PATCH") return json({ task: publicTask(task), commandId: uuid() });
+    if (action === "workspace" && method === "POST") {
+      if (task.status !== "idle") return error(409, "workspace_busy", "Workspace operation requires an idle task with no pending controls");
+      const command = { id: uuid(), taskId: task.id, kind: "workspace", status: "completed", payload: body, result: { result: workspace(task, body) } };
+      commands.set(command.id, command);
+      return json({ task: publicTask(task), commandId: command.id }, 202);
+    }
+    if (action === "commands" && sub && method === "GET") {
+      const command = commands.get(sub);
+      return command && command.taskId === task.id ? json({ command }) : error(404, "not_found", "Command not found");
+    }
+    if (action === "files" && method === "GET") {
+      const dir = url.searchParams.get("path") ?? "";
+      return json({ files: (TREE[dir] ?? []).map((f) => ({ ...f, path: dir ? `${dir}/${f.name}` : f.name })) });
+    }
+    if (action === "checkpoints" && method === "GET") return json({ checkpoints: task.checkpoints ?? [] });
+    return error(404, "not_found", "Route not found");
+  };
+
+  /** What the runner returns for a workspace command on the fake tree. */
+  const workspace = (task: Task, input: Record<string, any>): Record<string, unknown> => {
+    const bound = { operation: input.operation, revision: task.head ?? REVISION, contentHash: CONTENT_HASH };
+    switch (input.operation) {
+      case "review":
+        return { ...bound, files: [{ path: "src/hello.ts", status: "M", additions: 2, deletions: 1 }, { path: "src/hello.test.ts", status: "?", additions: 3, deletions: 0 }], diff: FAKE_DIFF };
+      case "list":
+        return { ...bound, files: options.listFiles ?? ["README.md", "package.json", "src/hello.test.ts", "src/hello.ts", "src/index.ts"] };
+      case "commit":
+        task.head = "d".repeat(40);
+        return { ...bound, commit: task.head };
+      case "checkpoint":
+        (task.checkpoints ??= []).push({ version: 1, sha: "e".repeat(40) });
+        return { ...bound, checkpoint: { version: 1, sha: "e".repeat(40) } };
+      case "push":
+        return { ...bound, branch: input.branch };
+      case "pr":
+        return { ...bound, branch: input.branch, url: `${String(repositories.find((r) => r.id === task.source.repositoryId)?.url ?? FAKE_REPO.url).replace(/\.git$/, "")}/pull/7`, number: 7 };
+      case "source_snapshot":
+        return { ...bound, sourceSnapshot: { version: 1, id: uuid(), tenantId: "tenant-1", repositoryId: task.source.repositoryId, parentTaskId: task.id, revision: bound.revision, sha256: "f".repeat(64), size: 2048, expiresAt: Date.now() + 3_600_000 } };
+      default:
+        return bound;
+    }
+  };
+
+  /** The user approves a browser consent on the broker: the private repository becomes authorized. */
+  const approve = (consentId: string) => {
+    const consent = consents.get(consentId)!;
+    consent.status = "active";
+    if (!repositories.some((r) => r.id === PRIVATE_REPO.id)) repositories.push({ ...PRIVATE_REPO, permissions: consent.permissions });
+  };
+
+  /** Puts a question (or permission) in front of the user, as the runner would. */
+  const ask = (taskId: string, kind: "question" | "permission", requestId: string) => {
+    const task = tasks.get(taskId)!;
+    const request =
+      kind === "question"
+        ? { id: requestId, kind, version: 3, message: "Pick one", schema: { type: "object", properties: { choice: { type: "string" } } }, acpRequest: { toolCallId: "tc" } }
+        : { id: requestId, kind, version: 2, options: [{ optionId: "allow", name: "Allow", kind: "allow_once" }], acpRequest: { toolCall: { toolCallId: "tc", title: "Run tests" } } };
+    task.pendingRequests.push(request);
+    task.status = "waiting_for_input";
+    push(task, kind, { request }, "t");
+  };
+
+  return { endpoint, fetch: fetch as typeof globalThis.fetch, requests, tasks, ask, repositories, approve, consents, branches, pulls };
+}
+
+/** GitHub stand-in: every ref resolves to `REVISION`. */
+export const fakeResolver = async (_repo: unknown, branch: string | null, pr: number | null) => ({ revision: REVISION, branch: pr ? `pr-${pr}` : (branch ?? "main"), baseBranch: "main" });

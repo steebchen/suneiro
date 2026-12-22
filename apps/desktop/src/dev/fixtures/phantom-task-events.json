@@ -1,0 +1,54 @@
+{
+  "_comment": "Phantom GET /v1/tasks/{id}/events pages (schemaVersion 1) for one task: a turn with a question, a permission, usage and a checkpoint, then an allocation interruption. Shapes follow phantom packages/protocol (runnerEventSchema, PublicTask) and the Rust core's fixtures in crates/core/src/cloud/tests.rs.",
+  "taskId": "6f1c1f9e-8a3b-4c55-9d7e-1b2a3c4d5e6f",
+  "pages": [
+    {
+      "events": [
+        { "schemaVersion": 1, "id": "e1", "taskId": "6f1c1f9e-8a3b-4c55-9d7e-1b2a3c4d5e6f", "seq": 1, "turnId": "t1", "ts": "2026-12-01T10:00:00.000Z", "type": "user_message", "payload": { "text": "Fix the login bug", "attachments": [{ "id": "0b6e4a52-3f7c-4f0e-9a51-6c2f1d8e9b10", "name": "screen.png", "mimeType": "image/png", "size": 68, "sha256": "aa" }, { "id": "not-a-uuid" }] } },
+        { "schemaVersion": 1, "id": "e2", "taskId": "6f1c1f9e-8a3b-4c55-9d7e-1b2a3c4d5e6f", "seq": 2, "turnId": null, "ts": "2026-12-01T10:00:00.100Z", "type": "status", "payload": { "status": "provisioning" } },
+        { "schemaVersion": 1, "id": "e3", "taskId": "6f1c1f9e-8a3b-4c55-9d7e-1b2a3c4d5e6f", "seq": 3, "turnId": null, "ts": "2026-12-01T10:00:01.000Z", "type": "session", "payload": { "sessionId": "acp-1", "runtimeCapabilities": { "images": true, "steering": true, "steeringMode": "session_steering" } } },
+        { "schemaVersion": 1, "id": "e4", "taskId": "6f1c1f9e-8a3b-4c55-9d7e-1b2a3c4d5e6f", "seq": 4, "turnId": null, "ts": "2026-12-01T10:00:01.100Z", "type": "config", "payload": { "configOptions": [{ "id": "model", "name": "Model", "type": "select", "currentValue": "claude-sonnet", "options": [{ "value": "claude-sonnet", "name": "Sonnet" }] }] } },
+        { "schemaVersion": 1, "id": "e5", "taskId": "6f1c1f9e-8a3b-4c55-9d7e-1b2a3c4d5e6f", "seq": 5, "turnId": "t1", "ts": "2026-12-01T10:00:01.200Z", "type": "status", "payload": { "status": "running" } },
+        { "schemaVersion": 1, "id": "e6", "taskId": "6f1c1f9e-8a3b-4c55-9d7e-1b2a3c4d5e6f", "seq": 6, "turnId": "t1", "ts": "2026-12-01T10:00:02.000Z", "type": "acp", "payload": { "sessionId": "acp-1", "update": { "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": "Looking at the login form." } } } },
+        { "schemaVersion": 1, "id": "e7", "taskId": "6f1c1f9e-8a3b-4c55-9d7e-1b2a3c4d5e6f", "seq": 7, "turnId": "t1", "ts": "2026-12-01T10:00:02.500Z", "type": "acp", "payload": { "sessionId": "acp-1", "update": { "sessionUpdate": "tool_call", "toolCallId": "tc1", "title": "Read src/login.ts", "kind": "read", "status": "pending" } } }
+      ],
+      "lastSeq": 16,
+      "hasMore": true
+    },
+    {
+      "events": [
+        { "schemaVersion": 1, "id": "e8", "taskId": "6f1c1f9e-8a3b-4c55-9d7e-1b2a3c4d5e6f", "seq": 8, "turnId": "t1", "ts": "2026-12-01T10:00:03.000Z", "type": "question", "payload": { "request": { "id": "q1", "version": 1, "message": "Which provider?", "schema": { "type": "object", "properties": { "provider": { "type": "string", "enum": ["github", "google"] } } }, "acpRequest": { "toolCallId": "tc2" } } } },
+        { "schemaVersion": 1, "id": "e9", "taskId": "6f1c1f9e-8a3b-4c55-9d7e-1b2a3c4d5e6f", "seq": 9, "turnId": "t1", "ts": "2026-12-01T10:00:04.000Z", "type": "resolved", "payload": { "id": "q1", "kind": "question" } },
+        { "schemaVersion": 1, "id": "e10", "taskId": "6f1c1f9e-8a3b-4c55-9d7e-1b2a3c4d5e6f", "seq": 10, "turnId": "t1", "ts": "2026-12-01T10:00:05.000Z", "type": "permission", "payload": { "request": { "requestId": "p1", "version": 1, "options": [{ "optionId": "allow", "name": "Allow", "kind": "allow_once" }, { "optionId": "deny", "name": "Deny", "kind": "reject_once" }], "acpRequest": { "toolCall": { "toolCallId": "tc3", "title": "Run npm test" } } } } },
+        { "schemaVersion": 1, "id": "e11", "taskId": "6f1c1f9e-8a3b-4c55-9d7e-1b2a3c4d5e6f", "seq": 11, "turnId": "t1", "ts": "2026-12-01T10:00:06.000Z", "type": "usage", "payload": { "model": "claude-sonnet", "inputTokens": 1200, "cachedTokens": 300, "outputTokens": 250, "costUsd": 0.0123 } },
+        { "schemaVersion": 1, "id": "e12", "taskId": "6f1c1f9e-8a3b-4c55-9d7e-1b2a3c4d5e6f", "seq": 12, "turnId": "t1", "ts": "2026-12-01T10:00:07.000Z", "type": "checkpoint", "payload": { "checkpoint": { "version": 1, "sha": "0123456789abcdef0123456789abcdef01234567", "tree": "89abcdef0123456789abcdef0123456789abcdef", "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "contentHash": "c", "createdAt": "2026-12-01T10:00:07.000Z" } } },
+        { "schemaVersion": 1, "id": "e13", "taskId": "6f1c1f9e-8a3b-4c55-9d7e-1b2a3c4d5e6f", "seq": 13, "turnId": "t1", "ts": "2026-12-01T10:00:08.000Z", "type": "turn_completed", "payload": { "stopReason": "end_turn" } },
+        { "schemaVersion": 1, "id": "e14", "taskId": "6f1c1f9e-8a3b-4c55-9d7e-1b2a3c4d5e6f", "seq": 14, "turnId": null, "ts": "2026-12-01T10:00:08.100Z", "type": "capabilities", "payload": { "images": true } },
+        { "schemaVersion": 1, "id": "e15", "taskId": "6f1c1f9e-8a3b-4c55-9d7e-1b2a3c4d5e6f", "seq": 15, "turnId": null, "ts": "2026-12-01T11:00:00.000Z", "type": "interrupted", "payload": { "availabilityReason": "execution_allocation_expired", "executionExpiresAt": 1796122800000 } },
+        { "schemaVersion": 1, "id": "e16", "taskId": "6f1c1f9e-8a3b-4c55-9d7e-1b2a3c4d5e6f", "seq": 16, "turnId": "t2", "ts": "2026-12-01T11:00:01.000Z", "type": "error", "payload": { "code": "resume_unavailable" } }
+      ],
+      "lastSeq": 16,
+      "hasMore": false
+    }
+  ],
+  "snapshot": {
+    "lastSeq": 16,
+    "pendingRequests": [
+      { "id": "p1", "kind": "permission", "version": 1, "options": [{ "optionId": "allow", "name": "Allow", "kind": "allow_once" }, { "optionId": "deny", "name": "Deny", "kind": "reject_once" }], "acpRequest": { "toolCall": { "toolCallId": "tc3", "title": "Run npm test" } } }
+    ],
+    "task": {
+      "id": "6f1c1f9e-8a3b-4c55-9d7e-1b2a3c4d5e6f",
+      "source": { "repositoryId": "github_123", "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" },
+      "agent": { "family": "claude", "model": "claude-sonnet", "plan": false },
+      "status": "interrupted",
+      "availabilityReason": "execution_allocation_expired",
+      "lastSeq": 16,
+      "createdAt": "2026-12-01T10:00:00.000Z",
+      "updatedAt": "2026-12-01T11:00:01.000Z",
+      "turns": [{ "id": "t1", "prompt": "Fix the login bug" }],
+      "configOptions": [],
+      "runtimeCapabilities": { "images": true, "steering": true, "steeringMode": "session_steering" },
+      "pendingRequests": []
+    }
+  }
+}

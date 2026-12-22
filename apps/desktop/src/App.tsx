@@ -1,6 +1,4 @@
 import { useEffect, useState } from "react";
-import { open } from "@tauri-apps/plugin-dialog";
-import { listen } from "@tauri-apps/api/event";
 import { FolderPlus } from "lucide-react";
 import { actions, startBadgeSync, toast, useStore } from "./lib/store";
 import { CommandPalette } from "./components/CommandPalette";
@@ -13,16 +11,24 @@ import { WorkspaceView } from "./components/WorkspaceView";
 import { Toast } from "./components/Toast";
 import { UpdateToast } from "./components/UpdateToast";
 import type { UpdateStatus } from "./lib/api";
-import { AgentSetup, Settings } from "./components/Settings";
+import { Settings } from "./components/Settings";
+import { Welcome } from "./components/Welcome";
 import { Home } from "./components/Home";
 import { Insights } from "./components/Insights";
 import { NewWorkspaceDialog } from "./components/NewWorkspaceDialog";
 import { ConductorHint, ConductorImportDialog } from "./components/ConductorImport";
 import { Shortcuts } from "./components/Shortcuts";
+import { NewTaskDialog } from "./components/CloudSettings";
+import { isCloudWorkspace } from "./lib/cloud";
+import { IS_WEB, platform } from "./lib/platform";
+import { DesktopNudge } from "./components/DesktopNudge";
+import { WebSignIn } from "./components/WebSignIn";
+import { PrivateTaskDialog } from "./components/PrivateTaskDialog";
 
 export async function pickRepo() {
-  const path = await open({ directory: true, title: "Choose a git repository" });
-  if (typeof path === "string") await actions.addRepo(path);
+      if (IS_WEB) return;
+      const path = await platform.pickDirectory({ title: "Choose a git repository" });
+      if (typeof path === "string") await actions.addRepo(path);
 }
 
 /** Handle a command from the native menu or a keyboard shortcut. */
@@ -93,22 +99,18 @@ export function App() {
   const [shortcuts, setShortcuts] = useState(false);
   const newFromRepo = useStore((s) => s.newFromRepo);
   const conductorImport = useStore((s) => s.conductorImport);
+  const newTaskRepo = useStore((s) => s.newTaskRepo);
+  const cloudConnected = useStore((s) => s.cloudAccount?.connected ?? false);
 
   useEffect(() => {
     void actions.init();
     startBadgeSync();
     // Native menu items (Settings…, New Chat, Close Chat, …).
-    let unlisten: (() => void) | undefined;
-    listen<string>("menu", (e) => runCommand(e.payload, setPalette, setShortcuts))
-      .then((u) => (unlisten = u))
-      .catch(() => {});
-    let unlistenUpdate: (() => void) | undefined;
-    listen<UpdateStatus>("update", (e) => useStore.setState({ update: e.payload }))
-      .then((u) => (unlistenUpdate = u))
-      .catch(() => {});
+    const unlisten = platform.onMenu((id) => runCommand(id, setPalette, setShortcuts));
+    const unlistenUpdate = platform.onUpdate((update: UpdateStatus) => useStore.setState({ update }));
     return () => {
-      unlisten?.();
-      unlistenUpdate?.();
+      unlisten();
+      unlistenUpdate();
     };
   }, []);
 
@@ -127,6 +129,7 @@ export function App() {
         const ws = s.workspaces.find((w) => w.id === s.selectedWorkspace);
         if (ws && s.page === "workspace") {
           e.preventDefault();
+          if (isCloudWorkspace(ws)) { toast("Local editors are unavailable for cloud tasks.", "info"); return; }
           void api.openPath(ws.path, s.settings?.editor || undefined).catch((err) => toast(String(err)));
         }
       } else if (e.key >= "1" && e.key <= "9") {
@@ -155,9 +158,12 @@ export function App() {
   }, []);
 
   if (!ready) return <div className="h-full" data-tauri-drag-region />;
+  if (IS_WEB && !cloudConnected) return <WebSignIn />;
 
   return (
-    <div className="flex h-full">
+    <div className="flex h-full flex-col">
+    {IS_WEB && <DesktopNudge />}
+    <div className="flex min-h-0 flex-1">
       <Sidebar />
       <main className="flex min-w-0 flex-1 flex-col">
         {page === "settings" ? (
@@ -168,28 +174,26 @@ export function App() {
           <Insights />
         ) : selected ? (
           <WorkspaceView key={selected} workspaceId={selected} />
+        ) : !IS_WEB && !hasRepos ? (
+          <Welcome />
         ) : (
           <div className="flex flex-1 flex-col items-center justify-center gap-3" data-tauri-drag-region>
             <BrandMark size={64} className="mb-3 text-fg" />
             <div className="text-lg font-medium">{hasRepos ? "No workspace selected" : "Welcome to Suneiro"}</div>
             <div className="max-w-sm text-center text-muted">
-              Run Claude Code, Codex and OpenCode in parallel, each in its own git worktree.
+              {IS_WEB
+                ? "Run Claude Code, Codex and OpenCode cloud tasks on your GitHub repositories."
+                : "Start a task with + next to a repository. Choose Cloud to run it in Suneiro Cloud, or This Mac to run it on your Mac."}
             </div>
             <AddRepoMenu
               align="center"
               trigger={(open) => (
                 <button onClick={open} className="mt-2 flex items-center gap-2 rounded-md bg-accent px-3 py-1.5 font-medium text-accent-fg">
-                  <FolderPlus size={14} /> Add repository
+                                      <FolderPlus size={14} /> {IS_WEB ? "Add GitHub repository" : "Add repository"}
                 </button>
               )}
             />
-            <ConductorHint className="mt-4 w-full max-w-lg" />
-            {!hasRepos && (
-              <div className="mt-8 w-full max-w-lg">
-                <div className="mb-2 text-xs font-medium text-muted">Your agents</div>
-                <AgentSetup compact />
-              </div>
-            )}
+            {!IS_WEB && <ConductorHint className="mt-4 w-full max-w-lg" />}
           </div>
         )}
       </main>
@@ -199,8 +203,10 @@ export function App() {
       </div>
       {palette && <CommandPalette onClose={() => setPalette(false)} onShortcuts={() => setShortcuts(true)} />}
       {shortcuts && <Shortcuts onClose={() => setShortcuts(false)} />}
+      {newTaskRepo && (IS_WEB ? <PrivateTaskDialog repoId={newTaskRepo} onClose={() => useStore.setState({ newTaskRepo: null })} /> : <NewTaskDialog repoId={newTaskRepo} onClose={() => useStore.setState({ newTaskRepo: null })} />)}
       {newFromRepo && <NewWorkspaceDialog repoId={newFromRepo} onClose={() => actions.openNewFrom(null)} />}
       {conductorImport && <ConductorImportDialog onClose={() => actions.openConductorImport(false)} />}
+    </div>
     </div>
   );
 }
