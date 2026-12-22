@@ -18,9 +18,10 @@ import { isCloudWorkspace, CLOUD_IMAGE_REASON } from "../lib/cloud";
 import { CloudRecoveryNotice } from "./CloudRecoveryNotice";
 import { recoveryBlocksSend } from "../lib/cloudRecovery";
 import { AgentError } from "./AgentError";
+import { CloudTaskFailure } from "./CloudTaskFailure";
 import { CloudAccessPendingNotice, PlanLimitNotice, PlanRequiredNotice } from "./Paywall";
 import { isPlanLimitReached, isPlanRequired } from "../lib/plans";
-import { platform } from "../lib/platform";
+import { IS_WEB, platform } from "../lib/platform";
 
 export function Chat({ sessionId, workspaceId }: { sessionId: string; workspaceId: string }) {
   const items = useStore((s) => s.views[sessionId]?.transcript.items) ?? EMPTY;
@@ -221,7 +222,7 @@ const EMPTY_QUESTIONS: PendingQuestion[] = [];
 
 function EmptyChat({ state }: { state: string }) {
   return (
-    <div className="mx-auto mt-24 max-w-md text-center text-muted">
+    <div className={clsx("mx-auto mt-24 max-w-md text-center text-muted", IS_WEB && "max-md:px-5")}>
       {state === "connecting" ? "Starting agent…" : "Describe a task. The agent works in this workspace's checkout."}
     </div>
   );
@@ -305,7 +306,9 @@ const Row = memo(function Row({ item, sessionId }: { item: Item; sessionId: stri
       );
     }
     case "error":
-      return (
+      return item.failure ? (
+        <CloudTaskFailure sessionId={sessionId} failure={item.failure} />
+      ) : (
         <SessionError sessionId={sessionId} text={item.text} />
       );
   }
@@ -315,6 +318,9 @@ const Row = memo(function Row({ item, sessionId }: { item: Item; sessionId: stri
 function RetryBar({ sessionId, items }: { sessionId: string; items: Item[] }) {
   const cloud = useStore((s) => { const session = Object.values(s.sessions).flat().find((x) => x.id === sessionId); return isCloudWorkspace(s.workspaces.find((w) => w.id === session?.workspaceId)); });
   const [reconnecting, setReconnecting] = useState(false);
+  // A failure that names its cause carries its own next step; reconnecting would not help it.
+  const latest = [...items].reverse().find((it) => it.kind === "error" || it.kind === "user");
+  if (latest?.kind === "error" && latest.failure) return null;
   if (cloud) return <div className="mx-auto flex w-full max-w-3xl items-center gap-2 px-5 pb-4 text-xs text-muted"><button disabled={reconnecting} onClick={async () => { setReconnecting(true); try { await actions.reconnectCloud(sessionId); } finally { setReconnecting(false); } }} className="flex items-center gap-1 rounded-md border border-border px-2 py-1 hover:bg-hover hover:text-fg disabled:opacity-50"><RotateCw size={11} />Reconnect cloud task</button><span>Check status without resending your message.</span></div>;
   const last = [...items].reverse().find((it): it is Extract<Item, { kind: "user" }> => it.kind === "user");
   if (!last) return null;

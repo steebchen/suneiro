@@ -1,0 +1,133 @@
+/**
+ * Why a cloud task stopped, for the web app: a fixed Suneiro sentence for every cause
+ * Phantom names, the task ID, the error code and what to do next. Phantom's own error
+ * text is matched, never shown; only what the agent itself reported for a failed turn
+ * is quoted. Nothing is guessed: an unnamed cause says so.
+ */
+export type TaskFailure = {
+  taskId: string;
+  /** Phantom's error code, reason or task status (support needs it; never a secret). */
+  code: string;
+  /** When Phantom recorded it (ms), or null when it did not say. */
+  at: number | null;
+  message: string;
+  /** `new-task`: this task can't continue. `check-status`: the cloud is still working it out. */
+  next: "new-task" | "check-status" | null;
+};
+
+/** A failure as read from one event. */
+export type Cause = {
+  failure: TaskFailure;
+  /** The cloud named the cause (as opposed to only "failed" or "interrupted"). */
+  named: boolean;
+  /** The task is over because of it. */
+  ends: boolean;
+};
+
+export function allocationMessage(reason: unknown): string | null {
+  if (reason === "execution_allocation_ending")
+    return "Cloud execution allocation is ending; new work was not accepted. Saved history and recorded artifacts remain available.";
+  if (reason === "execution_allocation_expired")
+    return "Cloud execution allocation has expired. Saved history and recorded artifacts remain available; no prompt was replayed.";
+  return null;
+}
+
+/**
+ * Phantom's `source_revision_unavailable`: the launch found the task's start commit missing
+ * from the repository before anything ran. Same text as `SOURCE_REVISION_UNAVAILABLE` in cloud/cache.rs.
+ */
+export const SOURCE_REVISION_UNAVAILABLE = "Suneiro Cloud could not start this task: its start commit is not in the repository. Nothing was started; start a new task from a branch or another commit.";
+
+type Known = { message: string; next: TaskFailure["next"]; ends: boolean };
+const over = (message: string): Known => ({ message, next: "new-task", ends: true });
+const notice = (message: string): Known => ({ message, next: null, ends: false });
+
+/** Codes and reasons Phantom sends, and the ones derived from its fixed sentences below. */
+const CAUSES: Record<string, Known> = {
+  source_revision_unavailable: over(SOURCE_REVISION_UNAVAILABLE),
+  execution_allocation_ending: over(allocationMessage("execution_allocation_ending")!),
+  execution_allocation_expired: over(allocationMessage("execution_allocation_expired")!),
+  resume_unavailable: over("This task's cloud workspace stopped and can't be resumed. The chat history is kept."),
+  connection_revoked: over("The provider connection this task used was removed, so the task was stopped."),
+  private_execution_unavailable: over("Suneiro Cloud can't run this task right now. Nothing was sent again."),
+  runner_stopped: over("The cloud workspace for this task stopped, or never started. Your message was not sent again."),
+  runner_lease_expired: over("The cloud workspace running this task stopped responding, so the task was stopped. Your message was not sent again."),
+  request_deadline_expired: over("A question or permission request in this task was not answered in time, so the task was stopped."),
+  runner_restarted: over("The cloud workspace restarted while it worked on your message. The message was not sent again."),
+  retention_expired: over("This task reached the end of its storage period and its cloud workspace was deleted."),
+  launch_uncertain: { message: "Suneiro Cloud could not confirm yet that this task started. It keeps checking and does not send your message twice.", next: "check-status", ends: false },
+  config_rejected: notice("The agent did not accept this setting. The task keeps the previous one."),
+  diff_unavailable: notice("Suneiro Cloud could not collect the changes of this turn."),
+  container_user_unmapped: notice("A container this task started uses a user ID that cloud workspaces don't support."),
+};
+
+/** Fixed sentences Phantom sends without a code (reconcile.ts, retention.ts, runtime). */
+const SENTENCES: Record<string, string> = {
+  "The task's start commit is not in the repository; nothing was started": "source_revision_unavailable",
+  "Execution allocation expired": "execution_allocation_expired",
+  "Runner stopped or launch could not be established; no prompt replay": "runner_stopped",
+  "Runner lease expired": "runner_lease_expired",
+  "Pending request deadline expired": "request_deadline_expired",
+  "Dispatch outcome uncertain after supervisor restart; never replayed": "runner_restarted",
+  "Retention expired; provider stopped and deleted": "retention_expired",
+  "Retention cleanup pending": "retention_expired",
+  "Private execution bridge is unavailable; generic namespace launch, inspection and deletion are disabled": "private_execution_unavailable",
+};
+
+const STATUS: Record<string, string> = {
+  failed: "This task failed, and Suneiro Cloud gave no further reason. Your message was not sent again.",
+  interrupted: "This task was interrupted, and Suneiro Cloud gave no further reason. Your message was not sent again.",
+  expired: "This task expired. The chat history is kept.",
+};
+
+const CODE = /^[a-z][a-z0-9_]{0,63}$/;
+/** Control, zero-width and direction-changing characters never reach the chat or a support message. */
+const HIDDEN = /[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u2028-\u202e\u2060-\u2069\ufeff]+/g;
+const MAX_AGENT_TEXT = 500;
+const text = (value: unknown) => (typeof value === "string" ? value : "");
+export const errorCode = (value: unknown): string | null => (typeof value === "string" && CODE.test(value) ? value : null);
+
+/** The named cause among an event's code, reason and message. */
+function named(...values: unknown[]): string | null {
+  for (const value of values) {
+    const known = SENTENCES[text(value)] ?? text(value);
+    if (Object.hasOwn(CAUSES, known)) return known;
+  }
+  return null;
+}
+
+type FailedEvent = { type: string; taskId: string; ts: string; payload: Record<string, any> };
+
+/** Why this event stopped (or disturbed) the task; null for every other event. */
+export function eventCause(event: FailedEvent, availabilityReason?: unknown): Cause | null {
+  const p = event.payload ?? {};
+  const status = event.type === "status" ? text(p.status) : "";
+  if (event.type === "status" ? !Object.hasOwn(STATUS, status) : !["error", "interrupted", "turn_failed"].includes(event.type)) return null;
+  const at = Date.parse(event.ts);
+  const base = { taskId: event.taskId, at: Number.isFinite(at) ? at : null };
+  // An ended allocation is the cause behind `resume_unavailable`.
+  const ended = event.type !== "error" || p.code === "resume_unavailable" ? named(p.availabilityReason, p.reason, availabilityReason) : null;
+  const code = (ended && allocationMessage(ended) ? ended : null) ?? named(p.message) ?? named(p.code, p.reason);
+  if (code) {
+    const known = CAUSES[code];
+    return { failure: { ...base, code, message: known.message, next: known.next }, named: true, ends: known.ends };
+  }
+  if (event.type === "turn_failed") {
+    const agent = text(p.message).replace(HIDDEN, " ").trim();
+    const shown = agent.length > MAX_AGENT_TEXT ? `${agent.slice(0, MAX_AGENT_TEXT)}…` : agent;
+    return { failure: { ...base, code: errorCode(p.code) ?? "turn_failed", message: shown ? `The agent stopped with an error: ${shown}` : STATUS.failed, next: "new-task" }, named: !!shown, ends: true };
+  }
+  if (event.type === "error")
+    return { failure: { ...base, code: errorCode(p.code) ?? "error", message: "Suneiro Cloud reported a problem with this task without explaining it. Your message was not sent again.", next: "check-status" }, named: false, ends: false };
+  return { failure: { ...base, code: errorCode(p.code) ?? (status || "interrupted"), message: STATUS[status || "interrupted"], next: "new-task" }, named: false, ends: true };
+}
+
+/** Why a task that is over stopped: the cause its events named, else what the snapshot says. */
+export function snapshotFailure(task: Record<string, any>, known: TaskFailure | null): TaskFailure | null {
+  if (!Object.hasOwn(STATUS, text(task.status))) return null;
+  const at = Date.parse(text(task.updatedAt));
+  const base = { taskId: text(task.id) || known?.taskId || "", at: known?.at ?? (Number.isFinite(at) ? at : null), next: "new-task" as const };
+  const allocation = allocationMessage(task.availabilityReason);
+  if (allocation) return { ...base, code: task.availabilityReason, message: allocation };
+  return known ?? { ...base, code: task.status, message: STATUS[task.status] };
+}

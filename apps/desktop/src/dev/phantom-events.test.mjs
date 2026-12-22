@@ -8,6 +8,7 @@ import { applyEvents, emptyTranscript } from "../lib/transcript.ts";
 const fixture = JSON.parse(readFileSync(new URL("./fixtures/phantom-task-events.json", import.meta.url), "utf8"));
 const events = fixture.pages.flatMap((p) => p.events);
 const session = "chat";
+const EXPIRED = "Cloud execution allocation has expired. Saved history and recorded artifacts remain available; no prompt was replayed.";
 
 function replay() {
   const log = new EventLog(fixture.taskId, session, () => ({ agent: "claude", model: "claude-sonnet", workspaceId: "ws", repoId: "github_123" }));
@@ -51,7 +52,9 @@ test("every Phantom event type maps to the core event the desktop emits", () => 
     type: "sessionState",
     sessionId: session,
     state: "error",
-    error: "Cloud execution allocation has expired. Saved history and recorded artifacts remain available; no prompt was replayed.",
+    error: EXPIRED,
+    // The web adds why, which task and what to do next (the desktop shows only the text).
+    failure: { taskId: fixture.taskId, code: "execution_allocation_expired", at: Date.parse(events[14].ts), message: EXPIRED, next: "new-task" },
     cloudSeq: 15,
   });
   // resume_unavailable takes the allocation message from the projected task.
@@ -94,7 +97,9 @@ test("replays are idempotent; gaps, changed events and foreign tasks are refused
 test("snapshot events match emit_snapshot: state, negotiated capabilities, mode and open requests", () => {
   const features = { imageUploads: true, steering: true };
   const out = snapshotEvents(session, fixture.snapshot, { pendingRequests: [{ id: "q-old", kind: "question" }] }, features);
-  assert.deepEqual(out[0], { type: "sessionState", sessionId: session, state: "error", error: "Cloud execution allocation has expired. Saved history and recorded artifacts remain available; no prompt was replayed." });
+  const { failure, ...state } = out[0];
+  assert.deepEqual(state, { type: "sessionState", sessionId: session, state: "error", error: EXPIRED });
+  assert.deepEqual([failure.taskId, failure.code, failure.next], [fixture.taskId, "execution_allocation_expired", "new-task"]);
   assert.deepEqual(out[1].capabilities, { images: true, steering: true, resume: false, load: false });
   assert.ok(out.some((e) => e.type === "sessionConfig"));
   assert.ok(out.some((e) => e.type === "sessionMode" && e.plan === false));
@@ -103,7 +108,8 @@ test("snapshot events match emit_snapshot: state, negotiated capabilities, mode 
   const noFeatures = snapshotEvents(session, fixture.snapshot, null, {});
   assert.deepEqual(noFeatures[1].capabilities, { images: false, steering: false, resume: false, load: false }, "runtime support alone does not enable a feature");
   const failed = snapshotEvents(session, { task: { status: "failed" } }, null, {});
-  assert.equal(failed[0].error, "Cloud task failed; no prompt was replayed");
+  assert.match(failed[0].error, /^This task failed, and Suneiro Cloud gave no further reason\./, "no reason is invented");
+  assert.equal(failed[0].failure.code, "failed");
 });
 
 test("status mapping and invalid checkpoints follow the core", () => {

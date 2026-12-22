@@ -3,6 +3,7 @@ import { EventLog, snapshotEvents, type RemoteEvent, type TaskSnapshot } from ".
 import { UnsupportedCommand, type Transport } from "../transport";
 import { checkWorkspaceRequest, filePatch, FORK_PR_REFUSED, reviewFiles, safeRelativePath, stripInvisible, validBranch, validContentHash, validPrUrl, validSha, validUuid, checkConsentUrl, consentPermissions, trustedBrokerOrigin } from "./cloudOps";
 import { canonicalUrl, githubResolver, parseGitHubRepo, type RevisionResolver } from "./github";
+import { noteCloudError } from "./support";
 import type { WebAuth } from "./webAuth";
 
 /**
@@ -25,6 +26,8 @@ export type PhantomWebOptions = {
   reconnectMs?: number;
   /** Per-device conveniences (theme); defaults to none. */
   storage?: Pick<Storage, "getItem" | "setItem">;
+  /** Per-tab storage that keeps unsent drafts across a reload while GitHub access is being granted. */
+  draftStorage?: Pick<Storage, "getItem" | "setItem" | "removeItem">;
   uuid?: () => string;
 };
 
@@ -78,6 +81,10 @@ const MAX_INDEX_DIRECTORIES = 60;
 const MAX_INDEX_FILES = 5000;
 const SKIPPED_DIRECTORIES = new Set([".git", "node_modules", ".next", "dist", "build", "target", "vendor", ".venv", "__pycache__"]);
 const ARCHIVED = "archived";
+const DRAFTS_KEY = "suneiro.web.drafts";
+/** Longer than a GitHub consent takes (its ticket lasts 30 minutes); older drafts are dropped. */
+const DRAFTS_TTL_MS = 3_600_000;
+type SavedDraft = Pick<Link, "workspace" | "session" | "repositoryId" | "revision" | "plan" | "parentTaskId" | "sourceSnapshotId">;
 
 export class PhantomError extends Error {
   constructor(readonly status: number, readonly code: string, message: string) {
@@ -211,7 +218,13 @@ export class PhantomWebTransport implements Transport {
     },
     cloud_account: (): CloudAccount => this.options.auth.account(),
     cloud_sign_in: () => this.options.auth.begin(),
-    cloud_sign_out: () => this.options.auth.signOut(),
+      // Accounts live on the deployment's hosted pages: the password never enters this app.
+      cloud_sign_up: () => this.options.auth.begin("signUp"),
+      cloud_forgot_password_url: () => this.options.auth.pageUrl("resetPassword"),
+    cloud_sign_out: () => {
+        this.options.draftStorage?.removeItem(DRAFTS_KEY);
+        return this.options.auth.signOut();
+      },
     cloud_connect_key: async ({ apiKey }: { apiKey: string }) => {
       const response = await this.fetch(`${this.endpoint}/v1/capabilities`, { headers: { Authorization: `Bearer ${apiKey.trim()}` }, credentials: "omit" });
       if (!response.ok) throw new Error(`Phantom rejected this tenant key (HTTP ${response.status})`);
@@ -289,6 +302,7 @@ export class PhantomWebTransport implements Transport {
       if (link.taskId) await this.mutate(link, "POST", "archive", {});
       link.stream?.abort();
       link.workspace = { ...link.workspace, status: ARCHIVED, archivedAt: Date.now() };
+      this.saveDrafts(false);
       this.emit({ type: "workspaceStatus", workspaceId, status: ARCHIVED });
     },
     restore_workspace: async ({ workspaceId }: { workspaceId: string }) => {
@@ -399,6 +413,7 @@ export class PhantomWebTransport implements Transport {
         // Same shape as the core's errors, so shared UI (e.g. the plan_required paywall) recognizes them.
         if (typeof value?.error?.message === "string") message = `${value.error.message} (Phantom ${code}, HTTP ${response.status})`;
       } catch {}
+      noteCloudError(code);
       throw new PhantomError(response.status, code, message);
     }
     return response;
@@ -496,6 +511,7 @@ export class PhantomWebTransport implements Transport {
         if (next === cursor) throw new Error("Cloud task pagination made no progress");
         cursor = next;
       }
+      this.restoreDrafts();
       this.linkRelatedTasks();
     })().catch((e) => {
       this.loaded = null;
@@ -550,6 +566,35 @@ export class PhantomWebTransport implements Transport {
   }
 
   // ---- Drafts ----
+
+  /**
+   * Unsent drafts exist only in this tab. While the user is on GitHub granting access, the
+   * browser may discard the tab, so they are kept in sessionStorage (no message text, no
+   * credential) and come back after the reload. `start` false only updates what was kept.
+   */
+  private saveDrafts(start: boolean) {
+    const storage = this.options.draftStorage;
+    if (!storage || (!start && !storage.getItem(DRAFTS_KEY))) return;
+    const drafts: SavedDraft[] = [...this.links.values()]
+      .filter((l) => !l.taskId && !l.uncertain && l.workspace.status !== ARCHIVED)
+      .map(({ workspace, session, repositoryId, revision, plan, parentTaskId, sourceSnapshotId }) => ({ workspace, session, repositoryId, revision, plan, parentTaskId, sourceSnapshotId }));
+    storage.setItem(DRAFTS_KEY, JSON.stringify({ subject: this.options.auth.account().subject, at: Date.now(), drafts }));
+  }
+
+  private restoreDrafts() {
+    const storage = this.options.draftStorage;
+    let saved: { subject?: unknown; at?: unknown; drafts?: SavedDraft[] } | null = null;
+    try {
+      saved = JSON.parse(storage?.getItem(DRAFTS_KEY) ?? "null");
+    } catch {}
+    if (!saved) return;
+    const current = saved.subject === this.options.auth.account().subject && typeof saved.at === "number" && Date.now() - saved.at < DRAFTS_TTL_MS;
+    if (!current || !Array.isArray(saved.drafts)) return storage!.removeItem(DRAFTS_KEY);
+    for (const draft of saved.drafts) {
+      if (!draft?.workspace?.id || this.links.has(draft.workspace.id) || !this.repos.has(draft.repositoryId) || !validSha(draft.revision)) continue;
+      this.links.set(draft.workspace.id, this.newLink(draft.workspace, draft.session, null, draft.repositoryId, draft.revision, draft.plan === true, draft));
+    }
+  }
 
   private async createDraft(repoId: string, branch: string | null, pr: number | null, revision: string | null = null, expectedRevision: string | null = null) {
     if (expectedRevision !== null && (!validSha(expectedRevision) || revision !== null)) throw new Error("The picked head must be a full commit SHA, without a pasted commit");
@@ -671,13 +716,13 @@ export class PhantomWebTransport implements Transport {
     const previous = link.snapshot;
     link.snapshot = snapshot;
     const status = snapshot.task?.status === ARCHIVED ? ARCHIVED : "ready";
-    const events = snapshotEvents(link.session.id, snapshot, previous, caps.features ?? {});
+    const events = snapshotEvents(link.session.id, snapshot, previous, caps.features ?? {}, link.log?.failure ?? null);
     if (link.workspace.status !== status) {
       link.workspace = { ...link.workspace, status, archivedAt: status === ARCHIVED ? Date.now() : null };
       events.unshift({ type: "workspaceStatus", workspaceId: link.workspace.id, status });
     }
     if (typeof snapshot.task?.agent?.model === "string") link.session = { ...link.session, model: snapshot.task.agent.model, effort: snapshot.task.agent.effort ?? null };
-    this.emit(...events, { type: "cloudConnection", sessionId: link.session.id, connected: true, error: null });
+    this.emit(...events, { type: "cloudConnection", sessionId: link.session.id, connected: true, error: null, taskId: link.taskId! });
   }
 
   /** Live events over SSE (`Accept: text/event-stream`), reopened from the cursor until aborted. */
@@ -708,7 +753,7 @@ export class PhantomWebTransport implements Transport {
         } catch (error) {
           if (controller.signal.aborted) break;
           failures++;
-          this.emit({ type: "cloudConnection", sessionId: link.session.id, connected: false, error: String(error instanceof Error ? error.message : error) });
+          this.emit({ type: "cloudConnection", sessionId: link.session.id, connected: false, error: String(error instanceof Error ? error.message : error), taskId: link.taskId! });
           try {
             await sleep(Math.min(30_000, (this.options.reconnectMs ?? 1000) * 2 ** Math.min(failures, 5)), controller.signal);
             await this.syncOnce(link);
@@ -779,8 +824,10 @@ export class PhantomWebTransport implements Transport {
     } catch (error) {
       // Only a definite refusal is safe to retry by hand; anything else may have been accepted.
       if (!(error instanceof PhantomError && error.definite)) link.uncertain = true;
+      this.saveDrafts(false);
       throw error;
     }
+    this.saveDrafts(false);
     for (const path of images) this.attachments.delete(path);
     // Acceptance is final even if the reader fails; reporting an error here would invite a duplicate send.
     await this.connect(sessionId).catch((e) => this.emit({ type: "cloudConnection", sessionId, connected: false, error: String(e) }));
@@ -1021,6 +1068,7 @@ export class PhantomWebTransport implements Transport {
         checkConsentUrl(response.consentUrl, consentId, origin, response.expiresAt, Date.now());
         if (this.options.auth.account().subject !== subject) throw new Error("Cloud account changed while creating repository consent");
         const expires = response.expiresAt as number;
+        this.saveDrafts(true);
         this.consent = { consentId, status: "pending", permissions: selected, ticketExpiresAt: expires, requestedGrantTtlSeconds: ttlSeconds };
         return { consentId, consentUrl: response.consentUrl, expiresAt: expires, ticketExpiresAt: expires, permissions: selected, requestedGrantTtlSeconds: ttlSeconds };
       }
@@ -1044,6 +1092,7 @@ export class PhantomWebTransport implements Transport {
           output.selection = { repository: { id: repository.id, url: repository.url, label: typeof repository.label === "string" && repository.label.length <= 300 ? repository.label : repository.id, visibility: repository.visibility ?? null, permissions } };
         }
         if (this.consent?.consentId === consentId) this.consent = { ...this.consent, status };
+        if (status !== "pending") this.options.draftStorage?.removeItem(DRAFTS_KEY);
         // A newly approved repository shows up in the account's capabilities.
         if (status === "active") {
           this.caps = null;

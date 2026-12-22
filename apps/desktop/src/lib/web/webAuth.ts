@@ -1,4 +1,5 @@
 import type { CloudAccount } from "../api";
+import { noteCloudError } from "./support";
 
 /**
  * Browser sign-in for Suneiro Cloud (Phantom's web client, docs/WEB.md):
@@ -6,14 +7,21 @@ import type { CloudAccount } from "../api";
  * page, redirecting back to this app over HTTPS. The access token lives only
  * in memory; Phantom keeps the rotating refresh token in an HttpOnly, Secure,
  * SameSite=Strict cookie, so a reload signs in again with one refresh call.
- * Nothing is written to localStorage. Only the one-time PKCE verifier and
- * state survive the redirect, in sessionStorage.
+ * No token is written to web storage. Only the one-time PKCE verifier and
+ * state survive the redirect, in sessionStorage; for creating an account or
+ * resetting a password also in localStorage (24 hours at most), because the
+ * link in the email opens another tab.
  */
-export type WebAuthMetadata = { clientId: string; authorizePath: string; tokenPath: string; refreshPath: string; signOutPath: string };
+export type WebAuthMetadata = { clientId: string; authorizePath: string; tokenPath: string; refreshPath: string; signOutPath: string; accounts: { path: string; signup: boolean } | null };
+/** The deployment's hosted pages. */
+export type AuthPage = "signIn" | "signUp" | "resetPassword";
 type Access = { token: string; expiresAt: number; subject: string | null };
-type Pending = { verifier: string; state: string; redirectUri: string };
+type Pending = { verifier: string; state: string; redirectUri: string; expiresAt?: number };
 
 const PENDING_KEY = "suneiro.webAuth.pending";
+const LINK_KEY = "suneiro.webAuth.pendingLink";
+/** How long the verification email's link works. */
+const LINK_TTL_MS = 86_400_000;
 /** Required by Phantom on refresh/sign-out: forces a CORS preflight (CSRF guard). */
 export const WEB_AUTH_HEADER = "X-Phantom-Web";
 
@@ -28,6 +36,8 @@ export type WebAuthOptions = {
   redirectUri: string;
   fetch?: typeof fetch;
   storage?: Pick<Storage, "getItem" | "setItem" | "removeItem">;
+  /** Shared between tabs, for flows that continue from an email link. */
+  linkStorage?: Pick<Storage, "getItem" | "setItem" | "removeItem">;
   navigate?: (url: string) => void;
   now?: () => number;
 };
@@ -45,7 +55,16 @@ export class WebAuth {
 
   constructor(private options: WebAuthOptions) {
     this.endpoint = options.endpoint.replace(/\/+$/, "");
-    this.fetch = options.fetch ?? ((...args) => globalThis.fetch(...args));
+    const request = options.fetch ?? ((...args: Parameters<typeof fetch>) => globalThis.fetch(...args));
+    // Browsers report an unreachable server only as "Failed to fetch" / "Load failed".
+    this.fetch = async (...args) => {
+      try {
+        return await request(...args);
+      } catch {
+        noteCloudError("cloud_unreachable");
+        throw new Error("Suneiro Cloud can't be reached right now. Check your connection and try again.");
+      }
+    };
     this.now = options.now ?? Date.now;
   }
 
@@ -66,13 +85,17 @@ export class WebAuth {
   discover(): Promise<WebAuthMetadata> {
     this.metadata ??= (async () => {
       const response = await this.fetch(`${this.endpoint}/.well-known/phantom`, { credentials: "omit" });
-      if (!response.ok) throw new Error(`Suneiro Cloud is unavailable (HTTP ${response.status})`);
+      if (!response.ok) {
+        noteCloudError(`cloud_http_${response.status}`);
+        throw new Error(`Suneiro Cloud is unavailable (HTTP ${response.status})`);
+      }
       const value = await response.json();
       const web = value?.authentication?.web;
       const path = (p: unknown) => typeof p === "string" && p.startsWith("/") && !p.startsWith("//");
       if (value?.schemaVersion !== 1 || value?.authentication?.mode !== "bearer" || typeof web?.clientId !== "string" || ![web.authorizePath, web.tokenPath, web.refreshPath, web.signOutPath].every(path))
         throw new Error("This cloud deployment does not offer browser sign-in");
-      return web as WebAuthMetadata;
+      const ploy = value.authentication.ployAuth;
+      return { ...web, accounts: path(ploy?.path) ? { path: ploy.path.replace(/\/+$/, ""), signup: ploy.signup === true } : null } as WebAuthMetadata;
     })().catch((e) => {
       this.metadata = null;
       throw e;
@@ -80,11 +103,25 @@ export class WebAuth {
     return this.metadata;
   }
 
-  /** Starts sign-in: redirects to Phantom's hosted page with a fresh PKCE challenge. */
-  async begin() {
+  /** Opens a hosted page with a fresh PKCE challenge. */
+  async begin(page: AuthPage = "signIn") {
+    const url = await this.pageUrl(page);
+    (this.options.navigate ?? ((u) => location.assign(u)))(url);
+  }
+
+  /**
+   * The hosted page's URL. Creating an account and resetting a password happen on the
+   * deployment's Ploy Auth pages, which return to the same authorize request afterwards
+   * (a path on their own origin, so it is an allowed return target): the user signs in
+   * there and lands back in this app.
+   */
+  async pageUrl(page: AuthPage): Promise<string> {
     const meta = await this.discover();
+    if (page !== "signIn" && !meta.accounts) throw new Error("This cloud deployment does not offer accounts on the web");
+    if (page === "signUp" && !meta.accounts!.signup) throw new Error("Creating an account is not available on this cloud deployment");
     const pending: Pending = { verifier: random(48), state: random(24), redirectUri: this.options.redirectUri };
     this.options.storage?.setItem(PENDING_KEY, JSON.stringify(pending));
+    if (page !== "signIn") this.options.linkStorage?.setItem(LINK_KEY, JSON.stringify({ ...pending, expiresAt: this.now() + LINK_TTL_MS }));
     const url = new URL(meta.authorizePath, this.endpoint);
     url.search = new URLSearchParams({
       response_type: "code",
@@ -94,7 +131,29 @@ export class WebAuth {
       code_challenge_method: "S256",
       state: pending.state,
     }).toString();
-    (this.options.navigate ?? ((u) => location.assign(u)))(url.toString());
+    if (page === "signIn") return url.toString();
+    const hosted = new URL(`${meta.accounts!.path}/${page === "signUp" ? "sign-up" : "forgot-password"}`, this.endpoint);
+    hosted.searchParams.set("redirectTo", url.pathname + url.search);
+    return hosted.toString();
+  }
+
+  /** The started request this response belongs to: this tab's, or one continued from an email link. */
+  private takePending(state: string | null): Pending | null {
+    const { storage, linkStorage } = this.options;
+    const read = (from: typeof storage, key: string): Pending | null => {
+      try {
+        return JSON.parse(from?.getItem(key) ?? "null");
+      } catch {
+        return null;
+      }
+    };
+    const here = read(storage, PENDING_KEY);
+    storage?.removeItem(PENDING_KEY);
+    const link = read(linkStorage, LINK_KEY);
+    const expired = !!link && !(typeof link.expiresAt === "number" && link.expiresAt > this.now());
+    const matches = (p: Pending | null) => !!p && !!state && p.state === state;
+    if (expired || matches(link)) linkStorage?.removeItem(LINK_KEY);
+    return matches(here) ? here : !expired && matches(link) ? link : null;
   }
 
   /** Finishes a redirect (`?code=&state=`); returns false when the URL is not a callback. */
@@ -103,11 +162,9 @@ export class WebAuth {
     const state = url.searchParams.get("state");
     const failure = url.searchParams.get("error");
     if (!code && !failure) return false;
-    const raw = this.options.storage?.getItem(PENDING_KEY);
-    this.options.storage?.removeItem(PENDING_KEY);
-    const pending: Pending | null = raw ? JSON.parse(raw) : null;
+    const pending = this.takePending(state);
     if (failure) throw new Error("Sign-in was cancelled or refused.");
-    if (!pending || !state || pending.state !== state) throw new Error("Sign-in response did not match this browser tab; start again.");
+    if (!pending) throw new Error("This sign-in did not match this browser, or its link was already used. Sign in again to continue.");
     const meta = await this.discover();
     const response = await this.fetch(new URL(meta.tokenPath, this.endpoint), {
       method: "POST",
@@ -115,7 +172,10 @@ export class WebAuth {
       headers: { "Content-Type": "application/json", [WEB_AUTH_HEADER]: "1" },
       body: JSON.stringify({ grant_type: "authorization_code", client_id: meta.clientId, code, code_verifier: pending.verifier, redirect_uri: pending.redirectUri }),
     });
-    if (!response.ok) throw new Error(`Sign-in failed (HTTP ${response.status})`);
+    if (!response.ok) {
+      noteCloudError(`sign_in_http_${response.status}`);
+      throw new Error(`Sign-in failed (HTTP ${response.status})`);
+    }
     this.accept(await response.json());
     return true;
   }

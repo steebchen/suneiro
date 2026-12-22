@@ -1,5 +1,6 @@
 import type { RecoveryMetadata, RecoveryPreview, RecoveryNativeConfirmation } from "./cloudRecovery";
 import { transport } from "./transport";
+import type { TaskFailure } from "./taskFailure";
 
 /** Every command goes through the current transport (Tauri on desktop, Phantom on web). */
 const invoke = <T,>(command: string, args?: Record<string, unknown>) => transport().invoke<T>(command, args);
@@ -180,7 +181,8 @@ export type PermissionOption = { optionId: string; name: string; kind: string };
 export type AcpUpdate = { sessionUpdate: string; [key: string]: any };
 
 export type CoreEvent = (| { type: "cloudRecoveryState"; sessionId: string; state: RecoveryMetadata }
-  | { type: "cloudConnection"; sessionId: string; connected: boolean; error: string | null }
+  /** `taskId`: the started cloud task behind this chat (web only, for support details). */
+  | { type: "cloudConnection"; sessionId: string; connected: boolean; error: string | null; taskId?: string }
   | { type: "cloudEvent"; sessionId: string; seq: number; event: CoreEvent }
   | { type: "cloudAccount"; account: CloudAccount }
   | { type: "workspaceAdded"; workspace: Workspace }
@@ -189,8 +191,9 @@ export type CoreEvent = (| { type: "cloudRecoveryState"; sessionId: string; stat
   | { type: "userMessage"; sessionId: string; text: string; ts: number; images?: string[] }
   | { type: "checkpoint"; sessionId: string; commit: string }
   | { type: "checkpointRestored"; sessionId: string; commit: string; undo: string | null; ts: number }
-  | { type: "turnEnd"; sessionId: string; stopReason: string; ts: number }
-  | { type: "sessionState"; sessionId: string; state: string; error: string | null }
+  /** `failure`: why a cloud task stopped (web only; the desktop core sends plain text). */
+  | { type: "turnEnd"; sessionId: string; stopReason: string; ts: number; failure?: TaskFailure }
+  | { type: "sessionState"; sessionId: string; state: string; error: string | null; failure?: TaskFailure }
   | { type: "sessionConfig"; sessionId: string; configOptions: ConfigOption[] }
   | { type: "sessionCapabilities"; sessionId: string; capabilities: SessionCapabilities }
   | { type: "sessionTitle"; sessionId: string; title: string }

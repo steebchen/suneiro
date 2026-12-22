@@ -1,4 +1,5 @@
 import type { CoreEvent } from "./api";
+import type { TaskFailure } from "./taskFailure";
 
 export type ToolContent =
   | { type: "content"; content: { type: string; text?: string } }
@@ -25,7 +26,7 @@ export type Item =
   | { kind: "tool"; key: string; call: ToolCall }
   | { kind: "plan"; key: string; entries: PlanEntry[] }
   | { kind: "turnEnd"; key: string; stopReason: string; ts: number; startedAt: number | null }
-  | { kind: "error"; key: string; text: string };
+  | { kind: "error"; key: string; text: string; failure?: TaskFailure };
 
 export type Transcript = {
   items: Item[];
@@ -49,6 +50,14 @@ export function applyEvents(t: Transcript, events: CoreEvent[]): Transcript {
   let toolIndex = t.toolIndex;
   let { planIndex, usage, seq } = t;
   const key = () => `i${++seq}`;
+  // The same cause arrives with the turn's end and with every later status check: show it once.
+  const fail = (failure: TaskFailure) => {
+    for (let i = items.length - 1; i >= 0 && items[i].kind !== "user"; i--) {
+      const it = items[i];
+      if (it.kind === "error" && it.failure && it.text === failure.message) return;
+    }
+    items.push({ kind: "error", key: key(), text: failure.message, failure });
+  };
 
   for (const e of events) {
     switch (e.type) {
@@ -80,10 +89,12 @@ export function applyEvents(t: Transcript, events: CoreEvent[]): Transcript {
             if (it.kind === "user") startedAt = it.ts;
           }
           items.push({ kind: "turnEnd", key: key(), stopReason: e.stopReason, ts: e.ts, startedAt });
+          if (e.failure) fail(e.failure);
         }
         break;
       case "sessionState":
-        if (e.state === "error" && e.error) items.push({ kind: "error", key: key(), text: e.error });
+        if (e.state === "error" && e.failure) fail(e.failure);
+        else if (e.state === "error" && e.error) items.push({ kind: "error", key: key(), text: e.error });
         break;
       case "sessionUpdate": {
         const u = e.update;

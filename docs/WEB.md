@@ -35,7 +35,8 @@ Phantom closes it); replays must be gap-free and unchanged; answers carry the
 pending request's `expectedVersion`; every write has its own `Idempotency-Key`,
 and a prompt whose acknowledgement was lost is never resent (the chat refuses
 new prompts until a reload reconciles it). Everything is in memory; a reload
-rebuilds the workspace list from `GET /v1/tasks`.
+rebuilds the workspace list from `GET /v1/tasks` (unsent drafts survive it only
+while GitHub access is being granted, below).
 
 A public task's revision comes from the public GitHub REST API (the desktop uses
 `git ls-remote`): the default branch head, a named branch, or a PR head.
@@ -96,16 +97,11 @@ These are served by Phantom exactly as for the desktop (`cloud/workspace.rs`,
   Without the lookup, or when the broker cannot answer, Phantom checks the
   commit only when it launches the task (with its scoped grant): a well-formed but
   wrong SHA is accepted, counts against the plan and then fails at launch. The
-  chat never shows Phantom's own error text: every cloud `error` event becomes a
-  fixed Suneiro message (`phantomEvents.ts` / `cloud/cache.rs`), and nothing is
-  guessed from the event sequence. A Phantom that does not name the cause shows
-  "Cloud execution reported an error; reconnect to reconcile server state", then
-  "Cloud task interrupted; no prompt was replayed". A Phantom that names it
-  (error code `source_revision_unavailable`, steebchen/phantom#16) shows
-  "Suneiro Cloud could not start this task: its start commit is not in the
-  repository. Nothing was started; start a new task from a branch or another
-  commit." (`SOURCE_REVISION_UNAVAILABLE`), then "Cloud task interrupted; no
-  prompt was replayed".
+  chat never shows Phantom's own error text (see *Failed tasks* below); a Phantom
+  that names this cause (error code `source_revision_unavailable`,
+  steebchen/phantom#16) shows "Suneiro Cloud could not start this task: its start
+  commit is not in the repository. Nothing was started; start a new task from a
+  branch or another commit." (`SOURCE_REVISION_UNAVAILABLE`).
 - **More chats per task**: *New related chat* creates a child or sibling cloud
   task from a frozen `source_snapshot` of the source task's committed HEAD
   (`parentTaskId` + `sourceSnapshotId`), up to four levels. After a reload,
@@ -127,13 +123,15 @@ credential check still goes through Ploy Auth (Phantom `docs/WEB-CLIENTS.md`).
 1. *Sign in* redirects to `authorizePath` with `response_type=code`,
    `client_id`, `redirect_uri` (this app's origin + `/`), an S256
    `code_challenge` and `state`. The verifier and state are the only values
-   kept across the redirect, in `sessionStorage`, and are deleted on return.
+   kept across the redirect, in `sessionStorage`, and are deleted on return
+   (creating an account or resetting a password also shares them between tabs,
+   see *Accounts* below).
 2. Phantom's hosted page signs in with Ploy Auth and redirects back with a
    short-lived code bound to the challenge, client and redirect URI. The code
    expires after 60 s and is strictly single-use: Phantom records each redeemed
    code in `phantom_web_auth_codes`, so a replay gets `invalid_grant` (Phantom
    `docs/WEB-CLIENTS.md`). Redeeming it also needs the PKCE verifier, which
-   never leaves this tab.
+   never leaves this browser.
 3. The app posts the code and verifier to `tokenPath` (credentialed CORS).
    Phantom returns the access token in the body and sets the refresh token as an
    `HttpOnly; Secure; SameSite=Strict` cookie. `app.suneiro.com` and
@@ -144,7 +142,8 @@ credential check still goes through Ploy Auth (Phantom `docs/WEB-CLIENTS.md`).
    preflight (CSRF guard).
 
 Tokens are never written to `localStorage`. The only `localStorage` keys are
-per-device conveniences: the theme and the dismissed desktop banner. For
+per-device conveniences (the theme, the dismissed desktop banner, panel widths,
+collapsed repositories) and the one-time verifier of an account flow. For
 development, *Use a tenant API key* keeps a Phantom key in memory for the tab.
 
 The server side (CORS allowlist, web client, cookie refresh) is in the Phantom
@@ -163,6 +162,40 @@ reducer, tool cards, questions, model picker, sidebar, home, command palette,
 store) plus about 1,260 web-only lines (`lib/web/*`, `WebSignIn`,
 `DesktopNudge`). Shared logic such as `phantomEvents.ts`, `transport.ts` and
 `platform.ts` is counted as shared.
+
+## Accounts, support and failed tasks
+
+- **Create account** and **Forgot password?** on the sign-in screen
+  (`WebSignIn.tsx`) open the deployment's hosted Ploy Auth pages,
+  `/_ploy/auth/sign-up` and `/_ploy/auth/forgot-password` (advertised as
+  `authentication.ployAuth`). The password never enters this app. Their
+  `redirectTo` is the PKCE authorize request as a path on the deployment's own
+  origin, the only kind of return target Ploy Auth accepts by default, so the user
+  ends at Phantom's sign-in page and from there back in the app. The verification
+  and reset emails open another tab, so for these two flows the one-time verifier
+  is also kept in `localStorage` for up to 24 hours and removed on use; a link
+  opened in another browser ends in "Sign in again to continue".
+- **Help and support** (sidebar and sign-in screen, `WebSupport.tsx`) links to
+  Discord (`DISCORD_URL` in `lib/web/support.ts`, same as `discordUrl` in the
+  website's `src/lib/site.ts`) and offers details to copy: app version, task ID,
+  error code and time. Only values that look like such identifiers get in.
+- **Failed tasks**: `lib/taskFailure.ts` turns what Phantom reports into one
+  message per cause, shown once with the task ID, the code, the time and the next
+  step (`CloudTaskFailure.tsx`). Known codes, reasons and fixed Phantom sentences
+  map to fixed Suneiro sentences; for a failed turn the agent's own error is
+  quoted; everything else says that the cloud gave no reason. Phantom refuses
+  follow-ups to such a task, so the step is *Start a new task with this message*
+  (a new draft with the message in the composer, nothing is sent), and *Check
+  status* only while the start is unconfirmed. The desktop keeps its messages
+  (`cloud/cache.rs`).
+- **Back from GitHub**: while a repository consent is open, `lib/web/consentReturn.ts`
+  checks it when the tab is looked at and every five seconds. On approval it
+  refreshes the repository list and reopens the unsent draft the user came from.
+  The browser may discard the tab meanwhile, so the draft and its text are kept in
+  `sessionStorage` until GitHub is done (images are not).
+- **Narrow screens** (below 768 px): the sidebar is a drawer behind a menu button
+  and the changes panel covers the chat. These classes are only added when
+  `IS_WEB`.
 
 ## Not feasible in a browser
 
@@ -202,8 +235,8 @@ Phantom can serve these, but the web transport does not implement them yet; the
 features are reported as unavailable so the UI hides them:
 
 - Resource recovery (`recovery`) and provider API-key connections.
-- Email/password sign-up and password reset inside the app (the hosted sign-in
-  page handles accounts).
+- Email/password sign-up and password reset inside the app (the hosted pages
+  handle accounts, below).
 
 ## Deploy (static hosting on Ploy as app.suneiro.com)
 
@@ -274,6 +307,9 @@ Each deploy is a fast-forward of the Ploy repository's `main` from the new
   private-repository consent (owner only, no ticket kept, no GitHub lookups) and
   explicit start commits; related tasks from source snapshots and their
   hierarchy after a reload.
+- `src/dev/web-open.test.mjs`: hosted account pages and the email link's tab,
+  support details, one specific message per failed task, the way back from GitHub
+  (also after a reload), and the sidebar on narrow screens.
 - `src/dev/web-render.test.mjs`: loads the app through Vite in `web` mode,
   backs it with the fake Phantom and renders the sign-in screen, the cloud-only
   shell with the desktop banner and the reduced settings.
@@ -287,4 +323,5 @@ cd apps/desktop
 npx tsx src/dev/fakePhantomServer.mjs                                  # http://127.0.0.1:8787 (127.0.0.1 only)
 VITE_SUNEIRO_CLOUD_ENDPOINT=http://127.0.0.1:8787 pnpm dev:web         # sign in with "Use a tenant API key": phantom-test-key
 curl -X POST 127.0.0.1:8787/__approve                                  # approve pending private-repo consents
+# a message starting with "fail:turn-fails" (or another launch of fakePhantom.ts) makes the task fail that way
 ```

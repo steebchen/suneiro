@@ -57,7 +57,7 @@ export const FAKE_PULLS = [
   { number: 21, title: "Bump deps \u202Edetaerc yb\u202C", headRef: "patch-1", headSha: "5".repeat(40), baseRef: "main", draft: false, crossRepository: true },
 ];
 
-export function fakePhantom(options: { endpoint?: string; agents?: any[]; features?: Record<string, boolean>; nativeOwner?: boolean; scopes?: string[]; plan?: Record<string, unknown>; listFiles?: string[]; launch?: (body: any) => "bad-commit" | "revision-missing" | "uncertain-then-runs" | "runs-then-stops" | "allocation-expired" | undefined; refs?: boolean } = {}) {
+export function fakePhantom(options: { endpoint?: string; agents?: any[]; features?: Record<string, boolean>; nativeOwner?: boolean; scopes?: string[]; plan?: Record<string, unknown>; listFiles?: string[]; launch?: (body: any) => "bad-commit" | "revision-missing" | "uncertain-then-runs" | "runs-then-stops" | "allocation-expired" | "turn-fails" | "connection-revoked" | "unnamed" | undefined; refs?: boolean } = {}) {
   const refLookups = new Map<number, number>();
   // Per instance, so a test can move a branch head between the list and the start.
   const branches = FAKE_BRANCHES.map((b) => ({ ...b }));
@@ -102,7 +102,7 @@ export function fakePhantom(options: { endpoint?: string; agents?: any[]; featur
     requests.push({ method, path, headers, body });
     if (!url.href.startsWith(endpoint)) return error(404, "not_found", "unknown host");
     if (url.pathname === "/.well-known/phantom")
-      return json({ schemaVersion: 1, authentication: { mode: "bearer", web: { clientId: "suneiro-web", authorizePath: "/v1/web-auth/authorize", tokenPath: "/v1/web-auth/token", refreshPath: "/v1/web-auth/refresh", signOutPath: "/v1/web-auth/signout" } } });
+      return json({ schemaVersion: 1, authentication: { mode: "bearer", ployAuth: { path: "/_ploy/auth", signup: true }, web: { clientId: "suneiro-web", authorizePath: "/v1/web-auth/authorize", tokenPath: "/v1/web-auth/token", refreshPath: "/v1/web-auth/refresh", signOutPath: "/v1/web-auth/signout" } } });
     if (url.pathname === "/v1/web-auth/refresh") return error(401, "unauthorized", "No web session");
     if (headers.authorization !== `Bearer ${FAKE_KEY}`) return error(401, "unauthorized", "Unauthorized");
     if (method !== "GET" && !headers["idempotency-key"]) return error(400, "idempotency_key_required", "Valid Idempotency-Key required");
@@ -170,6 +170,9 @@ export function fakePhantom(options: { endpoint?: string; agents?: any[]; featur
         // - uncertain-then-runs: `launch_uncertain`, then the task runs
         // - runs-then-stops: the task ran a turn, then its runner stopped
         // - allocation-expired: the execution allocation ended before the agent ran
+        // - turn-fails: the agent's turn failed with the message it reported
+        // - connection-revoked: the task's provider connection was removed (a `status` with a reason)
+        // - unnamed: the task is interrupted and nothing says why
         const launch = options.launch?.(body);
         const interruptTurn = (message: string) => {
           push(task, "interrupted", { message }, "t");
@@ -188,7 +191,15 @@ export function fakePhantom(options: { endpoint?: string; agents?: any[]; featur
         } else if (launch === "allocation-expired") {
           (task as any).availabilityReason = "execution_allocation_expired";
           interruptTurn("Execution allocation expired");
-        } else respond(task, `Done: ${body.prompt}`);
+        } else if (launch === "turn-fails") {
+          push(task, "status", { status: "running" }, "t");
+          push(task, "turn_failed", { message: "Internal error: model gpt-cheap is overloaded, try again later" }, "t");
+          task.status = "failed";
+        } else if (launch === "connection-revoked") {
+          push(task, "status", { status: "interrupted", reason: "connection_revoked" });
+          task.status = "interrupted";
+        } else if (launch === "unnamed") interruptTurn("internal detail that must not be shown");
+        else respond(task, `Done: ${body.prompt}`);
         if (launch === "runs-then-stops") {
           push(task, "error", { code: "resume_unavailable", message: "Runner lease expired" });
           task.status = "interrupted";

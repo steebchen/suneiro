@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import clsx from "clsx";
-import { ArrowDownToLine, Folder, FolderOpen, Globe, Loader2 } from "lucide-react";
+import { ArrowDownToLine, Folder, FolderOpen, Globe, Loader2, Lock } from "lucide-react";
 import { actions, useStore } from "../lib/store";
 import { pickRepo } from "../App";
 import { useConductorPending } from "./ConductorImport";
@@ -101,6 +101,7 @@ function Popover({ anchor, align, onClose }: { anchor: HTMLElement; align: "left
         </button>
       )}
       {cloning ? (
+        <>
         <div className="flex items-center gap-2 px-2.5 py-1.5">
           <Globe size={15} className="shrink-0 text-muted" />
           <input
@@ -124,6 +125,18 @@ function Popover({ anchor, align, onClose }: { anchor: HTMLElement; align: "left
             {IS_WEB ? (busy ? "Adding" : "Add") : busy ? "Cloning" : "Clone"}
           </button>
         </div>
+        {IS_WEB && (
+          <button
+            className={clsx(row, "text-xs")}
+            onClick={() => {
+              onClose();
+              actions.openSettings(true);
+            }}
+          >
+            <Lock size={14} className="shrink-0 text-muted" /> Private repository? Give access on GitHub
+          </button>
+        )}
+        </>
       ) : (
         <button className={row} onClick={() => setCloning(true)}>
           <Globe size={15} className="text-muted" /> Clone from GitHub…

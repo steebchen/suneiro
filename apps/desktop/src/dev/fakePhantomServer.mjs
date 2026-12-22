@@ -12,7 +12,8 @@
  * Sign in with "Use a tenant API key" and the key `phantom-test-key`. The public
  * repository is a real public GitHub repository (the web resolves its head with the
  * GitHub REST API). `POST /__approve` approves pending private-repository consents,
- * as the user would on the broker page.
+ * as the user would on the broker page. A message starting with `fail:<launch>` (see
+ * `launch` in fakePhantom.ts, e.g. `fail:turn-fails`) makes that task fail that way.
  */
 import { createServer } from "node:http";
 import { FAKE_REPO, PRIVATE_REPO, fakePhantom } from "./fakePhantom.ts";
@@ -22,6 +23,7 @@ const port = Number(process.env.PORT ?? 8787);
 const endpoint = `http://${HOST}:${port}`;
 const phantom = fakePhantom({
   endpoint,
+  launch: (body) => /^fail:([a-z-]+)/.exec(body.prompt)?.[1],
   plan: { status: "active", planId: "cloud-pro", currentPeriodEnd: "2027-01-20T00:00:00.000Z", entitled: true, plansUrl: "https://suneiro.com/pricing" },
 });
 phantom.repositories[0] = { ...FAKE_REPO, url: process.env.FAKE_PUBLIC_REPO ?? "https://github.com/octocat/Hello-World", label: "octocat/Hello-World", permissions: ["read", "publish"] };
@@ -35,6 +37,8 @@ createServer(async (req, res) => {
   const origin = typeof req.headers.origin === "string" && LOCAL_ORIGIN.test(req.headers.origin) ? req.headers.origin : null;
   const cors = {
     ...(origin ? { "Access-Control-Allow-Origin": origin, Vary: "Origin" } : {}),
+    // As Phantom: credentials only on the cookie routes.
+    ...(origin && req.url?.startsWith("/v1/web-auth/") ? { "Access-Control-Allow-Credentials": "true" } : {}),
     "Access-Control-Allow-Methods": "GET, POST, PATCH, DELETE, OPTIONS",
     "Access-Control-Allow-Headers": "Authorization, Content-Type, Accept, Idempotency-Key, X-Phantom-Web",
   };

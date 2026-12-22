@@ -5,6 +5,9 @@
  */
 export type GitHubRepo = { owner: string; name: string };
 
+/** How a private repository gets into the web app (the consent flow in Settings → Cloud). */
+export const PRIVATE_REPOSITORY_HELP = "For a private repository, give access on GitHub in Settings → Cloud, then start the task from the repository list.";
+
 const PART = /^[A-Za-z0-9_.-]+$/;
 
 /** `owner/repo`, `github.com/owner/repo`, or an https/ssh GitHub URL -> owner and name. */
@@ -23,13 +26,13 @@ export type RevisionResolver = (repo: GitHubRepo, branch: string | null, pr: num
 export function githubResolver(fetcher: typeof fetch = (...a) => globalThis.fetch(...a), api = "https://api.github.com"): RevisionResolver {
   const get = async (path: string) => {
     const response = await fetcher(`${api}${path}`, { headers: { Accept: "application/vnd.github+json" }, credentials: "omit" });
-    if (!response.ok) throw new Error(response.status === 404 ? "Repository, branch or pull request not found on GitHub (only public repositories work on the web)" : `GitHub lookup failed (HTTP ${response.status})`);
+    if (!response.ok) throw new Error(response.status === 404 ? `GitHub shows no public repository, branch or pull request with this name. ${PRIVATE_REPOSITORY_HELP}` : `GitHub lookup failed (HTTP ${response.status})`);
     return response.json();
   };
   return async (repo, branch, pr) => {
     const base = `/repos/${encodeURIComponent(repo.owner)}/${encodeURIComponent(repo.name)}`;
     const meta = await get(base);
-    if (meta.private) throw new Error("Private repositories are not available on the web; use the desktop app");
+    if (meta.private) throw new Error(`${repo.owner}/${repo.name} is private. ${PRIVATE_REPOSITORY_HELP}`);
     const baseBranch: string = meta.default_branch;
     if (pr !== null) {
       const pull = await get(`${base}/pulls/${pr}`);

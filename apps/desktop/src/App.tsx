@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
-import { FolderPlus } from "lucide-react";
+import clsx from "clsx";
+import { FolderPlus, Menu as MenuIcon } from "lucide-react";
 import { actions, startBadgeSync, toast, useStore } from "./lib/store";
 import { CommandPalette } from "./components/CommandPalette";
 import { AddRepoMenu } from "./components/AddRepoMenu";
@@ -24,6 +25,7 @@ import { IS_WEB, platform } from "./lib/platform";
 import { DesktopNudge } from "./components/DesktopNudge";
 import { WebSignIn } from "./components/WebSignIn";
 import { PrivateTaskDialog } from "./components/PrivateTaskDialog";
+import { resumeConsentReturn } from "./lib/web/consentReturn";
 
 export async function pickRepo() {
       if (IS_WEB) return;
@@ -101,9 +103,12 @@ export function App() {
   const conductorImport = useStore((s) => s.conductorImport);
   const newTaskRepo = useStore((s) => s.newTaskRepo);
   const cloudConnected = useStore((s) => s.cloudAccount?.connected ?? false);
+  // Web on a narrow screen: the sidebar is a drawer behind the menu button.
+  const [drawer, setDrawer] = useState(false);
+  useEffect(() => setDrawer(false), [page, selected]);
 
   useEffect(() => {
-    void actions.init();
+    void actions.init().then(() => (IS_WEB ? resumeConsentReturn() : undefined));
     startBadgeSync();
     // Native menu items (Settings…, New Chat, Close Chat, …).
     const unlisten = platform.onMenu((id) => runCommand(id, setPalette, setShortcuts));
@@ -163,8 +168,18 @@ export function App() {
   return (
     <div className="flex h-full flex-col">
     {IS_WEB && <DesktopNudge />}
+    {IS_WEB && (
+      <div className="flex h-12 shrink-0 items-center gap-2 border-b border-border bg-panel px-2 md:hidden">
+        <button type="button" aria-label="Open navigation" aria-expanded={drawer} onClick={() => setDrawer(true)} className="rounded-md p-2.5 text-muted hover:bg-hover hover:text-fg">
+          <MenuIcon size={18} />
+        </button>
+        <BrandMark size={20} className="text-fg" />
+        <span className="suneiro-wordmark text-sm">Suneiro</span>
+      </div>
+    )}
     <div className="flex min-h-0 flex-1">
-      <Sidebar />
+      {IS_WEB && drawer && <div data-testid="drawer-backdrop" className="fixed inset-0 z-30 bg-black/40 md:hidden" onClick={() => setDrawer(false)} />}
+      <Sidebar drawer={drawer} onNavigate={() => setDrawer(false)} />
       <main className="flex min-w-0 flex-1 flex-col">
         {page === "settings" ? (
           <Settings />
@@ -197,13 +212,13 @@ export function App() {
           </div>
         )}
       </main>
-      <div className="fixed right-4 bottom-4 z-50 flex flex-col items-end gap-2">
+      <div className={clsx("fixed right-4 bottom-4 z-50 flex flex-col items-end gap-2", IS_WEB && "max-md:top-28 max-md:bottom-auto max-md:left-4")}>
         <UpdateToast />
         <Toast />
       </div>
       {palette && <CommandPalette onClose={() => setPalette(false)} onShortcuts={() => setShortcuts(true)} />}
       {shortcuts && <Shortcuts onClose={() => setShortcuts(false)} />}
-      {newTaskRepo && (IS_WEB ? <PrivateTaskDialog repoId={newTaskRepo} onClose={() => useStore.setState({ newTaskRepo: null })} /> : <NewTaskDialog repoId={newTaskRepo} onClose={() => useStore.setState({ newTaskRepo: null })} />)}
+      {newTaskRepo && (IS_WEB ? <PrivateTaskDialog repoId={newTaskRepo} onClose={() => useStore.setState({ newTaskRepo: null, newTaskDraft: null })} /> : <NewTaskDialog repoId={newTaskRepo} onClose={() => useStore.setState({ newTaskRepo: null })} />)}
       {newFromRepo && <NewWorkspaceDialog repoId={newFromRepo} onClose={() => actions.openNewFrom(null)} />}
       {conductorImport && <ConductorImportDialog onClose={() => actions.openConductorImport(false)} />}
     </div>

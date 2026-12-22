@@ -33,6 +33,7 @@ import { isCloudWorkspace } from "../lib/cloud";
 import { IS_WEB } from "../lib/platform";
 import { LocationTag } from "./LocationTag";
 import { planName, statusLabel, usePlanStore } from "../lib/plans";
+import { SupportButton } from "./WebSupport";
 
 /** Collapsed repo groups (a per-device convenience). */
 function useCollapsed() {
@@ -104,7 +105,10 @@ function useRepoDrag(listRef: React.RefObject<HTMLDivElement | null>) {
   return { drag, dragged, startDrag };
 }
 
-export function Sidebar() {
+/** Web below the `md` width: a drawer over the content instead of a fixed column. */
+const DRAWER = "max-md:fixed max-md:inset-y-0 max-md:left-0 max-md:z-40 max-md:w-[min(300px,85vw)]! max-md:shadow-2xl";
+
+export function Sidebar({ drawer = false, onNavigate }: { drawer?: boolean; onNavigate?: () => void } = {}) {
   const repos = useStore((s) => s.repos);
   const { collapsed, toggle } = useCollapsed();
   const listRef = useRef<HTMLDivElement>(null);
@@ -117,7 +121,12 @@ export function Sidebar() {
     <aside
       ref={ref as React.RefObject<HTMLElement>}
       style={{ width }}
-      className="relative flex shrink-0 flex-col border-r border-border bg-panel"
+      className={clsx("relative flex shrink-0 flex-col border-r border-border bg-panel", IS_WEB && [DRAWER, !drawer && "max-md:hidden"])}
+      onClick={(e) => {
+        // Going somewhere closes the drawer, also when it is where the user already was.
+        const hit = (e.target as HTMLElement).closest("button, [role=button]");
+        if (hit?.matches("[role=button], [data-navigates]")) onNavigate?.();
+      }}
     >
       <ResizeHandle edge="right" onPointerDown={onPointerDown} />
       <div className="flex h-13 shrink-0 items-center justify-end px-2" data-tauri-drag-region>
@@ -157,7 +166,9 @@ export function Sidebar() {
       <div className="shrink-0 border-t border-border p-2">
         {!IS_WEB && <UpdateButton />}
         <CloudAccountButton />
+        {IS_WEB && <SupportButton />}
         <button
+          data-navigates
           onClick={() => actions.openSettings(useStore.getState().page !== "settings")}
           className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-muted hover:bg-hover hover:text-fg"
         >
@@ -195,6 +206,7 @@ function HomeButton() {
   const count = useStore((s) => s.workspaces.length);
   return (
     <button
+      data-navigates
       onClick={() => actions.openHome()}
       className={clsx(
         "flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left",
@@ -521,6 +533,7 @@ function CloudAccountButton() {
         : "Suneiro Cloud";
   return (
     <button
+      data-navigates
       onClick={() => actions.openSettings(true)}
       title={account.connected ? `Suneiro Cloud${account.subject ? " · " + account.subject : ""}` : "Sign in or create a Suneiro account"}
       className={clsx("flex w-full items-center gap-2 rounded-md px-2 py-1.5 hover:bg-hover", required ? "text-warn" : account.connected ? "text-fg" : "text-accent")}

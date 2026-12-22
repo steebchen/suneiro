@@ -7,6 +7,7 @@ import { actions, useStore } from "../lib/store";
 import { ago } from "../lib/time";
 import { ConductorHint } from "./ConductorImport";
 import { LocationTag } from "./LocationTag";
+import { IS_WEB } from "../lib/platform";
 
 type Filter = "active" | "archived" | "all";
 
@@ -56,7 +57,7 @@ export function Home() {
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
-      <header className="flex h-13 shrink-0 items-center gap-3 border-b border-border px-5" data-tauri-drag-region>
+      <header className={clsx("flex h-13 shrink-0 items-center gap-3 border-b border-border px-5", IS_WEB && "max-md:h-auto max-md:flex-wrap max-md:px-4 max-md:py-2.5")} data-tauri-drag-region>
         <span className="font-medium">Workspaces</span>
         <div className="flex-1" data-tauri-drag-region />
         {done.length > 0 && (
