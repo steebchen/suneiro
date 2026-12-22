@@ -11,7 +11,12 @@ import {
 } from "../lib/repositoryConsent";
 import { actions, useStore } from "../lib/store";
 
-type Access = { authorized: boolean; reason: string | null };
+type Access = {
+  authorized: boolean;
+  reason: string | null;
+  /** The selected repository's GitHub URL, when it could be registered as public. */
+  repositoryUrl: string | null;
+};
 export function CloudRepositoryAccess({ repoId }: { repoId?: string }) {
   const policy = useStore((s) => s.cloudRepositoryPolicy) ?? noRepositoryPolicy;
   const endpoint = useStore((s) => s.cloudAccount?.endpoint);
@@ -21,7 +26,8 @@ export function CloudRepositoryAccess({ repoId }: { repoId?: string }) {
   const [read, setRead] = useState(false);
   const [publish, setPublish] = useState(false);
   const [ttl, setTtl] = useState("");
-  const [publicUrl, setPublicUrl] = useState("");
+  // null until the user edits it: the field then shows the selected repository's URL.
+  const [editedUrl, setEditedUrl] = useState<string | null>(null);
   const [publicConfirmed, setPublicConfirmed] = useState(false);
   const [registered, setRegistered] = useState<RepositorySelection | null>(
     null,
@@ -53,6 +59,10 @@ export function CloudRepositoryAccess({ repoId }: { repoId?: string }) {
     ],
   );
   const current = consent ?? controller.getState();
+  const publicUrl = editedUrl ?? access?.repositoryUrl ?? "";
+  // Registering it as public is the only way forward for the selected repository.
+  const publicOnly =
+    policy.publicRegistration && !policy.connections && !!access?.repositoryUrl;
   const refresh = useCallback(async () => {
     const request = ++epoch.current;
     setBusy(true);
@@ -68,6 +78,10 @@ export function CloudRepositoryAccess({ repoId }: { repoId?: string }) {
       setAccess({
         authorized: result.available === true && result.status === "authorized",
         reason: typeof result.reason === "string" ? result.reason : null,
+        repositoryUrl:
+          typeof result.repositoryUrl === "string"
+            ? result.repositoryUrl
+            : null,
       });
       controller.restore(result.pendingConnection);
     } catch {
@@ -86,7 +100,7 @@ export function CloudRepositoryAccess({ repoId }: { repoId?: string }) {
     setRead(false);
     setPublish(false);
     setRegistered(null);
-    setPublicUrl("");
+    setEditedUrl(null);
     setPublicConfirmed(false);
     setTtl("");
     setAccess(null);
@@ -124,6 +138,7 @@ export function CloudRepositoryAccess({ repoId }: { repoId?: string }) {
             ? "This repository is authorized for cloud source access."
             : (access?.reason ??
               "Cloud source access is checked by the service; local GitHub credentials are never copied.")}
+          {publicOnly && " If this repository is public, register it below."}
         </p>
       )}
       {!policy.nativeOwner && (
@@ -140,7 +155,7 @@ export function CloudRepositoryAccess({ repoId }: { repoId?: string }) {
           </p>
         )}
       {policy.publicRegistration && (
-        <details>
+        <details open={publicOnly}>
           <summary className="cursor-pointer">
             Register a public GitHub repository
           </summary>
@@ -163,7 +178,7 @@ export function CloudRepositoryAccess({ repoId }: { repoId?: string }) {
                 .then(async (repository) => {
                   if (accountGeneration !== identity.current) return;
                   setRegistered(repository);
-                  setPublicUrl("");
+                  setEditedUrl(null);
                   setPublicConfirmed(false);
                   await refresh();
                 })
@@ -183,7 +198,7 @@ export function CloudRepositoryAccess({ repoId }: { repoId?: string }) {
               <input
                 aria-label="Public GitHub repository URL"
                 value={publicUrl}
-                onChange={(event) => setPublicUrl(event.target.value)}
+                onChange={(event) => setEditedUrl(event.target.value)}
                 autoComplete="off"
                 spellCheck={false}
                 placeholder="https://github.com/owner/repository"
@@ -219,9 +234,16 @@ export function CloudRepositoryAccess({ repoId }: { repoId?: string }) {
         </p>
       )}
       {policy.connections && (
+        <p>
+          To give access, open your browser and choose the repository on GitHub,
+          installing the GitHub App if needed. Then come back and press Refresh
+          repository access.
+        </p>
+      )}
+      {policy.connections && (
         <details>
           <summary className="cursor-pointer">
-            Connect selected repositories in your browser
+            Give access on GitHub in your browser
           </summary>
           <div className="mt-2 space-y-2">
             <label className="flex items-start gap-2">
@@ -263,7 +285,7 @@ export function CloudRepositoryAccess({ repoId }: { repoId?: string }) {
               </select>
             </label>
             <p>
-              The one-time browser link lasts at most six minutes. It is
+              The one-time browser link lasts at most 30 minutes. It is
               separate from the requested access lifetime and is never saved.
             </p>
             <button
@@ -275,7 +297,7 @@ export function CloudRepositoryAccess({ repoId }: { repoId?: string }) {
               {current.status === "unconfirmed" ||
               current.status === "cancelled"
                 ? "Start a new explicit browser consent"
-                : "Open repository consent in browser"}
+                : "Open browser to give access on GitHub"}
             </button>
           </div>
         </details>

@@ -1937,6 +1937,67 @@ async fn native_repository_consent_is_explicit_ticket_redacted_and_publish_separ
 }
 
 #[tokio::test]
+async fn unreachable_repository_offers_its_github_url_without_guessing_visibility() -> Result<()> {
+    let broker = Arc::new(Mutex::new(Value::Null));
+    let connect = broker.clone();
+    let fixture = server(move |r| {
+        if r.path == "/v1/capabilities" {
+            let mut caps = capabilities();
+            let connect = connect.lock().clone();
+            caps["auth"]["nativeOwner"] = json!(true);
+            caps["features"]["repositoryConnections"] = connect["available"].clone();
+            caps["repositoryAccess"] = json!({"publicRegistration":true,"connect":connect});
+            caps["repositories"] = json!([{"id":"private-repo","url":"https://github.com/org/secret","visibility":"private","permissions":["read"]}]);
+            return Reply::ok(caps);
+        }
+        if r.path == "/v1/tasks?limit=100" {
+            return Reply::ok(json!({"tasks":[]}));
+        }
+        Reply::error(404)
+    })
+    .await;
+    let (dir, store, cloud, _, _) = setup(&fixture.endpoint);
+    cloud.connect_key("tenant-key").await?;
+    let path = dir.path().join("checkout");
+    std::fs::create_dir(&path)?;
+    crate::git::git(&path, &["init"]).await?;
+    crate::git::git(&path, &["remote", "add", "origin", "https://example.com/x/y"]).await?;
+    store.add_repo(&crate::Repo {
+        id: "repo".into(),
+        name: "Repo".into(),
+        path: path.to_string_lossy().into(),
+        default_branch: "main".into(),
+    })?;
+    let unavailable = "Private repositories can't be connected on this service yet.";
+    let needs_access = "Suneiro Cloud needs access to this repository on GitHub.";
+    let url = json!("https://github.com/org/app");
+    for (available, status, reason) in [
+        (false, "unavailable", unavailable),
+        (true, "authorizationRequired", needs_access),
+    ] {
+        *broker.lock() = json!({"available":available,"origin":"https://broker.example"});
+        for remote in ["git@github.com:org/app.git", "https://github.com/org/app"] {
+            crate::git::git(&path, &["remote", "set-url", "origin", remote]).await?;
+            let access = cloud.repository_access("repo").await?;
+            assert_eq!(access["status"], status);
+            assert_eq!(access["reason"], reason);
+            assert_eq!(access["repositoryUrl"], url, "{remote}");
+        }
+    }
+    // Neither a repository the service lists as private nor another host can be registered as public.
+    *broker.lock() = json!({"available":false});
+    for remote in ["git@github.com:org/secret.git", "https://example.com/x/y"] {
+        crate::git::git(&path, &["remote", "set-url", "origin", remote]).await?;
+        let access = cloud.repository_access("repo").await?;
+        assert_eq!(access["status"], "unavailable");
+        assert_eq!(access["repositoryUrl"], Value::Null, "{remote}");
+    }
+    assert!(!fixture.requests.lock().iter().any(|r| r.method == "POST"));
+    cloud.detach();
+    Ok(())
+}
+
+#[tokio::test]
 async fn lost_repository_consent_ack_never_replays_after_restart() -> Result<()> {
     let posts = Arc::new(AtomicUsize::new(0));
     let count = posts.clone();

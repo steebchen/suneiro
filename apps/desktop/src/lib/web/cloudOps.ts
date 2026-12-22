@@ -4,6 +4,7 @@
  * repository credential: push/PR are server commands on the task's own branch.
  */
 import type { ChangedFile } from "../api";
+import { MAX_TICKET_WINDOW_MS } from "../repositoryConsent";
 
 export const WORKSPACE_OPERATIONS = ["checkpoint", "restore_checkpoint", "revert_file", "commit", "file_diff", "list", "read", "review", "source_snapshot", "push", "pr"] as const;
 export type WorkspaceOperation = (typeof WORKSPACE_OPERATIONS)[number];
@@ -77,7 +78,7 @@ export function checkConsentUrl(value: unknown, id: string, origin: string, expi
   if (url.origin !== origin || url.username || url.password || url.hash || url.pathname !== `/repository-broker/consent/${id}`)
     throw new Error("Repository consent URL does not match the trusted broker origin and path");
   if (entries.length !== 1 || entries[0][0] !== "ticket" || !/^[A-Za-z0-9_-]{43}$/.test(ticket) || bytes !== 32) throw new Error("Repository consent URL has an invalid one-time browser ticket");
-  if (typeof expires !== "number" || !Number.isSafeInteger(expires) || expires <= now || expires > now + 360_000) throw new Error("Repository browser ticket is expired or exceeds the short consent window");
+  if (typeof expires !== "number" || !Number.isSafeInteger(expires) || expires <= now || expires > now + MAX_TICKET_WINDOW_MS) throw new Error("Repository browser ticket is expired or exceeds the short consent window");
 }
 
 /** Phantom's generated per-task publish branch: the only branch a cloud task may push. */

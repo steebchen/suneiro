@@ -1,6 +1,12 @@
 import type { CloudRepositoryPermission } from "./api";
 import { isSafeCloudBrowserUrl } from "./cloud";
 
+/**
+ * Longest browser ticket the service requests (30 minutes, enough to install the
+ * GitHub App first) plus one minute of clock slack. Same bound as the core's `consent.rs`.
+ */
+export const MAX_TICKET_WINDOW_MS = 1_800_000 + 60_000;
+
 export type RepositoryPolicy = {
   nativeOwner: boolean;
   connections: boolean;
@@ -168,7 +174,7 @@ export function parseConsentStart(
     typeof expires !== "number" ||
     !Number.isSafeInteger(expires) ||
     expires <= now ||
-    expires > now + 360000 ||
+    expires > now + MAX_TICKET_WINDOW_MS ||
     result.expiresAt !== expires
   )
     throw new Error(

@@ -42,7 +42,7 @@ setTransport({
         if (!cloud.account.connected) throw new Error("Connect to Phantom first.");
         // The answer (or refusal) for the account signed in when the read was sent.
         const refuse = cloud.capabilitiesRefuse;
-        const answer = { schemaVersion: 1, agents: [], features: {}, repositoryAccess: {}, ...(cloud.plan ? { plan: cloud.plan } : {}) };
+        const answer = { schemaVersion: 1, agents: [], features: {}, repositoryAccess: {}, ...cloud.onboarding, ...(cloud.plan ? { plan: cloud.plan } : {}) };
         const hold = cloud.hold;
         cloud.hold = null;
         if (hold) await hold;
@@ -51,7 +51,7 @@ setTransport({
       }
       case "cloud_repository_access":
         if (cloud.repo === "no-origin") throw new Error("Repository origin is not a supported secret-free remote");
-        return cloud.repo === "authorized" ? { available: true, status: "authorized", reason: null } : { available: false, status: "unavailable", reason: "not registered" };
+        return cloud.repo === "authorized" ? { available: true, status: "authorized", reason: null } : { available: false, status: "unavailable", reason: "not registered", ...cloud.access };
       case "create_cloud_workspace":
         throw new Error(cloud.refuse ?? "unexpected cloud task");
       case "list_branches":
@@ -95,6 +95,8 @@ async function reset({ plan = ACTIVE, repo = "authorized" } = {}) {
   cloud.repo = repo;
   cloud.refuse = null;
   cloud.capabilitiesRefuse = null;
+  cloud.onboarding = null;
+  cloud.access = null;
   cloud.hold = null;
   await signOut();
 }
@@ -350,6 +352,67 @@ test("Enter in the branch filter never starts a Cloud task the cloud would refus
   // Control: the same key press does start when this account can start in Cloud.
   await signIn();
   assert.equal(await enterInFilter(), true, "a ready account starts from Enter");
+});
+
+/** Renders "New task" with Cloud picked in a real DOM, lets the repository check finish, and hands over the dialog. */
+async function withNewTaskInCloud(check) {
+  const win = new Window();
+  const container = win.document.createElement("div");
+  win.document.body.appendChild(container);
+  const root = createRoot(container);
+  try {
+    await React.act(async () => root.render(createElement(NewTaskDialog, { repoId: REPO.id, onClose: () => {}, initialLocation: "cloud" })));
+    await React.act(async () => settle());
+    await check(container.querySelector('[aria-label="Cloud repository access"]'));
+  } finally {
+    await React.act(async () => root.unmount());
+    await win.happyDOM.close();
+  }
+}
+const OWNER = { nativeOwner: true, capabilities: ["repositories:write"] };
+
+test("an unreachable repository without private connections: the public form is open and prefilled, never confirmed or sent", async () => {
+  await reset({ repo: "denied" });
+  cloud.onboarding = { auth: OWNER, features: { publicRepositories: true }, repositoryAccess: { publicRegistration: true, connect: { available: false } } };
+  cloud.access = { reason: "Private repositories can't be connected on this service yet.", repositoryUrl: "https://github.com/octo/hello" };
+  await signIn();
+  await withNewTaskInCloud((access) => {
+    assert.match(access.textContent, /Private repositories can't be connected on this service yet\. If this repository is public, register it below\./);
+    const url = access.querySelector('[aria-label="Public GitHub repository URL"]');
+    assert.equal(url.value, "https://github.com/octo/hello");
+    assert.equal(url.closest("details").open, true);
+    const form = url.closest("form");
+    assert.equal(form.querySelector('input[type="checkbox"]').checked, false, "the user confirms it is public");
+    assert.equal(form.querySelector("button").disabled, true);
+    assert.doesNotMatch(access.textContent, /GitHub App/);
+  });
+  assert.ok(!cloud.calls.includes("cloud_register_public_repository"));
+
+  // Without a URL to offer (e.g. the service lists the repository as private) nothing points at the public form.
+  cloud.access = { ...cloud.access, repositoryUrl: null };
+  await withNewTaskInCloud((access) => {
+    assert.doesNotMatch(access.textContent, /register it below/);
+    const url = access.querySelector('[aria-label="Public GitHub repository URL"]');
+    assert.equal(url.value, "");
+    assert.equal(url.closest("details").open, false);
+  });
+});
+
+test("an unreachable repository with connections available: says to give access on GitHub, install the App if needed, and refresh", async () => {
+  await reset({ repo: "denied" });
+  cloud.onboarding = { auth: OWNER, features: { repositoryConnections: true, publicRepositories: true }, repositoryAccess: { publicRegistration: true, connect: { available: true, origin: "https://broker.test" } } };
+  cloud.access = { available: true, status: "authorizationRequired", reason: "Suneiro Cloud needs access to this repository on GitHub.", repositoryUrl: "https://github.com/octo/hello" };
+  await signIn();
+  await withNewTaskInCloud((access) => {
+    assert.match(access.textContent, /Suneiro Cloud needs access to this repository on GitHub\./);
+    assert.match(access.textContent, /open your browser and choose the repository on GitHub, installing the GitHub App if needed\. Then come back and press Refresh repository access\./);
+    const buttons = [...access.querySelectorAll("button")].map((b) => b.textContent.trim());
+    assert.ok(buttons.includes("Open browser to give access on GitHub"), buttons.join(", "));
+    assert.ok(buttons.includes("Refresh repository access"));
+    assert.match(access.textContent, /browser link lasts at most 30 minutes/);
+    assert.doesNotMatch(access.textContent, /register it below|Private repositories can't/);
+  });
+  assert.ok(!cloud.calls.includes("cloud_begin_repository_connection"));
 });
 
 const INVITE = "Suneiro Cloud isn't open yet (Phantom cloud_invite_required, HTTP 403)";
