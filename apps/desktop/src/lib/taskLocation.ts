@@ -1,6 +1,7 @@
 import { create } from "zustand";
 import type { TaskLocation } from "./api";
 import type { CurrentPlan, PlanLoad } from "./plans";
+import { IS_WEB } from "./platform";
 
 /**
  * Where a task runs, in the words every Suneiro client uses (desktop, web, iOS):
@@ -12,6 +13,9 @@ export const LOCATION_DETAIL: Record<TaskLocation, string> = {
   cloud: "A separate checkout in a Suneiro Cloud sandbox. Keeps running when your Mac sleeps.",
   local: "A separate git worktree on your Mac, with the agent logins you already have.",
 };
+
+/** After a refusal of Suneiro Cloud. The web has no tasks on a Mac. */
+export const MAC_KEEPS_WORKING = IS_WEB ? "" : " Tasks on this Mac keep working.";
 
 const KEY = "suneiro.taskLocation";
 

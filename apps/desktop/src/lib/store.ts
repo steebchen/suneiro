@@ -6,7 +6,7 @@ import { handleChromeEvents, loadChrome } from "./chrome";
 import { handleSupervisionEvents, loadInbox } from "./supervision";
 import { notifyOnce } from "./notifications";
 import type { CloudAccount, TaskLocation } from "./api";
-import { isCloudWorkspace, cloudCatalogs, mergeCloudHistory, cloudFeatures, CLOUD_IMAGE_REASON, cloudScopes, byActivity, NO_REPOSITORY, ARCHIVED_NOTE, type ReadOnly } from "./cloud";
+import { isCloudWorkspace, cloudCatalogs, mergeCloudHistory, cloudFeatures, CLOUD_IMAGE_REASON, cloudScopes, tasksClosed, byActivity, NO_REPOSITORY, ARCHIVED_NOTE, type ReadOnly } from "./cloud";
 import { noRepositoryPolicy, repositoryPolicy, RepositoryPolicy } from "./repositoryConsent";
 import { acknowledgeRecoverySend, foldRecoveryMetadata, parseRecoveryMetadata, parseRecoveryPreview, recoveryBlocksSend, recoveryIdentityMatches, recoveryPausesQueue, recoveryResourcesMatch, RecoveryConfirmation, RecoveryIdentity, RecoveryMetadata } from "./cloudRecovery";
 import { IS_WEB, platform } from "./platform";
@@ -14,6 +14,7 @@ import { CLOUD_FULL, isAccountLimit, isCloudFull, isPlanLimitReached, isPlanRequ
 import { type Retention, chatRetention } from "./retention";
 import { useRepoAccess } from "./taskLocation";
 import { ROOT_ID } from "./root";
+import { errorText, isUnanswered, startProblem } from "./web/errorText";
 import { forgetCaches, onMoved, onSent } from "./forgetChat";
 import { afterEdit, inComposer, NEW_TASK, withoutSent, type SentDraft, type SentRef, type StoredSentDraft } from "./sentDraft";
 
@@ -133,6 +134,10 @@ const newView = (loaded: boolean): SessionView => ({
 
 type State = {
   ready: boolean;
+  /** Web: why nothing could be read at the start; the page says it instead of the app. */
+  startProblem: string | null;
+  /** Web: Suneiro Cloud runs no tasks right now. */
+  cloudTasksClosed: boolean;
   cloudAccount: CloudAccount | null;
   cloudCatalogs: Record<string, Catalog>;
   cloudFeatures: Record<string, boolean>;
@@ -191,6 +196,8 @@ type State = {
 
 export const useStore = create<State>(() => ({
   ready: false,
+  startProblem: null,
+  cloudTasksClosed: false,
   cloudAccount: null,
   cloudCatalogs: {},
   cloudFeatures: {},
@@ -248,7 +255,7 @@ async function guard<T>(p: Promise<T>): Promise<T | undefined> {
   } catch (e) {
     // A Cloud refusal (no plan, not invited) also steers where the next task defaults to.
     usePlanStore.getState().noteError(e, epoch);
-    toast(String(e));
+    toast(IS_WEB ? errorText(e) : String(e));
     return undefined;
   }
 }
@@ -266,7 +273,16 @@ function reportUnsent(e: unknown) {
     if (isPlanRequired(text)) return void actions.explainPlanRefusal();
     if (isPlanLimitReached(text)) return toast(planLimitReason(text));
   }
-  toast(String(e));
+  toast(IS_WEB ? errorText(e) : String(e));
+}
+
+/** Web: the app has nothing to show, of no account. What was sent to a hosted page and back stays for the next try. */
+async function startFailed(e: unknown) {
+  const [account, settings] = await Promise.all([api.cloudAccount(), api.getSettings()]);
+  applyTheme(settings.theme);
+  startupEvents.length = 0;
+  // Without a session it is the sign-in page, but no answer about the session is not that.
+  set({ ready: true, startProblem: account.connected || isUnanswered(e) ? startProblem(e) : null, cloudAccount: account, settings, agents: [], repos: [], workspaces: [], sessions: {}, views: {}, selectedSession: {}, selectedWorkspace: null });
 }
 
 function handleEvents(events: CoreEvent[]) {
@@ -299,7 +315,7 @@ function handleEvents(events: CoreEvent[]) {
   for (const e of events) {
     if (e.type === "cloudAccount") {
       const before = get().cloudAccount;
-      set({ cloudAccount: e.account, ...(!e.account.connected ? { cloudCatalogs: {}, cloudFeatures: {}, cloudRetention: undefined, cloudScopes: [], cloudRepositoryPolicy: { ...noRepositoryPolicy } } : {}) });
+      set({ cloudAccount: e.account, ...(!e.account.connected ? { startProblem: null, cloudTasksClosed: false, cloudCatalogs: {}, cloudFeatures: {}, cloudRetention: undefined, cloudScopes: [], cloudRepositoryPolicy: { ...noRepositoryPolicy } } : {}) });
       // Plan, invite and repository answers belong to one account: forget them on sign-out or an account switch.
       if (!e.account.connected || before?.subject !== e.account.subject || before?.endpoint !== e.account.endpoint) {
         usePlanStore.getState().reset();
@@ -383,6 +399,10 @@ function handleEvents(events: CoreEvent[]) {
     }
     if (e.type === "cloudRepositories") {
       set({ repos: keepOrder(get().repos, e.repos) });
+      continue;
+    }
+    if (e.type === "cloudTasks") {
+      set({ cloudTasksClosed: e.closed });
       continue;
     }
     if (e.type === "delegationChanged") {
@@ -737,7 +757,7 @@ export const actions = {
     const capabilities = await guard(api.cloudCapabilities());
     const current = get().cloudAccount;
     if (generation === cloudCatalogGeneration && capabilities && current?.connected && current.endpoint === account.endpoint && current.subject === account.subject) {
-      set({ cloudCatalogs: cloudCatalogs(capabilities), cloudFeatures: cloudFeatures(capabilities), cloudRetention: chatRetention(capabilities), cloudScopes: cloudScopes(capabilities), cloudRepositoryPolicy: repositoryPolicy(capabilities) });
+      set({ cloudTasksClosed: IS_WEB && tasksClosed(capabilities), cloudCatalogs: cloudCatalogs(capabilities), cloudFeatures: cloudFeatures(capabilities), cloudRetention: chatRetention(capabilities), cloudScopes: cloudScopes(capabilities), cloudRepositoryPolicy: repositoryPolicy(capabilities) });
       // The plan is shown in the sidebar and picks the default task location, so read it with the rest.
       usePlanStore.getState().setFromCapabilities(capabilities, epoch);
       // On the web the repository list is the cloud's: newly connected private repositories appear here.
@@ -789,9 +809,11 @@ export const actions = {
     return account;
   },
 
-  async init() {
+  /** Web: false when nothing could be read (`startProblem` says why), or the user signed out meanwhile. */
+  async init(): Promise<boolean> {
+    const then = erased;
     await api.subscribe(handleEvents);
-    const [agents, repos, workspaces, settings, prs, catalogs, root] = await Promise.all([
+    const started = await Promise.all([
       api.listAgents(),
       api.listRepos(),
       api.listWorkspaces(),
@@ -800,7 +822,13 @@ export const actions = {
       api.modelCatalogs().catch(() => ({})),
       // On the web Root comes with the cloud account (loadCloudRoot).
       IS_WEB ? null : api.rootChat().catch(() => null),
-    ]);
+    ]).catch(async (e): Promise<null> => {
+      if (!IS_WEB) throw e;
+      if (erased === then) await startFailed(e);
+      return null;
+    });
+    if (!started || erased !== then) return false;
+    const [agents, repos, workspaces, settings, prs, catalogs, root] = started;
     applyTheme(settings.theme);
     if (!IS_WEB) {
       // The model list is read with the first signed-in account.
@@ -827,9 +855,10 @@ export const actions = {
       sessions[ROOT_ID] = [root.session];
       views[ROOT_ID] = newView(false);
     }
-    set({ ready: true, rootHeld: root?.held ?? 0, prs: prs ?? {}, catalogs: catalogs ?? {}, settings, agents, repos, workspaces, sessions, selectedSession, views, selectedWorkspace: workspaces[0]?.id ?? null });
+    set({ ready: true, startProblem: null, rootHeld: root?.held ?? 0, prs: prs ?? {}, catalogs: catalogs ?? {}, settings, agents, repos, workspaces, sessions, selectedSession, views, selectedWorkspace: workspaces[0]?.id ?? null });
     handleEvents(startupEvents.splice(0));
     void actions.refreshCloudAccount().then((account) => { if (account?.connected) void guard(api.cloudRefresh()); });
+    return true;
   },
 
   openRoot() {

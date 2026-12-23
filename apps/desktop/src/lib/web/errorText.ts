@@ -1,0 +1,56 @@
+import { CLOUD_FULL, planLimitReason } from "../plans";
+
+export const CLOUD_NOT_OPEN = "Suneiro Cloud isn't open for your account yet.";
+export const CLOUD_UNREACHABLE = "Suneiro Cloud can't be reached right now.";
+const NOT_ANSWERING = `${CLOUD_UNREACHABLE} Try again in a moment.`;
+const OFFLINE = `${CLOUD_UNREACHABLE} Check your connection and try again.`;
+const GITHUB_FAILED = "GitHub can't be reached right now. Try again in a few minutes.";
+const GITHUB_LIMITED = "GitHub is limiting requests right now. Try again in a few minutes.";
+const UNKNOWN = "Something went wrong. Try again.";
+
+/** Phantom's codes, and those this app gives its own errors (webAuth.ts, github.ts, phantomTransport.ts). */
+const SENTENCES: Record<string, string> = {
+  cloud_invite_required: CLOUD_NOT_OPEN,
+  unauthorized: "Your sign-in has expired. Sign in again.",
+  project_budget_exhausted: CLOUD_FULL,
+  source_verification_rate_limited: GITHUB_LIMITED,
+  source_verification_unavailable: GITHUB_FAILED,
+  github_rate_limited: GITHUB_LIMITED,
+  github_failed: GITHUB_FAILED,
+  cloud_unreachable: OFFLINE,
+  cloud_unavailable: NOT_ANSWERING,
+  key_rejected: "This API key wasn't accepted.",
+  sign_in_again: "Sign in once more to continue in this browser.",
+  sign_in_cancelled: "Sign-in was cancelled or refused.",
+  sign_in_failed: "Sign-in didn't finish. Try again.",
+  sign_in_unavailable: "Signing in isn't available right now. Try again later.",
+  accounts_unavailable: "This page isn't available right now. Try again later.",
+  sign_up_unavailable: "Creating an account isn't available right now. Try again later.",
+};
+
+const codeOf = (error: unknown) => (error as { code?: unknown } | null | undefined)?.code;
+
+/** Web: an error as a sentence for the user, without codes, statuses and class names. */
+export function errorText(error: unknown): string {
+  const code = codeOf(error);
+  if (typeof code === "string" && Object.hasOwn(SENTENCES, code)) return SENTENCES[code];
+  const status = (error as { status?: unknown } | null | undefined)?.status;
+  if (typeof status === "number" && status >= 500) return NOT_ANSWERING;
+  if (code === "http_error") return "Suneiro Cloud couldn't do that. Try again.";
+  // Browsers report a server they can't reach only in one of these ways.
+  if (error instanceof TypeError) return /fetch|load failed|networkerror/i.test(error.message) ? OFFLINE : UNKNOWN;
+  if (!(error instanceof Error) || !error.message) return UNKNOWN;
+  if (error.name === "UnsupportedCommand") return "This isn't available on the web. Use the desktop app.";
+  return planLimitReason(error.message);
+}
+
+/** Why the app can't start for this account. */
+export const startProblem = (error: unknown) => (codeOf(error) === "cloud_invite_required" ? CLOUD_NOT_OPEN : CLOUD_UNREACHABLE);
+
+/** Suneiro Cloud didn't answer, or only that it can't right now. */
+export const isUnanswered = (error: unknown) => ["cloud_unreachable", "cloud_unavailable"].includes(codeOf(error) as string);
+
+/** The sign-in began in another browser or its link was used already: nothing is wrong. */
+export const isSignInAgain = (error: unknown) => codeOf(error) === "sign_in_again";
+
+export const isGithubLimited = (error: unknown) => errorText(error) === GITHUB_LIMITED;

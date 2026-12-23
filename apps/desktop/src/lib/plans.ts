@@ -341,6 +341,11 @@ export const usePlanStore = create<PlanState>((set, get) => ({
   },
   reset: () => set((s) => ({ current: null, required: false, inviteRequired: false, load: "idle", limitReached: null, epoch: s.epoch + 1 })),
 }));
+
+/** Web: Suneiro Cloud can't say right now whether there is a plan, which is not the same as none. */
+export const planUnread = ({ current, load }: Pick<PlanState, "current" | "load">) =>
+  current?.status === "unknown" || (load === "failed" && !current?.entitled);
+
 /**
  * Whether fresh capabilities still show the limit behind a plan_limit_reached
  * `reason` (the core's text, see `plan_limit_message` in crates/core/src/cloud/http.rs).

@@ -5,13 +5,18 @@ import { BrandMark } from "./BrandMark";
 import { DesktopNudge, DESKTOP_DOWNLOAD_URL, WEBSITE_DOWNLOAD_URL } from "./DesktopNudge";
 import { SupportButton } from "./WebSupport";
 import { useEffect, useState } from "react";
+import clsx from "clsx";
+import { errorText, isSignInAgain } from "../lib/web/errorText";
 
 const startupError = () => import("../lib/web/boot").then((m) => m.webSignInError).catch(() => null);
+
+/** What an account gets while plans aren't on sale. Remove this and its paragraph below when they are: the app can't know it before the sign-in. */
+const BEFORE_PLANS = "With an account you can sign in and add public repositories. Running tasks needs a Cloud plan, which we grant ourselves for now. Plans aren't on sale yet.";
 
 /** Web build, signed out: sign in to Suneiro Cloud (redirect + PKCE), or use a tenant key for development. */
 export function WebSignIn() {
   const account = useStore((s) => s.cloudAccount);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<unknown>(null);
   const [busy, setBusy] = useState(false);
   const [keyMode, setKeyMode] = useState(false);
   const [key, setKey] = useState("");
@@ -24,7 +29,7 @@ export function WebSignIn() {
     try {
       await action();
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+      setError(e);
     } finally {
       setBusy(false);
     }
@@ -36,12 +41,13 @@ export function WebSignIn() {
         <BrandMark size={56} className="mb-2 text-fg" />
         <div className="text-lg font-medium">Suneiro on the web</div>
         <p className="max-w-md text-center text-muted">
-          Run coding tasks in Suneiro Cloud on your GitHub repositories. Local repositories, terminals and your own agent logins need the{" "}
+          Suneiro on the web is for coding tasks that run in Suneiro Cloud. Local repositories, terminals and your own agent logins need the{" "}
           <a className="text-accent underline" href={WEBSITE_DOWNLOAD_URL} target="_blank" rel="noreferrer">
             desktop app
           </a>
           .
         </p>
+        <p className="max-w-md text-center text-muted">{BEFORE_PLANS}</p>
         {!account ? (
           <Loader2 size={16} className="mt-2 animate-spin text-muted" />
         ) : (
@@ -97,7 +103,11 @@ export function WebSignIn() {
                 <KeyRound size={12} /> Use a tenant API key
               </button>
             )}
-            {(error || account.error) && <p role="alert" className="text-center text-xs text-red-500">{error ?? account.error}</p>}
+            {error || account.error ? (
+              <p role={isSignInAgain(error) ? "status" : "alert"} className={clsx("text-center text-xs", isSignInAgain(error) ? "text-muted" : "text-red-500")}>
+                {error ? errorText(error) : account.error}
+              </p>
+            ) : null}
           </div>
         )}
         <a className="mt-6 text-xs text-muted underline" href={DESKTOP_DOWNLOAD_URL}>

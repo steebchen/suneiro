@@ -7,7 +7,7 @@ import { CloudProviders } from "./CloudProviders";
 import { openCloudBrowser } from "../lib/cloudBrowser";
 import { CloudRepositoryAccess } from "./CloudRepositoryAccess";
 import { CloudPlan, PlanRequiredHint } from "./Paywall";
-import { canStart, LOCATION_DETAIL, LOCATION_HINT, LOCATION_LABEL, rememberLocation } from "../lib/taskLocation";
+import { canStart, LOCATION_DETAIL, LOCATION_HINT, LOCATION_LABEL, MAC_KEEPS_WORKING, rememberLocation } from "../lib/taskLocation";
 import { usePlanStore } from "../lib/plans";
 import { useCloudReadiness, useTaskLocation } from "../lib/cloudReadiness";
 import type { CloudReadiness } from "../lib/taskLocation";
@@ -455,7 +455,7 @@ export function CloudSignInForm({ prepare, initialMode = "signIn" }: { prepare?:
       </div>
       {error && (
         <p role="alert" className="selectable text-danger">
-          {error.includes("(Phantom cloud_invite_required, ") ? "Suneiro Cloud isn't open for this account yet. Tasks on this Mac keep working." : error}
+          {error.includes("(Phantom cloud_invite_required, ") ? `Suneiro Cloud isn't open for this account yet.${MAC_KEEPS_WORKING}` : error}
         </p>
       )}
     </form>
@@ -465,7 +465,8 @@ export function CloudSignInForm({ prepare, initialMode = "signIn" }: { prepare?:
 export function CloudInviteHint() {
   return (
     <div role="status" className="rounded-md border border-border bg-bg px-3 py-2 text-xs text-muted">
-      <span className="font-medium text-fg">Suneiro Cloud isn't open for this account yet.</span> Tasks on this Mac keep working.
+      <span className="font-medium text-fg">Suneiro Cloud isn't open for this account yet.</span>
+      {MAC_KEEPS_WORKING}
     </div>
   );
 }

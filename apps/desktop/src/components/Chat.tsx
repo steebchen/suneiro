@@ -15,7 +15,7 @@ import { ModelPicker, cycleEffort, toggleFast } from "./ModelPicker";
 import { effortOption, fastOption, modelOption } from "../lib/models";
 import { mentionAt, rankFiles, workspaceFiles } from "../lib/mentions";
 import { DelegationPanel } from "./DelegationPanel";
-import { isCloudWorkspace, CLOUD_IMAGE_REASON } from "../lib/cloud";
+import { isCloudWorkspace, CLOUD_IMAGE_REASON, TASKS_CLOSED } from "../lib/cloud";
 import { CloudRecoveryNotice } from "./CloudRecoveryNotice";
 import { recoveryBlocksSend } from "../lib/cloudRecovery";
 import { AgentError } from "./AgentError";
@@ -624,7 +624,8 @@ function Composer({ sessionId, workspaceId }: { sessionId: string; workspaceId: 
   // Web: a task can't start without a plan. The message stays here instead of being sent and refused.
   const started = useStore((s) => !!s.views[sessionId]?.cloudConnection?.taskId || (s.views[sessionId]?.transcript.items.length ?? 0) > 0);
   const planNeeded = usePlanStore((s) => IS_WEB && s.required) && cloud;
-  const canSend = !(planNeeded && !started) && !recoveryBlocked && (!cloud || imageInput === true || images.length === 0) && (!!draft.trim() || images.length > 0);
+  const closed = useStore((s) => IS_WEB && s.cloudTasksClosed) && cloud;
+  const canSend = !((planNeeded || closed) && !started) && !recoveryBlocked && (!cloud || imageInput === true || images.length === 0) && (!!draft.trim() || images.length > 0);
   const send = () => {
     const text = draft.trim();
     if (!canSend) return;
@@ -734,7 +735,7 @@ function Composer({ sessionId, workspaceId }: { sessionId: string; workspaceId: 
   return (
     <>
     {IS_WEB && <SentDraftNote sessionId={sessionId} />}
-    {planNeeded && <PlanGate where={started ? "task" : "draft"} className="mb-2" />}
+    {IS_WEB && cloud && <PlanGate where={started ? "task" : "draft"} className="mb-2" />}
     <div
       onDragOver={(e) => { if (cloud && imageInput !== true && e.dataTransfer.types.includes("Files")) e.preventDefault(); }}
       onDrop={(e) => { if (cloud && imageInput !== true && e.dataTransfer.files.length) { e.preventDefault(); toast(CLOUD_IMAGE_REASON, "info"); } }}
@@ -868,7 +869,7 @@ function Composer({ sessionId, workspaceId }: { sessionId: string; workspaceId: 
           <button
             onClick={send}
             disabled={!canSend}
-            title={planNeeded && !started ? "Starting a Cloud task needs an active plan" : "Send (Enter)"}
+            title={started ? "Send (Enter)" : planNeeded ? "Starting a Cloud task needs an active plan" : closed ? TASKS_CLOSED : "Send (Enter)"}
             className="rounded-md bg-accent p-1.5 text-accent-fg disabled:opacity-40"
           >
             <ArrowUp size={14} />

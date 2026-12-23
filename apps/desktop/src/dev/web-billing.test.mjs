@@ -267,11 +267,12 @@ test("no limit, price or amount appears that the API did not send", async () => 
 });
 
 test("while billing is unavailable the page says so and has no subscribe or manage button", async () => {
-  for (const [options, message] of [
-    [{ billing: false }, /Billing isn't available right now, so you can't subscribe or change a plan here/],
+  const notOnSale = /Running tasks needs a Cloud plan\. Plans aren't on sale yet\. You can already add public repositories\./;
+  for (const [options, message, start] of [
+    [{ billing: false }, /Billing isn't available right now, so you can't subscribe or change a plan here/, notOnSale],
     // A Phantom from before the billing routes says nothing about them.
-    [{ billing: false, features: { billing: undefined } }, /Billing isn't available right now/],
-    [{ nativeOwner: false, session: { subject: "key:tenant-1:key-1" } }, /You are signed in with an API key/],
+    [{ billing: false, features: { billing: undefined } }, /Billing isn't available right now/, notOnSale],
+    [{ nativeOwner: false, session: { subject: "key:tenant-1:key-1" } }, /You are signed in with an API key/, /Starting a Cloud task needs an active plan\..*Subscribing isn't available right now\./s],
   ]) {
     const p = phantom(options);
     const t = await tab(p);
@@ -282,7 +283,7 @@ test("while billing is unavailable the page says so and has no subscribe or mana
       assert.match(html, /You don't have a Cloud plan/);
       for (const name of ["Subscribe to Cloud Pro", "Subscribe", "Manage billing"]) assert.ok(!button(html, name), name);
       const draft = page("workspace").replaceAll("&#x27;", "'");
-      assert.match(draft, /Starting a Cloud task needs an active plan\..*Subscribing isn't available right now\./s);
+      assert.match(draft.replace(/<[^>]+>/g, " ").replace(/\s+/g, " "), start);
       assert.ok(!button(draft, "Subscribe"));
       assert.equal(p.requests.filter((r) => r.path.startsWith("/v1/billing")).length, 0);
     } finally {
@@ -632,7 +633,7 @@ test("web screens name no agent the cloud may not offer", () => {
   for (const connected of [false, true]) {
     useStore.setState({ ...initial, ready: true, selectedWorkspace: null, page: "workspace", cloudAccount: { configured: true, connected, endpoint: "https://phantom.test", subject: null, error: null } }, true);
     const html = renderToStaticMarkup(createElement(App));
-    assert.match(html, /Run coding tasks in Suneiro Cloud on your GitHub repositories\./);
+    assert.match(html, connected ? /Run coding tasks in Suneiro Cloud on your GitHub repositories\./ : /Suneiro on the web is for coding tasks that run in Suneiro Cloud\./);
     assert.doesNotMatch(html, /Claude|Codex|OpenCode|gpt/i);
   }
 });

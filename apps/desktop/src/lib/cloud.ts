@@ -100,6 +100,17 @@ export function mergeCloudHistory(
   return [...history, ...tail];
 }
 
+export const TASKS_CLOSED =
+  "Cloud tasks aren't available right now. You can still connect repositories.";
+
+/** The cloud offers no agent, so nobody can start a task. */
+export function tasksClosed(value: unknown): boolean {
+  const agents = (value as { agents?: unknown } | null | undefined)?.agents;
+  return !(
+    Array.isArray(agents) && agents.some((agent) => agent?.available === true)
+  );
+}
+
 export function cloudFeatures(value: unknown): Record<string, boolean> {
   if (
     !value ||

@@ -30,7 +30,12 @@ export type RevisionResolver = (repo: GitHubRepo, branch: string | null, pr: num
 export function githubResolver(fetcher: typeof fetch = (...a) => globalThis.fetch(...a), privateAvailable: () => boolean = () => false, api = "https://api.github.com"): RevisionResolver {
   const get = async (path: string) => {
     const response = await fetcher(`${api}${path}`, { headers: { Accept: "application/vnd.github+json" }, credentials: "omit" });
-    if (!response.ok) throw new Error(response.status === 404 ? `GitHub shows no public repository, branch or pull request with this name. ${privateRepositoryHelp(privateAvailable())}` : `GitHub lookup failed (HTTP ${response.status})`);
+    if (response.status === 404) throw new Error(`GitHub shows no public repository, branch or pull request with this name. ${privateRepositoryHelp(privateAvailable())}`);
+    if (!response.ok) {
+      // GitHub answers a used-up quota with either status.
+      const limited = response.status === 429 || (response.status === 403 && (response.headers.get("x-ratelimit-remaining") === "0" || response.headers.has("retry-after")));
+      throw Object.assign(new Error(`GitHub lookup failed (HTTP ${response.status})`), { code: limited ? "github_rate_limited" : "github_failed" });
+    }
     return response.json();
   };
   return async (repo, branch, pr) => {

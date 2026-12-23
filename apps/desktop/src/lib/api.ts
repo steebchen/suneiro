@@ -260,6 +260,8 @@ export type CoreEvent = (| { type: "cloudRecoveryState"; sessionId: string; stat
   | { type: "workspaceRestorable"; workspaceId: string; restorable: boolean }
   /** Web: the account's repositories changed, or which of them it can still use. */
   | { type: "cloudRepositories"; repos: Repo[] }
+  /** Web: whether Suneiro Cloud runs tasks at all right now, each time it says what it offers. */
+  | { type: "cloudTasks"; closed: boolean }
   | { type: "workspaceBranch"; workspaceId: string; branch: string }
   | { type: "workspacePr"; workspaceId: string; pr: PrStatus | null }
   | { type: "scriptOutput"; workspaceId: string; data: string }
@@ -323,6 +325,8 @@ export const api = {
   cloudConfig: () => invoke<CloudConfig>("cloud_config"),
   saveCloudConfig: (config: CloudConfig) => invoke<void>("save_cloud_config", { config }),
   cloudAccount: () => invoke<CloudAccount>("cloud_account"),
+  /** Web: asks for the session again if Suneiro Cloud couldn't say at the start whether there is one. */
+  cloudResume: () => invoke<void>("cloud_resume"),
   cloudConnectKey: (apiKey: string) => invoke<CloudAccount>("cloud_connect_key", { apiKey }),
   cloudSignIn: (email: string, password: string) => invoke<CloudAccount>("cloud_sign_in", { email, password }),
   cloudSignUp: (email: string, password: string) => invoke<CloudSignUp>("cloud_sign_up", { email, password }),

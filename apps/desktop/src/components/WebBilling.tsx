@@ -1,7 +1,8 @@
 import { type ReactNode, useEffect } from "react";
 import clsx from "clsx";
 import { ArrowLeft, CreditCard, Loader2, RotateCw, X } from "lucide-react";
-import { planName, PLANS_ON_SALE, statusLabel, usageLabel, usePlanStore } from "../lib/plans";
+import { TASKS_CLOSED } from "../lib/cloud";
+import { planName, PLANS_ON_SALE, planUnread, statusLabel, usageLabel, usePlanStore } from "../lib/plans";
 import { chatsKept } from "../lib/retention";
 import { actions, useStore } from "../lib/store";
 import { day, openCheckout, openPortal, planWords, useBilling, waitForPlan } from "../lib/web/billing";
@@ -45,6 +46,7 @@ export function WebRow({ label, children }: { label: string; children: ReactNode
 function ReturnNotice() {
   const wait = useBilling((s) => s.wait);
   const outcome = useBilling((s) => s.outcome);
+  const closed = useStore((s) => s.cloudTasksClosed);
   if (wait)
     return (
       <div role="status" className="flex items-start gap-2 rounded-md border border-border bg-elevated px-4 py-3">
@@ -55,7 +57,7 @@ function ReturnNotice() {
   if (outcome === "active")
     return (
       <div role="status" className="rounded-md border border-border bg-add-bg px-4 py-3 text-add-fg">
-        Your plan is active. You can start Cloud tasks.
+        Your plan is active. {closed ? TASKS_CLOSED : "You can start Cloud tasks."}
       </div>
     );
   if (outcome === "canceled")
@@ -220,8 +222,17 @@ function BackToDraft() {
   );
 }
 
+function StartNotice({ label, className, children }: { label: string; className?: string; children: ReactNode }) {
+  return (
+    <div role="status" aria-label={label} className={clsx("flex flex-wrap items-center gap-x-4 gap-y-2 rounded-lg border border-warn/50 bg-elevated px-3 py-2.5 text-xs", className)}>
+      {children}
+    </div>
+  );
+}
+
 /**
- * Web, where a Cloud task would start: this account needs an active plan first. `where` is a
+ * Web, where a Cloud task would start: what stands in the way, as Suneiro Cloud reports it. The plan
+ * can't be read, there is none, or no tasks run at all; nothing otherwise. `where` is a
  * new task's composer, the start-point dialog, or the composer of a task that already ran.
  */
 export function PlanGate({ where, className }: { where: "draft" | "dialog" | "task"; className?: string }) {
@@ -229,7 +240,31 @@ export function PlanGate({ where, className }: { where: "draft" | "dialog" | "ta
   const required = usePlanStore((s) => s.required);
   const offered = useStore((s) => s.cloudFeatures.billing === true);
   const retention = useStore((s) => s.cloudRetention);
-  if (!required) return null;
+  const unread = usePlanStore(planUnread);
+  const closed = useStore((s) => s.cloudTasksClosed);
+  const apiKey = useStore((s) => s.cloudAccount?.subject?.startsWith("key:") ?? false);
+  if (unread)
+    return (
+      <StartNotice label="Plan not checked" className={className}>
+        <p className="min-w-0 flex-1 basis-56 font-medium">Suneiro Cloud can't check your plan right now.</p>
+        <button type="button" onClick={() => void actions.readPlan()} className={webButton}>
+          <RotateCw size={12} /> Try again
+        </button>
+      </StartNotice>
+    );
+  if (!required) return closed ? <StartNotice label="Cloud tasks closed" className={className}><p className="font-medium">{TASKS_CLOSED}</p></StartNotice> : null;
+  // Without billing nobody can get a plan here. A failed payment or an API key is another matter.
+  if (!offered && !apiKey && current?.status !== "past_due")
+    return (
+      <StartNotice label="Plan needed" className={className}>
+        <div className="space-y-0.5">
+          <p className="font-medium">
+            {where === "task" ? "New messages need a Cloud plan." : "Running tasks needs a Cloud plan."} Plans aren't on sale yet. You can already add public repositories.
+          </p>
+          {where === "task" && chatsKept(retention) && <p className="text-muted">{chatsKept(retention)}</p>}
+        </div>
+      </StartNotice>
+    );
   const { next } = planWords(current, required, retention);
   const failed = current?.status === "past_due";
   const detail = [
@@ -239,7 +274,7 @@ export function PlanGate({ where, className }: { where: "draft" | "dialog" | "ta
     .filter(Boolean)
     .join(" ");
   return (
-    <div role="status" aria-label="Plan needed" className={clsx("flex flex-wrap items-center gap-x-4 gap-y-2 rounded-lg border border-warn/50 bg-elevated px-3 py-2.5 text-xs", className)}>
+    <StartNotice label="Plan needed" className={className}>
       <div className="min-w-0 flex-1 basis-56 space-y-0.5">
         <p className="font-medium">
           {failed ? "Your last payment failed. " : ""}
@@ -252,7 +287,7 @@ export function PlanGate({ where, className }: { where: "draft" | "dialog" | "ta
           {next === "manage" ? "Manage billing" : "Subscribe"}
         </button>
       )}
-    </div>
+    </StartNotice>
   );
 }
 

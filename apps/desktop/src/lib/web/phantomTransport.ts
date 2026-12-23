@@ -2,7 +2,7 @@ import type { AgentDef, CloudAccount, CoreEvent, Repo, SavedChanges, Session, Se
 import { checkEnvelope, EventLog, eventTime, normalizeEvent, snapshotEvents, type RemoteEvent, type TaskSnapshot } from "../phantomEvents";
 import { fromRoot, ROOT_ID } from "../root";
 import { UnsupportedCommand, type Transport } from "../transport";
-import { byActivity, isSafeCloudBrowserUrl, NO_REPOSITORY, NOT_RESTORABLE } from "../cloud";
+import { byActivity, isSafeCloudBrowserUrl, NO_REPOSITORY, NOT_RESTORABLE, TASKS_CLOSED, tasksClosed } from "../cloud";
 import { forgetSent, moveUnsent } from "../forgetChat";
 import { checkWorkspaceRequest, filePatch, FORK_PR_REFUSED, reviewFiles, safeRelativePath, stripInvisible, validBranch, validContentHash, validPrUrl, validSha, validUuid, checkConsentUrl, consentPermissions, trustedBrokerOrigin } from "./cloudOps";
 import { canonicalUrl, githubResolver, parseGitHubRepo, type RevisionResolver } from "./github";
@@ -10,8 +10,9 @@ import { accountLimitText } from "../plans";
 import { DRAFTS_KEY, LEAVE_KEY } from "./keys";
 import { type Retention, chatRetention, isDeletedTask } from "../retention";
 import { forgetUnsent } from "./consentReturn";
+import { CLOUD_NOT_OPEN } from "./errorText";
 import { noteCloudError } from "./support";
-import type { WebAuth } from "./webAuth";
+import { cloudUnreachable, startLimit, type WebAuth } from "./webAuth";
 
 /**
  * The web app's backend: the cloud subset of the desktop commands, served
@@ -126,6 +127,9 @@ function restorableUntil(task: any): number {
 }
 
 const AGENT_NAMES: Record<string, string> = { claude: "Claude Code", codex: "Codex", opencode: "OpenCode" };
+const MODEL_UNAVAILABLE = "This model isn't available in Suneiro Cloud right now. Choose another one.";
+/** Why no task runs with this agent, for the user. */
+const agentUnavailable = (caps: any, family: string) => new Error(tasksClosed(caps) ? TASKS_CLOSED : `${AGENT_NAMES[family] ?? "This agent"} isn't available in Suneiro Cloud right now. Choose another model.`);
 /** Desktop features with no web implementation yet; hidden by reporting them unsupported. */
 const WEB_DISABLED_FEATURES = ["recovery"];
 /** Bounds for the @-mention file index built from live, non-waking directory reads. */
@@ -204,6 +208,8 @@ export class PhantomWebTransport implements Transport {
   private clock = 0;
   /** First prompts on their way: a list that has the new task would show it a second time. */
   private creating = 0;
+  /** Goes up when an account leaves: a list that was asked for before is not the next one's. */
+  private accounts = 0;
   private syncing: Promise<void> = Promise.resolve();
   private caps: Promise<any> | null = null;
   /** From the last capabilities read: how long chats are kept, and whether private repositories can be connected. */
@@ -212,6 +218,8 @@ export class PhantomWebTransport implements Transport {
   /** The browser repository consent in progress (metadata only; the one-time ticket URL is never kept). */
   private consent: Record<string, unknown> | null = null;
   private loaded: Promise<void> | null = null;
+  /** The account's lists were read once. Until then each read has a limit (`startLimit`), because the app waits for it. */
+  private started = false;
   private settings: Settings;
   private readonly endpoint: string;
   private readonly fetch: typeof fetch;
@@ -291,6 +299,10 @@ export class PhantomWebTransport implements Transport {
       return { endpoint: this.endpoint };
     },
     cloud_account: (): CloudAccount => this.options.auth.account(),
+    // Before the next try to start: asks for the session again, if the cloud hasn't said yet whether there is one.
+    cloud_resume: async () => {
+      if (!this.options.auth.account().connected) await this.options.auth.resume(startLimit()).catch(() => {});
+    },
     cloud_sign_in: () => this.options.auth.begin(),
       // Accounts live on the deployment's hosted pages: the password never enters this app.
       cloud_sign_up: () => this.options.auth.begin("signUp"),
@@ -303,7 +315,7 @@ export class PhantomWebTransport implements Transport {
       },
     cloud_connect_key: async ({ apiKey }: { apiKey: string }) => {
       const response = await this.fetch(`${this.endpoint}/v1/capabilities`, { headers: { Authorization: `Bearer ${apiKey.trim()}` }, credentials: "omit" });
-      if (!response.ok) throw new Error(`Phantom rejected this tenant key (HTTP ${response.status})`);
+      if (!response.ok) throw Object.assign(new Error(`Phantom rejected this tenant key (HTTP ${response.status})`), { code: response.status >= 500 ? "cloud_unavailable" : "key_rejected" });
       const caps = await response.json();
       const tenant = caps?.auth?.tenantId;
       const key = caps?.auth?.keyId;
@@ -470,6 +482,7 @@ export class PhantomWebTransport implements Transport {
   }
 
   private reset() {
+    this.accounts++;
     for (const link of this.links.values()) link.stream?.abort();
     this.root?.stream?.abort();
     this.root = null;
@@ -487,22 +500,23 @@ export class PhantomWebTransport implements Transport {
 
   // ---- HTTP ----
 
-  private async request(method: string, path: string, body?: unknown, idempotencyKey?: string): Promise<Response> {
+  private async request(method: string, path: string, body?: unknown, idempotencyKey?: string, limit?: AbortSignal): Promise<Response> {
     const send = async () =>
       this.fetch(`${this.endpoint}${path}`, {
         method,
         credentials: "omit",
         headers: {
-          Authorization: `Bearer ${await this.options.auth.token()}`,
+          Authorization: `Bearer ${await this.options.auth.token(limit)}`,
           Accept: "application/json",
           ...(body !== undefined ? { "Content-Type": "application/json" } : {}),
           ...(idempotencyKey ? { "Idempotency-Key": idempotencyKey } : {}),
         },
         body: body !== undefined ? JSON.stringify(body) : undefined,
+        ...(limit ? { signal: limit } : {}),
       });
     let response = await send();
     // A 401 means the token was rejected before any work: one refresh, same idempotency key.
-    if (response.status === 401 && (await this.options.auth.unauthorized())) response = await send();
+    if (response.status === 401 && (await this.options.auth.unauthorized(limit))) response = await send();
     if (!response.ok) {
       let code = "http_error";
       let details: Record<string, unknown> = {};
@@ -512,7 +526,7 @@ export class PhantomWebTransport implements Transport {
         code = value?.error?.code ?? code;
         if (value?.error?.details && typeof value.error.details === "object") details = value.error.details;
         // Same shape as the core's errors, so shared UI (e.g. the plan_required paywall) recognizes them.
-        const said = accountLimitText(code, details) ?? value?.error?.message;
+        const said = code === "cloud_invite_required" ? CLOUD_NOT_OPEN.slice(0, -1) : (accountLimitText(code, details) ?? value?.error?.message);
         if (typeof said === "string") message = `${said} (Phantom ${code}, HTTP ${response.status})`;
       } catch {}
       noteCloudError(code);
@@ -521,12 +535,18 @@ export class PhantomWebTransport implements Transport {
     return response;
   }
 
-  private async json(method: string, path: string, body?: unknown, idempotencyKey?: string): Promise<any> {
-    const response = await this.request(method, path, body, idempotencyKey);
+  private async json(method: string, path: string, body?: unknown, idempotencyKey?: string, limit?: AbortSignal): Promise<any> {
+    const response = await this.request(method, path, body, idempotencyKey, limit);
     return response.status === 204 ? null : response.json();
   }
 
-  private read = (path: string) => this.json("GET", path);
+  private read = async (path: string) => {
+    if (this.started) return this.json("GET", path);
+    const limit = startLimit();
+    return this.json("GET", path, undefined, undefined, limit).catch((e) => {
+      throw limit.aborted ? cloudUnreachable() : e;
+    });
+  };
 
   /** A write with a fresh Idempotency-Key, or the caller's. */
   private write = (method: string, path: string, body: unknown, key = this.uuid()) => this.json(method, path, body, key);
@@ -579,6 +599,7 @@ export class PhantomWebTransport implements Transport {
   }
 
   private async connectedCaps() {
+    this.options.auth.assertAnswered();
     if (!this.options.auth.account().connected) return null;
     const { subject } = this.options.auth.account();
     this.caps ??= this.read("/v1/capabilities").then(
@@ -590,6 +611,7 @@ export class PhantomWebTransport implements Transport {
         this.authorized = Array.isArray(caps?.repositories) ? new Set(caps.repositories.map((r: any) => r?.id)) : null;
         for (const repository of caps?.repositories ?? []) this.addRepository(repository);
         this.announceRepos();
+        this.emit({ type: "cloudTasks", closed: tasksClosed(caps) });
         return caps;
       },
       (e) => {
@@ -670,13 +692,15 @@ export class PhantomWebTransport implements Transport {
     return this.repos.get(response.repository.id)!;
   }
 
-  private load(): Promise<void> {
-    if (!this.options.auth.account().connected) return Promise.resolve();
+  private async load(): Promise<void> {
+    this.options.auth.assertAnswered();
+    if (!this.options.auth.account().connected) return;
     this.loaded ??= (async () => {
       await this.connectedCaps();
       await this.readTasks(false);
       await this.restoreDrafts();
       this.linkRelatedTasks();
+      this.started = true;
     })().catch((e) => {
       this.loaded = null;
       throw e;
@@ -713,11 +737,13 @@ export class PhantomWebTransport implements Transport {
   /** The account's chats: every page, merged by id. */
   private async readTasks(recent: boolean) {
     const askedAt = ++this.clock;
+    const { accounts } = this;
     const seen = new Set<string>();
     let sorted = false;
     const read = async (cursor?: string): Promise<string | undefined> => {
       const at = ++this.clock;
       const page = await this.read(`/v1/tasks?limit=100${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ""}`);
+      if (accounts !== this.accounts) return undefined;
       if (!Array.isArray(page?.tasks)) throw new Error("Cloud task list omitted tasks");
       for (const task of page.tasks) {
         if (typeof task?.id !== "string") continue;
@@ -914,17 +940,22 @@ export class PhantomWebTransport implements Transport {
   private async createDraft(repoId: string, branch: string | null, pr: number | null, revision: string | null = null, expectedRevision: string | null = null) {
     if (expectedRevision !== null && (!validSha(expectedRevision) || revision !== null)) throw new Error("The picked head must be a full commit SHA, without a pasted commit");
     await this.load();
-    const caps = await this.capabilities();
+    let caps = await this.capabilities();
+    // It may run tasks again since it was last asked.
+    if (tasksClosed(caps)) {
+      this.caps = null;
+      caps = await this.capabilities();
+    }
     const repo = this.repos.get(repoId);
     if (!repo) throw new Error("Add the GitHub repository first.");
     const agent = caps.agents?.find((a: any) => a.available === true);
-    if (!agent) throw new Error("No cloud agent is available on this deployment");
+    if (!agent) throw new Error(TASKS_CLOSED);
     let source: { revision: string; branch: string; baseBranch: string };
     if (repo.visibility === "private") {
       // The browser holds no GitHub credential. It starts from a branch or pull request the
       // cloud's ref lookup reported (names and SHAs only), or from a commit the user pasted;
       // either way the cloud checks the commit with its own scoped grant when the task launches.
-      if (caps.features?.privateRepositories !== true) throw new Error("Private repositories are not available on this deployment");
+      if (caps.features?.privateRepositories !== true) throw new Error("Private repositories can't be used in Suneiro Cloud right now.");
       if (revision !== null) {
         if (pr !== null) throw new Error("Choose a pull request or a commit, not both");
         if (!validSha(revision)) throw new Error("Start a private repository task from a full 40-character commit SHA");
@@ -965,8 +996,8 @@ export class PhantomWebTransport implements Transport {
     const link = this.bySession(sessionId);
     if (link.taskId || unsure(link)) throw new Error("Task creation is pending or the cloud task already started");
     const agent = await this.agent(agentId);
-    if (!agent || agent.available !== true) throw new Error("This agent is unavailable in cloud");
-    if (model && !agent.models?.includes(model)) throw new Error("Selected model is not advertised for this cloud agent");
+    if (agent?.available !== true) throw agentUnavailable(await this.connectedCaps(), agentId);
+    if (model && !agent.models?.includes(model)) throw new Error(MODEL_UNAVAILABLE);
     link.session = { ...link.session, agentId, model, effort };
     await this.emitDraftState(link);
     return { ...link.session };
@@ -1233,9 +1264,8 @@ export class PhantomWebTransport implements Transport {
     }
     if (link.root) return this.promptRoot(link, text, images, again);
     const agent = await this.agent(link.session.agentId);
-    if (!agent) throw new Error("Agent not offered by this cloud service");
-    if (agent.available !== true) throw new Error("This agent is unavailable in cloud; no provider credential was substituted");
-    if (link.session.model && !agent.models?.includes(link.session.model)) throw new Error("Selected model is not advertised for this cloud agent");
+    if (agent?.available !== true) throw agentUnavailable(await this.connectedCaps(), link.session.agentId);
+    if (link.session.model && !agent.models?.includes(link.session.model)) throw new Error(MODEL_UNAVAILABLE);
     const prepared = await this.prepareImages(link, images);
     let chat = link;
     try {
@@ -1686,10 +1716,10 @@ export class PhantomWebTransport implements Transport {
         if (depth > this.settings.maxTabDepth) throw new Error(`Related chats go at most ${this.settings.maxTabDepth} levels deep`);
         const family = agentId ?? source.session.agentId;
         const agent = caps.agents?.find((a: any) => a.family === family && a.available === true);
-        if (!agent) throw new Error("Related task agent is not advertised or available in cloud");
+        if (!agent) throw agentUnavailable(caps, family);
         const same = family === source.session.agentId;
         const selectedModel = model ?? (same ? source.session.model : null) ?? agent.models?.[0] ?? null;
-        if (!selectedModel || !agent.models?.includes(selectedModel)) throw new Error("Selected related-task model is not advertised for this cloud agent");
+        if (!selectedModel || !agent.models?.includes(selectedModel)) throw new Error(MODEL_UNAVAILABLE);
         const selectedEffort = effort ?? (same ? source.session.effort : null);
         if (selectedEffort !== null && (!selectedEffort || selectedEffort.length > 80)) throw new Error("Invalid cloud reasoning effort");
         let revision = source.revision;

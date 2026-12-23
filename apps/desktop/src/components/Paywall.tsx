@@ -19,6 +19,7 @@ import {
   usePlanStore,
 } from "../lib/plans";
 import { IS_WEB, platform } from "../lib/platform";
+import { MAC_KEEPS_WORKING } from "../lib/taskLocation";
 
 async function openPlan(planId: PlanId, plansUrl?: string) {
   try {
@@ -139,7 +140,7 @@ function PlanNextSteps({ sent }: { sent: boolean }) {
         <li>Come back and check your plan.</li>
         <li>{sent ? "Start the task again." : "Send your message again. It was not sent."}</li>
       </ol>
-      <p>Tasks on this Mac don't need a plan and keep working.</p>
+      {!IS_WEB && <p>Tasks on this Mac don't need a plan and keep working.</p>}
       <button
         type="button"
         disabled={busy}
@@ -303,7 +304,7 @@ export function CloudAccessPendingNotice() {
       <div className="flex items-center gap-2 font-medium text-fg">
         <Cloud size={14} /> Suneiro Cloud isn't open for this account yet
       </div>
-      <p className="text-muted">Your message was not sent. Tasks on this Mac keep working.</p>
+      <p className="text-muted">Your message was not sent.{MAC_KEEPS_WORKING}</p>
       <button type="button" onClick={() => void platform.openUrl("https://suneiro.com").catch(() => {})} className="flex items-center gap-1 text-accent underline">
         suneiro.com <ExternalLink size={10} />
       </button>
