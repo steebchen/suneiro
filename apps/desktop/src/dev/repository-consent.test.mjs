@@ -212,6 +212,33 @@ test("lost acknowledgement and restoring safe pending metadata never initiate a 
   assert.equal(mock.calls.length, 1);
 });
 
+test("a consent refused for too many changes did not happen: the one before it stays", async () => {
+  const { controller, transport, mock } = setup();
+  const begin = transport.begin;
+  const refuse = async () => {
+    throw "You've added repositories or changed connections too often. Try again in 3 minutes (Phantom account_changes_rate_limited, HTTP 429); the command was not accepted.";
+  };
+  const sentence =
+    "You've added repositories or changed connections too often. Try again in 3 minutes.";
+  transport.begin = refuse;
+  await controller.begin(["read"], null);
+  assert.equal(controller.getState().status, "idle");
+  assert.equal(controller.getState().busy, false);
+  assert.equal(controller.getState().error, sentence);
+
+  transport.begin = begin;
+  await controller.begin(["read"], null);
+  const { consentId } = controller.getState();
+  assert.ok(consentId);
+  assert.equal(controller.getState().error, null);
+  transport.begin = refuse;
+  await controller.begin(["read"], null);
+  assert.equal(controller.getState().status, "pending");
+  assert.equal(controller.getState().consentId, consentId);
+  assert.equal(controller.getState().error, sentence);
+  assert.equal(mock.calls.length, 1);
+});
+
 test("cancel waiting does not revoke access or open a delayed one-time browser URL", async () => {
   const { mock, policy } = setup();
   let finish;

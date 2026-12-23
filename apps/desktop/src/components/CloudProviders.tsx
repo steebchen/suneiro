@@ -7,6 +7,7 @@ import {
 } from "../lib/api";
 import { actions, useStore } from "../lib/store";
 import { AGENT_NAMES, AgentIcon } from "../lib/models";
+import { accountChangesLimit } from "../lib/plans";
 
 export function CloudProviders() {
   const enabled = useStore(
@@ -100,7 +101,7 @@ function ProviderConnection({
     try {
       await action();
     } catch (e) {
-      setError(String(e));
+      setError(accountChangesLimit(e) ?? String(e));
     } finally {
       try {
         await refresh();

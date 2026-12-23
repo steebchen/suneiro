@@ -69,7 +69,11 @@ pub(super) const ADMISSION_REJECTIONS: &[&str] = &[
     "email_verification_required",
     "plan_required",
     "plan_limit_reached",
+    ACCOUNT_CHANGES_LIMITED,
 ];
+
+/// Too many repositories added or connections changed in a clock hour.
+const ACCOUNT_CHANGES_LIMITED: &str = "account_changes_rate_limited";
 
 /// `2027-01-16T00:00:00.000Z` -> `2027-01-16 00:00 UTC`. Anything that is not
 /// a plain UTC ISO-8601 timestamp is dropped rather than shown.
@@ -159,8 +163,33 @@ fn concurrency_message(details: Option<&Value>) -> String {
     format!("You hold the most cloud tasks you can{most}, running and finished together. A finished task counts until its time is over, up to 30 minutes after you created it. Continue in one of them, or try again later")
 }
 
+/// 429 `account_changes_rate_limited`, in the server's words (Phantom `http.ts`). The wait
+/// is untrusted: only whole seconds up to a day are used. The UI finds this sentence in the
+/// error (`accountChangesLimit` in apps/desktop/src/lib/plans.ts), so change both together.
+fn account_changes_message(details: Option<&Value>) -> String {
+    let minutes = details
+        .and_then(|d| d.get("retryAfterSeconds"))
+        .and_then(Value::as_u64)
+        .filter(|seconds| *seconds <= 86_400)
+        .map(|seconds| seconds.div_ceil(60).max(1));
+    let when = match minutes {
+        Some(1) => "in 1 minute".to_owned(),
+        Some(n) => format!("in {n} minutes"),
+        None => "later".to_owned(),
+    };
+    format!("You've added repositories or changed connections too often. Try again {when}")
+}
+
+/// The server refused an account change over its limit, so nothing happened there.
+pub(super) fn account_changes_limited(error: &anyhow::Error) -> bool {
+    error
+        .to_string()
+        .contains(&format!("(Phantom {ACCOUNT_CHANGES_LIMITED}, HTTP "))
+}
+
 fn admission_message(code: &str, details: Option<&Value>) -> Option<String> {
     let text = match code {
+        ACCOUNT_CHANGES_LIMITED => return Some(account_changes_message(details)),
         "daily_limit" => return Some(turn_limit_message(None)),
         "concurrency_limit" => return Some(concurrency_message(details)),
         // Also sent when the requests everybody shares are used up for the day, so no time is named.
