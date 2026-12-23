@@ -338,6 +338,8 @@ impl Store {
 
     /// What the user themselves wrote in the Root chat, oldest first.
     fn root_user_words(&self) -> Result<Vec<String>> {
+        // Events are stored a moment late; the message before this one may still be queued.
+        self.flush_events();
         let mut words: Vec<String> = self
             .events(ROOT_ID)?
             .iter()
@@ -1237,6 +1239,25 @@ fn question_and_answer(ask: &Ask, answers: &Value) -> (String, String) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The first build of Root had one more column here; counting failed and notes came again and again.
+    #[test]
+    fn a_data_folder_from_the_first_root_build_counts_notes() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("db.sqlite");
+        let old = rusqlite::Connection::open(&path).unwrap();
+        old.execute_batch(
+            "CREATE TABLE root_counters (session_id TEXT PRIMARY KEY, wakes INTEGER NOT NULL DEFAULT 0, replies INTEGER NOT NULL DEFAULT 0);
+             INSERT INTO root_counters VALUES ('chat', 2, 1);",
+        )
+        .unwrap();
+        drop(old);
+        for wakes in [3, 4] {
+            let store = Store::open(&path).unwrap();
+            store.root_woke("chat").unwrap();
+            assert_eq!(store.root_wakes("chat").unwrap(), (wakes, wakes));
+        }
+    }
 
     #[test]
     fn a_card_shows_the_question_and_the_answer() {
