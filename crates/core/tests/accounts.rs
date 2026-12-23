@@ -262,11 +262,19 @@ async fn other_errors_never_move_a_chat_even_when_another_models_limit_is_used_u
     f.write(OWN, "fake-usage.json", r#"{"rate_limits_available":true,"rate_limits":{"five_hour":{"utilization":20,"resets_at":"2099-01-01T00:00:00Z"},"model_scoped":[{"display_name":"Fable","utilization":100,"resets_at":"2099-01-01T00:00:00Z"}]}}"#);
     f.core.refresh_accounts("claude").await.unwrap();
     let second = f.add("second@example.test").await;
-    for (kind, message) in OTHER_LIMITS {
-        f.write(OWN, "fake-limit.json", &serde_json::json!({"kind": kind, "message": message}).to_string());
-        assert!(f.fails("one").await.contains(message));
-        assert_eq!(f.switches(), []);
-    }
+    let other_errors = || async {
+        for (kind, message) in OTHER_LIMITS {
+            f.write(OWN, "fake-limit.json", &serde_json::json!({"kind": kind, "message": message}).to_string());
+            assert!(f.fails("one").await.contains(message));
+            assert_eq!(f.switches(), []);
+        }
+    };
+    other_errors().await;
+    // Even when the plan ran out a moment ago: this error isn't about that.
+    let usage = std::fs::read_to_string(f.own_or(OWN).join("fake-usage.json")).unwrap();
+    f.write(OWN, "fake-usage.json", &usage.replace("20", "100"));
+    other_errors().await;
+    f.write(OWN, "fake-usage.json", &usage);
     f.allow(OWN);
     assert!(f.say("two").await.starts_with("own@example.test"));
 
