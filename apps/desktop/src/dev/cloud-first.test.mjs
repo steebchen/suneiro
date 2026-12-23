@@ -54,6 +54,9 @@ setTransport({
         return cloud.repo === "authorized" ? { available: true, status: "authorized", reason: null } : { available: false, status: "unavailable", reason: "not registered", ...cloud.access };
       case "create_cloud_workspace":
         throw new Error(cloud.refuse ?? "unexpected cloud task");
+      case "send_prompt":
+        // As Tauri: the core's error as a plain string.
+        throw cloud.refuse;
       case "list_branches":
         return [{ name: "feature/login", subject: "Redesign the login", updatedAt: Date.now(), remote: false }];
       case "open_prs":
@@ -313,6 +316,29 @@ test("a plan over its limit (plan_limit_reached) keeps Cloud the default and sta
   const fresh = read(renderToStaticMarkup(createElement(NewTaskDialog, { repoId: REPO.id, onClose: () => {} })));
   assert.deepEqual([fresh.selected, fresh.startEnabled, fresh.reason], ["cloud", true, null]);
   assert.equal(newFromInCloud().refused, false);
+});
+
+test("Suneiro Cloud is full: said in plain words, the message and image stay, and there is no paywall", async () => {
+  await reset();
+  await signIn();
+  const before = useStore.getState();
+  useStore.setState({ workspaces: [{ id: "full", repoId: REPO.id, path: "phantom://full", status: "ready", title: "" }], sessions: { full: [{ id: "full-1", workspaceId: "full", agentId: "codex", parentSessionId: null }] }, views: { "full-1": { state: "disconnected", queued: [], capabilities: { images: true } } } });
+  try {
+    // Exactly what crates/core/src/cloud/http.rs reports for Phantom's 429.
+    cloud.refuse = "Suneiro Cloud is full right now; try again in a few minutes (Phantom project_budget_exhausted, HTTP 429); the command was not accepted.";
+    await actions.send("full-1", "Fix the login", ["/data/shot.png"]);
+    const { toast, drafts, attachments } = useStore.getState();
+    assert.deepEqual(toast, { text: "Suneiro Cloud is full right now. Try again in a few minutes.", kind: "error" });
+    assert.equal(drafts["full-1"], "Fix the login");
+    assert.deepEqual(attachments["full-1"], ["/data/shot.png"]);
+    const plans = usePlanStore.getState();
+    assert.deepEqual([plans.required, plans.limitReached, plans.inviteRequired], [false, null, false]);
+    const task = newTaskInCloud();
+    assert.deepEqual([task.selected, task.startEnabled, task.reason], ["cloud", true, null], "the next try is not blocked");
+    assert.doesNotMatch(task.html, /Upgrade|Choose plan/);
+  } finally {
+    useStore.setState({ workspaces: before.workspaces, sessions: before.sessions, views: before.views, drafts: before.drafts, attachments: before.attachments, toast: null });
+  }
 });
 
 // The keyboard path: Enter in the branch filter starts the highlighted row. Rendered in a real DOM

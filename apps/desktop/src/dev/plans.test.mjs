@@ -37,10 +37,26 @@ test("catalog has no free plan and only placeholder prices", () => {
 
 test("catalog mirrors the accounts service limits", () => {
   assert.deepEqual(Object.fromEntries(PLANS.map((p) => [p.id, p.entitlements])), {
-    "cloud-starter": { maxConcurrentTasks: 1, monthlySandboxMinutes: 2400, dailyTurns: 100, maxTurnSeconds: 600 },
-    "cloud-pro": { maxConcurrentTasks: 3, monthlySandboxMinutes: 9000, dailyTurns: 400, maxTurnSeconds: 600 },
-    "cloud-team": { maxConcurrentTasks: 8, monthlySandboxMinutes: 30000, dailyTurns: 1500, maxTurnSeconds: 600 },
+    "cloud-starter": { maxConcurrentTasks: 1, monthlySandboxMinutes: 2400, dailyTurns: 50, maxTurnSeconds: 1800 },
+    "cloud-pro": { maxConcurrentTasks: 3, monthlySandboxMinutes: 3000, dailyTurns: 50, maxTurnSeconds: 1800 },
+    "cloud-team": { maxConcurrentTasks: 3, monthlySandboxMinutes: 30000, dailyTurns: 50, maxTurnSeconds: 1800 },
   });
+});
+
+test("every plan's text names its limits as upper limits, and only what Cloud has", () => {
+  for (const { id, entitlements: limits, features } of PLANS)
+    assert.deepEqual(
+      features,
+      [
+        limits.maxConcurrentTasks === 1 ? "1 cloud task at a time" : `Up to ${limits.maxConcurrentTasks} cloud tasks at once`,
+        `Up to ${limits.monthlySandboxMinutes.toLocaleString("en-US")} sandbox minutes per month`,
+        `Up to ${limits.dailyTurns} turns per day`,
+        `Up to ${limits.maxTurnSeconds / 60} minutes per task, or 100 model requests if sooner`,
+        "The model gpt-6-luna included",
+        ...(id === "cloud-pro" ? ["Web app"] : []),
+      ],
+      id,
+    );
 });
 
 test("recognizes plan_limit_reached and keeps only the core's explanation", () => {
@@ -73,7 +89,7 @@ test("upgrade prompt names the limit and marks the current plan", () => {
   assert.match(html, /resets at 2027-01-16 00:00 UTC/);
   assert.match(html, /Your plan: Cloud Starter/);
   assert.equal(html.match(/<button[^>]*>Upgrade/g)?.length, 1);
-  assert.doesNotMatch(html, /needs an active plan|Cloud Team|100 turns per day/);
+  assert.doesNotMatch(html, /needs an active plan|Cloud Team|Up to 2,400 sandbox/);
   // The plan on sale is not an upgrade for those who have it or a larger one.
   for (const [planId, name] of [["cloud-pro", /Current plan/], ["cloud-team", /Your plan: Cloud Team/]]) {
     const own = renderToStaticMarkup(createElement(Paywall, { limitReason: planLimitReason(LIMIT_ERROR), currentPlanId: planId, compact: true }));

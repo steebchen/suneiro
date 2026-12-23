@@ -145,7 +145,7 @@ pub(super) fn plan_limit_message(details: Option<&Value>) -> String {
 
 fn admission_message(code: &str) -> Option<&'static str> {
     Some(match code {
-        "project_budget_exhausted" => "Suneiro Cloud is at capacity right now; try again later",
+        "project_budget_exhausted" => "Suneiro Cloud is full right now; try again in a few minutes",
         "daily_limit" => "You reached today's cloud task limit",
         "concurrency_limit" => "Another cloud task is still running; wait for it to finish",
         "admission_paused" => "New cloud tasks are paused",

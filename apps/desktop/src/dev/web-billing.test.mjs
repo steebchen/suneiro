@@ -334,6 +334,34 @@ test("without a plan nothing is started: the draft stays, and the way to subscri
   }
 });
 
+test("Suneiro Cloud is full: said in plain words, the message and image stay, no paywall, and it can be sent again", async () => {
+  const p = phantom({ plan: fake.plan("active") });
+  const t = await tab(p);
+  try {
+    await actions.createWorkspace(fake.FAKE_REPO.id);
+    const { sessionId } = open();
+    const image = await t.invoke("save_attachment", { mimeType: "image/png", data: "iVBORw0KGgo=" });
+    p.capacity.full = true;
+    await actions.send(sessionId, "Fix the login", [image]);
+    assert.equal(useStore.getState().toast?.text, "Suneiro Cloud is full right now. Try again in a few minutes.");
+    const html = page("workspace");
+    assert.match(html, /role="alert"[^>]*>Suneiro Cloud is full right now\. Try again in a few minutes\.</);
+    assert.doesNotMatch(html.replace(/<[^>]+>/g, " "), /beta|budget|exhausted|HTTP|Phantom|Subscribe|Upgrade|needs an active|limit reached/i);
+    assert.equal(open().draft, "Fix the login");
+    assert.deepEqual(useStore.getState().attachments[sessionId], [image]);
+    const { required, limitReached, inviteRequired } = usePlanStore.getState();
+    assert.deepEqual({ required, limitReached, inviteRequired }, { required: false, limitReached: null, inviteRequired: false });
+    assert.doesNotMatch(button(html, "Send (Enter)") ?? html.match(/<button[^>]*title="Send \(Enter\)"[^>]*>/)[0], /disabled=""/);
+    p.capacity.full = false;
+    actions.setDraft(sessionId, "");
+    await actions.send(sessionId, "Fix the login", [image]);
+    assert.equal(p.tasks.size, 1);
+    assert.equal(calls(p, "POST", "/v1/tasks").length, 2, "one request per click, nothing is resent by itself");
+  } finally {
+    t.close();
+  }
+});
+
 test("a failed payment or an ended plan blocks starting only: tasks and their messages stay open", async () => {
   const p = phantom({ plan: fake.plan("active") });
   const t = await tab(p);

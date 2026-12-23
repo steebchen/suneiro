@@ -303,6 +303,11 @@ sidebar, Settings → Cloud and the command palette. State and wording live in
   (402 `plan_required`) puts the message back. What happens to existing chats is
   said only as `lib/retention.ts` knows it. Phantom refuses new messages to existing tasks as well, so their composer
   says that; whether to accept one is left to Phantom.
+- **Suneiro Cloud full** (429 `project_budget_exhausted`, web and desktop): the message goes
+  back to the composer with its images, and the app says that Suneiro Cloud is full right now
+  and to try again in a few minutes. No paywall, since no plan helps, and nothing is resent
+  by itself. Phantom sends the same code when the requests of all customers for the day are
+  used up; the app can't tell the two apart.
 
 ## Deploy (static hosting on Ploy as app.suneiro.com)
 

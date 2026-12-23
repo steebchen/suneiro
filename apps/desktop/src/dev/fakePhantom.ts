@@ -77,6 +77,8 @@ export function fakePhantom(options: { endpoint?: string; agents?: any[]; featur
   const accounts: { plan?: Record<string, unknown>; billing: boolean; refuse?: { status: number; code: string; details?: Record<string, unknown> } } = { plan: options.plan, billing: options.billing === true };
   /** `refuse` answers the next deletions with an error; `drop` deletes, but the answer is lost. */
   const deletion: { refuse?: { status: number; code: string }; drop?: boolean; hold?: Promise<void> } = { refuse: options.deleteChat };
+  /** `full`: every sandbox of the deployment is taken (or its requests for the day are), so nobody gets a new task. */
+  const capacity = { full: false };
   const DAY = 86_400_000;
   const refLookups = new Map<number, number>();
   // Per instance, so a test can move a branch head between the list and the start.
@@ -197,6 +199,7 @@ export function fakePhantom(options: { endpoint?: string; agents?: any[]; featur
         const refused = planRefusal();
         if (refused) return refused;
         if (!repositories.some((r) => r.id === body?.source?.repositoryId)) return error(403, "repository_forbidden", "Repository not authorized");
+        if (capacity.full) return error(429, "project_budget_exhausted", "Project-wide beta capacity or request budget exhausted");
         const task: Task = { id: uuid(), ...(body.parentTaskId ? { parentTaskId: body.parentTaskId } : {}), source: body.source, agent: body.agent, status: "queued", lastSeq: 0, createdAt: now(), updatedAt: now(), retentionUntil: 0, turns: [{ id: "t", prompt: body.prompt }], pendingRequests: [], configOptions: [], runtimeCapabilities: { images: true, steering: false }, events: [] };
         task.retentionUntil = options.retentionDays === null ? Date.UTC(9999, 11, 31) : Date.parse(task.createdAt) + (options.retentionDays ?? 7) * DAY;
         tasks.set(task.id, task);
@@ -380,7 +383,7 @@ export function fakePhantom(options: { endpoint?: string; agents?: any[]; featur
     push(task, kind, { request }, "t");
   };
 
-  return { endpoint, deletion, fetch: fetch as typeof globalThis.fetch, accounts, requests, tasks, ask, expire, repositories, approve, consents, branches, pulls };
+  return { endpoint, capacity, deletion, fetch: fetch as typeof globalThis.fetch, accounts, requests, tasks, ask, expire, repositories, approve, consents, branches, pulls };
 }
 
 /** GitHub stand-in: every ref resolves to `REVISION`. */

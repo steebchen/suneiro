@@ -3099,7 +3099,11 @@ async fn cache_projects_pending_and_usage_atomically_and_deduplicates_cost() -> 
 #[tokio::test]
 async fn admission_refusals_are_definite_and_free_the_chat() -> Result<()> {
     for (status, code, text) in [
-        (429, "project_budget_exhausted", "at capacity"),
+        (
+            429,
+            "project_budget_exhausted",
+            "Suneiro Cloud is full right now; try again in a few minutes (Phantom project_budget_exhausted, HTTP 429)",
+        ),
         (429, "daily_limit", "today's cloud task limit"),
         (409, "admission_paused", "paused"),
         (403, "cloud_invite_required", "not open for this account yet"),

@@ -41,7 +41,7 @@ function mockCloudPlan() {
           sandboxMinutesThisPeriod: 340,
           periodStart: "2027-01-01T00:00:00.000Z",
           periodEnd: "2027-02-01T00:00:00.000Z",
-          limits: { maxConcurrentTasks: 3, monthlySandboxMinutes: 9000, dailyTurns: 400, maxTurnSeconds: 600 },
+          limits: { maxConcurrentTasks: 3, monthlySandboxMinutes: 3000, dailyTurns: 50, maxTurnSeconds: 1800 },
         },
       };
 }
