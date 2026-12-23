@@ -12,7 +12,7 @@ export const NO_REPOSITORY =
 
 /** Why a Cloud chat can only be read (web). */
 export type ReadOnly = "repository" | "archived";
-export const ARCHIVED_NOTE = "This chat is archived. You can read it here, but not change it.";
+export const ARCHIVED_NOTE = "This chat is archived. You can read it here, but not continue it.";
 export const NOT_RESTORABLE = "This chat is archived, and its cloud workspace has ended, so it can't be restored. You can still read it.";
 export const ARCHIVED_HINT = "This chat is archived";
 

@@ -90,7 +90,7 @@ browser shows the same.
   `resume_unavailable` counts too, and the chat then says so. The repository must be connected, as
   for renaming, but not for deleting. The desktop still has to restore a chat to open it.
 - **Rename** is in the chat's menu (*Chat options*, in the header and in Home) and in the sidebar's
-  right-click menu.
+  right-click menu. An archived chat can be renamed and deleted too, but not continued.
 - **A sent message that is back in the composer** (*Start a new task with this message*, ↑, or a
   refused second send) is never written to the browser, edited or not (`lib/sentDraft.ts`). While the
   user is on GitHub or a hosted page only its task and event ID are kept; afterwards the message is
