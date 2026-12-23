@@ -93,7 +93,7 @@ struct Active {
     share: Option<Share>,
     socket: PathBuf,
     accept: AbortHandle,
-    _lock: std::fs::File,
+    lock: std::fs::File,
 }
 impl Drop for Active {
     fn drop(&mut self) {
@@ -105,6 +105,10 @@ impl Drop for Active {
             share.task.abort();
         }
         let _ = std::fs::remove_file(&self.socket);
+        // Closing isn't enough: a process being started right now holds a copy of the file
+        // until it runs its own program, and the next switch would find the lock taken.
+        use std::os::fd::AsRawFd;
+        unsafe { libc::flock(self.lock.as_raw_fd(), libc::LOCK_UN) };
     }
 }
 
@@ -153,7 +157,7 @@ impl Chrome {
             share: None,
             socket,
             accept,
-            _lock: lock,
+            lock,
         });
         self.announce();
         Ok(())

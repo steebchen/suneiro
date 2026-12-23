@@ -77,13 +77,13 @@ node scripts/computer-smoke/run.mjs codex gpt-6-luna --out /tmp/cu  # a real age
 
 To use it by hand: `pnpm dev`, then load `extensions/chrome` in `chrome://extensions` (Developer mode, Load unpacked). The `key` in its manifest fixes the id that `EXTENSION_IDS` allows.
 
-Real agents, 22–23 December 2026, on a small task app with a seeded counter bug (4 approvals):
+Real agents, 23 December 2026, through the app core, on a small task app with a seeded counter bug (4 approvals). The task text told them to use only these tools:
 
-| Agent | Model | Task | Don't allow, and Stop during an approval |
+| Agent | Model | Task | Stop during an approval |
 | --- | --- | --- | --- |
-| Claude Code 2.1.356 | Haiku | done, bug found (1 of 1, before the last extension fixes) | nothing ran, agent stopped |
-| Codex 0.167.0 | `gpt-6-luna` | done, bug found (3 of 3) | nothing ran, agent stopped |
-| OpenCode 1.19.4 | `deepseek-v4.1-flash-free` | done, bug found (3 of 3) | nothing ran, agent stopped |
+| Claude Code 2.1.356 | Haiku | not repeated since the switch exists: the CLI was signed out. On 22 December, before it: done, bug found (1 of 1) | nothing ran (22 December) |
+| Codex 0.167.0 | `gpt-6-luna` | done, bug found (3 of 3) | nothing ran, agent said so |
+| OpenCode 1.19.4 | `deepseek-v4.1-flash-free` | done, bug found (3 of 3) | nothing ran, agent said so |
 
 ### The macOS helper
 
