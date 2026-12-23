@@ -23,12 +23,22 @@ An API key is bound server-side to a tenant, capabilities and authorized reposit
 ## Connecting
 
 1. Deploy Phantom following that repository's instructions and configure its authorized repositories, capabilities, resource limits, storage and runner image. Finish the Ploy platform changes required by the enabled capabilities; building local source does not upgrade the hosted platform.
-2. In Suneiro Settings, open Cloud. The endpoint defaults to `https://cloud.suneiro.com` (override it under Advanced connection settings, or at build time with `SUNEIRO_CLOUD_ENDPOINT`). Before any password is sent, public discovery (`/.well-known/phantom`) must advertise `authentication.ployAuth.path = "/_ploy/auth"`.
-3. **Create an account** with email and password. Ploy Auth emails a verification link; after opening it, **Sign in** in the app. The desktop asks for a token pair (`"transport": "token"`), keeps it in the OS credential store and never stores the password. **Forgot password?** opens the hosted reset page in the browser. New cloud tasks also need an invitation on the Suneiro waitlist for the verified email.
+2. In Suneiro Settings, open Cloud. The endpoint defaults to production, `https://api.cloud.suneiro.com`. For development, override it under Advanced connection settings or at build time with `SUNEIRO_CLOUD_ENDPOINT`; staging is `https://cloud.suneiro.com`. Accounts belong to one deployment: a staging account does not sign in to production. Before any password is sent, public discovery (`/.well-known/phantom`) must advertise `authentication.ployAuth.path = "/_ploy/auth"`.
+3. **Create an account** with email and password. Ploy Auth emails a verification link; after opening it, **Sign in** in the app. The desktop asks for a token pair (`"transport": "token"`), keeps it in the OS credential store and never stores the password. **Forgot password?** opens the hosted reset page in the browser. The deployment decides who may start cloud tasks. One in plan mode needs a verified email (else 403 `email_verification_required`) and an active plan (else 402 `plan_required`); this version has no words for these refusals and shows `Phantom http_error (HTTP 403)…` or `Phantom http_error (HTTP 402); command was not retried`. One in invite mode refuses with 403 `cloud_invite_required`, which the app handles.
 4. For a private development/service deployment, use a tenant-scoped Phantom key instead. The key entry clears after submission. Both authentication paths store desktop credentials only in the OS credential store. Rotating refresh tokens are consumed locally before the refresh request; an uncertain refresh response requires signing in again rather than replaying an old refresh token.
 5. Create a task and choose **Cloud**. Available agents/models come from the server, not from installed local CLIs. If cloud is disconnected or no suitable agent is enabled, the creation action stays unavailable with an explanation.
 
 HTTPS is required except literal loopback HTTP development endpoints. Redirects are not followed for authenticated service requests. Endpoint/account identity is bound to cached task links: reconnect the original account to operate on an older task. Signing out may retain local read-only history but cannot authorize requests.
+
+### Moving from staging to production
+
+Builds up to v0.12.0 used staging by default. The first start of a newer build (`cloud/endpoint.rs`) does this once and records it in the `cloud_default_endpoint` setting:
+
+- A missing or saved staging endpoint becomes the production default. Any other saved endpoint stays as it is.
+- The staging session is deleted from the OS credential store without contacting either deployment.
+- Everybody who used an account on staging gets a note: signed in, signed out, or refused (a production account tried in v0.12.0). It says that accounts from the earlier version don't work here and asks them to sign in with their app.suneiro.com account or create one. It stays in Settings → Cloud until they sign in, and in the sidebar until then or **Got it**. The sign is the `cloud_auth_namespace` setting, whatever its value, or a cached Cloud chat. A new install, or one that never tried an account, gets no note.
+- Cached staging chats stay in SQLite but leave every list, including the paired phone's and pending questions. `cloud_accounts` records which endpoint an account was seen on; the `cloud_hidden` view hides tasks of all others. Changing the endpoint later follows the same rule, and going back shows that deployment's chats again.
+- Local agents, chats and repositories are untouched. An endpoint saved after the move, staging included, is kept.
 
 There are no credentials in `Settings`, localStorage, transcript rows or the committed repository. The local-only default does not contact Phantom or access the cloud credential vault. Native credential-store errors fail closed rather than writing a plaintext fallback.
 
@@ -53,7 +63,7 @@ There are no credentials in `Settings`, localStorage, transcript rows or the com
 | Desktop images, live steering and checkpoint restore | Not advertised by this initial cloud backend. |
 | Host-loss resource recovery | Explicit desktop preview/confirmation/status is implemented but unavailable until the server advertises proven private-attempt, deletion and same-session guarantees. This is not Git checkpoint restoration. |
 | Webhooks | Signed delivery requires the safe DNS-pinned Node transport. The Ploy worker does not advertise it without a supported safe egress transport; polling/SSE remain available. |
-| Public account/signup rollout | Ploy Auth sign-up is open on `cloud.suneiro.com`; new cloud tasks still need a waitlist invitation for the verified email. |
+| Public account/signup rollout | Accounts and sign-up are those of the default deployment, `api.cloud.suneiro.com`; it decides who may start cloud tasks (see Connecting). |
 
 These are real capability limits, not alternate names for completed subscription support or a public hosted launch.
 

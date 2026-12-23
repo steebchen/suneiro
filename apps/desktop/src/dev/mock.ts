@@ -21,7 +21,9 @@ const cloudHistory = new Map<string, any[]>();
 
 
 let cloudConfig: CloudConfig = { endpoint: "https://phantom.preview.invalid" };
-let cloudAccount: CloudAccount = { configured: true, connected: false, endpoint: cloudConfig.endpoint, subject: null, error: null };
+let cloudAccount: CloudAccount = { configured: true, connected: false, endpoint: cloudConfig.endpoint, subject: null, error: null,
+  // `?cloud-moved` previews the note after the move from the staging deployment.
+  notice: new URLSearchParams(location.search).has("cloud-moved") ? "Suneiro Cloud has moved, and accounts from the earlier version don't work here. Sign in with your app.suneiro.com account, or create one. Earlier Cloud chats are no longer listed; agents and chats on your Mac are unchanged." : null };
 
 
 // Dev-only fake backend so the UI can run in a plain browser (`pnpm dev`,
@@ -277,8 +279,8 @@ const handlers: Record<string, (a: any) => any> = {
   cloud_config: () => ({ ...cloudConfig }),
   save_cloud_config: (a) => { cloudConfig = { ...a.config }; cloudAccount = { ...cloudAccount, configured: !!cloudConfig.endpoint, endpoint: cloudConfig.endpoint, connected: false, subject: null }; emit({ type: "cloudAccount", account: cloudAccount }); },
   cloud_account: () => ({ ...cloudAccount }),
-  cloud_connect_key: (a) => { if (!a.apiKey?.trim() || !cloudConfig.endpoint) throw new Error("Configure an endpoint and tenant-scoped key."); repositoryPreview.setNativeOwner(false); cloudAccount = { ...cloudAccount, connected: true, subject: "Preview tenant" }; emit({ type: "cloudAccount", account: cloudAccount }); return { ...cloudAccount }; },
-  cloud_sign_in: (a) => { if (!cloudConfig.endpoint) throw new Error("Configure the cloud endpoint."); if (!a.email?.trim() || !a.password) throw new Error("Enter your email and password."); repositoryPreview.setNativeOwner(true); cloudAccount = { ...cloudAccount, connected: true, subject: a.email.trim() }; emit({ type: "cloudAccount", account: cloudAccount }); return cloudAccount; },
+  cloud_connect_key: (a) => { if (!a.apiKey?.trim() || !cloudConfig.endpoint) throw new Error("Configure an endpoint and tenant-scoped key."); repositoryPreview.setNativeOwner(false); cloudAccount = { ...cloudAccount, connected: true, subject: "Preview tenant", notice: null }; emit({ type: "cloudAccount", account: cloudAccount }); return { ...cloudAccount }; },
+  cloud_sign_in: (a) => { if (!cloudConfig.endpoint) throw new Error("Configure the cloud endpoint."); if (!a.email?.trim() || !a.password) throw new Error("Enter your email and password."); repositoryPreview.setNativeOwner(true); cloudAccount = { ...cloudAccount, connected: true, subject: a.email.trim(), notice: null }; emit({ type: "cloudAccount", account: cloudAccount }); return cloudAccount; },
   cloud_sign_up: (a) => { if (!a.email?.trim() || !a.password) throw new Error("Enter your email and password."); return "verifyEmail"; },
   cloud_resend_verification: () => undefined,
   cloud_forgot_password_url: () => cloudConfig.endpoint + "/_ploy/auth/forgot-password",

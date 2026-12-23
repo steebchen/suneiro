@@ -25,6 +25,12 @@ CREATE TABLE IF NOT EXISTS cloud_commands (
  created_at INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS cloud_commands_workspace ON cloud_commands(workspace_id,state);
+CREATE TABLE IF NOT EXISTS cloud_accounts (fingerprint TEXT PRIMARY KEY, endpoint TEXT NOT NULL);
+-- Cached tasks of another deployment, or of an account this app has not seen on
+-- the current one. They stay in the database but are not listed.
+CREATE VIEW IF NOT EXISTS cloud_hidden AS SELECT l.workspace_id FROM cloud_links l
+ WHERE NOT EXISTS (SELECT 1 FROM cloud_accounts a JOIN settings s ON s.value=a.endpoint
+  WHERE s.key='cloud_endpoint' AND a.fingerprint=l.fingerprint);
 "#;
 
 #[derive(Clone, Debug)]
@@ -62,7 +68,7 @@ pub struct RemoteEvent {
 }
 
 impl Store {
-    pub(super) fn cloud_schema(&self) -> Result<()> {
+    pub(crate) fn cloud_schema(&self) -> Result<()> {
         let mut conn = self.conn.lock();
         let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         tx.execute_batch(SCHEMA)?;
@@ -88,6 +94,42 @@ impl Store {
                 "ALTER TABLE cloud_links ADD COLUMN recovery_cache TEXT NOT NULL DEFAULT '{}'",
             )?;
         }
+        tx.commit()?;
+        Ok(())
+    }
+    pub(super) fn cloud_remember_account(&self, fingerprint: &str, endpoint: &str) -> Result<()> {
+        let mut conn = self.conn.lock();
+        let tx = conn.transaction()?;
+        tx.execute(
+            "INSERT OR REPLACE INTO cloud_accounts(fingerprint,endpoint) VALUES(?1,?2)",
+            [fingerprint, endpoint],
+        )?;
+        tx.execute("DELETE FROM settings WHERE key='cloud_moved'", [])?;
+        tx.commit()?;
+        Ok(())
+    }
+    /// Records the one-time move to `default` together with its effects.
+    pub(super) fn cloud_left_staging(
+        &self,
+        reset: bool,
+        notify: bool,
+        default: &str,
+    ) -> Result<()> {
+        let mut conn = self.conn.lock();
+        let tx = conn.transaction()?;
+        if reset {
+            tx.execute("DELETE FROM settings WHERE key IN ('cloud_config','cloud_config_discovered','cloud_auth_namespace')", [])?;
+        }
+        if notify {
+            tx.execute(
+                "INSERT OR REPLACE INTO settings(key,value) VALUES('cloud_moved','1')",
+                [],
+            )?;
+        }
+        tx.execute(
+            "INSERT OR REPLACE INTO settings(key,value) VALUES('cloud_default_endpoint',?1)",
+            [default],
+        )?;
         tx.commit()?;
         Ok(())
     }

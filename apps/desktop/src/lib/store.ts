@@ -515,6 +515,14 @@ export const actions = {
     return account;
   },
 
+  /** After another cloud address was saved: only the chats the core still lists (`cloud/endpoint.rs`). */
+  async reloadWorkspaces() {
+    const workspaces = await guard(api.listWorkspaces());
+    if (!workspaces) return;
+    const { selectedWorkspace } = get();
+    set({ workspaces, selectedWorkspace: workspaces.some((w) => w.id === selectedWorkspace) ? selectedWorkspace : (workspaces[0]?.id ?? null) });
+  },
+
   async init() {
     await api.subscribe(handleEvents);
     const [agents, repos, workspaces, settings, prs, catalogs] = await Promise.all([

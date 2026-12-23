@@ -152,7 +152,9 @@ impl Store {
         conn.execute_batch(crate::supervision::SCHEMA)?;
         migrate(&conn)?;
         let writer = spawn_event_writer(Connection::open(path)?);
-        Ok(Self { conn: Mutex::new(conn), writer })
+        let store = Self { conn: Mutex::new(conn), writer };
+        store.cloud_schema()?;
+        Ok(store)
     }
 
     pub fn add_repo(&self, repo: &Repo) -> Result<()> {
@@ -294,10 +296,11 @@ impl Store {
         )?)
     }
 
+    /// Open workspaces. Cloud tasks of another deployment are left out (`cloud/endpoint.rs`).
     pub fn workspaces(&self) -> Result<Vec<Workspace>> {
         let conn = self.conn.lock();
         let mut stmt = conn.prepare(
-            "SELECT id, repo_id, name, branch, base_branch, path, status, created_at, title, archived_at, unread FROM workspaces WHERE status != 'archived' ORDER BY created_at DESC",
+            "SELECT id, repo_id, name, branch, base_branch, path, status, created_at, title, archived_at, unread FROM workspaces WHERE status != 'archived' AND id NOT IN (SELECT workspace_id FROM cloud_hidden) ORDER BY created_at DESC",
         )?;
         let rows = stmt.query_map([], row_to_workspace)?;
         Ok(rows.collect::<Result<_, _>>()?)
@@ -307,7 +310,7 @@ impl Store {
     pub fn all_workspaces(&self) -> Result<Vec<Workspace>> {
         let conn = self.conn.lock();
         let mut stmt = conn.prepare(
-            "SELECT id, repo_id, name, branch, base_branch, path, status, created_at, title, archived_at, unread FROM workspaces ORDER BY COALESCE(archived_at, created_at) DESC",
+            "SELECT id, repo_id, name, branch, base_branch, path, status, created_at, title, archived_at, unread FROM workspaces WHERE id NOT IN (SELECT workspace_id FROM cloud_hidden) ORDER BY COALESCE(archived_at, created_at) DESC",
         )?;
         let rows = stmt.query_map([], row_to_workspace)?;
         Ok(rows.collect::<Result<_, _>>()?)

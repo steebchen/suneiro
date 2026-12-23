@@ -151,7 +151,9 @@ export function CloudSettings() {
   const [key, setKey] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [mode, setMode] = useState<"signIn" | "signUp">("signIn");
+  const [chosen, setMode] = useState<"signIn" | "signUp" | null>(null);
+  // Accounts of the previous deployment don't work here, so the form opens on "Create account".
+  const mode = chosen ?? (account?.notice ? "signUp" : "signIn");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [verifying, setVerifying] = useState<string | null>(null);
@@ -185,6 +187,7 @@ export function CloudSettings() {
     if (!config) throw new Error("Cloud configuration has not loaded.");
     if (!dirty) return;
     await api.saveCloudConfig(config);
+    await actions.reloadWorkspaces();
     setConfig(await api.cloudConfig());
     setDirty(false);
     await actions.refreshCloudAccount();
@@ -259,6 +262,11 @@ export function CloudSettings() {
         <p className="text-muted">
           Suneiro Cloud is not configured in this build. Local tasks remain
           available.
+        </p>
+      )}
+      {account?.notice && (
+        <p role="note" data-testid="cloud-notice" className="rounded-md border border-border bg-hover px-2.5 py-2 text-fg">
+          {account.notice}
         </p>
       )}
       {configured && !account?.connected && (
