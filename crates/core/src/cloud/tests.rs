@@ -3102,9 +3102,23 @@ async fn admission_refusals_are_definite_and_free_the_chat() -> Result<()> {
         (
             429,
             "project_budget_exhausted",
-            "Suneiro Cloud is full right now; try again in a few minutes (Phantom project_budget_exhausted, HTTP 429)",
+            "Suneiro Cloud is full right now; try again later (Phantom project_budget_exhausted, HTTP 429)",
         ),
-        (429, "daily_limit", "today's cloud task limit"),
+        (
+            429,
+            "daily_limit",
+            "You've used all your cloud turns of the last 24 hours. Each turn comes back 24 hours after you used it. No plan has more turns (Phantom daily_limit, HTTP 429)",
+        ),
+        (
+            429,
+            "concurrency_limit",
+            "You already run as many cloud tasks as you can at once. Wait for one to finish, or stop one (Phantom concurrency_limit, HTTP 429)",
+        ),
+        (
+            429,
+            "concurrency_limit",
+            "You hold the most cloud tasks you can (5), running and finished together. A finished task counts until its time is over, up to 30 minutes after you created it. Continue in one of them, or try again later (Phantom concurrency_limit, HTTP 429)",
+        ),
         (409, "admission_paused", "paused"),
         (403, "cloud_invite_required", "not open for this account yet"),
         (
@@ -3116,9 +3130,15 @@ async fn admission_refusals_are_definite_and_free_the_chat() -> Result<()> {
         (
             402,
             "plan_limit_reached",
-            "A limit of your Suneiro Cloud plan is reached. Upgrade your plan for higher limits (Phantom plan_limit_reached, HTTP 402)",
+            "A limit of your Suneiro Cloud plan is reached (Phantom plan_limit_reached, HTTP 402)",
         ),
     ] {
+        // Only the refusal for held sandboxes has details (Phantom principals.ts).
+        let details = if text.starts_with("You hold") {
+            json!({"limit":"sandboxes","used":5,"allowed":5})
+        } else {
+            Value::Null
+        };
         let fixture = server(move |r| {
             if r.path == "/v1/capabilities" {
                 return Reply::ok(capabilities());
@@ -3129,7 +3149,7 @@ async fn admission_refusals_are_definite_and_free_the_chat() -> Result<()> {
             if r.method == "POST" && r.path == "/v1/tasks" {
                 return Reply {
                     status,
-                    body: json!({"error":{"code":code,"message":"server text is not shown"}}),
+                    body: json!({"error":{"code":code,"message":"server text is not shown","details":details}}),
                     drop: false,
                 };
             }

@@ -28,7 +28,7 @@ export function Welcome({ clients = CLOUD_CLIENTS }: { clients?: CloudClients } 
     <div className="flex flex-1 flex-col items-center overflow-y-auto px-6 py-12" data-tauri-drag-region>
       <BrandMark size={56} className="mb-4 text-fg" />
       <div className="text-lg font-medium">Welcome to Suneiro</div>
-      <p className="mt-1 max-w-md text-center text-muted">Run Claude Code, Codex and OpenCode on your repositories, in Suneiro Cloud or on your Mac.</p>
+      <p className="mt-1 max-w-md text-center text-muted">Run coding agents on your repositories: gpt-6-luna in Suneiro Cloud, or Claude Code, Codex and OpenCode on your Mac.</p>
       <div className="mt-8 grid w-full max-w-3xl gap-4 md:grid-cols-[3fr_2fr]">
         <section aria-label="Suneiro Cloud" className="flex flex-col gap-3 rounded-xl border border-accent/60 bg-elevated p-5">
           <div className="flex items-center gap-2">

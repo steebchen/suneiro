@@ -5,7 +5,7 @@ import { create } from "zustand";
  * without an active plan with 402 `plan_required`, which the core reports as
  * "(Phantom plan_required, HTTP 402)". An entitled plan that used up one of
  * its limits gets 402 `plan_limit_reached`; the core reports which limit and
- * when it resets, ending in "(Phantom plan_limit_reached, HTTP 402)".
+ * when it frees, ending in "(Phantom plan_limit_reached, HTTP 402)".
  *
  * Mirror of the accounts service catalog (`suneiro-waitlist/src/plans.ts`,
  * served at `GET /v1/plans`). Prices and limits are placeholders until pricing
@@ -120,8 +120,11 @@ export function isPlanRequired(error: unknown): boolean {
   return String(error ?? "").includes("(Phantom plan_required, ");
 }
 
-/** What the user reads when Suneiro Cloud has no room for anybody's new task. Not a plan limit: no plan helps. */
-export const CLOUD_FULL = "Suneiro Cloud is full right now. Try again in a few minutes.";
+/**
+ * What the user reads when Suneiro Cloud has no room for anybody's new task, or the requests everybody
+ * shares are used up for the day (one code for both, so no time is named). Not a plan limit: no plan helps.
+ */
+export const CLOUD_FULL = "Suneiro Cloud is full right now. Try again later.";
 
 /** True when a cloud error says that Suneiro Cloud as a whole is full (429), not this account's plan. */
 export function isCloudFull(error: unknown): boolean {
@@ -135,11 +138,33 @@ export function isPlanLimitReached(error: unknown): boolean {
   return String(error ?? "").includes(PLAN_LIMIT_MARKER);
 }
 
-/** The core's explanation of a plan_limit_reached refusal (which limit, when it resets), without the protocol suffix. */
+/** True for a refusal over what every account gets, whatever its plan (429): turns in 24 hours, or tasks at once. */
+export function isAccountLimit(error: unknown): boolean {
+  return /\(Phantom (daily_limit|concurrency_limit), /.test(String(error ?? ""));
+}
+
+/** The explanation of a limit refusal (which limit, when it frees), without the protocol suffix, as a sentence. */
 export function planLimitReason(error: unknown): string {
-  const text = String(error ?? "");
-  const at = text.indexOf(PLAN_LIMIT_MARKER);
-  return (at >= 0 ? text.slice(0, at) : text).replace(/^Error:\s*/, "").trim();
+  const text = String(error ?? "").replace(/ \(Phantom [a-z_]+, .*$/s, "").replace(/^\w*Error:\s*/, "").trim();
+  return /[.!?]$/.test(text) ? text : `${text}.`;
+}
+
+/**
+ * The web app's words for Phantom's account limits, the same as the core's (`turn_limit_message` and
+ * `concurrency_message` in crates/core/src/cloud/http.rs). Null for other refusals.
+ */
+export function accountLimitText(code: string, details: Record<string, unknown>): string | null {
+  const allowed = Number.isSafeInteger(details.allowed) && (details.allowed as number) > 1 ? (details.allowed as number) : null;
+  if (code === "daily_limit" || (code === "plan_limit_reached" && details.limit === "dailyTurns"))
+    return `You've used all ${allowed ?? "your"} cloud turns of the last 24 hours. Each turn comes back 24 hours after you used it. No plan has more turns`;
+  if (code !== "concurrency_limit") return null;
+  if (details.limit !== "sandboxes") return "You already run as many cloud tasks as you can at once. Wait for one to finish, or stop one";
+  return `You hold the most cloud tasks you can${allowed ? ` (${allowed})` : ""}, running and finished together. A finished task counts until its time is over, up to 30 minutes after you created it. Continue in one of them, or try again later`;
+}
+
+/** Whether a limit's `reason` is the one for turns, which is the same on every plan. */
+export function isTurnLimit(reason: string): boolean {
+  return /^You've used all \S+ cloud turns/.test(reason);
 }
 
 /** Only suneiro.com pages may be opened from server-provided plan URLs. */
@@ -239,7 +264,7 @@ interface PlanState {
   inviteRequired: boolean;
   /** Whether capabilities were read; separates "still loading" from "Phantom advertises no plan". */
   load: PlanLoad;
-  /** Reason of the last plan_limit_reached refusal (which limit, when it resets); drives the upgrade prompt. */
+  /** Reason of the last plan_limit_reached refusal (which limit, when it frees); drives the limit prompt. */
   limitReached: string | null;
   /** Bumped by `startLoading` and `noteError`: a capabilities read only judges refusals noted before it started. */
   seq: number;
@@ -323,7 +348,7 @@ export const usePlanStore = create<PlanState>((set, get) => ({
 export function limitStillReached(reason: string, current: CurrentPlan | null): boolean {
   if (!current || current.status === "unknown" || !current.entitled) return false;
   const usage = current.usage;
-  if (reason.startsWith("Daily cloud turn limit")) {
+  if (isTurnLimit(reason)) {
     if (!usage) return true;
     return usage.limits.dailyTurns !== null && usage.turnsToday >= usage.limits.dailyTurns;
   }
