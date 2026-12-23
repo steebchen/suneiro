@@ -226,6 +226,8 @@ test("an expired task says what happened to its chat, and promises nothing the c
       await actions.reconnectCloud(taskId);
       assert.deepEqual(useStore.getState().views[taskId].transcript.items.map((it) => it.text), [options.retentionDays === 7 ? ENDED : "This task expired. Its chat history was deleted."], what);
       assert.equal(useStore.getState().toast, null, `${what}: no raw resync error`);
+      const html = renderToStaticMarkup(createElement(CloudTaskFailure, { sessionId: taskId, failure: useStore.getState().views[taskId].transcript.items[0].failure }));
+      assert.match(html, /Start a new task<\/button>/, "no message is left to start with");
       const reads = () => phantom.requests.filter((r) => r.path.includes(`${taskId}/events`)).length;
       const before = reads();
       await new Promise((r) => setTimeout(r, 50));
