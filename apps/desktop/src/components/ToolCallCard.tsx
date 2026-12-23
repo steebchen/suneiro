@@ -2,6 +2,7 @@ import { memo, useState } from "react";
 import clsx from "clsx";
 import { Check, ChevronRight, CircleDashed, FileEdit, FileText, Globe, Loader2, Search, Terminal, Trash2, Wrench, X } from "lucide-react";
 import type { ToolCall, ToolContent } from "../lib/transcript";
+import { chromeCallLabel } from "../lib/chrome";
 import { lineDiff } from "../lib/diff";
 import { highlightLine, languageFor } from "../lib/highlight";
 
@@ -17,7 +18,8 @@ const kindIcon: Record<string, typeof Wrench> = {
 export const ToolCallCard = memo(function ToolCallCard({ call }: { call: ToolCall }) {
   const hasDiff = call.content?.some((c) => c.type === "diff");
   const [open, setOpen] = useState(false);
-  const Icon = kindIcon[call.kind ?? ""] ?? Wrench;
+  const chrome = chromeCallLabel(call.title, call.rawInput);
+  const Icon = chrome ? Globe : (kindIcon[call.kind ?? ""] ?? Wrench);
   const expandable = !!call.content?.length || call.rawInput !== undefined;
   const showBody = open;
 
@@ -29,7 +31,7 @@ export const ToolCallCard = memo(function ToolCallCard({ call }: { call: ToolCal
       >
         <StatusIcon status={call.status} />
         <Icon size={13} className="shrink-0 text-muted" />
-        <span className="min-w-0 flex-1 truncate font-mono text-[12px]">{call.title || call.kind || "Tool call"}</span>
+        <span className={clsx("min-w-0 flex-1 truncate", !chrome && "font-mono text-[12px]")}>{chrome ?? (call.title || call.kind || "Tool call")}</span>
         {hasDiff && <DiffStat content={call.content!} />}
         {expandable && <ChevronRight size={13} className={clsx("shrink-0 text-faint transition-transform", open && "rotate-90")} />}
       </button>

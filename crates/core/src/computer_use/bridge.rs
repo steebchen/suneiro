@@ -447,7 +447,7 @@ impl Core {
         ensure!(self.chrome_available(), "Chrome is not available in this version");
         let title = if session.title.is_empty() { "New chat" } else { &session.title };
         self.chrome.turn_on(session_id, title)?;
-        self.agents.note_session(session_id, "The user turned on Chrome for this chat. With the suneiro_computer_* tools you can read one Chrome tab they share and act in it; they approve every action in Chrome. If no tab is shared, ask for it.")
+        self.agents.note_session(session_id, "The user turned on Chrome for this chat in Suneiro. The tab they share can only be reached with the suneiro_computer_* tools: start with suneiro_computer_observe. Other browser or computer tools you may have reach different windows, which the user did not share here: do not use them for this. The user approves every action in Chrome. If no tab is shared, ask for it.")
     }
 }
 /// Chrome's per-user folder for native-messaging hosts.

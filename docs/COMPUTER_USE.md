@@ -57,6 +57,7 @@ flowchart LR
 
 Limits to know:
 
+- **It limits Suneiro's tools, not the agent's own.** Codex, for example, can have its own browser tool, which reaches other tabs under its own settings. In one test it used that instead of the shared tab. The chat now tells the agent to use Suneiro's tools for the shared tab, which is a request, not a barrier.
 - An allowed click can do whatever the page does with it, including with the user's login there. Stop can't undo it.
 - What the page shows goes to the model's provider. Protected fields are recognised by their names and types, which is not a guarantee.
 - Another program of the same user can start the app's executable as Chrome would and offer it a made-up page. It gets nothing from Chrome.

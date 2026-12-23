@@ -4,7 +4,7 @@ import test from "node:test";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { ChromeBar, ChromeButton } from "../components/ChromeUse.tsx";
-import { handleChromeEvents, useChrome } from "../lib/chrome.ts";
+import { chromeCallLabel, handleChromeEvents, useChrome } from "../lib/chrome.ts";
 
 // Server rendering reads a store's initial state.
 const show = (state) => Object.assign(useChrome.getInitialState(), { available: true, extensionUrl: null, status: null, asking: null, ...state });
@@ -24,7 +24,7 @@ test("nothing is shown until the user asks, and where Chrome isn't available", (
 
 test("the question says what the agent gets and what it can't do before the switch", () => {
   const html = bar({ asking: "s" });
-  for (const text of [/go to the model of this chat/, /approve every click and every entry/, /can’t see pictures or layout/, /Turn on Chrome/, /Not now/]) assert.match(html, text);
+  for (const text of [/go to the model of this chat/, /approve every click and every entry/, /can’t see pictures or layout/, /Browser tools you added to the agent yourself/, /Turn on Chrome/, /Not now/]) assert.match(html, text);
   assert.doesNotMatch(html, /It stops there/);
   assert.match(bar({ asking: "s", status: status({ sessionId: "other" }) }), /Chrome is on in “another chat”. It stops there/);
 });
@@ -35,6 +35,14 @@ test("while it's on, the chat shows the state and always offers Stop", () => {
   assert.match(bar({ status: status({ phase: "approval", origin: "http://localhost:3000" }) }), /Waiting for your approval in Chrome.*>Stop</s);
   assert.match(button(), /aria-pressed="true"/);
   assert.equal(bar({ status: status() }, "other"), "", "other chats don't show it");
+});
+
+test("the tools read as words with every agent's naming, and other tools are left alone", () => {
+  assert.equal(chromeCallLabel("mcp__suneiro-computer__suneiro_computer_observe", {}), "Read the shared tab");
+  assert.equal(chromeCallLabel("suneiro-computer_suneiro_computer_act", { action: "fill", text: "Buy milk" }), "Enter “Buy milk” in the shared tab");
+  assert.equal(chromeCallLabel("mcp.suneiro-computer.suneiro_computer_act", { arguments: { action: "press", key: "Enter" } }), "Press Enter in the shared tab");
+  assert.equal(chromeCallLabel("suneiro_computer_act", undefined), "Act in the shared tab");
+  assert.equal(chromeCallLabel("Read file", {}), null);
 });
 
 test("the state follows the core's events", () => {

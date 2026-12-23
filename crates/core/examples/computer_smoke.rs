@@ -91,7 +91,9 @@ async fn run(args: Vec<String>) -> Result<()> {
     let started = std::time::Instant::now();
     while started.elapsed() < Duration::from_secs(900) {
         tokio::time::sleep(Duration::from_millis(20)).await;
-        for event in std::mem::take(&mut *events.lock()) {
+        // Not in the `for` itself: that would hold the lock while handling, and shutdown emits too.
+        let batch = std::mem::take(&mut *events.lock());
+        for event in batch {
             match event {
                 Event::Chrome { status } => println!("{}", json!({"status": status})),
                 Event::SessionUpdate { update, .. } => match update["sessionUpdate"].as_str() {

@@ -52,6 +52,7 @@ export async function launch({ extension, binary, env = {}, args = [], exe = pro
     await until(() => evaluate(session, 'location.href !== "about:blank" && document.readyState === "complete"').catch(() => false), 'page load');
     return {
       targetId,
+      session,
       evaluate: expression => evaluate(session, expression),
       text: () => evaluate(session, 'document.body.innerText'),
       click: selector => evaluate(session, `document.querySelector(${JSON.stringify(selector)}).click()`),

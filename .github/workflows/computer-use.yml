@@ -10,6 +10,7 @@ on:
       - "crates/core/tests/computer_use.rs"
       - "crates/core/tests/chrome_agent.mjs"
       - "extensions/chrome/**"
+      - "scripts/package-extension.mjs"
       - "native/computer-use/**"
       - ".github/workflows/computer-use.yml"
   push:
@@ -20,6 +21,7 @@ on:
       - "crates/core/tests/computer_use.rs"
       - "crates/core/tests/chrome_agent.mjs"
       - "extensions/chrome/**"
+      - "scripts/package-extension.mjs"
       - "native/computer-use/**"
       - ".github/workflows/computer-use.yml"
 
