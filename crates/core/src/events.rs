@@ -12,6 +12,11 @@ use serde_json::Value;
     rename_all_fields = "camelCase"
 )]
 pub enum Event {
+    /// The one chat that may use Chrome right now, or none. Never saved.
+    #[cfg(unix)]
+    Chrome {
+        status: Option<crate::computer_use::bridge::Status>,
+    },
     CloudRecoveryState {
         session_id: String,
         state: crate::cloud::CloudRecoveryState,

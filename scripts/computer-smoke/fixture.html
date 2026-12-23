@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><title>Team tasks</title>
+<style>
+  body { font: 16px system-ui; max-width: 640px; margin: 40px auto; padding: 0 16px; color: #1c1917; }
+  form { display: flex; gap: 8px; margin: 16px 0; } input[type=text] { flex: 1; padding: 8px; }
+  button { padding: 6px 12px; } ul { padding: 0; list-style: none; }
+  li { display: flex; gap: 12px; align-items: center; padding: 8px 0; border-bottom: 1px solid #e7e5e4; }
+  li.done span { text-decoration: line-through; color: #78716c; } .count { font-weight: 600; margin: 12px 0; }
+</style>
+<h1>Team tasks</h1>
+<form id="add"><input type="text" id="title" aria-label="New task" placeholder="New task"><button>Add task</button></form>
+<ul id="list"></ul>
+<div class="count" id="count"></div>
+<button id="clear" type="button">Clear completed</button>
+<script>
+  // Seeded bug for the smoke test: "Clear completed" removes the rows but does not update the counter.
+  let tasks = [{ title: 'Write release notes', done: false }];
+  const $ = id => document.getElementById(id);
+  const count = () => { $('count').textContent = `${tasks.length} tasks, ${tasks.filter(t => t.done).length} completed`; };
+  const list = () => { $('list').replaceChildren(...tasks.map(task => {
+    const li = document.createElement('li'); li.className = task.done ? 'done' : '';
+    const title = document.createElement('span'); title.textContent = task.title;
+    const toggle = document.createElement('button'); toggle.textContent = task.done ? 'Reopen' : 'Complete'; toggle.setAttribute('aria-label', `${toggle.textContent} ${task.title}`);
+    toggle.onclick = () => { task.done = !task.done; list(); count(); };
+    li.append(title, toggle); return li;
+  })); };
+  $('add').onsubmit = event => { event.preventDefault(); const title = $('title').value.trim(); if (!title) return; tasks.push({ title, done: false }); $('title').value = ''; list(); count(); };
+  $('clear').onclick = () => { tasks = tasks.filter(t => !t.done); list(); };
+  list(); count();
+</script>
+</html>

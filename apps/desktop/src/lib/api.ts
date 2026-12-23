@@ -250,10 +250,24 @@ export type CoreEvent = (| { type: "cloudRecoveryState"; sessionId: string; stat
   | { type: "workspaceBranch"; workspaceId: string; branch: string }
   | { type: "workspacePr"; workspaceId: string; pr: PrStatus | null }
   | { type: "scriptOutput"; workspaceId: string; data: string }
+  | { type: "chrome"; status: ChromeStatus | null }
   | { type: "rootStatus"; held: number }
   | { type: "inboxUpdated"; item: InboxItem }
   | { type: "inboxResolved"; id: string }
   | { type: "repoControlsChanged"; repoId: string; controls: RepoControls }) & { cloudSeq?: number };
+
+/** The one chat that may use Chrome right now. */
+export type ChromeStatus = {
+  sessionId: string;
+  phase: "waiting" | "shared" | "approval";
+  /** site of the shared tab */
+  origin: string | null;
+  /** why the last share ended */
+  notice: string | null;
+  /** false until the agent has started with its Chrome tools, with the user's next message */
+  ready: boolean;
+};
+export type ChromeInfo = { available: boolean; extensionUrl: string | null; status: ChromeStatus | null };
 
 export type PrStatus = {
   number: number;
@@ -431,6 +445,8 @@ export const api = {
   detectAgents: () => invoke<AgentStatus[]>("detect_agents"),
   accounts: (provider: string) => invoke<Account[]>("accounts", { provider }),
   /** Account each started chat uses, by session id. */
+  chromeInfo: () => invoke<ChromeInfo>("chrome_info"),
+  setChrome: (sessionId: string, on: boolean) => invoke<void>("set_chrome", { sessionId, on }),
   sessionAccounts: () => invoke<Record<string, string>>("session_accounts"),
   refreshAccounts: (provider: string) => invoke<Account[]>("refresh_accounts", { provider }),
   /** Command for the sign-in terminal; without `accountId` it adds an account. */
