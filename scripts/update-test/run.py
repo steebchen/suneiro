@@ -509,14 +509,6 @@ def self_update(target, ready):
     return None
 
 
-def dismiss_prompt():
-    """A keychain prompt outlives the app that caused it."""
-    if asked():
-        sh("sudo", "killall", "SecurityAgent", check=False)
-        if not until(lambda: not asked(), 15):
-            raise RuntimeError("an old keychain prompt stays on screen")
-
-
 def signed_releases_share_the_entry(old_dmg, latest):
     """v0.11.0 writes an entry; v0.12.0, a different signed release, must read, remove and rewrite it.
     While v0.12.0 is the newest release, v0.11.0 also updates itself to it: a rehearsal of 'published'."""
@@ -597,40 +589,49 @@ def after_update(part, used, before, before_files, since):
     quit_app()
 
 
-def bring_in_unsigned(built, snapshot, before):
-    """Puts the build over v0.12.0 and starts it with the entry exactly as v0.12.0 leaves it."""
-    install(built)
+BUILT = pathlib.Path("app/target/release/bundle/macos/Suneiro.app")
+
+
+def install_unsigned():
+    install(BUILT)
     sh("codesign", "--force", "--sign", "-", "--identifier", BUNDLE, APP)
-    sig = signature(APP)
-    fact(f"0.12.1 here is an ad-hoc signed build of {HEAD[:12]} (team {sig['team']}, code hash {sig['cdhash']}).")
-    since = len(called())
-    launch()
-    outcome = until(lambda: "asked" if asked() else "done" if moved() else None, 45)
-    time.sleep(3)
-    screen("unsigned-entry-as-left-by-v0.12.0")
-    gone = namespace(STAGING) not in entries()
-    if outcome == "done" and gone and not asked():
-        fact("Entry as v0.12.0 leaves it: the unsigned build removed it without a prompt.")
-        return since
-    fact(f"Entry as v0.12.0 leaves it: macOS did not let the unsigned build have it (outcome: {outcome or 'no answer'}, prompt: {asked()}, "
-         f"entry gone: {gone}, move finished: {moved()}). Expected without the team's signature; NOT counted as passed.")
-    quit_app()
-    dismiss_prompt()
-    left = dump()
-    changed = [t for t in left if left[t] != before.get(t, [])]
-    keys = sorted(k for k, v in settings(left).items() if settings(before).get(k) != v)
-    fact(f"After closing that attempt without an answer: changed tables {changed or 'none'}, new settings {keys or 'none'}, "
-         f"entry still there: {namespace(STAGING) in entries()}. The attempt is thrown away.")
-    restore(snapshot)
+    return signature(APP)
+
+
+def bring_in_unsigned():
+    """Puts the build over v0.12.0. Its entry is written again so that this build may use it."""
+    sig = install_unsigned()
+    fact(f"0.12.1 here is an ad-hoc signed build of {HEAD[:12]} (team {sig['team']}, code hash {sig['cdhash']}). For its checks "
+         "the made-up entry was written again with access for this build instead of the team.")
     add_entry(STAGING, STAGING_LOGIN, f"cdhash:{sig['cdhash']}")
     save_access_rules("open-to-the-unsigned-build")
-    fact("For the checks below the same made-up entry was written again with access for this unsigned build instead of the team.")
     since = len(called())
     launch()
     until(lambda: moved() or asked(), 45)
     time.sleep(3)
-    gate("used Cloud", "The entry opened to this build is removed without a prompt", not asked(), f"prompt: {asked()}")
+    gate("used Cloud", "The entry opened to this build is removed without a prompt", not asked() and moved(), f"prompt: {asked()}")
     return since
+
+
+def unsigned_with_the_real_entry(old_dmg, snapshot, before):
+    """Last, because the prompt outlives the app: the unsigned build with the entry exactly as v0.12.0 leaves it."""
+    delete_entries()
+    install(old_dmg)  # the entry names the installed app's signature
+    restore(snapshot)
+    add_entry(STAGING, STAGING_LOGIN, f"teamid:{TEAM}")
+    install_unsigned()
+    launch()
+    outcome = until(lambda: "asked" if asked() else "done" if moved() else None, 45)
+    time.sleep(3)
+    screen("unsigned-build-with-the-entry-of-v0.12.0")
+    fact(f"NOT PROVEN by an unsigned build: removing the entry with the access rules of v0.12.0. Outcome: {outcome or 'no answer'}, "
+         f"prompt: {asked()}, entry still there: {namespace(STAGING) in entries()}, move finished: {moved()}.")
+    quit_app()
+    left = dump()
+    changed = [t for t in left if left[t] != before.get(t, [])]
+    keys = sorted(k for k, v in settings(left).items() if settings(before).get(k) != v)
+    fact(f"After closing it without an answer: changed tables {changed or 'none'}, new settings {keys or 'none'}, "
+         f"entry still there: {namespace(STAGING) in entries()}.")
 
 
 def bring_in_published():
@@ -752,8 +753,7 @@ def main():
     snapshot = WORK / "used"
     shutil.copytree(DATA, snapshot)
 
-    since = bring_in_published() if published else bring_in_unsigned(
-        pathlib.Path("app/target/release/bundle/macos/Suneiro.app"), snapshot, before)
+    since = bring_in_published() if published else bring_in_unsigned()
     after_update("used Cloud", True, before, before_files, since)
 
     restore(never)
@@ -761,6 +761,8 @@ def main():
     since = len(called())
     launch()
     after_update("never used Cloud", False, never_before, before_files, since)
+    if not published:
+        unsigned_with_the_real_entry(old_dmg, snapshot, before)
 
 
 def finish(problem):
