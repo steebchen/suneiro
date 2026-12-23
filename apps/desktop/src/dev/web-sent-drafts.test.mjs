@@ -64,6 +64,7 @@ const leaveAndReturn = async (p, way, meanwhile) => {
   await way();
   await act(async () => void win.dispatchEvent(new win.Event("pagehide")));
   assert.doesNotMatch(app.stored(), /Secret|launch plan|blue/);
+  assert.match(app.stored(), /"seq":\d/, "its place is kept");
   await meanwhile?.();
   await load(p);
   await until("read again", () => s().selectedWorkspace && !Object.values(s().sentDrafts).some((d) => d.state === "reading"));
@@ -177,7 +178,8 @@ test("a message called back with the arrow key, and one that was refused, are no
     await key("Enter");
     await until("refused", () => s().sentDrafts[sessionId()]?.state === "draft");
     assert.equal(draft(), SENT);
-    await leaveAndReturn(p, portal);
+    // Without a plan there is no portal to go to.
+    await leaveAndReturn(p, WAYS["the account's password page"]);
     await until("back", () => draft() === SENT);
   }));
 
