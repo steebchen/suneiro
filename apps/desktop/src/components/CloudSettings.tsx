@@ -233,7 +233,10 @@ export function CloudSettings() {
           <>
             <button
               disabled={busy}
-              onClick={() => void run(() => api.cloudRefresh())}
+              onClick={() => {
+                void actions.loadCloudCatalogs();
+                void run(() => api.cloudRefresh());
+              }}
               className="ml-auto rounded border border-border px-2 py-1 hover:bg-hover"
             >
               Refresh tasks

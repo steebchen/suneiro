@@ -931,6 +931,57 @@ async fn offline_reader_never_marks_cloud_execution_failed_or_resolves_questions
     cloud.detach();
     Ok(())
 }
+#[tokio::test]
+async fn refused_session_ends_the_reader_until_a_reconnect_and_signs_nobody_out() -> Result<()> {
+    let task = uuid::Uuid::new_v4().to_string();
+    let remote = task.clone();
+    let status = Arc::new(std::sync::atomic::AtomicU16::new(200));
+    let reply = status.clone();
+    let fixture = server(move |r| {
+        if r.path == "/v1/capabilities" {
+            return Reply::ok(capabilities());
+        }
+        if r.path == "/v1/tasks?limit=100" {
+            return Reply::ok(json!({"tasks":[]}));
+        }
+        match reply.load(Ordering::SeqCst) {
+            200 if r.path.contains("/events?after=") => {
+                Reply::ok(json!({"events":[],"lastSeq":0,"hasMore":false}))
+            }
+            200 => Reply::ok(snapshot(fixture_task(&remote, "running", 0))),
+            refused => Reply::error(refused),
+        }
+    })
+    .await;
+    let (_dir, store, cloud, _, events) = setup(&fixture.endpoint);
+    cloud.connect_key("tenant-secret").await?;
+    let (_, session) = attach(&store, &cloud, Some(&task));
+    let interrupted = || async {
+        while cloud.connections.lock().get("session") != Some(&false) {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        cloud.watchers.lock()["session"].is_finished()
+    };
+    for (code, ended) in [(503, false), (401, true)] {
+        status.store(200, Ordering::SeqCst);
+        cloud.connect(&session.id).await?;
+        assert!(!cloud.watchers.lock()["session"].is_finished());
+        status.store(code, Ordering::SeqCst);
+        let finished = tokio::time::timeout(Duration::from_secs(10), interrupted()).await?;
+        assert_eq!(finished, ended, "HTTP {code}");
+        assert!(cloud.account().connected, "HTTP {code}");
+    }
+    status.store(200, Ordering::SeqCst);
+    cloud.connect(&session.id).await?;
+    assert!(!cloud.watchers.lock()["session"].is_finished());
+    assert!(!events
+        .lock()
+        .iter()
+        .any(|e| e["type"] == "cloudAccount" && e["account"]["connected"] == false));
+    cloud.detach();
+    Ok(())
+}
 #[test]
 fn repository_identity_is_transport_normalized_not_path_or_secret_tolerant() {
     assert_eq!(
