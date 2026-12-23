@@ -25,6 +25,9 @@ const pages = {
   '/form': '<title>Form</title><form action="/two"><input aria-label="Search" name="q"><select aria-label="Size"><option>Small</option><option>Large</option></select><button>Go</button></form><form action="OTHER"><input aria-label="Leaves" name="q"><button>Send away</button></form><input type="password" aria-label="Password">',
   '/live': '<title>Live</title><button onclick="document.title=\'clicked\'">Pay 1 euro</button><i id="spin"></i><script>setInterval(() => { spin.style.opacity = Math.random(); }, 50)</script>',
   '/enter': '<title>Enter</title><form action="/two"><input type="submit" name="delete" value="Delete all"><input type="submit" name="keep" value="Keep all"></form><a href="OTHER">Elsewhere</a><a href="/two" target="_blank">New tab</a><a href="/two" download>Report</a>',
+  '/edit': '<title>Edit</title><form id="gone" action="OTHER"></form><form action="/two"><input aria-label="Name" name="name" value="Ann"><button form="gone">Delete user</button><button name="save" value="yes">Save</button></form><button form="late" name="publish" value="yes">Publish</button><form id="late" action="/one"><input aria-label="Title" name="title" value="News"><button>Draft</button></form>',
+  '/around': '<title>Around</title><x-open><span role="button">Open card</span></x-open><x-closed><span role="button">Closed card</span></x-closed><x-label><span role="button">Label card</span></x-label><svg width="200" height="60"><a xlink:href="OTHER"><foreignObject width="200" height="60"><span role="button">Drawn</span></foreignObject></a></svg><form method="dialog" action="OTHER"><button formmethod="">Close</button></form><a href="/two" onmousedown="this.href=\'OTHER\'">Moving</a><script>for (const [name, mode, html] of [["x-open", "open", "<a href=OTHER><slot></slot></a>"], ["x-closed", "closed", "<a href=OTHER><slot></slot></a>"], ["x-label", "open", "<label><slot></slot><input type=checkbox></label>"]]) document.querySelector(name).attachShadow({ mode }).innerHTML = html;</script>',
+  '/alert': '<title>Alert</title><button onpointerdown="alert(1)" onclick="document.title=\'clicked\'">Point</button><button onkeydown="alert(1)" onclick="document.title=\'clicked\'">Key</button><input id="amount" aria-label="Amount" onblur="alert(1)"><button onclick="document.title=\'clicked\'">Leave</button>',
   '/pay': '<title>Pay</title><input id="amount" aria-label="Amount" value="10"><button onclick="document.title=\'paid \' + amount.value">Pay</button>',
   '/menu': '<title>Menu</title><button id="b">Options</button><div id="m"></div><script>b.addEventListener("pointerdown", () => { m.innerHTML = "<div role=menuitem>Archive</div>"; })</script>',
 };
@@ -253,6 +256,50 @@ test('a value the page changes without touching the DOM is noticed', async () =>
   assert.equal(refused.asked, null);
   assert.match(refused.error, /changed/);
   assert.equal(await shared.page.evaluate('document.title'), 'Pay');
+});
+
+test('Enter in a field sends the form the question names, also with buttons of other forms around', async () => {
+  for (const [field, asks, sent] of [['Name', '/two', '/two?name=Ann&save=yes'], ['Title', '/one', '/one?publish=yes&title=News']]) {
+    const shared = await share('/edit');
+    const seen = await shared.mcp.call('observe');
+    const done = await act(shared, { action: 'press', snapshot: seen.snapshot, element: handle(seen, field), key: 'Enter' });
+    assert.ok(done.asked?.includes('GET ' + origin + asks), done.asked ?? done.error);
+    await until(() => shared.page.evaluate('location.pathname !== "/edit"').catch(() => false), 'the form to be sent');
+    assert.equal(await shared.page.evaluate('location.href'), origin + sent);
+  }
+});
+
+test('links around a control are seen inside web components and SVG, and followed only where they were allowed to lead', async () => {
+  const shared = await share('/around');
+  let seen = await shared.mcp.call('observe');
+  for (const [name, why] of [['Open card', /leaves/], ['Closed card', /leaves/], ['Label card', /labels/], ['Drawn', /leaves/], ['Close', /another origin/]]) {
+    const refused = await act(shared, { action: 'click', snapshot: seen.snapshot, element: handle(seen, name) });
+    assert.equal(refused.asked, null, name);
+    assert.match(refused.error, why, name);
+  }
+  const moved = await act(shared, { action: 'click', snapshot: seen.snapshot, element: handle(seen, 'Moving') });
+  assert.match(moved.asked, /\/two/);
+  assert.match(moved.error, /leads/);
+  await sleep(500);
+  assert.equal(await shared.page.evaluate('location.pathname'), '/around');
+});
+
+test('a page that opens a dialog during an allowed action does not get the click later', async () => {
+  for (const [name, args] of [['Point', { action: 'click' }], ['Key', { action: 'press', key: 'Enter' }], ['Leave', { action: 'click' }]]) {
+    const shared = await share('/alert');
+    await shared.page.send('Page.enable');
+    await shared.page.send('Emulation.setFocusEmulationEnabled', { enabled: true });
+    if (name === 'Leave') await shared.page.evaluate('amount.focus()');
+    const seen = await shared.mcp.call('observe');
+    const result = shared.mcp.call('act', { ...args, snapshot: seen.snapshot, element: handle(seen, name) });
+    const popup = await waiting(shared.popup);
+    await popup.click('#approve');
+    await sleep(3000);
+    await shared.page.send('Page.handleJavaScriptDialog', { accept: true });
+    assert.match((await result).error, /partway/, name);
+    await sleep(500);
+    assert.equal(await shared.page.evaluate('document.title'), 'Alert', name);
+  }
 });
 
 test('an action allowed while the page is busy never runs later, after Stop or without it', async () => {

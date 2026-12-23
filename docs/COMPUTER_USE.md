@@ -46,8 +46,9 @@ flowchart LR
 - `bridge.rs` is the only path between an agent and the tab. Its socket (`<user temp>/sncu-<uid>/<app>.sock`, folder 0700) exists only while a switch is on.
 - Requests go one at a time and are never repeated. If an answer doesn't come, the agent is told that the outcome is unknown.
 - An action names a snapshot and an element from it. The extension checks the live page before asking, every 500 ms while it waits, and right before acting: same document, same elements, text, targets and field values as observed. Animations don't count as a change, unless they show or hide something.
-- An action runs within 2 seconds of Allow, and within 50 seconds of the request, or not at all. The page checks that itself, because Chrome keeps a script for a busy page and runs it later.
-- Enter on a link or button is a click on it, under the same rules.
+- An action runs within 2 seconds of Allow, and within 50 seconds of the request, or not at all. The page checks that itself, because Chrome keeps a script for a busy page and runs it later. It checks again before every step: if the page opens a dialog in between, the action stops there.
+- Enter on a link or button is a click on it, under the same rules. Enter in a field presses the first submit button that belongs to its form.
+- If the page points a link or form elsewhere during the action, it isn't followed.
 - Turning the switch on writes `com.suneiro.computer_use.json` into Chrome's `NativeMessagingHosts` folder, for our extension id only.
 
 ## Security

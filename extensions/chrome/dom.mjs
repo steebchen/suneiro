@@ -28,7 +28,6 @@ export function driveDocument(method, params, scope, origin) {
   const D = Document.prototype;
   const attr = (el, name) => invoke(el, E, 'getAttribute', name);
   const is = (el, selector) => invoke(el, E, 'matches', selector);
-  const near = (el, selector) => invoke(el, E, 'closest', selector);
   const tag = el => String(read(el, E, 'tagName')).toLowerCase();
   const clean = (value, max = 120) => {
     const chars = [...String(value ?? '').replace(HIDDEN, ' ').replace(/\s+/g, ' ').trim()];
@@ -36,6 +35,16 @@ export function driveDocument(method, params, scope, origin) {
   };
   const absolute = value => { try { return new URL(value, read(document, Node.prototype, 'baseURI')).href; } catch { return 'invalid:'; } };
   const parentOf = el => read(el, Node.prototype, 'parentElement');
+  // The next element out as rendered: content of a web component stands in one of its slots, so a link
+  // or button in the component's own markup can be around it.
+  const outward = el => {
+    const parent = parentOf(el);
+    if (!parent) { const root = read(el, Node.prototype, 'parentNode'); return (root?.nodeType === 11 && root.host) || null; }
+    let shadow = null;
+    try { shadow = globalThis.chrome?.dom?.openOrClosedShadowRoot(parent); } catch {} // Not for SVG.
+    return (shadow && [...shadow.querySelectorAll('slot')].find(slot => slot.assignedNodes().includes(el))) || parent;
+  };
+  const near = (el, selector) => { while (el && !is(el, selector)) el = outward(el); return el; };
   const hasOwnText = el => [...read(el, Node.prototype, 'childNodes')].some(node => node.nodeType === 3 && node.data.trim());
   const httpSameOrigin = value => { const url = new URL(value); return ['http:', 'https:'].includes(url.protocol) && url.origin === origin; };
   const typeOf = el => String(el.type ?? '').toLowerCase();
@@ -59,13 +68,19 @@ export function driveDocument(method, params, scope, origin) {
     return t === 'textarea' || t === 'select' ? '' : el.innerText;
   };
   const name = el => clean(attr(el, 'aria-label') || (editable(el) && el.labels?.[0]?.innerText) || ownText(el) || attr(el, 'placeholder') || attr(el, 'title'), 200);
-  const targetOf = el => {
-    const own = attr(el, 'target');
-    if (own !== null) return own;
+  // An empty target counts as none.
+  const targetOf = own => {
+    if (own) return own;
     const base = invoke(document, D, 'querySelector', 'base[target]');
     return base ? attr(base, 'target') || '' : '';
   };
   // Activation follows the nearest submit button / link ancestor, so a span inside one counts.
+  const hrefOf = el => attr(el, 'href') ?? invoke(el, E, 'getAttributeNS', 'http://www.w3.org/1999/xlink', 'href');
+  const linkOf = el => {
+    let link = near(el, 'a,area');
+    while (link && hrefOf(link) === null) link = near(outward(link), 'a,area');
+    return link;
+  };
   const submitterOf = el => {
     const control = near(el, 'button,input');
     if (!control) return null;
@@ -73,21 +88,24 @@ export function driveDocument(method, params, scope, origin) {
     return (tag(control) === 'button' && type === 'submit') || (tag(control) === 'input' && ['submit', 'image'].includes(type)) ? control : null;
   };
   const formOf = (form, submitter) => {
-    const raw = String((submitter && attr(submitter, 'formmethod')) || attr(form, 'method') || 'get').toLowerCase();
+    // The button's own attribute wins even when it is empty.
+    const own = name => (submitter && attr(submitter, 'form' + name)) ?? attr(form, name) ?? '';
+    const raw = own('method').toLowerCase();
     return {
-      action: absolute((submitter && attr(submitter, 'formaction')) || attr(form, 'action') || location.href),
+      action: absolute(/[^\t\n\f\r ]/.test(own('action')) ? own('action') : location.href),
       method: ['get', 'post', 'dialog'].includes(raw) ? raw : 'get',
-      target: submitter && attr(submitter, 'formtarget') !== null ? attr(submitter, 'formtarget') : targetOf(form),
+      target: targetOf(own('target')),
       submits: Boolean(submitter),
     };
   };
   // On links and buttons Enter is a click on that element.
   const enterClicks = el => (tag(el) === 'input' ? ['submit', 'image', 'button', 'reset'].includes(typeOf(el)) : !editable(el));
-  // Enter in any other input submits its form the way the browser does: through the first submit button.
+  // Enter in any other input submits its form the way the browser does: through the first submit button
+  // that belongs to it. form="…" can put that button anywhere, and another form's button in this one.
   const implicitSubmit = el => {
     const form = tag(el) === 'input' && !enterClicks(el) ? el.form : null;
     if (!form) return null;
-    const submitter = [...invoke(form, E, 'querySelectorAll', 'button,input')].find(item => submitterOf(item) === item) ?? null;
+    const submitter = [...invoke(document, D, 'querySelectorAll', 'button,input')].find(item => item.form === form && submitterOf(item) === item) ?? null;
     return { form, submitter };
   };
   const optionsOf = el => [...el.options].map(option => clean(option.label || option.text, 80));
@@ -113,10 +131,10 @@ export function driveDocument(method, params, scope, origin) {
   const describe = (el, action) => {
     const t = tag(el);
     const info = { tag: t, role: attr(el, 'role') || '', type: ['input', 'button'].includes(t) ? typeOf(el) : '', name: attr(el, 'name') || '', text: clean(ownText(el), 160), ariaLabel: clean(attr(el, 'aria-label')), title: clean(attr(el, 'title')), label: clean(editable(el) ? el.labels?.[0]?.innerText : ''), placeholder: clean(attr(el, 'placeholder')) };
-    const link = near(el, 'a[href],area[href]');
+    const link = linkOf(el);
     if (link) {
-      info.href = absolute(attr(link, 'href'));
-      info.target = targetOf(link);
+      info.href = absolute(hrefOf(link));
+      info.target = targetOf(attr(link, 'target'));
       if (attr(link, 'download') !== null) info.download = true;
     }
     const submitter = submitterOf(el);
@@ -198,28 +216,47 @@ export function driveDocument(method, params, scope, origin) {
     const { found } = survey();
     return found.length !== state.seen.length || found.some(({ el, name }, index) => el !== state.seen[index].el || name !== state.seen[index].name || fingerprint(el) !== state.seen[index].print);
   }
+  // Page code runs in every event below, and an alert there stops this script until somebody closes it.
+  // So each further step checks the time again, and a click also that it still leads where it was allowed to.
+  const inTime = () => Date.now() <= params.deadline;
+  const goOn = () => { if (!inTime()) fail('The page held the action up, so it was stopped partway and may have had an effect. Observe again'); };
+  const leadsTo = el => { const { href, target, download, form } = describe(el, params); return JSON.stringify([href, target, download, form]); };
+  const sameTarget = (el, allowed) => { if (leadsTo(el) !== allowed) fail('The page changed where this leads during the action, so it was not followed. Observe again'); };
   // Menus and other widgets open on pointer or mouse events, not on click.
   function press(el) {
+    const allowed = leadsTo(el);
     const rect = el.getBoundingClientRect();
     const at = { bubbles: true, cancelable: true, composed: true, view: globalThis, button: 0, clientX: rect.left + rect.width / 2, clientY: rect.top + rect.height / 2 };
     const pointer = { ...at, pointerId: 1, pointerType: 'mouse', isPrimary: true };
     el.dispatchEvent(new PointerEvent('pointerdown', { ...pointer, buttons: 1 }));
-    if (el.dispatchEvent(new MouseEvent('mousedown', { ...at, buttons: 1 }))) el.focus?.({ preventScroll: true });
+    goOn();
+    const focus = el.dispatchEvent(new MouseEvent('mousedown', { ...at, buttons: 1 }));
+    goOn();
+    if (focus) el.focus?.({ preventScroll: true });
+    goOn();
     el.dispatchEvent(new PointerEvent('pointerup', pointer));
+    goOn();
     el.dispatchEvent(new MouseEvent('mouseup', at));
-    if (el.isConnected) el.click();
+    if (!el.isConnected) return;
+    sameTarget(el, allowed);
+    goOn();
+    el.click();
   }
   function key(el, value) {
+    const allowed = leadsTo(el);
     el.focus?.({ preventScroll: true });
+    goOn();
     const init = { key: value, code: value, keyCode: KEYS[value], which: KEYS[value], bubbles: true, cancelable: true, composed: true };
-    const implicit = value === 'Enter' ? implicitSubmit(el) : null;
     const proceed = el.dispatchEvent(new KeyboardEvent('keydown', init));
     if (proceed && el.isConnected && value === 'Enter') {
+      sameTarget(el, allowed);
+      const implicit = implicitSubmit(el);
+      goOn();
       if (implicit?.submitter) implicit.submitter.click();
       else if (implicit) invoke(implicit.form, HTMLFormElement.prototype, 'requestSubmit');
       else if (enterClicks(el)) el.click();
     }
-    el.dispatchEvent(new KeyboardEvent('keyup', init));
+    if (inTime()) el.dispatchEvent(new KeyboardEvent('keyup', init));
   }
   function run() {
     if (location.origin !== origin) fail('Origin changed; share this tab again', false);
@@ -234,14 +271,14 @@ export function driveDocument(method, params, scope, origin) {
     if (!state.snapshot || params.snapshot !== state.snapshot) fail('Stale snapshot; observe again');
     // Chrome runs this script only once a busy page or an open dialog lets it, so the time is checked
     // here, last thing before acting. Without a deadline nothing runs.
-    const inTime = () => { if (!(Date.now() <= params.deadline)) fail('The page answered too late; no action executed. Observe again'); };
+    const begin = () => { if (!inTime()) fail('The page answered too late; no action executed. Observe again'); };
     const unchanged = () => { if (changed(state)) fail('The page changed since it was observed; observe again'); };
     const entry = state.nodes.get(params.element);
     if (method === 'act') { state.snapshot = null; state.nodes.clear(); }
     if (params.action === 'scroll') {
       unchanged();
       if (method === 'check') return { element: null };
-      inTime();
+      begin();
       scrollBy({ top: (params.direction === 'down' ? 1 : -1) * Math.round(innerHeight * 0.75), behavior: 'instant' });
       return { performed: true, requiresObservation: true };
     }
@@ -260,18 +297,20 @@ export function driveDocument(method, params, scope, origin) {
       if (!optionsOf(el).includes(params.option)) fail('No such option; use one of the listed options');
     } else fail('Unsupported action');
     if (method === 'check') return { element: info };
-    inTime();
+    begin();
     el.scrollIntoView?.({ block: 'nearest', behavior: 'instant' });
     if (params.action === 'click') press(el);
     else if (params.action === 'press') key(el, params.key);
     else if (params.action === 'select') {
       member(HTMLSelectElement.prototype, 'selectedIndex').set.call(el, optionsOf(el).indexOf(params.option));
       el.dispatchEvent(new Event('input', { bubbles: true }));
+      goOn();
       el.dispatchEvent(new Event('change', { bubbles: true }));
     } else {
       member(tag(el) === 'textarea' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype, 'value').set.call(el, params.text);
       state.typed.set(el, params.text);
       el.dispatchEvent(new Event('input', { bubbles: true }));
+      goOn();
       el.dispatchEvent(new Event('change', { bubbles: true }));
     }
     return { performed: true, requiresObservation: true };

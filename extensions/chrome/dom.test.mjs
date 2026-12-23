@@ -25,6 +25,7 @@ class Node {}
 Object.defineProperties(Node.prototype, {
   baseURI: { get() { return page.base; } },
   parentElement: { get() { return this.parent; } },
+  parentNode: { get() { return this.parent ?? this.root ?? null; } },
   childNodes: { get() { return this.innerText ? [{ nodeType: 3, data: this.innerText }] : []; } },
 });
 class Element extends Node {
@@ -34,11 +35,12 @@ class Element extends Node {
   }
   get tagName() { return this.tag.toUpperCase(); }
   getAttribute(name) { return Object.hasOwn(this.attrs, name) ? String(this.attrs[name]) : null; }
+  getAttributeNS(_, name) { return this.xlink?.[name] ?? null; }
   matches(selector) { return selector.split(',').some(part => matchOne(this, part.trim())); }
   closest(selector) { for (let node = this; node; node = node.parent) if (node.matches(selector)) return node; return null; }
   getBoundingClientRect() { return this.rect; }
   click() { this.clicks++; }
-  dispatchEvent(event) { this.events.push(event.type); return !this.refuse?.includes(event.type); }
+  dispatchEvent(event) { this.events.push(event.type); this.on?.[event.type]?.(); return !this.refuse?.includes(event.type); }
 }
 class Document extends Node {
   get title() { return page.title; }
@@ -289,6 +291,122 @@ test('a value that changed in another field is noticed', () => {
   amount.value = '9999';
   rejected(drive('act', { action: 'scroll', snapshot, direction: 'down' }), /page changed/);
   assert.deepEqual([pay.clicks, page.scrolls], [0, []]);
+});
+test('Enter in a field presses the first submit button of its own form, wherever it stands', () => {
+  const press = (method = 'act') => {
+    const seen = drive('observe');
+    return drive(method, { action: 'press', snapshot: seen.snapshot, element: seen.elements.find(item => item.name === 'Name').element, key: 'Enter' });
+  };
+  for (const other of ['/delete', 'https://evil.com/']) {
+    const form = new HTMLFormElement('form', { action: '/edit' });
+    const remove = new HTMLFormElement('form', { action: other });
+    const field = inside(form, input('text', { 'aria-label': 'Name' }, { form }));
+    const foreign = inside(form, button('Delete user', { form: 'del' }, { form: remove }));
+    const save = inside(form, button('Save', {}, { form }));
+    setup([field, foreign, save, form, remove]);
+    assert.equal(press('check').element.form.action, ORIGIN + '/edit');
+    assert.equal(press().performed, true);
+    assert.deepEqual([foreign.clicks, save.clicks], [0, 1]);
+    setup([field, foreign, form, remove]);
+    assert.equal(press().performed, true);
+    assert.deepEqual([foreign.clicks, form.submitted], [0, 1]);
+    // The other way round: a button outside the form's markup that belongs to it.
+    const outside = button('Publish', { form: 'edit', formaction: '/publish' }, { form });
+    setup([outside, field, save, form]);
+    assert.equal(press('check').element.form.action, ORIGIN + '/publish');
+    assert.equal(press().performed, true);
+    assert.deepEqual([outside.clicks, save.clicks], [1, 1]);
+  }
+});
+test('empty form and target attributes mean what they mean to the browser', () => {
+  const form = attrs => el('form', attrs);
+  const send = (attrs, owner) => button('Go', attrs, { form: owner });
+  const blank = el('base', { target: '_blank' });
+  for (const [nodes, pattern] of [
+    // An empty formmethod is GET, so this button doesn't just close a dialog: it opens the other site.
+    [[send({ formmethod: '' }, form({ action: 'https://evil.com/', method: 'dialog' }))], /another origin/],
+    [[el('a', { href: '/x', target: '' }), blank], /leaves/],
+    [[send({}, form({ action: '/x', target: '' })), blank], /another window/],
+    [[send({ formtarget: '' }, form({ action: '/x' })), blank], /another window/],
+  ]) {
+    setup(nodes);
+    rejected(click(drive('observe').snapshot), pattern);
+    assert.equal(nodes[0].clicks, 0);
+  }
+  setup([send({ formaction: '' }, form({ action: '/edit' }))]);
+  assert.equal(click(drive('observe').snapshot, '1', 'check').element.form.action, ORIGIN + '/page');
+});
+test('links, buttons and labels around an element count inside web components and SVG too', t => {
+  const span = () => el('span', { role: 'button' }, { innerText: 'Go' });
+  const evil = 'https://evil.com/';
+  const roots = new Map();
+  globalThis.chrome = { dom: { openOrClosedShadowRoot: host => roots.get(host) ?? null } };
+  t.after(() => { delete globalThis.chrome; });
+  const refuse = (node, nodes, pattern) => {
+    setup(nodes);
+    rejected(click(drive('observe').snapshot), pattern);
+    assert.equal(node.clicks, 0);
+  };
+  for (const [around, pattern] of [
+    [el('a', { href: evil }), /leaves/],
+    [button('', {}, { form: el('form', { action: evil }) }), /another origin/],
+    [el('label'), /labels/],
+  ]) {
+    const host = el('x-card');
+    const node = inside(host, span());
+    const slot = inside(around, el('slot', {}, { assignedNodes: () => [node] }));
+    roots.set(host, { querySelectorAll: () => [slot] });
+    refuse(node, [host, node], pattern);
+  }
+  // From inside a component's own markup on to what the component stands in.
+  const host = inside(el('a', { href: evil }), el('x-card'));
+  const node = inside(host, span());
+  roots.set(host, { querySelectorAll: () => [el('slot', {}, { root: { nodeType: 11, host }, assignedNodes: () => [node] })] });
+  refuse(node, [host, node], /leaves/);
+  const drawn = inside(el('a', {}, { xlink: { href: evil } }), span());
+  refuse(drawn, [drawn], /leaves/);
+  // An <a> without an address is no link: the one around it is.
+  const nested = inside(inside(el('a', { href: evil }), el('a')), span());
+  refuse(nested, [nested], /leaves/);
+});
+test('an action the page holds up stops there: nothing more is sent after its time', t => {
+  const now = Date.now;
+  t.after(() => { Date.now = now; });
+  const pay = () => button('Pay', { type: 'button' });
+  const size = () => el('select', {}, { options: [{ label: 'S' }, { label: 'L' }], selectedIndex: 0 });
+  for (const [make, params, steps] of [
+    [pay, { action: 'click' }, ['pointerdown', 'mousedown', 'focus', 'pointerup', 'mouseup']],
+    [pay, { action: 'press', key: 'Enter' }, ['focus', 'keydown']],
+    [() => input('text', { name: 'query' }), { action: 'fill', text: 'x' }, ['input']],
+    [size, { action: 'select', option: 'L' }, ['input']],
+  ]) for (const step of steps) {
+    Date.now = now;
+    const [node] = setup([make()]);
+    const deadline = now() + 2000;
+    // An alert, say: the script waits in this event until somebody closes it.
+    node.on = { [step]: () => { Date.now = () => deadline + 1; } };
+    node.focus = () => { node.events.push('focus'); node.on.focus?.(); };
+    rejected(drive('act', { ...params, snapshot: drive('observe').snapshot, element: '1', deadline }), /partway/);
+    assert.deepEqual([node.clicks, node.events], [0, steps.slice(0, steps.indexOf(step) + 1)], params.action + ' ' + step);
+  }
+});
+test('a link or form that the page points elsewhere during the action is not followed', () => {
+  const evil = 'https://evil.com/';
+  const [link] = setup([el('a', { href: '/next' })]);
+  link.on = { mousedown: () => { link.attrs.href = evil; } };
+  rejected(click(drive('observe').snapshot), /leads/);
+  const form = new HTMLFormElement('form', { action: '/edit' });
+  const field = inside(form, input('text', { 'aria-label': 'Name' }, { form }));
+  const save = inside(form, button('Save', {}, { form }));
+  setup([field, save, form]);
+  field.on = { keydown: () => { form.attrs.action = evil; } };
+  rejected(drive('act', { action: 'press', snapshot: drive('observe').snapshot, element: '1', key: 'Enter' }), /leads/);
+  assert.equal(link.clicks + save.clicks, 0);
+  // Anything else may change: a menu button that opens on mousedown is still clicked.
+  const [menu] = setup([button('Menu', { type: 'button', 'aria-expanded': 'false' })]);
+  menu.on = { mousedown: () => { menu.attrs['aria-expanded'] = 'true'; menu.innerText = 'Close'; } };
+  assert.equal(click(drive('observe').snapshot).performed, true);
+  assert.equal(menu.clicks, 1);
 });
 test('scroll moves by 75% of the viewport with the requested sign', () => {
   setup([el('p', {}, { innerText: 'Body' })]);
