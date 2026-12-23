@@ -229,7 +229,6 @@ async fn start_message_and_stop_are_pending_until_the_click_too() {
             // Stored on another thread, which can be later than Root's note.
             wait("message in the transcript", || f.prompts(&idle).len() > 1).await;
             assert_eq!(f.prompts(&idle), with_roots);
-            assert_eq!(f.sent(&idle), with_roots, "and only once");
             assert!(!f.core.agents.is_running(&busy));
         }
     }
@@ -237,6 +236,7 @@ async fn start_message_and_stop_are_pending_until_the_click_too() {
     let out = f.root(&format!("Stop {}", f.name(&busy)), json!([["stop_chat", {"chatId": busy}]])).await;
     assert_eq!(out[0]["error"], true);
     assert!(out[0]["text"].as_str().unwrap().contains("nothing to stop"), "{}", out[0]);
+    assert_eq!(f.sent(&idle), with_roots, "one click, one message, also a Root turn later");
     f.core.shutdown();
 }
 
