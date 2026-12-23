@@ -108,6 +108,9 @@ These are served by Phantom exactly as for the desktop (`cloud/workspace.rs`,
   related tasks hang under their source again through the task's
   `parentTaskId`; Phantom does not record child vs. sibling, so a sibling of a
   root comes back as a child.
+- **Root**: one chat above all Cloud tasks, stored and run by the cloud API; the browser
+  reads it and sends the user's words and clicks (`docs/ROOT-CLOUD.md`). Shown only when
+  capabilities report `features.root: true`.
 - **Plan status**: Settings → Cloud shows the plan Phantom advertises in
   capabilities (`CloudPlan`), and the plan cards when a plan is required.
   "Choose plan" opens `suneiro.com/pricing?plan=…&source=web`.

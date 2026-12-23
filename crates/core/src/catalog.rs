@@ -106,7 +106,8 @@ pub async fn discover(def: &AgentDef) -> Result<Catalog> {
     let dir = std::env::temp_dir().join("suneiro-catalog");
     std::fs::create_dir_all(&dir)?;
     let dir: PathBuf = dir.canonicalize().unwrap_or(dir);
-    let (conn, _rx) = AcpConnection::spawn(&def.command, &def.args, &dir)?;
+    let account = if def.id == "claude" { crate::accounts::one_off_env() } else { Default::default() };
+    let (conn, _rx) = AcpConnection::spawn_as(&def.command, &def.args, &dir, &account)?;
     let result = tokio::time::timeout(Duration::from_secs(90), async {
         conn.request(
             "initialize",

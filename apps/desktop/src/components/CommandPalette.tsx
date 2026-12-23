@@ -1,11 +1,12 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import clsx from "clsx";
-import { ArrowDownToLine, ArrowRight, ChartColumn, FolderPlus, GitBranch, House, Keyboard, ListChecks, Plus, Search, Settings as SettingsIcon } from "lucide-react";
+import { ArrowDownToLine, ArrowRight, ChartColumn, FolderPlus, GitBranch, House, Keyboard, ListChecks, Network, Plus, Search, Settings as SettingsIcon } from "lucide-react";
 import { actions, useStore } from "../lib/store";
 import { AgentIcon, effortName, findModel, modelName } from "../lib/models";
 import { pickRepo } from "../App";
 import { IS_WEB } from "../lib/platform";
+import { ROOT_ID } from "../lib/root";
 
 type Command = { id: string; label: string; hint?: string; icon: React.ReactNode; group: string; run: () => void };
 
@@ -85,8 +86,9 @@ export function CommandPalette({ onClose, onShortcuts }: { onClose: () => void; 
         run: () => actions.openNewFrom(r.id),
       });
     }
-    const native = ["insights", "add-repo"];
+    const native = ["insights", "add-repo", ...(useStore.getState().sessions[ROOT_ID] ? [] : ["root"])];
     out.push(...[
+      { id: "root", label: "Root: ask about all chats", hint: "⌘0", icon: <Network size={13} />, group: "Go to", run: () => actions.openRoot() },
       { id: "home", label: "Home: all workspaces", icon: <House size={13} />, group: "Go to", run: () => actions.openHome() },
       { id: "insights", label: "Insights: cost and usage", icon: <ChartColumn size={13} />, group: "Go to", run: () => actions.openInsights() },
       { id: "settings", label: "Settings", hint: "⌘,", icon: <SettingsIcon size={13} />, group: "Go to", run: () => actions.openSettings(true) },

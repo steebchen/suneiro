@@ -1,6 +1,7 @@
 import { create } from "zustand";
 import { api, type ChangedFile, type AgentDef, type AgentStatus, type Catalog, type LoadoutEntry, type PrStatus, type Settings, type Usage, type UpdateStatus, type ConfigOption, type CoreEvent, type PermissionOption, type Repo, type Session, type Workspace, type SessionCapabilities, type ConductorScan } from "./api";
 import { applyEvents, emptyTranscript, type Transcript } from "./transcript";
+import { handleAccountEvents, loadAccounts } from "./accounts";
 import { handleSupervisionEvents, loadInbox } from "./supervision";
 import { notifyOnce } from "./notifications";
 import type { CloudAccount, TaskLocation } from "./api";
@@ -10,6 +11,7 @@ import { acknowledgeRecoverySend, foldRecoveryMetadata, parseRecoveryMetadata, p
 import { IS_WEB, platform } from "./platform";
 import { usePlanStore } from "./plans";
 import { useRepoAccess } from "./taskLocation";
+import { ROOT_ID } from "./root";
 
 let cloudCatalogGeneration = 0;
 
@@ -124,7 +126,9 @@ type State = {
   attachments: Record<string, string[]>;
   settings: Settings | null;
   agentStatus: AgentStatus[] | null;
-  page: "workspace" | "settings" | "home" | "insights";
+  page: "workspace" | "settings" | "home" | "insights" | "root";
+  /** notes to Root waiting until the user writes to it */
+  rootHeld: number;
   /** latest PR per workspace; missing = not fetched yet, null = no PR */
   prs: Record<string, PrStatus | null>;
   /** models/efforts per agent, discovered from the agents themselves */
@@ -170,6 +174,7 @@ export const useStore = create<State>(() => ({
   settings: null,
   agentStatus: null,
   page: "workspace",
+  rootHeld: 0,
   prs: {},
   catalogs: {},
   recents: [],
@@ -218,6 +223,7 @@ function handleEvents(events: CoreEvent[]) {
       pending.push(e); historyLive.set(e.sessionId, pending);
     }
   }
+  handleAccountEvents(events);
   handleSupervisionEvents(events);
   const s = get();
   const attention: Attention[] = [];
@@ -237,6 +243,16 @@ function handleEvents(events: CoreEvent[]) {
       if (!e.account.connected || before?.subject !== e.account.subject || before?.endpoint !== e.account.endpoint) {
         usePlanStore.getState().reset();
         useRepoAccess.getState().reset();
+        if (IS_WEB && sessions[ROOT_ID]) {
+          // Root belongs to the account too.
+          const { [ROOT_ID]: _, ...others } = sessions;
+          sessions = others;
+          delete views[ROOT_ID];
+          viewsChanged = true;
+          historyLive.delete(ROOT_ID);
+          cloudHighwater.delete(ROOT_ID);
+          if (get().page === "root") set({ page: "home" });
+        }
       }
       if (e.account.connected) void actions.loadCloudCatalogs();
       continue;
@@ -291,6 +307,10 @@ function handleEvents(events: CoreEvent[]) {
       continue;
     }
     if (e.type === "inboxResolved" || e.type === "repoControlsChanged") continue;
+    if (e.type === "rootStatus") {
+      set({ rootHeld: e.held });
+      continue;
+    }
 
     if (e.type === "workspaceAdded") {
       set({ workspaces: [e.workspace, ...get().workspaces.filter((w) => w.id !== e.workspace.id)] });
@@ -327,11 +347,17 @@ function handleEvents(events: CoreEvent[]) {
     if (e.type === "workspaceStatus") {
       if (changesTick === s.changesTick) changesTick = { ...changesTick };
       changesTick[e.workspaceId] = (changesTick[e.workspaceId] ?? 0) + 1;
-      if (e.status !== "dirty") {
+      if (e.status === "archived") {
+        // Cleared by Root or on another device.
+        const { workspaces, selectedWorkspace } = get();
+        const left = workspaces.filter((w) => w.id !== e.workspaceId);
+        set({ workspaces: left, selectedWorkspace: selectedWorkspace === e.workspaceId ? (left[0]?.id ?? null) : selectedWorkspace });
+      } else if (e.status !== "dirty") {
         set({ workspaces: get().workspaces.map((w) => (w.id === e.workspaceId ? { ...w, status: e.status } : w)) });
       }
       continue;
     }
+    if (e.type === "accounts" || e.type === "sessionAccount") continue; // handleAccountEvents
     let list = bySession.get(e.sessionId);
     if (!list) bySession.set(e.sessionId, (list = []));
     list.push(e);
@@ -437,6 +463,10 @@ type Attention = { sessionId: string; kind: "done" | "input"; notificationId: st
 /** Bold the workspace in the sidebar and post a macOS notification. */
 function notifyAttention(a: Attention) {
   const s = get();
+  if (a.sessionId === ROOT_ID) {
+    if (a.kind === "done") void notifyOnce(a.notificationId, "Root", "Has an update for you");
+    return;
+  }
   const ws = s.workspaces.find((w) => (s.sessions[w.id] ?? []).some((x) => x.id === a.sessionId));
   if (!ws) return;
   if (!ws.unread) void actions.markUnread(ws.id, true);
@@ -447,6 +477,7 @@ function notifyAttention(a: Attention) {
 
 function isVisible(sessionId: string) {
   const s = get();
+  if (sessionId === ROOT_ID || s.page === "root") return sessionId === ROOT_ID && s.page === "root" && document.hasFocus();
   const ws = s.selectedWorkspace;
   return !!ws && s.selectedSession[ws] === sessionId && document.hasFocus();
 }
@@ -531,8 +562,19 @@ export const actions = {
       if (IS_WEB) {
         const repos = await api.listRepos().catch(() => null);
         if (repos && generation === cloudCatalogGeneration) set({ repos: [...get().repos.filter((r) => !repos.some((x) => x.id === r.id)), ...repos] });
+        void actions.loadCloudRoot();
       }
     }
+  },
+
+  /** Web: Root lives in Suneiro Cloud and exists only where the deployment has it. */
+  async loadCloudRoot() {
+    if (get().sessions[ROOT_ID]) return;
+    const subject = get().cloudAccount?.subject;
+    const root = await api.rootChat().catch(() => null);
+    if (!root || get().sessions[ROOT_ID] || get().cloudAccount?.subject !== subject) return;
+    set({ sessions: { ...get().sessions, [ROOT_ID]: [root.session] }, views: { ...get().views, [ROOT_ID]: newView(false) } });
+    await actions.reconnectCloud(ROOT_ID);
   },
 
   async refreshCloudAccount() {
@@ -543,17 +585,20 @@ export const actions = {
 
   async init() {
     await api.subscribe(handleEvents);
-    const [agents, repos, workspaces, settings, prs, catalogs] = await Promise.all([
+    const [agents, repos, workspaces, settings, prs, catalogs, root] = await Promise.all([
       api.listAgents(),
       api.listRepos(),
       api.listWorkspaces(),
       api.getSettings(),
       api.cachedPrs().catch(() => ({})),
       api.modelCatalogs().catch(() => ({})),
+      // On the web Root comes with the cloud account (loadCloudRoot).
+      IS_WEB ? null : api.rootChat().catch(() => null),
     ]);
     applyTheme(settings.theme);
     if (!IS_WEB) {
-      void actions.detectAgents().then(() => actions.ensureCatalogs());
+      // The model list is read with the first signed-in account.
+      void Promise.all([actions.detectAgents(), loadAccounts().catch(() => {})]).then(() => actions.ensureCatalogs());
       void actions.loadRecents();
       void actions.loadConductor();
       void actions.loadUsage();
@@ -570,9 +615,34 @@ export const actions = {
     const views: Record<string, SessionView> = {};
     for (const l of lists) for (const x of l) views[x.id] = newView(false);
     workspaces.forEach((w, i) => scheduleDiffStats(w.id, 500 + i * 150));
-    set({ ready: true, prs: prs ?? {}, catalogs: catalogs ?? {}, settings, agents, repos, workspaces, sessions, selectedSession, views, selectedWorkspace: workspaces[0]?.id ?? null });
+    if (root) {
+      sessions[ROOT_ID] = [root.session];
+      views[ROOT_ID] = newView(false);
+    }
+    set({ ready: true, rootHeld: root?.held ?? 0, prs: prs ?? {}, catalogs: catalogs ?? {}, settings, agents, repos, workspaces, sessions, selectedSession, views, selectedWorkspace: workspaces[0]?.id ?? null });
     handleEvents(startupEvents.splice(0));
     void actions.refreshCloudAccount().then((account) => { if (account?.connected) void guard(api.cloudRefresh()); });
+  },
+
+  openRoot() {
+    if (!get().sessions[ROOT_ID]) { toast("Root could not be opened. Restart Suneiro and try again."); return; }
+    set({ page: "root" });
+    actions.selectSession(ROOT_ID, ROOT_ID);
+  },
+
+  /** Open one chat of a workspace (from Root's links). */
+  async openChat(workspaceId: string, sessionId: string) {
+    if (IS_WEB) {
+      const found = await guard(api.findTask(workspaceId));
+      if (found === undefined) return;
+      if (found) ({ workspaceId, sessionId } = found);
+    }
+    if (!get().workspaces.some((w) => w.id === workspaceId)) {
+      toast("This chat is archived. Restore it from Home to open it.", "info");
+      return;
+    }
+    actions.selectWorkspace(workspaceId);
+    if (get().sessions[workspaceId]?.some((x) => x.id === sessionId)) actions.selectSession(workspaceId, sessionId);
   },
 
   async refreshDiffStats(workspaceId: string) {

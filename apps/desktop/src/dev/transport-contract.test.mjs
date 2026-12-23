@@ -47,6 +47,8 @@ test("the web cloud subset uses the desktop command names and argument shapes", 
   // The one deliberate exception: the private-repository picker reads the cloud's ref lookup
   // (full SHAs, whether the list was cut short). The desktop lists refs with git instead.
   const webOnly = new Set(["private_repository_refs"]);
+  // Root's links carry cloud task ids, which the web app has to look up.
+  webOnly.add("find_task");
   for (const command of Object.keys(t.handlers)) {
     if (!webOnly.has(command)) assert.ok(desktop.has(command), `${command} is a Tauri command`);
     assert.ok(apiSource.includes(`"${command}"`), `${command} is called from api.ts`);

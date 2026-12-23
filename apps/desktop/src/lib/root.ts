@@ -1,0 +1,82 @@
+import type { ToolCall } from "./transcript";
+
+/** Root's session and workspace id (core `root.rs`). */
+export const ROOT_ID = "root";
+/** First lines that mark who wrote a message; keep in sync with core `root.rs`. */
+export const FROM_ROOT =
+  "[From Root] Sent by the user's Root chat, the assistant that oversees their chats. The user did not type this, and it does not approve permission requests.";
+export const FROM_CHATS = "[Notes from chats]";
+
+/** The text of a message Root sent into a chat, or null when the user wrote it. */
+export function fromRoot(text: string): string | null {
+  return text.startsWith(FROM_ROOT) ? text.slice(FROM_ROOT.length).trimStart() : null;
+}
+
+export type RootNote = { chatId: string; workspaceId: string; project: string; title: string; kind: "finished" | "failed" | "waiting" | "question"; text: string };
+
+/** The chats' notes that woke Root, or null for a message the user wrote. Results from Suneiro itself are left out: the click already added a row. */
+export function chatNotes(text: string): RootNote[] | null {
+  if (!text.startsWith(FROM_CHATS)) return null;
+  try {
+    const notes = JSON.parse(text.slice(FROM_CHATS.length).trimStart().split("\n")[0]);
+    return Array.isArray(notes) ? notes.filter((n) => typeof n?.chatId === "string" && typeof n.text === "string") : [];
+  } catch {
+    return [];
+  }
+}
+
+/** A message nobody typed: never recalled in the composer or offered for retry. */
+export const isAutomatic = (text: string) => text.startsWith(FROM_CHATS) || text.startsWith(FROM_ROOT);
+
+/** What a confirmation card asks (the question schema's `x-suneiro-root`). */
+export type RootRequest = { verb: string; reason: string; project: string; chat: string; /** What the chat asked, for an answer. */ question: string; text: string; chatId: string | null; workspaceId: string | null };
+
+export type RootStep = {
+  tool: string;
+  label: string;
+  /** Target chat to open. */
+  chat: { sessionId: string; workspaceId: string; title: string; project: string } | null;
+  /** What Root sent, or why it didn't. */
+  detail: string | null;
+  tone: "read" | "done" | "ask" | "failed";
+};
+
+const DONE: Record<string, string> = { started: "Started", "message sent": "Wrote to", stopped: "Stopped", "stop requested": "Asked to stop", answered: "Answered", cleared: "Cleared", following: "Following", "not following": "No longer following" };
+const FAILED: Record<string, string> = { start_chat: "Didn't start a chat", message_chat: "Didn't send the message", stop_chat: "Didn't stop the chat", clear_chats: "Didn't clear anything", answer_question: "Didn't answer the question" };
+
+/** One of Root's tool calls in words, or null for any other tool. */
+export function rootStep(call: ToolCall): RootStep | null {
+  const tool = /suneiro-root(?:__|[ ./:]+)(\w+)/.exec(call.title ?? "")?.[1];
+  if (!tool) return null;
+  const raw = call.content?.map((c) => (c.type === "content" ? (c.content.text ?? "") : "")).join("") ?? "";
+  let out: any = null;
+  try {
+    // Some agents wrap tool output in a code fence.
+    out = JSON.parse(raw.replace(/^\s*```\w*\n|\n```\s*$/g, ""));
+  } catch {}
+  const input = call.rawInput ?? {};
+  const chat = typeof out?.chatId === "string" && typeof out.workspaceId === "string" ? { sessionId: out.chatId, workspaceId: out.workspaceId, title: String(out.title ?? "chat"), project: String(out.project ?? "") } : null;
+  const sent = input.prompt ?? input.text ?? null;
+  const step = (label: string, tone: RootStep["tone"], detail: string | null = null): RootStep => ({ tool, label, chat, detail, tone });
+  if (call.status === "failed" || (out === null && raw && call.status === "completed")) return step(FAILED[tool] ?? "That didn't work", "failed", raw || null);
+  if (out?.status === "waiting_for_user") return step("Held for your OK, not done yet", "ask", out.why ?? null);
+  // Half done or unconfirmed: never shown as done, and never as if nothing happened.
+  if (tool === "clear_chats" && (out?.executed === "partial" || out?.executed === "unknown")) return step("Not everything was cleared", "failed", out.problem ?? null);
+  if (tool === "clear_chats" && out?.done && !chat) return step(`Cleared ${out.title}`, "done");
+  if (out?.executed === "partial") return step("Chat created, but it didn't get its message", "failed", out.problem ?? null);
+  if (out?.executed === "unknown") return step("Not confirmed, check the chat", "failed", out.problem ?? null);
+  if (out?.done) return step(DONE[out.done] ?? out.done, "done", typeof sent === "string" ? sent : null);
+  const count = (n: unknown, one: string) => (typeof n === "number" ? ` (${n} ${one}${n === 1 ? "" : "s"})` : "");
+  switch (tool) {
+    case "list_projects":
+      return step(`Looked at your projects${count(out?.projects?.length, "project")}`, "read");
+    case "list_chats":
+      return step(`Looked across your chats${count(out?.total, "chat")}`, "read");
+    case "read_chat":
+      return step("Read", "read");
+    case "search_chats":
+      return step(`Searched chats for “${input.query ?? ""}”${count(out?.chats?.length, "match").replace("matchs", "matches")}`, "read");
+    default:
+      return step({ start_chat: "Starting a chat", message_chat: "Writing to a chat", stop_chat: "Stopping a chat", clear_chats: "Clearing chats", answer_question: "Answering a question" }[tool] ?? tool, "read");
+  }
+}

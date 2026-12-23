@@ -140,19 +140,33 @@ CREATE TABLE IF NOT EXISTS settings (
 );
 "#;
 
-pub struct Store { pub(crate) conn: Mutex<Connection>, writer: mpsc::Sender<(String, Value)>, }
+enum Write {
+    Event(String, Value),
+    /// Answered once everything queued before it is stored.
+    Flush(mpsc::Sender<()>),
+}
+
+pub struct Store {
+    pub(crate) conn: Mutex<Connection>,
+    writer: mpsc::Sender<Write>,
+    pub(crate) root: crate::root::State,
+}
 
 impl Store {
     pub fn open(path: &Path) -> Result<Self> {
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir)?;
         }
-        let conn = Connection::open(path)?;
+        let mut conn = Connection::open(path)?;
+        // The event writer has its own connection. A transaction that reads first and then writes
+        // fails at once if the writer got in between; taking the write lock up front waits for it.
+        conn.set_transaction_behavior(rusqlite::TransactionBehavior::Immediate);
         conn.execute_batch(SCHEMA)?;
         conn.execute_batch(crate::supervision::SCHEMA)?;
+        conn.execute_batch(crate::root::SCHEMA)?;
         migrate(&conn)?;
         let writer = spawn_event_writer(Connection::open(path)?);
-        Ok(Self { conn: Mutex::new(conn), writer })
+        Ok(Self { conn: Mutex::new(conn), writer, root: Default::default() })
     }
 
     pub fn add_repo(&self, repo: &Repo) -> Result<()> {
@@ -174,7 +188,7 @@ impl Store {
 
     pub fn repos(&self) -> Result<Vec<Repo>> {
         let conn = self.conn.lock();
-        let mut stmt = conn.prepare("SELECT id, name, path, default_branch FROM repos ORDER BY position, name")?;
+        let mut stmt = conn.prepare("SELECT id, name, path, default_branch FROM repos WHERE id != 'root' ORDER BY position, name")?;
         let rows = stmt.query_map([], row_to_repo)?;
         Ok(rows.collect::<Result<_, _>>()?)
     }
@@ -191,6 +205,7 @@ impl Store {
     }
 
     pub fn remove_repo(&self, id: &str) -> Result<()> {
+        anyhow::ensure!(!crate::root::is_root(id), "the Root chat can't be removed");
         let mut conn = self.conn.lock();
         let tx = conn.transaction()?;
         let cloud_schema: bool = tx.query_row(
@@ -297,7 +312,7 @@ impl Store {
     pub fn workspaces(&self) -> Result<Vec<Workspace>> {
         let conn = self.conn.lock();
         let mut stmt = conn.prepare(
-            "SELECT id, repo_id, name, branch, base_branch, path, status, created_at, title, archived_at, unread FROM workspaces WHERE status != 'archived' ORDER BY created_at DESC",
+            "SELECT id, repo_id, name, branch, base_branch, path, status, created_at, title, archived_at, unread FROM workspaces WHERE status != 'archived' AND id != 'root' ORDER BY created_at DESC",
         )?;
         let rows = stmt.query_map([], row_to_workspace)?;
         Ok(rows.collect::<Result<_, _>>()?)
@@ -307,7 +322,7 @@ impl Store {
     pub fn all_workspaces(&self) -> Result<Vec<Workspace>> {
         let conn = self.conn.lock();
         let mut stmt = conn.prepare(
-            "SELECT id, repo_id, name, branch, base_branch, path, status, created_at, title, archived_at, unread FROM workspaces ORDER BY COALESCE(archived_at, created_at) DESC",
+            "SELECT id, repo_id, name, branch, base_branch, path, status, created_at, title, archived_at, unread FROM workspaces WHERE id != 'root' ORDER BY COALESCE(archived_at, created_at) DESC",
         )?;
         let rows = stmt.query_map([], row_to_workspace)?;
         Ok(rows.collect::<Result<_, _>>()?)
@@ -476,13 +491,43 @@ impl Store {
 
     /// Queue an event for persistence. Writes are batched on a background thread.
     pub fn append_event(&self, session_id: &str, event: Value) {
-        let _ = self.writer.send((session_id.to_string(), event));
+        let _ = self.writer.send(Write::Event(session_id.to_string(), event));
+    }
+
+    /// Wait until the events queued so far can be read back.
+    pub(crate) fn flush_events(&self) {
+        let (done, wait) = mpsc::channel();
+        if self.writer.send(Write::Flush(done)).is_ok() {
+            let _ = wait.recv_timeout(std::time::Duration::from_secs(5));
+        }
     }
 
     pub fn events(&self, session_id: &str) -> Result<Vec<Value>> {
+        self.query_events("SELECT data FROM events WHERE session_id = ?1 ORDER BY seq", &[&session_id])
+    }
+
+    /// The last `limit` events, oldest first.
+    pub fn recent_events(&self, session_id: &str, limit: usize) -> Result<Vec<Value>> {
+        self.query_events(
+            "SELECT data FROM (SELECT seq, data FROM events WHERE session_id = ?1 ORDER BY seq DESC LIMIT ?2) ORDER BY seq",
+            &[&session_id, &(limit as i64)],
+        )
+    }
+
+    /// Events whose stored JSON contains `text` (ASCII case-insensitive).
+    pub fn events_containing(&self, session_id: &str, text: &str) -> Result<Vec<Value>> {
+        let quoted = serde_json::to_string(text)?;
+        let pattern = quoted[1..quoted.len() - 1].replace('!', "!!").replace('%', "!%").replace('_', "!_");
+        self.query_events(
+            "SELECT data FROM events WHERE session_id = ?1 AND data LIKE ?2 ESCAPE '!' ORDER BY seq",
+            &[&session_id, &format!("%{pattern}%")],
+        )
+    }
+
+    fn query_events(&self, sql: &str, params: &[&dyn rusqlite::ToSql]) -> Result<Vec<Value>> {
         let conn = self.conn.lock();
-        let mut stmt = conn.prepare("SELECT data FROM events WHERE session_id = ?1 ORDER BY seq")?;
-        let rows = stmt.query_map([session_id], |r| r.get::<_, String>(0))?;
+        let mut stmt = conn.prepare(sql)?;
+        let rows = stmt.query_map(params, |r| r.get::<_, String>(0))?;
         let mut out = Vec::new();
         for row in rows {
             if let Ok(v) = serde_json::from_str(&row?) {
@@ -509,6 +554,10 @@ fn migrate(conn: &Connection) -> Result<()> {
     add_column("sessions", "effort", "TEXT")?;
     add_column("sessions", "parent_session_id", "TEXT REFERENCES sessions(id) ON DELETE SET NULL")?;
     conn.execute_batch("CREATE INDEX IF NOT EXISTS sessions_parent ON sessions(parent_session_id);")?;
+    // Only in data folders that the first, unreleased build of Root created.
+    if conn.prepare("SELECT 1 FROM pragma_table_info('root_counters') WHERE name = 'replies'")?.exists([])? {
+        conn.execute_batch("ALTER TABLE root_counters DROP COLUMN replies;")?;
+    }
     // 0 for repos added before ordering existed, which keeps them sorted by name.
     add_column("repos", "position", "INTEGER NOT NULL DEFAULT 0")?;
     // Workspaces imported from another tool (e.g. Conductor), keyed by the
@@ -528,30 +577,45 @@ fn migrate(conn: &Connection) -> Result<()> {
 
 /// Background writer: drains the queue, merges consecutive text chunks of the
 /// same message, and commits each batch in a single transaction.
-fn spawn_event_writer(mut conn: Connection) -> mpsc::Sender<(String, Value)> {
-    let (tx, rx) = mpsc::channel::<(String, Value)>();
+fn spawn_event_writer(mut conn: Connection) -> mpsc::Sender<Write> {
+    let (tx, rx) = mpsc::channel::<Write>();
     std::thread::Builder::new()
         .name("suneiro-event-writer".into())
         .spawn(move || {
             while let Ok(first) = rx.recv() {
                 std::thread::sleep(std::time::Duration::from_millis(50));
-                let mut batch = vec![first];
-                batch.extend(rx.try_iter());
-                let batch = coalesce_chunks(batch);
-                let Ok(tx) = conn.transaction() else { continue };
-                {
-                    let Ok(mut stmt) = tx.prepare_cached("INSERT INTO events (session_id, data) VALUES (?1, ?2)") else {
-                        continue;
-                    };
-                    for (sid, v) in &batch {
-                        let _ = stmt.execute(params![sid, v.to_string()]);
+                let (mut batch, mut flushed) = (Vec::new(), Vec::new());
+                for write in std::iter::once(first).chain(rx.try_iter()) {
+                    match write {
+                        Write::Event(session, event) => batch.push((session, event)),
+                        Write::Flush(done) => flushed.push(done),
                     }
                 }
-                let _ = tx.commit();
+                if let Err(e) = write_events(&mut conn, batch) {
+                    log::warn!("could not store chat events: {e:#}");
+                }
+                for done in flushed {
+                    let _ = done.send(());
+                }
             }
         })
         .expect("spawn event writer");
     tx
+}
+
+fn write_events(conn: &mut Connection, batch: Vec<(String, Value)>) -> Result<()> {
+    if batch.is_empty() {
+        return Ok(());
+    }
+    let tx = conn.transaction()?;
+    {
+        let mut stmt = tx.prepare_cached("INSERT INTO events (session_id, data) VALUES (?1, ?2)")?;
+        for (sid, v) in coalesce_chunks(batch) {
+            stmt.execute(params![sid, v.to_string()])?;
+        }
+    }
+    tx.commit()?;
+    Ok(())
 }
 
 fn chunk_key(v: &Value) -> Option<(&str, Option<&str>)> {
@@ -657,6 +721,74 @@ mod tests {
         let out = coalesce_chunks(vec![("s".into(), chunk("hel", "m1")), ("s".into(), chunk("lo", "m1")), ("s".into(), chunk("x", "m2"))]);
         assert_eq!(out.len(), 2);
         assert_eq!(out[0].1.pointer("/update/content/text").unwrap(), "hello");
+    }
+
+    /// Chats store their events on a second connection. Creating a chat must wait for it, not fail.
+    #[test]
+    fn a_chat_can_be_created_while_events_are_stored() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("db.sqlite");
+        let store = Store::open(&path).unwrap();
+        store
+            .conn
+            .lock()
+            .execute_batch(
+                "INSERT INTO repos (id, name, path, default_branch, created_at) VALUES ('r', 'r', '/r', 'main', 0);
+                 INSERT INTO workspaces (id, repo_id, name, branch, base_branch, path, status, created_at) VALUES ('w', 'r', 'w', 'b', 'main', '/w', 'ready', 0);",
+            )
+            .unwrap();
+        let stop = std::sync::atomic::AtomicBool::new(false);
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                let events = Connection::open(&path).unwrap();
+                while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                    events.execute("INSERT INTO events (session_id, data) VALUES ('busy', '{}')", []).unwrap();
+                }
+            });
+            let created: Result<Vec<()>> = (0..500)
+                .map(|i| {
+                    store.add_session(&Session {
+                        id: format!("s{i}"),
+                        workspace_id: "w".into(),
+                        agent_id: "claude".into(),
+                        acp_session_id: None,
+                        title: String::new(),
+                        created_at: i,
+                        model: None,
+                        effort: None,
+                        parent_session_id: None,
+                    })
+                })
+                .collect();
+            stop.store(true, std::sync::atomic::Ordering::Relaxed);
+            created.unwrap();
+        });
+    }
+
+    #[test]
+    fn events_that_cannot_be_stored_are_an_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("db.sqlite");
+        let store = Store::open(&path).unwrap();
+        let mut writer = Connection::open(&path).unwrap();
+        writer.busy_timeout(std::time::Duration::from_millis(20)).unwrap();
+        let batch = || vec![("s1".to_string(), json!({"type": "userMessage", "text": "hi"}))];
+        store.conn.lock().execute_batch("BEGIN IMMEDIATE").unwrap();
+        assert!(write_events(&mut writer, batch()).unwrap_err().to_string().contains("locked"));
+        store.conn.lock().execute_batch("COMMIT").unwrap();
+        write_events(&mut writer, batch()).unwrap();
+        assert_eq!(store.events("s1").unwrap().len(), 1);
+    }
+
+    #[test]
+    fn flushed_events_can_be_read_at_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(&dir.path().join("db.sqlite")).unwrap();
+        for i in 0..5 {
+            store.append_event("s1", json!({"type": "userMessage", "text": i}));
+            store.flush_events();
+            assert_eq!(store.events("s1").unwrap().len(), i + 1);
+        }
     }
 
     #[test]

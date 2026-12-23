@@ -115,6 +115,30 @@ export type Settings = {
   chatTabLayout: "horizontal" | "tree";
 };
 
+/** One plan limit as the provider reports it; `used` is null when it reports none. */
+export type Limit = { key: string; label: string; used: number | null; resetsAt: number | null; out: boolean };
+export type Limits = {
+  windows: Limit[];
+  checkedAt: number | null;
+  /** this login has no plan limits, e.g. an API key */
+  unavailable: boolean;
+  /** past the plan limit and using credits the user pays extra for */
+  paid: boolean;
+};
+
+/** One login of a subscription provider. Labels only, never a token. */
+export type Account = {
+  id: string;
+  email: string | null;
+  organization: string | null;
+  plan: string | null;
+  /** null until the CLI has been asked once */
+  signedIn: boolean | null;
+  /** false when the login is billed per use (an API key) */
+  subscription: boolean;
+  limits: Limits;
+};
+
 export type AgentStatus = {
   id: string;
   name: string;
@@ -185,6 +209,9 @@ export type CoreEvent = (| { type: "cloudRecoveryState"; sessionId: string; stat
   | { type: "cloudConnection"; sessionId: string; connected: boolean; error: string | null; taskId?: string }
   | { type: "cloudEvent"; sessionId: string; seq: number; event: CoreEvent }
   | { type: "cloudAccount"; account: CloudAccount }
+  | { type: "accounts"; provider: string; accounts: Account[] }
+  | { type: "sessionAccount"; sessionId: string; accountId: string }
+  | { type: "accountSwitched"; sessionId: string; from: string | null; to: string; limit: string | null; resetsAt: number | null; modelFrom: string | null; modelTo: string | null; ts: number }
   | { type: "workspaceAdded"; workspace: Workspace }
   | { type: "delegationChanged"; sessionId: string; task: DelegatedTask }
   | { type: "sessionUpdate"; sessionId: string; update: AcpUpdate }
@@ -221,6 +248,7 @@ export type CoreEvent = (| { type: "cloudRecoveryState"; sessionId: string; stat
   | { type: "workspaceBranch"; workspaceId: string; branch: string }
   | { type: "workspacePr"; workspaceId: string; pr: PrStatus | null }
   | { type: "scriptOutput"; workspaceId: string; data: string }
+  | { type: "rootStatus"; held: number }
   | { type: "inboxUpdated"; item: InboxItem }
   | { type: "inboxResolved"; id: string }
   | { type: "repoControlsChanged"; repoId: string; controls: RepoControls }) & { cloudSeq?: number };
@@ -293,6 +321,10 @@ export const api = {
   delegationCancel: (sessionId: string, taskId: string) => invoke<DelegatedTask>("delegation_cancel", { sessionId, taskId }),
   delegationFinish: (sessionId: string, taskId: string, report: string) => invoke<DelegatedTask>("delegation_finish", { sessionId, taskId, report }),
   listAgents: () => invoke<AgentDef[]>("list_agents"),
+  /** The user's one Root chat (created on first call) and how many notes wait for the user to write to it. */
+  rootChat: () => invoke<{ session: Session; held: number } | null>("root_chat"),
+  /** Web: the workspace and chat that show a cloud task, or null when it is archived or gone. */
+  findTask: (taskId: string) => invoke<{ workspaceId: string; sessionId: string } | null>("find_task", { taskId }),
   listRepos: () => invoke<Repo[]>("list_repos"),
   addRepo: (path: string) => invoke<Repo>("add_repo", { path }),
   recentProjects: () => invoke<{ path: string; name: string; lastUsed: number }[]>("recent_projects"),
@@ -385,6 +417,15 @@ export const api = {
   /** Stop waiting for work to finish before updating. */
   cancelUpdate: () => invoke<void>("cancel_update"),
   detectAgents: () => invoke<AgentStatus[]>("detect_agents"),
+  accounts: (provider: string) => invoke<Account[]>("accounts", { provider }),
+  /** Account each started chat uses, by session id. */
+  sessionAccounts: () => invoke<Record<string, string>>("session_accounts"),
+  refreshAccounts: (provider: string) => invoke<Account[]>("refresh_accounts", { provider }),
+  /** Command for the sign-in terminal; without `accountId` it adds an account. */
+  beginSignIn: (provider: string, accountId: string | null) => invoke<{ id: string; command: string }>("begin_sign_in", { provider, accountId }),
+  finishSignIn: (provider: string, accountId: string) => invoke<Account[]>("finish_sign_in", { provider, accountId }),
+  orderAccounts: (provider: string, accountIds: string[]) => invoke<Account[]>("order_accounts", { provider, accountIds }),
+  signOutAccount: (provider: string, accountId: string) => invoke<Account[]>("sign_out_account", { provider, accountId }),
   setupTerminalOpen: (terminalId: string, cols: number, rows: number, command: string, onData: (d: Uint8Array) => void, onExit: () => void) =>
     transport().stream("setup_terminal_open", { terminalId, cols, rows, command }, onData, onExit),
   openPath: (path: string, appName?: string) => invoke<void>("open_path", { path, appName: appName ?? null }),
