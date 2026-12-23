@@ -611,7 +611,7 @@ fn write_events(conn: &mut Connection, batch: Vec<(String, Value)>) -> Result<()
     {
         let mut stmt = tx.prepare_cached("INSERT INTO events (session_id, data) VALUES (?1, ?2)")?;
         for (sid, v) in coalesce_chunks(batch) {
-            let _ = stmt.execute(params![sid, v.to_string()]);
+            stmt.execute(params![sid, v.to_string()])?;
         }
     }
     tx.commit()?;
@@ -763,6 +763,21 @@ mod tests {
             stop.store(true, std::sync::atomic::Ordering::Relaxed);
             created.unwrap();
         });
+    }
+
+    #[test]
+    fn events_that_cannot_be_stored_are_an_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("db.sqlite");
+        let store = Store::open(&path).unwrap();
+        let mut writer = Connection::open(&path).unwrap();
+        writer.busy_timeout(std::time::Duration::from_millis(20)).unwrap();
+        let batch = || vec![("s1".to_string(), json!({"type": "userMessage", "text": "hi"}))];
+        store.conn.lock().execute_batch("BEGIN IMMEDIATE").unwrap();
+        assert!(write_events(&mut writer, batch()).unwrap_err().to_string().contains("locked"));
+        store.conn.lock().execute_batch("COMMIT").unwrap();
+        write_events(&mut writer, batch()).unwrap();
+        assert_eq!(store.events("s1").unwrap().len(), 1);
     }
 
     #[test]
