@@ -22,7 +22,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: update-test-82e536d9ed1d9f71cd9b3a6eab00978f6225ad42-${{ inputs.way || 'before-tag' }}
+  group: update-test-1607322d42617f59e4f9a5f5fa0b3658b41bdb19-${{ inputs.way || 'before-tag' }}
   cancel-in-progress: false
 
 jobs:
@@ -30,7 +30,7 @@ jobs:
     runs-on: macos-latest
     timeout-minutes: 45
     env:
-      HEAD_SHA: 82e536d9ed1d9f71cd9b3a6eab00978f6225ad42
+      HEAD_SHA: 1607322d42617f59e4f9a5f5fa0b3658b41bdb19
       WAY: ${{ inputs.way || 'before-tag' }}
     steps:
       - uses: actions/checkout@v4
@@ -39,7 +39,7 @@ jobs:
           persist-credentials: false
       - uses: actions/checkout@v4
         with:
-          ref: 82e536d9ed1d9f71cd9b3a6eab00978f6225ad42
+          ref: 1607322d42617f59e4f9a5f5fa0b3658b41bdb19
           path: app
           fetch-depth: 0
           persist-credentials: false
