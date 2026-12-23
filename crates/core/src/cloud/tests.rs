@@ -3102,6 +3102,11 @@ async fn admission_refusals_are_definite_and_free_the_chat() -> Result<()> {
             "plan_required",
             "Running tasks needs a Cloud plan. Plans aren't on sale yet.",
         ),
+        (
+            429,
+            "repository_refs_rate_limited",
+            "Too many repository checks. Try again in a minute.",
+        ),
     ] {
         let fixture = server(move |r| {
             if r.path == "/v1/capabilities" {
@@ -3152,5 +3157,74 @@ async fn admission_refusals_are_definite_and_free_the_chat() -> Result<()> {
             .count();
         assert_eq!(posts, 2);
     }
+    Ok(())
+}
+
+#[tokio::test]
+async fn first_message_refused_by_the_repository_check_limit_leaves_the_chat_usable() -> Result<()>
+{
+    let id = uuid::Uuid::new_v4().to_string();
+    let remote = id.clone();
+    let refused = std::sync::atomic::AtomicBool::new(false);
+    let fixture = server(move |r| {
+        if r.path == "/v1/capabilities" {
+            return Reply::ok(capabilities());
+        }
+        if r.path == "/v1/tasks?limit=100" {
+            return Reply::ok(json!({"tasks":[]}));
+        }
+        if r.method == "POST" && r.path == "/v1/tasks" {
+            if !refused.swap(true, Ordering::SeqCst) {
+                return Reply {
+                    status: 429,
+                    body: json!({"error":{"code":"repository_refs_rate_limited","message":"server text is not shown","details":{"retryAfterSeconds":60}}}),
+                    drop: false,
+                };
+            }
+            return Reply::ok(
+                json!({"task":fixture_task(&remote,"queued",0),"commandId":"command"}),
+            );
+        }
+        // Nothing was stored for the refused message, so asking for it finds nothing.
+        Reply::error(404)
+    })
+    .await;
+    let (_dir, store, cloud, _, _) = setup(&fixture.endpoint);
+    cloud.connect_key("tenant-secret").await?;
+    let (_, session) = attach(&store, &cloud, None);
+    let states = || -> Result<Vec<String>> {
+        let conn = store.conn.lock();
+        let mut stmt = conn.prepare("SELECT state FROM cloud_commands ORDER BY rowid")?;
+        let rows = stmt.query_map([], |r| r.get(0))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    };
+
+    let error = cloud
+        .prompt(&session.id, "first".into(), vec![])
+        .await
+        .unwrap_err()
+        .to_string();
+    assert_eq!(states()?, ["rejected"], "{error}");
+    assert!(!cloud.is_running(&session.id));
+    assert_eq!(
+        error,
+        "Too many repository checks. Try again in a minute. (Phantom repository_refs_rate_limited, HTTP 429); the command was not accepted."
+    );
+
+    cloud.prompt(&session.id, "second".into(), vec![]).await?;
+    assert_eq!(states()?, ["rejected", "accepted"]);
+    assert_eq!(
+        store.cloud_link("workspace")?.task_id.as_deref(),
+        Some(id.as_str())
+    );
+    let prompts: Vec<_> = fixture
+        .requests
+        .lock()
+        .iter()
+        .filter(|r| r.method == "POST" && r.path == "/v1/tasks")
+        .map(|r| r.body["prompt"].clone())
+        .collect();
+    assert_eq!(prompts, ["first", "second"], "nothing is sent again");
+    cloud.detach();
     Ok(())
 }

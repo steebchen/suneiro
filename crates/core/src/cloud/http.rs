@@ -67,6 +67,7 @@ pub(super) const ADMISSION_REJECTIONS: &[&str] = &[
     "admission_paused",
     "cloud_invite_required",
     "plan_required",
+    "repository_refs_rate_limited",
 ];
 
 fn admission_message(code: &str) -> Option<&'static str> {
@@ -77,6 +78,7 @@ fn admission_message(code: &str) -> Option<&'static str> {
         "admission_paused" => "New cloud tasks are paused",
         "cloud_invite_required" => "Cloud tasks need an invitation for your verified email",
         "plan_required" => "Running tasks needs a Cloud plan. Plans aren't on sale yet.",
+        "repository_refs_rate_limited" => "Too many repository checks. Try again in a minute.",
         _ => return None,
     })
 }
