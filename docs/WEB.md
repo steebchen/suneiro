@@ -307,7 +307,8 @@ store) plus about 1,260 web-only lines (`lib/web/*`, `WebSignIn`,
   of it is opened (GitHub for a public one, the ref lookup for a private one); until it knows,
   the header names no target branch.
 - **Codex's notice** that it has no metadata for a model is left out of the chat
-  (`lib/phantomEvents.ts`). Every other warning is shown.
+  (`lib/phantomEvents.ts`): only a piece of a Codex answer that is exactly that sentence. Every
+  other warning is shown.
 - **How long chats are kept** is only said as far as `limits.retentionDays` says it
   (`lib/retention.ts`, the one place for these sentences): a number of days from the
   task's creation, `null` for "until you delete them", and nothing when it is missing.

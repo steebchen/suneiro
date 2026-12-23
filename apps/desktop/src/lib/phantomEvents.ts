@@ -79,17 +79,12 @@ export function checkEnvelope(event: RemoteEvent, taskId: string) {
 }
 
 /**
- * Codex's technical notice that it knows no metadata for the model, which it sends as text of its answer. Only this
- * one, and only at the start of a piece of text: every other warning, and an answer that quotes it, stays.
+ * Codex's technical notice that it knows no metadata for the model, which it sends as text of its answer, in a piece of
+ * its own. Only a piece that is exactly this sentence matches; with anything before or after it, all of it stays.
  */
-const MODEL_METADATA_NOTICE = /^\s*(?:warning:\s*)?Model metadata for [`'"]?[^\s`'"]{1,200}[`'"]? not found\.[ \t]*(?:Defaulting to fallback metadata\b[^.\n]*\.)?\s*/i;
-
-/** `update` without that notice; null when nothing else was in it. */
-function withoutModelNotice(update: any): any {
-  if (!["agent_message_chunk", "agent_thought_chunk"].includes(update?.sessionUpdate) || update.content?.type !== "text" || typeof update.content.text !== "string") return update;
-  const text = update.content.text.replace(MODEL_METADATA_NOTICE, "");
-  return text === update.content.text ? update : text ? { ...update, content: { ...update.content, text } } : null;
-}
+const MODEL_METADATA_NOTICE = /^Model metadata for `[^`\n]{1,200}` not found\. Defaulting to fallback metadata; this can degrade performance and cause issues\.$/;
+const isModelNotice = (agent: string | undefined, update: any) =>
+  agent === "codex" && update?.sessionUpdate === "agent_message_chunk" && update.content?.type === "text" && typeof update.content.text === "string" && MODEL_METADATA_NOTICE.test(update.content.text);
 
 /** One Phantom event as the core event the transcript reducer understands. */
 export function normalizeEvent(session: string, event: RemoteEvent, ts: number, context: { agent?: string; model?: string | null; workspaceId?: string; repoId?: string; retention?: Retention } = {}): CoreEvent {
@@ -102,8 +97,8 @@ export function normalizeEvent(session: string, event: RemoteEvent, ts: number, 
   let value: any;
   switch (event.type) {
     case "acp": {
-      const update = withoutModelNotice(p.update ?? p);
-      value = update ? { type: "sessionUpdate", sessionId: session, update } : { type: "cloudIgnored", sessionId: session };
+      const update = p.update ?? p;
+      value = isModelNotice(context.agent, update) ? { type: "cloudIgnored", sessionId: session } : { type: "sessionUpdate", sessionId: session, update };
       break;
     }
     case "user_message":
