@@ -295,7 +295,7 @@ test("launch errors: the cloud's own messages, never a guess; a missing start co
     const missing = await run("revision-missing", PRIVATE_REPO.id, "f".repeat(40));
     assert.ok(missing.includes(SOURCE_REVISION_UNAVAILABLE), "the named cause is shown");
     assert.deepEqual(await run("uncertain-then-runs", PRIVATE_REPO.id, "b".repeat(40)), [UNCONFIRMED]);
-    assert.match((await run("runs-then-stops", PRIVATE_REPO.id, "c".repeat(40)))[0], /stopped responding/, "the stop reaches the chat with its cause");
+    assert.deepEqual(await run("runs-then-stops", PRIVATE_REPO.id, "c".repeat(40)), [], "its turn was finished, so the stop is no error");
     const expired = await run("allocation-expired", PRIVATE_REPO.id, "d".repeat(40));
     assert.ok(expired.length > 0 && expired.every((e) => /allocation has expired/.test(e)), "a cause the cloud names is shown as such");
   } finally {

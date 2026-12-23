@@ -8,6 +8,7 @@ import { applyEvents, emptyTranscript } from "../lib/transcript.ts";
 const fixture = JSON.parse(readFileSync(new URL("./fixtures/phantom-task-events.json", import.meta.url), "utf8"));
 const events = fixture.pages.flatMap((p) => p.events);
 const session = "chat";
+const FINISHED = "This task is finished, and its cloud workspace has ended. To go on, start a new task.";
 const EXPIRED = "Cloud execution allocation has expired. Saved history and recorded artifacts remain available; no prompt was replayed.";
 
 function replay() {
@@ -51,14 +52,38 @@ test("every Phantom event type maps to the core event the desktop emits", () => 
   assert.deepEqual(bySeq[15], {
     type: "sessionState",
     sessionId: session,
-    state: "error",
-    error: EXPIRED,
-    // The web adds why, which task and what to do next (the desktop shows only the text).
-    failure: { taskId: fixture.taskId, code: "execution_allocation_expired", at: Date.parse(events[14].ts), message: EXPIRED, next: "new-task" },
+    // The turn had ended before, so the web shows no error (the desktop does); it adds why, which task and what to do next.
+    state: "idle",
+    error: null,
+    failure: { taskId: fixture.taskId, code: "execution_allocation_expired", at: Date.parse(events[14].ts), message: FINISHED, next: "new-task", finished: true },
     cloudSeq: 15,
   });
   // resume_unavailable takes the allocation message from the projected task.
-  assert.equal(bySeq[16].error, bySeq[15].error);
+  assert.deepEqual([bySeq[16].state, bySeq[16].error, bySeq[16].failure], ["idle", null, bySeq[15].failure]);
+});
+
+test("only a turn that ended well makes the end of the workspace a calm one", () => {
+  const at = (seq, type, payload, turnId = "t1") => ({ ...events[0], id: `x${seq}`, seq, type, payload, turnId });
+  const ended = (before, error = { code: "resume_unavailable", message: "Execution allocation expired" }) => {
+    const log = new EventLog(fixture.taskId, session);
+    const out = log.append([at(1, "user_message", { text: "Go" }), ...before.map(([type, payload], i) => at(i + 2, type, payload)), at(before.length + 2, "error", error, null)]).at(-1);
+    const snapshot = (outcome) => snapshotEvents(session, { task: { status: "interrupted", availabilityReason: "execution_allocation_expired", turns: [{ outcome }] } }, null, {}, log.failure)[0];
+    return { out, snapshot };
+  };
+  const done = ended([["turn_completed", { stopReason: "end_turn" }]]);
+  assert.deepEqual([done.out.state, done.out.error, done.out.failure.message], ["idle", null, FINISHED]);
+  assert.deepEqual(["completed", "cancelled", undefined].map((outcome) => done.snapshot(outcome).state), ["idle", "idle", "idle"]);
+  assert.equal(done.snapshot("interrupted").state, "error", "the task's own word about its last turn counts");
+  assert.equal(ended([["cancelled", {}]]).out.state, "idle");
+  assert.equal(ended([]).out.state, "error", "the turn was still open");
+  assert.equal(ended([["turn_failed", { message: "overloaded" }]]).out.state, "error");
+  // Another message after the finished turn: that one was cut off.
+  const cut = ended([["turn_completed", { stopReason: "end_turn" }], ["user_message", { text: "And docs" }]]);
+  assert.deepEqual([cut.out.state, cut.out.error], ["error", EXPIRED]);
+  // Why the account's own change ended it stays readable.
+  const revoked = new EventLog(fixture.taskId, session).append([at(1, "user_message", { text: "Go" }), at(2, "turn_completed", {}), at(3, "status", { status: "interrupted", reason: "connection_revoked" }, null)]).at(-1);
+  assert.equal(revoked.state, "idle");
+  assert.match(revoked.failure.message, /provider connection this task used was removed/);
 });
 
 test("replay projects status, session capabilities, config, checkpoints and pending requests", () => {

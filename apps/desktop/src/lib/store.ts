@@ -1045,11 +1045,11 @@ export const actions = {
    * Web, a cloud task that can't continue: a new task on the same repository with the last
    * message in its composer. Nothing is sent until the user sends it.
    */
-  async startOver(sessionId: string) {
+  async startOver(sessionId: string, withMessage = true) {
     const s = get();
     const ws = s.workspaces.find((w) => s.sessions[w.id]?.some((x) => x.id === sessionId));
     if (!ws) return;
-    const last = [...(s.views[sessionId]?.transcript.items ?? [])].reverse().find((it) => it.kind === "user");
+    const last = withMessage ? [...(s.views[sessionId]?.transcript.items ?? [])].reverse().find((it) => it.kind === "user") : undefined;
     const text = last?.kind === "user" ? last.text : "";
     set({ newTaskDraft: text || null });
     markSent(NEW_TASK, last?.kind === "user" && text.trim() ? { ...sentRef(sessionId, last.seq), text, state: "draft" } : undefined);

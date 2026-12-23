@@ -16,6 +16,8 @@ export type TaskFailure = {
   message: string;
   /** `new-task`: this task can't continue. `check-status`: the cloud is still working it out. */
   next: "new-task" | "check-status" | null;
+  /** The last turn had already ended well: the task only can't go on, and nothing failed. */
+  finished?: true;
 };
 
 /** A failure as read from one event. */
@@ -101,6 +103,17 @@ function named(...values: unknown[]): string | null {
   return null;
 }
 
+/** What a finished task says once its cloud workspace is gone, whichever way it went. */
+export const FINISHED = "This task is finished, and its cloud workspace has ended. To go on, start a new task.";
+/** The user or the account ended the task; the reason is worth reading also after a finished turn. */
+const KEEPS_REASON = new Set(["connection_revoked", "private_execution_unavailable"]);
+/** `failure` of a task whose last turn had ended before. The end of its storage period is another matter: the chat goes too. */
+export const afterFinish = (failure: TaskFailure): TaskFailure =>
+  hasExpired(failure) ? failure : { ...failure, message: KEEPS_REASON.has(failure.code) ? failure.message : FINISHED, finished: true };
+
+/** Turn outcomes after which nothing was left to do: it completed, or the user stopped it. */
+export const endedWell = (outcome: unknown) => outcome === "completed" || outcome === "cancelled";
+
 type FailedEvent = { type: string; taskId: string; ts: string; payload: Record<string, any> };
 
 /** Why this event stopped (or disturbed) the task; null for every other event. */
@@ -134,6 +147,7 @@ export function snapshotFailure(task: Record<string, any>, known: TaskFailure | 
   const base = { taskId: text(task.id) || known?.taskId || "", at: known?.at ?? (Number.isFinite(at) ? at : null), next: "new-task" as const };
   if (task.status === "expired") return known?.code === "retention_expired" ? known : { ...base, code: "expired", message: expiredMessage(retention, !!task.purgedAt) };
   const allocation = allocationMessage(task.availabilityReason);
-  if (allocation) return { ...base, code: task.availabilityReason, message: allocation };
-  return known ?? { ...base, code: task.status, message: STATUS[task.status] };
+  const failure = allocation ? { ...base, code: task.availabilityReason, message: allocation } : (known ?? { ...base, code: task.status, message: STATUS[task.status] });
+  const outcome = Array.isArray(task.turns) ? task.turns.at(-1)?.outcome : undefined;
+  return task.status === "interrupted" && (outcome === undefined ? known?.finished : endedWell(outcome)) ? afterFinish(failure) : failure;
 }
