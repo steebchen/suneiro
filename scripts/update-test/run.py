@@ -55,7 +55,7 @@ def sink(log):
             peer.close()
             name = re.search(rb"(?:[a-z0-9-]+\.)+(?:com|io)", hello)
             with open(log, "a") as f:
-                f.write(json.dumps({"host": name.group().decode() if name else "?"}) + "\n")
+                f.write(json.dumps({"host": name.group().decode() if name else "?", "at": time.time()}) + "\n")
 
     threading.Thread(target=serve, args=(socket.AF_INET6, "::1"), daemon=True).start()
     serve(socket.AF_INET, "127.0.0.1")
@@ -130,6 +130,21 @@ def called():
     if not SINK_LOG.exists():
         return []
     return [json.loads(line)["host"] for line in SINK_LOG.read_text().splitlines()]
+
+
+PAUSE_LIMIT = 10  # connection attempts of a signed-in app in 30 s; with pauses of 1, 2, 4, 8 s it needs about 6
+
+
+def attempts(host, start, seconds=30):
+    """When the app tried to reach the host, in seconds from its first attempt after `start`. Waits for the whole window."""
+    def times():
+        lines = SINK_LOG.read_text().splitlines() if SINK_LOG.exists() else []
+        return [c["at"] for c in map(json.loads, lines) if c["host"] == host and c["at"] >= start]
+    if not until(times, 20):
+        return []
+    first = times()[0]
+    time.sleep(max(0, first + seconds - time.time()))
+    return [round(at - first, 1) for at in times() if at <= first + seconds]
 
 
 # ---- a made-up cloud on this Mac, so signed releases write their own keychain entry ----
@@ -650,6 +665,27 @@ def bring_in_published():
     return len(called())
 
 
+def signed_in_and_unreachable():
+    """A made-up production login for the installed 0.12.1, whose cloud cannot be reached: how often does it ask?"""
+    sig = signature(APP)
+    write_settings({"cloud_auth_namespace": namespace(PROD)})
+    add_entry(PROD, credential(jwt(4102444800, 0), "made-up-production-refresh", 4102444800),
+              f"teamid:{sig['team']}" if sig["team"] else f"cdhash:{sig['cdhash']}")
+    start, since = time.time(), len(called())
+    launch()
+    tried = attempts("api.cloud.suneiro.com", start)
+    prompt = asked()
+    screen("signed-in-and-unreachable")
+    quit_app()
+    # Signed out it makes no attempt at all, so a single one is not enough: it has to try again.
+    gate("signed in, cloud unreachable", f"At least 3 and at most {PAUSE_LIMIT} connection attempts in 30 s",
+         3 <= len(tried) <= PAUSE_LIMIT and not prompt, f"{len(tried)} attempts, seconds after the first: {tried}; prompt: {prompt}")
+    gate("signed in, cloud unreachable", "Still signed in, and staging was not called",
+         namespace(PROD) in entries() and settings(dump()).get("cloud_auth_namespace") == namespace(PROD)
+         and "cloud.suneiro.com" not in called()[since:], f"{len(entries())} entry in the keychain")
+    delete_entries()
+
+
 TEAM = None
 
 
@@ -712,7 +748,7 @@ def main():
 
     # The same install, signed in to staging, with an old Cloud chat.
     seed_staging_use()
-    since = len(called())
+    since, start = len(called()), time.time()
     launch()
     lines = screen(f"{OLD}-used-cloud", ["Falcon local", MESSAGE, "Zebra"], 45)
     until(lambda: "cloud.suneiro.com" in called()[since:], 20)
@@ -721,6 +757,9 @@ def main():
     fact(f"v{OLD} accepted the made-up staging login: it lists the old Cloud chat and called staging "
          f"{called()[since:].count('cloud.suneiro.com')} time(s), stopped here.")
     prompt = asked()
+    tried = attempts("cloud.suneiro.com", start)
+    gate("can fail", f"v{OLD}, signed in with the cloud unreachable, is over the limit of {PAUSE_LIMIT} attempts in 30 s",
+         len(tried) > PAUSE_LIMIT, f"{len(tried)} attempts")
     quit_app()
     before, before_files = dump(), files()
     save_access_rules(f"staging-entry-used-by-{OLD}")
@@ -761,6 +800,7 @@ def main():
     since = len(called())
     launch()
     after_update("never used Cloud", False, never_before, before_files, since)
+    signed_in_and_unreachable()
     if not published:
         unsigned_with_the_real_entry(old_dmg, snapshot, before)
 
