@@ -537,13 +537,14 @@ function CloudAccountButton() {
   const account = useStore((s) => s.cloudAccount);
   const current = usePlanStore((s) => s.current);
   // Web: a plan that can't be read now is not a missing one.
-  const required = usePlanStore((s) => s.required && !(IS_WEB && planUnread(s)));
+  const unread = usePlanStore((s) => IS_WEB && planUnread(s));
+  const required = usePlanStore((s) => s.required) && !unread;
   if (!account?.configured) return null;
   const label = !account.connected
     ? "Sign in to Suneiro Cloud"
     : required
       ? IS_WEB ? (current?.status === "past_due" ? "Payment failed" : "No active plan") : "Choose a Cloud plan"
-      : current && current.status !== "unknown"
+      : current && current.status !== "unknown" && !unread
         ? `${planName(current.planId)} · ${statusLabel(current)}`
         : "Suneiro Cloud";
   return (
