@@ -43,10 +43,12 @@ test("the list and each chat's account follow the core's events", () => {
 });
 
 test("a switch is part of the conversation and says which limit was reached", () => {
-  const event = { type: "accountSwitched", sessionId: "s", from: "a@example.test", to: "b@example.test", limit: "5h", resetsAt: Date.now() + 3600_000, ts: 1 };
+  const event = { type: "accountSwitched", sessionId: "s", from: "a@example.test", to: "b@example.test", limit: "5h", resetsAt: Date.now() + 3600_000, modelFrom: null, modelTo: null, ts: 1 };
   const { items } = applyEvents(emptyTranscript(), [{ type: "userMessage", sessionId: "s", text: "hi", ts: 0 }, event]);
   assert.equal(items[1].kind, "account");
   assert.match(renderToStaticMarkup(createElement(AccountSwitch, { item: items[1] })), /a@example.test reached its 5h limit \(resets .*Now using b@example.test/);
+  const other = renderToStaticMarkup(createElement(AccountSwitch, { item: { ...items[1], modelFrom: "Opus", modelTo: "Sonnet" } }));
+  assert.match(other, /Now using b@example.test, on Sonnet instead of Opus/);
   const back = renderToStaticMarkup(createElement(AccountSwitch, { item: { ...items[1], limit: null } }));
   assert.doesNotMatch(back, /limit/);
   assert.match(back, /Now using b@example.test/);

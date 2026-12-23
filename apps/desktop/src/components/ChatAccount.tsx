@@ -27,7 +27,10 @@ export function AccountSwitch({ item }: { item: Extract<Item, { kind: "account" 
       <ArrowRightLeft size={11} />
       <span className="min-w-0">
         {why}
-        <span className="text-muted">Now using {item.to}</span>
+        <span className="text-muted">
+          Now using {item.to}
+          {item.modelFrom && item.modelTo && `, on ${item.modelTo} instead of ${item.modelFrom}`}
+        </span>
       </span>
       <span className="h-px flex-1 bg-border" />
     </div>

@@ -194,7 +194,7 @@ export const TabHierarchy = memo(function TabHierarchy({ workspaceId, activeId }
           </button>
         )}
         {horizontal ? (
-          strip(tree.roots, "Root chats", path[0]?.id)
+          strip(tree.roots, "Top-level chats", path[0]?.id)
         ) : (
           <nav
             ref={breadcrumbRef}
@@ -217,9 +217,9 @@ export const TabHierarchy = memo(function TabHierarchy({ workspaceId, activeId }
           </nav>
         )}
         <button
-          aria-label="New root chat"
+          aria-label="New chat"
           disabled={cloud && (!relatedCloudTasks || !active)}
-          title={cloud ? relatedCloudTasks ? "New isolated related cloud task" : "Isolated related cloud tasks are not advertised by this service" : "New root chat (⌘T)"}
+          title={cloud ? relatedCloudTasks ? "New isolated related cloud task" : "Isolated related cloud tasks are not advertised by this service" : "New chat (⌘T)"}
           onClick={() => { if (cloud && active) void actions.newRelatedChat(active.id, "sibling"); else void actions.newChat(workspaceId); }}
           className="shrink-0 rounded p-1 text-muted hover:bg-hover hover:text-fg"
         >
@@ -397,7 +397,7 @@ const HierarchyRow = memo(function HierarchyRow({
       )}
       {closable && (
         <button
-          title="Close this chat only; children become root chats"
+          title="Close this chat only; related chats under it become top-level chats"
           aria-label={`Close ${session.title || "New chat"}`}
           onClick={() => void actions.closeSession(session.workspaceId, session.id)}
           className="invisible shrink-0 rounded p-1 text-muted hover:bg-hover group-hover:visible group-focus-within:visible"

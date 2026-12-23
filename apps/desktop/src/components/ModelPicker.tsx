@@ -28,6 +28,7 @@ import {
 } from "../lib/models";
 import { useReorder } from "../lib/reorder";
 import { isCloudWorkspace } from "../lib/cloud";
+import { ROOT_ID } from "../lib/root";
 
 type Props = {
   sessionId: string;
@@ -136,12 +137,14 @@ function Popover({ anchor, onClose, ...props }: Props & { anchor: HTMLElement; o
   }, [anchor, onClose]);
 
   const currentModel = String(modelOption(config)?.currentValue ?? "");
-  const loadout = settings.loadout.filter((l) => settings.enabledAgents.includes(l.agent));
+  // Root keeps its agent: only the model changes.
+  const usable = (agent: string) => sessionId !== ROOT_ID || agent === agentId;
+  const loadout = settings.loadout.filter((l) => settings.enabledAgents.includes(l.agent) && usable(l.agent));
   const q = query.trim().toLowerCase();
   const rows: LoadoutEntry[] = useMemo(() => {
     if (!q) return loadout;
     return searchableModels(catalogs, settings)
-      .filter(({ agent, model }) =>
+      .filter(({ agent, model }) => usable(agent) &&
         [modelName(agent, model), model.value, AGENT_NAMES[agent] ?? agent].some((f) => f.toLowerCase().includes(q)),
       )
       .slice(0, 50)

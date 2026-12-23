@@ -92,6 +92,18 @@ impl Fixture {
         if id == OWN { self.dir.path().join("own") } else { self.home(id) }
     }
 
+    /// The model change named in the last switch line.
+    fn model_change(&self) -> Option<(String, String)> {
+        self.log.lock().iter().rev().find_map(|e| match e {
+            Event::AccountSwitched { model_from, model_to, .. } => Some(model_from.clone().zip(model_to.clone())),
+            _ => None,
+        })?
+    }
+
+    fn write(&self, id: &str, file: &str, text: &str) {
+        std::fs::write(self.own_or(id).join(file), text).unwrap();
+    }
+
     fn switches(&self) -> Vec<(String, Option<String>)> {
         self.log
             .lock()
@@ -105,8 +117,12 @@ impl Fixture {
 
     /// Send a message and return the error the turn ended with.
     async fn fails(&self, text: &str) -> String {
+        self.fails_in("s", text).await
+    }
+
+    async fn fails_in(&self, session: &str, text: &str) -> String {
         self.log.lock().clear();
-        self.core.agents.prompt("s", text.into()).unwrap();
+        self.core.agents.prompt(session, text.into()).unwrap();
         tokio::time::timeout(Duration::from_secs(20), async {
             loop {
                 let error = self.log.lock().iter().find_map(|e| match e {
@@ -125,8 +141,12 @@ impl Fixture {
 
     /// Send a message and return the agent's answer.
     async fn say(&self, text: &str) -> String {
+        self.say_in("s", text).await
+    }
+
+    async fn say_in(&self, session: &str, text: &str) -> String {
         self.log.lock().clear();
-        self.core.agents.prompt("s", text.into()).unwrap();
+        self.core.agents.prompt(session, text.into()).unwrap();
         tokio::time::timeout(Duration::from_secs(20), async {
             loop {
                 {
@@ -229,6 +249,114 @@ async fn a_short_rate_limit_without_a_used_up_plan_does_not_switch() {
     assert_eq!(f.switches(), [("second@example.test".to_string(), Some("weekly".to_string()))]);
 }
 
+/// Real texts of Claude Code 2.1.356 behind the ACP adapter.
+const OTHER_LIMITS: &[(&str, &str)] = &[
+    ("rate_limit", "Internal error: API Error: Server is temporarily limiting requests (not your usage limit) · Rate limited. Please try again later."),
+    ("invalid_request", "Internal error: Prompt is too long · the request is ~213000 tokens (limit 200000) but this conversation is only ~9704 tokens"),
+    ("invalid_request", "Internal error: Request too large (max 32MB). Accumulated images and attachments in the conversation pushed the request over the limit."),
+];
+
+#[tokio::test(flavor = "multi_thread")]
+async fn other_errors_never_move_a_chat_even_when_another_models_limit_is_used_up() {
+    let f = Fixture::new();
+    f.write(OWN, "fake-usage.json", r#"{"rate_limits_available":true,"rate_limits":{"five_hour":{"utilization":20,"resets_at":"2099-01-01T00:00:00Z"},"model_scoped":[{"display_name":"Fable","utilization":100,"resets_at":"2099-01-01T00:00:00Z"}]}}"#);
+    f.core.refresh_accounts("claude").await.unwrap();
+    let second = f.add("second@example.test").await;
+    for (kind, message) in OTHER_LIMITS {
+        f.write(OWN, "fake-limit.json", &serde_json::json!({"kind": kind, "message": message}).to_string());
+        assert!(f.fails("one").await.contains(message));
+        assert_eq!(f.switches(), []);
+    }
+    f.allow(OWN);
+    assert!(f.say("two").await.starts_with("own@example.test"));
+
+    // The same account does stop a chat whose "default" is that model.
+    f.write(OWN, "fake-limit.json", r#"{"message":"Internal error: You've reached your Fable limit for this week."}"#);
+    f.write(OWN, "fake-plan.json", r#"{"behind":"Fable"}"#);
+    f.core.agents.close("s");
+    assert!(f.say("three").await.starts_with("second@example.test"));
+    assert_eq!(f.switches(), [("second@example.test".to_string(), Some("weekly · Fable".to_string()))]);
+    assert_eq!(f.model_change(), Some(("Fable".into(), "Sonnet".into())), "default is another model there");
+    assert_eq!(f.core.session_accounts()["s"], second);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_plan_without_the_chosen_model_is_named_and_the_choice_comes_back() {
+    let f = Fixture::new();
+    f.core.refresh_accounts("claude").await.unwrap();
+    let second = f.add("second@example.test").await;
+    f.write(&second, "fake-plan.json", r#"{"models":["default","sonnet"]}"#);
+    f.say("one").await;
+    f.core.agents.set_config("s", "model", "opus".into()).await.unwrap();
+    f.core.agents.set_config("s", "effort", "max".into()).await.unwrap();
+
+    let reset = now() + 4_000;
+    f.refuse(OWN, reset);
+    assert!(f.say("two").await.starts_with("second@example.test"));
+    assert_eq!(f.model_change(), Some(("Opus".into(), "Sonnet".into())));
+    f.allow(OWN);
+    assert!(f.say("three").await.starts_with("second@example.test"), "the refusal holds although the model differs");
+    tokio::time::sleep(Duration::from_millis((reset - now()).max(0) as u64 + 1_100)).await;
+    assert!(f.say("four").await.starts_with("own@example.test"));
+    assert_eq!(f.model_change(), Some(("Sonnet".into(), "Opus".into())));
+    let ran = std::fs::read_to_string(f.own_or(OWN).join("prompted-with.json")).unwrap();
+    assert_eq!(ran, r#"{"model":"opus","effort":"max"}"#);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn stop_during_a_move_sends_nothing_to_the_next_account() {
+    let f = Fixture::new();
+    f.core.refresh_accounts("claude").await.unwrap();
+    let second = f.add("second@example.test").await;
+    f.say("one").await;
+    f.core.agents.set_config("s", "model", "opus".into()).await.unwrap();
+    f.write(&second, "fake-plan.json", r#"{"slow":1500}"#);
+    f.refuse(OWN, now() + HOUR);
+    f.log.lock().clear();
+    f.core.agents.prompt("s", "two".into()).unwrap();
+    tokio::time::timeout(Duration::from_secs(20), async {
+        while !f.home(&second).join("resumed-with.json").exists() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the chat moves");
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    f.core.agents.cancel("s").await.unwrap();
+    tokio::time::timeout(Duration::from_secs(20), async {
+        while f.core.agents.is_running("s") {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the turn ends");
+    tokio::time::sleep(Duration::from_millis(1_800)).await;
+    assert!(!f.home(&second).join("prompted-with.json").exists(), "the next account got a prompt after Stop");
+
+    f.write(&second, "fake-plan.json", "{}");
+    assert!(f.say("three").await.starts_with("second@example.test"), "the chat still works");
+    assert_eq!(f.switches().len(), 1, "and says once that it moved");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn root_keeps_only_its_own_tools_on_another_account() {
+    let f = Fixture::new();
+    f.core.refresh_accounts("claude").await.unwrap();
+    let second = f.add("second@example.test").await;
+    let mut session = f.core.store.session("s").unwrap();
+    session.id = suneiro_core::root::ROOT_ID.into();
+    f.core.store.add_session(&session).unwrap();
+    f.say_in(&session.id, "one").await;
+    f.refuse(OWN, now() + HOUR);
+    assert!(f.say_in(&session.id, "two").await.starts_with("second@example.test"));
+    let resumed: serde_json::Value = serde_json::from_slice(&std::fs::read(f.home(&second).join("resumed-with.json")).unwrap()).unwrap();
+    let options = &resumed["_meta"]["claudeCode"]["options"];
+    assert_eq!(options["tools"], serde_json::json!([]));
+    assert_eq!(options["settingSources"], serde_json::json!([]));
+    assert_eq!(options["strictMcpConfig"], true);
+    assert_eq!(options["allowedTools"].as_array().unwrap().len(), 1);
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_chat_that_started_to_use_paid_credits_moves_on_with_the_next_message() {
     let f = Fixture::new();
@@ -267,6 +395,7 @@ async fn a_chat_uses_the_first_account_and_continues_after_a_reorder() {
     f.core.order_accounts("claude", &[second.clone(), OWN.into()]).unwrap();
     assert_eq!(f.say("two").await, "second@example.test heard one,two", "same conversation, other account");
     assert_eq!(f.core.session_accounts()["s"], second);
+    assert_eq!(f.switches(), [("second@example.test".to_string(), None)], "no limit is claimed for a reorder");
 }
 
 #[tokio::test(flavor = "multi_thread")]
