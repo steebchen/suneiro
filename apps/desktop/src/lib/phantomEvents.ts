@@ -7,7 +7,8 @@
  * the task ID and the next step, where the desktop shows its generic messages.
  */
 import type { CoreEvent, Usage } from "./api";
-import { allocationMessage, eventCause, snapshotFailure, type TaskFailure } from "./taskFailure";
+import type { Retention } from "./retention";
+import { allocationMessage, eventCause, hasExpired, snapshotFailure, type TaskFailure } from "./taskFailure";
 export { allocationMessage, SOURCE_REVISION_UNAVAILABLE } from "./taskFailure";
 
 /** Envelope of `GET /v1/tasks/{id}/events` (schema version 1). */
@@ -75,10 +76,10 @@ export function checkEnvelope(event: RemoteEvent, taskId: string) {
 }
 
 /** One Phantom event as the core event the transcript reducer understands. */
-export function normalizeEvent(session: string, event: RemoteEvent, ts: number, context: { agent?: string; model?: string | null; workspaceId?: string; repoId?: string } = {}): CoreEvent {
+export function normalizeEvent(session: string, event: RemoteEvent, ts: number, context: { agent?: string; model?: string | null; workspaceId?: string; repoId?: string; retention?: Retention } = {}): CoreEvent {
   const p = event.payload ?? {};
   const allocation = allocationMessage(str(p.availabilityReason) ?? str(p.reason));
-  const failure = eventCause(event)?.failure;
+  const failure = eventCause(event, undefined, context.retention)?.failure;
   const failed = failure ? { failure } : {};
   const request = p.request ?? p;
   const id = str(request.id) ?? str(request.requestId) ?? "";
@@ -240,12 +241,13 @@ export function projectEvent(snapshot: TaskSnapshot, event: RemoteEvent): TaskSn
 /**
  * Events derived from a task snapshot (state, capabilities, config, mode and
  * open questions), as the core emits after every sync. `previous` resolves
- * questions that are no longer pending; `known` is the cause the task's events named.
+ * questions that are no longer pending; `known` is the cause the task's events named and
+ * `retention` how long the cloud keeps chats.
  */
-export function snapshotEvents(session: string, snapshot: TaskSnapshot, previous: TaskSnapshot | null, features: Record<string, unknown>, known: TaskFailure | null = null): CoreEvent[] {
+export function snapshotEvents(session: string, snapshot: TaskSnapshot, previous: TaskSnapshot | null, features: Record<string, unknown>, known: TaskFailure | null = null, retention?: Retention): CoreEvent[] {
   const task = snapshot.task ?? {};
   const status = str(task.status) ?? "interrupted";
-  const failure = snapshotFailure({ ...task, status }, known);
+  const failure = snapshotFailure({ ...task, status }, known, retention);
   const out: CoreEvent[] = [
     {
       type: "sessionState",
@@ -327,11 +329,12 @@ export class EventLog {
       this.failure = null;
       this.causeNamed = false;
     }
-    const cause = eventCause(event, this.snapshot.task?.availabilityReason);
+    const cause = eventCause(event, this.snapshot.task?.availabilityReason, this.context()?.retention);
     if (!cause || (normalized.type !== "sessionState" && normalized.type !== "turnEnd")) return;
-    if (cause.ends && (!this.failure || (cause.named && !this.causeNamed))) {
+    const expired = hasExpired(cause.failure);
+    if (cause.ends && (!this.failure || (cause.named && !this.causeNamed) || (expired && this.failure.code !== "retention_expired"))) {
       this.failure = cause.failure;
-      this.causeNamed = cause.named;
+      this.causeNamed = cause.named || expired;
     }
     normalized.failure = cause.ends ? this.failure! : cause.failure;
     if (normalized.type === "sessionState") normalized.error = normalized.failure.message;

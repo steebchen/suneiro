@@ -55,7 +55,13 @@ export function applyEvents(t: Transcript, events: CoreEvent[]): Transcript {
   const fail = (failure: TaskFailure) => {
     for (let i = items.length - 1; i >= 0 && items[i].kind !== "user"; i--) {
       const it = items[i];
-      if (it.kind === "error" && it.failure && it.text === failure.message) return;
+      if (it.kind !== "error" || !it.failure) continue;
+      if (it.text === failure.message) return;
+      // First expired, then its history was deleted: only the latter is still true.
+      if (it.failure.code === "expired" && failure.code === "expired") {
+        items[i] = { ...it, text: failure.message, failure };
+        return;
+      }
     }
     items.push({ kind: "error", key: key(), text: failure.message, failure });
   };

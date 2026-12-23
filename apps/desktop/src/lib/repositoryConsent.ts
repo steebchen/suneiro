@@ -9,6 +9,8 @@ export const MAX_TICKET_WINDOW_MS = 1_800_000 + 60_000;
 
 export type RepositoryPolicy = {
   nativeOwner: boolean;
+  /** The service can connect private repositories at all, whoever is signed in. */
+  privateAvailable: boolean;
   connections: boolean;
   publicRegistration: boolean;
   publish: boolean;
@@ -39,6 +41,7 @@ export type ConsentState = {
 };
 export const noRepositoryPolicy: RepositoryPolicy = {
   nativeOwner: false,
+  privateAvailable: false,
   connections: false,
   publicRegistration: false,
   publish: false,
@@ -84,6 +87,7 @@ export function repositoryPolicy(value: unknown): RepositoryPolicy {
     origin !== null;
   return {
     nativeOwner: owner,
+    privateAvailable: connect.available === true,
     connections,
     publicRegistration:
       write &&

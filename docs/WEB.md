@@ -93,7 +93,9 @@ These are served by Phantom exactly as for the desktop (`cloud/workspace.rs`,
   that 409 `revision_unavailable` arrives on the first send: a toast
   ("PhantomError: Pinned source revision is not a commit in this repository
   (Phantom revision_unavailable, HTTP 409)") and the message goes back into the
-  composer.
+  composer. Without `repositoryAccess.connect.available` none of this is
+  offered: *Add repository*, Settings and the GitHub lookup say "Private repositories
+  aren't available in Suneiro Cloud yet." instead.
   Without the lookup, or when the broker cannot answer, Phantom checks the
   commit only when it launches the task (with its scoped grant): a well-formed but
   wrong SHA is accepted, counts against the plan and then fails at launch. The
@@ -186,16 +188,22 @@ store) plus about 1,260 web-only lines (`lib/web/*`, `WebSignIn`,
   message per cause, shown once with the task ID, the code, the time and the next
   step (`CloudTaskFailure.tsx`). Known codes, reasons and fixed Phantom sentences
   map to fixed Suneiro sentences; for a failed turn the agent's own error is
-  quoted; everything else says that the cloud gave no reason. Phantom refuses
+  quoted with absolute paths, local addresses, hosts with ports and key-like
+  strings hidden (`lib/redact.ts`); everything else says that the cloud gave no reason. Phantom refuses
   follow-ups to such a task, so the step is *Start a new task with this message*
   (a new draft with the message in the composer, nothing is sent), and *Check
   status* only while the start is unconfirmed. The desktop keeps its messages
   (`cloud/cache.rs`).
+- **How long chats are kept** is only said as far as `limits.retentionDays` says it
+  (`lib/retention.ts`, the one place for these sentences): a number of days from the
+  task's creation, `null` for "until you delete them", and nothing when it is missing.
+  Once a task's storage period is over Phantom deletes its events and answers
+  `resync_required`; the task then opens with that explanation and no stream.
 - **Back from GitHub**: while a repository consent is open, `lib/web/consentReturn.ts`
   checks it when the tab is looked at and every five seconds. On approval it
   refreshes the repository list and reopens the unsent draft the user came from.
   The browser may discard the tab meanwhile, so the draft and its text are kept in
-  `sessionStorage` until GitHub is done (images are not).
+  `sessionStorage` until GitHub is done or the user signs out (images are not).
 - **Narrow screens** (below 768 px): the sidebar is a drawer behind a menu button
   and the changes panel covers the chat. These classes are only added when
   `IS_WEB`.
