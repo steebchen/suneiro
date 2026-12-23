@@ -3,8 +3,13 @@ import { createPortal } from "react-dom";
 import clsx from "clsx";
 import { X } from "lucide-react";
 import { api } from "../lib/api";
+import { onForgetChat } from "../lib/forgetChat";
 
 const cache = new Map<string, Promise<string>>();
+// An image picked in this tab has no chat in its path; one that is still attached is read again.
+onForgetChat(({ sessionIds }) => {
+  for (const path of cache.keys()) if (path.startsWith("web-attachment://") || sessionIds.some((id) => path.startsWith(`phantom-attachment://${id}/`))) cache.delete(path);
+});
 
 function dataUrl(path: string) {
   let hit = cache.get(path);

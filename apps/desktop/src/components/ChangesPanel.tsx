@@ -7,15 +7,19 @@ import { actions, toast, useStore } from "../lib/store";
 import { parseUnifiedDiff, type DiffLine } from "../lib/diff";
 import { highlightLine, languageFor } from "../lib/highlight";
 import { isCloudWorkspace, readCloudResource } from "../lib/cloud";
+import { onForgetChat } from "../lib/forgetChat";
 
 type Comment = { path: string; line: number; text: string };
 
 /** Fingerprint of a file's change, so "viewed" resets when it changes again. */
 const fingerprint = (f: ChangedFile) => `${f.status}:${f.additions}:${f.deletions}`;
 
+const viewedKey = (workspaceId: string) => `runner.viewed.${workspaceId}`;
+onForgetChat(({ workspaceId }) => localStorage.removeItem(viewedKey(workspaceId)));
+
 /** Files marked as viewed, per workspace (a per-device review aid). */
 function useViewed(workspaceId: string) {
-  const key = `runner.viewed.${workspaceId}`;
+  const key = viewedKey(workspaceId);
   const [viewed, setViewed] = useState<Record<string, string>>(() => {
     try {
       return JSON.parse(localStorage.getItem(key) ?? "{}");

@@ -11,6 +11,22 @@ export function chatRetention(capabilities: unknown): Retention {
   return days === null || (typeof days === "number" && Number.isInteger(days) && days > 0) ? days : undefined;
 }
 
+const DAY_MS = 86_400_000;
+/** The two clocks may differ. */
+const CLOCK_MS = 300_000;
+
+/**
+ * Whether the owner deleted this task, here or on another device. Phantom ends the storage period
+ * of a deleted task on the spot and may go on listing it until its data is erased. A period that
+ * ran out by itself is a whole number of days instead; that task stays and says what happened.
+ */
+export function isDeletedTask(task: { status?: unknown; retentionUntil?: unknown; createdAt?: unknown } | null | undefined, now = Date.now()): boolean {
+  const until = task?.retentionUntil;
+  if (task?.status !== "expired" || typeof until !== "number" || until > now + CLOCK_MS) return false;
+  const kept = until - Date.parse(String(task.createdAt));
+  return !(kept >= DAY_MS - 2_000 && Math.abs(kept - Math.round(kept / DAY_MS) * DAY_MS) < 2_000);
+}
+
 /** What happens to chats, or nothing at all when the service doesn't say. */
 export function chatsKept(retention: Retention): string {
   if (retention === undefined) return "";

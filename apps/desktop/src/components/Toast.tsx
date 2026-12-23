@@ -6,6 +6,7 @@ export function Toast() {
   if (!toast) return null;
   return (
     <div
+      role={toast.kind === "error" ? "alert" : "status"}
       onClick={() => useStore.setState({ toast: null })}
       className={clsx(
         "selectable max-w-md rounded-lg border px-3 py-2 whitespace-pre-wrap shadow-lg",

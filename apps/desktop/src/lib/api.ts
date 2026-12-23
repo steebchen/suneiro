@@ -244,6 +244,8 @@ export type CoreEvent = (| { type: "cloudRecoveryState"; sessionId: string; stat
   | { type: "questionResolved"; sessionId: string; requestId: string }
   | { type: "verificationChanged"; workspaceId: string; run: CheckRun }
   | { type: "workspaceStatus"; workspaceId: string; status: string }
+  /** Web: the chat no longer exists in Suneiro Cloud. `elsewhere`: this tab didn't ask for it. */
+  | { type: "workspaceDeleted"; workspaceId: string; sessionIds: string[]; elsewhere: boolean }
   | { type: "workspaceTitle"; workspaceId: string; title: string }
   | { type: "workspaceBranch"; workspaceId: string; branch: string }
   | { type: "workspacePr"; workspaceId: string; pr: PrStatus | null }
@@ -348,6 +350,10 @@ export const api = {
   listAllWorkspaces: () => invoke<Workspace[]>("list_all_workspaces"),
   restoreWorkspace: (workspaceId: string) => invoke<Workspace>("restore_workspace", { workspaceId }),
   archiveWorkspace: (workspaceId: string) => invoke<void>("archive_workspace", { workspaceId }),
+  /** Web: deletes the Cloud chat for good; resolves only once it is gone. */
+  deleteCloudChat: (workspaceId: string) => invoke<void>("delete_cloud_chat", { workspaceId }),
+  /** Web: drops attached images that will not be sent. */
+  discardAttachments: (paths: string[]) => invoke<void>("discard_attachments", { paths }),
   repoConfig: (workspaceId: string) => invoke<RepoConfig>("repo_config", { workspaceId }),
   repoSettings: (repoId: string) =>
     invoke<{ config: RepoConfig; file: { name: string; config: RepoConfig } | null }>("repo_settings", { repoId }),
