@@ -13,7 +13,7 @@ import { CLOUD_FULL, isAccountLimit, isCloudFull, isPlanLimitReached, isPlanRequ
 import { type Retention, chatRetention } from "./retention";
 import { useRepoAccess } from "./taskLocation";
 import { ROOT_ID } from "./root";
-import { forgetCaches, onSent } from "./forgetChat";
+import { forgetCaches, onMoved, onSent } from "./forgetChat";
 import { afterEdit, inComposer, NEW_TASK, withoutSent, type SentDraft, type SentRef, type StoredSentDraft } from "./sentDraft";
 
 let cloudCatalogGeneration = 0;
@@ -1320,10 +1320,10 @@ export const actions = {
       set({ views: { ...get().views, [sessionId]: { ...view, ...acknowledgeRecoverySend(view) } } });
       actions.unqueue(sessionId, index);
       await api.sendPrompt(sessionId, item.text, item.images);
-    } catch {
+    } catch (e) {
       const current = get().views[sessionId];
       if (current) {
-        const queued = current.queued.includes(item) ? current.queued : [...current.queued.slice(0, index), item, ...current.queued.slice(index)];
+        const queued = current.queued.includes(item) ? current.queued : [...current.queued.slice(0, index), putBack(item, e), ...current.queued.slice(index)];
         set({ views: { ...get().views, [sessionId]: { ...current, queued, cloudRecoveryHold: true } } });
       }
       toast("The explicit follow-up could not be confirmed. It remains held; no message was replayed.");
@@ -1549,6 +1549,19 @@ onSent((sessionId, confirmed) => {
   set({ drafts: { ...get().drafts, [sessionId]: [rest ?? message, typed].filter((t) => t.trim()).join("\n\n") } });
   if (images.length) actions.setAttachments(sessionId, (get().attachments[sessionId] ?? []).filter((path) => !images.includes(path)));
   markSent(sessionId, rest === null ? { taskId, seq, text, state: "draft" } : undefined);
+});
+
+// Web: the draft's message had started a task that is in the list already. Its composer goes there, and `onSent` above takes the message out.
+onMoved(({ sessionId }, taskId) => {
+  const { drafts, sentDrafts, attachments } = get();
+  const sent = sentDrafts[sessionId];
+  if (!sent?.pending || sentDrafts[taskId]) return;
+  set({
+    drafts: { ...without(drafts, [sessionId]), [taskId]: [drafts[sessionId], drafts[taskId]].filter((t) => t?.trim()).join("\n\n") },
+    sentDrafts: { ...without(sentDrafts, [sessionId]), [taskId]: sent },
+    attachments: { ...without(attachments, [sessionId]), [taskId]: [...(attachments[sessionId] ?? []), ...(attachments[taskId] ?? [])] },
+  });
+  void api.cloudMessageSent(taskId, sent.pending.operation, sent.pending.text).catch(() => {});
 });
 
 /** Puts a workspace that was not in the list, and its chats, into the store. */

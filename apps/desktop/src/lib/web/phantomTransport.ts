@@ -3,7 +3,7 @@ import { checkEnvelope, EventLog, eventTime, normalizeEvent, snapshotEvents, typ
 import { fromRoot, ROOT_ID } from "../root";
 import { UnsupportedCommand, type Transport } from "../transport";
 import { byActivity, isSafeCloudBrowserUrl, NO_REPOSITORY, NOT_RESTORABLE } from "../cloud";
-import { forgetSent } from "../forgetChat";
+import { forgetSent, moveUnsent } from "../forgetChat";
 import { checkWorkspaceRequest, filePatch, FORK_PR_REFUSED, reviewFiles, safeRelativePath, stripInvisible, validBranch, validContentHash, validPrUrl, validSha, validUuid, checkConsentUrl, consentPermissions, trustedBrokerOrigin } from "./cloudOps";
 import { canonicalUrl, githubResolver, parseGitHubRepo, type RevisionResolver } from "./github";
 import { accountLimitText } from "../plans";
@@ -1312,15 +1312,17 @@ export class PhantomWebTransport implements Transport {
     if (!validUuid(id) || (link.taskId && link.taskId !== id)) throw new Error("Cloud operation task mismatch");
     link.uncertain = null;
     // The list was first: the task is there already.
-    if (!link.taskId && this.byTask(id)) return this.drop(link, false);
+    if (!link.taskId && this.byTask(id)) {
+      moveUnsent({ workspaceId: link.workspace.id, sessionId: link.session.id }, id);
+      return this.drop(link, false);
+    }
     if (!link.taskId) await this.begin(link, found.task);
     this.saveDrafts(false);
     for (const path of asked.images ?? []) this.attachments.delete(path);
     const sessionId = link.session.id;
     await this.connect(sessionId).catch((e) => this.emit({ type: "cloudConnection", sessionId, connected: false, error: String(e) }));
     const turn = found.task?.turns?.find((t: any) => t?.commandId === found.commandId)?.id;
-    const confirmed = { operation: asked.operation, taskId: link.root ? ROOT_ID : id, seq: link.log?.prompts.get(turn) ?? 0 };
-    for (const key of new Set([sessionId, id])) forgetSent(key, confirmed);
+    forgetSent(sessionId, { operation: asked.operation, taskId: link.root ? ROOT_ID : id, seq: link.log?.prompts.get(turn) ?? 0 });
   }
 
   /** After a reload: whether the cloud has the message the page before sent without a clear answer. */

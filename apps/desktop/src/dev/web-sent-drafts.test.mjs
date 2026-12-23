@@ -400,6 +400,55 @@ test("what the user changed since stays; what they added to it, too", () =>
     assert.deepEqual(s().sentDrafts[sessionId()], undefined);
   }));
 
+for (const [name, way] of Object.entries(WAYS)) {
+  test(`${name}: what was added to a message without a clear answer stays kept once the cloud has it`, () =>
+    run({}, async (p) => {
+      await unanswered(p, "answer");
+      await type(`${SENT}\n\nAnd docs`);
+      await way();
+      p.network.noLookup = false;
+      await app.look();
+      await until("confirmed", () => draft() === "And docs");
+      assert.doesNotMatch(app.stored(), /Secret/);
+      // The browser drops the page without a last word.
+      await load(p);
+      await until("back", () => Object.values(s().drafts).includes("And docs"));
+    }));
+
+  for (const [what, composer, after] of [["unchanged", SENT, undefined], ["with words added", `${SENT}\n\nAnd docs`, "And docs"], ["changed", `${SENT}, but blue`, `${SENT}, but blue`]])
+    test(`${name}: a first message without a clear answer, ${what}, whose task is listed after a reload: only the user's own words go there`, () =>
+      run({}, async (p) => {
+        await unanswered(p, "answer", { first: true });
+        const id = [...p.tasks.keys()].at(-1);
+        await type(composer);
+        await way();
+        await app.close();
+        p.network.noLookup = false;
+        await load(p);
+        await until("asked", () => !/Secret/.test(app.stored()));
+        await until("its own words", () => (s().drafts[id] || undefined) === after);
+        await settle(40);
+        assert.deepEqual(Object.values(s().drafts).filter(Boolean), after ? [after] : []);
+        assert.deepEqual(s().workspaces.map((w) => w.id), [id]);
+        assert.doesNotMatch(app.stored(), /Secret/);
+      }));
+}
+
+test("a first message whose task the list showed before the lookup answered: what was added goes to the task", () =>
+  run({}, async (p) => {
+    await unanswered(p, "answer", { first: true });
+    const id = [...p.tasks.keys()].at(-1);
+    await type(`${SENT}\n\nAnd docs`);
+    await WAYS["a billing page"]();
+    await app.look();
+    await until("listed", () => s().workspaces.some((w) => w.id === id));
+    p.network.noLookup = false;
+    await app.look();
+    await until("one chat", () => s().workspaces.length === 1 && s().drafts[id] === "And docs");
+    assert.deepEqual(s().sentDrafts, {});
+    assert.doesNotMatch(app.stored(), /Secret/);
+  }));
+
 test("while the cloud can't say, the message is not sent again", () =>
   run({}, async (p) => {
     await unanswered(p, "answer");
@@ -435,6 +484,20 @@ test("a queued reply without a clear answer leaves the queue once the cloud show
     await act(() => actions.reconnectCloud(sessionId()));
     await until("taken out", () => queued().length === 0);
     assert.equal(app.messages().filter((m) => m === `user: ${SENT}`).length, 1);
+  }));
+
+test("so does one that was held and sent by hand", () =>
+  run({}, async (p) => {
+    await app.newChat("Blueprint");
+    p.network.lose = "answer";
+    p.network.noLookup = true;
+    await act(async () => actions.queue(sessionId(), SENT));
+    await act(() => actions.sendHeldCloudQueued(sessionId(), 0));
+    const queued = () => s().views[sessionId()].queued.map((q) => q.text);
+    assert.deepEqual(queued(), [SENT]);
+    p.network.noLookup = false;
+    await act(() => actions.reconnectCloud(sessionId()));
+    await until("taken out", () => queued().length === 0);
   }));
 
 test("a message called back and sent again without a clear answer is stored neither way", () =>

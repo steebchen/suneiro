@@ -17,6 +17,12 @@ const unsent = new Set<(sessionId: string, confirmed?: ConfirmedSend) => void>()
 export const onSent = (drop: (sessionId: string, confirmed?: ConfirmedSend) => void) => void unsent.add(drop);
 export const forgetSent = (sessionId: string, confirmed?: ConfirmedSend) => tell(unsent, sessionId, confirmed);
 
+const moved = new Set<(from: { workspaceId: string; sessionId: string }, taskId: string) => void>();
+
+/** Web: a chat whose first message had no clear answer turned out to be a task the list has already. What was unsent in it goes to that task's chat (both its IDs are the task's). */
+export const onMoved = (move: (from: { workspaceId: string; sessionId: string }, taskId: string) => void) => void moved.add(move);
+export const moveUnsent = (from: { workspaceId: string; sessionId: string }, taskId: string) => tell(moved, from, taskId);
+
 function tell<T extends unknown[]>(all: Set<(...value: T) => void>, ...value: T) {
   for (const drop of all) {
     try {

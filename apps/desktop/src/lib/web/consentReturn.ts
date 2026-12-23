@@ -1,6 +1,6 @@
 import { api } from "../api";
-import { onForgetChat, onSent } from "../forgetChat";
-import { storable, type StoredSentDraft } from "../sentDraft";
+import { onForgetChat, onMoved, onSent } from "../forgetChat";
+import { afterConfirmed, storable, type StoredSentDraft } from "../sentDraft";
 import { actions, idAfterReload, toast, useStore } from "../store";
 import { useDeleteChat } from "./deleteChat";
 
@@ -43,6 +43,14 @@ function unsentDraft(): Return["draft"] {
   return text.trim() || sent || !started ? { workspaceId, sessionId, text: kept.drafts[sessionId] ?? "", ...(sent ? { sent } : {}) } : null;
 }
 
+function stored(): Return | null {
+  try {
+    return JSON.parse(sessionStorage.getItem(KEY) ?? "null");
+  } catch {
+    return null;
+  }
+}
+
 /** Written for the page after a reload. */
 function save({ draft, ...waiting }: Return) {
   const s = useStore.getState();
@@ -57,10 +65,20 @@ onForgetChat(({ workspaceId }) => {
 });
 
 // Sent while GitHub was open: the message is the cloud's now.
-onSent((sessionId) => {
+onSent((sessionId, confirmed) => {
   if (current?.draft?.sessionId !== sessionId) return;
-  current = { ...current, draft: { workspaceId: current.draft.workspaceId, sessionId, text: "" } };
+  const { workspaceId, text, sent } = current.draft;
+  current = { ...current, draft: { workspaceId, sessionId, ...(confirmed ? afterConfirmed(text, sent, confirmed) : { text: "" }) } };
   save(current);
+});
+
+// After a reload this comes before `resumeConsentReturn`.
+onMoved(({ sessionId }, taskId) => {
+  const waiting = current ?? stored();
+  if (waiting?.draft?.sessionId !== sessionId) return;
+  const next = { ...waiting, draft: { ...waiting.draft, workspaceId: taskId, sessionId: taskId } };
+  if (current) current = next;
+  save(next);
 });
 
 const onLook = () => void checkConsentReturn();
@@ -113,10 +131,7 @@ export function waitForConsent(consentId: string, ticketExpiresAt: number | null
 
 /** After a reload while the consent was open: the draft is back, and the wait goes on. */
 export async function resumeConsentReturn() {
-  let saved: Return | null = null;
-  try {
-    saved = JSON.parse(sessionStorage.getItem(KEY) ?? "null");
-  } catch {}
+  const saved = stored();
   if (!saved || !uuid.test(String(saved.consentId)) || !(saved.expiresAt + GRACE_MS > Date.now())) return stop();
   const account = await api.cloudAccount();
   // Signed out for now: the sign-in reloads this tab, and the wait resumes then.

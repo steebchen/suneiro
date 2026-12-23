@@ -1,10 +1,10 @@
 import { create } from "zustand";
 import { api } from "../api";
-import { onForgetChat, onSent } from "../forgetChat";
+import { onForgetChat, onMoved, onSent } from "../forgetChat";
 import { type CurrentPlan, type PlanId, usePlanStore } from "../plans";
 import { type Retention, withChatsKept } from "../retention";
 import { ROOT_ID } from "../root";
-import { NEW_TASK, storable, type StoredSentDraft } from "../sentDraft";
+import { afterConfirmed, NEW_TASK, storable, type StoredSentDraft } from "../sentDraft";
 import { actions, idAfterReload, useStore } from "../store";
 import { consentPending } from "./consentReturn";
 import { LEAVE_KEY } from "./keys";
@@ -153,9 +153,27 @@ onForgetChat(({ workspaceId, sessionIds }) => {
 });
 
 // A draft kept until the plan is there was sent before that.
-onSent((sessionId) => {
+onSent((sessionId, confirmed) => {
   const saved = read();
-  if (saved) sessionStorage.setItem(LEAVE_KEY, JSON.stringify(without(saved, [sessionId])));
+  if (!saved) return;
+  // A chat started in this tab is stored under its task's ID.
+  const ids = [sessionId, confirmed?.taskId ?? sessionId];
+  const next = without(saved, ids);
+  const key = confirmed && ids.find((id) => saved.sent?.[id]?.pending?.operation === confirmed.operation);
+  if (key) {
+    const { text, sent } = afterConfirmed(saved.drafts[key], saved.sent![key], confirmed);
+    const id = idAfterReload(useStore.getState(), sessionId);
+    if (text) next.drafts[id] = text;
+    if (sent) next.sent![id] = sent;
+  }
+  sessionStorage.setItem(LEAVE_KEY, JSON.stringify(next));
+});
+
+onMoved(({ workspaceId, sessionId }, taskId) => {
+  const saved = read();
+  if (!saved) return;
+  const move = <T,>(kept: Record<string, T> = {}) => Object.fromEntries(Object.entries(kept).map(([id, value]) => [id === sessionId ? taskId : id, value]));
+  sessionStorage.setItem(LEAVE_KEY, JSON.stringify({ ...saved, workspaceId: saved.workspaceId === workspaceId ? taskId : saved.workspaceId, drafts: move(saved.drafts), sent: move(saved.sent) }));
 });
 
 function without(saved: Leave, sessionIds: string[]): Leave {

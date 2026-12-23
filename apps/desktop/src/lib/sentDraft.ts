@@ -1,3 +1,5 @@
+import type { ConfirmedSend } from "./forgetChat";
+
 /**
  * Web: composer text that came from a message already sent ("Start a new task with this message", or ↑
  * in the composer). The cloud API stores that message, so the browser must not: while the user is on
@@ -50,6 +52,15 @@ export const inComposer = (sent: SentDraft) => (sent.pending && !sent.seq ? "unc
 export function withoutSent(composer: string, message: string): string | null {
   if (!composer.trim() || composer.trim() === message.trim()) return "";
   return composer.startsWith(`${message}\n\n`) ? composer.slice(message.length + 2) : null;
+}
+
+/** What stays stored of a composer once the cloud has its message: only what the user added, or that they had changed it. */
+export function afterConfirmed(text = "", sent: StoredSentDraft | undefined, { operation, taskId, seq }: ConfirmedSend): { text: string; sent?: StoredSentDraft } {
+  // Stored before the message was sent.
+  if (sent?.pending?.operation !== operation) return { text: "" };
+  const message = sent.pending.text;
+  const rest = message === undefined ? (sent.edited ? null : "") : withoutSent(text, message);
+  return rest === null ? { text: "", sent: { taskId, seq, edited: true } } : { text: rest };
 }
 
 /** What a change of the composer makes of it. `undo`: the browser's undo or redo, which can bring the message back. */
