@@ -264,11 +264,6 @@ export function CloudSettings() {
           available.
         </p>
       )}
-      {account?.notice && (
-        <p role="note" data-testid="cloud-notice" className="rounded-md border border-border bg-hover px-2.5 py-2 text-fg">
-          {account.notice}
-        </p>
-      )}
       {configured && !account?.connected && (
         <form
           className="space-y-2"

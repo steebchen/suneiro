@@ -18,7 +18,7 @@ const MOVED: &str = "Suneiro Cloud has moved, and accounts from the earlier vers
 /// default and the staging session is removed from the credential store. Nothing
 /// is sent anywhere. An endpoint saved after this move is a deliberate choice.
 pub(super) fn leave_staging(store: &Store, vault: &dyn TokenVault) -> Result<()> {
-    if CloudConfig::default().endpoint != DEFAULT_CLOUD_ENDPOINT
+    if CloudConfig::default().endpoint == DEFAULT_CLOUD_ENDPOINT
         || store.setting("cloud_default_endpoint")?.as_deref() == Some(DEFAULT_CLOUD_ENDPOINT)
     {
         return Ok(());

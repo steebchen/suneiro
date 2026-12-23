@@ -47,7 +47,7 @@ pub struct CloudConfig {
     pub endpoint: String,
 }
 /// Suneiro Cloud production. Accounts live on this deployment (Ploy Auth).
-pub const DEFAULT_CLOUD_ENDPOINT: &str = "https://api.cloud.suneiro.com";
+pub const DEFAULT_CLOUD_ENDPOINT: &str = "https://cloud.suneiro.com";
 impl Default for CloudConfig {
     fn default() -> Self {
         Self {

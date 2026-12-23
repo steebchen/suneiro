@@ -519,8 +519,6 @@ export const actions = {
   async reloadWorkspaces() {
     const workspaces = await guard(api.listWorkspaces());
     if (!workspaces) return;
-    const { selectedWorkspace } = get();
-    set({ workspaces, selectedWorkspace: workspaces.some((w) => w.id === selectedWorkspace) ? selectedWorkspace : (workspaces[0]?.id ?? null) });
   },
 
   async init() {
