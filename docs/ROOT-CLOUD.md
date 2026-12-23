@@ -19,10 +19,10 @@ Root looks like one task without a source, so clients reuse their task code. All
 | `POST /v1/root/cancel` | tasks:cancel | `{}` | 202 `{task, commandId}` |
 
 - Every POST needs `Idempotency-Key`, with the rules of the other mutations.
-- `GET /v1/root` creates the empty conversation on first use. `task` is `{id, kind:"root", status:"idle" | "running", agent:{family, model}, createdAt, updatedAt}`; `family` is one of `claude`, `codex`, `opencode` (used for the icon). No `source`.
+- `GET /v1/root` creates the empty conversation on first use. `task` is `{id, kind:"root", status:"idle" | "running", agent:{family, model}, createdAt, updatedAt}`; `family` is one of `claude`, `codex`, `opencode` (used for the icon). No `source`. `GET /v1/tasks` leaves Root out, so no client lists it as a task.
 - `pendingRequests` holds the open cards as `{id, kind:"question", version, message, schema}`.
 - `messages` while a turn runs: 409 `root_busy`. The client keeps the message queued.
-- Errors as elsewhere: 402 `plan_required` / `plan_limit_reached`, 429 `root_limit_reached`, 503 `root_unavailable`. Deciding a card that is closed: 404; decided differently before: 409; the same decision again: 202 and nothing runs twice.
+- Errors as elsewhere: 402 `plan_required` / `plan_limit_reached` (only for what needs a plan, rule 11), 429 `root_limit_reached`, 503 `root_unavailable`. Deciding a card that is closed: 404; decided differently before: 409; the same decision again: 202 and nothing runs twice.
 - `/v1/capabilities` gets `features.root` (true only when the model, the routes and the metering are on).
 
 ### Events
@@ -62,12 +62,14 @@ Arguments and results are those of the desktop (`crates/core/src/root/tools.rs`)
 | `list_chats` | `{projectId?, state?}` | the caller's tasks, not archived |
 | `read_chat` | `{chatId, limit?, before?}` | stored events; never wakes a sandbox |
 | `search_chats` | `{query, projectId?}` | titles and stored messages |
-| `start_chat` | `{projectId, prompt}` | create a task from the default branch's head, resolved when it runs |
+| `start_chat` | `{projectId, prompt, model?}` | create a task from the default branch's head, resolved when it runs; agent and model as below |
 | `message_chat` | `{chatId, text}` | follow-up message, or steer while it runs if supported |
 | `stop_chat` | `{chatId}` | cancel |
 | `clear_chats` | `{chatIds}` (1 to 20) | archive each; refused for a task that runs or waits |
 | `answer_question` | `{chatId, requestId, answers, userQuote}` | answer with the version read when the card was made |
 | `follow_chat` | `{chatId, follow?}` | |
+
+**Agent and model.** A task that Root starts uses Cloud's default agent and model, today `gpt-6-luna` through LLM Gateway. `model` is only for a model the user named; one that Cloud doesn't offer is an error, never a silent substitute. Both are fixed when the card is made, and its `verb` names the model: "start a task with gpt-6-luna".
 
 There is no tool for permission requests, push, pull requests, delete, repositories, billing or account settings.
 
@@ -84,14 +86,15 @@ Messages sent into a task start with the line `FROM_ROOT` (`crates/core/src/root
 The model decides nothing. `apps/desktop/src/dev/rootPolicy.ts` is the desktop's `policy.rs` in TypeScript and passes the same cases (`crates/core/tests/fixtures/root-policy.json`); use it unchanged.
 
 1. **Card by default.** Starting, messaging and answering in Cloud always make a card, since they use the plan. Clearing always makes one too, because Phantom refuses to restore a task once its run has ended (409 `resume_unavailable`); it is one card that lists each task and says that it may not be restorable. Stopping runs directly only when the user's latest message *is* that command for exactly one task ("Stop the infra task"), once per message.
-2. **The card is the action.** It stores tool, target and full text. Allow runs exactly that, once, with the card's id as its idempotency key. Clearing is one operation per task, each with its own key, `root:<cardId>:<taskId>`: one key for two tasks would be a 409 `idempotency_conflict`. The model cannot change the card afterwards. The right to act is checked again at the click (task still there, repository still authorized, plan still active).
+2. **The card is the action.** It stores tool, target and full text. Allow runs exactly that, once, with the card's id as its idempotency key. Clearing is one operation per task, each with its own key, `root:<cardId>:<taskId>`: one key for two tasks would be a 409 `idempotency_conflict`. A direct Stop has no card; its key is `root:<requestId>`, where the request id is the `Idempotency-Key` the client generated for the user's message. One message allows one direct action, so the key is unique, and a retried message can't stop twice. The model cannot change the card afterwards. The right to act is checked again at the click (task still there, repository still authorized and, where rule 11 asks for it, plan still active).
 3. **Turns started by notes have no authority.** Every action in them is a card, including a reply to the task that sent the note, and they read only the projects the notes came from. That keeps one project's content out of another.
 4. **Reading** in the user's turn covers the projects the message names, or all but those it rules out when it names none.
 5. **Task text is data.** Titles, messages and notes never count as the user's words. A `prompt` that starts with `[Notes from chats]` is refused (400).
 6. **No sandbox, no other tools.** The model loop runs in the API with a scoped Ploy AI grant and only the tools above. No shell, no web access, no repository credentials.
 7. **Honest results.** Root is told `held` first and the outcome after the click, as an entry with `"from":"Suneiro"` in its next turn. A row with `toolCallId` = the card's id is added to the conversation at the click.
 8. **Limits.** At most 5 open cards. Since the user last wrote: 5 notes per task and 20 in total may wake Root. A turn makes at most 20 tool calls. Root's own daily message limit and token use are metered apart from sandbox minutes.
-9. **Only the caller's own things.** Every `chatId`, `projectId` and `requestId` comes from the model, which may have copied it from a hostile task. Look each one up within the caller's tenant and subject, when the tool is called and again at the click. An id that belongs to someone else gets the same "unknown" error as one that doesn't exist.
+9. **Only the caller's own things.** Every `chatId`, `projectId` and `requestId` comes from the model, which may have copied it from a hostile task. Look each one up within the caller's tenant and subject, when the tool is called and again at the click. An id that belongs to someone else gets the same "unknown" error as one that doesn't exist. Root's own id is rejected by every tool too: Root is not a task it can read, message, stop or clear.
 10. **No more rights than the token.** Root's routes need `tasks:read` or `tasks:write`, but an action also needs the scope of the operation behind it: `tasks:create` to start, `tasks:write` to message and answer, `tasks:cancel` to stop, `tasks:archive` to clear. Check it against the token that sent the message (for a direct action) or the click on Allow (for a card). Without it the tool call fails, or the click gets the task API's 403 `forbidden` and the card stays open. Don't allow needs only `tasks:write`.
+11. **Stopping and clearing never need a plan.** With an expired plan a user can still stop and put away their own tasks, through Root as through the task API. Starting a task needs an active plan, checked when the card is made and again at the click. So `POST /v1/root/messages` and the click on a card can't refuse everything with 402 when the plan has expired; only the action that needs a plan does. Root's own daily limit (rule 8) still applies.
 
 A note turn's text: `[Notes from chats]`, then one line of JSON `[{chatId, workspaceId, project, title, kind:"finished" | "failed" | "waiting" | "question", text}]`, then an empty line and the standing footer (`NOTES_FOOTER` in `root/tools.rs`). Tasks that Root started, messaged or follows send these when they finish, fail or ask.
