@@ -3,6 +3,7 @@ import { onForgetChat, onMoved, onSent } from "../forgetChat";
 import { afterConfirmed, storable, type StoredSentDraft } from "../sentDraft";
 import { actions, idAfterReload, toast, useStore } from "../store";
 import { useDeleteChat } from "./deleteChat";
+import { LEAVE_KEY } from "./keys";
 
 /**
  * Web: the way back from granting GitHub access. GitHub opens in another tab; this one
@@ -12,6 +13,8 @@ import { useDeleteChat } from "./deleteChat";
  * sessionStorage until then (the draft itself: `saveDrafts` in phantomTransport.ts).
  */
 type Return = {
+  /** When this was stored. */
+  at?: number;
   subject: string | null;
   consentId: string;
   expiresAt: number;
@@ -51,11 +54,20 @@ function stored(): Return | null {
   }
 }
 
+/** The draft as the page before kept it when it went (`pagehide` in billing.ts), if that was later: the user went on writing while GitHub was open. */
+function latest(draft: NonNullable<Return["draft"]>, { at = 0, subject }: Return): Pick<NonNullable<Return["draft"]>, "text" | "sent"> {
+  try {
+    const kept = JSON.parse(sessionStorage.getItem(LEAVE_KEY) ?? "null");
+    if (kept?.subject === subject && kept.at >= at) return { text: kept.drafts?.[draft.sessionId] ?? "", sent: kept.sent?.[draft.sessionId] };
+  } catch {}
+  return draft;
+}
+
 /** Written for the page after a reload. */
 function save({ draft, ...waiting }: Return) {
   const s = useStore.getState();
   const reloaded = draft && { ...draft, workspaceId: idAfterReload(s, draft.sessionId, draft.workspaceId), sessionId: idAfterReload(s, draft.sessionId) };
-  sessionStorage.setItem(KEY, JSON.stringify({ ...waiting, draft: reloaded }));
+  sessionStorage.setItem(KEY, JSON.stringify({ ...waiting, at: Date.now(), draft: reloaded }));
 }
 
 onForgetChat(({ workspaceId }) => {
@@ -110,7 +122,7 @@ export function stop() {
 /** The user signed out: no text they wrote and didn't send stays, in storage or in the page. */
 export function forgetUnsent() {
   stop();
-  useStore.setState({ drafts: {}, sentDrafts: {}, attachments: {}, newTaskDraft: null, newTaskRepo: null });
+  actions.eraseUnsent();
   useDeleteChat.setState({ target: null });
 }
 
@@ -141,8 +153,9 @@ export async function resumeConsentReturn() {
   const draft = saved.draft;
   if (draft && useStore.getState().workspaces.some((w) => w.id === draft.workspaceId)) {
     if (!useStore.getState().drafts[draft.sessionId]) {
-      if (draft.text && !draft.sent?.pending) actions.setDraft(draft.sessionId, draft.text);
-      if (draft.sent) void actions.bringBackSent(draft.sessionId, draft.sent, draft.text);
+      const { text, sent } = latest(draft, saved);
+      if (text && !sent?.pending) actions.setDraft(draft.sessionId, text);
+      if (sent) void actions.bringBackSent(draft.sessionId, sent, text);
     }
     actions.selectWorkspace(draft.workspaceId);
   }

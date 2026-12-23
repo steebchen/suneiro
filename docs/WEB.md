@@ -33,8 +33,9 @@ chats are related tasks, below); a draft becomes a task on its first prompt; his
 continues over SSE (`Accept: text/event-stream`, reopened from the cursor when
 Phantom closes it); replays must be gap-free and unchanged; answers carry the
 pending request's `expectedVersion`; every write has its own `Idempotency-Key`,
-and a prompt whose acknowledgement was lost is never resent (the chat refuses
-new prompts until a reload reconciles it). A reload rebuilds everything from Phantom
+and a prompt whose acknowledgement was lost is never resent by itself (sent again
+by the user it keeps its key; the chat refuses other prompts until the cloud is
+known to have it, or a reload finds that it doesn't). A reload rebuilds everything from Phantom
 (next section).
 
 A public task's revision comes from the public GitHub REST API (the desktop uses
@@ -48,8 +49,8 @@ browser shows the same.
 
 | In the browser | Kept where | What it is |
 | --- | --- | --- |
-| `suneiro.web.drafts`, `suneiro.web.leave`, `suneiro.web.consentReturn` | sessionStorage, only while the user is on GitHub or a hosted page | Text and start point of chats that were **not sent** yet; of a sent message that is back in the composer only its task and event ID, and a message sent **without a clear answer** only until the cloud is known to have it (below) |
-| Draft text, attached images, queued follow-ups (`lib/store.ts`) | memory | **Not sent** yet; dropped on sign-out |
+| `suneiro.web.drafts`, `suneiro.web.leave`, `suneiro.web.consentReturn` | sessionStorage, over a reload and while the user is on GitHub or a hosted page, at most an hour and for the same account | Text and start point of what was **not sent** yet, in every chat; of a sent message that is back in the composer only its task and event ID, and a message sent **without a clear answer** only until the cloud is known to have it (below) |
+| Attached images, queued follow-ups (`lib/store.ts`) | memory | **Not sent** yet; a reload loses them, except a queued message without a clear answer, whose text is kept as above. Dropped on sign-out |
 | Unread marks, open chat, selected tab | memory | View |
 | Theme, panel widths, collapsed groups and chats (by id), dismissed desktop hint, last task location | localStorage | View |
 | Sign-in: PKCE verifier and state | sessionStorage (account links also localStorage, 24 h) | No chat |
@@ -92,10 +93,11 @@ browser shows the same.
 - **Rename** is in the chat's menu (*Chat options*, in the header and in Home) and in the sidebar's
   right-click menu. An archived chat can be renamed and deleted too, but not continued.
 - **A sent message that is back in the composer** (*Start a new task with this message*, ↑, or a
-  refused second send) is never written to the browser, edited or not (`lib/sentDraft.ts`). While the
-  user is on GitHub or a hosted page only its task and event ID are kept; afterwards the message is
-  read again. Changes to it are lost, and a message that is gone leaves the composer empty; a line
-  above the composer says so. What the user wrote is kept until it is sent.
+  refused second send) is never written to the browser, edited or not (`lib/sentDraft.ts`). Over a
+  reload, and while the user is on GitHub or a hosted page, only its task and event ID are kept;
+  afterwards the message is read again. Changes to it are lost, and a message that is gone leaves the composer empty; a line
+  above the composer says so. What the user wrote is kept until it is sent, also over an ordinary
+  reload (`pagehide` in `lib/web/billing.ts`) and in chats that aren't open; attached images are not.
 - **A message sent without a clear answer** (the connection broke, so Suneiro Cloud may have it) goes
   back into the composer with a line that says so, and its text is kept like a draft's: it may be the
   only copy. `settle` (`phantomTransport.ts`) asks for its Idempotency-Key
@@ -104,7 +106,11 @@ browser shows the same.
   the cloud has it, the text leaves the composer, the queue and sessionStorage; only what the user
   changed or added stays. If the task a first message started is in the list already, that goes to
   the task's composer (`moveUnsent`), and the task's chat opens if the draft was the open one. After a reload the cloud is asked first, and the message is a draft again
-  only if it isn't there. A refused message (a definite 4xx) is an ordinary draft right away.
+  only if it isn't there; a queued one comes back in the composer. Sent again unchanged by the user it
+  goes out under the same key, also after a reload, so the cloud has it once even if the first request
+  arrives later. A 409 `idempotency_conflict` means that it did (uploaded images get new IDs) and is
+  looked up like a lost answer. A changed message is not sent while the first one is open. Signing out
+  drops all of it, and a send that fails after that puts nothing back. A refused message (a definite 4xx) is an ordinary draft right away.
 
 ### Same as the desktop's cloud features
 
@@ -463,10 +469,11 @@ Each deploy is a fast-forward of the Ploy repository's `main` from the new
   archived chats and drafts, and the desktop without any of it.
 - `src/dev/web-cloud-chats.test.mjs`: the list over several pages while it changes, titles and
   renames, changes from other devices, unreadable histories, the saved diff, chats without
-  their repository, archived chats, a Phantom before all that, and what the browser stores.
+  their repository (also deleting them, on an older cloud too), archived chats, also one that is open, a Phantom before all that, and what the browser stores.
 - `src/dev/web-sent-drafts.test.mjs`: a sent message in a composer while the user is on GitHub, a
   billing or an account page: what is stored, what comes back, edits, gone messages, another
-  account, sign-out; and messages sent without a clear answer, in the page and after a reload.
+  account, sign-out; messages sent without a clear answer, in the page and after a reload; and
+  messages sent while offline, which go out again under their key, over an ordinary reload too.
 - `src/dev/web-two-browsers.test.mjs`: one account in two browsers (a process each, over HTTP).
 - `src/dev/web-render.test.mjs`: loads the app through Vite in `web` mode,
   backs it with the fake Phantom and renders the sign-in screen, the cloud-only

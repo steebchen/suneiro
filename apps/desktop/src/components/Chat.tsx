@@ -469,14 +469,16 @@ function QueuedMessage({ sessionId, index, item }: { sessionId: string; index: n
         )}
         {text}
       </span>
-      {(running || recoveryHeld) && (
+      {(running || recoveryHeld || item.returned) && (
         <button
           disabled={recoveryBlocked || cloud && running && canSteer !== true}
-          onClick={() => { if (recoveryHeld && !running) void actions.sendHeldCloudQueued(sessionId, index); else void actions.steerQueued(sessionId, index); }}
+          onClick={() => { if (recoveryHeld && !running) void actions.sendHeldCloudQueued(sessionId, index); else if (item.returned && !running) void actions.sendCloudQueued(sessionId, index); else void actions.steerQueued(sessionId, index); }}
           className="flex shrink-0 items-center gap-1 rounded px-1 py-0.5 text-[11px] text-faint hover:bg-hover hover:text-fg"
           title={
             recoveryHeld && !running
               ? "Explicitly send this held follow-up after verified resource recovery. No automatic queue replay."
+              : item.returned && !running
+              ? "Suneiro Cloud didn't confirm this message. Sending it again is safe: it is never sent twice."
               : cloud && canSteer !== true
               ? "Live steering is unavailable for this cloud task; this message waits for the turn to finish"
               : canSteer === true
@@ -486,7 +488,7 @@ function QueuedMessage({ sessionId, index, item }: { sessionId: string; index: n
                 : "Send now: may stop the current turn if live steering is unavailable"
           }
         >
-          <CornerDownLeft size={11} /> {recoveryHeld ? "Send explicitly" : "Send now"}
+          <CornerDownLeft size={11} /> {recoveryHeld ? "Send explicitly" : item.returned && !running ? "Send again" : "Send now"}
         </button>
       )}
       <button onClick={start} className="shrink-0 rounded p-0.5 text-faint hover:bg-hover hover:text-fg" title="Edit">

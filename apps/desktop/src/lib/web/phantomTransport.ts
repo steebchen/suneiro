@@ -21,7 +21,8 @@ import type { WebAuth } from "./webAuth";
  * with one primary chat; a draft becomes a task on its first prompt; events
  * replay from sequence 0 and continue over SSE; answers carry the pending
  * request's `expectedVersion`; every write has an Idempotency-Key and is never
- * resent after an uncertain acknowledgement. Everything is kept in memory:
+ * resent by itself after an uncertain acknowledgement; a message the user sends
+ * again unchanged goes out under its first key. Everything is kept in memory:
  * reloading the page rebuilds it from Phantom.
  */
 export type PhantomWebOptions = {
@@ -50,8 +51,10 @@ type Link = {
   snapshot: TaskSnapshot | null;
   stream: AbortController | null;
   sync: Promise<void> | null;
-  /** A prompt whose acknowledgement was lost: never resend automatically. `settle` asks the cloud for it. */
+  /** A prompt whose acknowledgement was lost: never resent by itself. `settle` asks the cloud for it; sent again by the user, it keeps its key. */
   uncertain: Unanswered | null;
+  /** The cloud has that prompt, and its text is being taken out of the app. */
+  confirming?: { asked: Unanswered; done: Promise<void> };
   /** Last result of each read-only workspace operation (review, list), for passive reads. */
   results: Map<string, any>;
   /** A workspace command is being submitted (one control request at a time). */
@@ -1212,17 +1215,23 @@ export class PhantomWebTransport implements Transport {
     if ((!text.trim() && !images.length) || new TextEncoder().encode(text).length > 100_000) throw new Error("Cloud prompt requires text or explicit images and at most 100000 text bytes");
     const link = this.bySession(sessionId);
     if (link.workspace.status === ARCHIVED) throw new Error("Restore the cloud workspace before replying");
-    const earlier = link.uncertain;
+    const earlier = link.uncertain ?? link.confirming?.asked;
+    let again: string | undefined;
     if (earlier) {
+      const unchanged = earlier.text === text && String(earlier.images ?? []) === String(images);
       earlier.resent = images;
       const asked = await this.settle(link).then(() => true, () => false);
+      await link.confirming?.done.catch(() => {});
       if (!link.uncertain) {
-        if (earlier.text === text && String(earlier.images ?? []) === String(images)) return images.forEach((path) => this.attachments.delete(path));
+        if (unchanged) return images.forEach((path) => this.attachments.delete(path));
         throw new Error("Your earlier message had reached Suneiro Cloud, so this one was not sent. Send it if you still need it.");
       }
-      if (!asked || unsure(link)) throw new Error("Previous cloud prompt acknowledgement is uncertain. Reload to reconcile before submitting again; nothing was replayed.");
+      if (!asked && unchanged) throw new Error("Suneiro Cloud can't say right now whether it has this message, so it was not sent again. Try again in a moment. Your text is kept.");
+      if (!asked || (!unchanged && unsure(link))) throw new Error("Suneiro Cloud hasn't confirmed your earlier message, so this one was not sent. Reload the page, then send it. Your text is kept.");
+      // The first request can still arrive: under the same key the cloud takes only one of them.
+      if (unchanged) again = earlier.operation;
     }
-    if (link.root) return this.promptRoot(link, text, images);
+    if (link.root) return this.promptRoot(link, text, images, again);
     const agent = await this.agent(link.session.agentId);
     if (!agent) throw new Error("Agent not offered by this cloud service");
     if (agent.available !== true) throw new Error("This agent is unavailable in cloud; no provider credential was substituted");
@@ -1241,7 +1250,7 @@ export class PhantomWebTransport implements Transport {
           }
           body.attachmentIds = ids;
         }
-        await this.deliver(link, text, images, (key) => this.mutate(link, "POST", "messages", body, key));
+        await this.deliver(link, text, images, again, (key) => this.mutate(link, "POST", "messages", body, key));
       } else {
         const agentConfig: Record<string, unknown> = { family: link.session.agentId, plan: link.plan };
         if (link.session.model) agentConfig.model = link.session.model;
@@ -1251,7 +1260,7 @@ export class PhantomWebTransport implements Transport {
         if (link.sourceSnapshotId) body.sourceSnapshotId = link.sourceSnapshotId;
         if (prepared.length) body.attachments = prepared;
         this.creating++;
-        await this.deliver(link, text, images, async (key) => {
+        await this.deliver(link, text, images, again, async (key) => {
           const accepted = await this.write("POST", "/v1/tasks", body, key);
           if (typeof accepted?.task?.id !== "string") throw new Error("Cloud acceptance omitted task ID; reload to reconcile");
           chat = await this.begin(link, accepted.task);
@@ -1283,15 +1292,16 @@ export class PhantomWebTransport implements Transport {
     return link;
   }
 
-  /** Sends a prompt under its own key. The error of a send that may have been accepted carries it (`operation`); any other one was refused. */
-  private async deliver(link: Link, text: string, images: string[], send: (key: string) => Promise<unknown>) {
-    const operation = this.uuid();
+  /** Sends a prompt under its own key, or `again` under its first one. The error of a send that may have been accepted carries the key (`operation`); any other one was refused. */
+  private async deliver(link: Link, text: string, images: string[], again: string | undefined, send: (key: string) => Promise<unknown>) {
+    const operation = again ?? this.uuid();
     try {
       await send(operation);
       link.uncertain = null;
     } catch (error) {
-      // Only a definite refusal is safe to retry by hand; anything else may have been accepted.
-      if (error instanceof PhantomError && error.definite) throw error;
+      // Only a definite refusal is an answer; anything else may have been accepted. A conflict says that the cloud has a message under
+      // this key already: the first request, whose images had other IDs.
+      if (error instanceof PhantomError && error.definite && error.code !== "idempotency_conflict") throw error;
       link.uncertain = { operation, text, images };
       await this.settle(link).catch(() => {});
       if (link.uncertain) throw Object.assign(error as Error, { operation });
@@ -1311,18 +1321,26 @@ export class PhantomWebTransport implements Transport {
   /** Asks whether the cloud has the prompt that got no clear answer. If so, no copy of its text stays in the browser. Throws when it can't say. */
   private async settle(link: Link, loading = false) {
     const asked = link.uncertain;
-    if (!asked) return;
+    const live = () => link === this.root || this.links.get(link.workspace.id) === link;
+    if (!asked || !live()) return;
     const found = await this.operation(asked.operation);
     // Settled, deleted or signed out meanwhile.
-    if (link.uncertain !== asked || (this.root !== link && this.links.get(link.workspace.id) !== link)) return;
+    if (link.uncertain !== asked || !live()) return;
     if (!found) {
-      // The request of a page that is gone doesn't arrive any more; one of this page still can.
-      if (asked.reloaded) asked.missing = true;
+      // The request of a page that is gone hardly arrives any more; one of this page still can. Without the repository a 404 says nothing.
+      if (asked.reloaded && (link.root || this.reachable(link.repositoryId))) asked.missing = true;
       return;
     }
     const id = link.root ? link.taskId : found.task?.id;
     if (!validUuid(id) || (link.taskId && link.taskId !== id)) throw new Error("Cloud operation task mismatch");
     link.uncertain = null;
+    const done = this.confirm(link, asked, found, id, loading).finally(() => (link.confirming = undefined));
+    link.confirming = { asked, done };
+    await done;
+  }
+
+  /** The cloud has this prompt (`found`, in the task `id`). */
+  private async confirm(link: Link, asked: Unanswered, found: any, id: string, loading: boolean) {
     const chat = link.taskId ? link : await this.begin(link, found.task);
     // While the page loads, what was unsent is still in the browser's storage: `messageSent` asks again with it.
     if (loading && chat !== link) return;
@@ -1345,16 +1363,17 @@ export class PhantomWebTransport implements Transport {
   }
 
   /** The user's words to Root. Sent once, like any prompt. */
-  private async promptRoot(link: Link, text: string, images: string[]) {
+  private async promptRoot(link: Link, text: string, images: string[], again?: string) {
     if (images.length) throw new Error("Root can't read images yet");
-    await this.deliver(link, text, images, (key) => this.mutate(link, "POST", "messages", { prompt: text }, key));
+    await this.deliver(link, text, images, again, (key) => this.mutate(link, "POST", "messages", { prompt: text }, key));
     forgetSent(ROOT_ID);
     await this.connect(ROOT_ID).catch((e) => this.emit({ type: "cloudConnection", sessionId: ROOT_ID, connected: false, error: String(e) }));
   }
 
   private async steer(sessionId: string, text: string, images: string[]): Promise<"injected" | "sent"> {
     const link = this.bySession(sessionId);
-    if (!link.taskId || link.root) {
+    // A message without a clear answer may be the turn that is running: `prompt` asks the cloud first.
+    if (!link.taskId || link.root || unsure(link) || link.confirming || link.uncertain?.text === text) {
       await this.prompt(sessionId, text, images);
       return "sent";
     }
@@ -1375,7 +1394,10 @@ export class PhantomWebTransport implements Transport {
       const state = (await this.read(`/v1/tasks/${encodeURIComponent(link.taskId)}/commands/${encodeURIComponent(command)}`))?.command;
       if (state?.kind !== "steer") throw new Error("Cloud steering command kind mismatch");
       if (state.status === "completed") {
-        if (state.result?.outcome === "injected") return "injected";
+        if (state.result?.outcome === "injected") {
+          for (const id of new Set([sessionId, link.taskId])) forgetSent(id);
+          return "injected";
+        }
         if (state.result?.outcome === "promptRequired") throw new Error("The cloud turn finished before injection; send an explicit follow-up. Nothing was replayed.");
         throw new Error("Cloud steering was rejected; no follow-up was submitted");
       }

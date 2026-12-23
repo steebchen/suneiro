@@ -103,7 +103,7 @@ export function SentDraftNote({ sessionId }: { sessionId: string }) {
   const missing = useStore((s) => s.sentDrafts[sessionId]?.pending?.missing === true);
   const text =
     unsure && (state === "unconfirmed" || state === "draft")
-      ? "Suneiro Cloud didn't confirm this message, so it may have been sent. It leaves the composer once the cloud shows it."
+      ? "Suneiro Cloud didn't confirm this message, so it may have been sent. It leaves the composer once the cloud shows it. Sending it again unchanged is safe: it is never sent twice."
     : missing && state === "unconfirmed"
       ? "Suneiro Cloud doesn't have this message. It was not sent."
     : state === "reading"

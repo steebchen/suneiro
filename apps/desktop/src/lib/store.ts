@@ -24,6 +24,9 @@ function isCloudSession(sessionId: string) {
   return isCloudWorkspace(s.workspaces.find((w) => s.sessions[w.id]?.some((session) => session.id === sessionId)));
 }
 
+/** Web: how often the user signed out. A send that began before must put nothing back. */
+let erased = 0;
+
 const cloudConnections = new Map<string, Promise<void>>();
 
 const cloudHighwater = new Map<string, number>();
@@ -71,7 +74,7 @@ export type PendingQuestion = {
 };
 
 /** A follow-up waiting for the current turn to end. */
-export type Queued = { text: string; images: string[]; /** Web: sent under this key without a clear answer, so the cloud may have it. */ operation?: string };
+export type Queued = { text: string; images: string[]; /** Web: sent under this key without a clear answer, so the cloud may have it. */ operation?: string; /** Web: such a send came back: it goes out again only when the user sends it. */ returned?: boolean; /** Web: the message already sent that it came from, perhaps edited: never stored in the browser. */ sent?: SentDraft };
 
 export type DiffStats = { files: number; add: number; del: number };
 
@@ -629,25 +632,31 @@ export const actions = {
     if (get().sentDrafts[key]) return;
     const reading: SentDraft = { taskId, seq, text: null, state: "reading", editsLost: edited, ...(pending ? { pending: { ...pending }, held } : {}) };
     markSent(key, reading);
-    let text: string | null | undefined;
+    const own = inComposer(reading) === "unconfirmed";
+    const text = own ? held : await api.cloudSentMessage(taskId, seq).catch(() => undefined);
     if (pending) {
-      const sent = await api.cloudMessageSent(key, pending.operation, pending.text).catch(() => null);
+      // With its text, so that the same message goes out under the same key.
+      if (pending.unchanged && text) reading.pending!.text = text.trim();
+      const sent = await api.cloudMessageSent(key, pending.operation, reading.pending!.text).catch(() => null);
       // `onSent` below took it out.
       if (sent) return;
       reading.pending!.missing = sent === false;
     }
-    const own = inComposer(reading) === "unconfirmed";
-    text = own ? held : await api.cloudSentMessage(taskId, seq).catch(() => undefined);
     // The new task may have got its chat meanwhile. Gone with a deleted chat or the account.
     const now = Object.keys(get().sentDrafts).find((k) => get().sentDrafts[k] === reading);
     if (!now) return;
-    if (!text?.trim()) return markSent(now, { ...reading, state: text === undefined ? "unavailable" : "gone" });
-    if (now === NEW_TASK) set({ newTaskDraft: text });
-    else {
-      const typed = get().drafts[now] ?? "";
-      set({ drafts: { ...get().drafts, [now]: typed.trim() ? `${text}\n\n${typed}` : text } });
-    }
+    const composer = [text ?? "", own ? "" : held, get().drafts[now] ?? ""].filter((t) => t.trim()).join("\n\n");
+    if (now === NEW_TASK) set({ newTaskDraft: text || null });
+    else if (composer) set({ drafts: { ...get().drafts, [now]: composer } });
+    if (!text?.trim()) return markSent(now, { ...reading, held: undefined, state: text === undefined ? "unavailable" : "gone" });
     markSent(now, { ...reading, held: undefined, text: own ? (pending!.text ?? text) : text, state: inComposer(reading) });
+  },
+
+  /** Web, signing out: nothing the user wrote and didn't send stays, and a send that fails after this puts nothing back. */
+  eraseUnsent() {
+    erased++;
+    const views = Object.fromEntries(Object.entries(get().views).map(([id, v]) => [id, v.queued.length ? { ...v, queued: [] } : v]));
+    set({ views, drafts: {}, sentDrafts: {}, attachments: {}, newTaskDraft: null, newTaskRepo: null });
   },
 
   /** The start of a new task was left without one. */
@@ -1262,10 +1271,12 @@ export const actions = {
   /** Queue a follow-up while the agent works; it's sent when the turn ends. */
   queue(sessionId: string, text: string, images: string[] = []) {
     const v = get().views[sessionId];
-    const pending = get().sentDrafts[sessionId]?.state === "sending" ? get().sentDrafts[sessionId].pending : undefined;
-    if (v) set({ views: { ...get().views, [sessionId]: { ...v, queued: [...v.queued, { text, images, ...(pending?.text === text ? { operation: pending.operation } : {}) }] } } });
+    const out = get().sentDrafts[sessionId]?.state === "sending" ? get().sentDrafts[sessionId] : undefined;
+    const operation = out?.pending?.text === text ? out.pending.operation : undefined;
+    const sent = out && inComposer(out) === "draft" ? out : undefined;
+    if (v) set({ views: { ...get().views, [sessionId]: { ...v, queued: [...v.queued, { text, images, ...(operation ? { operation } : {}), ...(sent ? { sent } : {}) }] } } });
     // It stays in the queue until it is sent, never again in the composer.
-    if (get().sentDrafts[sessionId]?.state === "sending") markSent(sessionId, undefined);
+    if (out) markSent(sessionId, undefined);
   },
 
   unqueue(sessionId: string, index: number) {
@@ -1283,11 +1294,13 @@ export const actions = {
     if (v.cloudConnection?.connected === false) { toast("Reconnect the cloud task before sending follow-ups.", "info"); return; }
     if (isCloudSession(sessionId) && v.capabilities?.steering !== true) { toast("Live steering is unavailable. This follow-up will wait for the current turn to finish.", "info"); return; }
     const recoveryHeld = v.cloudRecoveryHold === true;
+    const before = erased;
     if (recoveryHeld) set({ views: { ...get().views, [sessionId]: { ...v, ...acknowledgeRecoverySend(v) } } });
     actions.unqueue(sessionId, index);
     try {
       await api.steer(sessionId, item.text, item.images);
     } catch (e) {
+      if (erased !== before) return;
       const cur = get().views[sessionId];
       if (cur) {
         const queued = cur.queued.slice();
@@ -1310,7 +1323,7 @@ export const actions = {
     const v = get().views[sessionId];
     if (!v) return;
     const keep = (q: Queued) => q.text || q.images.length;
-    const queued = v.queued.map((q, i) => (i === index && q.text !== text.trim() ? { text: text.trim(), images: q.images } : q)).filter(keep);
+    const queued = v.queued.map((q, i) => (i === index && q.text !== text.trim() ? { text: text.trim(), images: q.images, ...(q.sent ? { sent: q.sent } : {}) } : q)).filter(keep);
     set({ views: { ...get().views, [sessionId]: { ...v, queued } } });
   },
 
@@ -1320,12 +1333,14 @@ export const actions = {
     const item = view?.queued[index];
     if (!view || !item) return;
     if (recoveryBlocksSend(view) || view.state === "running" || view.state === "connecting" || view.cloudConnection?.connected === false) { toast("Wait for confirmed resource recovery and existing server work before explicitly sending this follow-up.", "info"); return; }
+    const before = erased;
     try {
       if (item.images.length && !sessionImagesAllowed(sessionId)) throw new Error(CLOUD_IMAGE_REASON);
       set({ views: { ...get().views, [sessionId]: { ...view, ...acknowledgeRecoverySend(view) } } });
       actions.unqueue(sessionId, index);
       await api.sendPrompt(sessionId, item.text, item.images);
     } catch (e) {
+      if (erased !== before) return;
       const current = get().views[sessionId];
       if (current) {
         const queued = current.queued.includes(item) ? current.queued : [...current.queued.slice(0, index), putBack(item, e), ...current.queued.slice(index)];
@@ -1335,17 +1350,21 @@ export const actions = {
     }
   },
 
-  async sendCloudQueued(sessionId: string) {
+  /** The next queued message, or the one the user sends (`index`). One without a clear answer goes out again only that way (web). */
+  async sendCloudQueued(sessionId: string, index?: number) {
     const v = get().views[sessionId];
-    if (!v || recoveryPausesQueue(v) || v.cloudConnection?.connected === false || v.queueHeld || !v.queued.length) return;
-    const [next, ...rest] = v.queued;
-    set({ views: { ...get().views, [sessionId]: { ...v, queued: rest } } });
+    const at = index ?? 0;
+    const next = v?.queued[at];
+    if (!v || !next || recoveryPausesQueue(v) || v.cloudConnection?.connected === false || (index === undefined && (v.queueHeld || next.returned))) return;
+    const before = erased;
+    set({ views: { ...get().views, [sessionId]: { ...v, queued: v.queued.filter((q) => q !== next), queueHeld: false } } });
     try {
       if (next.images.length && !sessionImagesAllowed(sessionId)) throw new Error(CLOUD_IMAGE_REASON);
       await api.sendPrompt(sessionId, next.text, next.images);
     } catch (e) {
+      if (erased !== before) return;
       const current = get().views[sessionId];
-      if (current) set({ views: { ...get().views, [sessionId]: { ...current, queued: [putBack(next, e), ...current.queued], queueHeld: true } } });
+      if (current) set({ views: { ...get().views, [sessionId]: { ...current, queued: [...current.queued.slice(0, at), putBack(next, e), ...current.queued.slice(at)], queueHeld: true } } });
       reportUnsent(e);
     }
   },
@@ -1361,6 +1380,7 @@ export const actions = {
   },
 
   async send(sessionId: string, text: string, images: string[] = []) {
+    const then = erased;
     const before = get().views[sessionId];
     const recoveryHeld = before?.cloudRecoveryHold === true;
     try {
@@ -1372,6 +1392,7 @@ export const actions = {
       const chat = chatNow(sessionId);
       if (get().sentDrafts[chat]?.state === "sending") markSent(chat, undefined);
     } catch (e) {
+      if (erased !== then) return;
       sessionId = chatNow(sessionId);
       const current = get().views[sessionId];
       if (recoveryHeld && current) set({ views: { ...get().views, [sessionId]: { ...current, cloudRecoveryHold: true } } });
@@ -1537,7 +1558,10 @@ function markSent(key: string, sent: SentDraft | undefined) {
 
 /** Web: the key of a send that ended without a clear answer (phantomTransport.ts), or undefined when nothing was accepted. */
 const unanswered = (e: unknown) => (e as { operation?: string } | null)?.operation;
-const putBack = (item: Queued, e: unknown): Queued => (unanswered(e) ? { ...item, operation: unanswered(e) } : item);
+const putBack = (item: Queued, e: unknown): Queued => {
+  const operation = unanswered(e) ?? item.operation;
+  return operation ? { ...item, operation, returned: true } : item;
+};
 
 // Web: the cloud has a message whose send had no clear answer. It leaves the queue and the composer, except for what the user changed.
 onSent((sessionId, confirmed) => {
@@ -1552,7 +1576,8 @@ onSent((sessionId, confirmed) => {
   if (sent.state === "cleared" || sent.state === "sending") return markSent(sessionId, { taskId, seq, text, state: sent.state });
   const composer = get().drafts[sessionId] ?? "";
   const [message, typed] = sent.state === "reading" ? [sent.held ?? "", composer] : [composer, ""];
-  const rest = withoutSent(message, text);
+  // After a reload a message that was sent before is not in `held`, only what the user wrote besides it.
+  const rest = sent.state === "reading" && inComposer(sent) === "draft" ? message : withoutSent(message, text);
   set({ drafts: { ...get().drafts, [sessionId]: [rest ?? message, typed].filter((t) => t.trim()).join("\n\n") } });
   if (images.length) actions.setAttachments(sessionId, (get().attachments[sessionId] ?? []).filter((path) => !images.includes(path)));
   markSent(sessionId, rest === null ? { taskId, seq, text, state: "draft" } : undefined);
