@@ -81,9 +81,11 @@ export function driveDocument(method, params, scope, origin) {
       submits: Boolean(submitter),
     };
   };
-  // Enter in a text field submits its form the way the browser does: through the first submit button.
+  // On links and buttons Enter is a click on that element.
+  const enterClicks = el => (tag(el) === 'input' ? ['submit', 'image', 'button', 'reset'].includes(typeOf(el)) : !editable(el));
+  // Enter in any other input submits its form the way the browser does: through the first submit button.
   const implicitSubmit = el => {
-    const form = tag(el) === 'input' ? el.form : null;
+    const form = tag(el) === 'input' && !enterClicks(el) ? el.form : null;
     if (!form) return null;
     const submitter = [...invoke(form, E, 'querySelectorAll', 'button,input')].find(item => submitterOf(item) === item) ?? null;
     return { form, submitter };
@@ -146,7 +148,8 @@ export function driveDocument(method, params, scope, origin) {
   const allowPress = (el, info) => {
     if (!editable(el) && !is(el, CLICKABLE)) fail('Element does not take keys');
     if (typeOf(el) === 'file') fail('File transfer is not supported');
-    allowSubmit(info);
+    if (params.key === 'Enter' && enterClicks(el)) allowClick(el, info);
+    else allowSubmit(info);
   };
   // What the page currently shows, in document order: controls with handles, and any other visible
   // text without one. Long pages are cut to what is on screen, so scrolling reveals the rest.
@@ -178,8 +181,6 @@ export function driveDocument(method, params, scope, origin) {
     return { found, truncated };
   }
   function observe(state) {
-    state.observer.takeRecords();
-    state.dirty = false;
     state.snapshot = crypto.randomUUID();
     state.nodes.clear();
     const { found, truncated } = survey();
@@ -192,7 +193,7 @@ export function driveDocument(method, params, scope, origin) {
     });
     return { snapshot: state.snapshot, origin, path: clean(location.pathname, 300), title: clean(read(document, D, 'title'), 200), elements, truncated };
   }
-  // A mutation only matters if it changed what was observed: same nodes, same text, same targets.
+  // Compares what was observed, not DOM mutations: a page can set a field's value without one.
   function changed(state) {
     const { found } = survey();
     return found.length !== state.seen.length || found.some(({ el, name }, index) => el !== state.seen[index].el || name !== state.seen[index].name || fingerprint(el) !== state.seen[index].print);
@@ -216,7 +217,7 @@ export function driveDocument(method, params, scope, origin) {
     if (proceed && el.isConnected && value === 'Enter') {
       if (implicit?.submitter) implicit.submitter.click();
       else if (implicit) invoke(implicit.form, HTMLFormElement.prototype, 'requestSubmit');
-      else if (!editable(el)) el.click();
+      else if (enterClicks(el)) el.click();
     }
     el.dispatchEvent(new KeyboardEvent('keyup', init));
   }
@@ -224,24 +225,23 @@ export function driveDocument(method, params, scope, origin) {
     if (location.origin !== origin) fail('Origin changed; share this tab again', false);
     let state = Object.getOwnPropertyDescriptor(globalThis, KEY)?.value;
     if (!state || state.scope !== scope) {
-      state?.observer?.disconnect();
-      const fresh = { scope, snapshot: null, nodes: new Map(), seen: [], typed: new WeakMap(), dirty: false };
-      fresh.observer = new MutationObserver(() => { fresh.dirty = true; });
-      fresh.observer.observe(read(document, D, 'documentElement'), { subtree: true, childList: true, attributes: true, characterData: true });
-      Object.defineProperty(globalThis, KEY, { value: fresh, configurable: true, writable: true });
-      state = fresh;
+      state = { scope, snapshot: null, nodes: new Map(), seen: [], typed: new WeakMap() };
+      Object.defineProperty(globalThis, KEY, { value: state, configurable: true, writable: true });
     }
     if (method === 'ping') return { ready: true };
     if (method === 'observe') return observe(state);
     if (method !== 'check' && method !== 'act') fail('Unknown DOM operation', false);
     if (!state.snapshot || params.snapshot !== state.snapshot) fail('Stale snapshot; observe again');
-    if (state.observer.takeRecords().length) state.dirty = true;
-    if (state.dirty && changed(state)) fail('The page changed since it was observed; observe again');
-    state.dirty = false;
+    // Chrome runs this script only once a busy page or an open dialog lets it, so the time is checked
+    // here, last thing before acting. Without a deadline nothing runs.
+    const inTime = () => { if (!(Date.now() <= params.deadline)) fail('The page answered too late; no action executed. Observe again'); };
+    const unchanged = () => { if (changed(state)) fail('The page changed since it was observed; observe again'); };
     const entry = state.nodes.get(params.element);
     if (method === 'act') { state.snapshot = null; state.nodes.clear(); }
     if (params.action === 'scroll') {
+      unchanged();
       if (method === 'check') return { element: null };
+      inTime();
       scrollBy({ top: (params.direction === 'down' ? 1 : -1) * Math.round(innerHeight * 0.75), behavior: 'instant' });
       return { performed: true, requiresObservation: true };
     }
@@ -250,6 +250,7 @@ export function driveDocument(method, params, scope, origin) {
     if (!el.isConnected || !visible(el) || el.disabled) fail('Element changed or hidden; observe again');
     if (secure(el)) fail('Element is protected; observe again');
     if (fingerprint(el) !== entry.fingerprint) fail('Element changed since observation; observe again');
+    unchanged();
     const info = describe(el, params);
     if (params.action === 'click') allowClick(el, info);
     else if (params.action === 'fill') allowFill(el);
@@ -259,6 +260,7 @@ export function driveDocument(method, params, scope, origin) {
       if (!optionsOf(el).includes(params.option)) fail('No such option; use one of the listed options');
     } else fail('Unsupported action');
     if (method === 'check') return { element: info };
+    inTime();
     el.scrollIntoView?.({ block: 'nearest', behavior: 'instant' });
     if (params.action === 'click') press(el);
     else if (params.action === 'press') key(el, params.key);

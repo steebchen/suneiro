@@ -7,6 +7,9 @@ const SAVED = 'share';
 export const APPROVAL_MS = 45000;
 // The agent side gives up 55s after its request, so nothing may start later than this.
 const LATEST_MS = 50000;
+// How long the page may take after Allow. A script already sent can't be taken back, so this is also
+// the longest an action can still happen after Stop.
+const ACT_MS = 2000;
 const RECHECK_MS = 500;
 const POPUP_MS = 1200;
 const LOAD_MS = 10000;
@@ -163,12 +166,13 @@ async function act(params, generation) {
   // Validate against the live page before asking a human, and build the preview from it.
   const details = await documentCall('check', action, generation);
   await approve(preview(action, details, grant.origin), generation, () => documentCall('check', action, generation), since);
+  const deadline = Math.min(since + LATEST_MS, Date.now() + ACT_MS);
   check(generation);
   if (observation !== seen) throw retry('The page changed while awaiting approval; observe again');
   if (Date.now() - since > LATEST_MS) throw retry('The approval came too late; no action executed. Observe again');
   observation = null;
   acted = true;
-  return documentCall('act', action, generation);
+  return documentCall('act', { ...action, deadline }, generation);
 }
 async function request(message, generation) {
   check(generation);

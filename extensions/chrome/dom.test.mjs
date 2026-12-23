@@ -42,7 +42,6 @@ class Element extends Node {
 }
 class Document extends Node {
   get title() { return page.title; }
-  get documentElement() { return page.root; }
   querySelectorAll(selector) { return page.nodes.filter(node => node.matches(selector)); }
   querySelector(selector) { return Document.prototype.querySelectorAll.call(this, selector)[0] ?? null; }
 }
@@ -59,12 +58,11 @@ for (const type of [HTMLInputElement, HTMLTextAreaElement]) Object.definePropert
 Object.assign(globalThis, { Node, Element, Document, HTMLInputElement, HTMLTextAreaElement, HTMLFormElement, HTMLSelectElement });
 
 function setup(nodes, { url = ORIGIN + '/page', base } = {}) {
-  page = { nodes, title: 'Fixture', root: {}, base: base ?? url, records: 0, scrolls: [] };
+  page = { nodes, title: 'Fixture', base: base ?? url, scrolls: [] };
   Object.assign(globalThis, {
     location: { origin: new URL(url).origin, href: url },
     document: new Document(),
     getComputedStyle: node => node.style,
-    MutationObserver: class { observe() {} disconnect() {} takeRecords() { const n = page.records; page.records = 0; return Array(n).fill({}); } },
     innerHeight: 800,
     scrollBy: options => page.scrolls.push(options.top),
   });
@@ -75,7 +73,7 @@ const el = (tag, attrs = {}, props = {}) => new Element(tag, attrs, props);
 const input = (type, attrs = {}, props = {}) => el('input', { type, ...attrs }, { type, readOnly: false, disabled: false, ...props });
 const button = (text, attrs = {}, props = {}) => el('button', attrs, { type: attrs.type || 'submit', innerText: text, ...props });
 const inside = (parent, node) => { node.parent = parent; return node; };
-const drive = (method, params = {}, scope = 'scope', origin = ORIGIN) => driveDocument(method, params, scope, origin);
+const drive = (method, params = {}, scope = 'scope', origin = ORIGIN) => driveDocument(method, method === 'act' ? { deadline: Date.now() + 2000, ...params } : params, scope, origin);
 const click = (snapshot, element = '1', method = 'act') => drive(method, { action: 'click', snapshot, element });
 const fill = (snapshot, text, element = '1') => drive('act', { action: 'fill', snapshot, element, text });
 const rejected = (result, pattern, recoverable = true) => { assert.match(result.error, pattern); assert.equal(result.recoverable, recoverable); };
@@ -89,10 +87,9 @@ test('protected fields are excluded; origin and stale handles fail closed', () =
 test('one action consumes snapshot; only a change to what was observed requires re-observation', () => {
   const [field, status] = setup([input('text', { name: 'query' }), el('div', {}, { innerText: 'Total 1' })]);
   let observation = drive('observe');
-  // Something mutated (an animation, say) but the page still shows the same: the approval holds.
-  page.records = 1;
+  // An animation, say, that leaves the same things on the page: the approval holds.
+  status.style = { ...status.style, opacity: '0.5' };
   assert.deepEqual(Object.keys(drive('check', { action: 'fill', snapshot: observation.snapshot, element: '1', text: 'x' })), ['element']);
-  page.records = 1;
   status.innerText = 'Total 1000';
   rejected(fill(observation.snapshot, 'x'), /page changed/);
   assert.equal(field.filled, undefined);
@@ -221,6 +218,77 @@ test('Enter submits like the browser would, under the same form rules', () => {
   const form = build({ action: '/find' }, false).at(-1);
   assert.equal(press().performed, true);
   assert.equal(form.submitted, 1);
+});
+test('Enter on a button presses that button, not the first one of its form', () => {
+  for (const type of ['submit', 'image', 'button', 'reset']) {
+    const form = new HTMLFormElement('form', { action: '/two' });
+    const first = inside(form, input('submit', { name: 'delete' }, { form, value: 'Delete all' }));
+    const second = inside(form, input(type, { name: 'keep', role: 'button' }, { form, value: 'Keep all' }));
+    setup([first, second, form]);
+    assert.equal(drive('act', { action: 'press', snapshot: drive('observe').snapshot, element: '2', key: 'Enter' }).performed, true, type);
+    assert.deepEqual([first.clicks, second.clicks, form.submitted], [0, 1, undefined], type);
+  }
+});
+test('Enter on a link or button follows the rules of a click', () => {
+  const cases = [
+    [el('a', { href: 'https://evil.com/x' }), /leaves/],
+    [el('a', { href: '/x', target: '_blank' }), /leaves/],
+    [el('a', { href: 'javascript:alert(1)' }), /leaves/],
+    [el('a', { href: '/report.pdf', download: '' }), /File transfer/],
+    [input('submit', {}, { value: 'Go', form: el('form', { action: 'https://evil.com/' }) }), /another origin/],
+  ];
+  for (const method of ['check', 'act']) for (const [node, pattern] of cases) {
+    setup([node]);
+    rejected(drive(method, { action: 'press', snapshot: drive('observe').snapshot, element: '1', key: 'Enter' }), pattern);
+    assert.deepEqual([node.clicks, node.events], [0, []]);
+  }
+  const outside = el('a', { href: 'https://evil.com/' });
+  const [span] = setup([inside(outside, el('span', { role: 'button' }, { innerText: 'Cancel' }))]);
+  rejected(drive('act', { action: 'press', snapshot: drive('observe').snapshot, element: '1', key: 'Enter' }), /leaves/);
+  assert.equal(span.clicks, 0);
+  // Enter doesn't toggle a checkbox, so its label is no reason to refuse.
+  const label = el('label');
+  const [box] = setup([inside(label, input('checkbox', { 'aria-label': 'Agree' }))]);
+  assert.equal(drive('act', { action: 'press', snapshot: drive('observe').snapshot, element: '1', key: 'Enter' }).performed, true);
+  assert.equal(box.clicks, 0);
+  const [link] = setup([el('a', { href: '/next' })]);
+  assert.equal(drive('act', { action: 'press', snapshot: drive('observe').snapshot, element: '1', key: 'Enter' }).performed, true);
+  assert.equal(link.clicks, 1);
+});
+test('an action that reaches the page too late does nothing', () => {
+  for (const deadline of [Date.now() - 1, null, undefined, NaN]) {
+    const [node, field] = setup([button('Pay', { type: 'button' }), input('text', { name: 'query' })]);
+    for (const params of [{ action: 'click', element: '1' }, { action: 'press', element: '1', key: 'Enter' }, { action: 'fill', element: '2', text: 'x' }, { action: 'scroll', direction: 'down' }]) {
+      rejected(drive('act', { ...params, snapshot: drive('observe').snapshot, deadline }), /too late/);
+    }
+    assert.deepEqual([node.clicks, node.events, field.filled, page.scrolls], [0, [], undefined, []]);
+  }
+});
+test('the time counts until the action, not until the script starts', t => {
+  const [node] = setup([button('Pay', { type: 'button' })]);
+  const { snapshot } = drive('observe');
+  const now = Date.now;
+  t.after(() => { Date.now = now; });
+  const deadline = now() + 2000;
+  globalThis.getComputedStyle = item => { Date.now = () => deadline + 1; return item.style; };
+  rejected(drive('act', { action: 'click', snapshot, element: '1', deadline }), /too late/);
+  assert.equal(node.clicks, 0);
+});
+test('a value that changed in another field is noticed', () => {
+  const amount = input('text', { 'aria-label': 'Amount' }, { value: '10' });
+  const agree = input('checkbox', { 'aria-label': 'Agree' }, { checked: false });
+  const [, , pay] = setup([amount, agree, button('Pay', { type: 'button' })]);
+  for (const change of [() => { amount.value = '9999'; }, () => { agree.checked = true; }]) for (const method of ['check', 'act']) {
+    const { snapshot } = drive('observe');
+    const before = [amount.value, agree.checked];
+    change();
+    rejected(click(snapshot, '3', method), /page changed/);
+    [amount.value, agree.checked] = before;
+  }
+  const { snapshot } = drive('observe');
+  amount.value = '9999';
+  rejected(drive('act', { action: 'scroll', snapshot, direction: 'down' }), /page changed/);
+  assert.deepEqual([pay.clicks, page.scrolls], [0, []]);
 });
 test('scroll moves by 75% of the viewport with the requested sign', () => {
   setup([el('p', {}, { innerText: 'Body' })]);

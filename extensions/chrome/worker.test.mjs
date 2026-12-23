@@ -237,6 +237,20 @@ test('approval expires after 45s without executing; the share stays', async t =>
   assert.equal(f.actions(), 0);
   assert.equal((await f.status()).origin, ORIGIN);
 });
+for (const [when, waited, left] of [['soon after Allow', 1000, 2000], ['before the agent gives up', 49000, 1000]]) test('the page is told to act ' + when + ' or not at all', async t => {
+  const f = await shared(t);
+  const now = Date.now;
+  t.after(() => { Date.now = now; });
+  const run = f.chrome.scripting.executeScript;
+  let sent;
+  f.chrome.scripting.executeScript = options => { if (options.args[0] === 'act') sent = options.args[1]; return run(options); };
+  Date.now = () => 1_000_000;
+  const { reply, pending } = await awaitingApproval(f);
+  Date.now = () => 1_000_000 + waited;
+  await f.popup('approve', { id: pending.id });
+  assert.equal((await reply).result?.performed, true);
+  assert.equal(sent.deadline, 1_000_000 + waited + left);
+});
 test('an approval that arrives after the agent has given up executes nothing', async t => {
   const f = await shared(t);
   const { reply, pending } = await awaitingApproval(f);

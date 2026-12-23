@@ -24,6 +24,8 @@ const pages = {
   '/two': '<title>Two</title><h1>Page two</h1><p>You arrived</p>',
   '/form': '<title>Form</title><form action="/two"><input aria-label="Search" name="q"><select aria-label="Size"><option>Small</option><option>Large</option></select><button>Go</button></form><form action="OTHER"><input aria-label="Leaves" name="q"><button>Send away</button></form><input type="password" aria-label="Password">',
   '/live': '<title>Live</title><button onclick="document.title=\'clicked\'">Pay 1 euro</button><i id="spin"></i><script>setInterval(() => { spin.style.opacity = Math.random(); }, 50)</script>',
+  '/enter': '<title>Enter</title><form action="/two"><input type="submit" name="delete" value="Delete all"><input type="submit" name="keep" value="Keep all"></form><a href="OTHER">Elsewhere</a><a href="/two" target="_blank">New tab</a><a href="/two" download>Report</a>',
+  '/pay': '<title>Pay</title><input id="amount" aria-label="Amount" value="10"><button onclick="document.title=\'paid \' + amount.value">Pay</button>',
   '/menu': '<title>Menu</title><button id="b">Options</button><div id="m"></div><script>b.addEventListener("pointerdown", () => { m.innerHTML = "<div role=menuitem>Archive</div>"; })</script>',
 };
 let chrome, server, other, origin;
@@ -228,4 +230,46 @@ test('menus that open on pointer events work', async () => {
   const seen = await shared.mcp.call('observe');
   assert.equal((await act(shared, { action: 'click', snapshot: seen.snapshot, element: handle(seen, 'Options') })).performed, true);
   handle(await shared.mcp.call('observe'), 'Archive');
+});
+
+test('Enter on a button or link does what the question said, under the rules of a click', async () => {
+  const shared = await share('/enter');
+  let seen = await shared.mcp.call('observe');
+  for (const [name, why] of [['Elsewhere', /leaves/], ['New tab', /leaves/], ['Report', /File transfer/]]) {
+    const refused = await act(shared, { action: 'press', snapshot: seen.snapshot, element: handle(seen, name), key: 'Enter' });
+    assert.equal(refused.asked, null, name);
+    assert.match(refused.error, why);
+  }
+  const sent = await act(shared, { action: 'press', snapshot: seen.snapshot, element: handle(seen, 'Keep all'), key: 'Enter' });
+  assert.match(sent.asked, /Keep all/);
+  await until(() => shared.page.evaluate('location.search === "?keep=Keep+all"').catch(() => false), 'the form to be sent');
+});
+
+test('a value the page changes without touching the DOM is noticed', async () => {
+  const shared = await share('/pay');
+  const seen = await shared.mcp.call('observe');
+  await shared.page.evaluate('amount.value = "9999"');
+  const refused = await act(shared, { action: 'click', snapshot: seen.snapshot, element: handle(seen, 'Pay') });
+  assert.equal(refused.asked, null);
+  assert.match(refused.error, /changed/);
+  assert.equal(await shared.page.evaluate('document.title'), 'Pay');
+});
+
+test('an action allowed while the page is busy never runs later, after Stop or without it', async () => {
+  for (const stop of [true, false]) {
+    const shared = await share('/live');
+    const seen = await shared.mcp.call('observe');
+    const result = shared.mcp.call('act', { action: 'click', snapshot: seen.snapshot, element: handle(seen, 'Pay 1 euro') });
+    const popup = await waiting(shared.popup);
+    await shared.page.evaluate('void setTimeout(() => { for (const end = Date.now() + 6000; Date.now() < end;); }, 0)');
+    await sleep(300);
+    await popup.click('#approve');
+    await sleep(500);
+    if (stop) await popup.click('#stop');
+    assert.match((await result).error, stop ? /./ : /too late/);
+    // Answers only once the page is free again; the script Chrome kept has had its turn by then.
+    await shared.page.evaluate('1');
+    await sleep(1000);
+    assert.equal(await shared.page.evaluate('document.title'), 'Live');
+  }
 });

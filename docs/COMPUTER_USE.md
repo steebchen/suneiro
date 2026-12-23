@@ -21,7 +21,7 @@ It doesn't work in other browsers, in Cloud chats, on Windows or Linux, or in Ma
 2. **In Chrome:** open the page, click the Suneiro extension, Share this tab. The extension names the chat it goes to.
 3. **Every action** opens a question in Chrome: what will be done, the text or option, where a form or link goes, and apart from that what the page calls the element. Allow works after 1 second; without an answer nothing runs after 45 seconds.
 
-The chat shows the shared site, "Waiting for your approval in Chrome" and Stop. Stop works at any moment, also during an approval, and so do Stop sharing and Cmd/Ctrl+Shift+X in Chrome, stopping the agent's turn, closing the chat and quitting.
+The chat shows the shared site, "Waiting for your approval in Chrome" and Stop. Stop works at any moment, also during an approval (for an action you already allowed, see the limits), and so do Stop sharing and Cmd/Ctrl+Shift+X in Chrome, stopping the agent's turn, closing the chat and quitting.
 
 | Event | Tab stays shared | Switch stays on |
 | --- | --- | --- |
@@ -45,7 +45,9 @@ flowchart LR
 
 - `bridge.rs` is the only path between an agent and the tab. Its socket (`<user temp>/sncu-<uid>/<app>.sock`, folder 0700) exists only while a switch is on.
 - Requests go one at a time and are never repeated. If an answer doesn't come, the agent is told that the outcome is unknown.
-- An action names a snapshot and an element from it. The extension checks the live page before asking, every 500 ms while it waits, and right before acting: same document, same elements, text, targets and field values as observed. Animations don't count as a change.
+- An action names a snapshot and an element from it. The extension checks the live page before asking, every 500 ms while it waits, and right before acting: same document, same elements, text, targets and field values as observed. Animations don't count as a change, unless they show or hide something.
+- An action runs within 2 seconds of Allow, and within 50 seconds of the request, or not at all. The page checks that itself, because Chrome keeps a script for a busy page and runs it later.
+- Enter on a link or button is a click on it, under the same rules.
 - Turning the switch on writes `com.suneiro.computer_use.json` into Chrome's `NativeMessagingHosts` folder, for our extension id only.
 
 ## Security
@@ -53,12 +55,12 @@ flowchart LR
 - **No access for anyone else.** The agent gets the token over ACP, not in its environment, and its MCP server uses it up before the agent can run anything. A copy is useless. On macOS both ends also check that the other process is this app's executable. `SUNEIRO_COMPUTER_*` is removed from every process Suneiro starts. Root, restricted reviewers and Cloud chats are refused.
 - **Pages are data.** Page text is marked untrusted for the agent. The question in Chrome keeps the page's own labels apart from what the extension knows, because a page can call a Pay button "Cancel".
 - **Permissions of the extension:** `activeTab`, `scripting`, `nativeMessaging`, `storage` (only to say that sharing stopped after a restart). No access to sites by default, no debugger.
-- **Refused before asking:** links and forms to other sites or new windows, downloads, file fields, protected fields.
+- **Refused before asking:** links and forms to other sites or new windows, links marked as downloads, file fields, protected fields.
 
 Limits to know:
 
 - **It limits Suneiro's tools, not the agent's own.** Codex, for example, can have its own browser tool, which reaches other tabs under its own settings. In one test it used that instead of the shared tab. The chat now tells the agent to use Suneiro's tools for the shared tab, which is a request, not a barrier.
-- An allowed click can do whatever the page does with it, including with the user's login there. Stop can't undo it.
+- An allowed click can do whatever the page does with it, including with the user's login there. Stop can't undo it. An action already sent to the page can't be recalled either: if the page is busy, it can still run up to 2 seconds after Allow, also after Stop.
 - What the page shows goes to the model's provider. Protected fields are recognised by their names and types, which is not a guarantee.
 - Another program of the same user can start the app's executable as Chrome would and offer it a made-up page. It gets nothing from Chrome.
 
