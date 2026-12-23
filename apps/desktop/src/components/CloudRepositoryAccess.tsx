@@ -10,6 +10,9 @@ import {
   type RepositorySelection,
 } from "../lib/repositoryConsent";
 import { actions, useStore } from "../lib/store";
+import { IS_WEB } from "../lib/platform";
+import { stop as stopConsentReturn, waitForConsent } from "../lib/web/consentReturn";
+import { PRIVATE_REPOSITORIES_UNAVAILABLE } from "../lib/web/github";
 
 type Access = {
   authorized: boolean;
@@ -19,6 +22,7 @@ type Access = {
 };
 export function CloudRepositoryAccess({ repoId }: { repoId?: string }) {
   const policy = useStore((s) => s.cloudRepositoryPolicy) ?? noRepositoryPolicy;
+  const known = useStore((s) => Object.keys(s.cloudFeatures).length > 0);
   const endpoint = useStore((s) => s.cloudAccount?.endpoint);
   const subject = useStore((s) => s.cloudAccount?.subject);
   const [access, setAccess] = useState<Access | null>(null);
@@ -113,6 +117,10 @@ export function CloudRepositoryAccess({ repoId }: { repoId?: string }) {
       controller.stop();
     };
   }, [controller, repoId, refresh]);
+  // Web: keep watching from here on, so the approval brings the user back to their draft.
+  useEffect(() => {
+    if (IS_WEB && current.status === "pending" && current.consentId) waitForConsent(current.consentId, current.ticketExpiresAt);
+  }, [current.status, current.consentId, current.ticketExpiresAt]);
   const begin = async () => {
     if (!read || current.busy || !policy.connections) return;
     setError(null);
@@ -140,6 +148,9 @@ export function CloudRepositoryAccess({ repoId }: { repoId?: string }) {
               "Cloud source access is checked by the service; local GitHub credentials are never copied.")}
           {publicOnly && " If this repository is public, register it below."}
         </p>
+      )}
+      {IS_WEB && known && !policy.privateAvailable && (
+        <p>{PRIVATE_REPOSITORIES_UNAVAILABLE}</p>
       )}
       {!policy.nativeOwner && (
         <p>
@@ -236,8 +247,10 @@ export function CloudRepositoryAccess({ repoId }: { repoId?: string }) {
       {policy.connections && (
         <p>
           To give access, open your browser and choose the repository on GitHub,
-          installing the GitHub App if needed. Then come back and press Refresh
-          repository access.
+          installing the GitHub App if needed.{" "}
+          {IS_WEB
+            ? "Then come back to this tab: the repository list refreshes by itself and the task you were writing opens again."
+            : "Then come back and press Refresh repository access."}
         </p>
       )}
       {policy.connections && (
@@ -354,7 +367,10 @@ export function CloudRepositoryAccess({ repoId }: { repoId?: string }) {
             current.status === "unconfirmed") && (
             <button
               type="button"
-              onClick={() => controller.cancel()}
+              onClick={() => {
+                controller.cancel();
+                if (IS_WEB) stopConsentReturn();
+              }}
               className="rounded border border-border px-2 py-1 hover:bg-hover"
             >
               Cancel waiting

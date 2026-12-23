@@ -53,7 +53,7 @@ export type SessionView = {
   error: string | null;
   config: ConfigOption[];
   capabilities: SessionCapabilities | null;
-  cloudConnection: { connected: boolean; error: string | null } | null;
+  cloudConnection: { connected: boolean; error: string | null; taskId?: string } | null;
   cloudRecovery: RecoveryMetadata | null;
   cloudRecoveryHold: boolean;
   cloudRecoveryPending: "requesting" | "unconfirmed" | null;
@@ -103,6 +103,8 @@ type State = {
   cloudScopes: string[];
   cloudRepositoryPolicy: RepositoryPolicy;
   newTaskRepo: string | null;
+  /** Web: a failed task's message, put into the composer of the next task the user starts (never sent). */
+  newTaskDraft: string | null;
   delegationRevision: Record<string, number>;
   agents: AgentDef[];
   repos: Repo[];
@@ -154,6 +156,7 @@ export const useStore = create<State>(() => ({
   cloudScopes: [],
   cloudRepositoryPolicy: { ...noRepositoryPolicy },
   newTaskRepo: null,
+  newTaskDraft: null,
   delegationRevision: {},
   agents: [],
   repos: [],
@@ -367,7 +370,7 @@ function handleEvents(events: CoreEvent[]) {
     for (const e of list) {
       switch (e.type) {
         case "cloudConnection":
-          v.cloudConnection = { connected: e.connected, error: e.error };
+          v.cloudConnection = { connected: e.connected, error: e.error, ...(e.taskId ? { taskId: e.taskId } : {}) };
           break;
         case "sessionState":
           v.state = e.state as SessionView["state"];
@@ -783,6 +786,21 @@ export const actions = {
     return !!ws;
   },
 
+  /**
+   * Web, a cloud task that can't continue: a new task on the same repository with the last
+   * message in its composer. Nothing is sent until the user sends it.
+   */
+  async startOver(sessionId: string) {
+    const s = get();
+    const ws = s.workspaces.find((w) => s.sessions[w.id]?.some((x) => x.id === sessionId));
+    if (!ws) return;
+    const last = [...(s.views[sessionId]?.transcript.items ?? [])].reverse().find((it) => it.kind === "user");
+    set({ newTaskDraft: last?.kind === "user" ? last.text : null });
+    await actions.createWorkspace(ws.repoId);
+    // A private repository asks for its start point first and keeps the draft until then.
+    if (!get().newTaskRepo) set({ newTaskDraft: null });
+  },
+
   /** Show a new workspace and open its first chat. */
   async workspaceCreated(ws: Workspace) {
     set({ workspaces: [ws, ...get().workspaces.filter((w) => w.id !== ws.id)], sessions: { ...get().sessions, [ws.id]: get().sessions[ws.id] ?? [] }, selectedWorkspace: ws.id, page: "workspace", newTaskRepo: null });
@@ -793,6 +811,9 @@ export const actions = {
       const views = { ...s.views };
       for (const session of list) views[session.id] ??= newView(false);
       set({ sessions: { ...s.sessions, [ws.id]: list }, views });
+      const draft = get().newTaskDraft;
+      if (draft !== null) set({ newTaskDraft: null });
+      if (list[0] && draft) actions.setDraft(list[0].id, draft);
       if (list[0]) { actions.selectSession(ws.id, list[0].id); void actions.reconnectCloud(list[0].id); }
       return;
     }

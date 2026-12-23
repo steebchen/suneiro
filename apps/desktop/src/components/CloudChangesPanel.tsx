@@ -362,7 +362,7 @@ function CloudOperationDialog({
         role="dialog"
         aria-modal="true"
         aria-label={labels[operation]}
-        className="w-[460px] space-y-3 rounded-xl border border-border bg-elevated p-4 shadow-xl"
+        className="w-[460px] max-w-[92vw] space-y-3 rounded-xl border border-border bg-elevated p-4 shadow-xl"
         onMouseDown={(e) => e.stopPropagation()}
         onSubmit={(e) => {
           e.preventDefault();

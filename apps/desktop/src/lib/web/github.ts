@@ -5,6 +5,12 @@
  */
 export type GitHubRepo = { owner: string; name: string };
 
+/** How a private repository gets into the web app (the consent flow in Settings → Cloud). */
+const PRIVATE_REPOSITORY_HELP = "For a private repository, give access on GitHub in Settings → Cloud, then start the task from the repository list.";
+/** Where the service offers no such flow (`repositoryAccess.connect.available`). */
+export const PRIVATE_REPOSITORIES_UNAVAILABLE = "Private repositories aren't available in Suneiro Cloud yet.";
+export const privateRepositoryHelp = (available: boolean) => (available ? PRIVATE_REPOSITORY_HELP : PRIVATE_REPOSITORIES_UNAVAILABLE);
+
 const PART = /^[A-Za-z0-9_.-]+$/;
 
 /** `owner/repo`, `github.com/owner/repo`, or an https/ssh GitHub URL -> owner and name. */
@@ -20,16 +26,17 @@ export const canonicalUrl = (repo: GitHubRepo) => `https://github.com/${repo.own
 
 export type RevisionResolver = (repo: GitHubRepo, branch: string | null, pr: number | null) => Promise<{ revision: string; branch: string; baseBranch: string }>;
 
-export function githubResolver(fetcher: typeof fetch = (...a) => globalThis.fetch(...a), api = "https://api.github.com"): RevisionResolver {
+/** `privateAvailable`: whether this deployment can connect a private repository right now. */
+export function githubResolver(fetcher: typeof fetch = (...a) => globalThis.fetch(...a), privateAvailable: () => boolean = () => false, api = "https://api.github.com"): RevisionResolver {
   const get = async (path: string) => {
     const response = await fetcher(`${api}${path}`, { headers: { Accept: "application/vnd.github+json" }, credentials: "omit" });
-    if (!response.ok) throw new Error(response.status === 404 ? "Repository, branch or pull request not found on GitHub (only public repositories work on the web)" : `GitHub lookup failed (HTTP ${response.status})`);
+    if (!response.ok) throw new Error(response.status === 404 ? `GitHub shows no public repository, branch or pull request with this name. ${privateRepositoryHelp(privateAvailable())}` : `GitHub lookup failed (HTTP ${response.status})`);
     return response.json();
   };
   return async (repo, branch, pr) => {
     const base = `/repos/${encodeURIComponent(repo.owner)}/${encodeURIComponent(repo.name)}`;
     const meta = await get(base);
-    if (meta.private) throw new Error("Private repositories are not available on the web; use the desktop app");
+    if (meta.private) throw new Error(`${repo.owner}/${repo.name} is private. ${privateRepositoryHelp(privateAvailable())}`);
     const baseBranch: string = meta.default_branch;
     if (pr !== null) {
       const pull = await get(`${base}/pulls/${pr}`);

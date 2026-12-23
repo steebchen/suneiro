@@ -17,6 +17,7 @@ import { Menu } from "./Menu";
 import { TabHierarchy } from "./TabHierarchy";
 import { SavedReplyLimits } from "./SavedReplyLimits";
 import { isCloudWorkspace } from "../lib/cloud";
+import { IS_WEB } from "../lib/platform";
 import { CloudChangesPanel } from "./CloudChangesPanel";
 import { LocationTag } from "./LocationTag";
 
@@ -98,7 +99,7 @@ export function WorkspaceView({ workspaceId }: { workspaceId: string }) {
         </button>
       </header>
 
-      <div className="flex min-h-0 flex-1">
+      <div className={clsx("flex min-h-0 flex-1", IS_WEB && "relative")}>
         <section className="flex min-w-0 flex-1 flex-col">
           <TabHierarchy workspaceId={ws.id} activeId={sessionId} />
           {sessionId !== PR_TAB && <SavedReplyLimits repoId={ws.repoId} />}
@@ -115,7 +116,7 @@ export function WorkspaceView({ workspaceId }: { workspaceId: string }) {
             id="workspace-details"
               ref={panelSize.ref as React.RefObject<HTMLElement>}
             style={{ width: panelSize.width }}
-            className="relative flex max-w-[65%] shrink-0 flex-col border-l border-border bg-panel"
+            className={clsx("relative flex max-w-[65%] shrink-0 flex-col border-l border-border bg-panel", IS_WEB && "max-md:absolute max-md:inset-0 max-md:z-30 max-md:w-full! max-md:max-w-none max-md:border-l-0")}
           >
             <ResizeHandle edge="left" onPointerDown={panelSize.onPointerDown} />
             <div className="flex h-9 shrink-0 items-center gap-1 border-b border-border px-2">
