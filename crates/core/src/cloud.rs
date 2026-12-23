@@ -5,6 +5,7 @@ mod bootstrap;
 mod cache;
 mod consent;
 mod draft;
+mod endpoint;
 mod http;
 mod images;
 mod recovery;
@@ -25,6 +26,7 @@ use crate::{
 use anyhow::{bail, ensure, Context, Result};
 pub use auth::{NativeVault, SignUp, TokenVault};
 use cache::{Link, RemoteEvent};
+pub use endpoint::STAGING_CLOUD_ENDPOINT;
 use parking_lot::Mutex;
 use reqwest::Method;
 use serde::{Deserialize, Serialize};
@@ -44,8 +46,8 @@ use std::{
 pub struct CloudConfig {
     pub endpoint: String,
 }
-/// Suneiro Cloud. Accounts live on this deployment (Ploy Auth).
-pub const DEFAULT_CLOUD_ENDPOINT: &str = "https://cloud.suneiro.com";
+/// Suneiro Cloud production. Accounts live on this deployment (Ploy Auth).
+pub const DEFAULT_CLOUD_ENDPOINT: &str = "https://api.cloud.suneiro.com";
 impl Default for CloudConfig {
     fn default() -> Self {
         Self {
@@ -65,6 +67,8 @@ pub struct CloudAccount {
     pub endpoint: String,
     pub subject: Option<String>,
     pub error: Option<String>,
+    /// Tells a person who used an account on the previous deployment that accounts moved.
+    pub notice: Option<String>,
 }
 
 pub struct Cloud {
@@ -94,7 +98,7 @@ impl Cloud {
         admissions: Admissions,
         vault: Arc<dyn TokenVault>,
     ) -> Result<Arc<Self>> {
-        store.cloud_schema()?;
+        endpoint::leave_staging(&store, vault.as_ref())?;
         let saved_config = store.setting("cloud_config")?;
         // Builds before Suneiro Cloud had no default endpoint and may have saved
         // an empty one; those use the default rather than staying disconnected.
@@ -115,6 +119,10 @@ impl Cloud {
             vault,
             load_credentials,
         ));
+        store.set_setting("cloud_endpoint", &auth.config().endpoint)?;
+        if let Some((fingerprint, endpoint)) = auth.identity() {
+            store.cloud_remember_account(&fingerprint, &endpoint)?;
+        }
         Ok(Arc::new(Self {
             store,
             emitter,
@@ -145,15 +153,14 @@ impl Cloud {
         if config == self.config() {
             return Ok(());
         }
+        let listed = self.store.workspaces()?;
         self.store
             .set_setting("cloud_config", &serde_json::to_string(&config)?)?;
+        self.store.set_setting("cloud_endpoint", &config.endpoint)?;
         self.detach();
         self.auth.change_config(config);
         self.emit_account();
-        Ok(())
-    }
-    pub fn account(&self) -> CloudAccount {
-        self.auth.account()
+        self.emit_listed(&listed)
     }
     fn emit_account(&self) {
         self.emitter.emit_remote(Event::CloudAccount {
@@ -165,6 +172,7 @@ impl Cloud {
             .set_setting("cloud_auth_namespace", &auth::namespace(&self.config()))?;
         self.detach();
         self.auth.connect_key(key).await?;
+        self.remember_account()?;
         self.emit_account();
         self.import_tasks().await?;
         Ok(self.account())
@@ -177,6 +185,7 @@ impl Cloud {
         let result = self.auth.sign_in(email, password).await;
         self.emit_account();
         result?;
+        self.remember_account()?;
         self.signed_in();
         Ok(self.account())
     }
@@ -189,6 +198,7 @@ impl Cloud {
         let result = self.auth.sign_up(email, password).await;
         self.emit_account();
         if result.as_ref().is_ok_and(|r| *r == auth::SignUp::SignedIn) {
+            self.remember_account()?;
             self.signed_in();
         }
         result
@@ -1556,6 +1566,10 @@ impl Cloud {
                     cursor: 0,
                     projection: json!({}),
                 };
+                ensure!(
+                    self.auth.fingerprint()? == fingerprint,
+                    "Cloud account changed during import"
+                );
                 self.store.cloud_create(&workspace, &link, Some(&session))?;
                 self.emitter
                     .emit_remote(Event::WorkspaceAdded { workspace });

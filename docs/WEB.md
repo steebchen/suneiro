@@ -8,7 +8,7 @@ no local process behind it.
 
 ```sh
 pnpm --filter desktop build:web:production  # app.suneiro.com build, endpoint https://api.cloud.suneiro.com
-pnpm --filter desktop build --mode web    # static SPA in apps/desktop/dist-web/ (endpoint falls back to https://cloud.suneiro.com)
+pnpm --filter desktop build --mode web    # static SPA in apps/desktop/dist-web/ (same endpoint by default)
 pnpm --filter desktop dev:web             # http://localhost:1421 (needs a Phantom that allows this origin)
 VITE_SUNEIRO_CLOUD_ENDPOINT=https://phantom.example pnpm --filter desktop build --mode web
 ```
@@ -416,8 +416,9 @@ setup and the exact commands.
    allowlisted origin Phantom sends no CORS headers and the browser refuses
    every call.
 2. Build: `pnpm --filter desktop build:web:production`. It pins
-   `VITE_SUNEIRO_CLOUD_ENDPOINT=https://api.cloud.suneiro.com`; without the
-   variable `lib/web/boot.ts` falls back to `https://cloud.suneiro.com`.
+   `VITE_SUNEIRO_CLOUD_ENDPOINT=https://api.cloud.suneiro.com`; the
+   fallback in `lib/web/boot.ts` is the same. For staging, set the variable to
+   `https://cloud.suneiro.com`.
 3. Ploy static project `00028nRbNyoReJDwSkqH`, configured by the committed root
    [`ploy.yaml`](../ploy.yaml) (`kind: static`, `base: apps/desktop`,
    `build: pnpm build:web:production`, `out: dist-web`). Ploy installs from the

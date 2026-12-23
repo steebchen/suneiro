@@ -488,7 +488,7 @@ export type DelegatedTask = { id: string; callerSessionId: string; sessionId: st
 export type CloudConfig = { endpoint: string };
 export type CloudSignUp = "verifyEmail" | "signedIn";
 /** `email`: only when the sign-in answer carries it (web). */
-export type CloudAccount = { configured: boolean; connected: boolean; endpoint: string; subject: string | null; error: string | null; email?: string };
+export type CloudAccount = { configured: boolean; connected: boolean; endpoint: string; subject: string | null; error: string | null; email?: string; notice?: string | null };
 export type TaskLocation = "local" | "cloud";
 export type CloudFamily = "claude" | "codex" | "opencode";
 export type CloudProviderConnection = { id: string; family: CloudFamily; provider: "anthropic" | "openai"; version: number; status: "active" | "revoking"; createdAt: number };

@@ -3,7 +3,7 @@ import react from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
 
 /** Must match the fallback in `src/lib/web/boot.ts`. */
-const DEFAULT_WEB_CLOUD_ENDPOINT = "https://cloud.suneiro.com";
+const DEFAULT_WEB_CLOUD_ENDPOINT = "https://api.cloud.suneiro.com";
 
 /**
  * Web builds only: a Content-Security-Policy `<meta>` tag, because Ploy static

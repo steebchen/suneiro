@@ -170,6 +170,7 @@ export function Sidebar({ drawer = false, onNavigate }: { drawer?: boolean; onNa
       </div>
       <div className="shrink-0 border-t border-border p-2">
         {!IS_WEB && <UpdateButton />}
+        <CloudMovedNote />
         <CloudAccountButton />
         {IS_WEB && <AccountButton />}
         {IS_WEB && <SupportButton />}
@@ -522,6 +523,28 @@ function StatusDot({ activity, setup }: { activity: ReturnType<typeof workspaceA
         }[activity];
   return <span className={clsx("h-2 w-2 shrink-0 rounded-full", cls)} />;
 }
+/** Tells someone who used an account on the previous cloud deployment that accounts moved; stays until dismissed or signed in. */
+export function CloudMovedNote() {
+  const key = "suneiro.cloudMovedDismissed";
+  const notice = useStore((s) => s.cloudAccount?.notice);
+  const [dismissed, setDismissed] = useState(() => localStorage.getItem(key) === "1");
+  if (!notice || dismissed) return null;
+  return (
+    <div role="note" data-testid="cloud-moved" className="mb-1 rounded-md border border-border bg-elevated px-2 py-1.5 text-xs text-muted">
+      <p>{notice}</p>
+      <button
+        onClick={() => {
+          localStorage.setItem(key, "1");
+          setDismissed(true);
+        }}
+        className="mt-1 text-fg hover:underline"
+      >
+        Got it
+      </button>
+    </div>
+  );
+}
+
 /** Web: the account page. */
 function AccountButton() {
   const active = useStore((s) => s.page === "account");

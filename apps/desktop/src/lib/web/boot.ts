@@ -7,7 +7,7 @@ import { isUnanswered } from "./errorText";
 import { startLimit, WebAuth } from "./webAuth";
 
 /** Suneiro Cloud deployment the web build talks to (`VITE_SUNEIRO_CLOUD_ENDPOINT`). */
-export const WEB_CLOUD_ENDPOINT: string = (import.meta.env.VITE_SUNEIRO_CLOUD_ENDPOINT as string | undefined) || "https://cloud.suneiro.com";
+export const WEB_CLOUD_ENDPOINT: string = (import.meta.env.VITE_SUNEIRO_CLOUD_ENDPOINT as string | undefined) || "https://api.cloud.suneiro.com";
 
 export let webAuth: WebAuth | null = null;
 export let webSignInError: unknown = null;

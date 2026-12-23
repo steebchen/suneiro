@@ -220,7 +220,15 @@ impl Auth {
                 .as_ref()
                 .map(|c| c.email.clone().unwrap_or_else(|| c.subject.clone())),
             error: self.error.lock().clone(),
+            notice: None,
         }
+    }
+    /// The signed-in account's fingerprint and the endpoint it belongs to.
+    pub(super) fn identity(&self) -> Option<(String, String)> {
+        let config = self.config();
+        let subject = self.credential.lock().as_ref()?.subject.clone();
+        let fingerprint = digest(&format!("{}\n{}", key(&config), subject));
+        Some((fingerprint, config.endpoint))
     }
     pub fn fingerprint(&self) -> Result<String> {
         let subject = self
