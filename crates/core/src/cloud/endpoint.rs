@@ -30,7 +30,7 @@ pub(super) fn leave_staging(store: &Store, vault: &dyn TokenVault) -> Result<()>
         .filter(|e| !e.is_empty());
     let on_staging = saved
         .as_deref()
-        .is_none_or(|e| e.trim_end_matches('/') == STAGING_CLOUD_ENDPOINT);
+        .is_none_or(|e| !e.starts_with("http://127."));
     let mut notify = false;
     if on_staging {
         let namespace = auth::namespace(&CloudConfig {
@@ -56,7 +56,7 @@ pub(super) fn leave_staging(store: &Store, vault: &dyn TokenVault) -> Result<()>
         }
         notify = tried_account || signed_in || !store.cloud_links()?.is_empty();
     }
-    store.cloud_left_staging(on_staging, notify, DEFAULT_CLOUD_ENDPOINT)
+    store.cloud_left_staging(on_staging, notify || on_staging, DEFAULT_CLOUD_ENDPOINT)
 }
 
 impl Cloud {
