@@ -411,6 +411,27 @@ async fn a_chat_uses_the_first_account_and_continues_after_a_reorder() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_reorder_is_not_blamed_on_a_limit_of_a_model_the_chat_left() {
+    let f = Fixture::new();
+    f.core.refresh_accounts("claude").await.unwrap();
+    let second = f.add("second@example.test").await;
+    f.say("one").await;
+    f.core.agents.set_config("s", "model", "opus".into()).await.unwrap();
+    // The account runs out after its last check, so the provider refuses the turn.
+    f.write(OWN, "fake-usage.json", r#"{"rate_limits_available":true,"rate_limits":{"five_hour":{"utilization":20,"resets_at":"2099-01-01T00:00:00Z"},"model_scoped":[{"display_name":"Opus","utilization":100,"resets_at":"2099-01-01T00:00:00Z"}]}}"#);
+    f.write(OWN, "fake-limit.json", r#"{"message":"Internal error: You've reached your Opus limit for this week."}"#);
+    assert_eq!(f.say("two").await, format!("second@example.test heard one,two,{CONTINUED}"));
+    assert_eq!(f.switches(), [("second@example.test".to_string(), Some("weekly · Opus".to_string()))]);
+
+    f.allow(OWN);
+    f.core.agents.set_config("s", "model", "sonnet".into()).await.unwrap();
+    assert!(f.say("three").await.starts_with("own@example.test"), "Sonnet has quota left");
+    f.core.order_accounts("claude", &[second, OWN.into()]).unwrap();
+    assert!(f.say("four").await.starts_with("second@example.test"));
+    assert_eq!(f.switches(), [("second@example.test".to_string(), None)], "the order moved the chat, not the Opus limit");
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn signing_out_removes_the_login_but_not_the_shared_conversations() {
     let f = Fixture::new();
     f.core.refresh_accounts("claude").await.unwrap();
