@@ -48,7 +48,7 @@ browser shows the same.
 
 | In the browser | Kept where | What it is |
 | --- | --- | --- |
-| `suneiro.web.drafts`, `suneiro.web.leave`, `suneiro.web.consentReturn` | sessionStorage, only while the user is on GitHub or a hosted page | Text and start point of chats that were **not sent** yet; of a sent message that is back in the composer only its task and event ID (below) |
+| `suneiro.web.drafts`, `suneiro.web.leave`, `suneiro.web.consentReturn` | sessionStorage, only while the user is on GitHub or a hosted page | Text and start point of chats that were **not sent** yet; of a sent message that is back in the composer only its task and event ID, and a message sent **without a clear answer** only until the cloud is known to have it (below) |
 | Draft text, attached images, queued follow-ups (`lib/store.ts`) | memory | **Not sent** yet; dropped on sign-out |
 | Unread marks, open chat, selected tab | memory | View |
 | Theme, panel widths, collapsed groups and chats (by id), dismissed desktop hint, last task location | localStorage | View |
@@ -94,6 +94,14 @@ browser shows the same.
   user is on GitHub or a hosted page only its task and event ID are kept; afterwards the message is
   read again. Changes to it are lost, and a message that is gone leaves the composer empty; a line
   above the composer says so. What the user wrote is kept until it is sent.
+- **A message sent without a clear answer** (the connection broke, so Suneiro Cloud may have it) goes
+  back into the composer with a line that says so, and its text is kept like a draft's: it may be the
+  only copy. `settle` (`phantomTransport.ts`) asks for its Idempotency-Key
+  (`GET /v1/operations/{key}`), never for the same words: right after the failure, when the chat's
+  stream shows a message, on every refresh or reconnect, and before anything else is sent there. Once
+  the cloud has it, the text leaves the composer, the queue and sessionStorage; only what the user
+  changed or added stays. After a reload the cloud is asked first, and the message is a draft again
+  only if it isn't there. A refused message (a definite 4xx) is an ordinary draft right away.
 
 ### Same as the desktop's cloud features
 
@@ -453,7 +461,7 @@ Each deploy is a fast-forward of the Ploy repository's `main` from the new
   their repository, archived chats, a Phantom before all that, and what the browser stores.
 - `src/dev/web-sent-drafts.test.mjs`: a sent message in a composer while the user is on GitHub, a
   billing or an account page: what is stored, what comes back, edits, gone messages, another
-  account, sign-out.
+  account, sign-out; and messages sent without a clear answer, in the page and after a reload.
 - `src/dev/web-two-browsers.test.mjs`: one account in two browsers (a process each, over HTTP).
 - `src/dev/web-render.test.mjs`: loads the app through Vite in `web` mode,
   backs it with the fake Phantom and renders the sign-in screen, the cloud-only

@@ -27,7 +27,7 @@ type Leave = {
   /** The plan before leaving, to notice a change. */
   before: string;
   workspaceId: string | null;
-  /** The user's own words only. Of a message sent before, `sent` has the place it is read from again (also `NEW_TASK`). */
+  /** The user's own words only. Of a message sent before, `sent` has the place it is read from again (also `NEW_TASK`), and of one sent without a clear answer its key. */
   drafts: Record<string, string>;
   sent?: Record<string, StoredSentDraft>;
   newTaskRepo: string | null;
@@ -219,8 +219,10 @@ function restore(saved: Leave) {
   const s = useStore.getState();
   // Root's chat comes with the account, a moment later.
   const open = (sessionId: string) => (!!s.views[sessionId] || sessionId === ROOT_ID) && !s.drafts[sessionId];
-  for (const [sessionId, text] of Object.entries(saved.drafts)) if (open(sessionId)) actions.setDraft(sessionId, text);
-  for (const [sessionId, sent] of Object.entries(saved.sent ?? {})) if (open(sessionId)) void actions.bringBackSent(sessionId, sent);
+  const { drafts, sent = {} } = saved;
+  // One that may have been sent is not an unsent draft until the cloud was asked.
+  for (const [sessionId, text] of Object.entries(drafts)) if (open(sessionId) && !sent[sessionId]?.pending) actions.setDraft(sessionId, text);
+  for (const [sessionId, one] of Object.entries(sent)) if (open(sessionId)) void actions.bringBackSent(sessionId, one, drafts[sessionId]);
   if (saved.workspaceId && s.workspaces.some((w) => w.id === saved.workspaceId)) actions.selectWorkspace(saved.workspaceId);
   if (saved.newTaskRepo && s.repos.some((r) => r.id === saved.newTaskRepo)) {
     useStore.setState({ newTaskRepo: saved.newTaskRepo });

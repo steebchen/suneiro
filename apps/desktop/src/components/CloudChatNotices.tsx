@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { ArchiveRestore, BookOpen, Loader2, RotateCw } from "lucide-react";
 import { useShallow } from "zustand/react/shallow";
 import { ARCHIVED_NOTE, NO_REPOSITORY, NOT_RESTORABLE, type ReadOnly } from "../lib/cloud";
+import type { SentDraft } from "../lib/sentDraft";
 import { actions, useStore } from "../lib/store";
 
 const button = "flex items-center gap-1.5 rounded-md border border-border px-2.5 py-1.5 text-xs text-fg hover:bg-hover disabled:opacity-50";
@@ -42,6 +43,7 @@ export function HistoryNotice({ sessionId }: { sessionId: string }) {
 /** Web: instead of the composer, in a chat that can only be read: it is archived, or the account lost its repository. Text that was not sent stays readable. */
 export function ReadOnlyNotice({ sessionId, workspaceId, reason }: { sessionId: string; workspaceId: string; reason: ReadOnly }) {
   const unsent = useStore(useShallow((s) => [...(s.views[sessionId]?.queued ?? []).map((q) => q.text), s.drafts[sessionId] ?? ""].filter((t) => t.trim())));
+  const unsure = useStore((s) => (s.views[sessionId]?.queued ?? []).some((q) => q.operation) || mayBeSent(s.sentDrafts[sessionId]));
   const archived = useStore((s) => s.workspaces.find((w) => w.id === workspaceId)?.status === "archived");
   const restorable = useStore((s) => s.workspaces.find((w) => w.id === workspaceId)?.restorable === true);
   const [busy, setBusy] = useState(false);
@@ -54,7 +56,7 @@ export function ReadOnlyNotice({ sessionId, workspaceId, reason }: { sessionId: 
       </p>
       {unsent.length > 0 && (
         <div>
-          <p className="text-muted">Not sent:</p>
+          <p className="text-muted">{unsure ? "Not confirmed, it may have been sent:" : "Not sent:"}</p>
           <p className="selectable mt-1 max-h-40 overflow-y-auto rounded-md bg-hover px-2.5 py-1.5 whitespace-pre-wrap wrap-anywhere">{unsent.join("\n\n")}</p>
         </div>
       )}
@@ -91,12 +93,20 @@ export function ReadOnlyNotice({ sessionId, workspaceId, reason }: { sessionId: 
   );
 }
 
-/** Web, after GitHub or a hosted page: a message sent before was in the composer, and only its place was kept. */
+const mayBeSent = (sent: SentDraft | undefined) => !!sent?.pending && sent.pending.missing !== true && sent.state !== "cleared";
+
+/** Web: the text in the composer was sent before, or may have been. After GitHub or a hosted page only its place was kept. */
 export function SentDraftNote({ sessionId }: { sessionId: string }) {
   const state = useStore((s) => s.sentDrafts[sessionId]?.state);
   const editsLost = useStore((s) => s.sentDrafts[sessionId]?.editsLost === true);
+  const unsure = useStore((s) => mayBeSent(s.sentDrafts[sessionId]));
+  const missing = useStore((s) => s.sentDrafts[sessionId]?.pending?.missing === true);
   const text =
-    state === "reading"
+    unsure && (state === "unconfirmed" || state === "draft")
+      ? "Suneiro Cloud didn't confirm this message, so it may have been sent. It leaves the composer once the cloud shows it."
+    : missing && state === "unconfirmed"
+      ? "Suneiro Cloud doesn't have this message. It was not sent."
+    : state === "reading"
       ? "Getting your message back…"
       : state === "gone"
         ? "The message that was here can't be read from Suneiro Cloud any more."

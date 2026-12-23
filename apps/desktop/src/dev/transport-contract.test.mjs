@@ -55,7 +55,7 @@ test("the web cloud subset uses the desktop command names and argument shapes", 
   // The desktop keeps showing the review it has; the web reads the diff the cloud saved.
   webOnly.add("cloud_saved_changes");
   // A sent message that was back in the composer is read again instead of being kept in the browser.
-  webOnly.add("cloud_sent_message");
+  webOnly.add("cloud_sent_message").add("cloud_message_sent");
   for (const command of Object.keys(t.handlers)) {
     if (!webOnly.has(command)) assert.ok(desktop.has(command), `${command} is a Tauri command`);
     assert.ok(apiSource.includes(`"${command}"`), `${command} is called from api.ts`);

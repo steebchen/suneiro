@@ -126,8 +126,8 @@ export async function resumeConsentReturn() {
   const draft = saved.draft;
   if (draft && useStore.getState().workspaces.some((w) => w.id === draft.workspaceId)) {
     if (!useStore.getState().drafts[draft.sessionId]) {
-      if (draft.text) actions.setDraft(draft.sessionId, draft.text);
-      if (draft.sent) void actions.bringBackSent(draft.sessionId, draft.sent);
+      if (draft.text && !draft.sent?.pending) actions.setDraft(draft.sessionId, draft.text);
+      if (draft.sent) void actions.bringBackSent(draft.sessionId, draft.sent, draft.text);
     }
     actions.selectWorkspace(draft.workspaceId);
   }

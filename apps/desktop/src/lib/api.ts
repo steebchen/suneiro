@@ -322,6 +322,8 @@ export const api = {
   cloudBillingPortal: () => invoke<string>("cloud_billing_portal"),
   /** Web: the text of a message already sent, or null when it can't be read any more. */
   cloudSentMessage: (taskId: string, seq: number) => invoke<string | null>("cloud_sent_message", { taskId, seq }),
+  /** Web, after a reload: whether the cloud has the message that was sent under this key without a clear answer. Throws when it can't say. */
+  cloudMessageSent: (sessionId: string, operation: string, text?: string) => invoke<boolean>("cloud_message_sent", { sessionId, operation, text }),
   /** Web: keep (or stop keeping) this tab's unsent drafts while the user is on a hosted page. */
   cloudKeepDrafts: (keep: boolean) => invoke<void>("cloud_keep_drafts", { keep }),
   /**

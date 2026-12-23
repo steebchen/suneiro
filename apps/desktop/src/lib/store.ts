@@ -13,8 +13,8 @@ import { CLOUD_FULL, isAccountLimit, isCloudFull, isPlanLimitReached, isPlanRequ
 import { type Retention, chatRetention } from "./retention";
 import { useRepoAccess } from "./taskLocation";
 import { ROOT_ID } from "./root";
-import { forgetCaches } from "./forgetChat";
-import { afterEdit, NEW_TASK, type SentDraft, type SentRef, type StoredSentDraft } from "./sentDraft";
+import { forgetCaches, onSent } from "./forgetChat";
+import { afterEdit, inComposer, NEW_TASK, withoutSent, type SentDraft, type SentRef, type StoredSentDraft } from "./sentDraft";
 
 let cloudCatalogGeneration = 0;
 
@@ -70,7 +70,7 @@ export type PendingQuestion = {
 };
 
 /** A follow-up waiting for the current turn to end. */
-export type Queued = { text: string; images: string[] };
+export type Queued = { text: string; images: string[]; /** Web: sent under this key without a clear answer, so the cloud may have it. */ operation?: string };
 
 export type DiffStats = { files: number; add: number; del: number };
 
@@ -614,15 +614,26 @@ export const actions = {
   takeDraft(sessionId: string) {
     const sent = get().sentDrafts[sessionId];
     set({ drafts: { ...get().drafts, [sessionId]: "" } });
-    if (sent?.state !== "reading") markSent(sessionId, sent?.state === "draft" ? { ...sent, state: "sending" } : undefined);
+    if (sent?.state !== "reading") markSent(sessionId, sent?.state === "draft" || sent?.state === "unconfirmed" ? { ...sent, state: "sending" } : undefined);
   },
 
-  /** Web, back from GitHub or a hosted page: reads the sent message that was in a composer again, for which only its place was kept. */
-  async bringBackSent(key: string, { taskId, seq, edited }: StoredSentDraft) {
+  /**
+   * Web, back from GitHub or a hosted page: reads the sent message that was in a composer again, for which only its place was kept.
+   * One whose send had no clear answer (`held`: the composer's text) comes back only if the cloud isn't known to have it.
+   */
+  async bringBackSent(key: string, { taskId, seq, edited, pending }: StoredSentDraft, held = "") {
     if (get().sentDrafts[key]) return;
-    const reading: SentDraft = { taskId, seq, text: null, state: "reading", editsLost: edited };
+    const reading: SentDraft = { taskId, seq, text: null, state: "reading", editsLost: edited, ...(pending ? { pending: { ...pending }, held } : {}) };
     markSent(key, reading);
-    const text = await api.cloudSentMessage(taskId, seq).catch(() => undefined);
+    let text: string | null | undefined;
+    if (pending) {
+      const sent = await api.cloudMessageSent(key, pending.operation, pending.text).catch(() => null);
+      // `onSent` below took it out.
+      if (sent) return;
+      reading.pending!.missing = sent === false;
+    }
+    const own = inComposer(reading) === "unconfirmed";
+    text = own ? held : await api.cloudSentMessage(taskId, seq).catch(() => undefined);
     // The new task may have got its chat meanwhile. Gone with a deleted chat or the account.
     const now = Object.keys(get().sentDrafts).find((k) => get().sentDrafts[k] === reading);
     if (!now) return;
@@ -632,7 +643,7 @@ export const actions = {
       const typed = get().drafts[now] ?? "";
       set({ drafts: { ...get().drafts, [now]: typed.trim() ? `${text}\n\n${typed}` : text } });
     }
-    markSent(now, { ...reading, text, state: "draft" });
+    markSent(now, { ...reading, held: undefined, text: own ? (pending!.text ?? text) : text, state: inComposer(reading) });
   },
 
   /** The start of a new task was left without one. */
@@ -1246,7 +1257,8 @@ export const actions = {
   /** Queue a follow-up while the agent works; it's sent when the turn ends. */
   queue(sessionId: string, text: string, images: string[] = []) {
     const v = get().views[sessionId];
-    if (v) set({ views: { ...get().views, [sessionId]: { ...v, queued: [...v.queued, { text, images }] } } });
+    const pending = get().sentDrafts[sessionId]?.state === "sending" ? get().sentDrafts[sessionId].pending : undefined;
+    if (v) set({ views: { ...get().views, [sessionId]: { ...v, queued: [...v.queued, { text, images, ...(pending?.text === text ? { operation: pending.operation } : {}) }] } } });
     // It stays in the queue until it is sent, never again in the composer.
     if (get().sentDrafts[sessionId]?.state === "sending") markSent(sessionId, undefined);
   },
@@ -1274,7 +1286,7 @@ export const actions = {
       const cur = get().views[sessionId];
       if (cur) {
         const queued = cur.queued.slice();
-        queued.splice(Math.min(index, queued.length), 0, item);
+        queued.splice(Math.min(index, queued.length), 0, putBack(item, e));
         set({ views: { ...get().views, [sessionId]: { ...cur, queued, ...(recoveryHeld ? { cloudRecoveryHold: true } : {}), ...(isCloudSession(sessionId) ? { queueHeld: true } : {}) } } });
       }
       reportUnsent(e);
@@ -1293,7 +1305,7 @@ export const actions = {
     const v = get().views[sessionId];
     if (!v) return;
     const keep = (q: Queued) => q.text || q.images.length;
-    const queued = v.queued.map((q, i) => (i === index ? { ...q, text: text.trim() } : q)).filter(keep);
+    const queued = v.queued.map((q, i) => (i === index && q.text !== text.trim() ? { text: text.trim(), images: q.images } : q)).filter(keep);
     set({ views: { ...get().views, [sessionId]: { ...v, queued } } });
   },
 
@@ -1328,7 +1340,7 @@ export const actions = {
       await api.sendPrompt(sessionId, next.text, next.images);
     } catch (e) {
       const current = get().views[sessionId];
-      if (current) set({ views: { ...get().views, [sessionId]: { ...current, queued: [next, ...current.queued], queueHeld: true } } });
+      if (current) set({ views: { ...get().views, [sessionId]: { ...current, queued: [putBack(next, e), ...current.queued], queueHeld: true } } });
       reportUnsent(e);
     }
   },
@@ -1359,7 +1371,12 @@ export const actions = {
       const draft = get().drafts[sessionId] ?? "";
       actions.setDraft(sessionId, draft ? `${text}\n\n${draft}` : text);
       const sent = get().sentDrafts[sessionId];
-      if (sent?.state === "sending") markSent(sessionId, { ...sent, state: "draft" });
+      const operation = unanswered(e);
+      // Refused, it is an ordinary draft again. Without a clear answer the cloud may have it.
+      if (operation) {
+        const before = sent?.state === "sending" && inComposer(sent) === "draft" ? sent : null;
+        markSent(sessionId, { ...(before ?? { taskId: "", seq: 0, text }), state: before ? "draft" : "unconfirmed", pending: { operation, text, images } });
+      } else if (sent?.state === "sending") markSent(sessionId, { ...sent, state: inComposer(sent) });
       actions.setAttachments(sessionId, [...new Set([...images, ...(get().attachments[sessionId] ?? [])])]);
       reportUnsent(e);
     }
@@ -1510,6 +1527,29 @@ function markSent(key: string, sent: SentDraft | undefined) {
   const { sentDrafts } = get();
   if (sentDrafts[key] !== sent) set({ sentDrafts: sent ? { ...sentDrafts, [key]: sent } : without(sentDrafts, [key]) });
 }
+
+/** Web: the key of a send that ended without a clear answer (phantomTransport.ts), or undefined when nothing was accepted. */
+const unanswered = (e: unknown) => (e as { operation?: string } | null)?.operation;
+const putBack = (item: Queued, e: unknown): Queued => (unanswered(e) ? { ...item, operation: unanswered(e) } : item);
+
+// Web: the cloud has a message whose send had no clear answer. It leaves the queue and the composer, except for what the user changed.
+onSent((sessionId, confirmed) => {
+  if (!confirmed) return;
+  const { operation, taskId, seq } = confirmed;
+  const view = get().views[sessionId];
+  if (view?.queued.some((q) => q.operation === operation)) set({ views: { ...get().views, [sessionId]: { ...view, queued: view.queued.filter((q) => q.operation !== operation) } } });
+  const sent = get().sentDrafts[sessionId];
+  if (sent?.pending?.operation !== operation) return;
+  const { text = "", images = [] } = sent.pending;
+  // Not in the composer right now, but undo or a refusal can bring it back.
+  if (sent.state === "cleared" || sent.state === "sending") return markSent(sessionId, { taskId, seq, text, state: sent.state });
+  const composer = get().drafts[sessionId] ?? "";
+  const [message, typed] = sent.state === "reading" ? [sent.held ?? "", composer] : [composer, ""];
+  const rest = withoutSent(message, text);
+  set({ drafts: { ...get().drafts, [sessionId]: [rest ?? message, typed].filter((t) => t.trim()).join("\n\n") } });
+  if (images.length) actions.setAttachments(sessionId, (get().attachments[sessionId] ?? []).filter((path) => !images.includes(path)));
+  markSent(sessionId, rest === null ? { taskId, seq, text, state: "draft" } : undefined);
+});
 
 /** Puts a workspace that was not in the list, and its chats, into the store. */
 async function showWorkspace(ws: Workspace) {

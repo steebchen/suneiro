@@ -179,7 +179,23 @@ export function fakePhantom(options: { legacy?: boolean; /** Keeps the task ids 
     saveChanges(task);
   };
 
+  /**
+   * The next prompt gets no answer: `answer` is lost after Phantom accepted it, `request` before it arrives (`arrive`
+   * lets it through later). `noLookup`: `GET /v1/operations/{key}` is out of order.
+   */
+  const network: { lose?: "answer" | "request"; arrive?: () => Promise<Response>; noLookup?: boolean } = {};
+  /** http.ts `/v1/operations/{key}`: the task and command an Idempotency-Key was accepted for. */
+  const operations = new Map<string, { task: Task; commandId: string }>();
   const fetch = async (input: RequestInfo | URL, init: RequestInit = {}): Promise<Response> => {
+    const lose = network.lose;
+    if (!lose || init.method !== "POST" || !/\/v1\/tasks(\/[^/]+\/messages)?$/.test(String(input))) return answer(input, init);
+    network.lose = undefined;
+    if (lose === "answer") await answer(input, init);
+    else network.arrive = () => answer(input, init);
+    throw new TypeError("Failed to fetch");
+  };
+
+  const answer = async (input: RequestInfo | URL, init: RequestInit = {}): Promise<Response> => {
     const url = new URL(String(input));
     const method = (init.method ?? "GET").toUpperCase();
     const headers = Object.fromEntries(Object.entries((init.headers ?? {}) as Record<string, string>).map(([k, v]) => [k.toLowerCase(), v]));
@@ -254,6 +270,11 @@ export function fakePhantom(options: { legacy?: boolean; /** Keeps the task ids 
       repositories.push(repo);
       return json({ repository: repo }, 201);
     }
+    if (resource === "operations" && id && method === "GET") {
+      if (network.noLookup) return error(503, "storage_pressure", "Try again");
+      const found = operations.get(id);
+      return found && mayRead(found.task) ? json({ result: { task: publicTask(found.task), commandId: found.commandId } }) : error(404, "not_found", "Operation not found");
+    }
     if (resource !== "tasks") return error(404, "not_found", "Not found");
     if (!id) {
       if (method === "GET") {
@@ -292,6 +313,7 @@ export function fakePhantom(options: { legacy?: boolean; /** Keeps the task ids 
         task.retentionUntil = options.retentionDays === null ? Date.UTC(9999, 11, 31) : Date.parse(task.createdAt) + (options.retentionDays ?? 7) * DAY;
         tasks.set(task.id, task);
         const commandId = startTurn(task, body.prompt);
+        operations.set(headers["idempotency-key"], { task, commandId });
         push(task, "user_message", { text: body.prompt, attachments: (body.attachments ?? []).map((a: any, i: number) => ({ id: `0b6e4a52-3f7c-4f0e-9a51-${String(i).padStart(12, "0")}`, name: a.name, mimeType: a.mimeType })) }, "t");
         // Launch paths of Phantom's reconciler, with the events it actually sends:
         // `interrupt()` while the first turn is open is an `interrupted` event on that turn
@@ -395,7 +417,8 @@ export function fakePhantom(options: { legacy?: boolean; /** Keeps the task ids 
       if (refused) return refused;
       if (task.sandboxDeleted) return error(409, "task_unavailable", "Task unavailable");
       const commandId = startTurn(task, body.prompt);
-      push(task, "user_message", { text: body.prompt, attachments: (body.attachmentIds ?? []).map((a: string) => ({ id: a })) }, "t2");
+      operations.set(headers["idempotency-key"], { task, commandId });
+      push(task, "user_message", { text: body.prompt, attachments: (body.attachmentIds ?? []).map((a: string) => ({ id: a })) }, task.turns.at(-1).id);
       respond(task, `Reply: ${body.prompt}`);
       return json({ task: publicTask(task), commandId }, 202);
     }
@@ -512,7 +535,7 @@ export function fakePhantom(options: { legacy?: boolean; /** Keeps the task ids 
     push(task, kind, { request }, "t");
   };
 
-  return { endpoint, capacity, archive, endSandbox, saveChanges, deletion, fetch: fetch as typeof globalThis.fetch, accounts, requests, tasks, ask, expire, repositories, approve, consents, branches, pulls };
+  return { endpoint, network, capacity, archive, endSandbox, saveChanges, deletion, fetch: fetch as typeof globalThis.fetch, accounts, requests, tasks, ask, expire, repositories, approve, consents, branches, pulls };
 }
 
 /** GitHub stand-in: every ref resolves to `REVISION`. */

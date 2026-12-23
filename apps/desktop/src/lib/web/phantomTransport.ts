@@ -50,8 +50,8 @@ type Link = {
   snapshot: TaskSnapshot | null;
   stream: AbortController | null;
   sync: Promise<void> | null;
-  /** A prompt whose acknowledgement was lost: never resend automatically. */
-  uncertain: boolean;
+  /** A prompt whose acknowledgement was lost: never resend automatically. `settle` asks the cloud for it. */
+  uncertain: Unanswered | null;
   /** Last result of each read-only workspace operation (review, list), for passive reads. */
   results: Map<string, any>;
   /** A workspace command is being submitted (one control request at a time). */
@@ -77,6 +77,11 @@ type Link = {
   sending?: boolean;
   deleting?: boolean;
 };
+
+/** A prompt sent without a clear answer, by its Idempotency-Key. `reloaded`: by the page before this one; `missing`: the cloud then didn't have it. */
+type Unanswered = { operation: string; text?: string; images?: string[]; reloaded?: boolean; missing?: boolean };
+/** Until this is settled, the chat takes nothing new. */
+const unsure = (link: Link) => !!link.uncertain && !link.uncertain.missing;
 
 type Attachment = { mimeType: string; data: string };
 /** A private repository's branches or open pull requests from the cloud's ref lookup (names and SHAs only). */
@@ -127,7 +132,7 @@ const SKIPPED_DIRECTORIES = new Set([".git", "node_modules", ".next", "dist", "b
 const ARCHIVED = "archived";
 /** Longer than a GitHub consent takes (its ticket lasts 30 minutes); older drafts are dropped. */
 const DRAFTS_TTL_MS = 3_600_000;
-type SavedDraft = Pick<Link, "workspace" | "session" | "repositoryId" | "revision" | "plan" | "parentTaskId" | "sourceSnapshotId">;
+type SavedDraft = Pick<Link, "workspace" | "session" | "repositoryId" | "revision" | "plan" | "parentTaskId" | "sourceSnapshotId"> & { /** Its first prompt was sent under this key, without a clear answer. */ operation?: string };
 
 export class PhantomError extends Error {
   constructor(readonly status: number, readonly code: string, message: string, readonly details: Record<string, unknown> = {}) {
@@ -311,6 +316,7 @@ export class PhantomWebTransport implements Transport {
     cloud_billing_checkout: ({ planId }: { planId: string }) => this.hostedPage("checkout", { planId }),
     cloud_billing_portal: () => this.hostedPage("portal", {}),
     cloud_sent_message: ({ taskId, seq }: { taskId: string; seq: number }) => this.sentMessage(taskId, seq),
+    cloud_message_sent: ({ sessionId, operation, text }: { sessionId: string; operation: string; text?: string }) => this.messageSent(sessionId, operation, text),
     cloud_keep_drafts: ({ keep }: { keep: boolean }) => (keep ? this.saveDrafts(true) : this.options.draftStorage?.removeItem(DRAFTS_KEY)),
     // `recent`: only the first page, where whatever changed is on top.
     cloud_refresh: ({ recent }: { recent?: boolean } = {}) => this.refresh(recent === true),
@@ -369,7 +375,7 @@ export class PhantomWebTransport implements Transport {
     },
     archive_workspace: async ({ workspaceId }: { workspaceId: string }) => {
       const link = this.need(workspaceId);
-      if (link.uncertain) throw new Error("Cloud prompt acknowledgement is uncertain; reload to reconcile before archiving.");
+      if (unsure(link)) throw new Error("Cloud prompt acknowledgement is uncertain; reload to reconcile before archiving.");
       if (link.taskId) await this.holding(link, () => this.mutate(link, "POST", "archive", {}));
       link.stream?.abort();
       link.workspace = { ...link.workspace, status: ARCHIVED, archivedAt: Date.now() };
@@ -519,8 +525,8 @@ export class PhantomWebTransport implements Transport {
 
   private read = (path: string) => this.json("GET", path);
 
-  /** A write with a fresh Idempotency-Key. */
-  private write = (method: string, path: string, body: unknown) => this.json(method, path, body, this.uuid());
+  /** A write with a fresh Idempotency-Key, or the caller's. */
+  private write = (method: string, path: string, body: unknown, key = this.uuid()) => this.json(method, path, body, key);
 
   private async hostedPage(page: "checkout" | "portal", body: Record<string, string>): Promise<string> {
     const url = (await this.json("POST", `/v1/billing/${page}`, body))?.url;
@@ -528,9 +534,9 @@ export class PhantomWebTransport implements Transport {
     return url;
   }
 
-  private async mutate(link: Link, method: string, suffix: string, body: unknown) {
+  private async mutate(link: Link, method: string, suffix: string, body: unknown, key?: string) {
     if (!link.taskId) throw new Error("The cloud task has not started yet.");
-    return this.write(method, `${linkPath(link)}${suffix && `/${suffix}`}`, body).catch((e) => this.explainRefusal(link, e));
+    return this.write(method, `${linkPath(link)}${suffix && `/${suffix}`}`, body, key).catch((e) => this.explainRefusal(link, e));
   }
 
   /** Phantom answers 404 to every write in a chat whose repository the account no longer has. */
@@ -666,7 +672,7 @@ export class PhantomWebTransport implements Transport {
     this.loaded ??= (async () => {
       await this.connectedCaps();
       await this.readTasks(false);
-      this.restoreDrafts();
+      await this.restoreDrafts();
       this.linkRelatedTasks();
     })().catch((e) => {
       this.loaded = null;
@@ -683,6 +689,8 @@ export class PhantomWebTransport implements Transport {
       if (this.loaded) {
         await this.loaded;
         await this.connectedCaps();
+        // Before the list, which would show a task whose start had no clear answer a second time.
+        for (const link of [...this.links.values(), this.root]) if (link?.uncertain) await this.settle(link).catch(() => {});
         await this.readTasks(recent);
         this.linkRelatedTasks();
       } else await this.load();
@@ -807,7 +815,7 @@ export class PhantomWebTransport implements Transport {
   }
 
   private newLink(workspace: Workspace, session: Session, taskId: string | null, repositoryId: string, revision: string, plan: boolean, related: { parentTaskId?: string | null; sourceSnapshotId?: string | null } = {}): Link {
-    return { workspace, session, taskId, repositoryId, revision, plan, log: null, history: [], snapshot: null, stream: null, sync: null, uncertain: false, results: new Map(), control: false, parentTaskId: related.parentTaskId ?? null, sourceSnapshotId: related.sourceSnapshotId ?? null };
+    return { workspace, session, taskId, repositoryId, revision, plan, log: null, history: [], snapshot: null, stream: null, sync: null, uncertain: null, results: new Map(), control: false, parentTaskId: related.parentTaskId ?? null, sourceSnapshotId: related.sourceSnapshotId ?? null };
   }
 
   private async workspaces() {
@@ -874,12 +882,12 @@ export class PhantomWebTransport implements Transport {
     const storage = this.options.draftStorage;
     if (!storage || (!start && !storage.getItem(DRAFTS_KEY))) return;
     const drafts: SavedDraft[] = [...this.links.values()]
-      .filter((l) => !l.taskId && !l.uncertain && l.workspace.status !== ARCHIVED)
-      .map(({ workspace, session, repositoryId, revision, plan, parentTaskId, sourceSnapshotId }) => ({ workspace, session, repositoryId, revision, plan, parentTaskId, sourceSnapshotId }));
+      .filter((l) => !l.taskId && l.workspace.status !== ARCHIVED)
+      .map(({ workspace, session, repositoryId, revision, plan, parentTaskId, sourceSnapshotId, uncertain }) => ({ workspace, session, repositoryId, revision, plan, parentTaskId, sourceSnapshotId, operation: uncertain?.operation }));
     storage.setItem(DRAFTS_KEY, JSON.stringify({ subject: this.options.auth.account().subject, at: Date.now(), drafts }));
   }
 
-  private restoreDrafts() {
+  private async restoreDrafts() {
     const storage = this.options.draftStorage;
     let saved: { subject?: unknown; at?: unknown; drafts?: SavedDraft[] } | null = null;
     try {
@@ -890,7 +898,12 @@ export class PhantomWebTransport implements Transport {
     if (!current || !Array.isArray(saved.drafts)) return storage!.removeItem(DRAFTS_KEY);
     for (const draft of saved.drafts) {
       if (!draft?.workspace?.id || this.links.has(draft.workspace.id) || !this.repos.has(draft.repositoryId) || !validSha(draft.revision)) continue;
-      this.links.set(draft.workspace.id, this.newLink(draft.workspace, draft.session, null, draft.repositoryId, draft.revision, draft.plan === true, draft));
+      const link = this.newLink(draft.workspace, draft.session, null, draft.repositoryId, draft.revision, draft.plan === true, draft);
+      this.links.set(draft.workspace.id, link);
+      if (!draft.operation) continue;
+      // It may have become a task, which is in the list then.
+      link.uncertain = { operation: draft.operation, reloaded: true };
+      await this.settle(link).catch(() => {});
     }
   }
 
@@ -946,7 +959,7 @@ export class PhantomWebTransport implements Transport {
 
   private async configureDraft({ sessionId, agentId, model, effort }: { sessionId: string; agentId: string; model: string | null; effort: string | null }) {
     const link = this.bySession(sessionId);
-    if (link.taskId || link.uncertain) throw new Error("Task creation is pending or the cloud task already started");
+    if (link.taskId || unsure(link)) throw new Error("Task creation is pending or the cloud task already started");
     const agent = await this.agent(agentId);
     if (!agent || agent.available !== true) throw new Error("This agent is unavailable in cloud");
     if (model && !agent.models?.includes(model)) throw new Error("Selected model is not advertised for this cloud agent");
@@ -974,7 +987,7 @@ export class PhantomWebTransport implements Transport {
     if (!link) return;
     if (link.sending) throw new PhantomError(409, "message_sending", "A message is still being sent");
     // The first prompt's acknowledgement was lost: there may be a task whose id is unknown.
-    if (!link.taskId && link.uncertain) throw new PhantomError(409, "start_unconfirmed", "The task's start is unconfirmed");
+    if (!link.taskId && unsure(link)) throw new PhantomError(409, "start_unconfirmed", "The task's start is unconfirmed");
     if (link.taskId) {
       link.deleting = true;
       try {
@@ -1028,6 +1041,7 @@ export class PhantomWebTransport implements Transport {
 
   private async connect(sessionId: string) {
     const link = this.bySession(sessionId);
+    if (link.uncertain) await this.settle(link).catch(() => {});
     if (!link.taskId) return this.emitDraftState(link);
     await this.syncOnce(link);
     if (!link.purged) this.startStream(link);
@@ -1047,6 +1061,7 @@ export class PhantomWebTransport implements Transport {
       const text = first?.type === "userMessage" ? (fromRoot(first.text) ?? first.text) : "";
       if (text.trim()) this.setTitle(link, oneLine(text.trim().split("\n")[0]).slice(0, 80));
     }
+    if (link.uncertain && events.some((e) => e.type === "userMessage")) void this.settle(link).catch(() => {});
     if (link.quiet) return;
     if (link.root && events.some(changesTasks)) void this.handlers.cloud_refresh().catch(() => {});
     this.emit(...events.map((event) => ({ type: "cloudEvent", sessionId: link.session.id, seq: event.cloudSeq!, event }) as CoreEvent));
@@ -1194,7 +1209,15 @@ export class PhantomWebTransport implements Transport {
     if ((!text.trim() && !images.length) || new TextEncoder().encode(text).length > 100_000) throw new Error("Cloud prompt requires text or explicit images and at most 100000 text bytes");
     const link = this.bySession(sessionId);
     if (link.workspace.status === ARCHIVED) throw new Error("Restore the cloud workspace before replying");
-    if (link.uncertain) throw new Error("Previous cloud prompt acknowledgement is uncertain. Reload to reconcile before submitting again; nothing was replayed.");
+    const earlier = link.uncertain;
+    if (earlier) {
+      const asked = await this.settle(link).then(() => true, () => false);
+      if (!link.uncertain) {
+        if (earlier.text === text && String(earlier.images ?? []) === String(images)) return;
+        throw new Error("Your earlier message had reached Suneiro Cloud, so this one was not sent. Send it if you still need it.");
+      }
+      if (!asked || unsure(link)) throw new Error("Previous cloud prompt acknowledgement is uncertain. Reload to reconcile before submitting again; nothing was replayed.");
+    }
     if (link.root) return this.promptRoot(link, text, images);
     const agent = await this.agent(link.session.agentId);
     if (!agent) throw new Error("Agent not offered by this cloud service");
@@ -1213,7 +1236,7 @@ export class PhantomWebTransport implements Transport {
           }
           body.attachmentIds = ids;
         }
-        await this.mutate(link, "POST", "messages", body);
+        await this.deliver(link, text, images, (key) => this.mutate(link, "POST", "messages", body, key));
       } else {
         const agentConfig: Record<string, unknown> = { family: link.session.agentId, plan: link.plan };
         if (link.session.model) agentConfig.model = link.session.model;
@@ -1222,39 +1245,98 @@ export class PhantomWebTransport implements Transport {
         if (link.parentTaskId) body.parentTaskId = link.parentTaskId;
         if (link.sourceSnapshotId) body.sourceSnapshotId = link.sourceSnapshotId;
         if (prepared.length) body.attachments = prepared;
-        const named = link.workspace.title;
         this.creating++;
-        const accepted = await this.write("POST", "/v1/tasks", body).finally(() => this.creating--);
-        const taskId = accepted?.task?.id;
-        if (typeof taskId !== "string") throw new Error("Cloud acceptance omitted task ID; reload to reconcile");
-        link.taskId = taskId;
-        link.since = ++this.clock;
-        this.adopt(link, accepted.task, ++this.clock);
-        // Renamed before its first message.
-        if (named) await this.rename(link, named).catch(() => {});
+        await this.deliver(link, text, images, async (key) => {
+          const accepted = await this.write("POST", "/v1/tasks", body, key);
+          if (typeof accepted?.task?.id !== "string") throw new Error("Cloud acceptance omitted task ID; reload to reconcile");
+          await this.begin(link, accepted.task);
+        }).finally(() => this.creating--);
       }
-    } catch (error) {
-      // Only a definite refusal is safe to retry by hand; anything else may have been accepted.
-      if (!(error instanceof PhantomError && error.definite)) link.uncertain = true;
+    } finally {
       this.saveDrafts(false);
-      throw error;
     }
-    this.saveDrafts(false);
-    for (const id of new Set([sessionId, link.taskId!])) forgetSent(id);
+    for (const id of new Set([sessionId, link.taskId ?? sessionId])) forgetSent(id);
     for (const path of images) this.attachments.delete(path);
     // Acceptance is final even if the reader fails; reporting an error here would invite a duplicate send.
     await this.connect(sessionId).catch((e) => this.emit({ type: "cloudConnection", sessionId, connected: false, error: String(e) }));
   }
 
+  /** The draft is this task now. */
+  private async begin(link: Link, task: any) {
+    const named = link.workspace.title;
+    link.taskId = task.id;
+    link.since = ++this.clock;
+    this.adopt(link, task, ++this.clock);
+    // Renamed before its first message.
+    if (named) await this.rename(link, named).catch(() => {});
+  }
+
+  /** Sends a prompt under its own key. The error of a send that may have been accepted carries it (`operation`); any other one was refused. */
+  private async deliver(link: Link, text: string, images: string[], send: (key: string) => Promise<unknown>) {
+    const operation = this.uuid();
+    try {
+      await send(operation);
+      link.uncertain = null;
+    } catch (error) {
+      // Only a definite refusal is safe to retry by hand; anything else may have been accepted.
+      if (error instanceof PhantomError && error.definite) throw error;
+      link.uncertain = { operation, text, images };
+      await this.settle(link).catch(() => {});
+      if (link.uncertain) throw Object.assign(error as Error, { operation });
+    }
+  }
+
+  /** What the cloud did with a write, by its Idempotency-Key; null when it doesn't have it (yet). */
+  private async operation(key: string): Promise<any> {
+    const answer = await this.read(`/v1/operations/${encodeURIComponent(key)}`).catch((e) => {
+      if (e instanceof PhantomError && e.status === 404) return null;
+      throw e;
+    });
+    if (answer && typeof answer.result?.commandId !== "string") throw new Error("Cloud operation reconciliation omitted result");
+    return answer?.result ?? null;
+  }
+
+  /** Asks whether the cloud has the prompt that got no clear answer. If so, no copy of its text stays in the browser. Throws when it can't say. */
+  private async settle(link: Link) {
+    const asked = link.uncertain;
+    if (!asked) return;
+    const found = await this.operation(asked.operation);
+    // Settled, deleted or signed out meanwhile.
+    if (link.uncertain !== asked || (this.root !== link && this.links.get(link.workspace.id) !== link)) return;
+    if (!found) {
+      // The request of a page that is gone doesn't arrive any more; one of this page still can.
+      if (asked.reloaded) asked.missing = true;
+      return;
+    }
+    const id = link.root ? link.taskId : found.task?.id;
+    if (!validUuid(id) || (link.taskId && link.taskId !== id)) throw new Error("Cloud operation task mismatch");
+    link.uncertain = null;
+    // The list was first: the task is there already.
+    if (!link.taskId && this.byTask(id)) return this.drop(link, false);
+    if (!link.taskId) await this.begin(link, found.task);
+    this.saveDrafts(false);
+    for (const path of asked.images ?? []) this.attachments.delete(path);
+    const sessionId = link.session.id;
+    await this.connect(sessionId).catch((e) => this.emit({ type: "cloudConnection", sessionId, connected: false, error: String(e) }));
+    const turn = found.task?.turns?.find((t: any) => t?.commandId === found.commandId)?.id;
+    const confirmed = { operation: asked.operation, taskId: link.root ? ROOT_ID : id, seq: link.log?.prompts.get(turn) ?? 0 };
+    for (const key of new Set([sessionId, id])) forgetSent(key, confirmed);
+  }
+
+  /** After a reload: whether the cloud has the message the page before sent without a clear answer. */
+  private async messageSent(sessionId: string, operation: string, text?: string): Promise<boolean> {
+    if (sessionId === ROOT_ID) await this.rootChat();
+    const link = this.bySession(sessionId);
+    if (link.uncertain?.operation === operation) link.uncertain.text = text;
+    else link.uncertain = { operation, text, reloaded: true };
+    await this.settle(link);
+    return !link.uncertain;
+  }
+
   /** The user's words to Root. Sent once, like any prompt. */
   private async promptRoot(link: Link, text: string, images: string[]) {
     if (images.length) throw new Error("Root can't read images yet");
-    try {
-      await this.mutate(link, "POST", "messages", { prompt: text });
-    } catch (error) {
-      if (!(error instanceof PhantomError && error.definite)) link.uncertain = true;
-      throw error;
-    }
+    await this.deliver(link, text, images, (key) => this.mutate(link, "POST", "messages", { prompt: text }, key));
     forgetSent(ROOT_ID);
     await this.connect(ROOT_ID).catch((e) => this.emit({ type: "cloudConnection", sessionId: ROOT_ID, connected: false, error: String(e) }));
   }
@@ -1559,7 +1641,7 @@ export class PhantomWebTransport implements Transport {
         if (relation !== "child" && relation !== "sibling") throw new Error("Related cloud relation must be child or sibling");
         const source = this.bySession(parentSessionId);
         if (source.workspace.status === ARCHIVED) throw new Error("Restore the source cloud workspace before creating a related task");
-        if (source.uncertain) throw new Error("Cloud prompt acknowledgement is uncertain; reload to reconcile before adding a related chat");
+        if (unsure(source)) throw new Error("Cloud prompt acknowledgement is uncertain; reload to reconcile before adding a related chat");
         const caps = await this.requireFeature("relatedTasks", "tasks:create");
         const parent = relation === "child" ? source.session.id : source.session.parentSessionId;
         const sessions = new Map([...this.links.values()].map((l) => [l.session.id, l.session]));

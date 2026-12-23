@@ -8,16 +8,19 @@ export const onForgetChat = (drop: (chat: ForgottenChat) => void) => void caches
 
 export const forgetCaches = (chat: ForgottenChat) => tell(caches, chat);
 
-const unsent = new Set<(sessionId: string) => void>();
+/** A message whose send had no clear answer, and which the cloud turned out to have: its Idempotency-Key and its place. */
+export type ConfirmedSend = { operation: string; taskId: string; seq: number };
 
-/** Everything that keeps a chat's unsent text outside the store registers here how to drop it once it was sent (web). */
-export const onSent = (drop: (sessionId: string) => void) => void unsent.add(drop);
-export const forgetSent = (sessionId: string) => tell(unsent, sessionId);
+const unsent = new Set<(sessionId: string, confirmed?: ConfirmedSend) => void>();
 
-function tell<T>(all: Set<(value: T) => void>, value: T) {
+/** Everything that keeps a chat's unsent text registers here how to drop it once it was sent (web). */
+export const onSent = (drop: (sessionId: string, confirmed?: ConfirmedSend) => void) => void unsent.add(drop);
+export const forgetSent = (sessionId: string, confirmed?: ConfirmedSend) => tell(unsent, sessionId, confirmed);
+
+function tell<T extends unknown[]>(all: Set<(...value: T) => void>, ...value: T) {
   for (const drop of all) {
     try {
-      drop(value);
+      drop(...value);
     } catch (e) {
       // Blocked storage must not keep the other copies.
       console.error(e);
