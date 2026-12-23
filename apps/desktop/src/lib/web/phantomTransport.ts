@@ -1009,19 +1009,25 @@ export class PhantomWebTransport implements Transport {
     } catch (error) {
       if (!(error instanceof PhantomError)) throw error;
       if (error.status === 410) return;
+      // Without the repository the user can't stop the turn; the list says which advice is right.
+      if (error.code === "turn_active") {
+        this.caps = null;
+        await this.connectedCaps().catch(() => {});
+      }
       if (error.status !== 404) throw error;
-      // Deleted elsewhere, or only out of reach: Phantom also answers 404 once the account lost the repository.
+      // Deleted elsewhere, or refused: an older Phantom also answers 404 once the account lost the repository.
       this.caps = null;
       const reachable = (await this.connectedCaps())?.repositories?.some((r: any) => r?.id === link.repositoryId);
-      if (!reachable) throw new PhantomError(404, "repository_unavailable", "The chat's repository is not available to this account");
-      const task = await this.read(linkPath(link)).then(
-        (snapshot) => snapshot?.task,
+      const gone = await this.read(linkPath(link)).then(
+        (snapshot) => isDeletedTask(snapshot?.task),
         (e) => {
-          if (e instanceof PhantomError && (e.status === 404 || e.status === 410)) return null;
-          throw e;
+          if (!(e instanceof PhantomError) || (e.status !== 404 && e.status !== 410)) throw e;
+          // Without the repository a second 404 proves nothing: an older Phantom doesn't let the owner read the chat either.
+          return e.status === 410 || !!reachable;
         },
       );
-      if (task && !isDeletedTask(task)) throw error;
+      if (gone) return;
+      throw reachable ? error : new PhantomError(404, "repository_unavailable", "The chat's repository is not available to this account");
     }
   }
 

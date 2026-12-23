@@ -3,18 +3,17 @@ import { createPortal } from "react-dom";
 import clsx from "clsx";
 import { Archive, Loader2, MoreHorizontal, Pencil, Trash2 } from "lucide-react";
 import { api } from "../lib/api";
-import { NO_REPOSITORY } from "../lib/cloud";
-import { toast, useStore } from "../lib/store";
+import { NO_REPOSITORY_HINT } from "../lib/cloud";
+import { chatRepositoryLost, toast, useStore } from "../lib/store";
 import { askDeleteChat, deleteBlocked, deleteProblem, type DeleteTarget, useDeleteChat } from "../lib/web/deleteChat";
 
 /** Web: what can be done with a Cloud chat, for mouse, touch and keyboard. */
-export function ChatMenu({ workspaceId, title, readOnly = false, onRename, onArchive }: { workspaceId: string; title: string; /** The account lost its repository. */ readOnly?: boolean; onRename?: () => void; onArchive?: () => void }) {
+export function ChatMenu({ workspaceId, title, readOnly = false, onRename, onArchive }: { workspaceId: string; title: string; /** The account lost its repository: only deleting is left. */ readOnly?: boolean; onRename?: () => void; onArchive?: () => void }) {
   const [open, setOpen] = useState(false);
   const [pos, setPos] = useState<{ top: number; right: number }>();
   const trigger = useRef<HTMLButtonElement>(null);
   const list = useRef<HTMLDivElement>(null);
-  const running = useStore((s) => deleteBlocked(s, workspaceId));
-  const blocked = readOnly ? NO_REPOSITORY : running;
+  const blocked = useStore((s) => deleteBlocked(s, workspaceId));
   const reason = useId();
 
   useLayoutEffect(() => {
@@ -88,7 +87,7 @@ export function ChatMenu({ workspaceId, title, readOnly = false, onRename, onArc
                 ["Archive", Archive, onArchive],
               ] as const
             ).map(
-              ([label, Icon, run]) =>
+              ([label, Icon, run], i) =>
                 run && (
                   <button
                     key={label}
@@ -96,7 +95,7 @@ export function ChatMenu({ workspaceId, title, readOnly = false, onRename, onArc
                     role="menuitem"
                     tabIndex={-1}
                     aria-disabled={readOnly}
-                    aria-describedby={readOnly ? reason : undefined}
+                    aria-describedby={readOnly ? `${reason}${i}` : undefined}
                     onClick={() => {
                       if (readOnly) return;
                       close();
@@ -104,7 +103,15 @@ export function ChatMenu({ workspaceId, title, readOnly = false, onRename, onArc
                     }}
                     className={clsx(item, "focus:bg-hover", readOnly ? "cursor-default text-muted" : "hover:bg-hover")}
                   >
-                    <Icon size={13} className={clsx("mt-0.5 shrink-0", readOnly ? "text-faint" : "text-muted")} /> {label}
+                    <Icon size={13} className={clsx("mt-0.5 shrink-0", readOnly ? "text-faint" : "text-muted")} />
+                    <span className="min-w-0">
+                      {label}
+                      {readOnly && (
+                        <span id={`${reason}${i}`} className="block text-[11px]">
+                          {NO_REPOSITORY_HINT}
+                        </span>
+                      )}
+                    </span>
                   </button>
                 ),
             )}
@@ -145,10 +152,12 @@ export function DeleteChatDialog({ target }: { target: DeleteTarget }) {
   const box = useRef<HTMLDivElement>(null);
   const cancel = useRef<HTMLButtonElement>(null);
   const blocked = useStore((s) => deleteBlocked(s, workspaceId));
+  const lost = useStore((s) => chatRepositoryLost(s, workspaceId));
   // A draft that was never sent exists only in this tab.
   const draft = useStore((s) => (s.sessions[workspaceId] ?? []).some((x) => s.views[x.id]?.cloudConnection?.connected === true && !s.views[x.id].cloudConnection?.taskId && !s.views[x.id].transcript.items.length));
   const [busy, setBusy] = useState(false);
-  const [problem, setProblem] = useState<string | null>(null);
+  // The error, not its text: a refusal can also bring the news that the repository is lost.
+  const [failed, setFailed] = useState<{ error: unknown } | null>(null);
   const open = useRef(true);
 
   useEffect(() => {
@@ -165,14 +174,13 @@ export function DeleteChatDialog({ target }: { target: DeleteTarget }) {
   const remove = async () => {
     if (busy || blocked) return;
     setBusy(true);
-    setProblem(null);
+    setFailed(null);
     try {
       await api.deleteCloudChat(workspaceId);
-    } catch (e) {
-      const text = deleteProblem(e);
+    } catch (error) {
       setBusy(false);
-      if (open.current) setProblem(text);
-      else toast(text);
+      if (open.current) setFailed({ error });
+      else toast(deleteProblem(error, chatRepositoryLost(useStore.getState(), workspaceId)));
       return;
     }
     toast("Chat deleted.", "info");
@@ -185,7 +193,7 @@ export function DeleteChatDialog({ target }: { target: DeleteTarget }) {
     });
   };
 
-  const text = blocked ?? problem;
+  const text = blocked ?? (failed && deleteProblem(failed.error, lost));
   return (
     <div
       className="fixed inset-0 z-50 flex items-start justify-center bg-black/30 px-4 pt-24"
@@ -238,7 +246,7 @@ export function DeleteChatDialog({ target }: { target: DeleteTarget }) {
             className={clsx("flex items-center gap-1.5 rounded-md border border-del-fg/50 bg-del-bg px-3 py-2.5 font-medium text-del-fg md:py-1.5", busy || blocked ? "cursor-default opacity-60" : "hover:border-del-fg")}
           >
             {busy ? <Loader2 size={13} className="animate-spin" /> : <Trash2 size={13} />}
-            {busy ? "Deleting…" : problem ? "Try again" : "Delete chat"}
+            {busy ? "Deleting…" : failed ? "Try again" : "Delete chat"}
           </button>
         </div>
       </div>

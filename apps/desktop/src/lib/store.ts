@@ -41,7 +41,7 @@ const inOrder = (workspaces: Workspace[]) => (IS_WEB ? [...workspaces].sort(byAc
 
 /** Web: the account no longer has this repository, so its chats can only be read. */
 export const repositoryLost = (s: Pick<State, "repos">, repoId: string | undefined) => IS_WEB && s.repos.some((r) => r.id === repoId && r.unavailable === true);
-const chatRepositoryLost = (s: Pick<State, "repos" | "workspaces">, workspaceId: string) => repositoryLost(s, s.workspaces.find((w) => w.id === workspaceId)?.repoId);
+export const chatRepositoryLost = (s: Pick<State, "repos" | "workspaces">, workspaceId: string) => repositoryLost(s, s.workspaces.find((w) => w.id === workspaceId)?.repoId);
 
 /** Web: how a reload knows this chat, or its workspace (`id`). A task started in this tab has its cloud ID then. */
 export const idAfterReload = (s: Pick<State, "views">, sessionId: string, id = sessionId) => (sessionId === ROOT_ID ? id : (s.views[sessionId]?.cloudConnection?.taskId ?? id));

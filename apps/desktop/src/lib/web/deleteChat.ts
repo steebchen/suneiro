@@ -1,6 +1,5 @@
 import { create } from "zustand";
 import { onForgetChat } from "../forgetChat";
-import { NO_REPOSITORY } from "../cloud";
 import { inList, repositoryLost, useStore } from "../store";
 
 /**
@@ -20,6 +19,9 @@ onForgetChat(({ workspaceId }) => {
 });
 
 export const TURN_RUNNING = "A turn is running. Stop it first, then delete the chat.";
+/** Without its repository the owner can't stop the turn either: Phantom refuses every write but the deletion. */
+export const TURN_RUNNING_NO_REPOSITORY = "A turn is still running. Wait until it has finished, then delete the chat.";
+const turnRunning = (lost: boolean) => (lost ? TURN_RUNNING_NO_REPOSITORY : TURN_RUNNING);
 
 /**
  * Why this chat can't be deleted right now, or null. An open question is part of a turn. A chat that was not opened since the page
@@ -28,30 +30,28 @@ export const TURN_RUNNING = "A turn is running. Stop it first, then delete the c
 export function deleteBlocked(s: ReturnType<typeof useStore.getState>, workspaceId: string): string | null {
   // Archived: Phantom archives nothing during a turn, so a state seen before is out of date.
   const workspace = s.workspaces.find((w) => w.id === workspaceId);
-  if (!workspace) return null;
-  if (repositoryLost(s, workspace.repoId)) return NO_REPOSITORY;
-  if (!inList(workspace)) return null;
+  if (!workspace || !inList(workspace)) return null;
   const busy = (s.sessions[workspaceId] ?? []).some(({ id }) => {
     const view = s.views[id];
     return !!view && (view.state === "running" || view.state === "connecting");
   });
-  return busy ? TURN_RUNNING : null;
+  return busy ? turnRunning(repositoryLost(s, workspace.repoId)) : null;
 }
 
 const PROBLEMS: Record<string, string> = {
-  turn_active: TURN_RUNNING,
   workspace_busy: "Suneiro Cloud is still finishing work in this chat. Try again in a moment.",
   recovery_busy: "Suneiro Cloud is still restoring this chat's workspace. Try again later.",
   message_sending: "Your message is still being sent. Try again in a moment.",
   start_unconfirmed: "It isn't known yet whether Suneiro Cloud started this chat. Reload the page, then delete it.",
-  repository_unavailable: "Your account no longer has access to this chat's repository, so Suneiro Cloud can't delete the chat. Connect the repository again, then retry.",
+  repository_unavailable: "Suneiro Cloud refused to delete the chat, because your account no longer has access to this chat's repository. The chat is still in your list. Connect the repository again, then retry.",
   unauthorized: "Your sign-in has expired. Sign in again, then delete the chat.",
   forbidden: "Your sign-in isn't allowed to delete chats.",
 };
 
-/** One sentence per refusal; the server's own text is never shown. */
-export function deleteProblem(error: unknown): string {
+/** What to say about a refusal; the server's own text is never shown. `lost`: the account lost the chat's repository. */
+export function deleteProblem(error: unknown, lost: boolean): string {
   const { code, status } = (error ?? {}) as { code?: unknown; status?: unknown };
+  if (code === "turn_active") return turnRunning(lost);
   if (typeof code === "string" && Object.hasOwn(PROBLEMS, code)) return PROBLEMS[code];
   if (status === 429) return "Too many requests. Wait a minute, then try again.";
   return "Suneiro Cloud didn't confirm the deletion, so the chat is still in your list. Check your connection and try again.";

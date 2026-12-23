@@ -254,11 +254,17 @@ test("a chat whose repository the account lost can be read, and only read", () =
     assert.ok(![...doc.querySelectorAll("button")].some((b) => /^New workspace|^Archive workspace|^Remove repository/.test(b.title + (b.getAttribute("aria-label") ?? ""))));
     assert.equal($('[aria-label="New chat"]').disabled, true);
     const why = "No access to this chat's repository";
-    assert.deepEqual(await contextMenu("Old work"), [["Mark as unread", false], [`Rename…${why}`, true], [`Archive${why}`, true], [`Delete chat${why}`, true]]);
+    assert.deepEqual(await contextMenu("Old work"), [["Mark as unread", false], [`Rename…${why}`, true], [`Archive${why}`, true], ["Delete chat", false]]);
+    assert.match(main(), /You can still delete the chat\./);
     await click($('header [aria-label^="Chat options"]'));
     const items = [...doc.querySelectorAll("[role=menuitem]")];
-    assert.deepEqual(items.map((i) => i.getAttribute("aria-disabled")), ["true", "true", "true"]);
-    for (const item of items) await click(item);
+    assert.deepEqual(items.map((i) => [text(i), i.getAttribute("aria-disabled")]), [[`Rename…${why}`, "true"], [`Archive${why}`, "true"], ["Delete chat", "false"]]);
+    for (const item of items.slice(0, 2)) {
+      assert.equal(text(doc.getElementById(item.getAttribute("aria-describedby"))), why);
+      await click(item);
+    }
+    assert.ok(!$('[aria-label="Title"]') && !$("[role=alertdialog]"));
+    await click($('header [aria-label^="Chat options"]'));
     for (const act_ of [() => actions.renameWorkspace(id, "New"), () => actions.archiveWorkspace(id), () => actions.newRelatedChat(id, "sibling"), () => actions.createWorkspace(fake.FAKE_REPO.id)]) {
       app.useStore.setState({ toast: null });
       await act(act_);
@@ -347,11 +353,17 @@ test("restore is offered only where the cloud allows it; reading and deleting st
     assert.ok(!button("Restore", $("main")) && !$("[data-composer]"));
 
     await readArchived("Lost");
-    assert.match(main(), /no longer has access to this chat's repository.*Once the repository is connected again, you can restore it/);
+    assert.match(main(), /no longer has access to this chat's repository.*Once the repository is connected again, you can restore it\. You can still delete it\./);
     assert.ok(!button("Restore", $("main")));
     await click($('header [aria-label^="Chat options"]'));
-    assert.deepEqual([...doc.querySelectorAll("[role=menuitem]")].map((i) => i.getAttribute("aria-disabled")), ["true", "true"]);
+    assert.deepEqual([...doc.querySelectorAll("[role=menuitem]")].map((i) => i.getAttribute("aria-disabled")), ["true", "false"]);
     await click($('header [aria-label^="Chat options"]'));
+    p.endSandbox(ids.Lost);
+    await app.look();
+    await act(() => api.cloudRefresh());
+    await readArchived("Lost");
+    await until("said", () => /This chat is archived and can't be restored\. You can still delete it\./.test(main()));
+    assert.doesNotMatch(main(), /connected again/);
 
     await readArchived("Refused");
     await click(button("Restore", $("main")));
@@ -367,6 +379,50 @@ test("restore is offered only where the cloud allows it; reading and deleting st
     await click(button("Delete chat", $("[role=alertdialog]")));
     await until("deleted", () => p.tasks.get(ids.Ended).status === "expired" && s().page === "home");
     assert.ok(!s().workspaces.some((w) => w.id === ids.Ended));
+  }));
+
+test("without the repository a chat is deleted from the header, from Home and from the sidebar, once the cloud confirmed", () =>
+  run({ retentionDays: null }, async (p) => {
+    const ids = {};
+    for (const title of ["In the sidebar", "Archived", "In the header"]) ids[title] = await p.start(title);
+    await p.call("POST", `/tasks/${ids.Archived}/archive`, {});
+    p.repositories.length = 0;
+    p.requests.length = 0;
+    await app.open(p.endpoint, p.fetch);
+    const menuItem = async (within) => {
+      await click(within.querySelector("[aria-haspopup=menu]"));
+      return [...doc.querySelectorAll("[role=menuitem]")].at(-1);
+    };
+    const places = {
+      "In the header": async () => {
+        await app.openChat("In the header");
+        await click(await menuItem($("main header")));
+      },
+      Archived: async () => click(await menuItem(await archivedRow("Archived"))),
+      "In the sidebar": async () => {
+        const row = [...doc.querySelectorAll("[data-repo-id] [role=button]")].find((r) => text(r).includes("In the sidebar"));
+        await act(async () => void row.dispatchEvent(new win.MouseEvent("contextmenu", { bubbles: true, clientX: 5, clientY: 5 })));
+        await click([...doc.querySelectorAll("body > .fixed button")].find((b) => text(b) === "Delete chat"));
+      },
+    };
+    let sent = 0;
+    for (const [title, ask] of Object.entries(places)) {
+      const shown = async () => (title === "Archived" ? !!$(`main [aria-label="Chat options: ${title}"]`) || /Archived 1/.test(text($("main header"))) : app.titles().includes(title));
+      let answer;
+      p.deletion.hold = new Promise((r) => (answer = r));
+      await ask();
+      assert.match(text($("[role=alertdialog]")), new RegExp(`Delete this chat\\?${title}`));
+      assert.equal(writes(p).length, sent, "nothing is sent before the answer to the question");
+      await click(button("Delete chat", $("[role=alertdialog]")));
+      await settle(20);
+      assert.match(text($("[role=alertdialog]")), /Deleting…/);
+      assert.ok(await shown(), `${title}: listed until the cloud answered`);
+      answer();
+      await until(`${title} gone`, async () => !$("[role=alertdialog]") && !(await shown()));
+      assert.equal(p.tasks.get(ids[title]).status, "expired");
+      assert.equal(writes(p).length, ++sent);
+      assert.deepEqual([writes(p).at(-1).method, writes(p).at(-1).path, writes(p).at(-1).body], ["DELETE", `/v1/tasks/${ids[title]}`, { confirm: ids[title] }]);
+    }
   }));
 
 test("a chat is renamed from its menu, without a right click, also an archived one in Home", () =>

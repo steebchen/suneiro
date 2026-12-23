@@ -3,8 +3,9 @@
  * HTTP API the web app uses, as a `fetch` function. Requests are recorded.
  *
  * Chats behave as in steebchen/phantom#38 (1d0195f, docs/API.md and docs/CHAT-STORAGE.md there):
- * server titles and order, rename, the saved diff, reading without the repository. `legacy` is the
- * build before it (100ba1e), which has none of that.
+ * server titles and order, rename, the saved diff, reading without the repository. Its
+ * fix also lets the owner delete such a chat; `deleteNeedsRepository` is a build without that fix, `legacy` the one before
+ * all of it (100ba1e).
  */
 import { createHash } from "node:crypto";
 
@@ -91,7 +92,7 @@ export function chatTitle(prompt: string, attachments: { name: string }[] = []):
   return `${(word > 40 ? cut.slice(0, word) : cut).trimEnd()}…`;
 }
 
-export function fakePhantom(options: { legacy?: boolean; /** Keeps the task ids of several clouds in one test file apart. */ ids?: number; /** Events per page. */ eventPage?: number; /** The server's clock; a counter by default. */ clock?: () => number; endpoint?: string; agents?: any[]; features?: Record<string, boolean>; nativeOwner?: boolean; scopes?: string[]; plan?: Record<string, unknown>; listFiles?: string[]; launch?: (body: any) => "bad-commit" | "revision-missing" | "uncertain-then-runs" | "runs-then-stops" | "allocation-expired" | "turn-fails" | "turn-leaks" | "connection-revoked" | "unnamed" | "keeps-running" | undefined; refs?: boolean; privateAvailable?: boolean; retentionDays?: number | null; billing?: boolean; deleteChat?: { status: number; code: string }; session?: { subject: string; email?: string } } = {}) {
+export function fakePhantom(options: { legacy?: boolean; /** Deleting needs the repository, as every other write does. */ deleteNeedsRepository?: boolean; /** Keeps the task ids of several clouds in one test file apart. */ ids?: number; /** Events per page. */ eventPage?: number; /** The server's clock; a counter by default. */ clock?: () => number; endpoint?: string; agents?: any[]; features?: Record<string, boolean>; nativeOwner?: boolean; scopes?: string[]; plan?: Record<string, unknown>; listFiles?: string[]; launch?: (body: any) => "bad-commit" | "revision-missing" | "uncertain-then-runs" | "runs-then-stops" | "allocation-expired" | "turn-fails" | "turn-leaks" | "connection-revoked" | "unnamed" | "keeps-running" | undefined; refs?: boolean; privateAvailable?: boolean; retentionDays?: number | null; billing?: boolean; deleteChat?: { status: number; code: string }; session?: { subject: string; email?: string } } = {}) {
   /** What the accounts service answers; change it as a payment, a webhook or an outage would. `refuse` answers the next billing calls. */
   const accounts: { plan?: Record<string, unknown>; billing: boolean; refuse?: { status: number; code: string; details?: Record<string, unknown> } } = { plan: options.plan, billing: options.billing === true };
   /** `refuse` answers the next deletions with an error; `drop` deletes, but the answer is lost. */
@@ -371,8 +372,9 @@ export function fakePhantom(options: { legacy?: boolean; /** Keeps the task ids 
     }
     const task = tasks.get(id);
     if (!task || !mayRead(task)) return error(404, "not_found", "Task not found");
-    // Writes, and everything that reads the live workspace, still need the repository.
-    if ((method !== "GET" || ["changes", "files", "file"].includes(action)) && !listed(task.source.repositoryId)) return error(404, "not_found", "Task not found");
+    // Writes other than the deletion, and everything that reads the live workspace, still need the repository.
+    const deletes = !action && method === "DELETE" && !legacy && options.deleteNeedsRepository !== true;
+    if (!deletes && (method !== "GET" || ["changes", "files", "file"].includes(action)) && !listed(task.source.repositoryId)) return error(404, "not_found", "Task not found");
     const snapshot = () => json({ task: publicTask(task), lastSeq: task.lastSeq, pendingRequests: task.pendingRequests });
     if (!action && method === "GET") return snapshot();
     if (!action && method === "PATCH" && !legacy) {

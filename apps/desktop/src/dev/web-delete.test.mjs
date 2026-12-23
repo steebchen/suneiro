@@ -211,6 +211,117 @@ test("an error keeps the chat and says so; the same dialog retries", () =>
     await until("answered by itself", () => !dialog());
   }));
 
+const REFUSED = /Suneiro Cloud refused to delete the chat, because your account no longer has access to this chat's repository\. The chat is still in your list\. Connect the repository again, then retry\./;
+/** The page after a reload, on Home; only the newest chat was opened. */
+const reopenAtHome = async (p, app) => {
+  await app.close();
+  const later = await open(p);
+  await act(async () => useStore.setState({ page: "home" }));
+  return later;
+};
+const homeRow = async (title) => {
+  await until(title, () => $(`main [aria-label="Chat options: ${title}"]`));
+  return $(`main [aria-label="Chat options: ${title}"]`).parentElement;
+};
+const alertText = () => dialog()?.querySelector("[role=alert]").textContent ?? "";
+
+test("without the repository a running turn can only be waited for", () =>
+  run({ launch: (body) => (body.prompt.startsWith("Run") ? "keeps-running" : undefined) }, async (p, app) => {
+    const wait = "A turn is still running. Wait until it has finished, then delete the chat.";
+    const early = await chat(p, "Run early");
+    const { taskId } = await chat(p, "Run late");
+    p.repositories.length = 0;
+    const later = await reopenAtHome(p, app);
+    try {
+      // Only the cloud knows about this turn.
+      assert.equal(s().views[early.taskId].state, "disconnected");
+      await remove(await homeRow("Run early"));
+      await until("refused", () => alertText() === wait);
+      assert.equal(deletions(p).length, 1);
+      assert.ok(listed(early.taskId));
+      await key("Escape");
+
+      await act(async () => actions.selectWorkspace(taskId));
+      await until("running", () => s().views[taskId].state === "running");
+      const item = await menu();
+      assert.equal(item.getAttribute("aria-disabled"), "true");
+      assert.equal(doc.getElementById(item.getAttribute("aria-describedby")).textContent, wait);
+      await click(item);
+      assert.ok(!dialog());
+      assert.equal(deletions(p).length, 1);
+      assert.ok(listed(taskId));
+    } finally {
+      await later.close();
+    }
+  }));
+
+test("the repository was removed since the page loaded: a running turn's refusal says to wait, not to stop it", () =>
+  run({ launch: (body) => (body.prompt === "Run" ? "keeps-running" : undefined) }, async (p, app) => {
+    const { taskId } = await chat(p, "Run");
+    await chat(p, "Quiet");
+    const later = await reopenAtHome(p, app);
+    try {
+      const row = await homeRow("Run");
+      await click(await menu(row));
+      p.repositories.length = 0;
+      await click(named("Delete chat", dialog()));
+      await until("refused", () => /Wait until it has finished/.test(alertText()));
+      assert.ok(listed(taskId));
+    } finally {
+      await later.close();
+    }
+  }));
+
+test("an older cloud refuses the deletion without the repository: the chat stays, and so does the reason", async () => {
+  for (const [what, options, readable] of [
+    ["still readable", { deleteNeedsRepository: true }, 200],
+    ["a second 404", { legacy: true }, 404],
+  ])
+    await run(options, async (p) => {
+      const { workspaceId, taskId } = await chat(p);
+      p.repositories.length = 0;
+      await act(() => api.cloudCapabilities(true));
+      await until("lost", () => s().repos.every((r) => r.unavailable));
+      const answer = await p.fetch(`${p.endpoint}/v1/tasks/${taskId}`, { headers: { Authorization: `Bearer ${fake.FAKE_KEY}` } });
+      assert.equal(answer.status, readable, what);
+      await remove();
+      await until(what, () => REFUSED.test(alertText()));
+      assert.ok(listed(workspaceId), what);
+      assert.equal(s().page, "workspace");
+      assert.equal(deletions(p).length, 1, "not sent again by itself");
+      assert.notEqual(p.tasks.get(taskId).status, "expired");
+    });
+});
+
+test("without the repository a refused deletion still finds out that the chat is gone", async () => {
+  for (const [what, gone] of [
+    ["deleted on another device", (p, id) => p.fetch(`${p.endpoint}/v1/tasks/${id}`, { method: "DELETE", headers: { Authorization: `Bearer ${fake.FAKE_KEY}`, "Idempotency-Key": "elsewhere-2" }, body: JSON.stringify({ confirm: id }) })],
+    ["erased (410)", (p, id) => {
+      const { fetch } = p;
+      p.fetch = async (url, init) => (!init?.method || init.method === "GET") && String(url).endsWith(`/v1/tasks/${id}`) ? new Response(JSON.stringify({ error: { code: "gone", message: "Gone" } }), { status: 410 }) : fetch(url, init);
+    }],
+  ])
+    await run({}, async (p, app) => {
+      const { taskId } = await chat(p, "Old work");
+      await chat(p, "Newer");
+      p.repositories.length = 0;
+      const later = await reopenAtHome(p, app);
+      try {
+        await click(await menu(await homeRow("Old work")));
+        await gone(p, taskId);
+        assert.ok(listed(taskId), "not noticed yet");
+        p.deletion.refuse = { status: 404, code: "not_found" };
+        const before = deletions(p).length;
+        await click(named("Delete chat", dialog()));
+        await until(what, () => !listed(taskId) && !dialog());
+        assert.equal(deletions(p).length, before + 1);
+        assert.equal(s().workspaces.length, 1, "the other chat stays");
+      } finally {
+        await later.close();
+      }
+    });
+});
+
 test("already deleted elsewhere counts as deleted; out of reach does not", async () => {
   for (const [what, gone] of [
     ["404", (p, id) => p.tasks.delete(id)],
@@ -233,7 +344,7 @@ test("already deleted elsewhere counts as deleted; out of reach does not", async
     await until("still readable", () => /didn't confirm the deletion/.test(dialog().textContent));
     p.repositories.length = 0;
     await click(named("Try again", dialog()));
-    await until("no repository", () => /no longer has access to this chat's repository/.test(dialog().textContent));
+    await until("no repository", () => REFUSED.test(dialog().textContent));
     assert.ok(listed(workspaceId));
   });
 });

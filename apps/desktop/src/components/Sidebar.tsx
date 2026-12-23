@@ -419,7 +419,7 @@ const WorkspaceRow = memo(function WorkspaceRow({ ws, index }: { ws: Workspace; 
               : { label: "Mark as unread", icon: Mail, onSelect: () => actions.markUnread(ws.id, true) },
             ...(renamable ? [{ label: "Rename…", icon: Pencil, disabled: off, onSelect: () => setRenaming(true) }] : []),
             { label: "Archive", icon: Archive, disabled: off, onSelect: () => actions.archiveWorkspace(ws.id) },
-            ...(deletable ? [{ label: "Delete chat", icon: Trash2, disabled: off ?? blocked, onSelect: () => askDeleteChat(ws.id, display) }] : []),
+            ...(deletable ? [{ label: "Delete chat", icon: Trash2, disabled: blocked, onSelect: () => askDeleteChat(ws.id, display) }] : []),
           ]}
         />
       )}
