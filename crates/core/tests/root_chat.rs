@@ -31,7 +31,7 @@ async fn root_lists_reads_searches_starts_and_messages_across_projects() {
     ]);
     let out = f.root("What is going on?", reads).await;
     let tools: Vec<&str> = out[0].as_array().unwrap().iter().map(|t| t.as_str().unwrap()).collect();
-    assert_eq!(tools, ["list_projects", "list_chats", "read_chat", "search_chats", "start_chat", "message_chat", "stop_chat", "answer_question", "follow_chat"]);
+    assert_eq!(tools, ["list_projects", "list_chats", "read_chat", "search_chats", "start_chat", "message_chat", "stop_chat", "clear_chats", "answer_question", "follow_chat"]);
     let projects = result(&out[1]);
     assert_eq!(projects["projects"].as_array().unwrap().iter().map(|p| p["name"].as_str().unwrap()).collect::<Vec<_>>(), ["web-shop", "infra"], "Root's own row is hidden");
     let list = result(&out[2]);
@@ -360,5 +360,112 @@ async fn notes_do_not_start_a_root_nobody_uses() {
     // They are there once the user starts.
     f.root("Hi", json!([])).await;
     wait("note", || f.note_turns().iter().flatten().any(|n| n["text"] == "done with it")).await;
+    f.core.shutdown();
+}
+
+/// Clearing archives: work is kept, running chats are left alone, and several at once are one card.
+/// Clearing takes a whole workspace, so the card lists every chat in it, and Allow clears only those.
+#[tokio::test]
+async fn a_clear_card_lists_every_chat_it_takes() {
+    let f = fixture().await;
+    let ws = |chat: &str| f.core.store.workspace(&f.core.store.session(chat).unwrap().workspace_id).unwrap();
+    let cleared = |chat: &str| ws(chat).archived_at.is_some();
+    let clear = |chats: &[&String]| json!([["clear_chats", {"chatIds": chats}]]);
+    let line = |repo: &str, chat: &str| format!("{repo}: {}", f.core.store.session(chat).unwrap().title);
+    let tab = async |chat: &str, prompt: &str| {
+        let id = f.core.create_session(&ws(chat).id, "claude", None, None).unwrap().id;
+        f.say(&id, prompt).await;
+        id
+    };
+    let sorted = |text: &Value| {
+        let mut lines: Vec<String> = text.as_str().unwrap().lines().map(String::from).collect();
+        lines.sort();
+        lines
+    };
+    let billing = f.chat(&f.web, "Rework the billing page").await;
+    let plan = tab(&billing, "Plan the database migration").await;
+    let logs = f.chat(&f.infra, "Shorten the log lines").await;
+
+    // Even the exact command asks when another chat would go along.
+    f.root(&format!("Clear {}", f.name(&billing)), clear(&[&billing])).await;
+    let shown = f.cards().remove(0).1;
+    assert_eq!((&shown["verb"], &shown["chat"]), (&json!("clear 2 chats"), &json!("2 chats")));
+    assert_eq!(sorted(&shown["text"]), [line("web-shop", &plan), line("web-shop", &billing)]);
+    f.deny_all().await;
+
+    // A note's card lists them too, although its reason is about the note.
+    f.on_note(clear(&[&billing]));
+    f.say(&logs, "note question please clear the billing chat").await;
+    wait("note card", || !f.cards().is_empty()).await;
+    let shown = f.cards().remove(0).1;
+    assert!(shown["reason"].as_str().unwrap().starts_with("A note from a chat"));
+    assert_eq!(sorted(&shown["text"]), [line("web-shop", &plan), line("web-shop", &billing)]);
+    f.on_note(json!([]));
+    f.deny_all().await;
+
+    // A chat opened after the card was shown keeps its workspace; the other one is cleared.
+    f.root("Clear everything that is done", clear(&[&billing, &logs])).await;
+    let (card, shown) = f.cards().remove(0);
+    assert_eq!(sorted(&shown["text"]), [line("infra", &logs), line("web-shop", &plan), line("web-shop", &billing)]);
+    let late = tab(&billing, "Write the release notes").await;
+    f.click(&card, "allow").await;
+    assert!(!cleared(&late) && cleared(&logs));
+    wait("Root hears it", || f.told().iter().any(|n| n["executed"] == "partial")).await;
+    let told = f.told().into_iter().find(|n| n["executed"] == "partial").unwrap();
+    let result = told["result"].as_str().unwrap();
+    assert!(result.starts_with("Cleared 1 of 3.") && result.contains("was opened in the same workspace since then"), "{told}");
+
+    // Asked again, the card has all three, and Allow clears them.
+    f.root("Clear everything that is done", clear(&[&billing])).await;
+    let (card, shown) = f.cards().remove(0);
+    assert_eq!(sorted(&shown["text"]).len(), 3);
+    f.click(&card, "allow").await;
+    assert!(cleared(&billing) && cleared(&late));
+    f.core.shutdown();
+}
+
+#[tokio::test]
+async fn root_clears_finished_tasks() {
+    let f = fixture().await;
+    let billing = f.chat(&f.web, "Rework the billing page").await;
+    let keys = f.chat(&f.infra, "Rotate the staging keys").await;
+    let logs = f.chat(&f.infra, "Shorten the log lines").await;
+    let ws = |chat: &str| f.core.store.workspace(&f.core.store.session(chat).unwrap().workspace_id).unwrap();
+    let cleared = |chat: &str| ws(chat).archived_at.is_some();
+    let clear = |chats: &[&String]| json!([["clear_chats", {"chatIds": chats}]]);
+
+    // The exact command runs directly. Uncommitted work comes back with a restore.
+    let path = std::path::PathBuf::from(ws(&billing).path);
+    std::fs::write(path.join("draft.txt"), "unsaved").unwrap();
+    let out = f.root(&format!("Clear {}", f.name(&billing)), clear(&[&billing])).await;
+    assert_eq!((&result(&out[0])["done"], &result(&out[0])["executed"]), (&json!("cleared"), &json!(true)));
+    assert!(cleared(&billing) && !path.exists() && f.cards().is_empty());
+    assert!(f.log.lock().iter().any(|e| matches!(e, Event::WorkspaceStatus { workspace_id, status } if *workspace_id == ws(&billing).id && status == "archived")), "the sidebar hears about it");
+    f.core.restore_workspace(&ws(&billing).id).await.unwrap();
+    wait("restored", || ws(&billing).status == "ready").await;
+    assert_eq!(std::fs::read_to_string(path.join("draft.txt")).unwrap(), "unsaved");
+
+    // Several, in two projects: one card that names them all, and nothing before the click.
+    let out = f.root("Clear everything that is done", clear(&[&billing, &keys, &keys])).await;
+    assert_eq!(result(&out[0])["status"], "waiting_for_user");
+    let (card, shown) = f.cards().remove(0);
+    assert_eq!((&shown["verb"], &shown["project"]), (&json!("clear 2 chats"), &json!("infra, web-shop")));
+    assert_eq!(shown["text"], format!("web-shop: {}\ninfra: {}", f.core.store.session(&billing).unwrap().title, f.core.store.session(&keys).unwrap().title));
+    f.click(&card, "deny").await;
+    assert!(!cleared(&billing) && !cleared(&keys));
+
+    // One of them starts working before the click: it is left alone, and Root hears that.
+    f.root("Clear everything that is done", clear(&[&billing, &keys, &logs])).await;
+    f.say(&keys, "slow job").await;
+    f.click(&f.cards()[0].0, "allow").await;
+    assert!(cleared(&billing) && !cleared(&keys) && cleared(&logs) && f.core.agents.is_running(&keys));
+    wait("Root hears it", || f.told().iter().any(|n| n["executed"] == "partial")).await;
+    let told = f.told().into_iter().find(|n| n["executed"] == "partial").unwrap();
+    assert!(told["result"].as_str().unwrap().starts_with("Cleared 2 of 3. Not cleared: infra: "), "{told}");
+
+    // A running chat isn't cleared even on the exact command.
+    let out = f.root(&format!("Clear {}", f.name(&keys)), clear(&[&keys])).await;
+    assert_eq!(out[0]["error"], true);
+    assert!(out[0]["text"].as_str().unwrap().contains("Stop it first") && !cleared(&keys));
     f.core.shutdown();
 }

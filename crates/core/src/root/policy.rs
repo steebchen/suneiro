@@ -8,6 +8,7 @@
 //!   Start a task in <project>: <words>      (or "... to <words>")
 //!   Tell | Ask | Message <chat>: <words>    (or "... to <words>")
 //!   Stop <chat>
+//!   Clear | Archive <chat>
 //!   Answer <chat>: <answer>
 //!
 //! The target must fit exactly one project or chat, the rest must be one plain
@@ -57,6 +58,8 @@ pub struct Action<'a> {
     pub one_question: bool,
     /// It would start or continue work in Suneiro Cloud, which uses the user's plan.
     pub cloud: bool,
+    /// Something the user should see first, however clear the command was.
+    pub warn: Option<&'a str>,
 }
 
 const BREAK: &str = ".";
@@ -158,6 +161,7 @@ fn command<'t>(tool: &str, text: &'t str, names: &[Name]) -> Option<(String, &'t
         }
         "message_chat" => word(rest, &["tell", "ask", "message"])?,
         "stop_chat" => word(rest, &["stop"])?,
+        "clear_chats" => word(rest, &["clear", "archive"])?,
         "answer_question" => word(rest, &["answer"])?,
         _ => return None,
     };
@@ -174,7 +178,7 @@ fn command<'t>(tool: &str, text: &'t str, names: &[Name]) -> Option<(String, &'t
         tail = after(tail, " chat").or_else(|| after(tail, " project")).unwrap_or(tail);
         let colon = tail.strip_prefix(':').map(str::trim);
         let body = match tool {
-            "stop_chat" => matches!(tail.trim(), "" | "." | "!").then_some(""),
+            "stop_chat" | "clear_chats" => matches!(tail.trim(), "" | "." | "!").then_some(""),
             "answer_question" => colon.filter(|b| plain(b, false)),
             "message_chat" if colon.is_some() => colon.filter(|b| plain(b, true)),
             _ => colon
@@ -222,11 +226,19 @@ pub fn decide(origin: &Origin, action: &Action, names: &[Name], user_words: &[St
     let Origin::User { text, at, spent } = origin else {
         return ask("A note from a chat led to this, not a message from you. Check that it gives away nothing from another project.");
     };
-    if action.cloud && action.tool != "stop_chat" {
+    // Neither sends text nor uses the plan.
+    let silent = matches!(action.tool, "stop_chat" | "clear_chats");
+    if action.cloud && !silent {
         return ask("This runs in Suneiro Cloud and uses your plan.");
+    }
+    if action.cloud && action.tool == "clear_chats" {
+        return ask("A Suneiro Cloud task may not be restorable once it is cleared.");
     }
     if *spent {
         return ask("Your message already allowed one action. Every further one needs your OK.");
+    }
+    if let Some(warn) = action.warn {
+        return ask(warn);
     }
     let Some((target, words)) = command(action.tool, text, names) else {
         return ask("Your last message isn't a clear command for exactly this.");
@@ -236,7 +248,7 @@ pub fn decide(origin: &Origin, action: &Action, names: &[Name], user_words: &[St
     }
     // Agents mark an option as "EUR (Recommended)"; the user just says "EUR".
     let text = if answering { action.text.trim_end_matches("(Recommended)") } else { action.text };
-    if action.tool != "stop_chat" && !same(text, words) {
+    if !silent && !same(text, words) {
         return ask("Root wrote this text. It isn't word for word what you typed.");
     }
     if answering && (!action.one_question || action.asked_at >= *at) {
@@ -329,6 +341,7 @@ mod tests {
                 asked_at: case["askedAt"].as_i64().unwrap_or(5),
                 one_question: case["oneQuestion"] != false,
                 cloud: case["cloud"] == true,
+                warn: case["warn"].as_str(),
             };
             let known = names(if s("tool") == "start_chat" { &all["projects"] } else { &all["chats"] });
             let got = match decide(&origin, &action, &known, &words) {

@@ -319,6 +319,7 @@ const handlers: Record<string, (a: any) => any> = {
   create_cloud_workspace: (a) => { if (!cloudAccount.connected) throw new Error("Connect to Phantom first."); const ws = handlers.create_workspace(a); const target = workspaces.find((w) => w.id === ws.id)!; target.path = ws.path = "phantom://preview/" + ws.id; target.branch = ws.branch = a.branch ?? (a.pr ? "pr-" + a.pr : ws.branch); mockCreateSession({ workspaceId: ws.id, agentId: "claude", model: "claude-sonnet-4-6", effort: null }); return ws; },
   delegation_tasks: () => [],
   // Web-only (the private task picker reads the cloud's ref lookup); the desktop lists refs with git.
+  find_task: () => { throw new Error("find_task is only available in the web app"); },
   private_repository_refs: () => { throw new Error("private_repository_refs is only available in the web app"); },
   delegation_messages: () => [],
   delegate_task: () => { throw new Error("Task launch requires the desktop backend; browser preview cannot run agents."); },
