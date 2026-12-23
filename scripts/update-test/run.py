@@ -134,7 +134,7 @@ def called():
 
 # ---- a made-up cloud on this Mac, so signed releases write their own keychain entry ----
 class FakeCloud(http.server.BaseHTTPRequestHandler):
-    issued, lifetime, phase, seen, last = 0, 45, "", [], 0.0
+    issued, seen, last = 0, [], 0.0  # seen: (app version, method, path, refresh token)
 
     def log_message(self, *_):
         pass
@@ -150,25 +150,27 @@ class FakeCloud(http.server.BaseHTTPRequestHandler):
 
     def do_GET(self):
         path = self.path.split("?")[0]
-        FakeCloud.seen.append((FakeCloud.phase, "GET", path))
+        FakeCloud.seen.append((version(), "GET", path, None))
         body = {"/v1/capabilities": {"repositories": [], "features": {}}, "/v1/tasks": {"tasks": []}}.get(path)
         self.answer(200 if body else 404, body or {})
 
     def do_POST(self):
         data = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))) or b"{}")
         token = data.get("refresh_token")
-        FakeCloud.seen.append((FakeCloud.phase, "POST", self.path, token))
+        app = version()
+        FakeCloud.seen.append((app, "POST", self.path, token))
         if self.path != "/_ploy/auth/token" or token != f"made-up-refresh-{FakeCloud.issued}":
             return self.answer(401, {})
         FakeCloud.issued += 1
         n = FakeCloud.issued
+        lifetime = 45 if app == EARLIER else 10 * 365 * 86400  # the next version has to refresh at once
         self.answer(200, {"session": {
-            "accessToken": jwt(int(time.time()) + FakeCloud.lifetime, n), "refreshToken": f"made-up-refresh-{n}"}})
+            "accessToken": jwt(int(time.time()) + lifetime, n), "refreshToken": f"made-up-refresh-{n}"}})
 
 
-def cloud_settled(phase):
-    seen = [s for s in FakeCloud.seen if s[0] == phase]
-    return any(s[2] == "/v1/tasks" for s in seen) and time.time() - FakeCloud.last > 5
+def refreshed(app):
+    """The refresh tokens this version presented; it is done when nothing came for 5 s."""
+    return [s[3] for s in FakeCloud.seen if s[0] == app and s[1] == "POST"] if time.time() - FakeCloud.last > 5 else []
 
 
 # ---- keychain ----
@@ -285,7 +287,7 @@ def screen(name, words=(), seconds=1):
     """A numbered screenshot and its text, retaken until all words are on it."""
     global SHOTS
     SHOTS += 1
-    path = OUT / f"{SHOTS:02d}-{name}.png"
+    path = OUT / f"{SHOTS:02d}-{name.replace(' ', '-')}.png"
 
     def look():
         if sh("screencapture", "-x", path, check=False).returncode or not path.exists():
@@ -305,7 +307,7 @@ def shows(lines, word):
 
 def open_home(name):
     lines = screen(name + "-before-home")
-    button = next((x for x in lines if x["x"] < 0.4 and re.search(r"\bHome$", x["text"])), None)
+    button = next((x for x in lines if x["x"] < 0.4 and re.search(r"\bHome\b", x["text"])), None)
     if button:
         sh(HELPER, "click", button["x"], button["y"])
         lines = screen(name + "-home", ["Workspaces", "Archived 0"], 15)
@@ -496,8 +498,28 @@ def fact(text):
     log(text)
 
 
-def signed_releases_share_the_entry(old_dmg):
-    """v0.11.0 writes an entry; v0.12.0, a different signed release, must read, remove and rewrite it."""
+def self_update(target, ready):
+    """The installed release finds, downloads and installs the published one itself. Returns the attempt."""
+    for attempt in range(1, 4):  # it only installs unasked within 20 s of a launch
+        launch()
+        if until(lambda: version() == target and pids() and ready(), 90):
+            return attempt
+        screen(f"update-to-{target}-attempt-{attempt}")
+        quit_app()
+    return None
+
+
+def dismiss_prompt():
+    """A keychain prompt outlives the app that caused it."""
+    if asked():
+        sh("sudo", "killall", "SecurityAgent", check=False)
+        if not until(lambda: not asked(), 15):
+            raise RuntimeError("an old keychain prompt stays on screen")
+
+
+def signed_releases_share_the_entry(old_dmg, latest):
+    """v0.11.0 writes an entry; v0.12.0, a different signed release, must read, remove and rewrite it.
+    While v0.12.0 is the newest release, v0.11.0 also updates itself to it: a rehearsal of 'published'."""
     install(download(EARLIER))
     earlier = signature(APP)
     block(ALWAYS_BLOCKED + ["github.com"])
@@ -505,31 +527,39 @@ def signed_releases_share_the_entry(old_dmg):
     until(DB.exists, 20)
     time.sleep(5)
     quit_app()
-    use_loopback = {"cloud_config": json.dumps({"endpoint": LOOPBACK}), "cloud_auth_namespace": namespace(LOOPBACK)}
-    write_settings(use_loopback)
+    write_settings({"cloud_config": json.dumps({"endpoint": LOOPBACK}), "cloud_auth_namespace": namespace(LOOPBACK)})
     add_entry(LOOPBACK, credential("made-up", "made-up-refresh-0", 1), f"teamid:{TEAM}")
-    FakeCloud.phase = EARLIER
     launch()
-    done = until(lambda: cloud_settled(EARLIER), 60)
+    wrote = until(lambda: refreshed(EARLIER), 60)
     prompts = [asked()]
     quit_app()
     save_access_rules(f"written-by-{EARLIER}")
-    last = FakeCloud.issued
-    install(old_dmg)
-    FakeCloud.phase, FakeCloud.lifetime = OLD, 10 * 365 * 86400
-    launch()
-    done = until(lambda: cloud_settled(OLD), 60) and done
+    how = "updated itself to the published"
+    if latest == OLD:
+        block(ALWAYS_BLOCKED)
+        attempt = self_update(OLD, lambda: refreshed(OLD))
+        accepted = "accepted" in sh("spctl", "-a", "-vv", APP, check=False).stderr
+    else:
+        how, attempt, accepted = "was replaced by the released", 1, True
+        install(old_dmg)
+        launch()
+        until(lambda: refreshed(OLD), 60)
     prompts.append(asked())
+    last, first = refreshed(EARLIER)[-1:], refreshed(OLD)[:1]
+    follows = bool(last and first) and int(first[0].split("-")[-1]) == int(last[0].split("-")[-1]) + 1
     screen(f"{OLD}-made-up-cloud")
     quit_app()
     save_access_rules(f"written-by-{OLD}")
-    used = [s[3] for s in FakeCloud.seen if s[0] == OLD and s[1] == "POST"]
-    ok = done and last > 0 and used[:1] == [f"made-up-refresh-{last}"] and FakeCloud.issued > last and not any(prompts)
-    fact(f"Signed release to signed release: v{OLD} {'read, removed and rewrote' if ok else 'did NOT cleanly take over'} the keychain "
-         f"entry v{EARLIER} wrote (v{EARLIER} was given token {last}, v{OLD} presented {used[:1]}, prompts {prompts}). "
-         f"Same rule for both: {earlier['rule'] == signature(APP)['rule']} ({earlier['rule']})")
+    rule = signature(APP)["rule"]
+    gate("earlier releases", f"v{EARLIER} {how} v{OLD}, which read, removed and rewrote its keychain entry without a prompt",
+         wrote and attempt and accepted and follows and FakeCloud.issued >= int(first[0].split("-")[-1]) + 1
+         and not any(prompts) and earlier["rule"] == rule and namespace(LOOPBACK) in entries(),
+         f"attempt {attempt}; v{EARLIER} last presented {last}, v{OLD} first presented {first}; prompts {prompts}; same signing rule: {earlier['rule'] == rule}")
+    fact(f"Signing rule that decides who may use the entry: {rule}")
     delete_entries()
     shutil.rmtree(DATA)
+    block(ALWAYS_BLOCKED + ["github.com"])
+    install(old_dmg)
 
 
 def restore(snapshot):
@@ -585,8 +615,12 @@ def bring_in_unsigned(built, snapshot, before):
     fact(f"Entry as v0.12.0 leaves it: macOS did not let the unsigned build have it (outcome: {outcome or 'no answer'}, prompt: {asked()}, "
          f"entry gone: {gone}, move finished: {moved()}). Expected without the team's signature; NOT counted as passed.")
     quit_app()
-    sh("killall", "SecurityAgent", check=False)
-    fact(f"Data after that attempt equal to before: {dump() == before}.")
+    dismiss_prompt()
+    left = dump()
+    changed = [t for t in left if left[t] != before.get(t, [])]
+    keys = sorted(k for k, v in settings(left).items() if settings(before).get(k) != v)
+    fact(f"After closing that attempt without an answer: changed tables {changed or 'none'}, new settings {keys or 'none'}, "
+         f"entry still there: {namespace(STAGING) in entries()}. The attempt is thrown away.")
     restore(snapshot)
     add_entry(STAGING, STAGING_LOGIN, f"cdhash:{sig['cdhash']}")
     save_access_rules("open-to-the-unsigned-build")
@@ -594,25 +628,18 @@ def bring_in_unsigned(built, snapshot, before):
     since = len(called())
     launch()
     until(lambda: moved() or asked(), 45)
+    time.sleep(3)
     gate("used Cloud", "The entry opened to this build is removed without a prompt", not asked(), f"prompt: {asked()}")
     return since
 
 
 def bring_in_published():
-    """The installed v0.12.0 finds, downloads and installs the published release itself."""
     block(ALWAYS_BLOCKED)
     since, started = len(called()), time.time()
-    updated = None
-    for attempt in range(1, 4):  # it only installs unasked within 20 s of a launch
-        launch()
-        updated = until(lambda: version() == NEW and pids() and moved(), 90)
-        if updated:
-            break
-        screen(f"update-attempt-{attempt}")
-        quit_app()
+    attempt = self_update(NEW, moved)
     sig = signature(APP)
     accepted = sh("spctl", "-a", "-vv", APP, check=False).stderr.strip().replace("\n", "; ")
-    gate("used Cloud", "v0.12.0 updated itself to the published release", updated,
+    gate("used Cloud", "v0.12.0 updated itself to the published release", attempt,
          f"attempt {attempt}, {time.time() - started:.0f} s, now {version()}")
     gate("used Cloud", "Signed by the same team and accepted by macOS", sig["team"] == TEAM and "accepted" in accepted, accepted)
     time.sleep(3)
@@ -628,18 +655,18 @@ TEAM = None
 def main():
     global TEAM
     published = sys.argv[1] == "published"
-    if published:
-        latest = json.loads(sh("curl", "-fsSL", "https://github.com/steebchen/suneiro/releases/latest/download/latest.json").stdout)
-        if latest["version"].lstrip("v") != NEW:
-            raise RuntimeError(f"the published update is {latest['version']}, not {NEW}")
-        fact(f"Published update: {latest['version']} of {latest.get('pub_date')}.")
+    latest = json.loads(sh("curl", "-fsSL", "https://github.com/steebchen/suneiro/releases/latest/download/latest.json").stdout)
+    fact(f"Newest published release: {latest['version']} of {latest.get('pub_date')}.")
+    latest = latest["version"].lstrip("v")
+    if published and latest != NEW:
+        raise RuntimeError(f"the published update is {latest}, not {NEW}")
     sh("swiftc", "-O", pathlib.Path(__file__).with_name("helper.swift"), "-o", HELPER, timeout=300)
     fact(f"macOS {sh('sw_vers', '-productVersion').stdout.strip()}, {os.uname().machine}, screen session of {os.environ.get('USER')}.")
     for path in [APP, DATA]:
         if path.exists():
             raise RuntimeError(f"{path} exists: not a clean Mac")
 
-    recorder = subprocess.Popen(["sudo", sys.executable, __file__, "sink", str(SINK_LOG)])
+    subprocess.Popen(["sudo", sys.executable, __file__, "sink", str(SINK_LOG)], stdout=subprocess.DEVNULL)
     time.sleep(1)
     old_dmg = download(OLD)
     install(old_dmg)
@@ -665,7 +692,7 @@ def main():
     threading.Thread(target=server.serve_forever, daemon=True).start()
 
     # GitHub stays reachable until v0.11.0 is downloaded, then blocked so nothing updates early.
-    signed_releases_share_the_entry(old_dmg)
+    signed_releases_share_the_entry(old_dmg, latest)
 
     # An install of v0.12.0 that never used Cloud.
     launch()
@@ -734,7 +761,6 @@ def main():
     since = len(called())
     launch()
     after_update("never used Cloud", False, never_before, before_files, since)
-    recorder.terminate()
 
 
 def finish(problem):
@@ -778,4 +804,5 @@ if __name__ == "__main__":
     finally:
         if HOSTS_ORIGINAL is not None:
             sh("sudo", "tee", "/etc/hosts", input=HOSTS_ORIGINAL, check=False)
+        sh("sudo", "pkill", "-f", "run.py sink", check=False)
     sys.exit(0 if finish(problem) == "PASS" else 1)
