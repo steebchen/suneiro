@@ -400,8 +400,12 @@ async fn a_chat_uses_the_first_account_and_continues_after_a_reorder() {
     f.core.refresh_accounts("claude").await.unwrap();
     let second = f.add("second@example.test").await;
     assert_eq!(f.say("one").await, "own@example.test heard one");
+    f.core.agents.set_config("s", "model", "opus".into()).await.unwrap();
+    f.core.agents.set_config("s", "effort", "max".into()).await.unwrap();
     f.core.order_accounts("claude", &[second.clone(), OWN.into()]).unwrap();
     assert_eq!(f.say("two").await, "second@example.test heard one,two", "same conversation, other account");
+    let ran = std::fs::read_to_string(f.home(&second).join("prompted-with.json")).unwrap();
+    assert_eq!(ran, r#"{"model":"opus","effort":"max"}"#, "the user's model and effort stay");
     assert_eq!(f.core.session_accounts()["s"], second);
     assert_eq!(f.switches(), [("second@example.test".to_string(), None)], "no limit is claimed for a reorder");
 }
