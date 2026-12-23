@@ -9,7 +9,7 @@ import { isCloudWorkspace, cloudCatalogs, mergeCloudHistory, cloudFeatures, CLOU
 import { noRepositoryPolicy, repositoryPolicy, RepositoryPolicy } from "./repositoryConsent";
 import { acknowledgeRecoverySend, foldRecoveryMetadata, parseRecoveryMetadata, parseRecoveryPreview, recoveryBlocksSend, recoveryIdentityMatches, recoveryPausesQueue, recoveryResourcesMatch, RecoveryConfirmation, RecoveryIdentity, RecoveryMetadata } from "./cloudRecovery";
 import { IS_WEB, platform } from "./platform";
-import { isPlanLimitReached, isPlanRequired, planLimitReason, usePlanStore } from "./plans";
+import { CLOUD_FULL, isAccountLimit, isCloudFull, isPlanLimitReached, isPlanRequired, planLimitReason, usePlanStore } from "./plans";
 import { type Retention, chatRetention } from "./retention";
 import { useRepoAccess } from "./taskLocation";
 import { ROOT_ID } from "./root";
@@ -237,6 +237,8 @@ async function guard<T>(p: Promise<T>): Promise<T | undefined> {
  * (`PlanGate`), where the message now is again, instead of with the server's text.
  */
 function reportUnsent(e: unknown) {
+  if (isCloudFull(e)) return toast(CLOUD_FULL);
+  if (isAccountLimit(e)) return toast(planLimitReason(e));
   if (IS_WEB) {
     const text = e instanceof Error ? e.message : String(e);
     usePlanStore.getState().noteError(text);

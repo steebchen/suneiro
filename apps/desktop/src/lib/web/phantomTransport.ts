@@ -5,6 +5,7 @@ import { UnsupportedCommand, type Transport } from "../transport";
 import { byActivity, isSafeCloudBrowserUrl, NO_REPOSITORY } from "../cloud";
 import { checkWorkspaceRequest, filePatch, FORK_PR_REFUSED, reviewFiles, safeRelativePath, stripInvisible, validBranch, validContentHash, validPrUrl, validSha, validUuid, checkConsentUrl, consentPermissions, trustedBrokerOrigin } from "./cloudOps";
 import { canonicalUrl, githubResolver, parseGitHubRepo, type RevisionResolver } from "./github";
+import { accountLimitText } from "../plans";
 import { DRAFTS_KEY, LEAVE_KEY } from "./keys";
 import { type Retention, chatRetention, isDeletedTask } from "../retention";
 import { forgetUnsent } from "./consentReturn";
@@ -482,7 +483,8 @@ export class PhantomWebTransport implements Transport {
         code = value?.error?.code ?? code;
         if (value?.error?.details && typeof value.error.details === "object") details = value.error.details;
         // Same shape as the core's errors, so shared UI (e.g. the plan_required paywall) recognizes them.
-        if (typeof value?.error?.message === "string") message = `${value.error.message} (Phantom ${code}, HTTP ${response.status})`;
+        const said = accountLimitText(code, details) ?? value?.error?.message;
+        if (typeof said === "string") message = `${said} (Phantom ${code}, HTTP ${response.status})`;
       } catch {}
       noteCloudError(code);
       throw new PhantomError(response.status, code, message, details);

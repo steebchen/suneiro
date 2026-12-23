@@ -345,6 +345,17 @@ sidebar, Settings → Cloud and the command palette. State and wording live in
   (402 `plan_required`) puts the message back. What happens to existing chats is
   said only as `lib/retention.ts` knows it. Phantom refuses new messages to existing tasks as well, so their composer
   says that; whether to accept one is left to Phantom.
+- **Suneiro Cloud full** (429 `project_budget_exhausted`, web and desktop): the message goes
+  back to the composer with its images, and the app says that Suneiro Cloud is full right now
+  and to try again later. No paywall, since no plan helps, and nothing is resent
+  by itself. Phantom sends the same code when the requests of all customers for the day are
+  used up; the app can't tell the two apart, so it names no time.
+- **Account limits** (429, the same on every plan, so no paywall): `daily_limit` counts the turns
+  of the last 24 hours, not of a UTC day; 402 `plan_limit_reached` with `dailyTurns` reads the
+  same, because the 24 hours still apply after its reset at 00:00 UTC. `concurrency_limit` means
+  too many running turns, or with `details.limit: "sandboxes"` too many held tasks: a finished
+  one counts until its time is over. The words are in `accountLimitText` (`lib/plans.ts`) and,
+  for the desktop, in `cloud/http.rs`.
 
 ## Deploy (static hosting on Ploy as app.suneiro.com)
 

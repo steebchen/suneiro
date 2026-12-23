@@ -26,6 +26,7 @@
  * FAKE_PRIVATE=off is a service that can't connect private repositories (as production),
  * FAKE_RETENTION=7 or `forever` what it says about keeping chats (default: nothing), and
  * `POST /__expire` ends every task's storage period and deletes its events.
+ * `POST /__full` makes Suneiro Cloud full (429 for every new task), `POST /__full?on=0` ends that.
  *
  * Chats: FAKE_LEGACY=1 is the build before server titles (100ba1e). `POST /__archive?unavailable=1`
  * makes stored histories unreadable (0 ends it), `POST /__sandbox?task=<id>` ends a task's sandbox and
@@ -74,6 +75,10 @@ createServer(async (req, res) => {
     const status = query.get("status") ?? "active";
     phantom.accounts.plan = status === "off" ? undefined : status === "unknown" ? { status, plansUrl: "https://suneiro.com/pricing" } : plan(status, query.has("cancel") ? { cancelAtPeriodEnd: query.get("cancel") === "1" } : {});
     if (query.has("billing")) phantom.accounts.billing = query.get("billing") === "1";
+    return res.writeHead(204, cors).end();
+  }
+  if (req.url?.startsWith("/__full") && req.method === "POST") {
+    phantom.capacity.full = new URL(req.url, endpoint).searchParams.get("on") !== "0";
     return res.writeHead(204, cors).end();
   }
   if (req.url === "/__expire" && req.method === "POST") {
