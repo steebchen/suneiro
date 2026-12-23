@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { noAnswer, noteLimits } from "./noAnswer.mjs";
 import { webApp } from "./webApp.mjs";
 
 // Web: the start when Suneiro Cloud refuses or can't be reached, and starting tasks while it runs none.
@@ -12,7 +13,10 @@ actions.init = () => init().catch(() => false);
 
 const UNREACHABLE = "Suneiro Cloud can't be reached right now.";
 const CLOSED = "Cloud tasks aren't available right now. You can still connect repositories.";
-const NO_PLAN = "Running tasks needs a Cloud plan. Plans aren't on sale yet. You can already add repositories.";
+const NO_PLAN = "Running tasks needs a Cloud plan. Plans aren't on sale yet. You can already add public repositories.";
+const CONNECTING = "Connecting to Suneiro Cloud…";
+const REFRESH = "/v1/web-auth/refresh";
+const signIn = () => button("Sign in to Suneiro Cloud");
 const PLAN_UNREAD = "Suneiro Cloud can't check your plan right now.";
 const screen = () => text(doc.body);
 const main = () => text($("main"));
@@ -24,7 +28,7 @@ const agent = (family, available) => ({ family, available, models: [family === "
 const run = async (options, body) => {
   app.clearStorage();
   const p = fake.fakePhantom({ session: { subject: "user_1" }, plan: fake.plan("active"), ...options });
-  const net = { answer: () => undefined, fetch: async (input, init) => (await net.answer(new URL(String(input)).pathname)) ?? p.fetch(input, init) };
+  const net = { answer: () => undefined, fetch: async (input, init) => (await net.answer(new URL(String(input)).pathname, init)) ?? p.fetch(input, init) };
   p.start = async (prompt) => {
     const response = await p.fetch(`${p.endpoint}/v1/tasks`, {
       method: "POST",
@@ -94,6 +98,151 @@ test("signed out while the next try is still reading: nothing of that account co
     assert.ok(button("Sign in to Suneiro Cloud"));
     assert.deepEqual([s().workspaces, s().repos, s().sessions], [[], [], {}]);
     assert.deepEqual(await api.listWorkspaces(), [], "nor in the transport, for the next account in this tab");
+  }));
+
+test("while the first reads have no answer yet: the page says that it is connecting", () =>
+  run({}, async (p, net) => {
+    await p.start("Fix the login");
+    let release;
+    let asked = 0;
+    const held = new Promise((resolve) => (release = resolve));
+    net.answer = async (path) => {
+      if (path !== "/v1/capabilities") return;
+      asked++;
+      await held;
+    };
+    await app.open(p.endpoint, net.fetch, () => asked > 0);
+    assert.equal(screen(), CONNECTING);
+    release();
+    await until("the list", () => app.titles().includes("Fix the login"));
+    assert.ok(!screen().includes(CONNECTING));
+  }));
+
+for (const held of ["/v1/capabilities", "/v1/tasks"])
+  test(`no answer from ${held} within 15 seconds at the first start: out of reach, and Try again goes on`, () =>
+    run({}, async (p, net) => {
+      await p.start("Fix the login");
+      const limits = noteLimits();
+      try {
+        let asked = 0;
+        net.answer = (path, init) => {
+          if (path !== held) return;
+          asked++;
+          return noAnswer(init);
+        };
+        await app.open(p.endpoint, net.fetch, () => asked > 0);
+        assert.deepEqual(limits.seconds(), [15]);
+        await act(async () => limits.end());
+        await until("the page", () => screen().includes(UNREACHABLE));
+        assert.ok(button("Try again"));
+        assert.ok(!signIn());
+        net.answer = () => undefined;
+        await click(button("Try again"));
+        await until("the list", () => app.titles().includes("Fix the login"));
+        assert.ok(!screen().includes(UNREACHABLE));
+      } finally {
+        limits.restore();
+      }
+    }));
+
+test("after the start nothing has a limit: not reading, not starting a task, not its stream", () =>
+  run({}, async (p, net) => {
+    const limits = noteLimits();
+    try {
+      await app.open(p.endpoint, net.fetch);
+      const atStart = limits.count();
+      assert.ok(atStart > 0, "the reads at the start have one");
+      const sent = [];
+      net.answer = (path, init) => void sent.push([init?.method ?? "GET", path]);
+      await app.newChat("Fix it");
+      await app.look();
+      assert.ok(sent.some(([method, path]) => method === "POST" && path === "/v1/tasks"));
+      assert.ok(sent.some(([, path]) => path.endsWith("/events")));
+      assert.ok(sent.some(([method, path]) => method === "GET" && path === "/v1/tasks"));
+      assert.equal(limits.count(), atStart);
+    } finally {
+      limits.restore();
+    }
+  }));
+
+for (const status of [429, 500, 503])
+  test(`the session can't be checked at the start (${status}): out of reach, not signed out`, () =>
+    run({}, async (p, net) => {
+      await p.start("Fix the login");
+      net.answer = (path) => (path === REFRESH ? refused(status, "busy", "Upstream busy") : undefined);
+      await app.open(p.endpoint, net.fetch, () => s().ready);
+      assert.ok(screen().includes(UNREACHABLE), screen());
+      assert.ok(!signIn());
+      await click(button("Try again"));
+      await until("the second answer", () => button("Try again")?.disabled === false);
+      assert.ok(screen().includes(UNREACHABLE));
+      net.answer = () => undefined;
+      await click(button("Try again"));
+      await until("the list", () => app.titles().includes("Fix the login"));
+    }));
+
+test("signed out while Try again still asks for the session: its answer signs nobody in", () =>
+  run({}, async (p, net) => {
+    await p.start("Secret plans");
+    net.answer = (path) => (path === REFRESH ? refused(503, "busy", "Upstream busy") : undefined);
+    await app.open(p.endpoint, net.fetch, () => screen().includes(UNREACHABLE));
+    let release;
+    let asked = 0;
+    const held = new Promise((resolve) => (release = resolve));
+    net.answer = async (path) => {
+      if (path !== REFRESH) return;
+      asked++;
+      await held;
+    };
+    await click(button("Try again"));
+    await until("the session is being read", () => asked > 0);
+    await click(button("Sign out"));
+    await until("the sign-in page", signIn);
+    release();
+    await settle(30);
+    assert.ok(signIn());
+    assert.equal(s().cloudAccount.connected, false);
+    assert.deepEqual(s().workspaces, []);
+  }));
+
+test("the session can't be renewed later on: 429 and 5xx keep the user signed in, a refusal says that the sign-in expired", () =>
+  run({}, async (p, net) => {
+    await p.start("Fix the login");
+    await app.open(p.endpoint, net.fetch);
+    let asked = 0;
+    const renewal = (status) => (path) => {
+      if (path === "/v1/tasks") return refused(401, "unauthorized", "Unauthorized");
+      if (path !== REFRESH) return;
+      asked++;
+      return refused(status, "busy", "Upstream busy");
+    };
+    for (const status of [429, 503]) {
+      asked = 0;
+      net.answer = renewal(status);
+      await app.look();
+      await until("the renewal", () => asked > 0);
+      await settle(30);
+      assert.ok(!signIn(), String(status));
+      assert.equal(s().cloudAccount.connected, true, String(status));
+      assert.deepEqual(app.titles(), ["Fix the login"]);
+      assert.ok(asked < 20, `asked ${asked} times`);
+      net.answer = () => undefined;
+      await act(() => api.cloudRefresh());
+      assert.deepEqual(app.titles(), ["Fix the login"]);
+    }
+    net.answer = renewal(401);
+    await app.look();
+    await until("the sign-in page", signIn);
+    assert.ok(screen().includes("Cloud sign-in expired; sign in again."));
+  }));
+
+test("the sign-in page says what an account gets today, above Create account", () =>
+  run({ session: undefined }, async (p, net) => {
+    await app.open(p.endpoint, net.fetch, signIn);
+    const said = "With an account you can sign in and add public repositories. Running tasks needs a Cloud plan, which we grant ourselves for now. Plans aren't on sale yet.";
+    assert.ok(screen().includes(said), screen());
+    assert.ok(screen().indexOf(said) < screen().indexOf("Create account"));
+    assert.doesNotMatch(screen(), /Run coding tasks/);
   }));
 
 test("with a plan, while the cloud runs no tasks: every place to start one says so, as long as the server does", () => {

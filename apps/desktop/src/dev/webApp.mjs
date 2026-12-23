@@ -57,7 +57,8 @@ export async function webApp({ width = 1280, height = 800 } = {}) {
       const auth = new WebAuth({ endpoint, redirectUri: "https://app.test/", fetch, storage: sessionStorage, linkStorage: localStorage });
       const t = new PhantomWebTransport({ endpoint, auth, fetch: (...args) => fetch(...args), resolveRevision: fake.fakeResolver, reconnectMs: 5, storage: localStorage, draftStorage: sessionStorage });
       setTransport(t);
-      await auth.resume();
+      // As in boot.ts: no answer is the app's to say.
+      await auth.resume().catch(() => {});
       const container = doc.createElement("div");
       doc.body.appendChild(container);
       const ui = createRoot(container);

@@ -267,7 +267,7 @@ test("no limit, price or amount appears that the API did not send", async () => 
 });
 
 test("while billing is unavailable the page says so and has no subscribe or manage button", async () => {
-  const notOnSale = /Running tasks needs a Cloud plan\. Plans aren't on sale yet\. You can already add repositories\./;
+  const notOnSale = /Running tasks needs a Cloud plan\. Plans aren't on sale yet\. You can already add public repositories\./;
   for (const [options, message, start] of [
     [{ billing: false }, /Billing isn't available right now, so you can't subscribe or change a plan here/, notOnSale],
     // A Phantom from before the billing routes says nothing about them.
@@ -633,7 +633,7 @@ test("web screens name no agent the cloud may not offer", () => {
   for (const connected of [false, true]) {
     useStore.setState({ ...initial, ready: true, selectedWorkspace: null, page: "workspace", cloudAccount: { configured: true, connected, endpoint: "https://phantom.test", subject: null, error: null } }, true);
     const html = renderToStaticMarkup(createElement(App));
-    assert.match(html, /Run coding tasks in Suneiro Cloud on your GitHub repositories\./);
+    assert.match(html, connected ? /Run coding tasks in Suneiro Cloud on your GitHub repositories\./ : /Suneiro on the web is for coding tasks that run in Suneiro Cloud\./);
     assert.doesNotMatch(html, /Claude|Codex|OpenCode|gpt/i);
   }
 });
