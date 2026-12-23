@@ -4,6 +4,8 @@ import { fromRoot, ROOT_ID } from "../root";
 import { UnsupportedCommand, type Transport } from "../transport";
 import { checkWorkspaceRequest, filePatch, FORK_PR_REFUSED, reviewFiles, safeRelativePath, stripInvisible, validBranch, validContentHash, validPrUrl, validSha, validUuid, checkConsentUrl, consentPermissions, trustedBrokerOrigin } from "./cloudOps";
 import { canonicalUrl, githubResolver, parseGitHubRepo, type RevisionResolver } from "./github";
+import { isSafeCloudBrowserUrl } from "../cloud";
+import { DRAFTS_KEY, LEAVE_KEY } from "./keys";
 import { type Retention, chatRetention } from "../retention";
 import { forgetUnsent } from "./consentReturn";
 import { noteCloudError } from "./support";
@@ -90,13 +92,12 @@ const MAX_INDEX_DIRECTORIES = 60;
 const MAX_INDEX_FILES = 5000;
 const SKIPPED_DIRECTORIES = new Set([".git", "node_modules", ".next", "dist", "build", "target", "vendor", ".venv", "__pycache__"]);
 const ARCHIVED = "archived";
-const DRAFTS_KEY = "suneiro.web.drafts";
 /** Longer than a GitHub consent takes (its ticket lasts 30 minutes); older drafts are dropped. */
 const DRAFTS_TTL_MS = 3_600_000;
 type SavedDraft = Pick<Link, "workspace" | "session" | "repositoryId" | "revision" | "plan" | "parentTaskId" | "sourceSnapshotId">;
 
 export class PhantomError extends Error {
-  constructor(readonly status: number, readonly code: string, message: string) {
+  constructor(readonly status: number, readonly code: string, message: string, readonly details: Record<string, unknown> = {}) {
     super(message);
     this.name = "PhantomError";
   }
@@ -242,6 +243,7 @@ export class PhantomWebTransport implements Transport {
       cloud_forgot_password_url: () => this.options.auth.pageUrl("resetPassword"),
     cloud_sign_out: () => {
         this.options.draftStorage?.removeItem(DRAFTS_KEY);
+        this.options.draftStorage?.removeItem(LEAVE_KEY);
         forgetUnsent();
         return this.options.auth.signOut();
       },
@@ -255,7 +257,14 @@ export class PhantomWebTransport implements Transport {
       this.options.auth.connectKey(apiKey, `key:${tenant}:${key}`);
       return this.options.auth.account();
     },
-    cloud_capabilities: () => this.capabilities(),
+    cloud_capabilities: ({ fresh }: { fresh?: boolean }) => {
+      if (fresh) this.caps = null;
+      return this.capabilities();
+    },
+    // The browser sends its own sign-in and a plan ID, nothing else; the cloud answers with a hosted page.
+    cloud_billing_checkout: ({ planId }: { planId: string }) => this.hostedPage("checkout", { planId }),
+    cloud_billing_portal: () => this.hostedPage("portal", {}),
+    cloud_keep_drafts: ({ keep }: { keep: boolean }) => (keep ? this.saveDrafts(true) : this.options.draftStorage?.removeItem(DRAFTS_KEY)),
     cloud_refresh: async () => {
       this.caps = null;
       this.loaded = null;
@@ -430,15 +439,17 @@ export class PhantomWebTransport implements Transport {
     if (response.status === 401 && (await this.options.auth.unauthorized())) response = await send();
     if (!response.ok) {
       let code = "http_error";
+      let details: Record<string, unknown> = {};
       let message = `Suneiro Cloud request failed (HTTP ${response.status})`;
       try {
         const value = await response.json();
         code = value?.error?.code ?? code;
+        if (value?.error?.details && typeof value.error.details === "object") details = value.error.details;
         // Same shape as the core's errors, so shared UI (e.g. the plan_required paywall) recognizes them.
         if (typeof value?.error?.message === "string") message = `${value.error.message} (Phantom ${code}, HTTP ${response.status})`;
       } catch {}
       noteCloudError(code);
-      throw new PhantomError(response.status, code, message);
+      throw new PhantomError(response.status, code, message, details);
     }
     return response;
   }
@@ -452,6 +463,12 @@ export class PhantomWebTransport implements Transport {
 
   /** A write with a fresh Idempotency-Key. */
   private write = (method: string, path: string, body: unknown) => this.json(method, path, body, this.uuid());
+
+  private async hostedPage(page: "checkout" | "portal", body: Record<string, string>): Promise<string> {
+    const url = (await this.json("POST", `/v1/billing/${page}`, body))?.url;
+    if (typeof url !== "string" || !isSafeCloudBrowserUrl(url)) throw new Error("Suneiro Cloud answered without a billing page");
+    return url;
+  }
 
   private mutate(link: Link, method: string, suffix: string, body: unknown) {
     if (!link.taskId) throw new Error("The cloud task has not started yet.");
@@ -641,7 +658,7 @@ export class PhantomWebTransport implements Transport {
 
   /**
    * Unsent drafts exist only in this tab. While the user is on GitHub granting access, the
-   * browser may discard the tab, so they are kept in sessionStorage (no message text, no
+   * browser may discard the tab, and a billing page replaces it, so they are kept in sessionStorage (no message text, no
    * credential) and come back after the reload. `start` false only updates what was kept.
    */
   private saveDrafts(start: boolean) {

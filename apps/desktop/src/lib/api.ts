@@ -311,7 +311,13 @@ export const api = {
   cloudResendVerification: (email: string) => invoke<void>("cloud_resend_verification", { email }),
   cloudForgotPasswordUrl: () => invoke<string>("cloud_forgot_password_url"),
   cloudSignOut: () => invoke<void>("cloud_sign_out"),
-  cloudCapabilities: () => invoke<unknown>("cloud_capabilities"),
+  /** `fresh` (web): ask Suneiro Cloud again instead of answering from what this tab already read. */
+  cloudCapabilities: (fresh = false) => invoke<unknown>("cloud_capabilities", fresh ? { fresh } : undefined),
+  /** Web: the hosted checkout for a plan, and the hosted page to manage an existing subscription. */
+  cloudBillingCheckout: (planId: string) => invoke<string>("cloud_billing_checkout", { planId }),
+  cloudBillingPortal: () => invoke<string>("cloud_billing_portal"),
+  /** Web: keep (or stop keeping) this tab's unsent drafts while the user is on a hosted page. */
+  cloudKeepDrafts: (keep: boolean) => invoke<void>("cloud_keep_drafts", { keep }),
   /**
    * Web, private repositories only: `revision` is an explicit commit to start from;
    * `expectedRevision` is the head the picker showed for `branch`/`pr` (refused if it moved).
@@ -451,7 +457,8 @@ export type DelegationRequest = { requestKey: string; base: "caller_head" | "rep
 export type DelegatedTask = { id: string; callerSessionId: string; sessionId: string | null; workspaceId: string | null; state: string; request: DelegationRequest; report: string | null };
 export type CloudConfig = { endpoint: string };
 export type CloudSignUp = "verifyEmail" | "signedIn";
-export type CloudAccount = { configured: boolean; connected: boolean; endpoint: string; subject: string | null; error: string | null };
+/** `email`: only when the sign-in answer carries it (web). */
+export type CloudAccount = { configured: boolean; connected: boolean; endpoint: string; subject: string | null; error: string | null; email?: string };
 export type TaskLocation = "local" | "cloud";
 export type CloudFamily = "claude" | "codex" | "opencode";
 export type CloudProviderConnection = { id: string; family: CloudFamily; provider: "anthropic" | "openai"; version: number; status: "active" | "revoking"; createdAt: number };

@@ -10,7 +10,8 @@ import { isCloudWorkspace, cloudCatalogs, mergeCloudHistory, cloudFeatures, CLOU
 import { noRepositoryPolicy, repositoryPolicy, RepositoryPolicy } from "./repositoryConsent";
 import { acknowledgeRecoverySend, foldRecoveryMetadata, parseRecoveryMetadata, parseRecoveryPreview, recoveryBlocksSend, recoveryIdentityMatches, recoveryPausesQueue, recoveryResourcesMatch, RecoveryConfirmation, RecoveryIdentity, RecoveryMetadata } from "./cloudRecovery";
 import { IS_WEB, platform } from "./platform";
-import { usePlanStore } from "./plans";
+import { isPlanLimitReached, isPlanRequired, planLimitReason, usePlanStore } from "./plans";
+import { type Retention, chatRetention } from "./retention";
 import { useRepoAccess } from "./taskLocation";
 import { ROOT_ID } from "./root";
 
@@ -100,6 +101,8 @@ type State = {
   cloudAccount: CloudAccount | null;
   cloudCatalogs: Record<string, Catalog>;
   cloudFeatures: Record<string, boolean>;
+  /** how long Suneiro Cloud keeps chats, as it last said */
+  cloudRetention: Retention;
   cloudScopes: string[];
   cloudRepositoryPolicy: RepositoryPolicy;
   newTaskRepo: string | null;
@@ -127,7 +130,8 @@ type State = {
   attachments: Record<string, string[]>;
   settings: Settings | null;
   agentStatus: AgentStatus[] | null;
-  page: "workspace" | "settings" | "home" | "insights" | "root";
+  /** "account" and "billing" exist on the web only. */
+  page: "workspace" | "settings" | "home" | "insights" | "root" | "account" | "billing";
   /** notes to Root waiting until the user writes to it */
   rootHeld: number;
   /** latest PR per workspace; missing = not fetched yet, null = no PR */
@@ -153,6 +157,7 @@ export const useStore = create<State>(() => ({
   cloudAccount: null,
   cloudCatalogs: {},
   cloudFeatures: {},
+  cloudRetention: undefined,
   cloudScopes: [],
   cloudRepositoryPolicy: { ...noRepositoryPolicy },
   newTaskRepo: null,
@@ -210,6 +215,20 @@ async function guard<T>(p: Promise<T>): Promise<T | undefined> {
   }
 }
 
+/**
+ * A message that was not accepted. On the web a missing plan is explained above the composer
+ * (`PlanGate`), where the message now is again, instead of with the server's text.
+ */
+function reportUnsent(e: unknown) {
+  if (IS_WEB) {
+    const text = e instanceof Error ? e.message : String(e);
+    usePlanStore.getState().noteError(text);
+    if (isPlanRequired(text)) return void actions.explainPlanRefusal();
+    if (isPlanLimitReached(text)) return toast(planLimitReason(text));
+  }
+  toast(String(e));
+}
+
 function handleEvents(events: CoreEvent[]) {
   if (!get().ready) { startupEvents.push(...events); return; }
   events = events.map((e) => e.type === "cloudEvent" ? { ...e.event, cloudSeq: e.seq } : e).filter((e) => {
@@ -240,7 +259,7 @@ function handleEvents(events: CoreEvent[]) {
   for (const e of events) {
     if (e.type === "cloudAccount") {
       const before = get().cloudAccount;
-      set({ cloudAccount: e.account, ...(!e.account.connected ? { cloudCatalogs: {}, cloudFeatures: {}, cloudScopes: [], cloudRepositoryPolicy: { ...noRepositoryPolicy } } : {}) });
+      set({ cloudAccount: e.account, ...(!e.account.connected ? { cloudCatalogs: {}, cloudFeatures: {}, cloudRetention: undefined, cloudScopes: [], cloudRepositoryPolicy: { ...noRepositoryPolicy } } : {}) });
       // Plan, invite and repository answers belong to one account: forget them on sign-out or an account switch.
       if (!e.account.connected || before?.subject !== e.account.subject || before?.endpoint !== e.account.endpoint) {
         usePlanStore.getState().reset();
@@ -557,7 +576,7 @@ export const actions = {
     const capabilities = await guard(api.cloudCapabilities());
     const current = get().cloudAccount;
     if (generation === cloudCatalogGeneration && capabilities && current?.connected && current.endpoint === account.endpoint && current.subject === account.subject) {
-      set({ cloudCatalogs: cloudCatalogs(capabilities), cloudFeatures: cloudFeatures(capabilities), cloudScopes: cloudScopes(capabilities), cloudRepositoryPolicy: repositoryPolicy(capabilities) });
+      set({ cloudCatalogs: cloudCatalogs(capabilities), cloudFeatures: cloudFeatures(capabilities), cloudRetention: chatRetention(capabilities), cloudScopes: cloudScopes(capabilities), cloudRepositoryPolicy: repositoryPolicy(capabilities) });
       // The plan is shown in the sidebar and picks the default task location, so read it with the rest.
       usePlanStore.getState().setFromCapabilities(capabilities, epoch);
       // On the web the repository list is the cloud's: newly connected private repositories appear here.
@@ -567,6 +586,30 @@ export const actions = {
         void actions.loadCloudRoot();
       }
     }
+  },
+
+  /** Web: asks Suneiro Cloud again for the plan and whether billing is available; false when it could not answer. */
+  async readPlan(): Promise<boolean> {
+    const epoch = usePlanStore.getState().startLoading();
+    try {
+      const capabilities = await api.cloudCapabilities(true);
+      if (epoch !== usePlanStore.getState().epoch) return false;
+      usePlanStore.getState().setFromCapabilities(capabilities, epoch);
+      set({ cloudFeatures: cloudFeatures(capabilities), cloudRetention: chatRetention(capabilities) });
+      return true;
+    } catch (e) {
+      usePlanStore.getState().loadFailed(e, epoch);
+      return false;
+    }
+  },
+
+  /** Web: Suneiro Cloud refused a message for want of a plan; read which state the plan is in now. */
+  async explainPlanRefusal() {
+    await actions.readPlan();
+    const { current, required } = usePlanStore.getState();
+    if (current && current.status !== "unknown" && current.entitled) toast("Your plan is active now. Send your message again.", "info");
+    // The refusal stands when the plan is not reported or can't be checked.
+    else if (!required) usePlanStore.setState({ required: true });
   },
 
   /** Web: Root lives in Suneiro Cloud and exists only where the deployment has it. */
@@ -900,6 +943,15 @@ export const actions = {
     set({ page: open ? "settings" : "workspace" });
   },
 
+  /** Web only, like `openAccount`. */
+  openBilling() {
+    set({ page: "billing" });
+  },
+
+  openAccount() {
+    set({ page: "account" });
+  },
+
   openHome() {
     set({ page: "home" });
   },
@@ -1061,7 +1113,7 @@ export const actions = {
         queued.splice(Math.min(index, queued.length), 0, item);
         set({ views: { ...get().views, [sessionId]: { ...cur, queued, ...(recoveryHeld ? { cloudRecoveryHold: true } : {}), ...(isCloudSession(sessionId) ? { queueHeld: true } : {}) } } });
       }
-      toast(String(e));
+      reportUnsent(e);
     }
   },
 
@@ -1113,7 +1165,7 @@ export const actions = {
     } catch (e) {
       const current = get().views[sessionId];
       if (current) set({ views: { ...get().views, [sessionId]: { ...current, queued: [next, ...current.queued], queueHeld: true } } });
-      toast(String(e));
+      reportUnsent(e);
     }
   },
 
@@ -1142,7 +1194,7 @@ export const actions = {
       const draft = get().drafts[sessionId] ?? "";
       actions.setDraft(sessionId, draft ? `${text}\n\n${draft}` : text);
       actions.setAttachments(sessionId, [...new Set([...images, ...(get().attachments[sessionId] ?? [])])]);
-      toast(String(e));
+      reportUnsent(e);
     }
   },
 

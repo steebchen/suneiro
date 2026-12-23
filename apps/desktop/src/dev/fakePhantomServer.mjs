@@ -15,12 +15,20 @@
  * as the user would on the broker page. A message starting with `fail:<launch>` (see
  * `launch` in fakePhantom.ts, e.g. `fail:turn-fails`) makes that task fail that way.
  *
+ * Accounts and billing:
+ * - FAKE_SESSION=1 signs every tab in through the refresh cookie route (as a returning user).
+ * - FAKE_BILLING=1 turns the billing routes on; FAKE_PLAN=none|active|past_due|canceled|trialing
+ *   picks the first plan (default active; "off" reports none at all).
+ * - `POST /__plan?status=active&cancel=1` changes the plan, as a webhook would. The hosted
+ *   pages are on https://billing.test, which does not exist: open the app's return
+ *   address by hand (`/?checkout=success`, `/?checkout=canceled`, `/?billing=return`).
+ *
  * FAKE_PRIVATE=off is a service that can't connect private repositories (as production),
  * FAKE_RETENTION=7 or `forever` what it says about keeping chats (default: nothing), and
  * `POST /__expire` ends every task's storage period and deletes its events.
  */
 import { createServer } from "node:http";
-import { FAKE_REPO, PRIVATE_REPO, fakePhantom } from "./fakePhantom.ts";
+import { FAKE_REPO, PRIVATE_REPO, fakePhantom, plan } from "./fakePhantom.ts";
 
 const HOST = "127.0.0.1";
 const port = Number(process.env.PORT ?? 8787);
@@ -30,7 +38,9 @@ const phantom = fakePhantom({
   privateAvailable: process.env.FAKE_PRIVATE !== "off",
   ...(process.env.FAKE_RETENTION ? { retentionDays: process.env.FAKE_RETENTION === "forever" ? null : Number(process.env.FAKE_RETENTION) } : {}),
   launch: (body) => /^fail:([a-z-]+)/.exec(body.prompt)?.[1],
-  plan: { status: "active", planId: "cloud-pro", currentPeriodEnd: "2027-01-20T00:00:00.000Z", entitled: true, plansUrl: "https://suneiro.com/pricing" },
+  plan: process.env.FAKE_PLAN === "off" ? undefined : plan(process.env.FAKE_PLAN ?? "active"),
+  billing: !!process.env.FAKE_BILLING,
+  session: process.env.FAKE_SESSION ? { subject: "user_2f6c1b7e90d44a5f" } : undefined,
 });
 phantom.repositories[0] = { ...FAKE_REPO, url: process.env.FAKE_PUBLIC_REPO ?? "https://github.com/octocat/Hello-World", label: "octocat/Hello-World", permissions: ["read", "publish"] };
 // FAKE_PRIVATE_CONNECTED=1 starts with the private repository already connected (skips the consent step).
@@ -51,6 +61,13 @@ createServer(async (req, res) => {
   if (req.method === "OPTIONS") return res.writeHead(204, cors).end();
   if (req.url === "/__approve" && req.method === "POST") {
     for (const [id, consent] of phantom.consents) if (consent.status === "pending") phantom.approve(id);
+    return res.writeHead(204, cors).end();
+  }
+  if (req.url?.startsWith("/__plan") && req.method === "POST") {
+    const query = new URL(req.url, endpoint).searchParams;
+    const status = query.get("status") ?? "active";
+    phantom.accounts.plan = status === "off" ? undefined : status === "unknown" ? { status, plansUrl: "https://suneiro.com/pricing" } : plan(status, query.has("cancel") ? { cancelAtPeriodEnd: query.get("cancel") === "1" } : {});
+    if (query.has("billing")) phantom.accounts.billing = query.get("billing") === "1";
     return res.writeHead(204, cors).end();
   }
   if (req.url === "/__expire" && req.method === "POST") {

@@ -73,6 +73,12 @@ export const PLANS: readonly Plan[] = [
   },
 ];
 
+/**
+ * The plans the web app offers to subscribe to. The others are not on sale yet; their names
+ * above only tell which plan an account already has.
+ */
+export const PLANS_ON_SALE: readonly PlanId[] = ["cloud-pro"];
+
 export const PLANS_URL = "https://suneiro.com/pricing";
 const ALLOWED_PLANS_ORIGIN = "https://suneiro.com";
 
@@ -91,6 +97,8 @@ export type CurrentPlan =
       currentPeriodEnd: string | null;
       entitled: boolean;
       plansUrl: string;
+      /** Whether the plan ends instead of renewing; left out while the server doesn't say. */
+      cancelAtPeriodEnd?: boolean;
       usage?: PlanUsage;
     }
   | { status: "unknown"; plansUrl: string };
@@ -155,6 +163,7 @@ export function planFromCapabilities(value: unknown): CurrentPlan | null {
     currentPeriodEnd: typeof p.currentPeriodEnd === "string" ? p.currentPeriodEnd : null,
     entitled: p.entitled === true,
     plansUrl,
+    ...(typeof p.cancelAtPeriodEnd === "boolean" ? { cancelAtPeriodEnd: p.cancelAtPeriodEnd } : {}),
     ...(usage ? { usage } : {}),
   };
 }

@@ -11,6 +11,18 @@ export const FAKE_REPO = { id: "github_42", url: "https://github.com/octo/hello.
 export const REVISION = "b".repeat(40);
 
 export const BROKER_ORIGIN = "https://broker.test";
+/** The payment provider's hosted pages. */
+export const BILLING_ORIGIN = "https://billing.test";
+export const plan = (status: "active" | "trialing" | "past_due" | "canceled" | "none", more: Record<string, unknown> = {}) => ({
+  planId: status === "none" ? null : "cloud-pro",
+  status,
+  currentPeriodEnd: status === "none" ? null : status === "canceled" || status === "past_due" ? "2026-12-20T12:00:00.000Z" : "2027-01-20T12:00:00.000Z",
+  maxConcurrentTasks: null,
+  entitled: status === "active" || status === "trialing",
+  plansUrl: "https://suneiro.com/pricing",
+  cancelAtPeriodEnd: null,
+  ...more,
+});
 export const PRIVATE_REPO = { id: "github_77", url: "https://github.com/octo/secret", label: "octo/secret", visibility: "private", permissions: ["read", "publish"] };
 export const CONTENT_HASH = "c".repeat(64);
 /** The fake runner's working tree: one edited file and one new file. */
@@ -60,7 +72,9 @@ export const FAKE_PULLS = [
 /** What an agent could report with everything in it that must not be shown (the key is made up). */
 export const LEAKY_ERROR = "Internal error: can't read /home/agent/.config/claude/settings.json, connect ECONNREFUSED 127.0.0.1:8790 (http://localhost:8790/v1/messages), key sk-ant-api03-FAKEfake0123456789abcdef";
 
-export function fakePhantom(options: { endpoint?: string; agents?: any[]; features?: Record<string, boolean>; nativeOwner?: boolean; scopes?: string[]; plan?: Record<string, unknown>; listFiles?: string[]; launch?: (body: any) => "bad-commit" | "revision-missing" | "uncertain-then-runs" | "runs-then-stops" | "allocation-expired" | "turn-fails" | "turn-leaks" | "connection-revoked" | "unnamed" | undefined; refs?: boolean; privateAvailable?: boolean; retentionDays?: number | null } = {}) {
+export function fakePhantom(options: { endpoint?: string; agents?: any[]; features?: Record<string, boolean>; nativeOwner?: boolean; scopes?: string[]; plan?: Record<string, unknown>; listFiles?: string[]; launch?: (body: any) => "bad-commit" | "revision-missing" | "uncertain-then-runs" | "runs-then-stops" | "allocation-expired" | "turn-fails" | "turn-leaks" | "connection-revoked" | "unnamed" | undefined; refs?: boolean; privateAvailable?: boolean; retentionDays?: number | null; billing?: boolean; session?: { subject: string; email?: string } } = {}) {
+  /** What the accounts service answers; change it as a payment, a webhook or an outage would. `refuse` answers the next billing calls. */
+  const accounts: { plan?: Record<string, unknown>; billing: boolean; refuse?: { status: number; code: string; details?: Record<string, unknown> } } = { plan: options.plan, billing: options.billing === true };
   const refLookups = new Map<number, number>();
   // Per instance, so a test can move a branch head between the list and the start.
   const branches = FAKE_BRANCHES.map((b) => ({ ...b }));
@@ -76,7 +90,9 @@ export function fakePhantom(options: { endpoint?: string; agents?: any[]; featur
   const uuid = () => `00000000-0000-4000-8000-${String(++ids).padStart(12, "0")}`;
   const now = () => new Date(Date.UTC(2026, 11, 1, 10, 0, ids)).toISOString();
   const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
-  const error = (status: number, code: string, message: string) => json({ error: { code, message } }, status);
+  const error = (status: number, code: string, message: string, details?: Record<string, unknown>) => json({ error: { code, message, ...(details ? { details } : {}) } }, status);
+  /** As Phantom's plan admission: a new task or message needs an entitled plan, when plans are enforced at all. */
+  const planRefusal = () => (accounts.plan && accounts.plan.entitled !== true ? error(402, "plan_required", "Suneiro Cloud needs an active plan", { plansUrl: "https://suneiro.com/pricing", planId: accounts.plan.planId ?? null, status: accounts.plan.status }) : null);
   const agents = options.agents ?? [
     { family: "claude", available: true, models: ["claude-cheap"], images: true },
     { family: "codex", available: true, models: ["gpt-cheap"], images: false },
@@ -106,8 +122,22 @@ export function fakePhantom(options: { endpoint?: string; agents?: any[]; featur
     if (!url.href.startsWith(endpoint)) return error(404, "not_found", "unknown host");
     if (url.pathname === "/.well-known/phantom")
       return json({ schemaVersion: 1, authentication: { mode: "bearer", ployAuth: { path: "/_ploy/auth", signup: true }, web: { clientId: "suneiro-web", authorizePath: "/v1/web-auth/authorize", tokenPath: "/v1/web-auth/token", refreshPath: "/v1/web-auth/refresh", signOutPath: "/v1/web-auth/signout" } } });
-    if (url.pathname === "/v1/web-auth/refresh") return error(401, "unauthorized", "No web session");
+    if (url.pathname === "/v1/web-auth/refresh") return options.session ? json({ accessToken: FAKE_KEY, expiresAt: Date.now() + 3_600_000, ...options.session }) : error(401, "unauthorized", "No web session");
+    if (url.pathname === "/v1/web-auth/signout") return json({});
     if (headers.authorization !== `Bearer ${FAKE_KEY}`) return error(401, "unauthorized", "Unauthorized");
+    if (method === "POST" && ["/v1/billing/checkout", "/v1/billing/portal"].includes(url.pathname)) {
+      // steebchen/phantom#35: strict bodies, the caller's own sign-in, only a hosted URL back.
+      const checkout = url.pathname.endsWith("checkout");
+      if (options.nativeOwner === false) return error(403, "native_sign_in_required", "Billing requires a signed-in Suneiro account");
+      if (Object.keys(body ?? {}).some((key) => !checkout || key !== "planId")) return error(400, "validation_error", "Invalid request");
+      if (accounts.refuse) return error(accounts.refuse.status, accounts.refuse.code, "internal billing detail", accounts.refuse.details);
+      if (!accounts.billing) return error(503, "billing_unavailable", "Billing is not available right now");
+      const status = accounts.plan?.status ?? "none";
+      if (!checkout) return status === "none" ? error(404, "no_billing_account", "This account has no billing record yet") : json({ url: `${BILLING_ORIGIN}/portal` });
+      if (!["cloud-starter", "cloud-pro", "cloud-team"].includes(body?.planId)) return error(400, "unknown_plan", "This plan does not exist");
+      if (["active", "trialing", "past_due"].includes(String(status))) return error(409, "already_subscribed", "This account already has a subscription");
+      return json({ url: `${BILLING_ORIGIN}/checkout?plan=${body.planId}` });
+    }
     if (method !== "GET" && !headers["idempotency-key"]) return error(400, "idempotency_key_required", "Valid Idempotency-Key required");
     const parts = url.pathname.split("/").filter(Boolean).map(decodeURIComponent);
     if (parts[0] !== "v1") return error(404, "not_found", "Not found");
@@ -118,10 +148,10 @@ export function fakePhantom(options: { endpoint?: string; agents?: any[]; featur
         agents,
         repositories,
         repositoryAccess: { publicRegistration: true, privateRepositories: true, connect: options.privateAvailable === false ? { available: false } : { available: true, origin: BROKER_ORIGIN }, refs: options.refs !== false && (options.nativeOwner ?? true) },
-        features: { events: true, sse: true, questions: true, permissions: true, steering: true, imageUploads: true, recovery: true, relatedTasks: true, sourceSnapshots: true, publicRepositories: true, privateRepositories: true, repositoryConnections: true, workspaceCommands: true, workspaceReview: true, checkpoints: true, checkpointRestore: true, files: true, gitPublish: true, ...options.features },
+        features: { events: true, sse: true, questions: true, permissions: true, steering: true, imageUploads: true, recovery: true, relatedTasks: true, sourceSnapshots: true, publicRepositories: true, privateRepositories: true, repositoryConnections: true, workspaceCommands: true, workspaceReview: true, checkpoints: true, checkpointRestore: true, files: true, gitPublish: true, billing: accounts.billing && options.nativeOwner !== false, ...options.features },
         limits: { maxWorkspaceResultBytes: 1_000_000, ...("retentionDays" in options ? { retentionDays: options.retentionDays } : {}) },
         auth: { mode: "bearer", tenantId: "tenant-1", keyId: "key-1", capabilities: scopes, nativeOwner: options.nativeOwner ?? true },
-        ...(options.plan ? { plan: options.plan } : {}),
+        ...(accounts.plan ? { plan: accounts.plan } : {}),
       });
     if (resource === "repositories" && id && action === "refs" && method === "GET") {
       // As Phantom does: owner-only, connected private repositories only (else 404), 10 pages, per-account rate limit.
@@ -161,6 +191,8 @@ export function fakePhantom(options: { endpoint?: string; agents?: any[]; featur
     if (!id) {
       if (method === "GET") return json({ tasks: [...tasks.values()].map(publicTask) });
       if (method === "POST") {
+        const refused = planRefusal();
+        if (refused) return refused;
         if (!repositories.some((r) => r.id === body?.source?.repositoryId)) return error(403, "repository_forbidden", "Repository not authorized");
         const task: Task = { id: uuid(), ...(body.parentTaskId ? { parentTaskId: body.parentTaskId } : {}), source: body.source, agent: body.agent, status: "queued", lastSeq: 0, createdAt: now(), updatedAt: now(), turns: [{ id: "t", prompt: body.prompt }], pendingRequests: [], configOptions: [], runtimeCapabilities: { images: true, steering: false }, events: [] };
         tasks.set(task.id, task);
@@ -230,6 +262,8 @@ export function fakePhantom(options: { endpoint?: string; agents?: any[]; featur
       return json({ events: page, lastSeq: task.lastSeq, hasMore: false });
     }
     if (action === "messages" && method === "POST") {
+      const refused = planRefusal();
+      if (refused) return refused;
       push(task, "user_message", { text: body.prompt, attachments: (body.attachmentIds ?? []).map((a: string) => ({ id: a })) }, "t2");
       respond(task, `Reply: ${body.prompt}`);
       return json({ task: publicTask(task), commandId: uuid() }, 202);
@@ -325,7 +359,7 @@ export function fakePhantom(options: { endpoint?: string; agents?: any[]; featur
     push(task, kind, { request }, "t");
   };
 
-  return { endpoint, fetch: fetch as typeof globalThis.fetch, requests, tasks, ask, expire, repositories, approve, consents, branches, pulls };
+  return { endpoint, fetch: fetch as typeof globalThis.fetch, accounts, requests, tasks, ask, expire, repositories, approve, consents, branches, pulls };
 }
 
 /** GitHub stand-in: every ref resolves to `REVISION`. */

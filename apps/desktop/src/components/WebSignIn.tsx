@@ -36,7 +36,7 @@ export function WebSignIn() {
         <BrandMark size={56} className="mb-2 text-fg" />
         <div className="text-lg font-medium">Suneiro on the web</div>
         <p className="max-w-md text-center text-muted">
-          Run cloud tasks with Claude Code, Codex and OpenCode on your GitHub repositories. Local repositories, terminals and your own agent logins need the{" "}
+          Run coding tasks in Suneiro Cloud on your GitHub repositories. Local repositories, terminals and your own agent logins need the{" "}
           <a className="text-accent underline" href={WEBSITE_DOWNLOAD_URL} target="_blank" rel="noreferrer">
             desktop app
           </a>
@@ -131,7 +131,10 @@ export function WebAccount() {
       <span className="text-muted">{account?.endpoint}</span>
       {account?.connected && (
         <>
-          <button disabled={busy} onClick={() => void run(() => api.cloudRefresh())} className="ml-auto rounded border border-border px-2 py-1 hover:bg-hover">
+          <button type="button" onClick={() => actions.openAccount()} className="ml-auto rounded border border-border px-2 py-1 hover:bg-hover">
+            Account
+          </button>
+          <button disabled={busy} onClick={() => void run(() => api.cloudRefresh())} className="rounded border border-border px-2 py-1 hover:bg-hover">
             Refresh tasks
           </button>
           <button

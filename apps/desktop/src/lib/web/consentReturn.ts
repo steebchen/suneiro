@@ -48,6 +48,9 @@ function watch(next: Return) {
   document.addEventListener("visibilitychange", onLook);
 }
 
+/** A grant is open on GitHub, so the kept drafts are still needed. */
+export const consentPending = () => current !== null;
+
 /** Stops waiting (approved, declined, expired, cancelled or signed out). */
 export function stop() {
   current = null;

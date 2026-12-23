@@ -26,6 +26,9 @@ import { IS_WEB, platform } from "./lib/platform";
 import { DesktopNudge } from "./components/DesktopNudge";
 import { WebSignIn } from "./components/WebSignIn";
 import { PrivateTaskDialog } from "./components/PrivateTaskDialog";
+import { AccountPage } from "./components/WebAccountPage";
+import { BillingPage, PlanGate } from "./components/WebBilling";
+import { resumeBilling } from "./lib/web/billing";
 import { resumeConsentReturn } from "./lib/web/consentReturn";
 
 export async function pickRepo() {
@@ -109,7 +112,7 @@ export function App() {
   useEffect(() => setDrawer(false), [page, selected]);
 
   useEffect(() => {
-    void actions.init().then(() => (IS_WEB ? resumeConsentReturn() : undefined));
+    void actions.init().then(() => (IS_WEB ? resumeConsentReturn().then(resumeBilling) : undefined));
     startBadgeSync();
     // Native menu items (Settings…, New Chat, Close Chat, …).
     const unlisten = platform.onMenu((id) => runCommand(id, setPalette, setShortcuts));
@@ -189,6 +192,10 @@ export function App() {
           <Settings />
         ) : page === "home" ? (
           <Home />
+        ) : IS_WEB && page === "billing" ? (
+          <BillingPage />
+        ) : IS_WEB && page === "account" ? (
+          <AccountPage />
         ) : page === "root" ? (
           <RootView />
         ) : page === "insights" ? (
@@ -203,7 +210,7 @@ export function App() {
             <div className="text-lg font-medium">{hasRepos ? "No workspace selected" : "Welcome to Suneiro"}</div>
             <div className="max-w-sm text-center text-muted">
               {IS_WEB
-                ? "Run Claude Code, Codex and OpenCode cloud tasks on your GitHub repositories."
+                ? "Run coding tasks in Suneiro Cloud on your GitHub repositories."
                 : "Start a task with + next to a repository. Choose Cloud to run it in Suneiro Cloud, or This Mac to run it on your Mac."}
             </div>
             <AddRepoMenu
@@ -214,6 +221,7 @@ export function App() {
                 </button>
               )}
             />
+            {IS_WEB && <PlanGate where="dialog" className="mx-4 mt-2 max-w-lg" />}
             {!IS_WEB && <ConductorHint className="mt-4 w-full max-w-lg" />}
           </div>
         )}
@@ -224,7 +232,7 @@ export function App() {
       </div>
       {palette && <CommandPalette onClose={() => setPalette(false)} onShortcuts={() => setShortcuts(true)} />}
       {shortcuts && <Shortcuts onClose={() => setShortcuts(false)} />}
-      {newTaskRepo && (IS_WEB ? <PrivateTaskDialog repoId={newTaskRepo} onClose={() => useStore.setState({ newTaskRepo: null, newTaskDraft: null })} /> : <NewTaskDialog repoId={newTaskRepo} onClose={() => useStore.setState({ newTaskRepo: null })} />)}
+      {newTaskRepo && (IS_WEB ? page !== "billing" && page !== "account" && <PrivateTaskDialog repoId={newTaskRepo} onClose={() => useStore.setState({ newTaskRepo: null, newTaskDraft: null })} /> : <NewTaskDialog repoId={newTaskRepo} onClose={() => useStore.setState({ newTaskRepo: null })} />)}
       {newFromRepo && <NewWorkspaceDialog repoId={newFromRepo} onClose={() => actions.openNewFrom(null)} />}
       {conductorImport && <ConductorImportDialog onClose={() => actions.openConductorImport(false)} />}
     </div>
