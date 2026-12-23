@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
+import { fileURLToPath } from "node:url";
+import { createServer } from "vite";
 import { PhantomWebTransport } from "../lib/web/phantomTransport.ts";
 import { WebAuth } from "../lib/web/webAuth.ts";
 import { FROM_CHATS, FROM_ROOT, ROOT_ID, rootStep } from "../lib/root.ts";
@@ -24,10 +26,11 @@ test("the cloud's copy of the policy decides every case like the desktop", () =>
 
 /** The web app on a cloud with Root. `script` is what the model does, however unwise. */
 async function app(script = {}) {
+  const limits = { scopes: ["tasks:create", "tasks:write", "tasks:cancel", "tasks:archive"], foreign: new Set() };
   const phantom = fakePhantom();
   phantom.repositories.push({ ...PRIVATE_REPO });
   const model = { turn: async () => "Hello.", ...script };
-  const root = fakeRoot(phantom, (text, call) => model.turn(text, call));
+  const root = fakeRoot(phantom, (text, call) => model.turn(text, call), limits);
   const open = async () => {
     const auth = new WebAuth({ endpoint: phantom.endpoint, redirectUri: "https://app.test/", fetch: root.fetch });
     const t = new PhantomWebTransport({ endpoint: phantom.endpoint, auth, fetch: root.fetch, resolveRevision: fakeResolver, reconnectMs: 5 });
@@ -36,7 +39,7 @@ async function app(script = {}) {
     await t.invoke("cloud_connect_key", { apiKey: FAKE_KEY });
     return { t, events };
   };
-  const env = { phantom, root, model, open, ...(await open()) };
+  const env = { phantom, root, limits, model, open, ...(await open()) };
   env.start = async (repoId, text) => {
     const ws = await env.t.invoke("create_cloud_workspace", { repoId, branch: null, pr: null, ...(repoId === PRIVATE_REPO.id ? { revision: "a".repeat(40) } : {}) });
     const [session] = await env.t.invoke("list_sessions", { workspaceId: ws.id });
@@ -167,6 +170,65 @@ test("Root stops on the exact command, and asks before it clears", async () => {
   }
 });
 
+test("ids of another account are as unknown as ids that don't exist", async () => {
+  const env = await app();
+  try {
+    await env.t.invoke("root_chat");
+    const theme = await env.start(FAKE_REPO.id, "Add a dark theme");
+    const keys = await env.start(PRIVATE_REPO.id, "Rotate the keys");
+    env.limits.foreign.add(keys.task.id).add(PRIVATE_REPO.id);
+    const calls = (chatId, projectId) => [
+      ["read_chat", { chatId }],
+      ["message_chat", { chatId, text: "hi" }],
+      ["stop_chat", { chatId }],
+      ["clear_chats", { chatIds: [chatId] }],
+      ["clear_chats", { chatIds: [theme.task.id, chatId] }],
+      ["answer_question", { chatId, requestId: "q", answers: { a: "yes" }, userQuote: "Stop" }],
+      ["start_chat", { projectId, prompt: "hi" }],
+      ["list_chats", { projectId }],
+    ];
+    const theirs = await env.say("Stop Rotate the keys", ...calls(keys.task.id, PRIVATE_REPO.id));
+    const nobodys = await env.say("Stop Rotate the keys", ...calls("no-such-task", "no-such-repo"));
+    assert.ok(theirs.every((r) => r.error), JSON.stringify(theirs));
+    assert.deepEqual(theirs, nobodys);
+    assert.equal(env.root.cards.size, 0);
+    const [projects, chats] = await env.say("What is going on?", ["list_projects", {}], ["list_chats", {}]);
+    assert.ok(!JSON.stringify([projects, chats]).includes("secret"));
+
+    // Access is lost while the card is open: the click does nothing.
+    const [held] = await env.say("Clear Add a dark theme", ["clear_chats", { chatIds: [theme.task.id] }]);
+    env.limits.foreign.add(theme.task.id);
+    await env.click(held.requestId, "allow");
+    assert.equal(theme.task.status, "idle");
+  } finally {
+    env.t.close();
+  }
+});
+
+test("Root can't do more than the token may, and clears each task under its own key", async () => {
+  const env = await app();
+  try {
+    await env.t.invoke("root_chat");
+    const theme = await env.start(FAKE_REPO.id, "Add a dark theme");
+    const keys = await env.start(PRIVATE_REPO.id, "Rotate the keys");
+    env.limits.scopes = ["tasks:write"];
+    const [stop] = await env.say("Stop Rotate the keys", ["stop_chat", { chatId: keys.task.id }]);
+    assert.match(stop.error, /Missing capability tasks:cancel/);
+    const [held] = await env.say("Clear everything", ["clear_chats", { chatIds: [theme.task.id, keys.task.id] }]);
+    await assert.rejects(env.click(held.requestId, "allow"), /Missing capability tasks:archive/);
+    assert.ok(env.root.cards.has(held.requestId), "still open");
+    assert.deepEqual([theme.task.status, keys.task.status], ["idle", "idle"]);
+
+    env.limits.scopes = ["tasks:write", "tasks:archive"];
+    await env.click(held.requestId, "allow");
+    assert.deepEqual([theme.task.status, keys.task.status], ["archived", "archived"]);
+    const sent = env.phantom.requests.filter((r) => r.path.endsWith("/archive")).map((r) => r.headers["idempotency-key"]);
+    assert.deepEqual(sent, [theme, keys].map(({ task }) => `root:${held.requestId}:${task.id}`));
+  } finally {
+    env.t.close();
+  }
+});
+
 test("a chat's note can't act or read across projects", async () => {
   const env = await app();
   try {
@@ -209,5 +271,46 @@ test("a reload replays the chat quietly", async () => {
     again.t.close();
   } finally {
     env.t.close();
+  }
+});
+
+test("the next account in the same tab never sees the previous one's Root chat", { timeout: 60_000 }, async () => {
+  const memory = new Map();
+  globalThis.window ??= globalThis;
+  globalThis.localStorage ??= { getItem: (k) => memory.get(k) ?? null, setItem: (k, v) => memory.set(k, String(v)), removeItem: (k) => memory.delete(k) };
+  globalThis.document ??= { documentElement: { dataset: {} }, hidden: false, title: "", hasFocus: () => true };
+  globalThis.dispatchEvent ??= () => true;
+  globalThis.addEventListener ??= () => {};
+  globalThis.removeEventListener ??= () => {};
+  globalThis.innerWidth ??= 1280;
+  const server = await createServer({ root: fileURLToPath(new URL("../..", import.meta.url)), mode: "web", logLevel: "silent", appType: "custom", server: { middlewareMode: true, hmr: false, watch: null } });
+  const env = await app();
+  try {
+    const [{ setPlatform }, { setTransport }, { webPlatform }, { actions, useStore }] = await Promise.all(["platform", "transport", "web/platformWeb", "store"].map((m) => server.ssrLoadModule(`/src/lib/${m}.ts`)));
+    let emit;
+    const subscribe = env.t.subscribe.bind(env.t);
+    env.t.subscribe = (handler) => subscribe((emit = handler));
+    setPlatform(webPlatform);
+    setTransport(env.t);
+    await actions.init();
+    const state = useStore.getState;
+    const account = await env.t.invoke("cloud_account");
+    const show = async () => {
+      emit([{ type: "cloudAccount", account }]);
+      const { session } = await env.t.invoke("root_chat");
+      const view = { ...Object.values(state().views)[0], transcript: { items: [{ kind: "user", key: "1", text: "Rotate the bank keys" }] }, questions: [], permissions: [], queued: [], loaded: true };
+      useStore.setState({ sessions: { ...state().sessions, [ROOT_ID]: [session] }, views: { ...state().views, [ROOT_ID]: view }, page: "root" });
+    };
+    for (const next of [{ ...account, subject: "someone-else" }, { ...account, connected: false }]) {
+      await show();
+      emit([{ type: "cloudAccount", account }]);
+      assert.ok(state().views[ROOT_ID], "the same account keeps it");
+      emit([{ type: "cloudAccount", account: next }]);
+      assert.deepEqual([state().sessions[ROOT_ID], state().views[ROOT_ID], state().page], [undefined, undefined, "home"]);
+      assert.ok(!JSON.stringify(state()).includes("bank keys"));
+    }
+  } finally {
+    env.t.close();
+    await server.close();
   }
 });

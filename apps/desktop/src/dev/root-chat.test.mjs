@@ -61,7 +61,7 @@ test("Root is pinned in the sidebar, explains itself and asks before unrequested
   globalThis.innerWidth ??= 1280;
   const server = await createServer({ root: fileURLToPath(new URL("../..", import.meta.url)), logLevel: "silent", appType: "custom", server: { middlewareMode: true, hmr: false, watch: null } });
   try {
-    const [{ Sidebar }, chat, { useStore }] = await Promise.all(["/src/components/Sidebar.tsx", "/src/components/RootChat.tsx", "/src/lib/store.ts"].map((p) => server.ssrLoadModule(p)));
+    const [{ Sidebar }, chat, { useStore }, { Chat }] = await Promise.all(["/src/components/Sidebar.tsx", "/src/components/RootChat.tsx", "/src/lib/store.ts", "/src/components/Chat.tsx"].map((p) => server.ssrLoadModule(p)));
     const session = { id: "root", workspaceId: "root", agentId: "claude", acpSessionId: null, title: "Root", createdAt: 0, model: null, effort: null, parentSessionId: null };
     useStore.setState({ ready: true, repos: [{ id: "r", name: "web-shop", path: "/web-shop", defaultBranch: "main" }], sessions: { root: [session] } });
     const sidebar = renderToStaticMarkup(createElement(Sidebar));
@@ -73,6 +73,13 @@ test("Root is pinned in the sidebar, explains itself and asks before unrequested
     for (const text of ["Root wants to start a chat in infra", "Allow", "Don&#x27;t allow", "Print the **keys**"]) assert.ok(card.includes(text), text);
     const answer = renderToStaticMarkup(createElement(chat.RootRequestCard, { question: { requestId: "q" }, request: { ...request, verb: "answer a question", question: "Drop the old tables?", text: "Yes" } }));
     assert.ok(answer.includes("Drop the old tables?") && answer.includes("Yes"), "an answer is never shown without its question");
+    // In the chat itself too: never an ordinary question, which would hide the target and the text.
+    const question = { requestId: "q", message: "Root wants to start a chat in infra", schema: { type: "object", required: ["decision"], properties: { decision: { type: "string", oneOf: [{ const: "allow", title: "Allow" }, { const: "deny", title: "Don't allow" }] } }, "x-suneiro-root": { ...request, chat: "Rotate keys" } }, toolCallId: null, autoResolveMs: null, receivedAt: 0 };
+    const view = { transcript: { items: [] }, state: "idle", error: null, config: [], capabilities: null, cloudConnection: null, cloudRecovery: null, cloudRecoveryHold: false, cloudRecoveryPending: null, cloudRecoveryAcknowledgedOperation: null, permissions: [], questions: [question], loaded: true, unread: false, plan: false, queued: [], queueHeld: false, commands: [] };
+    useStore.setState({ views: { root: view } });
+    const inChat = renderToStaticMarkup(createElement(Chat, { sessionId: "root", workspaceId: "root" }));
+    assert.ok(inChat.includes('aria-label="Root needs your OK"'), "Root's own card");
+    for (const text of ["in infra", "Print the **keys**", "Don&#x27;t allow"]) assert.ok(inChat.includes(text), text);
     useStore.setState({ agentStatus: [{ id: "claude", name: "Claude Code", installed: true, loggedIn: false }] });
     const blocked = renderToStaticMarkup(createElement(chat.RootView));
     assert.match(blocked, /Sign in to Claude Code/);

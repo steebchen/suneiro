@@ -16,9 +16,14 @@ type Card = { id: string; tool: string; args: Json; repo: Json; tasks: Json[]; t
 const MAX_CARDS = 5;
 const MAX_CLEAR = 20;
 const ROOT_TASK = "00000000-0000-4000-9000-000000000001";
+/** The task API's own scope for each action; Root must not get around it. */
+const SCOPES: Record<string, string> = { start_chat: "tasks:create", message_chat: "tasks:write", answer_question: "tasks:write", stop_chat: "tasks:cancel", clear_chats: "tasks:archive" };
 const DECISION = { type: "string", oneOf: [{ const: "allow", title: "Allow" }, { const: "deny", title: "Don't allow" }] };
 
-export function fakeRoot(phantom: ReturnType<typeof fakePhantom>, model: RootModel) {
+/** `foreign`: ids of tasks and repositories in the database that belong to another account. */
+export type RootLimits = { scopes: string[]; foreign: Set<string> };
+
+export function fakeRoot(phantom: ReturnType<typeof fakePhantom>, model: RootModel, limits: RootLimits = { scopes: Object.values(SCOPES), foreign: new Set() }) {
   let ids = 0;
   let origin: Origin | null = null;
   let status = "idle";
@@ -50,7 +55,15 @@ export function fakeRoot(phantom: ReturnType<typeof fakePhantom>, model: RootMod
     const prompt = String(task.turns[0]?.prompt ?? "");
     return (fromRoot(prompt) ?? prompt).split("\n")[0].slice(0, 80);
   };
-  const open = () => [...phantom.tasks.values()].filter((t) => t.status !== "archived") as Json[];
+  // Every id comes from the model: only what the caller owns can be found at all.
+  const open = () => [...phantom.tasks.values()].filter((t) => t.status !== "archived" && !limits.foreign.has(t.id)) as Json[];
+  const repos = () => phantom.repositories.filter((r) => !limits.foreign.has(String(r.id))) as Json[];
+  const findRepo = (projectId: unknown) => {
+    const repo = repos().find((r) => r.id === projectId);
+    if (!repo) throw new Error("unknown project; use list_projects");
+    return repo;
+  };
+  const missingScope = (tool: string) => (limits.scopes.includes(SCOPES[tool]) ? null : `Missing capability ${SCOPES[tool]}`);
   const state = (task: Json) => (task.pendingRequests.length ? "waiting" : ["idle", "archived"].includes(task.status) ? "done" : ["failed", "interrupted", "expired"].includes(task.status) ? "failed" : "running");
   const about = (task: Json) => ({ chatId: task.id, workspaceId: task.id, project: repoOf(task).label, title: title(task) });
   const find = (chatId: unknown) => {
@@ -58,7 +71,7 @@ export function fakeRoot(phantom: ReturnType<typeof fakePhantom>, model: RootMod
     if (!task) throw new Error("unknown chat; use list_chats");
     return task;
   };
-  const projectNames = (): Name[] => phantom.repositories.flatMap((r) => [String(r.label), String(r.label).split("/")[1]].map((name) => ({ name, id: String(r.id) })));
+  const projectNames = (): Name[] => repos().flatMap((r) => [String(r.label), String(r.label).split("/")[1]].map((name) => ({ name, id: String(r.id) })));
   /** A project's name stands for its task only while it has exactly one. */
   const chatNames = (): Name[] => [
     ...open().map((t) => ({ name: title(t), id: t.id })),
@@ -79,6 +92,9 @@ export function fakeRoot(phantom: ReturnType<typeof fakePhantom>, model: RootMod
 
   const run = async (card: Card): Promise<Json> => {
     const [task] = card.tasks;
+    // Checked again: the click may come much later. Clearing does it per task.
+    if (!task) findRepo(card.repo.id);
+    else if (card.tool !== "clear_chats") find(task.id);
     switch (card.tool) {
       case "start_chat": {
         const { task: created } = await phantomCall("", { source: { repositoryId: card.repo.id, revision: REVISION }, agent: { family: "claude", plan: false }, prompt: `${FROM_ROOT}\n\n${card.text}` }, `root:${card.id}`);
@@ -119,8 +135,7 @@ export function fakeRoot(phantom: ReturnType<typeof fakePhantom>, model: RootMod
     if (!origin) throw new Error("no Root turn is running");
     if (tool === "clear_chats" && !(args.chatIds?.length >= 1 && args.chatIds.length <= MAX_CLEAR)) throw new Error(`Clear 1 to ${MAX_CLEAR} chats at once.`);
     const tasks: Json[] = tool === "start_chat" ? [] : [...new Set<string>(tool === "clear_chats" ? args.chatIds : [args.chatId])].map(find);
-    const repo = tasks[0] ? repoOf(tasks[0]) : (phantom.repositories.find((r) => r.id === args.projectId) as Json);
-    if (!repo) throw new Error("unknown project; use list_projects");
+    const repo = tasks[0] ? repoOf(tasks[0]) : findRepo(args.projectId);
     if (tool === "clear_chats") tasks.forEach(clearable);
     const answers = Object.values(args.answers ?? {}).map(String);
     const question = tool === "answer_question" ? tasks[0].pendingRequests.find((r: Json) => r.id === args.requestId) : null;
@@ -136,6 +151,8 @@ export function fakeRoot(phantom: ReturnType<typeof fakePhantom>, model: RootMod
     if (decision.kind === "refuse") throw new Error(decision.reason);
     const card: Card = { id: id("a000"), tool, args, repo, tasks, text };
     if (decision.kind === "allow") {
+      const missing = missingScope(tool);
+      if (missing) throw new Error(missing);
       (origin as { spent: boolean }).spent = true;
       return run(card);
     }
@@ -154,7 +171,7 @@ export function fakeRoot(phantom: ReturnType<typeof fakePhantom>, model: RootMod
   };
 
   const tools: Record<string, (args: Json) => Json | Promise<Json>> = {
-    list_projects: () => ({ projects: phantom.repositories.map((r) => ({ projectId: r.id, name: r.label, readable: readable().includes(String(r.id)) })) }),
+    list_projects: () => ({ projects: repos().map((r) => ({ projectId: r.id, name: r.label, readable: readable().includes(String(r.id)) })) }),
     list_chats: (args) => {
       if (args.projectId) mayRead(args.projectId);
       const chats = open().filter((t) => readable().includes(t.source.repositoryId) && (!args.projectId || t.source.repositoryId === args.projectId) && (!args.state || state(t) === args.state));
@@ -247,6 +264,9 @@ export function fakeRoot(phantom: ReturnType<typeof fakePhantom>, model: RootMod
       if (!card && decided.has(sub)) return decided.get(sub) === decision ? json({ task: snapshot().task, commandId: key }, 202) : error(409, "already_decided", "This card was decided differently");
       if (!card) return error(404, "not_found", "This request is no longer open");
       if (body.expectedVersion !== 1 || !["allow", "deny"].includes(decision)) return error(409, "version_conflict", "Request changed");
+      // The card stays open for a client that may.
+      const missing = decision === "allow" && missingScope(card.tool);
+      if (missing) return error(403, "forbidden", missing);
       seen.set(key, request);
       decided.set(sub, decision);
       await decideCard(card, decision === "allow");
