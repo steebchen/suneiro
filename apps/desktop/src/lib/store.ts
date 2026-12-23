@@ -414,10 +414,12 @@ function handleEvents(events: CoreEvent[]) {
       if (changesTick === s.changesTick) changesTick = { ...changesTick };
       changesTick[e.workspaceId] = (changesTick[e.workspaceId] ?? 0) + 1;
       if (e.status === "archived") {
-        // Cleared by Root or on another device.
+        // Cleared by Root or on another device. On the web a chat that is open stays open, to be read: another one in its place would take what the user is typing.
         const { workspaces, selectedWorkspace } = get();
+        const open = selectedWorkspace === e.workspaceId;
         const left = workspaces.filter((w) => w.id !== e.workspaceId);
-        set({ workspaces: left, selectedWorkspace: selectedWorkspace === e.workspaceId ? firstListed(left) : selectedWorkspace });
+        if (IS_WEB && open) set({ workspaces: workspaces.map((w) => (w.id === e.workspaceId ? { ...w, status: e.status } : w)) });
+        else set({ workspaces: left, selectedWorkspace: open ? firstListed(left) : selectedWorkspace });
       } else if (e.status !== "dirty") {
         set({ workspaces: get().workspaces.map((w) => (w.id === e.workspaceId ? { ...w, status: e.status } : w)) });
       }

@@ -83,6 +83,7 @@ browser shows the same.
   first message once a chat was opened (*Cloud · 1234abcd* before), no rename, no saved diff.
 - **Archived chats** open from Home (and from Root's links) as they are: read from the API, with
   `ReadOnlyNotice` instead of the composer and the saved diff in Changes. They are not in the sidebar.
+  A chat that another device or Root archives while it is open here stays open and turns read-only.
   *Restore* is offered only where Phantom still allows it. It refuses once the sandbox was given
   back, and does not publish that, so `restorableUntil` (`phantomTransport.ts`) reads it from
   `archivedStatus`, `availabilityReason`, `executionExpiresAt` and `retentionUntil`; a 409

@@ -776,6 +776,7 @@ export class PhantomWebTransport implements Transport {
         known.listed = false;
         known.workspace = { ...known.workspace, status: ARCHIVED, archivedAt: Date.parse(task.updatedAt) || Date.now() };
         this.emit({ type: "workspaceStatus", workspaceId: known.workspace.id, status: ARCHIVED });
+        this.announceRestorable(known);
       } else if (task.status !== ARCHIVED && known.workspace.status === ARCHIVED) {
         known.workspace = { ...known.workspace, status: "ready", archivedAt: null };
         known.listed = false;
