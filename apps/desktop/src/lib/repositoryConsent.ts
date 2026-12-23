@@ -1,5 +1,6 @@
 import type { CloudRepositoryPermission } from "./api";
 import { isSafeCloudBrowserUrl } from "./cloud";
+import { accountChangesLimit } from "./plans";
 
 /**
  * Longest browser ticket the service requests (30 minutes, enough to install the
@@ -313,6 +314,7 @@ export function createRepositoryConsent(
         "This service does not authorize the requested repository connection.",
       );
     const current = ++generation;
+    const before = state;
     update({
       ...initial(),
       status: "pending",
@@ -335,8 +337,14 @@ export function createRepositoryConsent(
       update({ ...verified.metadata, busy: true, error: null });
       await transport.open(verified.browserUrl);
       if (current === generation) update({ ...state, busy: false });
-    } catch {
+    } catch (e) {
       if (current !== generation) return;
+      const limit = acknowledged ? null : accountChangesLimit(e);
+      if (limit) {
+        // Refused before anything began, so an earlier consent is still the one to check.
+        update({ ...before, busy: false, error: limit });
+        return;
+      }
       update({
         ...state,
         status: acknowledged ? "pending" : "unconfirmed",

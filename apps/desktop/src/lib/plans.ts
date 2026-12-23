@@ -147,6 +147,16 @@ export function isAccountLimit(error: unknown): boolean {
   return /\(Phantom (daily_limit|concurrency_limit), /.test(String(error ?? ""));
 }
 
+/**
+ * What the user reads when they added repositories or changed connections too often (429
+ * `account_changes_rate_limited`); null for every other error. Only the app's own sentence is
+ * taken from the error (`account_changes_message` in crates/core/src/cloud/http.rs).
+ */
+export function accountChangesLimit(error: unknown): string | null {
+  const said = /(You've added repositories or changed connections too often\. Try again (?:in \d+ minutes?|later))\.? \(Phantom account_changes_rate_limited, /.exec(String(error ?? ""));
+  return said && `${said[1]}.`;
+}
+
 /** The explanation of a limit refusal (which limit, when it frees), without the protocol suffix, as a sentence. */
 export function planLimitReason(error: unknown): string {
   const text = String(error ?? "").replace(/ \(Phantom [a-z_]+, .*$/s, "").replace(/^\w*Error:\s*/, "").trim();
