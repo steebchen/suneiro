@@ -10,6 +10,7 @@ import type { Item } from "../lib/transcript";
 import type { ConfigOption, SelectOption } from "../lib/api";
 import { Markdown } from "./Markdown";
 import { ToolCallCard } from "./ToolCallCard";
+import { ChromeBar, ChromeButton } from "./ChromeUse";
 import { ModelPicker, cycleEffort, toggleFast } from "./ModelPicker";
 import { effortOption, fastOption, modelOption } from "../lib/models";
 import { mentionAt, rankFiles, workspaceFiles } from "../lib/mentions";
@@ -746,6 +747,7 @@ function Composer({ sessionId, workspaceId }: { sessionId: string; workspaceId: 
           ))}
         </div>
       )}
+      {!root && !cloud && <ChromeBar sessionId={sessionId} />}
       {queued.length > 0 && (
         <div className="space-y-1 border-b border-border px-3 pt-2 pb-2">
           {cloud && queueHeld && <div className="flex items-center gap-2 text-xs text-muted"><span>Cloud follow-ups paused. Check status before sending again.</span><button type="button" onClick={() => void actions.reconnectCloud(sessionId)} className="rounded border border-border px-2 py-1 hover:bg-hover">Reconnect</button></div>}
@@ -832,6 +834,7 @@ function Composer({ sessionId, workspaceId }: { sessionId: string; workspaceId: 
         {!root && visibleConfig.map((c) => (
           <ConfigControl key={c.id} sessionId={sessionId} option={c} />
         ))}
+        {!root && !cloud && <ChromeButton sessionId={sessionId} />}
         <div className="flex-1" />
         {!(root && IS_WEB) && <button disabled={cloud && imageInput !== true} onClick={() => void pickImages()} title={cloud && imageInput !== true ? CLOUD_IMAGE_REASON : imageInput === false ? "Attach image files (sent as file links; this agent does not advertise image input)" : "Attach images (paste or drop; image understanding depends on the selected model)"} className="shrink-0 rounded p-1 text-faint hover:bg-hover hover:text-fg disabled:opacity-40">
           <Paperclip size={13} />

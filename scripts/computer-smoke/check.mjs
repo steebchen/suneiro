@@ -1,6 +1,6 @@
 #!/usr/bin/env node
-// Real Chrome, real extension, real native host and MCP server; no model, no login, no cost.
-//   cargo build -p suneiro-core --bin suneiro-computer && node --test scripts/computer-smoke/check.mjs
+// Real Chrome, real extension, real host, MCP server and app core; no model, no login, no cost.
+//   cargo build -p suneiro-core --example computer_smoke && node --test scripts/computer-smoke/check.mjs
 // Needs a desktop session: Chrome opens a window with a throwaway profile.
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
@@ -15,7 +15,7 @@ import { launch, sleep, until } from './chrome.mjs';
 
 const here = fileURLToPath(new URL('.', import.meta.url));
 const root = resolve(here, '../..');
-const binary = process.env.SUNEIRO_COMPUTER_BINARY || join(root, 'target/debug/suneiro-computer');
+const binary = join(root, 'target/debug/examples/computer_smoke');
 const runtime = mkdtempSync(join(tmpdir(), 'scu'));
 const env = { SUNEIRO_COMPUTER_RUNTIME_DIR: runtime };
 const pages = {
@@ -32,33 +32,39 @@ const pages = {
   '/menu': '<title>Menu</title><button id="b">Options</button><div id="m"></div><script>b.addEventListener("pointerdown", () => { m.innerHTML = "<div role=menuitem>Archive</div>"; })</script>',
 };
 let chrome, server, other, origin;
-const mcps = new Set();
+let app;
 const listen = handler => new Promise(done => { const it = createServer(handler).listen(0, '127.0.0.1', () => done(it)); });
 
-function connect() {
-  const child = spawn(binary, ['--chrome'], { env: { ...process.env, ...env }, stdio: ['pipe', 'pipe', 'inherit'] });
-  const waiting = new Map();
-  let next = 0;
-  createInterface({ input: child.stdout }).on('line', line => { const message = JSON.parse(line); waiting.get(message.id)?.(message); });
-  const rpc = (method, params) => new Promise(done => { const id = ++next; waiting.set(id, done); child.stdin.write(JSON.stringify({ jsonrpc: '2.0', id, method, params }) + '\n'); });
-  const call = async (name, args = {}) => {
-    const { result } = await rpc('tools/call', { name: 'suneiro_computer_' + name, arguments: args });
-    const text = result.content[0].text;
-    return result.isError ? { error: text } : JSON.parse(text);
+/** The app core with one chat whose switch is on; its scripted agent makes the tool calls. */
+function startApp() {
+  const child = spawn(binary, ['--tools'], { env: { ...process.env, ...env }, stdio: ['pipe', 'pipe', 'inherit'] });
+  let answer = null;
+  const it = { status: null, say: line => child.stdin.write(line + '\n'), close: () => child.kill() };
+  createInterface({ input: child.stdout }).on('line', line => {
+    const message = JSON.parse(line);
+    if ('status' in message) it.status = message.status;
+    if ('reply' in message) { answer?.(message.reply); answer = null; }
+  });
+  it.call = async (name, args = {}) => {
+    const reply = new Promise(done => { answer = done; });
+    it.say(JSON.stringify({ name: 'suneiro_computer_' + name, arguments: args }));
+    const text = await reply;
+    return text.startsWith('{') ? JSON.parse(text) : { error: text };
   };
-  const mcp = { call, close: () => { child.stdin.end(); child.kill(); mcps.delete(mcp); } };
-  mcps.add(mcp);
-  return mcp;
+  return it;
 }
-/** Opens `path`, shares it through the real toolbar button and popup, and connects an agent. */
+/** Opens `path` and shares it through the real toolbar button and popup. */
 async function share(path) {
-  for (const mcp of mcps) mcp.close();
   await chrome.closePopup();
   const page = await chrome.open(origin + path);
   const popup = await chrome.popup(origin + path);
+  if (await popup.evaluate('!document.querySelector("#stop").hidden')) await popup.click('#stop');
+  await until(() => !app.status?.origin, 'the last share to end');
+  await until(() => popup.evaluate('!document.querySelector("#idle").hidden'), 'the share button');
   await popup.click('#start');
-  await until(async () => (await popup.text()).includes('waiting for agent'), 'the share');
-  return { page, popup, mcp: connect() };
+  await until(() => app.status?.origin === origin, 'the share');
+  await until(async () => (await popup.text()).includes('Test the task app'), 'the chat name');
+  return { page, popup, mcp: app };
 }
 const handle = (observation, name) => { const found = observation.elements?.find(item => item.name === name && item.element); assert.ok(found, name + ' in ' + JSON.stringify(observation)); return found.element; };
 const waiting = async popup => { let live = popup; await until(async () => { try { return await live.evaluate('!document.querySelector("#review").hidden && !document.querySelector("#approve").disabled'); } catch { const target = await chrome.findPopup(); if (target) live = await chrome.popup(origin); return false; } }, 'the approval'); return live; };
@@ -77,9 +83,11 @@ before(async () => {
   const elsewhere = 'http://127.0.0.1:' + other.address().port + '/';
   server = await listen((request, response) => { response.setHeader('content-type', 'text/html'); response.end((pages[new URL(request.url, 'http://x').pathname] ?? '').replaceAll('OTHER', elsewhere)); });
   origin = 'http://127.0.0.1:' + server.address().port;
+  app = startApp();
+  await until(() => app.status, 'the app');
   chrome = await launch({ extension: process.env.EXTENSION || join(root, 'extensions/chrome'), binary, env });
 });
-after(async () => { for (const mcp of mcps) mcp.close(); await chrome?.close(); server?.close(); other?.close(); rmSync(runtime, { recursive: true, force: true }); });
+after(async () => { app?.close(); await chrome?.close(); server?.close(); other?.close(); rmSync(runtime, { recursive: true, force: true }); });
 
 test('a task app can be driven and read, one approval per action', async () => {
   const share1 = await share('/tasks');
@@ -139,14 +147,38 @@ test('nothing happens before approval, and Stop during an approval prevents it',
   assert.match((await shared.mcp.call('observe')).error, /share/);
 });
 
-test('the agent side going away during an approval prevents the action', async () => {
+test('stopping the agent, or turning Chrome off in the app, prevents a waiting action', async () => {
+  for (const how of ['cancel', 'off']) {
+    const shared = await share('/live');
+    const seen = await shared.mcp.call('observe');
+    void shared.mcp.call('act', { action: 'click', snapshot: seen.snapshot, element: handle(seen, 'Pay 1 euro') });
+    await waiting(shared.popup);
+    await until(() => app.status?.phase === 'approval', 'the app to show the approval');
+    app.say(how);
+    await until(() => (how === 'off' ? app.status === null : app.status?.phase === 'waiting'), 'the app to stop');
+    await withdrawn();
+    let said = '';
+    await until(async () => { said = await (await chrome.popup(origin)).text().catch(() => ''); return /Sharing ended in Suneiro/.test(said); }, 'Chrome to say so', 8000).catch(error => assert.fail(error.message + ': ' + said));
+    await sleep(300);
+    assert.equal(await shared.page.evaluate('document.title'), 'Live');
+  }
+  // With the switch off, a tab can't be shared at all.
+  await chrome.closePopup();
+  await chrome.open(origin + '/one');
+  const popup = await chrome.popup(origin + '/one');
+  await popup.click('#start');
+  await until(async () => /turn on Chrome in a chat/.test(await popup.text()), 'the refusal');
+  app.say('on');
+  await until(() => app.status, 'the switch');
+});
+
+test('a declined action does not run and the tab stays shared', async () => {
   const shared = await share('/live');
   const seen = await shared.mcp.call('observe');
-  void shared.mcp.call('act', { action: 'click', snapshot: seen.snapshot, element: handle(seen, 'Pay 1 euro') });
-  await waiting(shared.popup);
-  shared.mcp.close();
-  await withdrawn();
+  const declined = await act(shared, { action: 'click', snapshot: seen.snapshot, element: handle(seen, 'Pay 1 euro') }, '#deny');
+  assert.match(declined.error, /declined/);
   assert.equal(await shared.page.evaluate('document.title'), 'Live');
+  assert.equal((await shared.mcp.call('observe')).title, 'Live');
 });
 
 test('a page that changes during the approval withdraws it; cosmetic changes do not', async () => {
@@ -192,7 +224,7 @@ test('forms: Enter submits, options can be chosen, other origins and passwords a
   seen = await shared.mcp.call('observe');
   assert.equal(seen.elements.find(item => item.name === 'Size').selected, 'Large');
   const sent = await act(shared, { action: 'press', snapshot: seen.snapshot, element: handle(seen, 'Search'), key: 'Enter' });
-  assert.match(sent.asked, /Submits form to\s+GET http/);
+  assert.match(sent.asked, /Sends a form to\s+GET http/);
   assert.equal((await shared.mcp.call('observe')).path, '/two');
 });
 

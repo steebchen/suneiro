@@ -8,44 +8,24 @@ use std::sync::OnceLock;
 use std::time::Duration;
 
 type Env = HashMap<String, String>;
-/// (child environment, computer-use grant) captured once.
-static LOGIN_ENV: OnceLock<(Env, Env)> = OnceLock::new();
+static LOGIN_ENV: OnceLock<Env> = OnceLock::new();
 
 const MARKER: &str = "__SUNEIRO_ENV_START__";
-const GRANT_PREFIX: &str = "SUNEIRO_COMPUTER_";
+/// How the app hands Chrome to one chat's tools; never anyone else's business.
+const PRIVATE_PREFIX: &str = "SUNEIRO_COMPUTER_";
 
 pub fn user_shell() -> String {
     std::env::var("SHELL").unwrap_or_else(|_| "/bin/zsh".into())
 }
 
-fn captured() -> &'static (Env, Env) {
+/// Environment for every spawned process. Never contains `SUNEIRO_COMPUTER_*`,
+/// so agents, terminals and scripts cannot inherit access to Chrome.
+pub fn login_env() -> &'static Env {
     LOGIN_ENV.get_or_init(|| {
         let mut env = capture().unwrap_or_else(|| std::env::vars().collect());
-        // The process environment wins over values set by shell rc files.
-        let mut grant: Env = std::env::vars()
-            .filter(|(key, _)| key.starts_with(GRANT_PREFIX))
-            .collect();
-        env.retain(|key, value| {
-            if key.starts_with(GRANT_PREFIX) {
-                grant.entry(key.clone()).or_insert_with(|| value.clone());
-                false
-            } else {
-                true
-            }
-        });
-        (env, grant)
+        env.retain(|key, _| !key.starts_with(PRIVATE_PREFIX));
+        env
     })
-}
-
-/// Environment for every spawned process. Never contains `SUNEIRO_COMPUTER_*`,
-/// so agents, terminals and scripts cannot inherit a computer-use grant.
-pub fn login_env() -> &'static Env {
-    &captured().0
-}
-
-/// Developer computer-use grant (`SUNEIRO_COMPUTER_*`), read only by the core.
-pub fn computer_grant() -> &'static Env {
-    &captured().1
 }
 
 fn capture() -> Option<HashMap<String, String>> {

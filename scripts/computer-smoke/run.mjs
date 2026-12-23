@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Opt-in, billed: a real agent tests a fixture web app in a real Chrome through computer use.
-//   cargo build -p suneiro-core --bin suneiro-computer --example computer_smoke
+//   cargo build -p suneiro-core --example computer_smoke
 //   node scripts/computer-smoke/run.mjs <claude|codex|opencode> [model] [--out dir] [--task file]
 //     [--delay ms before answering] [--answer '#approve' | '#deny' | '#stop']
 // This script plays the person: it shares the tab and answers each approval, printing the preview.
@@ -19,7 +19,7 @@ const { values, positionals: [agent, model = '-'] } = parseArgs({ allowPositiona
 if (!agent) throw new Error('usage: run.mjs <claude|codex|opencode> [model] [--out dir] [--task file]');
 const here = fileURLToPath(new URL('.', import.meta.url));
 const root = resolve(here, '../..');
-const binary = join(root, 'target/debug/suneiro-computer');
+const binary = join(root, 'target/debug/examples/computer_smoke');
 const out = values.out && resolve(values.out);
 if (out) mkdirSync(out, { recursive: true });
 // Its own socket folder: several runs, and the user's own Suneiro, do not meet.
@@ -33,20 +33,19 @@ const note = entry => { log.push(entry); console.log(JSON.stringify(entry)); };
 let exit = 1;
 try {
   const page = await chrome.open(url);
-  let popup = await chrome.popup(url);
-  await popup.click('#start');
-  await until(async () => (await popup.text()).includes('waiting for agent'), 'the shared tab');
-  note({ shared: url });
-  const child = spawn(join(root, 'target/debug/examples/computer_smoke'), [agent, model, values.task || join(here, 'task.md')], {
-    env: { ...process.env, SUNEIRO_COMPUTER_SESSION: randomUUID(), SUNEIRO_COMPUTER_BINARY: binary, SUNEIRO_COMPUTER_RUNTIME_DIR: runtime },
+  const child = spawn(binary, [agent, model, values.task || join(here, 'task.md')], {
+    env: { ...process.env, SUNEIRO_COMPUTER_RUNTIME_DIR: runtime },
     stdio: ['ignore', 'pipe', 'inherit'],
   });
   createInterface({ input: child.stdout }).on('line', line => { try { note(JSON.parse(line)); } catch { console.log(line); } });
   let code;
   child.once('exit', value => { code = value ?? 1; });
+  await until(() => log.some(entry => entry.status), 'the chat with Chrome on');
+  let popup = await chrome.popup(url);
+  await popup.click('#start');
   for (let count = 0; code === undefined; await sleep(200)) {
     try {
-      if (!await popup.evaluate('!document.querySelector("#review").hidden && !document.querySelector("#approve").disabled')) continue;
+      if (code !== undefined || !await popup.evaluate('!document.querySelector("#review").hidden && !document.querySelector("#approve").disabled')) continue;
       note({ asked: await popup.evaluate('document.querySelector("#review").innerText'), answer: values.answer });
       if (out) await popup.screenshot(join(out, `${agent}-approval-${++count}.png`));
       await sleep(Number(values.delay));

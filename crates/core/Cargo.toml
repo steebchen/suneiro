@@ -5,6 +5,10 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 
+[features]
+# The macOS Accessibility helper driver, for development only. The app never enables it.
+native-helper = []
+
 [dependencies]
 anyhow.workspace = true
 serde.workspace = true

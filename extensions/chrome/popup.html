@@ -1,16 +1,33 @@
 <!doctype html>
-<html lang="en"><meta charset="utf-8"><title>Suneiro Computer Use</title><link rel="stylesheet" href="popup.css">
-<body><h2>Suneiro Computer Use · draft</h2>
-<p>Share only this tab with one local agent. Page content goes to your selected model. Every action needs your approval here within 45 seconds. No passwords, files or arbitrary scripts.</p>
-<button id="start">Share current tab</button> <button id="stop">Stop</button>
-<p id="status" role="status"></p><p id="agent"></p><pre id="socket"></pre><p id="notice" class="notice"></p>
-<section id="review" hidden>
-  <h3 id="headline"></h3>
-  <dl id="trusted"></dl>
-  <h4>Text provided by the page</h4>
-  <p class="warn">The page controls these labels and may make a button look harmless. Destinations are what the browser will actually use.</p>
-  <dl id="page"></dl>
-  <button id="approve" disabled>Allow once</button> <button id="deny" disabled>Deny and stop</button>
+<html lang="en"><head><meta charset="utf-8"><title>Suneiro</title><link rel="stylesheet" href="popup.css"></head>
+<body>
+<header>
+  <svg width="22" height="22" viewBox="0 0 64 64" fill="none" stroke="currentColor" stroke-width="6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M43 17H28C18 17 13 24 18 31L35 42"/><path d="M21 47H36C46 47 51 40 46 33L29 22"/></svg>
+  <h1>Suneiro</h1>
+  <button id="stop" class="quiet" hidden>Stop sharing</button>
+</header>
+<p id="notice" class="notice" role="alert"></p>
+<section id="idle" hidden>
+  <h2 id="site"></h2>
+  <ul>
+    <li>The agent in your Suneiro chat can read the text and controls on this site, in this tab only. It goes to the AI model you picked there.</li>
+    <li>You approve every click and every entry here, one at a time.</li>
+    <li>It gets no passwords, files or pictures of the page.</li>
+    <li>Sharing ends when you stop it, close the tab or leave the site.</li>
+  </ul>
+  <button id="start" class="primary">Share this tab</button>
 </section>
-<p>Cmd/Ctrl+Shift+X stops access. Leaving the page requires sharing again. A submitted action cannot be undone.</p>
-<script type="module" src="popup.mjs"></script></body></html>
+<section id="sharing" hidden>
+  <h2><span class="dot"></span><span id="status" role="status"></span></h2>
+  <p id="agent"></p>
+</section>
+<section id="review" hidden>
+  <h2 id="headline"></h2>
+  <dl id="trusted"></dl>
+  <div class="answers"><button id="approve" class="primary" disabled>Allow once</button><button id="deny" disabled>Don’t allow</button></div>
+  <h3>What the page calls it</h3>
+  <dl id="page"></dl>
+  <p class="hint">The page writes these labels, so they can mislead. An allowed action can’t be undone here.</p>
+</section>
+<script type="module" src="popup.mjs"></script>
+</body></html>

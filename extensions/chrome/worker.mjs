@@ -1,4 +1,4 @@
-import { webOrigin, validateAction, preview } from './policy.mjs';
+import { clean, webOrigin, validateAction, preview } from './policy.mjs';
 import { driveDocument } from './dom.mjs';
 // Captured once so a module instance only ever talks to the API it was loaded with.
 const browser = globalThis.chrome;
@@ -24,7 +24,7 @@ class DriverError extends Error {
 }
 const retry = message => new DriverError(message, true);
 const fatal = message => new DriverError(message, false);
-let port, grant, pending, socket, observation, notice, ready = false, busy = false, agentSeen = false, loading = false, acted = false;
+let port, grant, pending, chat, observation, notice, ready = false, busy = false, agentSeen = false, loading = false, acted = false;
 let epoch = 0, popupSeen = 0;
 function badge(text) { void browser.action.setBadgeText({ text }); }
 function remember(value) {
@@ -43,7 +43,7 @@ function stop(reason = 'Stopped by user') {
   takePending()?.reject(fatal(reason));
   grant = null;
   observation = null;
-  socket = null;
+  chat = null;
   ready = busy = agentSeen = loading = acted = false;
   if (previousGrant) notice = reason;
   const previous = port;
@@ -179,7 +179,7 @@ async function request(message, generation) {
   if (!message || typeof message !== 'object' || typeof message.method !== 'string') throw fatal('Malformed driver request');
   const { method, params } = message;
   if (method !== 'act' && params !== undefined && (!params || typeof params !== 'object' || Object.keys(params).length)) throw retry(method + ' takes no arguments');
-  if (method === 'permissions') return { scope: 'one tab, one origin, one controller', origin: grant.origin, actions: ['click', 'fill', 'select', 'press', 'scroll'], approval: 'human approval in the extension popup for every action, expires after 45s', screenshots: false, arbitraryExecution: false, fileTransfer: false };
+  if (method === 'permissions') return { scope: 'one tab, one origin, one controller', origin: grant.origin, actions: ['click', 'fill', 'select', 'press', 'scroll'], approval: 'the user approves every action in Chrome within 45s', screenshots: false, arbitraryExecution: false, fileTransfer: false };
   if (method === 'observe') {
     const result = await documentCall('observe', {}, generation);
     if (!Array.isArray(result.elements) || typeof result.snapshot !== 'string') throw fatal('Malformed observation');
@@ -203,12 +203,14 @@ async function start(tabId) {
   check(generation);
   const connection = browser.runtime.connectNative(HOST);
   port = connection;
+  connection.postMessage({ hello: { origin: grant.origin } });
   remember({ origin: grant.origin, tabId: tab.id });
   connection.onMessage.addListener(message => {
     if (generation !== epoch) return;
     if (message && typeof message === 'object' && 'event' in message) {
-      // The host announces its stable socket once; later events are ignored.
-      if (message.event === 'ready' && !ready) { ready = true; socket = typeof message.socket === 'string' ? message.socket.slice(0, 300) : ''; badge('ON'); }
+      // The app names the chat this tab goes to, once; later events are ignored.
+      if (message.event === 'ready' && !ready) { ready = true; chat = clean(message.chat, 80); badge('ON'); }
+      if (message.event === 'refused') stop(clean(message.reason, 200) || 'Suneiro refused this tab');
       return;
     }
     if (busy) {
@@ -230,10 +232,10 @@ async function start(tabId) {
       if (!recoverable) stop(String(error?.message || error));
     });
   });
-  connection.onDisconnect.addListener(() => { if (connection === port) stop(browser.runtime.lastError?.message || 'Native bridge disconnected'); });
+  connection.onDisconnect.addListener(() => { if (connection === port) stop(/not found|forbidden/i.test(browser.runtime.lastError?.message) ? 'Open Suneiro and turn on Chrome in a chat first.' : 'Sharing ended in Suneiro.'); });
 }
 function status() {
-  return { origin: grant?.origin, socket, agent: !grant ? null : agentSeen ? 'connected' : ready ? 'waiting' : 'starting', notice, pending: pending && { id: pending.id, preview: pending.preview } };
+  return { origin: grant?.origin, chat, agent: !grant ? null : agentSeen ? 'connected' : ready ? 'waiting' : 'starting', notice, pending: pending && { id: pending.id, preview: pending.preview } };
 }
 browser.runtime.onMessage.addListener((message, sender, reply) => {
   // No content scripts, externally_connectable or page-facing control channel.
@@ -249,7 +251,7 @@ browser.runtime.onMessage.addListener((message, sender, reply) => {
       takePending();
       badge('ON');
       if (message.type === 'approve') action.resolve();
-      else action.reject(fatal('User declined; no action executed'));
+      else action.reject(retry('The user declined this action and nothing was executed. Do not try it again unless they ask'));
     } else if (message?.type !== 'status') throw new Error('Unknown popup command');
     return status();
   })().then(result => reply({ result }), error => reply({ error: error.message }));

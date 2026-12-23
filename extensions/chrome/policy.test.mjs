@@ -1,8 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { webOrigin, validateAction, clean, preview } from './policy.mjs';
-import { hostManifest } from '../../scripts/install-computer-extension.mjs';
 import { readFile } from 'node:fs/promises';
+import { files, manifest as packaged } from '../../scripts/package-extension.mjs';
 test('only explicit HTTP(S) origins, never internal browser pages or credential URLs', () => {
   assert.equal(webOrigin('https://example.com/path?q=1'), 'https://example.com');
   assert.equal(webOrigin('http://localhost:1420'), 'http://localhost:1420');
@@ -26,12 +26,6 @@ test('preview text is sanitized, truncated and keeps page fields separate', () =
   const shown = preview({ action: 'fill', snapshot: 's', element: '1', text: 'hi\u202e' }, { element: { tag: 'input', ariaLabel: 'Cancel', text: 'Pay', form: { action: 'https://example.com/pay', method: 'post', target: '', submits: false }, evil: 'x' } }, 'https://example.com');
   assert.deepEqual(shown, { action: 'fill', origin: 'https://example.com', text: 'hi', textLength: 3, element: { tag: 'input', text: 'Pay', ariaLabel: 'Cancel', form: { action: 'https://example.com/pay', method: 'post', target: '', submits: false } } });
 });
-test('native host is restricted to one extension and an absolute binary', () => {
-  const manifest = hostManifest('a'.repeat(32), '/tmp/suneiro-computer');
-  assert.deepEqual(manifest.allowed_origins, ['chrome-extension://' + 'a'.repeat(32) + '/']);
-  for (const id of ['*', 'abc', 'q'.repeat(32), 'a'.repeat(32) + '/']) assert.throws(() => hostManifest(id, '/tmp/bin'));
-  assert.throws(() => hostManifest('a'.repeat(32), 'relative'));
-});
 test('extension has no blanket host access, page messaging or debugger permission', async () => {
   const manifest = JSON.parse(await readFile(new URL('./manifest.json', import.meta.url)));
   // storage: storage.session only, so a restarted worker reports a lost share instead of resuming.
@@ -39,4 +33,15 @@ test('extension has no blanket host access, page messaging or debugger permissio
   assert.equal(manifest.host_permissions, undefined);
   assert.equal(manifest.externally_connectable, undefined);
   assert.equal(manifest.content_scripts, undefined);
+});
+test('the store package holds what runs, nothing else, and every file the manifest and popup name', async () => {
+  assert.deepEqual(files().sort(), ['dom.mjs', 'icons', 'manifest.json', 'policy.mjs', 'popup.css', 'popup.html', 'popup.mjs', 'worker.mjs']);
+  const manifest = packaged();
+  assert.equal(manifest.key, undefined);
+  for (const icon of Object.values(manifest.icons)) await readFile(new URL('./' + icon, import.meta.url));
+  // Nothing is loaded from elsewhere.
+  for (const name of files().filter(name => /\.(mjs|html|css)$/.test(name))) {
+    const text = (await readFile(new URL('./' + name, import.meta.url), 'utf8')).replaceAll('http://www.w3.org/2000/svg', '');
+    assert.doesNotMatch(text, /(?:src|href|from|import|fetch|url)\W{1,3}https?:/, name);
+  }
 });

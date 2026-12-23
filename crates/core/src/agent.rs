@@ -120,6 +120,23 @@ impl Agents {
     pub fn attach_core(&self, core: std::sync::Weak<crate::Core>) {
         *self.core.lock() = Some(core);
     }
+    #[cfg(unix)]
+    fn chrome(&self) -> Option<Arc<crate::computer_use::bridge::Chrome>> {
+        Some(self.core.lock().as_ref()?.upgrade()?.chrome.clone())
+    }
+    /// The chat's Chrome switch was turned on after its agent started, and agents
+    /// take tools only at startup: stop it, so the next connect brings them along.
+    #[cfg(unix)]
+    async fn restart_for_chrome(&self, s: &LiveSession, unused: bool) -> Result<()> {
+        crate::accounts::disconnect(&s.transport, &s.conn).await;
+        // Agents don't save a conversation without messages, so there is none to resume.
+        if unused {
+            let session = self.store.session(&s.id)?;
+            *s.acp_session_id.lock() = None;
+            *s.initial.lock() = Some((session.model, session.effort));
+        }
+        Ok(())
+    }
     fn delegation_servers(&self, session: &str) -> Value {
         if self.is_reviewer(session) {
             return json!([]);
@@ -131,10 +148,9 @@ impl Agents {
         if is_root(session) {
             return servers;
         }
-        if let Some(config) = crate::computer_use::mcp_config(session, crate::env::computer_grant()) {
-            if let Some(servers) = servers.as_array_mut() {
-                servers.push(config);
-            }
+        #[cfg(unix)]
+        if let (Some(config), Some(servers)) = (self.chrome().and_then(|chrome| chrome.mcp_config(session)), servers.as_array_mut()) {
+            servers.push(config);
         }
         servers
     }
@@ -862,6 +878,12 @@ impl Agents {
         let _guard = lock.try_lock().map_err(|_| anyhow!("workspace operation is running; wait for it to finish"))?;
         let ws = self.store.workspace(&s.workspace_id)?;
         let permit = self.admissions.admit(&self.store, session_id, &ws.repo_id)?;
+        // Before the turn starts: a failed look must not leave the chat "working".
+        #[cfg(unix)]
+        let restart = match self.chrome() {
+            Some(chrome) if chrome.needs_restart(&s.id) => Some(!self.store.has_user_message(&s.id)?),
+            _ => None,
+        };
         if s.running.swap(true, Ordering::SeqCst) {
             bail!("agent is still working");
         }
@@ -879,6 +901,10 @@ impl Agents {
             let mut result = async {
                 if crate::accounts::should_move(&this.core, &s.id, &s.agent.id) {
                     crate::accounts::disconnect(&s.transport, &s.conn).await;
+                }
+                #[cfg(unix)]
+                if let Some(unused) = restart {
+                    this.restart_for_chrome(&s, unused).await?;
                 }
                 let conn = this.connect(&s).await?;
                 this.checkpoint(&s).await;
@@ -1049,6 +1075,10 @@ impl Agents {
     }
 
     pub async fn cancel(&self, session_id: &str) -> Result<()> {
+        #[cfg(unix)]
+        if let Some(chrome) = self.chrome() {
+            chrome.withdraw(session_id);
+        }
         let s = self.get(session_id)?;
         let connecting = s.conn.try_lock().is_err();
         if !connecting && !s.running.load(Ordering::SeqCst) {
@@ -1172,6 +1202,7 @@ impl Agents {
             if let Some(bridge) = core.delegation.bridge.lock().as_ref() {
                 bridge.revoke(session_id);
             }
+            core.chrome.turn_off(Some(session_id));
         }
         if let Some(s) = self.sessions.lock().remove(session_id) {
             s.closed.store(true, Ordering::SeqCst);

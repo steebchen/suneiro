@@ -1,146 +1,95 @@
-# Computer use (developer MVP)
+# Chrome in a chat
 
-Status: developer-only, off by default, macOS only. Not a released feature and not offered in the app UI. Nothing in this branch talks to a cloud backend.
+A chat can read one Chrome tab the user shares and act in it, with the user approving every action. It works the same with Claude Code, Codex and OpenCode, on the Mac, in Google Chrome.
 
-## Why Suneiro owns it
+Status: built and proven locally. Release builds don't offer it until the extension is in the Chrome Web Store (`EXTENSION_URL` in `computer_use/bridge.rs`); debug builds do.
 
-Claude Code, Codex and OpenCode each have (or lack) their own computer-use plugins. Suneiro instead publishes one small **stdio MCP server through ACP `mcpServers`**, next to the delegation server, so every built-in agent gets the same four tools, the same consent and the same Stop. This follows OpenAI's guidance for integrators: "If you already expose UI operations through function calling or remote MCP tools, you can keep that interface" and "You provide the environment and execute the model's requests" ([OpenAI computer use guide](https://developers.openai.com/api/docs/guides/tools-computer-use)). Empryo exports its tools the same way (`empryo mcp computer-use` "publishes the same computer-use tools as an MCP server", [Empryo docs](https://empryo.com/docs/tools/computer-use)). Whether a given adapter actually surfaces MCP tools to its model is a release gate, not a claim.
+## What it does and doesn't do
+
+| The agent can | The agent can't |
+| --- | --- |
+| Read the visible text and controls of the shared site | See images, layout or colours: there are no screenshots |
+| Click links and buttons, open menus | Reach other tabs, other sites or frames inside the page |
+| Fill text fields, choose options, press Enter or Escape, scroll | Read or fill password and similar fields |
+| Go on after a page load on the same site | Upload, download, run scripts, use the clipboard |
+
+It doesn't work in other browsers, in Cloud chats, on Windows or Linux, or in Mac apps.
+
+## How the user turns it on
+
+1. **In the chat:** Chrome, then Turn on Chrome. The question says what the agent gets. One chat at a time; the switch is never saved, so it is off after a restart. The agent gets its tools with the next message, because agents only take tools when they start.
+2. **In Chrome:** open the page, click the Suneiro extension, Share this tab. The extension names the chat it goes to.
+3. **Every action** opens a question in Chrome: what will be done, the text or option, where a form or link goes, and apart from that what the page calls the element. Allow works after 1 second; without an answer nothing runs after 45 seconds.
+
+The chat shows the shared site, "Waiting for your approval in Chrome" and Stop. Stop works at any moment, also during an approval (for an action you already allowed, see the limits), and so do Stop sharing and Cmd/Ctrl+Shift+X in Chrome, stopping the agent's turn, closing the chat and quitting.
+
+| Event | Tab stays shared | Switch stays on |
+| --- | --- | --- |
+| Don't allow, or no answer in 45 s | yes | yes |
+| Page changed during the approval | yes, the question is withdrawn | yes |
+| Page load on the same site | yes, the agent has to look again | yes |
+| Other site, tab closed, Stop sharing | no | yes |
+| Turn stopped during an approval | no | yes |
+| Stop in the chat, chat closed, switch moved, app quit | no | no |
+
+## How it works
 
 ```mermaid
 flowchart LR
-  A[Claude / Codex / OpenCode via ACP] --> M[suneiro-computer stdio MCP]
-  M --> N[Swift helper: one macOS app]
-  M --> S[stable per-user Unix socket]
-  S --> H[Chrome native-messaging host]
-  H --> E[MV3 extension: one shared tab]
-  U[Human: approve each action, Stop] --> N & E
+  A[Agent of the chat] -->|starts, stdio MCP| M["app executable --suneiro-computer-mcp"]
+  M -->|token, works once| B[Running app: bridge.rs]
+  C[Extension: worker.mjs] -->|native messaging| H[app executable, started by Chrome]
+  H --> B
+  C -->|fixed functions| T[Shared tab: dom.mjs]
 ```
 
-Two drivers: the Chrome extension (DOM handles are cheaper and sturdier than screenshots, and a grant covers one tab, not the screen) and a macOS Accessibility helper for one native app. No Chrome debugging port, no vendor plugins, no copied Empryo/Codex code: everything is built on Apple's AX and Chrome's [native messaging](https://developer.chrome.com/docs/extensions/develop/concepts/native-messaging) / [activeTab](https://developer.chrome.com/docs/extensions/develop/concepts/activeTab) APIs.
+- `bridge.rs` is the only path between an agent and the tab. Its socket (`<user temp>/sncu-<uid>/<app>.sock`, folder 0700) exists only while a switch is on.
+- Requests go one at a time and are never repeated. If an answer doesn't come, the agent is told that the outcome is unknown.
+- An action names a snapshot and an element from it. The extension checks the live page before asking, every 500 ms while it waits, and right before acting: same document, same elements, text, targets and field values as observed. Animations don't count as a change, unless they show or hide something.
+- An action runs within 2 seconds of Allow, and within 50 seconds of the request, or not at all. The page checks that itself, because Chrome keeps a script for a busy page and runs it later. It checks again before every step: if the page opens a dialog in between, the action stops there.
+- Enter on a link or button is a click on it, under the same rules. Enter in a field presses the first submit button that belongs to its form.
+- If the page points a link or form elsewhere during the action, it isn't followed.
+- Turning the switch on writes `com.suneiro.computer_use.json` into Chrome's `NativeMessagingHosts` folder, for our extension id only.
 
-## What Empryo and Codex do that we don't (yet)
+## Security
 
-| Capability | Empryo / Codex (documented) | Suneiro MVP |
-| --- | --- | --- |
-| Screenshots | Empryo: "Screenshots only when needed, for visual checks or when an app exposes no accessibility tree." ChatGPT/Codex: "can view screen content, take screenshots" and needs Screen Recording | None; no Screen Recording |
-| Coordinate input | Empryo "only falls back to clicking at screen coordinates when there's no better option" | None; semantic handles only |
-| Background input | Empryo's Cua Driver "clicks and types in the background. Your cursor stays put"; Codex on macOS: "running a scoped task in the background" | Chrome DOM actions don't move the cursor; native approval alerts take focus |
-| Batches / scripting | Empryo `computer_batch`, `computer_js` ("Write a short script against the screen") | One action per call, no scripts |
-| Workflows | Empryo `/computer teach` "Record a workflow by doing it yourself" | None |
-| Browser profiles | Empryo: "Load the extension in each Chrome profile … They all connect together" | One profile, one tab, one controller |
-| Targets | Empryo: displays, app windows, browser tabs; Codex: "Any App" plus "Always-allowed apps" | One tab or one app per grant, no remembered approvals |
-| Setup | Empryo "on by default", in-app setup; Codex: Settings → Computer use | Environment variables + manual install |
+- **One way in on Suneiro's side.** The agent gets the token over ACP, not in its environment, and its MCP server uses it up before the agent can run anything. A copy is useless. On macOS both ends also check that the other process is this app's executable. `SUNEIRO_COMPUTER_*` is removed from every process Suneiro starts. Root, restricted reviewers and Cloud chats are refused.
+- **Pages are data.** Page text is marked untrusted for the agent. The question in Chrome keeps the page's own labels apart from what the extension knows, because a page can call a Pay button "Cancel".
+- **Permissions of the extension:** `activeTab`, `scripting`, `nativeMessaging`, `storage` (only to say that sharing stopped after a restart). No access to sites by default, no debugger.
+- **Refused before asking:** links and forms to other sites or new windows, links marked as downloads, file fields, protected fields.
 
-Both products steer away from the same targets we block: Codex "can't automate terminal apps or ChatGPT itself, since automating them could bypass ChatGPT security policies" ([ChatGPT docs](https://learn.chatgpt.com/docs/computer-use)).
+Limits to know:
 
-## Implemented surface
+- **It limits Suneiro's tools, not the agent's own.** Codex ships its own browser tools and has them on by default. They can reach other tabs and don't ask in Chrome. In one test it used one instead of the shared tab. The question before the switch says so. The chat now tells the agent to use Suneiro's tools for the shared tab, which is a request, not a barrier.
+- An allowed click can do whatever the page does with it, including with the user's login there. Stop can't undo it. An action already sent to the page can't be recalled either: if the page is busy, it can still run up to 2 seconds after Allow, also after Stop.
+- What the page shows goes to the model's provider. Protected fields are recognised by their names and types, which is not a guarantee.
+- **It doesn't protect against other programs of the same user.** Such a program can replace `com.suneiro.computer_use.json` in Chrome's folder with its own. The extension then talks to that program instead of Suneiro: it reads the next page the user shares, under any chat name it likes. Suneiro isn't involved, so its check of the other process can't help. Every action still needs Allow in Chrome.
+- Such a program can also start the app's executable as Chrome would and offer the agent a made-up page, and the chat then shows that site as shared.
+- Links marked as downloads are refused, but a site can still answer an ordinary link or form with a file.
 
-Tools: `suneiro_computer_permissions` and `suneiro_computer_observe` (read-only), `suneiro_computer_act` (destructive: `click`, `fill` ≤ 8192 chars, `scroll` up/down), `suneiro_computer_stop`. Every act names a fresh `snapshot` and, except scroll, an `element` handle from it.
-
-| | Chrome extension | macOS helper |
-| --- | --- | --- |
-| Target | One tab the user shared from the popup; its origin | One running bundle ID (exactly one instance, bound to its pid) |
-| Observe | Path, title, visible controls with handles and their state, visible text without (≤ 400, then only what is on screen). Text fields report `filled`, and `typed` only while the field holds exactly what the agent typed | AX tree (depth 25, ≤ 200 children per node, ≤ 400 controls), never `AXValue` |
-| Click / fill | Same-origin links and buttons, menus that open on pointer events; text inputs/textarea; `select` a listed option; `press` Enter or Escape. Enter on a link or button is a click on it, under the same rules | Advertised `AXPress`; editable text controls |
-| Scroll | Page up/down | Not implemented |
-| Approval | Preview in the extension popup, which opens by itself (a small window when Chrome is in the background; badge `WAIT`); Allow arms after 1 s, needs the exact nonce, expires 45 s after the request. The page is re-checked every 500 ms and right before the action: a changed page, including a changed field value, withdraws the question. The action runs within 2 s of Allow, and within 50 s of the request, or not at all; the page checks that itself before every step, so a dialog the page opens in between stops it | Native alert for the first observe and every action; "Deny and stop" is the default (Return/Escape), Allow enables after 1 s, auto-denies after 45 s |
-| Revoke | Popup Stop, Cmd/Ctrl+Shift+X, leaving the origin, tab close/replace, service-worker restart, disconnect | Menu-bar "Suneiro CUA" → Stop, target quits/relaunches, EOF |
-
-A same-origin page load or SPA URL change keeps the Chrome grant but drops every handle and any waiting approval; another origin ends the grant. An unanswered approval runs nothing and keeps the grant. If the page goes away while an action runs, the agent is told it was sent once with an unknown outcome. After a service-worker restart the popup reports sharing stopped and nothing resumes.
-
-Driver errors are `{"error": string, "recoverable": bool}`. Recoverable ones (stale snapshot, changed/unknown element, unsupported control, a policy refusal) keep the grant: observe again. Anything else (denial, another origin, app gone, a second concurrent request, malformed reply, 55 s request deadline, disconnect, `stop`) closes the driver, which also withdraws a pending approval. Nothing is ever retried or replayed. After a close, Chrome mode reconnects only if the user shares a tab again; native mode needs a new agent session.
-
-## Security model
-
-Layers: an exact-session grant (below); `SUNEIRO_COMPUTER_*` is stripped from every process Suneiro spawns, so agents, terminals and scripts never inherit it; persisted restricted reviewers get no tools; one target per grant; a human approves every mutation in UI the model cannot draw (extension popup, native alert); observations are labelled untrusted data. The extension (Chrome 116+) asks only for `activeTab`, `scripting`, `nativeMessaging` and `storage` (session marker only; no host permissions, no debugger) and runs fixed functions in Chrome's isolated world. Clicks on cross-origin links, `target=_blank`, downloads, `file:` URLs and submit buttons whose form posts cross-origin or into a new window are refused. The helper refuses System Settings, terminals (Terminal, iTerm2, Warp), Script Editor, Automator, Shortcuts, Keychain Access, SecurityAgent, loginwindow, password managers (any bundle ID containing `password`, plus 1Password/Bitwarden), Suneiro and its own bundle.
-
-Known limits — read these before granting anything:
-
-- **Accessibility is attributed to the responsible (launching) app.** Launched from `pnpm dev`, the helper's AX trust belongs to your terminal; inside a packaged build it would belong to Suneiro. Any process under that app, including an agent's own shell, can then drive every app through AX without our approvals. Never grant Accessibility to Terminal, iTerm2 or Suneiro.app on a machine you care about; use a throwaway macOS user or VM and revoke the grant afterwards. A separately signed helper app (as Empryo does: "permissions belong to CuaDriver.app") is the fix, not built yet.
-- **Same-user processes can reach the socket.** The 0700 directory stops other users, not your own processes. The first local process to connect after a share becomes the controller (later ones are refused); it still needs your per-action approval.
-- **Previews contain page/app-provided text.** Visible text, `aria-label`, title, label, placeholder and AX names sit under "Text provided by the page" (or "text provided by the app"), but a page can label a Pay button "Cancel". Trust the extension-built lines above it: origin, "Opens link <URL>" and "Submits form to <METHOD> <URL>".
-- **An approved click is not a sandbox.** Page scripts may navigate, submit or fetch in response; a submitted action cannot be undone by Stop. An action already sent to the page can't be recalled either: if the page is busy, it can still run up to 2 s after Allow, also after Stop. As ChatGPT's docs put it, "sites may treat approved clicks, form submissions, and signed-in actions as coming from your account".
-- **Observations go to the model provider.** Secret-looking fields are skipped heuristically and values aren't read, but page/app text may still be private. This is not DLP; use fixture pages and apps only.
-
-## Setup (developer)
-
-Paths are relative to the repo root; use absolute paths where shown.
-
-1. Build the MCP server / native host and the helper:
-
-   ```sh
-   cargo build -p suneiro-core --bin suneiro-computer
-   swiftc -O native/computer-use/main.swift -o target/debug/suneiro-computer-helper
-   target/debug/suneiro-computer-helper --check   # read-only AX state, requests nothing
-   ```
-
-2. **Chrome.** Open `chrome://extensions`, enable Developer mode, **Load unpacked** → `extensions/chrome`, and note the 32-character ID. Register the native host (preview with `--dry-run` first; it refuses to overwrite an existing manifest and never touches Chrome profiles):
-
-   ```sh
-   node scripts/install-computer-extension.mjs --extension-id <ID> --binary "$PWD/target/debug/suneiro-computer"
-   ```
-
-   This writes `~/Library/Application Support/Google/Chrome/NativeMessagingHosts/com.suneiro.computer_use.json` (mode 0600). On a fixture HTTP(S) page, open the extension popup and click **Share current tab**; it shows the socket path and "Connected; waiting for agent". The host binds the stable socket `<TMPDIR>/sncu-<uid>/chrome.sock` (or `/tmp/sncu-<uid>/chrome.sock` when `TMPDIR` is too long for a socket path), so the MCP server finds it without configuration and re-sharing later needs no app restart. Only one host runs at a time.
-
-3. **Native app (alternative).** Grant Accessibility only under the limits above, and open exactly one instance of a non-sensitive fixture app (e.g. TextEdit).
-
-4. **Bind one chat.** Find the local session ID (`sqlite3 ~/Library/Application\ Support/com.suneiro.desktop/suneiro.sqlite 'select id, title from sessions'`), then start the app from that shell. Export these only for this launch, never in shell rc files, since login-shell values count as a grant too:
-
-   ```sh
-   export SUNEIRO_COMPUTER_SESSION='<exact session id>'
-   export SUNEIRO_COMPUTER_BINARY="$PWD/target/debug/suneiro-computer"   # optional; default: the app's own executable with --suneiro-computer-mcp
-   # Chrome is the default driver. For the native helper instead:
-   # export SUNEIRO_COMPUTER_HELPER="$PWD/target/debug/suneiro-computer-helper"
-   # export SUNEIRO_COMPUTER_APP=com.apple.TextEdit
-   pnpm dev
-   ```
-
-   `SUNEIRO_COMPUTER_SOCKET` overrides the Chrome socket path (use it only if your shell's `TMPDIR` differs from Chrome's and the agent reports no shared tab at the expected path) and `SUNEIRO_COMPUTER_RUNTIME_DIR` its base directory (tests only). Only the matching session gets the `suneiro-computer` server, on its next ACP connect. The server starts without a driver and connects on the first tool call.
-
-5. Ask the agent to observe, then act. Approve each request in the popup (badge `WAIT`) or the native alert.
-
-Disable by quitting and relaunching without the variables. Uninstall by removing the extension and the host manifest above.
-
-Standalone use (any MCP client): `suneiro-computer --chrome`, `--chrome-socket /abs/chrome.sock`, or `--native-helper /abs/helper --app <bundle id>`; `--native-host` (or a `chrome-extension://` first argument) runs the Chrome host. The desktop executable accepts the same after `--suneiro-computer-mcp`.
-
-## Tests
-
-No browser, Accessibility grant or model call is needed; CI runs these in `.github/workflows/computer-use.yml`.
+## Development
 
 ```sh
 cargo test -p suneiro-core --lib computer_use
-cargo test -p suneiro-core --test computer_use
+cargo test -p suneiro-core --test computer_use        # real host and MCP processes, scripted agent and extension
 (cd extensions/chrome && node --test *.test.mjs)
-swiftc -warnings-as-errors native/computer-use/main.swift -o /tmp/sncu && /tmp/sncu --self-test
-```
 
-The Rust tests cover grant binding, the JSON-RPC surface (cancellation, malformed frames), the driver contract and the real native-host socket path with a fake extension; the extension tests cover origin/action policy, DOM snapshots, previews, approval expiry and revocation; the Swift self-test covers sanitising, the blocklist, geometry comparison and frame limits.
-
-### Real Chrome and real agents
-
-Not in CI: both need a desktop session. They start branded Chrome with a throwaway profile, load the extension unpacked and press its real toolbar button; your own Chrome profile is never touched.
-
-```sh
-cargo build -p suneiro-core --bin suneiro-computer --example computer_smoke
+# Real Chrome with a throwaway profile; needs a desktop session.
+cargo build -p suneiro-core --example computer_smoke
 node --test scripts/computer-smoke/check.mjs                        # no model, no cost
-node scripts/computer-smoke/run.mjs codex gpt-6-luna --out /tmp/cu  # billed to the agent's own login; pick a cheap model
+node scripts/computer-smoke/run.mjs codex gpt-6-luna --out /tmp/cu  # a real agent on its own login; pick a cheap model
 ```
 
-`check.mjs` drives the shipped extension through the real native host and MCP server: approvals, Stop and agent exit during an approval, expiry, a page that changes during an approval, navigation, forms, menus. `run.mjs` gives a real agent a small task app with a seeded counter bug; the script answers the approvals.
+To use it by hand: `pnpm dev`, then load `extensions/chrome` in `chrome://extensions` (Developer mode, Load unpacked). The `key` in its manifest fixes the id that `EXTENSION_IDS` allows.
 
-Results, 22–23 December 2026, macOS:
+Real agents, 23 December 2026, through the app core, on a small task app with a seeded counter bug (4 approvals). The task text told them to use only these tools:
 
-| Agent | Model | Found and used the tools | Test task (4 approvals, seeded bug) | Deny / Stop during an approval |
-| --- | --- | --- | --- | --- |
-| Claude Code 2.1.356 | Haiku | Yes | Done, bug found (1 run, before the last extension fixes) | Nothing ran, agent stopped |
-| Codex | `gpt-6-luna` | Yes | Done, bug found (3 of 3) | Nothing ran, agent stopped |
-| OpenCode | `deepseek-v4.1-flash-free` | Yes | Done, bug found (3 of 3) | Nothing ran, agent stopped |
+| Agent | Model | Task | Stop during an approval |
+| --- | --- | --- | --- |
+| Claude Code 2.1.356 | Haiku | not repeated since the switch exists: the CLI was signed out. On 22 December, before it: done, bug found (1 of 1) | nothing ran (22 December) |
+| Codex 0.167.0 | `gpt-6-luna` | done, bug found (3 of 3) | nothing ran, agent said so |
+| OpenCode 1.19.4 | `deepseek-v4.1-flash-free` | done, bug found (3 of 3) | nothing ran, agent said so |
 
-Agents cannot see images, layout or colour, and cannot reach frames, passwords, file pickers, drag and drop, hover-only controls or keys other than Enter and Escape. The native macOS helper has not been run against real apps.
+### The macOS helper
 
-## Before any public release
-
-- Desktop consent UI: per-chat enable/revoke/status instead of environment variables and SQLite lookups.
-- Signed, separately bundled helper with its own TCC identity; Chrome Web Store listing and in-app host registration.
-- Human smoke of the macOS helper on real apps (the Chrome path and tool discovery are covered above).
-- Optional screenshots/coordinates with explicit Screen Recording consent; Linux and Windows drivers.
+`native/computer-use/main.swift` drives one Mac app through Accessibility. It is not in the app: the driver is only compiled with `--features native-helper`, and it has never been run on real apps. macOS gives the Accessibility right to the app that starts the helper, so granting it to Suneiro or a terminal would let any agent's shell drive every app. It needs its own signed app first.
