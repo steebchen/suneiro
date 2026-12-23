@@ -14,6 +14,12 @@ test('strict actions exclude arbitrary execution and malformed/oversized input',
   // The limit counts characters like the MCP schema and Rust, not UTF-8 bytes.
   assert.equal(validateAction({ action: 'fill', snapshot: 's', element: '1', text: 'é'.repeat(8192) }).text.length, 8192);
 });
+test('select and press take exactly their own fields', () => {
+  assert.equal(validateAction({ action: 'press', snapshot: 's', element: '1', key: 'Enter' }).key, 'Enter');
+  assert.throws(() => validateAction({ action: 'press', snapshot: 's', element: '1', key: 'F5' }), /Enter and Escape/);
+  assert.throws(() => validateAction({ action: 'select', snapshot: 's', element: '1' }), /Invalid action/);
+  assert.equal(preview({ action: 'select', option: 'Large' }, {}, 'https://example.com').option, 'Large');
+});
 test('preview text is sanitized, truncated and keeps page fields separate', () => {
   assert.equal(clean('a\u202eb\nc\u0000d'), 'a b c d');
   assert.equal(clean('x'.repeat(500), 10), 'x'.repeat(10) + '…');

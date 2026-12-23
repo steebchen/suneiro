@@ -6,9 +6,12 @@
 // {error, recoverable} instead of throwing: injection errors do not reliably reach the worker.
 export function driveDocument(method, params, scope, origin) {
   const LIMIT = 400;
+  const TEXT_MAX = 500;
   const KEY = '__suneiroComputerMvp';
-  const SELECTOR = 'button,a[href],input,textarea,select,[role],[contenteditable="true"],h1,h2,h3,p,label';
-  const CLICKABLE = 'button,a[href],input[type="button" i],input[type="submit" i],input[type="reset" i],input[type="checkbox" i],input[type="radio" i],[role="button"],[role="checkbox"],[role="radio"],[role="switch"],[role="tab"],[role="menuitem"],[role="option"]';
+  const CLICKABLE = 'button,a[href],summary,[onclick],[tabindex="0"],input[type="button" i],input[type="submit" i],input[type="reset" i],input[type="checkbox" i],input[type="radio" i],[role="button"],[role="checkbox"],[role="radio"],[role="switch"],[role="tab"],[role="menuitem"],[role="option"]';
+  // Reported with a handle, and their text covers everything inside them.
+  const WIDGET = CLICKABLE + ',input,textarea,select,[contenteditable="true"],[role="textbox"],[role="combobox"],[role="heading"],h1,h2,h3,h4,h5,h6,p,label';
+  const KEYS = { Enter: 13, Escape: 27 };
   const TEXT_TYPES = ['text', 'search', 'email', 'url', 'tel', 'number'];
   // Only the main frame is ever injected, so these all mean "this tab".
   const SELF_TARGETS = ['', '_self', '_top', '_parent'];
@@ -32,6 +35,8 @@ export function driveDocument(method, params, scope, origin) {
     return chars.length > max ? chars.slice(0, max).join('') + '…' : chars.join('');
   };
   const absolute = value => { try { return new URL(value, read(document, Node.prototype, 'baseURI')).href; } catch { return 'invalid:'; } };
+  const parentOf = el => read(el, Node.prototype, 'parentElement');
+  const hasOwnText = el => [...read(el, Node.prototype, 'childNodes')].some(node => node.nodeType === 3 && node.data.trim());
   const httpSameOrigin = value => { const url = new URL(value); return ['http:', 'https:'].includes(url.protocol) && url.origin === origin; };
   const typeOf = el => String(el.type ?? '').toLowerCase();
   const visible = el => {
@@ -41,7 +46,7 @@ export function driveDocument(method, params, scope, origin) {
     const style = getComputedStyle(el);
     return style.display !== 'none' && style.visibility === 'visible' && !(Number(style.opacity) < 0.1);
   };
-  const editable = el => ['input', 'textarea'].includes(tag(el));
+  const editable = el => ['input', 'textarea', 'select'].includes(tag(el));
   const secure = el => {
     if (tag(el) === 'input' && typeOf(el) === 'password') return true;
     const hint = [typeOf(el), attr(el, 'name'), attr(el, 'id'), attr(el, 'autocomplete'), attr(el, 'aria-label'), attr(el, 'placeholder'), editable(el) ? el.labels?.[0]?.innerText : ''];
@@ -76,7 +81,34 @@ export function driveDocument(method, params, scope, origin) {
       submits: Boolean(submitter),
     };
   };
-  const describe = el => {
+  // Enter in a text field submits its form the way the browser does: through the first submit button.
+  const implicitSubmit = el => {
+    const form = tag(el) === 'input' ? el.form : null;
+    if (!form) return null;
+    const submitter = [...invoke(form, E, 'querySelectorAll', 'button,input')].find(item => submitterOf(item) === item) ?? null;
+    return { form, submitter };
+  };
+  const optionsOf = el => [...el.options].map(option => clean(option.label || option.text, 80));
+  // Text fields say whether they hold text, and repeat it only while it is exactly what the agent
+  // typed there; anything the user or the page put in stays private (see the internal fingerprint).
+  const contentOf = (el, typed) => {
+    if (tag(el) !== 'textarea' && !(tag(el) === 'input' && TEXT_TYPES.includes(typeOf(el)))) return {};
+    const value = String(el.value ?? '');
+    if (value && typed.get(el) === value) return { filled: true, typed: clean(value, 200) };
+    return { filled: value !== '' };
+  };
+  const stateOf = el => {
+    const out = {};
+    if (el.disabled) out.disabled = true;
+    if (tag(el) === 'input' && ['checkbox', 'radio'].includes(typeOf(el))) out.checked = Boolean(el.checked);
+    for (const key of ['checked', 'expanded', 'selected', 'pressed', 'invalid']) {
+      const value = attr(el, 'aria-' + key);
+      if (value === 'true' || value === 'false') out[key] = value === 'true';
+    }
+    if (tag(el) === 'select') { out.options = optionsOf(el).slice(0, 50); out.selected = optionsOf(el)[el.selectedIndex] ?? ''; }
+    return out;
+  };
+  const describe = (el, action) => {
     const t = tag(el);
     const info = { tag: t, role: attr(el, 'role') || '', type: ['input', 'button'].includes(t) ? typeOf(el) : '', name: attr(el, 'name') || '', text: clean(ownText(el), 160), ariaLabel: clean(attr(el, 'aria-label')), title: clean(attr(el, 'title')), label: clean(editable(el) ? el.labels?.[0]?.innerText : ''), placeholder: clean(attr(el, 'placeholder')) };
     const link = near(el, 'a[href],area[href]');
@@ -88,43 +120,112 @@ export function driveDocument(method, params, scope, origin) {
     const submitter = submitterOf(el);
     const form = submitter ? submitter.form : editable(el) ? el.form : null;
     if (form) info.form = formOf(form, submitter);
+    if (action?.action === 'press' && action.key === 'Enter') {
+      const implicit = implicitSubmit(el);
+      if (implicit) info.form = { ...formOf(implicit.form, implicit.submitter), submits: true };
+    }
     return info;
+  };
+  // Never leaves the page: also covers the field's current value, so typing by the user counts.
+  const fingerprint = el => JSON.stringify([describe(el), name(el), stateOf(el), editable(el) ? String(el.value ?? '') : '']);
+  const allowSubmit = info => {
+    if (!info.form?.submits) return;
+    if (!SELF_TARGETS.includes(String(info.form.target).toLowerCase())) fail('Form submission would open another window or tab');
+    if (info.form.method !== 'dialog' && !httpSameOrigin(info.form.action)) fail('Form submits to another origin');
   };
   const allowClick = (el, info) => {
     if (near(el, 'label')) fail('Clicking labels is not supported (a label activates its control)');
     if (is(el, 'input[type="file" i]') || info.download) fail('File transfer is not supported');
     if (!is(el, CLICKABLE)) fail('Element does not support click');
     if (info.href !== undefined && (!httpSameOrigin(info.href) || !SELF_TARGETS.includes(String(info.target).toLowerCase()))) fail('Link leaves the granted tab or origin');
-    if (info.form?.submits) {
-      if (!SELF_TARGETS.includes(String(info.form.target).toLowerCase())) fail('Form submission would open another window or tab');
-      if (info.form.method !== 'dialog' && !httpSameOrigin(info.form.action)) fail('Form submits to another origin');
-    }
+    allowSubmit(info);
   };
   const allowFill = el => {
-    if (!editable(el) || el.readOnly || (tag(el) === 'input' && !TEXT_TYPES.includes(typeOf(el)))) fail('Only ordinary text inputs can be filled');
+    if (!['input', 'textarea'].includes(tag(el)) || el.readOnly || (tag(el) === 'input' && !TEXT_TYPES.includes(typeOf(el)))) fail('Only ordinary text inputs can be filled');
   };
+  const allowPress = (el, info) => {
+    if (!editable(el) && !is(el, CLICKABLE)) fail('Element does not take keys');
+    if (typeOf(el) === 'file') fail('File transfer is not supported');
+    allowSubmit(info);
+  };
+  // What the page currently shows, in document order: controls with handles, and any other visible
+  // text without one. Long pages are cut to what is on screen, so scrolling reveals the rest.
+  function survey() {
+    const covered = new WeakSet();
+    let found = [];
+    for (const el of invoke(document, D, 'querySelectorAll', '*')) {
+      if (tag(el) === 'form') continue;
+      const parent = parentOf(el);
+      const inside = Boolean(parent && covered.has(parent));
+      if (inside) covered.add(el);
+      const widget = is(el, WIDGET);
+      const role = attr(el, 'role');
+      if (!widget && !(role && attr(el, 'aria-label')) && (inside || !hasOwnText(el))) continue;
+      if (!visible(el) || secure(el)) { if (widget) covered.add(el); continue; }
+      if (widget) { covered.add(el); found.push({ el, handle: true, role: role || tag(el), name: name(el) }); continue; }
+      if (role && attr(el, 'aria-label')) found.push({ el, role, name: clean(attr(el, 'aria-label')) });
+      if (inside || !hasOwnText(el)) continue;
+      const whole = !invoke(el, E, 'querySelector', WIDGET);
+      if (whole) covered.add(el);
+      const text = whole ? el.innerText : [...read(el, Node.prototype, 'childNodes')].filter(node => node.nodeType === 3).map(node => node.data).join(' ');
+      if (clean(text)) found.push({ el, role: 'text', name: clean(text, TEXT_MAX) });
+    }
+    const truncated = found.length > LIMIT;
+    if (truncated) {
+      const onScreen = found.filter(({ el }) => { const rect = el.getBoundingClientRect(); return !(rect.bottom <= 0 || rect.top >= innerHeight); });
+      found = (onScreen.length ? onScreen : found).slice(0, LIMIT);
+    }
+    return { found, truncated };
+  }
   function observe(state) {
     state.observer.takeRecords();
     state.dirty = false;
     state.snapshot = crypto.randomUUID();
     state.nodes.clear();
-    const elements = [];
-    let truncated = false;
-    for (const el of invoke(document, D, 'querySelectorAll', SELECTOR)) {
-      if (tag(el) === 'form' || !visible(el) || secure(el)) continue;
-      if (elements.length >= LIMIT) { truncated = true; break; }
-      const id = String(elements.length + 1);
-      state.nodes.set(id, { element: el, fingerprint: JSON.stringify(describe(el)) });
-      elements.push({ element: id, role: attr(el, 'role') || tag(el), name: name(el), disabled: Boolean(el.disabled) });
+    const { found, truncated } = survey();
+    state.seen = found.map(({ el, name }) => ({ el, name, print: fingerprint(el) }));
+    const elements = found.map(({ el, handle, role, name }, index) => {
+      if (!handle) return { role, name };
+      const id = String(index + 1);
+      state.nodes.set(id, { element: el, fingerprint: state.seen[index].print });
+      return { element: id, role, name, ...stateOf(el), ...contentOf(el, state.typed) };
+    });
+    return { snapshot: state.snapshot, origin, path: clean(location.pathname, 300), title: clean(read(document, D, 'title'), 200), elements, truncated };
+  }
+  // A mutation only matters if it changed what was observed: same nodes, same text, same targets.
+  function changed(state) {
+    const { found } = survey();
+    return found.length !== state.seen.length || found.some(({ el, name }, index) => el !== state.seen[index].el || name !== state.seen[index].name || fingerprint(el) !== state.seen[index].print);
+  }
+  // Menus and other widgets open on pointer or mouse events, not on click.
+  function press(el) {
+    const rect = el.getBoundingClientRect();
+    const at = { bubbles: true, cancelable: true, composed: true, view: globalThis, button: 0, clientX: rect.left + rect.width / 2, clientY: rect.top + rect.height / 2 };
+    const pointer = { ...at, pointerId: 1, pointerType: 'mouse', isPrimary: true };
+    el.dispatchEvent(new PointerEvent('pointerdown', { ...pointer, buttons: 1 }));
+    if (el.dispatchEvent(new MouseEvent('mousedown', { ...at, buttons: 1 }))) el.focus?.({ preventScroll: true });
+    el.dispatchEvent(new PointerEvent('pointerup', pointer));
+    el.dispatchEvent(new MouseEvent('mouseup', at));
+    if (el.isConnected) el.click();
+  }
+  function key(el, value) {
+    el.focus?.({ preventScroll: true });
+    const init = { key: value, code: value, keyCode: KEYS[value], which: KEYS[value], bubbles: true, cancelable: true, composed: true };
+    const implicit = value === 'Enter' ? implicitSubmit(el) : null;
+    const proceed = el.dispatchEvent(new KeyboardEvent('keydown', init));
+    if (proceed && el.isConnected && value === 'Enter') {
+      if (implicit?.submitter) implicit.submitter.click();
+      else if (implicit) invoke(implicit.form, HTMLFormElement.prototype, 'requestSubmit');
+      else if (!editable(el)) el.click();
     }
-    return { snapshot: state.snapshot, origin, title: clean(read(document, D, 'title'), 200), elements, truncated };
+    el.dispatchEvent(new KeyboardEvent('keyup', init));
   }
   function run() {
     if (location.origin !== origin) fail('Origin changed; share this tab again', false);
     let state = Object.getOwnPropertyDescriptor(globalThis, KEY)?.value;
     if (!state || state.scope !== scope) {
       state?.observer?.disconnect();
-      const fresh = { scope, snapshot: null, nodes: new Map(), dirty: false };
+      const fresh = { scope, snapshot: null, nodes: new Map(), seen: [], typed: new WeakMap(), dirty: false };
       fresh.observer = new MutationObserver(() => { fresh.dirty = true; });
       fresh.observer.observe(read(document, D, 'documentElement'), { subtree: true, childList: true, attributes: true, characterData: true });
       Object.defineProperty(globalThis, KEY, { value: fresh, configurable: true, writable: true });
@@ -133,8 +234,10 @@ export function driveDocument(method, params, scope, origin) {
     if (method === 'ping') return { ready: true };
     if (method === 'observe') return observe(state);
     if (method !== 'check' && method !== 'act') fail('Unknown DOM operation', false);
+    if (!state.snapshot || params.snapshot !== state.snapshot) fail('Stale snapshot; observe again');
     if (state.observer.takeRecords().length) state.dirty = true;
-    if (!state.snapshot || params.snapshot !== state.snapshot || state.dirty) fail('Stale snapshot; observe again');
+    if (state.dirty && changed(state)) fail('The page changed since it was observed; observe again');
+    state.dirty = false;
     const entry = state.nodes.get(params.element);
     if (method === 'act') { state.snapshot = null; state.nodes.clear(); }
     if (params.action === 'scroll') {
@@ -146,15 +249,26 @@ export function driveDocument(method, params, scope, origin) {
     if (!el) fail('Unknown element; observe again');
     if (!el.isConnected || !visible(el) || el.disabled) fail('Element changed or hidden; observe again');
     if (secure(el)) fail('Element is protected; observe again');
-    const info = describe(el);
-    if (JSON.stringify(info) !== entry.fingerprint) fail('Element changed since observation; observe again');
+    if (fingerprint(el) !== entry.fingerprint) fail('Element changed since observation; observe again');
+    const info = describe(el, params);
     if (params.action === 'click') allowClick(el, info);
     else if (params.action === 'fill') allowFill(el);
-    else fail('Unsupported action');
+    else if (params.action === 'press') allowPress(el, info);
+    else if (params.action === 'select') {
+      if (tag(el) !== 'select' || el.multiple) fail('Only single-choice select fields can be set');
+      if (!optionsOf(el).includes(params.option)) fail('No such option; use one of the listed options');
+    } else fail('Unsupported action');
     if (method === 'check') return { element: info };
-    if (params.action === 'click') el.click();
-    else {
+    el.scrollIntoView?.({ block: 'nearest', behavior: 'instant' });
+    if (params.action === 'click') press(el);
+    else if (params.action === 'press') key(el, params.key);
+    else if (params.action === 'select') {
+      member(HTMLSelectElement.prototype, 'selectedIndex').set.call(el, optionsOf(el).indexOf(params.option));
+      el.dispatchEvent(new Event('input', { bubbles: true }));
+      el.dispatchEvent(new Event('change', { bubbles: true }));
+    } else {
       member(tag(el) === 'textarea' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype, 'value').set.call(el, params.text);
+      state.typed.set(el, params.text);
       el.dispatchEvent(new Event('input', { bubbles: true }));
       el.dispatchEvent(new Event('change', { bubbles: true }));
     }

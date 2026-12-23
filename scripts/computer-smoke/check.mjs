@@ -1,0 +1,199 @@
+#!/usr/bin/env node
+// Real Chrome, real extension, real native host and MCP server; no model, no login, no cost.
+//   cargo build -p suneiro-core --bin suneiro-computer && node --test scripts/computer-smoke/check.mjs
+// Needs a desktop session: Chrome opens a window with a throwaway profile.
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { createServer } from 'node:http';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { createInterface } from 'node:readline';
+import { after, before, test } from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { launch, sleep, until } from './chrome.mjs';
+
+const here = fileURLToPath(new URL('.', import.meta.url));
+const root = resolve(here, '../..');
+const binary = process.env.SUNEIRO_COMPUTER_BINARY || join(root, 'target/debug/suneiro-computer');
+const runtime = mkdtempSync(join(tmpdir(), 'scu'));
+const env = { SUNEIRO_COMPUTER_RUNTIME_DIR: runtime };
+const pages = {
+  '/tasks': readFileSync(join(here, 'fixture.html'), 'utf8'),
+  '/one': '<title>One</title><h1>Page one</h1><a href="/two">Next page</a><a href="OTHER">Elsewhere</a>',
+  '/two': '<title>Two</title><h1>Page two</h1><p>You arrived</p>',
+  '/form': '<title>Form</title><form action="/two"><input aria-label="Search" name="q"><select aria-label="Size"><option>Small</option><option>Large</option></select><button>Go</button></form><form action="OTHER"><input aria-label="Leaves" name="q"><button>Send away</button></form><input type="password" aria-label="Password">',
+  '/live': '<title>Live</title><button onclick="document.title=\'clicked\'">Pay 1 euro</button><i id="spin"></i><script>setInterval(() => { spin.style.opacity = Math.random(); }, 50)</script>',
+  '/menu': '<title>Menu</title><button id="b">Options</button><div id="m"></div><script>b.addEventListener("pointerdown", () => { m.innerHTML = "<div role=menuitem>Archive</div>"; })</script>',
+};
+let chrome, server, other, origin;
+const mcps = new Set();
+const listen = handler => new Promise(done => { const it = createServer(handler).listen(0, '127.0.0.1', () => done(it)); });
+
+function connect() {
+  const child = spawn(binary, ['--chrome'], { env: { ...process.env, ...env }, stdio: ['pipe', 'pipe', 'inherit'] });
+  const waiting = new Map();
+  let next = 0;
+  createInterface({ input: child.stdout }).on('line', line => { const message = JSON.parse(line); waiting.get(message.id)?.(message); });
+  const rpc = (method, params) => new Promise(done => { const id = ++next; waiting.set(id, done); child.stdin.write(JSON.stringify({ jsonrpc: '2.0', id, method, params }) + '\n'); });
+  const call = async (name, args = {}) => {
+    const { result } = await rpc('tools/call', { name: 'suneiro_computer_' + name, arguments: args });
+    const text = result.content[0].text;
+    return result.isError ? { error: text } : JSON.parse(text);
+  };
+  const mcp = { call, close: () => { child.stdin.end(); child.kill(); mcps.delete(mcp); } };
+  mcps.add(mcp);
+  return mcp;
+}
+/** Opens `path`, shares it through the real toolbar button and popup, and connects an agent. */
+async function share(path) {
+  for (const mcp of mcps) mcp.close();
+  await chrome.closePopup();
+  const page = await chrome.open(origin + path);
+  const popup = await chrome.popup(origin + path);
+  await popup.click('#start');
+  await until(async () => (await popup.text()).includes('waiting for agent'), 'the share');
+  return { page, popup, mcp: connect() };
+}
+const handle = (observation, name) => { const found = observation.elements?.find(item => item.name === name && item.element); assert.ok(found, name + ' in ' + JSON.stringify(observation)); return found.element; };
+const waiting = async popup => { let live = popup; await until(async () => { try { return await live.evaluate('!document.querySelector("#review").hidden && !document.querySelector("#approve").disabled'); } catch { const target = await chrome.findPopup(); if (target) live = await chrome.popup(origin); return false; } }, 'the approval'); return live; };
+const withdrawn = () => until(async () => { try { return await (await chrome.popup(origin)).evaluate('document.querySelector("#review").hidden'); } catch { return false; } }, 'the approval to go');
+async function act({ mcp, popup }, args, answer = '#approve') {
+  const result = mcp.call('act', args);
+  const live = await Promise.race([waiting(popup), result.then(() => null)]);
+  if (!live) return { ...await result, asked: null };
+  const asked = await live.evaluate('document.querySelector("#review").innerText');
+  await live.click(answer);
+  return { ...await result, asked };
+}
+
+before(async () => {
+  other = await listen((_, response) => response.end('other'));
+  const elsewhere = 'http://127.0.0.1:' + other.address().port + '/';
+  server = await listen((request, response) => { response.setHeader('content-type', 'text/html'); response.end((pages[new URL(request.url, 'http://x').pathname] ?? '').replaceAll('OTHER', elsewhere)); });
+  origin = 'http://127.0.0.1:' + server.address().port;
+  chrome = await launch({ extension: process.env.EXTENSION || join(root, 'extensions/chrome'), binary, env });
+});
+after(async () => { for (const mcp of mcps) mcp.close(); await chrome?.close(); server?.close(); other?.close(); rmSync(runtime, { recursive: true, force: true }); });
+
+test('a task app can be driven and read, one approval per action', async () => {
+  const share1 = await share('/tasks');
+  const { mcp, page } = share1;
+  let seen = await mcp.call('observe');
+  assert.ok(seen.elements.some(item => item.name === 'Write release notes'), JSON.stringify(seen));
+  assert.ok(seen.elements.some(item => item.name === '1 tasks, 0 completed'), JSON.stringify(seen));
+  const filled = await act(share1, { action: 'fill', snapshot: seen.snapshot, element: handle(seen, 'New task'), text: 'Buy milk' });
+  assert.equal(filled.performed, true, JSON.stringify(filled));
+  assert.match(filled.asked, /Buy milk/);
+  seen = await mcp.call('observe');
+  // Without this an agent cannot tell that typing worked (Codex gave up on it).
+  assert.equal(seen.elements.find(item => item.name === 'New task').typed, 'Buy milk');
+  await page.evaluate('title.value = "private words"');
+  seen = await mcp.call('observe');
+  assert.equal(seen.elements.find(item => item.name === 'New task').filled, true);
+  assert.doesNotMatch(JSON.stringify(seen), /private words/);
+  await page.evaluate('title.value = "Buy milk"');
+  seen = await mcp.call('observe');
+  assert.equal((await act(share1, { action: 'press', snapshot: seen.snapshot, element: handle(seen, 'New task'), key: 'Enter' })).performed, true);
+  seen = await mcp.call('observe');
+  assert.equal((await act(share1, { action: 'click', snapshot: seen.snapshot, element: handle(seen, 'Complete Buy milk') })).performed, true);
+  assert.match(await page.text(), /2 tasks, 1 completed/);
+});
+
+test('the approval opens by itself when the popup is closed', async () => {
+  const shared = await share('/live');
+  const seen = await shared.mcp.call('observe');
+  await chrome.closePopup();
+  const result = shared.mcp.call('act', { action: 'click', snapshot: seen.snapshot, element: handle(seen, 'Pay 1 euro') });
+  await until(chrome.findPopup, 'the approval popup');
+  await (await waiting(await chrome.popup(origin))).click('#approve');
+  assert.equal((await result).performed, true);
+});
+
+test('an unanswered approval expires on time, nothing runs, and the share survives', async () => {
+  const shared = await share('/live');
+  const seen = await shared.mcp.call('observe');
+  const start = Date.now();
+  const result = await shared.mcp.call('act', { action: 'click', snapshot: seen.snapshot, element: handle(seen, 'Pay 1 euro') });
+  assert.match(result.error, /Nobody approved/);
+  const took = Date.now() - start;
+  assert.ok(took >= 44000 && took < 55000, 'expired after ' + took + 'ms');
+  assert.equal(await shared.page.evaluate('document.title'), 'Live');
+  assert.equal((await shared.mcp.call('observe')).title, 'Live');
+});
+
+test('nothing happens before approval, and Stop during an approval prevents it', async () => {
+  const shared = await share('/live');
+  const seen = await shared.mcp.call('observe');
+  const result = shared.mcp.call('act', { action: 'click', snapshot: seen.snapshot, element: handle(seen, 'Pay 1 euro') });
+  const popup = await waiting(shared.popup);
+  await popup.click('#stop');
+  assert.match((await result).error, /Stopped by user/);
+  await sleep(300);
+  assert.equal(await shared.page.evaluate('document.title'), 'Live');
+  assert.match((await shared.mcp.call('observe')).error, /share/);
+});
+
+test('the agent side going away during an approval prevents the action', async () => {
+  const shared = await share('/live');
+  const seen = await shared.mcp.call('observe');
+  void shared.mcp.call('act', { action: 'click', snapshot: seen.snapshot, element: handle(seen, 'Pay 1 euro') });
+  await waiting(shared.popup);
+  shared.mcp.close();
+  await withdrawn();
+  assert.equal(await shared.page.evaluate('document.title'), 'Live');
+});
+
+test('a page that changes during the approval withdraws it; cosmetic changes do not', async () => {
+  const shared = await share('/live');
+  const seen = await shared.mcp.call('observe');
+  const result = shared.mcp.call('act', { action: 'click', snapshot: seen.snapshot, element: handle(seen, 'Pay 1 euro') });
+  await waiting(shared.popup);
+  await shared.page.evaluate('document.querySelector("button").textContent = "Pay 1000 euro"');
+  assert.match((await result).error, /changed/);
+  await withdrawn();
+  assert.equal(await shared.page.evaluate('document.title'), 'Live');
+  const again = await shared.mcp.call('observe');
+  assert.equal((await act(shared, { action: 'click', snapshot: again.snapshot, element: handle(again, 'Pay 1000 euro') })).performed, true);
+  assert.equal(await shared.page.evaluate('document.title'), 'clicked');
+});
+
+test('the grant survives a same-origin page load and ends on another origin', async () => {
+  const shared = await share('/one');
+  let seen = await shared.mcp.call('observe');
+  const refused = await act(shared, { action: 'click', snapshot: seen.snapshot, element: handle(seen, 'Elsewhere') });
+  assert.equal(refused.asked, null);
+  assert.match(refused.error, /leaves/);
+  const clicked = await act(shared, { action: 'click', snapshot: seen.snapshot, element: handle(seen, 'Next page') });
+  assert.ok(clicked.performed || /outcome is unknown/.test(clicked.error), JSON.stringify(clicked));
+  seen = await shared.mcp.call('observe');
+  assert.equal(seen.path, '/two', JSON.stringify(seen));
+  assert.ok(seen.elements.some(item => item.name === 'You arrived'));
+  await shared.page.send('Page.navigate', { url: 'http://127.0.0.1:' + other.address().port + '/' });
+  await sleep(500);
+  assert.match((await shared.mcp.call('observe')).error, /share/);
+});
+
+test('forms: Enter submits, options can be chosen, other origins and passwords are off limits', async () => {
+  const shared = await share('/form');
+  let seen = await shared.mcp.call('observe');
+  assert.ok(!seen.elements.some(item => item.name === 'Password'));
+  for (const args of [{ action: 'click', element: handle(seen, 'Send away') }, { action: 'press', key: 'Enter', element: handle(seen, 'Leaves') }]) {
+    const refused = await act(shared, { snapshot: seen.snapshot, ...args });
+    assert.equal(refused.asked, null);
+    assert.match(refused.error, /another origin/);
+  }
+  assert.equal((await act(shared, { action: 'select', snapshot: seen.snapshot, element: handle(seen, 'Size'), option: 'Large' })).performed, true);
+  seen = await shared.mcp.call('observe');
+  assert.equal(seen.elements.find(item => item.name === 'Size').selected, 'Large');
+  const sent = await act(shared, { action: 'press', snapshot: seen.snapshot, element: handle(seen, 'Search'), key: 'Enter' });
+  assert.match(sent.asked, /Submits form to\s+GET http/);
+  assert.equal((await shared.mcp.call('observe')).path, '/two');
+});
+
+test('menus that open on pointer events work', async () => {
+  const shared = await share('/menu');
+  const seen = await shared.mcp.call('observe');
+  assert.equal((await act(shared, { action: 'click', snapshot: seen.snapshot, element: handle(seen, 'Options') })).performed, true);
+  handle(await shared.mcp.call('observe'), 'Archive');
+});

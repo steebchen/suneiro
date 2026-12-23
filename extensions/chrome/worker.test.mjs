@@ -134,38 +134,103 @@ test('Stop during approval revokes access without executing', async t => {
   await settle();
   assert.equal(f.actions(), 0);
   assert.equal(f.disconnected(), true);
-  assert.equal(f.posted.length, replies);
+  // The agent hears once why, and the action can no longer be approved.
+  assert.deepEqual(f.posted.slice(replies), [{ error: 'Stopped by user; no action executed', recoverable: false }]);
   assert.match((await f.popup('approve', { id: pending.id })).error, /expired/);
 });
-test('navigation revokes a pending grant and requires a new human share', async t => {
+test('a same-origin page load withdraws the approval and the handles but keeps the grant', async t => {
   const f = await shared(t);
-  await awaitingApproval(f);
+  const { reply, pending } = await awaitingApproval(f);
   f.chrome.tabs.onUpdated.fire(1, { status: 'loading' });
-  await settle();
+  assert.deepEqual(await reply, { error: 'The page changed; observe again', recoverable: true });
+  assert.match((await f.popup('approve', { id: pending.id })).error, /expired/);
   assert.equal(f.actions(), 0);
-  assert.equal(f.disconnected(), true);
-  const status = await f.status();
-  assert.deepEqual([status.origin, status.pending], [undefined, null]);
-  assert.match(status.notice, /Navigation/);
+  assert.equal(f.disconnected(), false);
+  assert.deepEqual(await click(f), { error: 'Observe before acting', recoverable: true });
+  f.page.documentId = 'doc-2';
+  f.chrome.tabs.onUpdated.fire(1, { status: 'complete' });
+  assert.equal((await f.send({ method: 'observe', params: {} })).result.snapshot, 's');
+  assert.deepEqual(f.targets.at(-1), { tabId: 1 });
+});
+test('the approval opens by itself under the toolbar button', async t => {
+  const f = await shared(t);
+  let popups = 0;
+  f.chrome.action.openPopup = async () => { popups++; };
+  f.chrome.windows = { create: async () => assert.fail('no window needed') };
+  void click(f);
+  await settle();
+  f.tick(700);
+  await settle();
+  assert.equal(popups, 1);
+  await f.popup('status');
+  f.tick(1200);
+  await settle();
+});
+test('with Chrome in the background the approval gets its own window, which closes with it', async t => {
+  const f = await shared(t);
+  const opened = [], removed = [];
+  f.chrome.action.openPopup = async () => { throw new Error('Could not find an active browser window.'); };
+  f.chrome.windows = { create: async options => { opened.push(options.url); return { id: 7 }; }, remove: async id => { removed.push(id); } };
+  const reply = click(f);
+  await settle();
+  f.tick(700);
+  await settle();
+  assert.deepEqual([opened, removed], [[POPUP.url], []]);
+  const { pending } = await f.status();
+  await f.popup('approve', { id: pending.id });
+  await reply;
+  assert.deepEqual(removed, [7]);
+});
+test('a page that changes during the approval withdraws the question', async t => {
+  const f = await shared(t);
+  const { reply, pending } = await awaitingApproval(f);
+  f.page.check = { error: 'The page changed since it was observed; observe again', recoverable: true };
+  f.tick(500);
+  assert.deepEqual(await reply, { error: 'The page changed since it was observed; observe again', recoverable: true });
+  assert.equal((await f.status()).pending, null);
+  assert.match((await f.popup('approve', { id: pending.id })).error, /expired/);
+  assert.equal(f.actions(), 0);
+});
+test('an action whose page goes away is reported as sent once with an unknown outcome', async t => {
+  const f = await shared(t);
+  const { reply, pending } = await awaitingApproval(f);
+  const run = f.chrome.scripting.executeScript;
+  f.chrome.scripting.executeScript = async options => { if (options.args[0] === 'act') { await run(options); throw new Error('Frame was removed'); } return run(options); };
+  await f.popup('approve', { id: pending.id });
+  const { error, recoverable } = await reply;
+  assert.match(error, /unknown.*do not repeat/);
+  assert.equal(recoverable, true);
+  assert.equal(f.actions(), 1);
 });
 test('browser capabilities distinguish supported actions from consent policy', async t => {
   const f = await shared(t);
   const permissions = (await f.send({ method: 'permissions', params: {} })).result;
-  assert.deepEqual(permissions.actions, ['click', 'fill', 'scroll']);
+  assert.deepEqual(permissions.actions, ['click', 'fill', 'select', 'press', 'scroll']);
   assert.equal(permissions.screenshots, false);
   assert.match(permissions.approval, /human approval.*45s/);
 });
-test('approval expires after 45s, replies non-recoverably and revokes the grant', async t => {
+test('approval expires after 45s without executing; the share stays', async t => {
   const f = await shared(t);
-  const { reply } = await awaitingApproval(f);
+  const { reply, pending } = await awaitingApproval(f);
   f.tick(44999);
   await settle();
   assert.ok((await f.status()).pending);
   f.tick(1);
-  assert.deepEqual(await reply, { error: 'Approval expired after 45s; no action executed', recoverable: false });
+  assert.deepEqual(await reply, { error: 'Nobody approved within 45s; no action executed. Ask the user before trying again', recoverable: true });
+  assert.match((await f.popup('approve', { id: pending.id })).error, /expired/);
   assert.equal(f.actions(), 0);
-  assert.equal(f.disconnected(), true);
-  assert.equal((await f.status()).origin, undefined);
+  assert.equal((await f.status()).origin, ORIGIN);
+});
+test('an approval that arrives after the agent has given up executes nothing', async t => {
+  const f = await shared(t);
+  const { reply, pending } = await awaitingApproval(f);
+  const now = Date.now;
+  Date.now = () => now() + 50001;
+  try {
+    await f.popup('approve', { id: pending.id });
+    assert.match((await reply).error, /too late; no action executed/);
+  } finally { Date.now = now; }
+  assert.equal(f.actions(), 0);
 });
 test('denial replies non-recoverably and stops', async t => {
   const f = await shared(t);
@@ -197,11 +262,13 @@ test('origin change while awaiting approval blocks the approved action', async t
   assert.equal(f.actions(), 0);
   assert.equal(f.disconnected(), true);
 });
-test('a different document in the tab is non-recoverable', async t => {
+test('handles never carry over to a different document in the tab', async t => {
   const f = await shared(t);
   f.page.documentId = 'doc-2';
-  assert.deepEqual(await f.send({ method: 'observe', params: {} }), { error: 'Document changed; share the tab again', recoverable: false });
-  assert.equal(f.disconnected(), true);
+  assert.deepEqual(await click(f), { error: 'The page changed; observe again', recoverable: true });
+  assert.deepEqual(await click(f), { error: 'Observe before acting', recoverable: true });
+  assert.equal(f.actions(), 0);
+  assert.equal(f.disconnected(), false);
 });
 test('a concurrent second request is a protocol violation that stops everything', async t => {
   const f = await shared(t);
@@ -209,7 +276,7 @@ test('a concurrent second request is a protocol violation that stops everything'
   const before = f.posted.length;
   f.native.onMessage.fire({ method: 'observe', params: {} });
   await settle();
-  assert.deepEqual(f.posted.slice(before), [{ error: 'Another driver request is already in flight', recoverable: false }]);
+  assert.deepEqual(f.posted[before], { error: 'Another driver request is already in flight', recoverable: false });
   assert.equal(f.actions(), 0);
   assert.equal(f.disconnected(), true);
   assert.equal((await f.status()).pending, null);
@@ -246,9 +313,9 @@ test('popup commands from any other sender are ignored', async t => {
 for (const [name, fire, notice] of [
   ['closed', chrome => chrome.tabs.onRemoved.fire(1), /closed/],
   ['replaced (prerender/discard swap)', chrome => chrome.tabs.onReplaced.fire(2, 1), /replaced/],
-  ['discarded', chrome => chrome.tabs.onUpdated.fire(1, { discarded: true }), /Navigation/],
-  ['moved to another origin', chrome => chrome.tabs.onUpdated.fire(1, { url: 'https://evil.com/' }), /Origin/],
-  ['moved to about:blank', chrome => chrome.tabs.onUpdated.fire(1, { url: 'about:blank' }), /Origin/],
+  ['discarded', chrome => chrome.tabs.onUpdated.fire(1, { discarded: true }), /unloaded/],
+  ['moved to another origin', chrome => chrome.tabs.onUpdated.fire(1, { url: 'https://evil.com/' }), /left https:\/\/example.com/],
+  ['moved to about:blank', chrome => chrome.tabs.onUpdated.fire(1, { url: 'about:blank' }), /left/],
 ]) {
   test(`tab ${name} stops the grant`, async t => {
     const f = await shared(t);
@@ -261,8 +328,8 @@ test('same-origin URL change (SPA) keeps the grant but invalidates handles', asy
   const f = await shared(t);
   const { reply, pending } = await awaitingApproval(f);
   f.chrome.tabs.onUpdated.fire(1, { url: ORIGIN + '/other#x' });
-  await f.popup('approve', { id: pending.id });
-  assert.deepEqual(await reply, { error: 'The page changed while awaiting approval; observe again', recoverable: true });
+  assert.deepEqual(await reply, { error: 'The page changed; observe again', recoverable: true });
+  assert.match((await f.popup('approve', { id: pending.id })).error, /expired/);
   assert.equal(f.actions(), 0);
   assert.equal(f.disconnected(), false);
   assert.equal((await f.send({ method: 'observe', params: {} })).result.snapshot, 's');

@@ -48,10 +48,25 @@ pub enum Action {
         element: String,
         text: String,
     },
+    Select {
+        snapshot: String,
+        element: String,
+        option: String,
+    },
+    Press {
+        snapshot: String,
+        element: String,
+        key: Key,
+    },
     Scroll {
         snapshot: String,
         direction: Direction,
     },
+}
+#[derive(Debug, Deserialize, Serialize)]
+pub enum Key {
+    Enter,
+    Escape,
 }
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -360,10 +375,12 @@ pub fn tools() -> Value {
           "additionalProperties": false,
           "required": ["action", "snapshot"],
           "properties": {
-            "action": {"enum": ["click", "fill", "scroll"]},
+            "action": {"enum": ["click", "fill", "select", "press", "scroll"], "description": "click: element. fill: element + text (replaces the field). select: element + option (one of the listed options). press: element + key. scroll: direction."},
             "snapshot": {"type": "string"},
-            "element": {"type": "string"},
+            "element": {"type": "string", "description": "Handle from that snapshot; required except for scroll"},
             "text": {"type": "string", "maxLength": TEXT_LIMIT},
+            "option": {"type": "string"},
+            "key": {"enum": ["Enter", "Escape"]},
             "direction": {"enum": ["up", "down"]}
           }
         },

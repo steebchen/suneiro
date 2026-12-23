@@ -5,6 +5,12 @@ const browser = globalThis.chrome;
 const HOST = 'com.suneiro.computer_use';
 const SAVED = 'share';
 export const APPROVAL_MS = 45000;
+// The agent side gives up 55s after its request, so nothing may start later than this.
+const LATEST_MS = 50000;
+const RECHECK_MS = 500;
+const POPUP_MS = 1200;
+const LOAD_MS = 10000;
+const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
 // Driver protocol (shared with the Rust MCP server and the Swift helper): one request at a time,
 // answered by {result} or {error, recoverable}. Recoverable errors keep the grant; anything else
 // stops it. An open native-messaging port keeps the MV3 service worker alive (Chrome 105+); if
@@ -15,8 +21,8 @@ class DriverError extends Error {
 }
 const retry = message => new DriverError(message, true);
 const fatal = message => new DriverError(message, false);
-let port, grant, pending, socket, observation, notice, ready = false, busy = false, agentSeen = false;
-let epoch = 0;
+let port, grant, pending, socket, observation, notice, ready = false, busy = false, agentSeen = false, loading = false, acted = false;
+let epoch = 0, popupSeen = 0;
 function badge(text) { void browser.action.setBadgeText({ text }); }
 function remember(value) {
   const area = browser.storage?.session;
@@ -28,12 +34,13 @@ const restored = Promise.resolve(browser.storage?.session?.get(SAVED)).then(save
 function stop(reason = 'Stopped by user') {
   epoch++;
   const previousGrant = grant;
-  pending?.reject(fatal(reason));
-  pending = null;
+  // Tell the agent why its waiting action will never happen; the port closes right after.
+  if (pending) port?.postMessage({ error: reason + '; no action executed', recoverable: false });
+  takePending()?.reject(fatal(reason));
   grant = null;
   observation = null;
   socket = null;
-  ready = busy = agentSeen = false;
+  ready = busy = agentSeen = loading = acted = false;
   if (previousGrant) notice = reason;
   const previous = port;
   port = null;
@@ -41,11 +48,45 @@ function stop(reason = 'Stopped by user') {
   badge('');
   remember(null);
 }
+/** Takes the waiting question off the screen; whoever calls this answers it. */
+function takePending() {
+  const action = pending;
+  pending = null;
+  if (action?.window !== undefined) void Promise.resolve(browser.windows.remove(action.window)).catch(() => {});
+  return action;
+}
+/** The popup opens under the toolbar button. While its window is in the background Chrome refuses, or never shows it: use a small window then. */
+async function showApproval(action) {
+  const asked = Date.now();
+  // An open popup asks for the status twice a second and shows this by itself.
+  if (asked - popupSeen < POPUP_MS) { await pause(700); if (pending !== action || popupSeen > asked) return; }
+  const refused = await Promise.race([Promise.resolve().then(() => browser.action.openPopup()).then(() => pause(POPUP_MS), () => true), pause(POPUP_MS)]);
+  if (pending !== action || (!refused && popupSeen > asked)) return;
+  const created = await browser.windows?.create({ url: browser.runtime.getURL('popup.html'), type: 'popup', width: 420, height: 640, focused: true });
+  if (!created) return;
+  action.window = created.id;
+  if (pending !== action) await browser.windows.remove(created.id);
+}
 function check(generation) {
   if (!grant || generation !== epoch) throw fatal('Grant revoked; share the tab again');
 }
-async function documentCall(method, params, generation) {
+/** The page is no longer the one that was observed: forget its handles and withdraw a waiting approval. */
+function invalidate(reason) {
+  observation = null;
+  const action = takePending();
+  if (!action) return;
+  badge('ON');
+  action.reject(retry(reason));
+}
+const SETTLE_MS = 250;
+/** An action may start a page load or a render shortly after it returns: look at the result, not the past. */
+async function loaded(generation) {
+  if (acted) { acted = false; await pause(SETTLE_MS); check(generation); }
+  for (const end = Date.now() + LOAD_MS; loading && Date.now() < end;) { await pause(100); check(generation); }
+}
+async function documentCall(method, params, generation, attempt = 0) {
   check(generation);
+  if (method === 'observe') await loaded(generation);
   const target = grant;
   const tab = await browser.tabs.get(target.tabId).catch(() => null);
   check(generation);
@@ -53,38 +94,66 @@ async function documentCall(method, params, generation) {
   let tabOrigin = null;
   try { tabOrigin = webOrigin(tab.url); } catch {}
   if (tabOrigin !== target.origin) throw fatal('Origin changed; share the tab again');
-  // Pinned to the shared document: a navigation, bfcache swap or replacement makes this fail.
+  // Pinned to the observed document: a navigation, bfcache swap or replacement makes this fail.
+  // Chrome keeps activeTab across same-origin navigations only, so another origin fails too.
   const where = target.documentId ? { tabId: target.tabId, documentIds: [target.documentId] } : { tabId: target.tabId };
   let rows;
   try {
     rows = await browser.scripting.executeScript({ target: where, func: driveDocument, args: [method, params, target.scope, target.origin] });
   } catch (error) {
     check(generation);
+    if (method === 'act') throw retry('The page went away during the action. It was sent once and its outcome is unknown: observe again, do not repeat it');
+    if (attempt < 2 && (loading || target.documentId)) {
+      // Reading is safe to repeat: once more against the page that replaced the observed one.
+      target.documentId = null;
+      invalidate('The page changed; observe again');
+      if (method !== 'observe') throw retry('The page changed; observe again');
+      await pause(300);
+      return documentCall(method, params, generation, attempt + 1);
+    }
     throw fatal('Shared page unavailable: ' + (error?.message || error));
   }
   check(generation);
   const row = rows?.length === 1 ? rows[0] : null;
   const value = row?.result;
   if (!value || typeof value !== 'object') throw fatal('Shared page unavailable');
-  if (target.documentId && row.documentId && row.documentId !== target.documentId) throw fatal('Document changed; share the tab again');
+  if (target.documentId && row.documentId && row.documentId !== target.documentId) {
+    target.documentId = null;
+    invalidate('The page changed; observe again');
+    throw retry('The page changed; observe again');
+  }
   if (!target.documentId && row.documentId) target.documentId = row.documentId;
   if (typeof value.error === 'string') throw new DriverError(value.error, value.recoverable === true);
   return value;
 }
-function approve(summary, generation) {
+/** Asks the person. `recheck` keeps running meanwhile: a changed page withdraws the question. */
+function approve(summary, generation, recheck, since) {
   if (pending) throw fatal('Another action is awaiting approval');
   return new Promise((resolve, reject) => {
     const id = crypto.randomUUID();
     const timer = setTimeout(() => {
       if (pending?.id !== id) return;
-      pending = null;
-      reject(fatal('Approval expired after 45s; no action executed'));
-    }, APPROVAL_MS);
+      takePending();
+      badge('ON');
+      reject(retry('Nobody approved within 45s; no action executed. Ask the user before trying again'));
+    }, Math.max(0, APPROVAL_MS - (Date.now() - since)));
     pending = { id, generation, preview: summary, resolve: () => { clearTimeout(timer); resolve(); }, reject: error => { clearTimeout(timer); reject(error); } };
     badge('WAIT');
+    void showApproval(pending).catch(() => {});
+    const watch = () => setTimeout(() => {
+      if (pending?.id !== id) return;
+      recheck().then(watch, error => {
+        if (pending?.id !== id) return;
+        takePending();
+        badge('ON');
+        reject(error);
+      });
+    }, RECHECK_MS);
+    watch();
   });
 }
 async function act(params, generation) {
+  const since = Date.now();
   let action;
   try { action = validateAction(params); } catch (error) { throw retry(error.message); }
   const seen = observation;
@@ -92,10 +161,12 @@ async function act(params, generation) {
   if (action.action !== 'scroll' && !seen.ids.has(action.element)) throw retry('Unknown element; observe again');
   // Validate against the live page before asking a human, and build the preview from it.
   const details = await documentCall('check', action, generation);
-  await approve(preview(action, details, grant.origin), generation);
+  await approve(preview(action, details, grant.origin), generation, () => documentCall('check', action, generation), since);
   check(generation);
   if (observation !== seen) throw retry('The page changed while awaiting approval; observe again');
+  if (Date.now() - since > LATEST_MS) throw retry('The approval came too late; no action executed. Observe again');
   observation = null;
+  acted = true;
   return documentCall('act', action, generation);
 }
 async function request(message, generation) {
@@ -103,7 +174,7 @@ async function request(message, generation) {
   if (!message || typeof message !== 'object' || typeof message.method !== 'string') throw fatal('Malformed driver request');
   const { method, params } = message;
   if (method !== 'act' && params !== undefined && (!params || typeof params !== 'object' || Object.keys(params).length)) throw retry(method + ' takes no arguments');
-  if (method === 'permissions') return { scope: 'one tab, one origin, one controller', origin: grant.origin, actions: ['click', 'fill', 'scroll'], approval: 'human approval in the extension popup for every action, expires after 45s', screenshots: false, arbitraryExecution: false, fileTransfer: false };
+  if (method === 'permissions') return { scope: 'one tab, one origin, one controller', origin: grant.origin, actions: ['click', 'fill', 'select', 'press', 'scroll'], approval: 'human approval in the extension popup for every action, expires after 45s', screenshots: false, arbitraryExecution: false, fileTransfer: false };
   if (method === 'observe') {
     const result = await documentCall('observe', {}, generation);
     if (!Array.isArray(result.elements) || typeof result.snapshot !== 'string') throw fatal('Malformed observation');
@@ -162,6 +233,7 @@ function status() {
 browser.runtime.onMessage.addListener((message, sender, reply) => {
   // No content scripts, externally_connectable or page-facing control channel.
   if (sender.id !== browser.runtime.id || sender.url !== browser.runtime.getURL('popup.html')) return false;
+  popupSeen = Date.now();
   void (async () => {
     if (message?.type === 'start') await start(message.tabId);
     else if (message?.type === 'stop') stop();
@@ -169,7 +241,7 @@ browser.runtime.onMessage.addListener((message, sender, reply) => {
       const action = pending;
       // The nonce must match the preview the popup rendered; nothing else decides.
       if (!action || typeof message.id !== 'string' || message.id !== action.id || action.generation !== epoch) throw new Error('Approval expired or does not match the displayed request');
-      pending = null;
+      takePending();
       badge('ON');
       if (message.type === 'approve') action.resolve();
       else action.reject(fatal('User declined; no action executed'));
@@ -183,11 +255,14 @@ browser.tabs.onRemoved.addListener(id => { if (id === grant?.tabId) stop('Tab cl
 browser.tabs.onReplaced.addListener((added, removed) => { if (removed === grant?.tabId) stop('Tab was replaced; share again'); });
 browser.tabs.onUpdated.addListener((id, change) => {
   if (id !== grant?.tabId) return;
-  if (change.status === 'loading' || change.discarded) { stop('Navigation revoked the grant; share again'); return; }
-  if (change.url === undefined) return;
-  let next = null;
-  try { next = webOrigin(change.url); } catch {}
-  if (next !== grant.origin) { stop('Origin changed; share again'); return; }
-  // Same-document URL change (SPA): keep the grant, but handles must be observed again.
-  observation = null;
+  if (change.discarded) { stop('Chrome unloaded the tab; share again'); return; }
+  if (change.url !== undefined) {
+    let next = null;
+    try { next = webOrigin(change.url); } catch {}
+    if (next !== grant.origin) { stop('The tab left ' + grant.origin + '; share again'); return; }
+  }
+  // Same origin: a page load or an in-page URL change keeps the grant, never the handles.
+  if (change.status === 'loading') { loading = true; grant.documentId = null; }
+  if (change.status === 'complete') loading = false;
+  if (change.status === 'loading' || change.url !== undefined) invalidate('The page changed; observe again');
 });

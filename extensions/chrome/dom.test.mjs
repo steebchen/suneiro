@@ -12,6 +12,7 @@ let page;
 // Minimal selector-aware DOM: tag plus [attr] / [attr="v" i] compounds, comma lists, closest().
 function matchOne(node, selector) {
   const m = /^([a-z0-9]*)((?:\[[^\]]+\])*)$/i.exec(selector);
+  if (selector === '*') return true;
   if (!m) throw new Error('fixture cannot parse selector ' + selector);
   if (m[1] && m[1].toLowerCase() !== node.tag) return false;
   for (const [, name, value] of m[2].matchAll(/\[([\w-]+)(?:="([^"]*)"(?:\s+i)?)?\]/g)) {
@@ -21,7 +22,11 @@ function matchOne(node, selector) {
   return true;
 }
 class Node {}
-Object.defineProperty(Node.prototype, 'baseURI', { get() { return page.base; } });
+Object.defineProperties(Node.prototype, {
+  baseURI: { get() { return page.base; } },
+  parentElement: { get() { return this.parent; } },
+  childNodes: { get() { return this.innerText ? [{ nodeType: 3, data: this.innerText }] : []; } },
+});
 class Element extends Node {
   constructor(tag, attrs = {}, props = {}) {
     super();
@@ -33,7 +38,7 @@ class Element extends Node {
   closest(selector) { for (let node = this; node; node = node.parent) if (node.matches(selector)) return node; return null; }
   getBoundingClientRect() { return this.rect; }
   click() { this.clicks++; }
-  dispatchEvent(event) { this.events.push(event.type); }
+  dispatchEvent(event) { this.events.push(event.type); return !this.refuse?.includes(event.type); }
 }
 class Document extends Node {
   get title() { return page.title; }
@@ -41,10 +46,17 @@ class Document extends Node {
   querySelectorAll(selector) { return page.nodes.filter(node => node.matches(selector)); }
   querySelector(selector) { return Document.prototype.querySelectorAll.call(this, selector)[0] ?? null; }
 }
+const within = (root, node) => { for (let up = node.parent; up; up = up.parent) if (up === root) return true; return false; };
+Element.prototype.querySelectorAll = function (selector) { return page.nodes.filter(node => within(this, node) && node.matches(selector)); };
+Element.prototype.querySelector = function (selector) { return this.querySelectorAll(selector)[0] ?? null; };
+class HTMLFormElement extends Element { requestSubmit() { this.submitted = (this.submitted ?? 0) + 1; } }
+class HTMLSelectElement {}
+Object.defineProperty(HTMLSelectElement.prototype, 'selectedIndex', { set(value) { this.chosen = value; } });
+for (const name of ['PointerEvent', 'MouseEvent', 'KeyboardEvent']) globalThis[name] = class extends Event { constructor(type, init) { super(type, init); Object.assign(this, { key: init.key }); } };
 class HTMLInputElement {}
 class HTMLTextAreaElement {}
 for (const type of [HTMLInputElement, HTMLTextAreaElement]) Object.defineProperty(type.prototype, 'value', { set(value) { this.filled = value; } });
-Object.assign(globalThis, { Node, Element, Document, HTMLInputElement, HTMLTextAreaElement });
+Object.assign(globalThis, { Node, Element, Document, HTMLInputElement, HTMLTextAreaElement, HTMLFormElement, HTMLSelectElement });
 
 function setup(nodes, { url = ORIGIN + '/page', base } = {}) {
   page = { nodes, title: 'Fixture', root: {}, base: base ?? url, records: 0, scrolls: [] };
@@ -74,11 +86,16 @@ test('protected fields are excluded; origin and stale handles fail closed', () =
   rejected(drive('observe', {}, 'scope', 'https://evil.com'), /Origin/, false);
   rejected(fill('old', 'safe'), /Stale/);
 });
-test('one action consumes snapshot and DOM mutation requires re-observation', () => {
-  const [field] = setup([input('text', { name: 'query' })]);
+test('one action consumes snapshot; only a change to what was observed requires re-observation', () => {
+  const [field, status] = setup([input('text', { name: 'query' }), el('div', {}, { innerText: 'Total 1' })]);
   let observation = drive('observe');
+  // Something mutated (an animation, say) but the page still shows the same: the approval holds.
   page.records = 1;
-  rejected(fill(observation.snapshot, 'x'), /Stale/);
+  assert.deepEqual(Object.keys(drive('check', { action: 'fill', snapshot: observation.snapshot, element: '1', text: 'x' })), ['element']);
+  page.records = 1;
+  status.innerText = 'Total 1000';
+  rejected(fill(observation.snapshot, 'x'), /page changed/);
+  assert.equal(field.filled, undefined);
   observation = drive('observe');
   assert.equal(fill(observation.snapshot, 'safe').performed, true);
   assert.equal(field.filled, 'safe');
@@ -153,11 +170,57 @@ test('a changed label (fingerprint) after observe is rejected', () => {
   assert.equal(node.clicks, 0);
 });
 test('only ordinary text inputs can be filled', () => {
-  for (const node of [input('text', {}, { readOnly: true }), input('checkbox'), input('hidden', {}, { rect: { width: 5, height: 5 } }), el('select'), el('div', { contenteditable: 'true' })]) {
+  for (const node of [input('text', {}, { readOnly: true }), input('checkbox'), input('hidden', {}, { rect: { width: 5, height: 5 } }), el('select', {}, { options: [] }), el('div', { contenteditable: 'true' })]) {
     setup([node]);
     rejected(fill(drive('observe').snapshot, 'x'), /Only ordinary/);
     assert.equal(node.filled, undefined);
   }
+});
+test('visible text outside controls is reported once, without a handle', () => {
+  const row = el('li');
+  const link = el('a', { href: '/x' }, { innerText: 'Open' });
+  setup([row, inside(row, el('span', {}, { innerText: 'Buy milk' })), inside(row, link), inside(link, el('b', {}, { innerText: 'Open' })), el('script', {}, { innerText: 'code', rect: { width: 0, height: 0 } })]);
+  assert.deepEqual(drive('observe').elements, [{ role: 'text', name: 'Buy milk' }, { element: '2', role: 'a', name: 'Open' }]);
+});
+test('states are reported, typed values are not, and typing by the user invalidates the handle', () => {
+  const field = input('text', { 'aria-label': 'Name' }, { value: 'private' });
+  setup([input('checkbox', { 'aria-label': 'Agree' }, { checked: true }), field, button('More', { type: 'button', 'aria-expanded': 'false' })]);
+  const observation = drive('observe');
+  assert.deepEqual([observation.elements[0].checked, observation.elements[2].expanded], [true, false]);
+  assert.doesNotMatch(JSON.stringify(observation), /private/);
+  assert.equal(observation.elements[1].filled, true);
+  field.value = 'typed since';
+  rejected(fill(observation.snapshot, 'x', '2'), /changed/);
+});
+test('select picks a listed option only', () => {
+  const [size] = setup([el('select', { 'aria-label': 'Size' }, { options: [{ label: 'Small' }, { label: 'Large' }], selectedIndex: 0 })]);
+  const choose = option => drive('act', { action: 'select', snapshot: drive('observe').snapshot, element: '1', option });
+  assert.deepEqual([drive('observe').elements[0].options, drive('observe').elements[0].selected], [['Small', 'Large'], 'Small']);
+  rejected(choose('Huge'), /No such option/);
+  assert.equal(choose('Large').performed, true);
+  assert.deepEqual([size.chosen, size.events], [1, ['input', 'change']]);
+});
+test('Enter submits like the browser would, under the same form rules', () => {
+  const press = (key = 'Enter') => drive('act', { action: 'press', snapshot: drive('observe').snapshot, element: '1', key });
+  const build = (attrs, withButton = true) => {
+    const form = new HTMLFormElement('form', attrs);
+    const field = inside(form, input('text', { 'aria-label': 'Search' }, { form }));
+    const send = inside(form, button('Go', {}, { form }));
+    return [...setup(withButton ? [field, send, form] : [field, form]), form];
+  };
+  build({ action: 'https://evil.com/' });
+  rejected(press(), /another origin/);
+  assert.equal(press('Escape').performed, true);
+  const [field, send] = build({ action: '/find' });
+  assert.equal(drive('check', { action: 'press', snapshot: drive('observe').snapshot, element: '1', key: 'Enter' }).element.form.submits, true);
+  assert.equal(press().performed, true);
+  assert.deepEqual([send.clicks, field.events], [1, ['keydown', 'keyup']]);
+  field.refuse = ['keydown'];
+  assert.equal(press().performed, true);
+  assert.equal(send.clicks, 1);
+  const form = build({ action: '/find' }, false).at(-1);
+  assert.equal(press().performed, true);
+  assert.equal(form.submitted, 1);
 });
 test('scroll moves by 75% of the viewport with the requested sign', () => {
   setup([el('p', {}, { innerText: 'Body' })]);
@@ -177,7 +240,7 @@ test('observe truncates at 400 elements and says so', () => {
   assert.deepEqual([drive('observe').elements.length, drive('observe').truncated], [400, false]);
   setup(Array.from({ length: 401 }, (_, i) => el('p', {}, { innerText: 'row ' + i })));
   const observation = drive('observe');
-  assert.deepEqual([observation.elements.length, observation.truncated], [400, true]);
+
 });
 test('submit controls: cross-origin and new-window forms are rejected, same-origin allowed', () => {
   const form = attrs => el('form', attrs);

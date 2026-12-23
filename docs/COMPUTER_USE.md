@@ -40,15 +40,15 @@ Tools: `suneiro_computer_permissions` and `suneiro_computer_observe` (read-only)
 | | Chrome extension | macOS helper |
 | --- | --- | --- |
 | Target | One tab the user shared from the popup; its origin | One running bundle ID (exactly one instance, bound to its pid) |
-| Observe | Visible DOM controls (≤ 400), no field values | AX tree (depth 25, ≤ 200 children per node, ≤ 400 controls), never `AXValue` |
-| Click / fill | Same-origin links and buttons; text inputs/textarea | Advertised `AXPress`; editable text controls |
+| Observe | Path, title, visible controls with handles and their state, visible text without (≤ 400, then only what is on screen). Text fields report `filled`, and `typed` only while the field holds exactly what the agent typed | AX tree (depth 25, ≤ 200 children per node, ≤ 400 controls), never `AXValue` |
+| Click / fill | Same-origin links and buttons, menus that open on pointer events; text inputs/textarea; `select` a listed option; `press` Enter or Escape | Advertised `AXPress`; editable text controls |
 | Scroll | Page up/down | Not implemented |
-| Approval | Popup preview (badge `WAIT`); Allow arms after 1 s, needs the exact nonce, expires after 45 s | Native alert for the first observe and every action; "Deny and stop" is the default (Return/Escape), Allow enables after 1 s, auto-denies after 45 s |
-| Revoke | Popup Stop, Cmd/Ctrl+Shift+X, navigation, origin/document change, tab close/replace, service-worker restart, disconnect | Menu-bar "Suneiro CUA" → Stop, target quits/relaunches, EOF |
+| Approval | Preview in the extension popup, which opens by itself (a small window when Chrome is in the background; badge `WAIT`); Allow arms after 1 s, needs the exact nonce, expires 45 s after the request. The page is re-checked every 500 ms and right before the action: a changed page withdraws the question | Native alert for the first observe and every action; "Deny and stop" is the default (Return/Escape), Allow enables after 1 s, auto-denies after 45 s |
+| Revoke | Popup Stop, Cmd/Ctrl+Shift+X, leaving the origin, tab close/replace, service-worker restart, disconnect | Menu-bar "Suneiro CUA" → Stop, target quits/relaunches, EOF |
 
-A same-origin SPA URL change keeps the Chrome grant but invalidates handles; a real navigation ends it. After a service-worker restart the popup reports sharing stopped and nothing resumes.
+A same-origin page load or SPA URL change keeps the Chrome grant but drops every handle and any waiting approval; another origin ends the grant. An unanswered approval runs nothing and keeps the grant. If the page goes away while an action runs, the agent is told it was sent once with an unknown outcome. After a service-worker restart the popup reports sharing stopped and nothing resumes.
 
-Driver errors are `{"error": string, "recoverable": bool}`. Recoverable ones (stale snapshot, changed/unknown element, unsupported control, a policy refusal) keep the grant: observe again. Anything else (denial, approval timeout, navigation, app gone, a second concurrent request, malformed reply, 55 s request deadline, disconnect, `stop`) closes the driver, which also withdraws a pending approval. Nothing is ever retried or replayed. After a close, Chrome mode reconnects only if the user shares a tab again; native mode needs a new agent session.
+Driver errors are `{"error": string, "recoverable": bool}`. Recoverable ones (stale snapshot, changed/unknown element, unsupported control, a policy refusal) keep the grant: observe again. Anything else (denial, another origin, app gone, a second concurrent request, malformed reply, 55 s request deadline, disconnect, `stop`) closes the driver, which also withdraws a pending approval. Nothing is ever retried or replayed. After a close, Chrome mode reconnects only if the user shares a tab again; native mode needs a new agent session.
 
 ## Security model
 
@@ -116,9 +116,31 @@ swiftc -warnings-as-errors native/computer-use/main.swift -o /tmp/sncu && /tmp/s
 
 The Rust tests cover grant binding, the JSON-RPC surface (cancellation, malformed frames), the driver contract and the real native-host socket path with a fake extension; the extension tests cover origin/action policy, DOM snapshots, previews, approval expiry and revocation; the Swift self-test covers sanitising, the blocklist, geometry comparison and frame limits.
 
+### Real Chrome and real agents
+
+Not in CI: both need a desktop session. They start branded Chrome with a throwaway profile, load the extension unpacked and press its real toolbar button; your own Chrome profile is never touched.
+
+```sh
+cargo build -p suneiro-core --bin suneiro-computer --example computer_smoke
+node --test scripts/computer-smoke/check.mjs                        # no model, no cost
+node scripts/computer-smoke/run.mjs codex gpt-6-luna --out /tmp/cu  # billed to the agent's own login; pick a cheap model
+```
+
+`check.mjs` drives the shipped extension through the real native host and MCP server: approvals, Stop and agent exit during an approval, expiry, a page that changes during an approval, navigation, forms, menus. `run.mjs` gives a real agent a small task app with a seeded counter bug; the script answers the approvals.
+
+Results, 22–23 December 2026, macOS:
+
+| Agent | Model | Found and used the tools | Test task (4 approvals, seeded bug) | Deny / Stop during an approval |
+| --- | --- | --- | --- | --- |
+| Claude Code 2.1.356 | Haiku | Yes | Done, bug found (1 run, before the last extension fixes) | Nothing ran, agent stopped |
+| Codex | `gpt-6-luna` | Yes | Done, bug found (3 of 3) | Nothing ran, agent stopped |
+| OpenCode | `deepseek-v4.1-flash-free` | Yes | Done, bug found (3 of 3) | Nothing ran, agent stopped |
+
+Agents cannot see images, layout or colour, and cannot reach frames, passwords, file pickers, drag and drop, hover-only controls or keys other than Enter and Escape. The native macOS helper has not been run against real apps.
+
 ## Before any public release
 
 - Desktop consent UI: per-chat enable/revoke/status instead of environment variables and SQLite lookups.
 - Signed, separately bundled helper with its own TCC identity; Chrome Web Store listing and in-app host registration.
-- Human smoke on real Chrome and macOS fixtures, and verified tool discovery in the Claude, Codex and OpenCode adapters (inexpensive models only).
+- Human smoke of the macOS helper on real apps (the Chrome path and tool discovery are covered above).
 - Optional screenshots/coordinates with explicit Screen Recording consent; Linux and Windows drivers.

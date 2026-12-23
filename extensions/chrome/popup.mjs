@@ -18,12 +18,13 @@ function list(node, rows) {
 function showPreview(preview) {
   const element = preview.element || {};
   const form = element.form;
-  const verb = { click: 'Click', fill: 'Type into', scroll: 'Scroll' }[preview.action] || 'Unknown action';
+  const verb = { click: 'Click', fill: 'Type into', scroll: 'Scroll', select: 'Choose an option in', press: 'Press ' + preview.key + ' in' }[preview.action] || 'Unknown action';
   $('headline').textContent = verb + (preview.action === 'scroll' ? ' ' + preview.direction : ' an element') + ' on ' + preview.origin + '?';
   list($('trusted'), [
     ['Origin', preview.origin],
     ['Text the agent will type', preview.text],
     ['Text length', preview.textLength],
+    ['Option', preview.option],
     ['Submits form to', form?.submits ? form.method.toUpperCase() + ' ' + form.action : undefined],
     ['Opens link', element.href],
   ]);
@@ -43,7 +44,7 @@ function render(state) {
   $('status').textContent = state.origin ? 'Sharing ' + state.origin : 'Not sharing';
   $('agent').textContent = { starting: 'Starting Suneiro bridge…', waiting: 'Connected; waiting for agent', connected: 'Agent connected' }[state.agent] || '';
   $('socket').textContent = state.socket ? 'Socket: ' + state.socket : '';
-  $('notice').textContent = state.origin ? '' : state.notice || '';
+  $('notice').textContent = failure || (state.origin ? '' : state.notice || '');
   const id = state.pending?.id || null;
   if (id === shown) return;
   // A new request re-arms: Allow stays disabled briefly so a swapped preview can't take a click.
@@ -60,13 +61,16 @@ async function send(type, extra = {}) {
   if (!response || response.error) throw new Error(response?.error || 'No response from extension');
   render(response.result);
 }
-const report = error => { $('notice').textContent = error.message; };
-$('start').onclick = () => { void send('start', { tabId: activeTab?.id }).catch(report); };
-$('stop').onclick = () => { void send('stop').catch(report); };
+// Kept until the next click: the status poll must not wipe it.
+let failure = '';
+const report = error => { failure = error.message; $('notice').textContent = failure; };
+$('start').onclick = () => { failure = ''; void send('start', { tabId: activeTab?.id }).catch(report); };
+$('stop').onclick = () => { failure = ''; void send('stop').catch(report); };
 for (const type of ['approve', 'deny']) {
   $(type).onclick = () => {
     const id = shown;
     if (!id) return;
+    failure = '';
     $('approve').disabled = $('deny').disabled = true;
     void send(type, { id }).catch(report);
   };
