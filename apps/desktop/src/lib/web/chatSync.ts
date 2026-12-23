@@ -11,7 +11,7 @@ export const chatSync = { everyMs: 60_000, atMostEveryMs: 5_000 };
 export function startChatSync(): () => void {
   let last = Date.now();
   const read = (recent: boolean) => {
-    if (document.hidden || !useStore.getState().cloudAccount?.connected || Date.now() - last < chatSync.atMostEveryMs) return;
+    if (document.hidden || !useStore.getState().cloudAccount?.connected || useStore.getState().startProblem !== null || Date.now() - last < chatSync.atMostEveryMs) return;
     last = Date.now();
     // Out of reach for now: the list stays as it was, and the next look asks again.
     api.cloudRefresh(recent).catch(() => {});

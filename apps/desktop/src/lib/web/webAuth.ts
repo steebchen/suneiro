@@ -1,4 +1,5 @@
 import type { CloudAccount } from "../api";
+import { isUnanswered } from "./errorText";
 import { noteCloudError } from "./support";
 
 /**
@@ -25,6 +26,19 @@ const LINK_TTL_MS = 86_400_000;
 /** Required by Phantom on refresh/sign-out: forces a CORS preflight (CSRF guard). */
 export const WEB_AUTH_HEADER = "X-Phantom-Web";
 
+/** `code` picks the sentence the user reads (errorText.ts). */
+const authError = (code: string, message: string) => Object.assign(new Error(message), { code });
+/** Browsers report an unreachable server only as "Failed to fetch" / "Load failed", and one that took too long as an abort. */
+export function cloudUnreachable() {
+  noteCloudError("cloud_unreachable");
+  return authError("cloud_unreachable", "Suneiro Cloud can't be reached right now. Check your connection and try again.");
+}
+
+/** How long Suneiro Cloud has to answer while the app starts. After that nothing has a limit: no stream and no write. */
+const START_LIMIT_MS = 15_000;
+export const startLimit = () => AbortSignal.timeout(START_LIMIT_MS);
+const until = (limit?: AbortSignal) => (limit ? { signal: limit } : {});
+
 const b64url = (bytes: Uint8Array) => btoa(String.fromCharCode(...bytes)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
 const random = (n = 32) => b64url(crypto.getRandomValues(new Uint8Array(n)));
 export async function pkceChallenge(verifier: string) {
@@ -48,6 +62,9 @@ export class WebAuth {
   private metadata: Promise<WebAuthMetadata> | null = null;
   private refreshing: Promise<boolean> | null = null;
   private error: string | null = null;
+  /** Why it isn't known whether there is a session: Suneiro Cloud didn't say. */
+  private unanswered: unknown = null;
+  private signOuts = 0;
   private listeners = new Set<() => void>();
   readonly endpoint: string;
   private readonly fetch: typeof fetch;
@@ -56,13 +73,11 @@ export class WebAuth {
   constructor(private options: WebAuthOptions) {
     this.endpoint = options.endpoint.replace(/\/+$/, "");
     const request = options.fetch ?? ((...args: Parameters<typeof fetch>) => globalThis.fetch(...args));
-    // Browsers report an unreachable server only as "Failed to fetch" / "Load failed".
     this.fetch = async (...args) => {
       try {
         return await request(...args);
       } catch {
-        noteCloudError("cloud_unreachable");
-        throw new Error("Suneiro Cloud can't be reached right now. Check your connection and try again.");
+        throw cloudUnreachable();
       }
     };
     this.now = options.now ?? Date.now;
@@ -81,19 +96,33 @@ export class WebAuth {
     return { configured: !!this.endpoint, connected: !!(this.key || this.access), endpoint: this.endpoint, subject, error: this.error, ...(!this.key && this.access?.email ? { email: this.access.email } : {}) };
   }
 
+  /** The answer can also stop halfway. */
+  private async body(response: Response): Promise<any> {
+    try {
+      return await response.json();
+    } catch {
+      throw cloudUnreachable();
+    }
+  }
+
+  /** Throws while Suneiro Cloud hasn't said whether there is a session: that is not signed out. */
+  assertAnswered() {
+    if (this.unanswered) throw this.unanswered;
+  }
+
   /** `GET /.well-known/phantom`: the deployment must advertise its web client. */
-  discover(): Promise<WebAuthMetadata> {
+  discover(limit?: AbortSignal): Promise<WebAuthMetadata> {
     this.metadata ??= (async () => {
-      const response = await this.fetch(`${this.endpoint}/.well-known/phantom`, { credentials: "omit" });
+      const response = await this.fetch(`${this.endpoint}/.well-known/phantom`, { credentials: "omit", ...until(limit) });
       if (!response.ok) {
         noteCloudError(`cloud_http_${response.status}`);
-        throw new Error(`Suneiro Cloud is unavailable (HTTP ${response.status})`);
+        throw authError("cloud_unavailable", `Suneiro Cloud is unavailable (HTTP ${response.status})`);
       }
-      const value = await response.json();
+      const value = await this.body(response);
       const web = value?.authentication?.web;
       const path = (p: unknown) => typeof p === "string" && p.startsWith("/") && !p.startsWith("//");
       if (value?.schemaVersion !== 1 || value?.authentication?.mode !== "bearer" || typeof web?.clientId !== "string" || ![web.authorizePath, web.tokenPath, web.refreshPath, web.signOutPath].every(path))
-        throw new Error("This cloud deployment does not offer browser sign-in");
+        throw authError("sign_in_unavailable", "This cloud deployment does not offer browser sign-in");
       const ploy = value.authentication.ployAuth;
       return { ...web, accounts: path(ploy?.path) ? { path: ploy.path.replace(/\/+$/, ""), signup: ploy.signup === true } : null } as WebAuthMetadata;
     })().catch((e) => {
@@ -117,8 +146,8 @@ export class WebAuth {
    */
   async pageUrl(page: AuthPage): Promise<string> {
     const meta = await this.discover();
-    if (page !== "signIn" && !meta.accounts) throw new Error("This cloud deployment does not offer accounts on the web");
-    if (page === "signUp" && !meta.accounts!.signup) throw new Error("Creating an account is not available on this cloud deployment");
+    if (page !== "signIn" && !meta.accounts) throw authError("accounts_unavailable", "This cloud deployment does not offer accounts on the web");
+    if (page === "signUp" && !meta.accounts!.signup) throw authError("sign_up_unavailable", "Creating an account is not available on this cloud deployment");
     const pending: Pending = { verifier: random(48), state: random(24), redirectUri: this.options.redirectUri };
     this.options.storage?.setItem(PENDING_KEY, JSON.stringify(pending));
     if (page !== "signIn") this.options.linkStorage?.setItem(LINK_KEY, JSON.stringify({ ...pending, expiresAt: this.now() + LINK_TTL_MS }));
@@ -157,49 +186,66 @@ export class WebAuth {
   }
 
   /** Finishes a redirect (`?code=&state=`); returns false when the URL is not a callback. */
-  async complete(url: URL): Promise<boolean> {
+  async complete(url: URL, limit?: AbortSignal): Promise<boolean> {
     const code = url.searchParams.get("code");
     const state = url.searchParams.get("state");
     const failure = url.searchParams.get("error");
     if (!code && !failure) return false;
     const pending = this.takePending(state);
-    if (failure) throw new Error("Sign-in was cancelled or refused.");
-    if (!pending) throw new Error("This sign-in did not match this browser, or its link was already used. Sign in again to continue.");
-    const meta = await this.discover();
+    if (failure) throw authError("sign_in_cancelled", "Sign-in was cancelled or refused.");
+    if (!pending) throw authError("sign_in_again", "This sign-in did not match this browser, or its link was already used. Sign in again to continue.");
+    const meta = await this.discover(limit);
     const response = await this.fetch(new URL(meta.tokenPath, this.endpoint), {
       method: "POST",
+      ...until(limit),
       credentials: "include",
       headers: { "Content-Type": "application/json", [WEB_AUTH_HEADER]: "1" },
       body: JSON.stringify({ grant_type: "authorization_code", client_id: meta.clientId, code, code_verifier: pending.verifier, redirect_uri: pending.redirectUri }),
     });
     if (!response.ok) {
       noteCloudError(`sign_in_http_${response.status}`);
-      throw new Error(`Sign-in failed (HTTP ${response.status})`);
+      throw authError("sign_in_failed", `Sign-in failed (HTTP ${response.status})`);
     }
-    this.accept(await response.json());
+    this.accept(await this.body(response));
     return true;
   }
 
-  /** Silent sign-in from the refresh cookie; false when there is no valid session. */
-  resume(): Promise<boolean> {
+  /**
+   * Silent sign-in from the refresh cookie; false when there is no valid session. Throws when
+   * Suneiro Cloud doesn't answer or can't say right now (429, 5xx): the user stays signed in.
+   */
+  resume(limit?: AbortSignal): Promise<boolean> {
     this.refreshing ??= (async () => {
+      const { signOuts } = this;
       try {
-        const meta = await this.discover();
+        const meta = await this.discover(limit);
         const response = await this.fetch(new URL(meta.refreshPath, this.endpoint), {
           method: "POST",
           credentials: "include",
           headers: { [WEB_AUTH_HEADER]: "1" },
+          ...until(limit),
         });
-        if (!response.ok) {
-          if (this.access) this.error = "Cloud sign-in expired; sign in again.";
-          this.access = null;
-          return false;
+        if (response.status === 429 || response.status >= 500) {
+          noteCloudError(`cloud_http_${response.status}`);
+          throw authError("cloud_unavailable", `Suneiro Cloud is unavailable (HTTP ${response.status})`);
         }
-        this.accept(await response.json());
-        return true;
+        const value = response.ok ? await this.body(response) : null;
+        // Signed out meanwhile: this answer signs nobody in again.
+        if (signOuts !== this.signOuts) return false;
+        if (response.ok) {
+          this.accept(value);
+          return true;
+        }
+        if (this.access) this.error = "Cloud sign-in expired; sign in again.";
+        this.access = null;
+        this.unanswered = null;
+        this.changed();
+        return false;
+      } catch (e) {
+        if (!this.access && signOuts === this.signOuts) this.unanswered = isUnanswered(e) ? e : null;
+        throw e;
       } finally {
         this.refreshing = null;
-        this.changed();
       }
     })();
     return this.refreshing;
@@ -211,6 +257,7 @@ export class WebAuth {
     if (typeof token !== "string" || !token || typeof expiresAt !== "number") throw new Error("Sign-in response omitted the access token");
     this.access = { token, expiresAt, subject: typeof value.subject === "string" ? value.subject : null, email: typeof value.email === "string" && value.email.length <= 320 && value.email.includes("@") ? value.email : null };
     this.error = null;
+    this.unanswered = null;
     this.changed();
   }
 
@@ -218,22 +265,24 @@ export class WebAuth {
   connectKey(token: string, subject: string) {
     if (!token.trim() || /[\r\n]/.test(token)) throw new Error("A tenant-scoped Phantom key is required");
     this.key = { token: token.trim(), subject };
+    this.unanswered = null;
     this.changed();
   }
 
   /** A current bearer token, refreshing a minute before expiry. */
-  async token(): Promise<string> {
+  async token(limit?: AbortSignal): Promise<string> {
     if (this.key) return this.key.token;
     if (this.access && this.access.expiresAt - 60_000 > this.now()) return this.access.token;
-    if (!(await this.resume()) || !this.access) throw new Error("Sign in to Suneiro Cloud first");
+    if (!(await this.resume(limit)) || !this.access) throw new Error("Sign in to Suneiro Cloud first");
     return this.access.token;
   }
 
   /** After a 401: one refresh attempt. */
-  async unauthorized(): Promise<boolean> {
+  async unauthorized(limit?: AbortSignal): Promise<boolean> {
     if (this.key) return false;
-    this.access = null;
-    return this.resume();
+    // Not used again, but the user is signed out only when Suneiro Cloud refuses a new one.
+    if (this.access) this.access = { ...this.access, expiresAt: 0 };
+    return this.resume(limit);
   }
 
     /** Forgets the tokens; the refresh cookie is revoked and cleared unless this tab only used a key. */
@@ -242,6 +291,8 @@ export class WebAuth {
         this.access = null;
         this.key = null;
         this.error = null;
+        this.unanswered = null;
+        this.signOuts++;
         this.changed();
         if (keyOnly) return;
         const meta = await this.discover().catch(() => null);

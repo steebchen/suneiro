@@ -50,14 +50,15 @@ export async function webApp({ width = 1280, height = 800 } = {}) {
     $: (selector) => doc.querySelector(selector),
     button: (name, within = doc) => [...within.querySelectorAll("button")].find((b) => text(b) === name || b.getAttribute("aria-label") === name),
     click: (el) => act(async () => el.click()),
-    /** Loads the page, signed in through the session cookie. The same storage again is a reload. */
-    async open(endpoint, fetch = globalThis.fetch) {
+    /** Loads the page, signed in through the session cookie. The same storage again is a reload. `shown`: when it is there, if not signed in. */
+    async open(endpoint, fetch = globalThis.fetch, shown = () => s().ready && s().cloudAccount?.connected && Object.keys(s().cloudFeatures).length > 0) {
       await close();
       useStore.setState(initial, true);
       const auth = new WebAuth({ endpoint, redirectUri: "https://app.test/", fetch, storage: sessionStorage, linkStorage: localStorage });
       const t = new PhantomWebTransport({ endpoint, auth, fetch: (...args) => fetch(...args), resolveRevision: fake.fakeResolver, reconnectMs: 5, storage: localStorage, draftStorage: sessionStorage });
       setTransport(t);
-      await auth.resume();
+      // As in boot.ts: no answer is the app's to say.
+      await auth.resume().catch(() => {});
       const container = doc.createElement("div");
       doc.body.appendChild(container);
       const ui = createRoot(container);
@@ -68,7 +69,7 @@ export async function webApp({ width = 1280, height = 800 } = {}) {
         container.remove();
         t.close();
       };
-      await until("signed in", () => s().ready && s().cloudAccount?.connected && Object.keys(s().cloudFeatures).length > 0);
+      await until("the page", shown);
       return t;
     },
     close: () => close(),

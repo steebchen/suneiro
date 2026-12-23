@@ -25,6 +25,8 @@ import { isCloudWorkspace } from "./lib/cloud";
 import { IS_WEB, platform } from "./lib/platform";
 import { DesktopNudge } from "./components/DesktopNudge";
 import { WebSignIn } from "./components/WebSignIn";
+import { Connecting } from "./components/Connecting";
+import { WebStartProblem } from "./components/WebStartProblem";
 import { PrivateTaskDialog } from "./components/PrivateTaskDialog";
 import { AccountPage } from "./components/WebAccountPage";
 import { BillingPage, PlanGate } from "./components/WebBilling";
@@ -102,8 +104,20 @@ function cycleChat(dir: number) {
   actions.selectSession(ws, next.id);
 }
 
+/** Reads everything; on the web then goes on where the user was. After a failed try that waits for the next one. */
+async function start() {
+  if ((await actions.init()) && IS_WEB) await resumeConsentReturn().then(resumeBilling);
+}
+
+/** Web, Try again: first the session, if Suneiro Cloud hasn't said yet whether there is one. */
+async function retryStart() {
+  await api.cloudResume();
+  await start();
+}
+
 export function App() {
   const ready = useStore((s) => s.ready);
+  const startProblem = useStore((s) => s.startProblem);
   const selected = useStore((s) => s.selectedWorkspace);
   const hasRepos = useStore((s) => s.repos.length > 0);
   const page = useStore((s) => s.page);
@@ -119,7 +133,7 @@ export function App() {
   useEffect(() => setDrawer(false), [page, selected]);
 
   useEffect(() => {
-    void actions.init().then(() => (IS_WEB ? resumeConsentReturn().then(resumeBilling) : undefined));
+    void start();
     startBadgeSync();
     // Native menu items (Settings…, New Chat, Close Chat, …).
     const unlisten = platform.onMenu((id) => runCommand(id, setPalette, setShortcuts));
@@ -178,7 +192,8 @@ export function App() {
     return () => window.removeEventListener("keydown", onKey);
   }, []);
 
-  if (!ready) return <div className="h-full" data-tauri-drag-region />;
+  if (!ready) return IS_WEB ? <Connecting /> : <div className="h-full" data-tauri-drag-region />;
+  if (startProblem) return <WebStartProblem text={startProblem} onRetry={retryStart} />;
   if (IS_WEB && !cloudConnected) return <WebSignIn />;
 
   return (

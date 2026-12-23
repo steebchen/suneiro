@@ -94,3 +94,61 @@ test("web build renders the cloud-only shell with the desktop nudge against a fa
     await server.close();
   }
 });
+
+test("a start the cloud refuses or doesn't answer is a page with a way on, never an empty one", { timeout: 60_000 }, async (t) => {
+  const { server, mod } = await load();
+  try {
+    const [{ setPlatform }, { setTransport }, { PhantomWebTransport }, { WebAuth }, { webPlatform }, store, { App }, fake] = await Promise.all(
+      ["/src/lib/platform.ts", "/src/lib/transport.ts", "/src/lib/web/phantomTransport.ts", "/src/lib/web/webAuth.ts", "/src/lib/web/platformWeb.ts", "/src/lib/store.ts", "/src/App.tsx", "/src/dev/fakePhantom.ts"].map(mod),
+    );
+    const phantom = fake.fakePhantom({ session: { subject: "user_1" } });
+    let capabilities = null;
+    const fetch = async (input, init) => (capabilities && new URL(String(input)).pathname === "/v1/capabilities" ? capabilities() : phantom.fetch(input, init));
+    const auth = new WebAuth({ endpoint: phantom.endpoint, redirectUri: "https://app.test/", fetch });
+    const transport = new PhantomWebTransport({ endpoint: phantom.endpoint, auth, fetch, resolveRevision: fake.fakeResolver });
+    setPlatform(webPlatform);
+    setTransport(transport);
+    await auth.resume();
+    const page = () => renderToStaticMarkup(createElement(App)).replace(/<[^>]+>/g, " ").replaceAll("&#x27;", "'").replace(/\s+/g, " ").trim();
+    const refused = (status, code, message) => () => Response.json({ error: { code, message } }, { status });
+
+    for (const [name, answer, said] of [
+      ["403 cloud_invite_required", refused(403, "cloud_invite_required", "Suneiro Cloud is invite-only. Ask for an invitation."), "Suneiro Cloud isn't open for your account yet."],
+      ["503", refused(503, "storage_pressure", "Upstream storage pressure"), "Suneiro Cloud can't be reached right now."],
+      ["no network", () => { throw new TypeError("Failed to fetch"); }, "Suneiro Cloud can't be reached right now."],
+    ])
+      await t.test(name, async () => {
+        capabilities = answer;
+        await assert.doesNotReject(store.actions.init());
+        assert.equal(store.useStore.getState().ready, true);
+        const text = page();
+        assert.ok(text.includes(said), text);
+        for (const button of ["Try again", "Sign out", "Help and support"]) assert.ok(text.includes(button), button);
+        assert.doesNotMatch(text, /invit|phantom|HTTP|pressure|Failed to fetch|octo/i);
+      });
+
+    await t.test("the next try", async () => {
+      capabilities = null;
+      await store.actions.init();
+      const text = page();
+      assert.match(text, /octo\/hello/);
+      assert.doesNotMatch(text, /Try again|can't be reached/);
+    });
+
+    await t.test("signed out from that page", async () => {
+      capabilities = refused(503, "storage_pressure", "Upstream storage pressure");
+      transport.close();
+      const again = new PhantomWebTransport({ endpoint: phantom.endpoint, auth, fetch, resolveRevision: fake.fakeResolver });
+      setTransport(again);
+      await assert.doesNotReject(store.actions.init());
+      await again.invoke("cloud_sign_out");
+      const text = page();
+      assert.match(text, /Sign in to Suneiro Cloud/);
+      assert.doesNotMatch(text, /octo|Try again/);
+      assert.deepEqual([store.useStore.getState().repos, store.useStore.getState().workspaces], [[], []], "nothing of the account stays");
+      again.close();
+    });
+  } finally {
+    await server.close();
+  }
+});
