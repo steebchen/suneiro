@@ -282,6 +282,21 @@ store) plus about 1,260 web-only lines (`lib/web/*`, `WebSignIn`,
   (a new draft with the message in the composer, nothing is sent), and *Check
   status* only while the start is unconfirmed. The desktop keeps its messages
   (`cloud/cache.rs`).
+- **Finished tasks**: when the last turn had completed (or the user stopped it) before the
+  task's workspace ended, nothing failed (`afterFinish` in `lib/taskFailure.ts`): the chat
+  stays idle and a note says that the task can't go on, with *Start a new task* (an empty
+  draft). A turn that was cut off is still a failed task. A saved diff that the cloud
+  doesn't have any more (410 `artifact_expired`) reads "The changes of this task are no
+  longer stored."
+- **Mode**: the composer says *Plan* when the task plans, and *Auto* only while the agent
+  reports a mode that never asks (`lib/web/agentMode.ts`). Otherwise it says *May ask*, also
+  before the task exists: the web never assumes a mode. A switch that the cloud or the agent
+  refuses is taken back.
+- **Default branch**: capabilities don't name it. The app asks once per repository when a chat
+  of it is opened (GitHub for a public one, the ref lookup for a private one); until it knows,
+  the header names no target branch.
+- **Codex's notice** that it has no metadata for a model is left out of the chat
+  (`lib/phantomEvents.ts`). Every other warning is shown.
 - **How long chats are kept** is only said as far as `limits.retentionDays` says it
   (`lib/retention.ts`, the one place for these sentences): a number of days from the
   task's creation, `null` for "until you delete them", and nothing when it is missing.
@@ -374,6 +389,9 @@ sidebar, Settings → Cloud and the command palette. State and wording live in
   Capabilities carry no plan list, so the choices are the plans in `PLANS_ON_SALE`
   (`lib/plans.ts`, today `cloud-pro` alone; the desktop's plan cards offer the same) by name only; the other known plans keep
   their names for accounts that have one. The hosted checkout shows the price. Usage is shown as reported.
+  *Time per task* is capabilities `limits.maxExecutionSeconds`. *Tasks at once* is
+  `limits.maxActiveTasks`, and only while the plan's own cap can't be the lower one. The
+  plan's numbers for these two are never shown.
 - **Coming back**: set the accounts service's `CHECKOUT_SUCCESS_URL` to
   `https://app.suneiro.com/?checkout=success`, `CHECKOUT_CANCEL_URL` to
   `https://app.suneiro.com/?checkout=canceled` and `PORTAL_RETURN_URL` to
@@ -389,10 +407,10 @@ sidebar, Settings → Cloud and the command palette. State and wording live in
   says so when there are some.
 - **Without an active plan** nothing is started: `PlanGate` above a new task's
   composer, in the private-repository dialog and on the empty start screen says so
-  and leads to Billing; the send button of an unstarted draft is off, and a refusal
+  and leads to Billing; the send button is off, in a new draft and in a chat that already ran, and a refusal
   (402 `plan_required`) puts the message back. What happens to existing chats is
   said only as `lib/retention.ts` knows it. Phantom refuses new messages to existing tasks as well, so their composer
-  says that; whether to accept one is left to Phantom.
+  says that.
 - **Suneiro Cloud full** (429 `project_budget_exhausted`, web and desktop): the message goes
   back to the composer with its images, and the app says that Suneiro Cloud is full right now
   and to try again later. No paywall, since no plan helps, and nothing is resent
@@ -402,7 +420,8 @@ sidebar, Settings → Cloud and the command palette. State and wording live in
   of the last 24 hours, not of a UTC day; 402 `plan_limit_reached` with `dailyTurns` reads the
   same, because the 24 hours still apply after its reset at 00:00 UTC. `concurrency_limit` means
   too many running turns, or with `details.limit: "sandboxes"` too many held tasks: a finished
-  one counts until its time is over. The words are in `accountLimitText` (`lib/plans.ts`) and,
+  one counts until its time is over. `account_changes_rate_limited` means too many added
+  repositories or changed connections; it says when to try again. The words are in `accountLimitText` (`lib/plans.ts`) and,
   for the desktop, in `cloud/http.rs`.
 
 ## Deploy (static hosting on Ploy as app.suneiro.com)
@@ -492,6 +511,9 @@ Each deploy is a fast-forward of the Ploy repository's `main` from the new
   billing or an account page: what is stored, what comes back, edits, gone messages, another
   account, sign-out; messages sent without a clear answer, in the page and after a reload; and
   messages sent while offline, which go out again under their key, over an ordinary reload too.
+- `src/dev/web-cloud-truth.test.mjs`: what the app says is what the cloud reports: finished tasks
+  whose workspace ended, expired changes, the mode, sending without a plan, the default branch,
+  the model notice, limits, and too many account changes; and the desktop's own mode words.
 - `src/dev/web-two-browsers.test.mjs`: one account in two browsers (a process each, over HTTP).
 - `src/dev/web-start.test.mjs`: the whole app when the start is refused or gets no answer (try
   again, sign out, also during a try), and what it says where a task is started: no plan, a plan
