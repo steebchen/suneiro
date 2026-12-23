@@ -512,15 +512,20 @@ export function CloudMovedNote() {
   return (
     <div role="note" data-testid="cloud-moved" className="mb-1 rounded-md border border-border bg-elevated px-2 py-1.5 text-xs text-muted">
       <p>{notice}</p>
-      <button
-        onClick={() => {
-          localStorage.setItem(key, "1");
-          setDismissed(true);
-        }}
-        className="mt-1 text-fg hover:underline"
-      >
-        Got it
-      </button>
+      <div className="mt-1 flex flex-wrap gap-x-3">
+        <button onClick={() => actions.openSettings(true)} className="text-fg hover:underline">
+          Cloud settings
+        </button>
+        <button
+          onClick={() => {
+            localStorage.setItem(key, "1");
+            setDismissed(true);
+          }}
+          className="text-fg hover:underline"
+        >
+          Got it
+        </button>
+      </div>
     </div>
   );
 }

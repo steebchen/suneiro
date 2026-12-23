@@ -57,6 +57,22 @@ test("someone moved off the previous deployment reads why once, and signing in c
   assert.doesNotMatch(settings(), /cloud-notice/);
 });
 
+test("the note's button opens Settings, where Cloud is, and leaves the note there", async () => {
+  cloud.account = { ...cloud.account, connected: false, subject: null, notice: MOVED };
+  await actions.refreshCloudAccount();
+  useStore.setState({ page: "workspace" });
+  let note;
+  // No DOM here: the note's own elements, with their handlers, taken while it renders.
+  const Probe = () => (note = CloudMovedNote());
+  const html = renderToStaticMarkup(createElement(Probe));
+  const buttons = (node) => (Array.isArray(node) ? node.flatMap(buttons) : !node?.props ? [] : node.type === "button" ? [node] : buttons(node.props.children));
+  assert.deepEqual(buttons(note).map((b) => b.props.children), ["Cloud settings", "Got it"]);
+  buttons(note)[0].props.onClick();
+  assert.equal(useStore.getState().page, "settings");
+  assert.equal(memory.get("suneiro.cloudMovedDismissed"), undefined, "only Got it dismisses it");
+  assert.equal(renderToStaticMarkup(createElement(CloudMovedNote)), html);
+});
+
 test("after another cloud address is saved, only the chats the core still lists are shown", async () => {
   const local = { id: "local", repoId: "repo", path: "/tmp/local", status: "ready" };
   useStore.setState({ workspaces: [{ id: "old", repoId: "repo", path: "phantom://old", status: "ready" }, local], selectedWorkspace: "old" });
