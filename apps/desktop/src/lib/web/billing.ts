@@ -1,6 +1,7 @@
 import { create } from "zustand";
 import { api } from "../api";
 import { type CurrentPlan, type PlanId, usePlanStore } from "../plans";
+import { type Retention, withChatsKept } from "../retention";
 import { actions, useStore } from "../store";
 import { consentPending } from "./consentReturn";
 import { LEAVE_KEY } from "./keys";
@@ -57,31 +58,31 @@ export type PlanWords = {
 };
 
 export const day = (iso: string) => new Date(iso).toLocaleDateString(undefined, { year: "numeric", month: "long", day: "numeric" });
-const KEPT = "Your existing tasks and their history stay here.";
 
-/** The plan's state in plain words, from what Suneiro Cloud reports and nothing else. */
-export function planWords(plan: CurrentPlan | null, required: boolean): PlanWords {
+/** The plan's state in plain words, from what Suneiro Cloud reports and nothing else; `retention` is how long it keeps chats. */
+export function planWords(plan: CurrentPlan | null, required: boolean, retention: Retention): PlanWords {
+  const kept = (text: string) => withChatsKept(text, retention);
   if (!plan)
     return required
-      ? { title: "You don't have an active Cloud plan.", detail: `Starting a Cloud task needs one. ${KEPT}`, next: "subscribe", warn: true }
+      ? { title: "You don't have an active Cloud plan.", detail: kept("Starting a Cloud task needs one."), next: "subscribe", warn: true }
       : { title: "Suneiro Cloud doesn't report a plan for this account.", detail: null, next: null, warn: false };
   if (plan.status === "unknown") return { title: "Suneiro Cloud can't check your plan right now.", detail: "Try again in a moment.", next: "manage", warn: false };
   const end = plan.currentPeriodEnd ? day(plan.currentPeriodEnd) : null;
   switch (plan.status) {
     case "none":
-      return { title: "You don't have a Cloud plan.", detail: `Starting a Cloud task needs one. ${KEPT}`, next: "subscribe", warn: true };
+      return { title: "You don't have a Cloud plan.", detail: kept("Starting a Cloud task needs one."), next: "subscribe", warn: true };
     case "canceled":
-      return { title: "Your plan has ended.", detail: `Starting a Cloud task needs an active plan. ${KEPT}`, next: "subscribe", warn: true };
+      return { title: "Your plan has ended.", detail: kept("Starting a Cloud task needs an active plan."), next: "subscribe", warn: true };
     case "past_due":
       return {
         title: "Your last payment failed.",
-        detail: plan.entitled ? "You can still start tasks for now. Update your payment method to keep your plan." : `You can't start Cloud tasks until it is paid. ${KEPT}`,
+        detail: plan.entitled ? "You can still start tasks for now. Update your payment method to keep your plan." : kept("You can't start Cloud tasks until it is paid."),
         next: "manage",
         warn: true,
       };
     default:
       if (!plan.entitled || required)
-        return { title: "Your plan doesn't allow new Cloud tasks right now.", detail: `Its paid time may have run out without a new payment. ${KEPT}`, next: "manage", warn: true };
+        return { title: "Your plan doesn't allow new Cloud tasks right now.", detail: kept("Its paid time may have run out without a new payment."), next: "manage", warn: true };
       if (plan.cancelAtPeriodEnd)
         return { title: "Your plan is cancelled.", detail: end ? `You can use it until ${end}. It won't renew.` : "You can use it until the paid time runs out. It won't renew.", next: "manage", warn: false };
       if (plan.status === "trialing") return { title: "You are on a trial.", detail: end ? `It runs until ${end}.` : null, next: "manage", warn: false };
@@ -92,7 +93,7 @@ export function planWords(plan: CurrentPlan | null, required: boolean): PlanWord
 const PROBLEMS: Record<string, string> = {
   already_subscribed: "This account already has a subscription. Open Manage billing to change it.",
   no_billing_account: "There is no billing record for this account yet, so there is nothing to manage.",
-  unknown_plan: "This plan can't be subscribed to right now. Choose another one.",
+  unknown_plan: "This plan can't be subscribed to right now.",
   native_sign_in_required: "Billing belongs to a Suneiro account. You are signed in with an API key.",
   billing_unavailable: "Billing isn't available right now. Try again later.",
   unauthorized: "Your sign-in has expired. Sign in again, then retry.",

@@ -1,7 +1,8 @@
 import { type ReactNode, useEffect } from "react";
 import clsx from "clsx";
 import { ArrowLeft, CreditCard, Loader2, RotateCw, X } from "lucide-react";
-import { planName, PLANS, statusLabel, usageLabel, usePlanStore } from "../lib/plans";
+import { planName, PLANS_ON_SALE, statusLabel, usageLabel, usePlanStore } from "../lib/plans";
+import { chatsKept } from "../lib/retention";
 import { actions, useStore } from "../lib/store";
 import { day, openCheckout, openPortal, planWords, useBilling, waitForPlan } from "../lib/web/billing";
 import { PlanStatus } from "./Paywall";
@@ -91,7 +92,8 @@ export function BillingPage() {
       if (!useBilling.getState().wait) useBilling.setState({ problem: null, outcome: null });
     };
   }, []);
-  const words = planWords(current, required);
+  const retention = useStore((s) => s.cloudRetention);
+  const words = planWords(current, required, retention);
   const plan = current && current.status !== "unknown" ? current : null;
   const usage = plan?.usage ? usageLabel(plan.usage) : "";
   const again = (
@@ -136,7 +138,7 @@ export function BillingPage() {
       {known && (offered ? <BillingActions next={words.next} ended={plan?.status === "canceled"} again={again} /> : (
         <section aria-label="Subscription" className="space-y-2 rounded-lg border border-border px-4 py-3">
           <p>{apiKey ? "Billing belongs to a Suneiro account. You are signed in with an API key." : "Billing isn't available right now, so you can't subscribe or change a plan here."}</p>
-          <p className="text-muted">Your tasks and their history are not affected.</p>
+          {chatsKept(retention) && !words.detail?.includes(chatsKept(retention)) && <p className="text-muted">{chatsKept(retention)}</p>}
           {!apiKey && again}
         </section>
       ))}
@@ -168,10 +170,10 @@ function BillingActions({ next, ended, again }: { next: "subscribe" | "manage" |
         <>
           <h2 className="text-[15px] font-semibold">Subscribe</h2>
           <ul className="divide-y divide-border rounded-lg border border-border">
-            {PLANS.map((plan) => (
-              <li key={plan.id} className="flex items-center gap-3 px-4 py-2.5">
-                <span className="min-w-0 flex-1 font-medium">{plan.name}</span>
-                <button type="button" disabled={leaving !== null} onClick={() => void openCheckout(plan.id)} aria-label={`Subscribe to ${plan.name}`} className={primary}>
+            {PLANS_ON_SALE.map((id) => (
+              <li key={id} className="flex items-center gap-3 px-4 py-2.5">
+                <span className="min-w-0 flex-1 font-medium">{planName(id)}</span>
+                <button type="button" disabled={leaving !== null} onClick={() => void openCheckout(id)} aria-label={`Subscribe to ${planName(id)}`} className={primary}>
                   Subscribe
                 </button>
               </li>
@@ -226,9 +228,16 @@ export function PlanGate({ where, className }: { where: "draft" | "dialog" | "ta
   const current = usePlanStore((s) => s.current);
   const required = usePlanStore((s) => s.required);
   const offered = useStore((s) => s.cloudFeatures.billing === true);
+  const retention = useStore((s) => s.cloudRetention);
   if (!required) return null;
-  const { next } = planWords(current, required);
+  const { next } = planWords(current, required, retention);
   const failed = current?.status === "past_due";
+  const detail = [
+    where === "task" ? chatsKept(retention) : where === "dialog" ? "You can still choose where to start and write your message." : "Your draft stays here until you can send it.",
+    offered ? "" : failed ? "Billing isn't available right now." : "Subscribing isn't available right now.",
+  ]
+    .filter(Boolean)
+    .join(" ");
   return (
     <div role="status" aria-label="Plan needed" className={clsx("flex flex-wrap items-center gap-x-4 gap-y-2 rounded-lg border border-warn/50 bg-elevated px-3 py-2.5 text-xs", className)}>
       <div className="min-w-0 flex-1 basis-56 space-y-0.5">
@@ -236,10 +245,7 @@ export function PlanGate({ where, className }: { where: "draft" | "dialog" | "ta
           {failed ? "Your last payment failed. " : ""}
           {where === "task" ? "New messages need an active Cloud plan." : "Starting a Cloud task needs an active plan."}
         </p>
-        <p className="text-muted">
-          {where === "task" ? "This task and its history stay here." : where === "dialog" ? "You can still choose where to start and write your message." : "Your draft stays here until you can send it."}
-          {!offered && (failed ? " Billing isn't available right now." : " Subscribing isn't available right now.")}
-        </p>
+        {detail && <p className="text-muted">{detail}</p>}
       </div>
       {offered && (
         <button type="button" onClick={() => actions.openBilling()} className={primary}>

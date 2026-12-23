@@ -267,8 +267,9 @@ sidebar, Settings → Cloud and the command palette. State and wording live in
   that opens in the same tab. Without `features.billing`, or after a 503, the page
   says that billing isn't available and shows neither button.
 - **What is never shown**: a price, an amount or a limit the API did not send.
-  Capabilities carry no plan list, so the choices are the three known plan IDs by
-  name only; the hosted checkout shows the price. Usage is shown as reported.
+  Capabilities carry no plan list, so the choices are the plans in `PLANS_ON_SALE`
+  (`lib/plans.ts`, today `cloud-pro` alone) by name only; the other known plans keep
+  their names for accounts that have one. The hosted checkout shows the price. Usage is shown as reported.
 - **Coming back**: set the accounts service's `CHECKOUT_SUCCESS_URL` to
   `https://app.suneiro.com/?checkout=success`, `CHECKOUT_CANCEL_URL` to
   `https://app.suneiro.com/?checkout=canceled` and `PORTAL_RETURN_URL` to
@@ -285,8 +286,8 @@ sidebar, Settings → Cloud and the command palette. State and wording live in
 - **Without an active plan** nothing is started: `PlanGate` above a new task's
   composer, in the private-repository dialog and on the empty start screen says so
   and leads to Billing; the send button of an unstarted draft is off, and a refusal
-  (402 `plan_required`) puts the message back. Existing tasks and their history
-  stay. Phantom refuses new messages to existing tasks as well, so their composer
+  (402 `plan_required`) puts the message back. What happens to existing chats is
+  said only as `lib/retention.ts` knows it. Phantom refuses new messages to existing tasks as well, so their composer
   says that; whether to accept one is left to Phantom.
 
 ## Deploy (static hosting on Ploy as app.suneiro.com)

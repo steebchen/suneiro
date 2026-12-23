@@ -170,9 +170,9 @@ test("the plan in plain words: state, paid until, cancelled, failed payment, end
       [fake.plan("active", { cancelAtPeriodEnd: false }), ["Your plan is active.", `It renews on ${end}.`], "Manage billing", /cancelled/i],
       [fake.plan("active", { cancelAtPeriodEnd: true }), ["Your plan is cancelled.", `You can use it until ${end}. It won't renew.`], "Manage billing", /plan is active/],
       [fake.plan("trialing"), ["You are on a trial.", "Trial until", end], "Manage billing", /Paid until/],
-      [fake.plan("past_due"), ["Your last payment failed.", "You can't start Cloud tasks until it is paid. Your existing tasks and their history stay here.", "Paid until"], "Manage billing", /You can still start/],
+      [fake.plan("past_due"), ["Your last payment failed.", "You can't start Cloud tasks until it is paid.", "Paid until"], "Manage billing", /You can still start/],
       [fake.plan("past_due", { entitled: true }), ["Your last payment failed.", "You can still start tasks for now."], "Manage billing", /can't start/],
-      [fake.plan("canceled"), ["Your plan has ended.", "Your existing tasks and their history stay here."], "Subscribe to Cloud Pro", /renew/],
+      [fake.plan("canceled"), ["Your plan has ended.", "Starting a Cloud task needs an active plan."], "Subscribe to Cloud Pro", /renew/],
       [fake.plan("active", { entitled: false }), ["Your plan doesn't allow new Cloud tasks right now."], "Manage billing", /plan is active/],
       [fake.plan("none"), ["You don't have a Cloud plan."], "Subscribe to Cloud Pro", /Paid until/],
       [{ status: "unknown", plansUrl: "https://suneiro.com/pricing" }, ["Suneiro Cloud can't check your plan right now."], "Check again", /don't have/],
@@ -190,6 +190,58 @@ test("the plan in plain words: state, paid until, cancelled, failed payment, end
     const used = await show(fake.plan("active", { usage }));
     assert.match(used, /7 \/ 55 turns today/);
     assert.doesNotMatch(used, /sandbox min/);
+  } finally {
+    t.close();
+  }
+});
+
+test("billing says how long chats are kept exactly as Suneiro Cloud does, or not at all", async () => {
+  for (const [options, sentence] of [
+    [{ retentionDays: 7 }, "Chats are deleted 7 days after their task was created."],
+    [{ retentionDays: null }, "Chats are kept until you delete them."],
+    [{}, null],
+  ]) {
+    for (const billingOn of [true, false]) {
+      const p = phantom({ plan: fake.plan("active"), billing: billingOn, ...options });
+      const t = await tab(p);
+      const what = JSON.stringify({ ...options, billingOn });
+      const check = (html, where) => {
+        assert.doesNotMatch(html, /history stay|not affected/, `${what}, ${where}`);
+        assert.equal(html.split(/Chats are [^<]*? (?:created|them)\./).length - 1, sentence ? 1 : 0, `${what}, ${where}: said once, if at all`);
+        if (sentence) assert.ok(html.includes(sentence), `${what}, ${where}`);
+      };
+      try {
+        await actions.createWorkspace(fake.FAKE_REPO.id);
+        const { sessionId, workspaceId } = open();
+        await actions.send(sessionId, "Add tests");
+        await until("answered", () => useStore.getState().views[sessionId].transcript.items.some((it) => it.kind === "assistant"));
+        if (!billingOn) check(page("billing"), "active plan, billing unavailable");
+        for (const plan of [fake.plan("none"), fake.plan("canceled"), fake.plan("past_due"), fake.plan("active", { entitled: false })]) {
+          p.accounts.plan = plan;
+          await actions.readPlan();
+          check(page("billing"), `billing, ${plan.status}`);
+          useStore.setState({ selectedWorkspace: workspaceId });
+          check(page("workspace"), `task, ${plan.status}`);
+        }
+      } finally {
+        t.close();
+      }
+    }
+  }
+});
+
+test("only the plan on sale can be subscribed to; the others keep their names", async () => {
+  assert.deepEqual(plans.PLANS_ON_SALE, ["cloud-pro"]);
+  const p = phantom();
+  const t = await tab(p);
+  try {
+    for (const plan of [fake.plan("none"), fake.plan("canceled", { planId: "cloud-starter" }), fake.plan("canceled", { planId: "cloud-team" })]) {
+      p.accounts.plan = plan;
+      await actions.readPlan();
+      const html = page("billing");
+      assert.deepEqual(html.match(/aria-label="Subscribe to [^"]*"/g), ['aria-label="Subscribe to Cloud Pro"'], String(plan.planId));
+      if (plan.planId) assert.ok(html.includes(plans.planName(plan.planId)), "an existing plan is still named");
+    }
   } finally {
     t.close();
   }
@@ -282,7 +334,7 @@ test("without a plan nothing is started: the draft stays, and the way to subscri
   }
 });
 
-test("a failed payment or an ended plan blocks starting only: tasks and history stay", async () => {
+test("a failed payment or an ended plan blocks starting only: tasks and their messages stay open", async () => {
   const p = phantom({ plan: fake.plan("active") });
   const t = await tab(p);
   try {
@@ -299,7 +351,7 @@ test("a failed payment or an ended plan blocks starting only: tasks and history 
       assert.ok(s.workspaces.some((w) => w.id === workspaceId));
       assert.ok(s.views[sessionId].transcript.items.some((it) => it.kind === "user" && it.text === "Add tests"));
       const html = page("workspace");
-      assert.match(html, /New messages need an active Cloud plan\..*This task and its history stay here\./s);
+      assert.match(html, /New messages need an active Cloud plan\./);
       assert.ok(button(html, status === "past_due" ? "Manage billing" : "Subscribe"));
       if (status === "past_due") assert.match(html, /Your last payment failed\./);
       // Phantom decides about messages to a running task, so sending is not blocked here.
