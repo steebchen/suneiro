@@ -76,8 +76,9 @@ browser shows the same.
   `features.savedChanges`; the runner's own `<commandId>.diff` lacks new files and is never used.
 - **Repository lost**: a signed-in owner keeps reading such a chat. Its repository is listed as
   *Repository not connected* (`Repo.unavailable`; the task carries only an id), the composer is
-  replaced by the reason (`ReadOnlyNotice`), and every action is off without asking the cloud. When a
-  write is answered 404 the repository list is read again to tell this case from a deleted chat.
+  replaced by the reason (`ReadOnlyNotice`), and every action except *Delete chat* is off without
+  asking the cloud. When a write is answered 404 the repository list is read again to tell this case
+  from a deleted chat.
 - **A Phantom without this** (before steebchen/phantom#38): order by creation, the title from the
   first message once a chat was opened (*Cloud · 1234abcd* before), no rename, no saved diff.
 - **Archived chats** open from Home (and from Root's links) as they are: read from the API, with
@@ -86,7 +87,7 @@ browser shows the same.
   back, and does not publish that, so `restorableUntil` (`phantomTransport.ts`) reads it from
   `archivedStatus`, `availabilityReason`, `executionExpiresAt` and `retentionUntil`; a 409
   `resume_unavailable` counts too, and the chat then says so. The repository must be connected, as
-  for renaming and deleting. The desktop still has to restore a chat to open it.
+  for renaming, but not for deleting. The desktop still has to restore a chat to open it.
 - **Rename** is in the chat's menu (*Chat options*, in the header and in Home) and in the sidebar's
   right-click menu.
 - **A sent message that is back in the composer** (*Start a new task with this message*, ↑, or a
@@ -270,8 +271,10 @@ store) plus about 1,260 web-only lines (`lib/web/*`, `WebSignIn`,
   images, results and sandbox; a bare record (IDs, repository, commit, agent, turn times)
   and the plan usage stay, as do pushed branches and pull requests on GitHub. It refuses
   during a turn (`turn_active`). The chat leaves the list only once Phantom confirmed, or
-  answered 410, or 404 while the account still has the repository (without the repository
-  Phantom answers 404 for a chat that still exists, so that one stays with the reason). An
+  answered 410, or 404 while the account still has the repository. The owner may delete without
+  the repository too; an older Phantom answers 404 to that although the chat still exists, so
+  the task is read then, and the chat stays with the reason unless the task says that it is
+  deleted. A turn can't be stopped without the repository, so the app says to wait for it. An
   unconfirmed deletion is never sent again by itself. `workspaceDeleted` then clears the
   chat from the store and, through `lib/forgetChat.ts`, from every cache and from the
   browser's storage. An older Phantom lists a deleted task until it is erased; `isDeletedTask`

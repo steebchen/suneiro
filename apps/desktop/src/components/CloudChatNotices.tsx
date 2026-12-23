@@ -65,7 +65,7 @@ export function ReadOnlyNotice({ sessionId, workspaceId, reason }: { sessionId: 
           <button type="button" onClick={() => actions.openSettings(true)} className={button}>
             Connect the repository
           </button>
-          <span>{!archived ? "Once it is connected again, you can go on here." : restorable ? "This chat is archived. Once the repository is connected again, you can restore it." : "This chat is archived. Once the repository is connected again, you can delete it."}</span>
+          <span>{!archived ? "Once it is connected again, you can go on here. You can still delete the chat." : restorable ? "This chat is archived. Once the repository is connected again, you can restore it. You can still delete it." : "This chat is archived. You can still delete it."}</span>
         </div>
       ) : (
         restorable && (

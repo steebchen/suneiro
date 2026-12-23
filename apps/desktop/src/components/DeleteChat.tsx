@@ -3,18 +3,17 @@ import { createPortal } from "react-dom";
 import clsx from "clsx";
 import { Archive, Loader2, MoreHorizontal, Pencil, Trash2 } from "lucide-react";
 import { api } from "../lib/api";
-import { NO_REPOSITORY } from "../lib/cloud";
+import { NO_REPOSITORY_HINT } from "../lib/cloud";
 import { toast, useStore } from "../lib/store";
 import { askDeleteChat, deleteBlocked, deleteProblem, type DeleteTarget, useDeleteChat } from "../lib/web/deleteChat";
 
 /** Web: what can be done with a Cloud chat, for mouse, touch and keyboard. */
-export function ChatMenu({ workspaceId, title, readOnly = false, onRename, onArchive }: { workspaceId: string; title: string; /** The account lost its repository. */ readOnly?: boolean; onRename?: () => void; onArchive?: () => void }) {
+export function ChatMenu({ workspaceId, title, readOnly = false, onRename, onArchive }: { workspaceId: string; title: string; /** The account lost its repository: no renaming, no archiving. Deleting stays possible. */ readOnly?: boolean; onRename?: () => void; onArchive?: () => void }) {
   const [open, setOpen] = useState(false);
   const [pos, setPos] = useState<{ top: number; right: number }>();
   const trigger = useRef<HTMLButtonElement>(null);
   const list = useRef<HTMLDivElement>(null);
-  const running = useStore((s) => deleteBlocked(s, workspaceId));
-  const blocked = readOnly ? NO_REPOSITORY : running;
+  const blocked = useStore((s) => deleteBlocked(s, workspaceId));
   const reason = useId();
 
   useLayoutEffect(() => {
@@ -88,7 +87,7 @@ export function ChatMenu({ workspaceId, title, readOnly = false, onRename, onArc
                 ["Archive", Archive, onArchive],
               ] as const
             ).map(
-              ([label, Icon, run]) =>
+              ([label, Icon, run], i) =>
                 run && (
                   <button
                     key={label}
@@ -96,7 +95,7 @@ export function ChatMenu({ workspaceId, title, readOnly = false, onRename, onArc
                     role="menuitem"
                     tabIndex={-1}
                     aria-disabled={readOnly}
-                    aria-describedby={readOnly ? reason : undefined}
+                    aria-describedby={readOnly ? `${reason}${i}` : undefined}
                     onClick={() => {
                       if (readOnly) return;
                       close();
@@ -104,7 +103,15 @@ export function ChatMenu({ workspaceId, title, readOnly = false, onRename, onArc
                     }}
                     className={clsx(item, "focus:bg-hover", readOnly ? "cursor-default text-muted" : "hover:bg-hover")}
                   >
-                    <Icon size={13} className={clsx("mt-0.5 shrink-0", readOnly ? "text-faint" : "text-muted")} /> {label}
+                    <Icon size={13} className={clsx("mt-0.5 shrink-0", readOnly ? "text-faint" : "text-muted")} />
+                    <span className="min-w-0">
+                      {label}
+                      {readOnly && (
+                        <span id={`${reason}${i}`} className="block text-[11px]">
+                          {NO_REPOSITORY_HINT}
+                        </span>
+                      )}
+                    </span>
                   </button>
                 ),
             )}
