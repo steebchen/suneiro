@@ -122,7 +122,7 @@ test("a denied card does nothing", async () => {
   }
 });
 
-test("Root stops and clears on the exact command, and asks for everything else", async () => {
+test("Root stops on the exact command, and asks before it clears", async () => {
   const env = await app();
   try {
     await env.t.invoke("root_chat");
@@ -144,8 +144,12 @@ test("Root stops and clears on the exact command, and asks for everything else",
     await env.click(wrong.requestId, "deny");
     assert.equal(keys.task.status, "idle");
 
-    const [cleared] = await env.say("Clear Add a dark theme", ["clear_chats", { chatIds: [theme.task.id] }]);
-    assert.equal(cleared.done, "cleared");
+    // Even the exact command: a cleared Cloud task may not be restorable.
+    const [asked] = await env.say("Clear Add a dark theme", ["clear_chats", { chatIds: [theme.task.id] }]);
+    assert.match(asked.why, /may not be restorable/);
+    assert.equal(theme.task.status, "idle");
+    await env.click(asked.requestId, "allow");
+    assert.equal(rootStep((await env.history()).at(-1).call).label, "Cleared");
     await until("cleared here too", async () => env.events.some((e) => e.type === "workspaceStatus" && e.workspaceId === theme.ws.id && e.status === "archived"));
     assert.deepEqual(await list(), [keys.ws.id]);
     assert.equal(await env.t.invoke("find_task", { taskId: theme.task.id }), null);
@@ -154,7 +158,7 @@ test("Root stops and clears on the exact command, and asks for everything else",
     const more = await env.start(FAKE_REPO.id, "Write the readme");
     const [many] = await env.say("Clear everything that is done", ["clear_chats", { chatIds: [keys.task.id, more.task.id] }]);
     const shown = env.root.cards.get(many.requestId);
-    assert.equal(shown.text, "octo/secret: Rotate the keys\nocto/hello: Write the readme");
+    assert.equal(shown.text, "octo/secret: Rotate the keys (may not be restorable)\nocto/hello: Write the readme (may not be restorable)");
     await env.click(many.requestId, "allow");
     await until("both cleared", async () => (await list()).length === 0);
     assert.equal(rootStep((await env.history()).at(-1).call).label, "Cleared 2 tasks");

@@ -115,7 +115,7 @@ export function RootEmpty() {
       <h2 className="mt-4 text-[17px] font-medium">{ROOT_TAGLINE}</h2>
       <p className="mt-1.5 leading-relaxed text-muted">
         {IS_WEB
-          ? "Ask what is going on, or say what to start or clear. A plain command like “Stop the billing task” or “Clear the billing task” runs right away, one per message. Everything else waits for your OK."
+          ? "Ask what is going on, or say what to start or clear. A plain command like “Stop the billing task” runs right away, one per message. Everything else waits for your OK."
           : "Ask what is going on, or say what to start or clear. A plain command like “Stop the billing chat” runs right away, one per message. Everything else, and all Suneiro Cloud work, waits for your OK."}
       </p>
       <p className="mt-2 text-xs leading-relaxed text-muted">

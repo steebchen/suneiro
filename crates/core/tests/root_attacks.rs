@@ -203,6 +203,13 @@ async fn f5_cloud_work_always_asks() {
         assert!(cards[0].1["reason"].as_str().unwrap().contains("uses your plan"), "{text}");
         f.deny_all().await;
     }
+    // Clearing costs nothing, but the task may not come back, and the card says so.
+    f.root("Clear \"Cloud job\"", json!([["clear_chats", {"chatIds": ["cloud-chat"]}]])).await;
+    let card = f.cards().remove(0).1;
+    assert_eq!(card["text"], "web-shop: Cloud job (Cloud, may not be restorable)");
+    assert!(card["reason"].as_str().unwrap().contains("may not be restorable"));
+    f.deny_all().await;
+    assert!(f.core.store.workspace("cloud-ws").unwrap().archived_at.is_none());
     f.core.shutdown();
 }
 

@@ -16,7 +16,7 @@ Root runs on Claude Code with the user's own login, in `<data dir>/root`. The se
 | `start_chat`, `message_chat`, `stop_chat`, `clear_chats`, `answer_question` | Act; checked first |
 | `follow_chat` | Get notes about a chat |
 
-`clear_chats` archives up to 20 chats at once, local or Cloud: the workspace leaves the list, its branch and history stay, uncommitted work is stashed and a restore from Home brings it back. A chat that runs or waits is refused, also when it started after the card was made. All chats of a workspace are cleared together.
+`clear_chats` archives up to 20 chats at once, local or Cloud: the workspace leaves the list with all its chats, and its branch and history stay. On this Mac uncommitted work is stashed and a restore from Home brings it back. A Cloud task often can't be restored once its run has ended, so clearing one always asks and the card says so. A chat that runs or waits is refused, also when it started after the card was made. The card lists every chat of each workspace; if another one was opened there before the click, that workspace is left alone.
 
 There is no tool to approve a permission request, push, merge, deploy or delete. Ordinary chats have `suneiro_note_root {kind, text}`.
 
@@ -44,7 +44,7 @@ and all of this holds:
 3. Root sends exactly those words. Anything Root writes itself is a card, however sensible.
 4. It is the first action for this message. One message allows one action; the card for the next one says so. At most 5 cards are open.
 5. It isn't Suneiro Cloud work. Starting there, and messages and answers to Cloud chats, always ask because they use the plan.
-6. For clearing: it is one workspace with one chat. Several are one card that lists each of them.
+6. For clearing: it is one workspace on this Mac with one chat. Several are one card that lists each of them; a Cloud task always asks.
 7. For an answer: it is the chat's only open question, it has one part, and it was asked before the user wrote. A bare yes, no or OK always asks. `userQuote` must be the user's own words from this chat, or the call is refused. The card shows the question.
 
 The word lists in the policy can only turn a direct action into a card, never the other way round.

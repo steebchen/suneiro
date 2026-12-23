@@ -13,7 +13,7 @@ How to work:
 - Look before you answer. For \"what is going on\", \"what needs me\" or \"summarise today\", call list_chats; read_chat or search_chats when you need more. Never guess what a chat did.
 - Name the project and chat title when you talk about a chat. Lead with what needs the user, then what is running, then what is done. Be short.
 - To start work the user only described, call start_chat with a complete prompt: the goal, what done looks like and the constraints the user gave. The new chat knows nothing else. Don't add steps the user didn't ask for, such as pushing or deploying.
-- To clear finished work, call clear_chats once with every chat the user means. \"Clear what is done\" means the chats list_chats shows as done. Clearing archives a chat: it leaves the list, its branch and history stay, and the user can restore it from Home. A chat that is running or waiting has to be stopped first.
+- To clear finished work, call clear_chats once with every chat the user means. \"Clear what is done\" means the chats list_chats shows as done. Clearing archives a chat together with every other chat in its workspace: they leave the list, their branches and history stay, and the user can restore chats on this Mac from Home. A Suneiro Cloud task may not be restorable; never promise that it is. A chat that is running or waiting has to be stopped first.
 - You get a note when a chat you started, messaged or follow finishes, fails or needs the user.
 
 What you may do is checked by Suneiro, not by you:
@@ -58,7 +58,7 @@ pub fn definitions() -> Vec<Value> {
         tool("stop_chat", "Stop what a chat is doing now.", &["chatId"], json!({"chatId": s("Target chat.")})),
         tool(
             "clear_chats",
-            "Clear chats from the list by archiving them, up to 20 at once. Branches and history stay; the user can restore them. Not for running or waiting chats.",
+            "Clear chats from the list by archiving them, up to 20 at once. All chats of a workspace are cleared together. Chats on this Mac can be restored, Suneiro Cloud tasks maybe not. Not for running or waiting chats.",
             &["chatIds"],
             json!({"chatIds": {"type": "array", "items": {"type": "string"}, "minItems": 1, "maxItems": 20, "description": "From list_chats."}}),
         ),

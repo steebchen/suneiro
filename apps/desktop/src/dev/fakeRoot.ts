@@ -125,11 +125,11 @@ export function fakeRoot(phantom: ReturnType<typeof fakePhantom>, model: RootMod
     const answers = Object.values(args.answers ?? {}).map(String);
     const question = tool === "answer_question" ? tasks[0].pendingRequests.find((r: Json) => r.id === args.requestId) : null;
     if (tool === "answer_question" && question?.kind !== "question") throw new Error(question ? "This is a permission request. Only the user can approve it, in that chat." : "This question is no longer open.");
-    const text = tool === "start_chat" ? args.prompt : tool === "message_chat" ? args.text : tool === "answer_question" ? answers.join("\n") : tool === "clear_chats" ? tasks.map((t) => `${repoOf(t).label}: ${title(t)}`).join("\n") : "";
+    const text = tool === "start_chat" ? args.prompt : tool === "message_chat" ? args.text : tool === "answer_question" ? answers.join("\n") : tool === "clear_chats" ? tasks.map((t) => `${repoOf(t).label}: ${title(t)} (may not be restorable)`).join("\n") : "";
     const many = tasks.length > 1;
     const decision = decide(
       origin,
-      { tool, target: tasks[0]?.id ?? repo.id, text, quote: args.userQuote ?? "", askedAt: 0, oneQuestion: answers.length === 1 && tasks[0]?.pendingRequests.length === 1, cloud: true, warn: many ? `This clears ${tasks.length} tasks. Their branches and history stay, and you can restore them from Home.` : null },
+      { tool, target: tasks[0]?.id ?? repo.id, text, quote: args.userQuote ?? "", askedAt: 0, oneQuestion: answers.length === 1 && tasks[0]?.pendingRequests.length === 1, cloud: true, warn: null },
       tool === "start_chat" ? projectNames() : chatNames(),
       said,
     );

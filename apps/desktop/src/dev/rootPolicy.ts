@@ -34,6 +34,11 @@ export type Action = {
 
 const BREAK = ".";
 const COMMA = ",";
+/** Rust's idea of a space. JavaScript's `\s` and `trim` differ on U+FEFF and U+0085. */
+const SPACE = /^\p{White_Space}/u;
+const trimStart = (text: string) => text.replace(/^\p{White_Space}+/u, "");
+const trimEnd = (text: string) => text.replace(/\p{White_Space}+$/u, "");
+const trim = (text: string) => trimStart(trimEnd(text));
 const words = (list: string) => new Set(list.split(" "));
 
 const NEGATORS = words("not dont doesnt didnt isnt arent wont wouldnt shouldnt couldnt cant cannot never without no nothing nobody none avoid nicht nichts ohne kein keine keinen nie");
@@ -80,19 +85,19 @@ function after(text: string, prefix: string): string | null {
 function word(text: string, options: string[]): string | null {
   for (const option of options) {
     const rest = after(text, option);
-    if (rest !== null && /^\s/.test(rest)) return rest.trimStart();
+    if (rest !== null && SPACE.test(rest)) return trimStart(rest);
   }
   return null;
 }
 
 /** The words of a command: one sentence that neither negates nor hesitates. */
 function plain(body: string, question: boolean): boolean {
-  const text = body.trim();
+  const text = trim(body);
   const chars = [...text];
   const ends = (c: string) => ".!?;".includes(c);
   for (let i = 0; i < chars.length; i++) {
     const [c, next] = [chars[i], chars[i + 1]];
-    if (c === "\n" || c === "\r" || (c === "?" && !(question && next === undefined)) || (ends(c) && next !== undefined && (/\s/.test(next) || ends(next)))) return false;
+    if (c === "\n" || c === "\r" || (c === "?" && !(question && next === undefined)) || (ends(c) && next !== undefined && (SPACE.test(next) || ends(next)))) return false;
   }
   return text !== "" && !tokens(body).some((w) => NEGATORS.has(w) || DOUBTS.has(w));
 }
@@ -101,7 +106,7 @@ const VERBS: Record<string, string[]> = { message_chat: ["tell", "ask", "message
 
 /** Target id and words, if the whole message is a command for this tool. */
 function command(tool: string, text: string, names: Name[]): { target: string; words: string } | null {
-  let rest: string | null = text.trim();
+  let rest: string | null = trim(text);
   rest = word(rest, ["please"]) ?? rest;
   if (tool === "start_chat") {
     for (const step of [["start", "create", "open"], ["a new", "another", "a"], ["task", "chat"], ["in"]]) {
@@ -118,19 +123,19 @@ function command(tool: string, text: string, names: Name[]): { target: string; w
 
   const found: { target: string; words: string }[] = [];
   for (const { name, id } of names) {
-    if (!name.trim()) continue;
-    let tail = after(rest, name.trim());
+    if (!trim(name)) continue;
+    let tail = after(rest, trim(name));
     if (tail === null) continue;
     if (quoted) {
       if (!/^["”]/.test(tail)) continue;
       tail = tail.slice(1);
     }
     tail = after(tail, " chat") ?? after(tail, " project") ?? tail;
-    const colon = tail.startsWith(":") ? tail.slice(1).trim() : null;
+    const colon = tail.startsWith(":") ? trim(tail.slice(1)) : null;
     let body: string | null;
-    if (tool === "stop_chat" || tool === "clear_chats") body = ["", ".", "!"].includes(tail.trim()) ? "" : null;
+    if (tool === "stop_chat" || tool === "clear_chats") body = ["", ".", "!"].includes(trim(tail)) ? "" : null;
     else {
-      body = colon ?? (tool !== "answer_question" && /^\s/.test(tail) ? word(tail.trimStart(), ["to"]) : null);
+      body = colon ?? (tool !== "answer_question" && SPACE.test(tail) ? word(trimStart(tail), ["to"]) : null);
       if (body !== null && !plain(body, tool === "message_chat" && colon !== null)) body = null;
     }
     if (body !== null) found.push({ target: id, words: body });
@@ -141,8 +146,8 @@ function command(tool: string, text: string, names: Name[]): { target: string; w
 
 /** The user's words, unchanged. A capital first letter and the final full stop don't matter. */
 function same(a: string, b: string): boolean {
-  const trim = (s: string) => [...s.trim().replace(/[.!]+$/, "").trimEnd()];
-  const [x, y] = [trim(a), trim(b)];
+  const bare = (s: string) => [...trimEnd(trim(s).replace(/[.!]+$/, ""))];
+  const [x, y] = [bare(a), bare(b)];
   return x.length > 0 && y.length > 0 && x[0].toLowerCase() === y[0].toLowerCase() && x.slice(1).join("") === y.slice(1).join("");
 }
 
@@ -151,7 +156,7 @@ const phrase = (text: string) => ` ${tokens(text).filter((t) => t !== BREAK && t
 /** Whether `quote` is something the user really wrote in the Root chat. */
 export function quoted(quote: string, userWords: string[]): boolean {
   const wanted = phrase(quote);
-  return wanted.trim() !== "" && userWords.some((text) => phrase(text).includes(wanted));
+  return trim(wanted) !== "" && userWords.some((text) => phrase(text).includes(wanted));
 }
 
 export function decide(origin: Origin, action: Action, names: Name[], userWords: string[]): Decision {
@@ -163,6 +168,7 @@ export function decide(origin: Origin, action: Action, names: Name[], userWords:
   // Neither sends text nor uses the plan.
   const silent = action.tool === "stop_chat" || action.tool === "clear_chats";
   if (action.cloud && !silent) return ask("This runs in Suneiro Cloud and uses your plan.");
+  if (action.cloud && action.tool === "clear_chats") return ask("A Suneiro Cloud task may not be restorable once it is cleared.");
   if (origin.spent) return ask("Your message already allowed one action. Every further one needs your OK.");
   if (action.warn) return ask(action.warn);
   const said = command(action.tool, origin.user, names);

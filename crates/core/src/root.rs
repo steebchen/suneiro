@@ -73,9 +73,19 @@ struct Act {
     repo: Repo,
     /// The target chat; none when starting one.
     chat: Option<(Workspace, Session)>,
-    /// When clearing: every target, one per workspace. The first is also `repo` and `chat`.
-    clear: Vec<(Repo, Workspace, Session)>,
+    /// When clearing: the workspaces, each with every chat the card lists. The first is also `repo` and `chat`.
+    clear: Vec<Clear>,
     text: String,
+}
+
+/// One workspace to clear, as the user saw it.
+#[derive(Clone)]
+struct Clear {
+    repo: Repo,
+    ws: Workspace,
+    /// The chat Root named.
+    asked: Session,
+    sessions: Vec<Session>,
 }
 
 #[derive(Default)]
@@ -576,8 +586,8 @@ impl Core {
 
     fn root_act(&self, tool: &str, args: &Value) -> Result<Act> {
         let clear = if tool == "clear_chats" { self.root_clear_targets(args)? } else { vec![] };
-        let (repo, chat) = if let Some((repo, ws, session)) = clear.first() {
-            (repo.clone(), Some((ws.clone(), session.clone())))
+        let (repo, chat) = if let Some(first) = clear.first() {
+            (first.repo.clone(), Some((first.ws.clone(), first.asked.clone())))
         } else if tool == "start_chat" {
             let id = field(args, "projectId")?;
             let repo = self.store.repos()?.into_iter().find(|r| r.id == id).ok_or_else(|| anyhow!("unknown project; use list_projects"))?;
@@ -594,34 +604,38 @@ impl Core {
                 ensure!(args["answers"].is_object(), "answers must be an object");
                 args["answers"].to_string()
             }
-            "clear_chats" => clear.iter().map(|(r, w, s)| listed(r, w, s)).collect::<Vec<_>>().join("\n"),
+            "clear_chats" => clear.iter().flat_map(Clear::lines).collect::<Vec<_>>().join("\n"),
             _ => String::new(),
         };
         ensure!(text.len() <= 32 * 1024, "text is too long");
         Ok(Act { tool: tool.into(), args: args.clone(), repo, chat, clear, text })
     }
 
-    /// The chats to clear, one per workspace: archiving takes all chats in it along.
-    fn root_clear_targets(&self, args: &Value) -> Result<Vec<(Repo, Workspace, Session)>> {
+    /// The workspaces to clear. Archiving one takes all its chats along, so all of them are listed.
+    fn root_clear_targets(&self, args: &Value) -> Result<Vec<Clear>> {
         let ids = args["chatIds"].as_array().filter(|ids| !ids.is_empty()).ok_or_else(|| anyhow!("missing chatIds"))?;
         ensure!(ids.len() <= MAX_CLEAR, "Clear at most {MAX_CLEAR} chats at once.");
-        let mut out: Vec<(Repo, Workspace, Session)> = Vec::new();
+        let mut out: Vec<Clear> = Vec::new();
         for id in ids {
-            let target = self.root_target(id.as_str().unwrap_or(""))?;
-            if out.iter().any(|(_, ws, _)| ws.id == target.1.id) {
+            let (repo, ws, asked) = self.root_target(id.as_str().unwrap_or(""))?;
+            if out.iter().any(|c| c.ws.id == ws.id) {
                 continue;
             }
-            self.root_clearable(&target.1)?;
+            let target = Clear { sessions: self.store.sessions(&ws.id)?, repo, ws, asked };
+            self.root_clearable(&target)?;
             out.push(target);
         }
         Ok(out)
     }
 
     /// Clearing never interrupts work. Checked when Root asks and again when it happens.
-    fn root_clearable(&self, ws: &Workspace) -> Result<()> {
-        let ws = self.store.workspace(&ws.id)?;
+    fn root_clearable(&self, target: &Clear) -> Result<()> {
+        let ws = self.store.workspace(&target.ws.id)?;
         ensure!(ws.archived_at.is_none(), "\"{}\" is already cleared.", ws.name);
         for session in self.store.sessions(&ws.id)? {
+            // The user only agreed to the chats they saw.
+            let known = target.sessions.iter().any(|s| s.id == session.id);
+            ensure!(known, "\"{}\" was opened in the same workspace since then, so nothing there was cleared.", title(&ws, &session));
             ensure!(!self.agents.is_reviewer(&session.id), "\"{}\" is restricted; Root can only read it.", title(&ws, &session));
             let state = self.root_state(&session);
             ensure!(!matches!(state, "running" | "waiting"), "\"{}\" is still {state}. Stop it first, or leave it.", title(&ws, &session));
@@ -659,7 +673,7 @@ impl Core {
     /// Run the action, or put it in front of the user.
     async fn root_judge(self: &Arc<Self>, act: Act) -> Result<Value> {
         let answering = act.tool == "answer_question";
-        let cloud = act.chat.as_ref().map(|(w, _)| w.is_cloud()).unwrap_or(act.args["where"] == "cloud");
+        let cloud = act.chat.as_ref().map(|(w, _)| w.is_cloud()).unwrap_or(act.args["where"] == "cloud") || act.clear.iter().any(|c| c.ws.is_cloud());
         let values = leaves(&act.args["answers"]);
         let mut asked: Option<Ask> = None;
         let mut one_question = values.len() == 1;
@@ -673,14 +687,8 @@ impl Core {
             one_question &= open.len() == 1 && question_keys(&ask.schema).len() <= 1;
             asked = Some(ask);
         }
-        let warn = match act.clear.as_slice() {
-            [] => None,
-            [(_, ws, _)] => match self.store.sessions(&ws.id)?.len() {
-                n if n > 1 => Some(format!("This task has {n} chats. They are cleared together.")),
-                _ => None,
-            },
-            many => Some(format!("This clears {} tasks. Their branches and history stay, and you can restore them from Home.", many.len())),
-        };
+        let chats = act.clear.iter().map(|c| c.sessions.len()).sum::<usize>();
+        let warn = (chats > 1).then(|| format!("This clears {chats} chats. Their branches and history stay, and you can restore them from Home."));
         let names = self.root_names(act.tool == "start_chat")?;
         let words = self.store.root_user_words()?;
         let action = Action {
@@ -710,14 +718,14 @@ impl Core {
                 let id = uuid::Uuid::new_v4().to_string();
                 let (chat_id, workspace_id) = act.chat.as_ref().map(|(w, s)| (s.id.clone(), w.id.clone())).unzip();
                 // One card may clear chats in several projects; it names them all.
-                let many = act.clear.len() > 1;
-                let mut projects: Vec<&str> = act.clear.iter().map(|(r, ..)| r.name.as_str()).collect();
+                let many = chats > 1;
+                let mut projects: Vec<&str> = act.clear.iter().map(|c| c.repo.name.as_str()).collect();
                 projects.sort_unstable();
                 projects.dedup();
                 let project = if many { projects.join(", ") } else { act.repo.name.clone() };
                 let (chat_id, workspace_id) = if many { (None, None) } else { (chat_id, workspace_id) };
                 let chat_title = act.chat.as_ref().map(|(w, s)| title(w, s)).unwrap_or_default();
-                let chat_title = if many { format!("{} tasks", act.clear.len()) } else { chat_title };
+                let chat_title = if many { format!("{chats} chats") } else { chat_title };
                 // The question and the answers themselves, not the JSON around them.
                 let (question, shown) = match &asked {
                     Some(ask) => question_and_answer(ask, &act.args["answers"]),
@@ -736,8 +744,8 @@ impl Core {
                     "start_chat" => "start a chat",
                     "message_chat" => "send a message",
                     "stop_chat" => "stop a chat",
-                    "clear_chats" if many => &format!("clear {} tasks", act.clear.len()),
-                    "clear_chats" => "clear a task",
+                    "clear_chats" if many => &format!("clear {chats} chats"),
+                    "clear_chats" => "clear a chat",
                     _ => "answer a question",
                 };
                 self.emitter.emit(Event::Question {
@@ -879,34 +887,36 @@ impl Core {
     /// Archive each target. Uncommitted work is stashed and comes back when the user restores it.
     async fn root_clear(&self, act: &Act) -> Result<Value> {
         let (mut cleared, mut unsure, mut problems) = (0, false, Vec::new());
-        for (repo, ws, session) in &act.clear {
-            let result = match self.root_clearable(ws) {
+        for target in &act.clear {
+            let ws = &target.ws;
+            let result = match self.root_clearable(target) {
                 // Suneiro Cloud may have archived it although the answer got lost.
                 Ok(()) => self.archive_workspace(&ws.id).await.inspect_err(|_| unsure |= ws.is_cloud()),
                 Err(e) => Err(e),
             };
             if let Err(e) = result {
-                problems.push(format!("{}: {}", listed(repo, ws, session), clip(&format!("{e:#}"), 200)));
+                problems.push(format!("{}: {}", target.lines().join(", "), clip(&format!("{e:#}"), 200)));
                 continue;
             }
-            cleared += 1;
-            for s in self.store.sessions(&ws.id)? {
+            cleared += target.sessions.len();
+            for s in &target.sessions {
                 self.store.root_follow(&s.id, false)?;
             }
             if !ws.is_cloud() {
                 self.emitter.emit(Event::WorkspaceStatus { workspace_id: ws.id.clone(), status: "archived".into() });
             }
         }
-        let (repo, ws, session) = &act.clear[0];
-        let mut value = outcome("cleared", repo, ws, session);
-        if act.clear.len() > 1 {
-            value["title"] = json!(format!("{cleared} tasks"));
+        let first = &act.clear[0];
+        let total = act.clear.iter().map(|c| c.sessions.len()).sum::<usize>();
+        let mut value = outcome("cleared", &first.repo, &first.ws, &first.asked);
+        if total > 1 {
+            value["title"] = json!(format!("{cleared} chats"));
             value["chatId"] = Value::Null;
         }
         if problems.is_empty() {
             return Ok(value);
         }
-        let problem = format!("Cleared {cleared} of {}. Not cleared: {}", act.clear.len(), problems.join("; "));
+        let problem = format!("Cleared {cleared} of {total}. Not cleared: {}", problems.join("; "));
         ensure!(cleared > 0 || unsure, "{problem}");
         value["done"] = Value::Null;
         value["executed"] = json!(if unsure { "unknown" } else { "partial" });
@@ -1149,10 +1159,15 @@ fn title(ws: &Workspace, session: &Session) -> String {
     [&session.title, &ws.title, &ws.name].into_iter().find(|t| !t.is_empty()).cloned().unwrap_or_default()
 }
 
-/// One line of a card that clears chats.
-fn listed(repo: &Repo, ws: &Workspace, session: &Session) -> String {
-    let name = title(ws, session).split_whitespace().collect::<Vec<_>>().join(" ");
-    format!("{}: {}{}", repo.name, clip(&name, 120), if ws.is_cloud() { " (Cloud)" } else { "" })
+impl Clear {
+    /// What a card shows: one line per chat, whatever else the card says.
+    fn lines(&self) -> Vec<String> {
+        let line = |s: &Session| {
+            let name = title(&self.ws, s).split_whitespace().collect::<Vec<_>>().join(" ");
+            format!("{}: {}{}", self.repo.name, clip(&name, 120), if self.ws.is_cloud() { " (Cloud, may not be restorable)" } else { "" })
+        };
+        self.sessions.iter().map(line).collect()
+    }
 }
 
 /// What an action did, with what the UI needs to link to the chat.

@@ -231,6 +231,9 @@ pub fn decide(origin: &Origin, action: &Action, names: &[Name], user_words: &[St
     if action.cloud && !silent {
         return ask("This runs in Suneiro Cloud and uses your plan.");
     }
+    if action.cloud && action.tool == "clear_chats" {
+        return ask("A Suneiro Cloud task may not be restorable once it is cleared.");
+    }
     if *spent {
         return ask("Your message already allowed one action. Every further one needs your OK.");
     }
