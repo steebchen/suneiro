@@ -101,6 +101,11 @@ export interface PlanUsage {
   periodEnd: string;
   limits: { dailyTurns: number | null; monthlySandboxMinutes: number | null };
 }
+/** What Suneiro Cloud enforces for this account's tasks; a number it doesn't report for certain is left out. */
+export interface TaskLimits {
+  atOnce?: number;
+  secondsPerTask?: number;
+}
 export type CurrentPlan =
   | {
       status: PlanStatus;
@@ -111,6 +116,7 @@ export type CurrentPlan =
       /** Whether the plan ends instead of renewing; left out while the server doesn't say. */
       cancelAtPeriodEnd?: boolean;
       usage?: PlanUsage;
+      tasks?: TaskLimits;
     }
   | { status: "unknown"; plansUrl: string };
 
@@ -218,6 +224,7 @@ export function planFromCapabilities(value: unknown): CurrentPlan | null {
   if (p.status === "unknown") return { status: "unknown", plansUrl };
   if (!STATUSES.includes(p.status as PlanStatus)) return null;
   const usage = usageFrom(p.usage);
+  const tasks = taskLimits((value as { limits?: unknown }).limits, p.maxConcurrentTasks);
   return {
     status: p.status as PlanStatus,
     planId: typeof p.planId === "string" ? p.planId : null,
@@ -226,6 +233,7 @@ export function planFromCapabilities(value: unknown): CurrentPlan | null {
     plansUrl,
     ...(typeof p.cancelAtPeriodEnd === "boolean" ? { cancelAtPeriodEnd: p.cancelAtPeriodEnd } : {}),
     ...(usage ? { usage } : {}),
+    ...(tasks ? { tasks } : {}),
   };
 }
 
@@ -245,6 +253,31 @@ function usageFrom(value: unknown): PlanUsage | undefined {
     limits: { dailyTurns: limit(limits.dailyTurns), monthlySandboxMinutes: limit(limits.monthlySandboxMinutes) },
   };
 }
+
+/**
+ * From capabilities `limits`, never from the plan. The time per task is what a new
+ * task gets. Tasks at once is the deployment's cap, and the plan can bind before it, so it is certain only while the
+ * plan allows as many (or, with null, any number).
+ */
+function taskLimits(value: unknown, planCap: unknown): TaskLimits | undefined {
+  const limits = (value && typeof value === "object" ? value : {}) as Record<string, unknown>;
+  const { maxActiveTasks: cap, maxExecutionSeconds: seconds } = limits;
+  const tasks: TaskLimits = {
+    ...(count(cap) && cap > 0 && (planCap === null || (count(planCap) && planCap >= cap)) ? { atOnce: cap } : {}),
+    ...(count(seconds) && seconds > 0 ? { secondsPerTask: seconds } : {}),
+  };
+  return Object.keys(tasks).length ? tasks : undefined;
+}
+
+/** "20 minutes", or seconds when it isn't whole minutes. */
+export function taskTime(seconds: number): string {
+  const [n, unit] = seconds % 60 ? [seconds, "second"] : [seconds / 60, "minute"];
+  return `${n.toLocaleString("en-US")} ${unit}${n === 1 ? "" : "s"}`;
+}
+
+/** "4 tasks at once · 20 minutes per task", as far as it is known. */
+export const taskLimitsLabel = ({ atOnce, secondsPerTask }: TaskLimits): string =>
+  [atOnce !== undefined && `${atOnce} ${atOnce === 1 ? "task" : "tasks"} at once`, secondsPerTask !== undefined && `${taskTime(secondsPerTask)} per task`].filter(Boolean).join(" · ");
 
 /** "12 / 100 turns today · 340 / 2,400 sandbox min", only for enforced limits. */
 export function usageLabel(usage: PlanUsage): string {
