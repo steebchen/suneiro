@@ -15,7 +15,7 @@ import {
   usageLabel,
   usePlanStore,
 } from "../lib/plans.ts";
-import { Paywall, PlanStatus } from "../components/Paywall.tsx";
+import { Paywall, PlanRequiredHint, PlanStatus } from "../components/Paywall.tsx";
 
 // Exactly what crates/core/src/cloud/http.rs reports for Phantom's 402.
 const PLAN_ERROR =
@@ -71,9 +71,16 @@ test("upgrade prompt names the limit and marks the current plan", () => {
   );
   assert.match(html, /Plan limit reached/);
   assert.match(html, /resets at 2027-01-16 00:00 UTC/);
-  assert.match(html, /Current plan/);
-  assert.equal(html.match(/<button[^>]*>Upgrade/g)?.length, PLANS.length - 1);
-  assert.doesNotMatch(html, /needs an active plan/);
+  assert.match(html, /Your plan: Cloud Starter/);
+  assert.equal(html.match(/<button[^>]*>Upgrade/g)?.length, 1);
+  assert.doesNotMatch(html, /needs an active plan|Cloud Team|100 turns per day/);
+  // The plan on sale is not an upgrade for those who have it or a larger one.
+  for (const [planId, name] of [["cloud-pro", /Current plan/], ["cloud-team", /Your plan: Cloud Team/]]) {
+    const own = renderToStaticMarkup(createElement(Paywall, { limitReason: planLimitReason(LIMIT_ERROR), currentPlanId: planId, compact: true }));
+    assert.match(own, name);
+    assert.match(own, /resets at 2027-01-16 00:00 UTC\./);
+    assert.doesNotMatch(own, /<button|Upgrade/, planId);
+  }
 });
 
 test("reads plan usage from capabilities and labels enforced limits", () => {
@@ -249,10 +256,16 @@ test("plan status row never spins once capabilities answered or failed", () => {
   assert.doesNotMatch(active, /animate-spin/);
 });
 
-test("paywall renders every plan with a Choose plan action and placeholder price", () => {
+test("paywall offers only the plan on sale, with a placeholder price; the others keep their names", () => {
   const html = renderToStaticMarkup(createElement(Paywall, {}));
-  for (const plan of PLANS) assert.match(html, new RegExp(plan.name));
-  assert.equal(html.match(/Choose plan/g)?.length, PLANS.length);
+  assert.deepEqual(PLANS.filter((plan) => html.includes(plan.name)).map((plan) => plan.id), ["cloud-pro"]);
+  assert.equal(html.match(/Choose plan/g)?.length, 1);
+  const hint = renderToStaticMarkup(createElement(PlanRequiredHint));
+  assert.deepEqual(PLANS.filter((plan) => hint.includes(plan.name)).map((plan) => plan.id), ["cloud-pro"]);
+  for (const plan of PLANS) {
+    const status = renderToStaticMarkup(createElement(PlanStatus, { current: { status: "active", planId: plan.id, currentPeriodEnd: null, entitled: true, plansUrl: PLANS_URL }, required: false, load: "loaded" }));
+    assert.match(status, new RegExp(plan.name));
+  }
   assert.match(html, /Price TBA/);
   assert.match(html, /needs an active plan/);
 });

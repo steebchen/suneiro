@@ -7,6 +7,7 @@ import {
   checkoutUrl,
   type CurrentPlan,
   PLANS,
+  PLANS_ON_SALE,
   type PlanLoad,
   type PlanId,
   planLimitReason,
@@ -26,10 +27,17 @@ async function openPlan(planId: PlanId, plansUrl?: string) {
   }
 }
 
+const onSale = PLANS.filter((plan) => PLANS_ON_SALE.includes(plan.id));
+/** `PLANS` goes from the smallest plan to the largest; an unknown one can still be upgraded. */
+const rank = (planId: string | null | undefined) => PLANS.findIndex((plan) => plan.id === planId);
+/** The plans on sale that offer more than this account's plan. */
+const upgrades = (planId: string | null | undefined) => onSale.filter((plan) => rank(plan.id) > rank(planId));
+
 /**
  * Plan picker shown when Phantom answers 402 plan_required, and as the upgrade
  * prompt for 402 plan_limit_reached (`limitReason` says which limit and when
- * it resets). There is no free plan; "Choose plan" opens the website checkout
+ * it resets). It offers only the plans on sale; an account's own plan keeps its name
+ * even when it is not one of them. There is no free plan; "Choose plan" opens the website checkout
  * (which explains billing is coming until it is wired).
  */
 export function Paywall({
@@ -43,10 +51,11 @@ export function Paywall({
   limitReason?: string;
   currentPlanId?: string | null;
 }) {
+  const offered = limitReason ? onSale.filter((plan) => rank(plan.id) >= rank(currentPlanId)) : onSale;
   return (
     <div
       role="region"
-      aria-label={limitReason ? "Upgrade your Suneiro Cloud plan" : "Choose a Suneiro Cloud plan"}
+      aria-label={!limitReason ? "Choose a Suneiro Cloud plan" : upgrades(currentPlanId).length ? "Upgrade your Suneiro Cloud plan" : "Suneiro Cloud plan limit"}
       className="space-y-2 text-xs"
     >
       <div className="flex items-center gap-2 font-medium text-fg">
@@ -54,7 +63,7 @@ export function Paywall({
         {limitReason ? "Plan limit reached" : "Suneiro Cloud needs an active plan"}
       </div>
       {limitReason ? (
-        <p className="text-fg">{limitReason}</p>
+        <p className="text-fg">{upgrades(currentPlanId).length ? limitReason : limitReason.replace(/ Upgrade your plan for higher limits\.?$/, "")}</p>
       ) : (
         !compact && (
           <p className="text-muted">
@@ -62,8 +71,9 @@ export function Paywall({
           </p>
         )
       )}
-      <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
-        {PLANS.map((plan) => (
+      {limitReason && currentPlanId && !offered.some((plan) => plan.id === currentPlanId) && <p className="text-muted">Your plan: {planName(currentPlanId)}</p>}
+      <div className={clsx("grid gap-2", offered.length > 1 ? "sm:grid-cols-2 lg:grid-cols-3" : "max-w-sm")}>
+        {offered.map((plan) => (
           <div key={plan.id} className="flex flex-col rounded-lg border border-border bg-bg p-3">
             <div className="flex items-baseline justify-between gap-2">
               <span className="font-medium text-fg">{plan.name}</span>
@@ -157,7 +167,7 @@ export function PlanRequiredHint() {
     <div role="status" className="space-y-2 rounded-md border border-border bg-bg px-3 py-2 text-xs">
       <div className="font-medium text-fg">Cloud needs an active plan</div>
       <div className="flex flex-wrap gap-2">
-        {PLANS.map((plan) => (
+        {onSale.map((plan) => (
           <button key={plan.id} type="button" onClick={() => void openPlan(plan.id, current?.plansUrl)} className="flex items-center gap-1 rounded-md bg-accent px-2 py-1 text-accent-fg">
             {plan.name} <ExternalLink size={10} />
           </button>
@@ -183,7 +193,7 @@ export function PlanLimitNotice({ text }: { text: string }) {
         plansUrl={current?.plansUrl}
         currentPlanId={current && current.status !== "unknown" ? current.planId : null}
       />
-      <p className="mt-2 text-xs text-muted">Your message was not sent. Send it again after the limit resets or once you upgrade.</p>
+      <p className="mt-2 text-xs text-muted">Your message was not sent. Send it again after the limit resets{upgrades(current?.status === "unknown" ? null : current?.planId).length ? " or once you upgrade" : ""}.</p>
     </div>
   );
 }

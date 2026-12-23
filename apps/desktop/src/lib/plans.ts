@@ -74,7 +74,7 @@ export const PLANS: readonly Plan[] = [
 ];
 
 /**
- * The plans the web app offers to subscribe to. The others are not on sale yet; their names
+ * The plans the apps offer to subscribe to. The others are not on sale yet; their names
  * above only tell which plan an account already has.
  */
 export const PLANS_ON_SALE: readonly PlanId[] = ["cloud-pro"];
