@@ -660,8 +660,12 @@ impl Cloud {
                     cloud.sync_once(&cloud.session_link(&session)?, false).await
                 }
                 .await;
-                if result.is_err() {
+                if let Err(error) = result {
                     cloud.set_connection(&session, false);
+                    // A refused session: read again after a sign-in or a reconnect by the user.
+                    if error.to_string().contains("(HTTP 401)") {
+                        return;
+                    }
                     tokio::time::sleep(Duration::from_secs(4)).await;
                 }
             }

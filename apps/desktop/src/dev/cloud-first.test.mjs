@@ -470,6 +470,28 @@ test("someone moved off the previous deployment can create an account in Setting
   }
 });
 
+test("Refresh tasks in Settings reads the catalogs again at once", async () => {
+  await reset();
+  await signIn();
+  const win = new Window();
+  const container = win.document.createElement("div");
+  win.document.body.appendChild(container);
+  const root = createRoot(container);
+  try {
+    await React.act(async () => root.render(createElement(CloudSettings)));
+    await React.act(async () => settle());
+    cloud.calls = [];
+    await React.act(async () => {
+      [...container.querySelectorAll("button")].find((b) => b.textContent.trim() === "Refresh tasks").click();
+      await settle();
+    });
+    assert.deepEqual(cloud.calls.filter((c) => c === "cloud_capabilities" || c === "cloud_refresh"), ["cloud_capabilities", "cloud_refresh"]);
+  } finally {
+    await React.act(async () => root.unmount());
+    await win.happyDOM.close();
+  }
+});
+
 const OWNER = { nativeOwner: true, capabilities: ["repositories:write"] };
 
 test("an unreachable repository without private connections: the public form is open and prefilled, never confirmed or sent", async () => {

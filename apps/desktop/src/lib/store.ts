@@ -19,6 +19,11 @@ import { forgetCaches, onMoved, onSent } from "./forgetChat";
 import { afterEdit, inComposer, NEW_TASK, withoutSent, type SentDraft, type SentRef, type StoredSentDraft } from "./sentDraft";
 
 let cloudCatalogGeneration = 0;
+/** Failed catalog reads in a row, and the automatic read waiting for its pause to end. */
+let cloudFailures = 0;
+let cloudRetry: ReturnType<typeof setTimeout> | undefined;
+/** 1 s, doubled with every failure up to 4 min, plus up to a quarter so that many apps don't ask in step. */
+const cloudPause = () => Math.min(1000 * 2 ** cloudFailures++, 240_000) * (1 + Math.random() / 4);
 
 function isCloudSession(sessionId: string) {
   const s = useStore.getState();
@@ -331,7 +336,11 @@ function handleEvents(events: CoreEvent[]) {
           if (get().page === "root") set({ page: "home" });
         }
       }
-      if (e.account.connected) void actions.loadCloudCatalogs();
+      // The core also reports the unchanged account after every failed read, and the web app after every new token. Reading again then would never end.
+      if (before?.connected !== e.account.connected || before?.endpoint !== e.account.endpoint || before?.subject !== e.account.subject) {
+        cloudFailures = 0;
+        void actions.loadCloudCatalogs();
+      }
       continue;
     }
     if (e.type === "cloudRecoveryState") {
@@ -749,14 +758,19 @@ export const actions = {
     try { await connection; } finally { cloudConnections.delete(sessionId); }
   },
 
+  /** Reads at once, in place of a waiting automatic read. After a failure it reads again by itself, with a growing pause. */
   async loadCloudCatalogs() {
     const generation = ++cloudCatalogGeneration;
+    clearTimeout(cloudRetry);
     const account = get().cloudAccount;
     if (!account?.connected) return;
     const epoch = usePlanStore.getState().epoch;
-    const capabilities = await guard(api.cloudCapabilities());
+    let error: unknown;
+    const capabilities = await guard(api.cloudCapabilities().catch((e) => { error = e; throw e; }));
     const current = get().cloudAccount;
-    if (generation === cloudCatalogGeneration && capabilities && current?.connected && current.endpoint === account.endpoint && current.subject === account.subject) {
+    if (generation !== cloudCatalogGeneration || !current?.connected || current.endpoint !== account.endpoint || current.subject !== account.subject) return;
+    if (capabilities) {
+      cloudFailures = 0;
       set({ cloudTasksClosed: IS_WEB && tasksClosed(capabilities), cloudCatalogs: cloudCatalogs(capabilities), cloudFeatures: cloudFeatures(capabilities), cloudRetention: chatRetention(capabilities), cloudScopes: cloudScopes(capabilities), cloudRepositoryPolicy: repositoryPolicy(capabilities) });
       // The plan is shown in the sidebar and picks the default task location, so read it with the rest.
       usePlanStore.getState().setFromCapabilities(capabilities, epoch);
@@ -766,6 +780,9 @@ export const actions = {
         if (repos && generation === cloudCatalogGeneration) set({ repos: keepOrder(get().repos, repos) });
         void actions.loadCloudRoot();
       }
+    } else if (error && !String(error).includes("HTTP 401)")) {
+      // A refused session (401) is read again only when the user acts or signs in.
+      cloudRetry = setTimeout(() => void actions.loadCloudCatalogs(), cloudPause());
     }
   },
 
@@ -805,7 +822,9 @@ export const actions = {
 
   async refreshCloudAccount() {
     const account = await guard(api.cloudAccount());
+    const generation = cloudCatalogGeneration;
     if (account) handleEvents([{ type: "cloudAccount", account }]);
+    if (generation === cloudCatalogGeneration) void actions.loadCloudCatalogs();
     return account;
   },
 
