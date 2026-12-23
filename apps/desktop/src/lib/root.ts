@@ -41,8 +41,8 @@ export type RootStep = {
   tone: "read" | "done" | "ask" | "failed";
 };
 
-const DONE: Record<string, string> = { started: "Started", "message sent": "Wrote to", stopped: "Stopped", "stop requested": "Asked to stop", answered: "Answered", following: "Following", "not following": "No longer following" };
-const FAILED: Record<string, string> = { start_chat: "Didn't start a chat", message_chat: "Didn't send the message", stop_chat: "Didn't stop the chat", answer_question: "Didn't answer the question" };
+const DONE: Record<string, string> = { started: "Started", "message sent": "Wrote to", stopped: "Stopped", "stop requested": "Asked to stop", answered: "Answered", cleared: "Cleared", following: "Following", "not following": "No longer following" };
+const FAILED: Record<string, string> = { start_chat: "Didn't start a chat", message_chat: "Didn't send the message", stop_chat: "Didn't stop the chat", clear_chats: "Didn't clear anything", answer_question: "Didn't answer the question" };
 
 /** One of Root's tool calls in words, or null for any other tool. */
 export function rootStep(call: ToolCall): RootStep | null {
@@ -61,6 +61,8 @@ export function rootStep(call: ToolCall): RootStep | null {
   if (call.status === "failed" || (out === null && raw && call.status === "completed")) return step(FAILED[tool] ?? "That didn't work", "failed", raw || null);
   if (out?.status === "waiting_for_user") return step("Held for your OK, not done yet", "ask", out.why ?? null);
   // Half done or unconfirmed: never shown as done, and never as if nothing happened.
+  if (tool === "clear_chats" && (out?.executed === "partial" || out?.executed === "unknown")) return step("Not everything was cleared", "failed", out.problem ?? null);
+  if (tool === "clear_chats" && out?.done && !chat) return step(`Cleared ${out.title}`, "done");
   if (out?.executed === "partial") return step("Chat created, but it didn't get its message", "failed", out.problem ?? null);
   if (out?.executed === "unknown") return step("Not confirmed, check the chat", "failed", out.problem ?? null);
   if (out?.done) return step(DONE[out.done] ?? out.done, "done", typeof sent === "string" ? sent : null);
@@ -75,6 +77,6 @@ export function rootStep(call: ToolCall): RootStep | null {
     case "search_chats":
       return step(`Searched chats for “${input.query ?? ""}”${count(out?.chats?.length, "match").replace("matchs", "matches")}`, "read");
     default:
-      return step({ start_chat: "Starting a chat", message_chat: "Writing to a chat", stop_chat: "Stopping a chat", answer_question: "Answering a question" }[tool] ?? tool, "read");
+      return step({ start_chat: "Starting a chat", message_chat: "Writing to a chat", stop_chat: "Stopping a chat", clear_chats: "Clearing chats", answer_question: "Answering a question" }[tool] ?? tool, "read");
   }
 }

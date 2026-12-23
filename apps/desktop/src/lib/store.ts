@@ -238,6 +238,16 @@ function handleEvents(events: CoreEvent[]) {
       if (!e.account.connected || before?.subject !== e.account.subject || before?.endpoint !== e.account.endpoint) {
         usePlanStore.getState().reset();
         useRepoAccess.getState().reset();
+        if (IS_WEB && sessions[ROOT_ID]) {
+          // Root belongs to the account too.
+          const { [ROOT_ID]: _, ...others } = sessions;
+          sessions = others;
+          delete views[ROOT_ID];
+          viewsChanged = true;
+          historyLive.delete(ROOT_ID);
+          cloudHighwater.delete(ROOT_ID);
+          if (get().page === "root") set({ page: "home" });
+        }
       }
       if (e.account.connected) void actions.loadCloudCatalogs();
       continue;
@@ -332,7 +342,12 @@ function handleEvents(events: CoreEvent[]) {
     if (e.type === "workspaceStatus") {
       if (changesTick === s.changesTick) changesTick = { ...changesTick };
       changesTick[e.workspaceId] = (changesTick[e.workspaceId] ?? 0) + 1;
-      if (e.status !== "dirty") {
+      if (e.status === "archived") {
+        // Cleared by Root or on another device.
+        const { workspaces, selectedWorkspace } = get();
+        const left = workspaces.filter((w) => w.id !== e.workspaceId);
+        set({ workspaces: left, selectedWorkspace: selectedWorkspace === e.workspaceId ? (left[0]?.id ?? null) : selectedWorkspace });
+      } else if (e.status !== "dirty") {
         set({ workspaces: get().workspaces.map((w) => (w.id === e.workspaceId ? { ...w, status: e.status } : w)) });
       }
       continue;
@@ -541,8 +556,19 @@ export const actions = {
       if (IS_WEB) {
         const repos = await api.listRepos().catch(() => null);
         if (repos && generation === cloudCatalogGeneration) set({ repos: [...get().repos.filter((r) => !repos.some((x) => x.id === r.id)), ...repos] });
+        void actions.loadCloudRoot();
       }
     }
+  },
+
+  /** Web: Root lives in Suneiro Cloud and exists only where the deployment has it. */
+  async loadCloudRoot() {
+    if (get().sessions[ROOT_ID]) return;
+    const subject = get().cloudAccount?.subject;
+    const root = await api.rootChat().catch(() => null);
+    if (!root || get().sessions[ROOT_ID] || get().cloudAccount?.subject !== subject) return;
+    set({ sessions: { ...get().sessions, [ROOT_ID]: [root.session] }, views: { ...get().views, [ROOT_ID]: newView(false) } });
+    await actions.reconnectCloud(ROOT_ID);
   },
 
   async refreshCloudAccount() {
@@ -560,7 +586,7 @@ export const actions = {
       api.getSettings(),
       api.cachedPrs().catch(() => ({})),
       api.modelCatalogs().catch(() => ({})),
-      // The web app has no Root yet (docs/ROOT.md).
+      // On the web Root comes with the cloud account (loadCloudRoot).
       IS_WEB ? null : api.rootChat().catch(() => null),
     ]);
     applyTheme(settings.theme);
@@ -598,7 +624,12 @@ export const actions = {
   },
 
   /** Open one chat of a workspace (from Root's links). */
-  openChat(workspaceId: string, sessionId: string) {
+  async openChat(workspaceId: string, sessionId: string) {
+    if (IS_WEB) {
+      const found = await guard(api.findTask(workspaceId));
+      if (found === undefined) return;
+      if (found) ({ workspaceId, sessionId } = found);
+    }
     if (!get().workspaces.some((w) => w.id === workspaceId)) {
       toast("This chat is archived. Restore it from Home to open it.", "info");
       return;

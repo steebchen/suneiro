@@ -6,6 +6,7 @@ import { actions, useStore } from "../lib/store";
 import { AgentIcon, effortName, findModel, modelName } from "../lib/models";
 import { pickRepo } from "../App";
 import { IS_WEB } from "../lib/platform";
+import { ROOT_ID } from "../lib/root";
 
 type Command = { id: string; label: string; hint?: string; icon: React.ReactNode; group: string; run: () => void };
 
@@ -85,7 +86,7 @@ export function CommandPalette({ onClose, onShortcuts }: { onClose: () => void; 
         run: () => actions.openNewFrom(r.id),
       });
     }
-    const native = ["root", "insights", "add-repo"];
+    const native = ["insights", "add-repo", ...(useStore.getState().sessions[ROOT_ID] ? [] : ["root"])];
     out.push(...[
       { id: "root", label: "Root: ask about all chats", hint: "⌘0", icon: <Network size={13} />, group: "Go to", run: () => actions.openRoot() },
       { id: "home", label: "Home: all workspaces", icon: <House size={13} />, group: "Go to", run: () => actions.openHome() },
