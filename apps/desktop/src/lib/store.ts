@@ -90,6 +90,8 @@ export type SessionView = {
   transcript: Transcript;
   state: "disconnected" | "connecting" | "idle" | "running" | "error";
   error: string | null;
+  /** web: the cloud task takes no more messages; the way on is a new task */
+  ended: boolean;
   config: ConfigOption[];
   capabilities: SessionCapabilities | null;
   cloudConnection: { connected: boolean; error: string | null; taskId?: string } | null;
@@ -119,6 +121,7 @@ const newView = (loaded: boolean): SessionView => ({
   transcript: emptyTranscript(),
   state: "disconnected",
   error: null,
+  ended: false,
   config: [],
   capabilities: null,
   cloudConnection: null,
@@ -280,6 +283,10 @@ function reportUnsent(e: unknown) {
   }
   toast(IS_WEB ? errorText(e) : String(e));
 }
+
+/** Web: what waits in a chat and never went out. A message that may have arrived isn't part of it. */
+export const unsentText = (s: Pick<State, "views" | "drafts" | "sentDrafts">, sessionId: string): string =>
+  [...(s.views[sessionId]?.queued ?? []).filter((q) => !q.returned && !q.sent && !q.operation).map((q) => q.text), s.sentDrafts[sessionId] ? "" : (s.drafts[sessionId] ?? "")].filter((text) => text.trim()).join("\n\n");
 
 /** Web: the app has nothing to show, of no account. What was sent to a hosted page and back stays for the next try. */
 async function startFailed(e: unknown) {
@@ -518,6 +525,7 @@ function handleEvents(events: CoreEvent[]) {
         case "sessionState":
           v.state = e.state as SessionView["state"];
           v.error = e.error;
+          if (e.ended !== undefined) v.ended = e.ended;
           if (e.error) usePlanStore.getState().noteError(e.error);
           break;
         case "sessionCapabilities":
@@ -1043,14 +1051,15 @@ export const actions = {
 
   /**
    * Web, a cloud task that can't continue: a new task on the same repository with the last
-   * message in its composer. Nothing is sent until the user sends it.
+   * message in its composer, or (`withMessage` false: that one was answered) what wasn't sent yet.
+   * Nothing is sent until the user sends it.
    */
   async startOver(sessionId: string, withMessage = true) {
     const s = get();
     const ws = s.workspaces.find((w) => s.sessions[w.id]?.some((x) => x.id === sessionId));
     if (!ws) return;
     const last = withMessage ? [...(s.views[sessionId]?.transcript.items ?? [])].reverse().find((it) => it.kind === "user") : undefined;
-    const text = last?.kind === "user" ? last.text : "";
+    const text = last?.kind === "user" ? last.text : withMessage ? "" : unsentText(s, sessionId);
     set({ newTaskDraft: text || null });
     markSent(NEW_TASK, last?.kind === "user" && text.trim() ? { ...sentRef(sessionId, last.seq), text, state: "draft" } : undefined);
     await actions.createWorkspace(ws.repoId);
@@ -1403,7 +1412,7 @@ export const actions = {
     const v = get().views[sessionId];
     const at = index ?? 0;
     const next = v?.queued[at];
-    if (!v || !next || recoveryPausesQueue(v) || v.cloudConnection?.connected === false || (index === undefined && (v.queueHeld || next.returned))) return;
+    if (!v || !next || recoveryPausesQueue(v) || v.cloudConnection?.connected === false || (index === undefined && (v.queueHeld || v.ended || next.returned))) return;
     const before = erased;
     set({ views: { ...get().views, [sessionId]: { ...v, queued: v.queued.filter((q) => q !== next), queueHeld: false } } });
     try {

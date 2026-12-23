@@ -285,9 +285,15 @@ store) plus about 1,260 web-only lines (`lib/web/*`, `WebSignIn`,
 - **Finished tasks**: when the last turn had completed (or the user stopped it) before the
   task's workspace ended, nothing failed (`afterFinish` in `lib/taskFailure.ts`): the chat
   stays idle and a note says that the task can't go on, with *Start a new task* (an empty
-  draft). A turn that was cut off is still a failed task. A saved diff that the cloud
+  draft that takes along what was typed or queued but never sent). A turn that was cut off is
+  still a failed task. A saved diff that the cloud
   doesn't have any more (410 `artifact_expired`) reads "The changes of this task are no
   longer stored."
+- **Ended tasks** take no message: Send is off as soon as the task's state, the reason it names
+  (`availabilityReason`) or its events say that it can't go on (`hasEnded` in
+  `lib/taskFailure.ts`); `idle` alone doesn't mean that it can. The text and the queue stay. A
+  message that is refused because the task ended meanwhile comes back, and the chat says so. A
+  failed turn keeps its own reason, whatever happens to its workspace later.
 - **Mode**: the composer says *Plan* when the task plans, and *Auto* only while the agent
   reports a mode that never asks (`lib/web/agentMode.ts`). Otherwise it says *May ask*, also
   before the task exists: the web never assumes a mode. A switch that the cloud or the agent
@@ -536,7 +542,7 @@ VITE_SUNEIRO_CLOUD_ENDPOINT=http://127.0.0.1:8787 pnpm dev:web         # sign in
 curl -X POST 127.0.0.1:8787/__approve                                  # approve pending private-repo consents
 # FAKE_SESSION=1 FAKE_BILLING=1 FAKE_PLAN=none (before the first command) starts signed in, with billing and no plan
 curl -X POST '127.0.0.1:8787/__plan?status=active'                     # what a payment's webhook would do; also past_due, canceled, cancel=1, billing=0
-curl -X POST '127.0.0.1:8787/__archive?unavailable=1'                  # histories can't be read; also /__sandbox?task=<id> and /__forget (repositories)
+curl -X POST '127.0.0.1:8787/__archive?unavailable=1'                  # histories can't be read; also /__sandbox?task=<id> (keeps=1: it keeps its state; reason=runner_stopped) and /__forget (repositories)
 # FAKE_LEGACY=1 (before the first command) is the Phantom without server titles
 # a message starting with "fail:turn-fails" (or another launch of fakePhantom.ts) makes the task fail that way
 ```

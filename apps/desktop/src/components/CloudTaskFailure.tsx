@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { ExternalLink, Loader2, Plus, RotateCw } from "lucide-react";
-import { actions, repositoryLost, useStore } from "../lib/store";
+import { actions, repositoryLost, unsentText, useStore } from "../lib/store";
 import type { TaskFailure } from "../lib/taskFailure";
 import { DISCORD_URL } from "../lib/web/support";
 import { CopySupportDetails } from "./WebSupport";
@@ -13,6 +13,7 @@ export function CloudTaskFailure({ sessionId, failure }: { sessionId: string; fa
   // An expired task's messages may be gone.
   const message = useStore((s) => s.views[sessionId]?.transcript.items.some((it) => it.kind === "user") ?? false);
   const startable = useStore((s) => !repositoryLost(s, s.workspaces.find((w) => s.sessions[w.id]?.some((x) => x.id === sessionId))?.repoId));
+  const unsent = useStore((s) => !!unsentText(s, sessionId));
   const run = async (action: () => Promise<unknown>) => {
     setBusy(true);
     try {
@@ -28,7 +29,7 @@ export function CloudTaskFailure({ sessionId, failure }: { sessionId: string; fa
       <div role="note" className="my-2 flex flex-wrap items-center gap-x-3 gap-y-2 rounded-md border border-border bg-elevated px-3 py-2.5 text-xs">
         <p className="selectable min-w-0 flex-1 basis-56 leading-relaxed text-muted">{failure.message}</p>
         {startNew && (
-          <button type="button" disabled={busy} onClick={() => void run(() => actions.startOver(sessionId, false))} title="Opens a new task on the same repository. Nothing is sent." className={button}>
+          <button type="button" disabled={busy} onClick={() => void run(() => actions.startOver(sessionId, false))} title={`Opens a new task on the same repository${unsent ? " with your unsent text in the composer" : ""}. Nothing is sent.`} className={button}>
             {busy ? <Loader2 size={12} className="animate-spin" /> : <Plus size={12} />} Start a new task
           </button>
         )}

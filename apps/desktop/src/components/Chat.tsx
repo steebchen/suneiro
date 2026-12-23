@@ -629,7 +629,9 @@ function Composer({ sessionId, workspaceId }: { sessionId: string; workspaceId: 
   const planNeeded = usePlanStore((s) => IS_WEB && s.required) && cloud;
   const mode = IS_WEB && cloud ? cloudMode(plan, config) : null;
   const closed = useStore((s) => IS_WEB && s.cloudTasksClosed) && cloud;
-  const canSend = !planNeeded && !(closed && !started) && !recoveryBlocked && (!cloud || imageInput === true || images.length === 0) && (!!draft.trim() || images.length > 0);
+  // The task says so before any message is refused; the text stays, and "Start a new task" takes it along.
+  const ended = useStore((s) => IS_WEB && (s.views[sessionId]?.ended ?? false)) && cloud;
+  const canSend = !ended && !planNeeded && !(closed && !started) && !recoveryBlocked && (!cloud || imageInput === true || images.length === 0) && (!!draft.trim() || images.length > 0);
   const send = () => {
     const text = draft.trim();
     if (!canSend) return;
@@ -831,7 +833,7 @@ function Composer({ sessionId, workspaceId }: { sessionId: string; workspaceId: 
           }
         }}
         rows={1}
-        placeholder={running ? "Queue a follow-up… (Esc to stop)" : root ? "Ask about your chats, or say what to start" : `Ask the agent to do something · @ to mention a file${commands.length ? " · / for commands" : ""}`}
+        placeholder={ended ? "This task has ended. Start a new task to go on." : running ? "Queue a follow-up… (Esc to stop)" : root ? "Ask about your chats, or say what to start" : `Ask the agent to do something · @ to mention a file${commands.length ? " · / for commands" : ""}`}
         className="selectable block max-h-72 w-full resize-none bg-transparent px-3.5 pt-3 pb-1 text-[13.5px] leading-relaxed outline-none placeholder:text-faint"
       />
       <div className="flex flex-wrap items-center gap-1 px-2 pb-2 whitespace-nowrap">
@@ -875,7 +877,7 @@ function Composer({ sessionId, workspaceId }: { sessionId: string; workspaceId: 
           <button
             onClick={send}
             disabled={!canSend}
-            title={planNeeded ? (started ? "New messages need an active Cloud plan" : "Starting a Cloud task needs an active plan") : closed && !started ? TASKS_CLOSED : "Send (Enter)"}
+            title={ended ? "This task has ended. Start a new task to go on" : planNeeded ? (started ? "New messages need an active Cloud plan" : "Starting a Cloud task needs an active plan") : closed && !started ? TASKS_CLOSED : "Send (Enter)"}
             className="rounded-md bg-accent p-1.5 text-accent-fg disabled:opacity-40"
           >
             <ArrowUp size={14} />

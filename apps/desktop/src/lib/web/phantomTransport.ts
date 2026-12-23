@@ -137,6 +137,8 @@ const MAX_INDEX_DIRECTORIES = 60;
 const MAX_INDEX_FILES = 5000;
 const SKIPPED_DIRECTORIES = new Set([".git", "node_modules", ".next", "dist", "build", "target", "vendor", ".venv", "__pycache__"]);
 const ARCHIVED = "archived";
+/** Phantom's refusals of a message to a task that can't go on. */
+const TASK_OVER = new Set(["execution_allocation_ending", "execution_allocation_expired", "resume_unavailable", "task_unavailable"]);
 /** Longer than a GitHub consent takes (its ticket lasts 30 minutes); older drafts are dropped. */
 const DRAFTS_TTL_MS = 3_600_000;
 type SavedDraft = Pick<Link, "workspace" | "session" | "repositoryId" | "revision" | "plan" | "parentTaskId" | "sourceSnapshotId"> & { /** Its first prompt was sent under this key, without a clear answer. */ operation?: string };
@@ -1224,6 +1226,8 @@ export class PhantomWebTransport implements Transport {
             const fresh = this.ensureLog(link).append([event]);
             this.publish(link, fresh);
             changed ||= fresh.length > 0;
+            // The time can be up with the turn, and then only the task says so.
+            if (fresh.some((e) => e.type === "turnEnd")) await this.syncOnce(link);
             // The agent refused a change of its controls: the task says what still holds, for example whether it plans.
             if (fresh.length && event.type === "config" && event.payload.rejected === true) {
               await this.syncOnce(link);
@@ -1289,6 +1293,11 @@ export class PhantomWebTransport implements Transport {
     link.sending = true;
     try {
       await this.submit(sessionId, text, images);
+    } catch (e) {
+      if (!(link.taskId && !link.root && e instanceof PhantomError && TASK_OVER.has(e.code))) throw e;
+      // The task ended before this page heard of it: now the chat says so, too.
+      await this.syncOnce(link).catch(() => {});
+      throw new PhantomError(e.status, e.code, "This task has ended, so your message was not sent. Start a new task to go on.", e.details);
     } finally {
       link.sending = false;
     }

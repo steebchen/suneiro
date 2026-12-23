@@ -227,7 +227,8 @@ export type CoreEvent = (| { type: "cloudRecoveryState"; sessionId: string; stat
   | { type: "checkpointRestored"; sessionId: string; commit: string; undo: string | null; ts: number }
   /** `failure`: why a cloud task stopped (web only; the desktop core sends plain text). */
   | { type: "turnEnd"; sessionId: string; stopReason: string; ts: number; failure?: TaskFailure }
-  | { type: "sessionState"; sessionId: string; state: string; error: string | null; failure?: TaskFailure }
+  /** `ended`: web, whether the cloud task takes no more messages; left out when this event doesn't say. */
+  | { type: "sessionState"; sessionId: string; state: string; error: string | null; failure?: TaskFailure; ended?: boolean }
   | { type: "sessionConfig"; sessionId: string; configOptions: ConfigOption[] }
   | { type: "sessionCapabilities"; sessionId: string; capabilities: SessionCapabilities }
   | { type: "sessionTitle"; sessionId: string; title: string }

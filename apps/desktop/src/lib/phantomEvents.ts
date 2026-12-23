@@ -6,11 +6,12 @@
  * task stopped: the web attaches a `TaskFailure` (taskFailure.ts) with the cause,
  * the task ID and the next step, where the desktop shows its generic messages. Two more
  * differences: a workspace that ends after a finished turn leaves the chat idle, not in an
- * error, and Codex's notice about missing model metadata is left out.
+ * error, and Codex's notice about missing model metadata is left out. The web also says when a
+ * task takes no more messages (`ended`).
  */
 import type { CoreEvent, Usage } from "./api";
 import type { Retention } from "./retention";
-import { afterFinish, allocationMessage, endedWell, eventCause, hasExpired, snapshotFailure, type TaskFailure } from "./taskFailure";
+import { afterFinish, allocationMessage, endedWell, eventCause, hasEnded, hasExpired, settledStatus, snapshotFailure, type TaskFailure } from "./taskFailure";
 export { allocationMessage, SOURCE_REVISION_UNAVAILABLE } from "./taskFailure";
 
 /** Envelope of `GET /v1/tasks/{id}/events` (schema version 1). */
@@ -270,8 +271,9 @@ export function snapshotEvents(session: string, snapshot: TaskSnapshot, previous
     {
       type: "sessionState",
       sessionId: session,
-      state: finished ? "idle" : cloudState(status),
+      state: cloudState(settledStatus(task, known)),
       error: finished ? null : (failure?.message ?? null),
+      ended: hasEnded(task, known),
       ...(failure ? { failure } : {}),
     },
     {
@@ -365,5 +367,6 @@ export class EventLog {
     const calm = normalized.failure.finished === true;
     normalized.error = calm ? null : normalized.failure.message;
     if (calm) normalized.state = "idle";
+    if (cause.ends) normalized.ended = true;
   }
 }
