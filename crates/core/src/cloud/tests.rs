@@ -1,4 +1,6 @@
 use super::*;
+#[path = "endpoint_tests.rs"]
+mod endpoint_tests;
 include!("recovery_tests.rs");
 use std::sync::atomic::{AtomicUsize, Ordering};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -189,6 +191,21 @@ fn setup(endpoint: &str) -> Fixture {
     let cloud =
         Cloud::with_vault(store.clone(), emitter, Admissions::default(), vault.clone()).unwrap();
     (dir, store, cloud, vault, events)
+}
+/// Opens the cloud layer on an existing database, like an app start.
+#[allow(clippy::type_complexity)]
+fn open(
+    store: &Arc<Store>,
+    vault: &Arc<Vault>,
+) -> Result<(Arc<Cloud>, Arc<Mutex<Vec<Value>>>)> {
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let out = events.clone();
+    let emitter = Emitter {
+        store: store.clone(),
+        sink: Arc::new(move |e| out.lock().push(serde_json::to_value(e).unwrap())),
+    };
+    let cloud = Cloud::with_vault(store.clone(), emitter, Admissions::default(), vault.clone())?;
+    Ok((cloud, events))
 }
 fn attach(store: &Store, cloud: &Cloud, task_id: Option<&str>) -> (Workspace, Session) {
     let repo = crate::Repo {
@@ -2679,8 +2696,11 @@ fn workspace_snapshot_cache_migrates_legacy_links_without_resetting_saved_identi
     };
     store.add_session(&session)?;
     let task = uuid::Uuid::new_v4().to_string();
-    store.conn.lock().execute_batch("CREATE TABLE cloud_links(workspace_id TEXT PRIMARY KEY,session_id TEXT UNIQUE,task_id TEXT,fingerprint TEXT NOT NULL,repository_id TEXT NOT NULL,remote_url TEXT NOT NULL,revision TEXT NOT NULL,cursor INTEGER NOT NULL DEFAULT 0,projection TEXT NOT NULL DEFAULT '{}',snapshot_seq INTEGER NOT NULL DEFAULT 0)")?;
+    store.conn.lock().execute_batch("DROP VIEW cloud_hidden; DROP TABLE cloud_events; DROP TABLE cloud_commands; DROP TABLE cloud_links; CREATE TABLE cloud_links(workspace_id TEXT PRIMARY KEY,session_id TEXT UNIQUE,task_id TEXT,fingerprint TEXT NOT NULL,repository_id TEXT NOT NULL,remote_url TEXT NOT NULL,revision TEXT NOT NULL,cursor INTEGER NOT NULL DEFAULT 0,projection TEXT NOT NULL DEFAULT '{}',snapshot_seq INTEGER NOT NULL DEFAULT 0)")?;
     store.conn.lock().execute("INSERT INTO cloud_links(workspace_id,session_id,task_id,fingerprint,repository_id,remote_url,revision) VALUES('legacy','saved-session',?1,'old-scope','repo','github.com/org/repo',?2)",rusqlite::params![task,"a".repeat(40)])?;
+    // An app start opens the old database.
+    drop(store);
+    let store = Arc::new(Store::open(&path)?);
     let vault = Arc::new(Vault::default());
     let cloud = Cloud::with_vault(
         store.clone(),
