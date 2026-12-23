@@ -5,7 +5,7 @@ import { BrandMark } from "./BrandMark";
 import { webButton } from "./WebBilling";
 import { SupportButton } from "./WebSupport";
 
-/** Web, signed in, but Suneiro Cloud refused the account or didn't answer: there is no app to show yet. */
+/** Web: Suneiro Cloud refused the account or didn't answer, perhaps not even whether the user is signed in. There is no app to show yet. */
 export function WebStartProblem({ text, onRetry }: { text: string; onRetry: () => Promise<void> }) {
   const [busy, setBusy] = useState(false);
   const retry = async () => {

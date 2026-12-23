@@ -252,10 +252,14 @@ store) plus about 1,260 web-only lines (`lib/web/*`, `WebSignIn`,
   is also kept in `localStorage` for up to 24 hours and removed on use; a link
   opened in another browser ends in "Sign in once more to continue in this browser",
   which is not shown as an error.
-- **When the start fails**: if the first reads are refused or get no answer,
-  `init()` sets `startProblem` and `WebStartProblem.tsx` takes the app's place, with
+- **When the start fails**: until the first reads are answered, the page says
+  "Connecting to Suneiro Cloud…". Checking the session has 15 seconds, and so has each
+  read until the lists were read once (`startLimit` in `webAuth.ts`); nothing later has a
+  limit, and no stream or write ever has. If the reads are refused or get no answer, `init()` sets `startProblem` and `WebStartProblem.tsx` takes the app's place, with
   *Try again*, *Sign out* and *Help and support*, and nothing of any account. Drafts and
-  the way back from a hosted page wait for a try that works. If a script doesn't load,
+  the way back from a hosted page wait for a try that works. A session refresh without an
+  answer, or with 429 or 5xx, is not signed out: at the start it is this page too, and later
+  the user stays signed in. If a script doesn't load,
   `main.tsx` shows `StartFailed.tsx` with *Reload*.
 - **Starting tasks**: `PlanGate` (`WebBilling.tsx`) says wherever a task is started
   what stands in the way, from what capabilities return: the plan can't be read
@@ -491,8 +495,8 @@ Each deploy is a fast-forward of the Ploy repository's `main` from the new
 - `src/dev/web-start.test.mjs`: the whole app when the start is refused or gets no answer (try
   again, sign out, also during a try), and what it says where a task is started: no plan, a plan
   that can't be read, no agent; and GitHub's limit while a repository is added.
-- `src/dev/web-main.test.mjs`: `main.tsx` itself when a script doesn't load, and when a sign-in comes
-  back to another browser.
+- `src/dev/web-main.test.mjs`: `main.tsx` itself when a script doesn't load, when a sign-in comes
+  back to another browser, and when checking the session gets no answer at the first start.
 - `src/dev/web-errors.test.mjs`: the sentence for every error code.
 - `src/dev/web-render.test.mjs`: loads the app through Vite in `web` mode,
   backs it with the fake Phantom and renders the sign-in screen, the cloud-only

@@ -47,6 +47,9 @@ export function errorText(error: unknown): string {
 /** Why the app can't start for this account. */
 export const startProblem = (error: unknown) => (codeOf(error) === "cloud_invite_required" ? CLOUD_NOT_OPEN : CLOUD_UNREACHABLE);
 
+/** Suneiro Cloud didn't answer, or only that it can't right now. */
+export const isUnanswered = (error: unknown) => ["cloud_unreachable", "cloud_unavailable"].includes(codeOf(error) as string);
+
 /** The sign-in began in another browser or its link was used already: nothing is wrong. */
 export const isSignInAgain = (error: unknown) => codeOf(error) === "sign_in_again";
 

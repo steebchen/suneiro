@@ -12,7 +12,7 @@ import { type Retention, chatRetention, isDeletedTask } from "../retention";
 import { forgetUnsent } from "./consentReturn";
 import { CLOUD_NOT_OPEN } from "./errorText";
 import { noteCloudError } from "./support";
-import type { WebAuth } from "./webAuth";
+import { cloudUnreachable, startLimit, type WebAuth } from "./webAuth";
 
 /**
  * The web app's backend: the cloud subset of the desktop commands, served
@@ -218,6 +218,8 @@ export class PhantomWebTransport implements Transport {
   /** The browser repository consent in progress (metadata only; the one-time ticket URL is never kept). */
   private consent: Record<string, unknown> | null = null;
   private loaded: Promise<void> | null = null;
+  /** The account's lists were read once. Until then each read has a limit (`startLimit`), because the app waits for it. */
+  private started = false;
   private settings: Settings;
   private readonly endpoint: string;
   private readonly fetch: typeof fetch;
@@ -297,6 +299,10 @@ export class PhantomWebTransport implements Transport {
       return { endpoint: this.endpoint };
     },
     cloud_account: (): CloudAccount => this.options.auth.account(),
+    // Before the next try to start: asks for the session again, if the cloud hasn't said yet whether there is one.
+    cloud_resume: async () => {
+      if (!this.options.auth.account().connected) await this.options.auth.resume(startLimit()).catch(() => {});
+    },
     cloud_sign_in: () => this.options.auth.begin(),
       // Accounts live on the deployment's hosted pages: the password never enters this app.
       cloud_sign_up: () => this.options.auth.begin("signUp"),
@@ -494,22 +500,23 @@ export class PhantomWebTransport implements Transport {
 
   // ---- HTTP ----
 
-  private async request(method: string, path: string, body?: unknown, idempotencyKey?: string): Promise<Response> {
+  private async request(method: string, path: string, body?: unknown, idempotencyKey?: string, limit?: AbortSignal): Promise<Response> {
     const send = async () =>
       this.fetch(`${this.endpoint}${path}`, {
         method,
         credentials: "omit",
         headers: {
-          Authorization: `Bearer ${await this.options.auth.token()}`,
+          Authorization: `Bearer ${await this.options.auth.token(limit)}`,
           Accept: "application/json",
           ...(body !== undefined ? { "Content-Type": "application/json" } : {}),
           ...(idempotencyKey ? { "Idempotency-Key": idempotencyKey } : {}),
         },
         body: body !== undefined ? JSON.stringify(body) : undefined,
+        ...(limit ? { signal: limit } : {}),
       });
     let response = await send();
     // A 401 means the token was rejected before any work: one refresh, same idempotency key.
-    if (response.status === 401 && (await this.options.auth.unauthorized())) response = await send();
+    if (response.status === 401 && (await this.options.auth.unauthorized(limit))) response = await send();
     if (!response.ok) {
       let code = "http_error";
       let details: Record<string, unknown> = {};
@@ -528,12 +535,18 @@ export class PhantomWebTransport implements Transport {
     return response;
   }
 
-  private async json(method: string, path: string, body?: unknown, idempotencyKey?: string): Promise<any> {
-    const response = await this.request(method, path, body, idempotencyKey);
+  private async json(method: string, path: string, body?: unknown, idempotencyKey?: string, limit?: AbortSignal): Promise<any> {
+    const response = await this.request(method, path, body, idempotencyKey, limit);
     return response.status === 204 ? null : response.json();
   }
 
-  private read = (path: string) => this.json("GET", path);
+  private read = async (path: string) => {
+    if (this.started) return this.json("GET", path);
+    const limit = startLimit();
+    return this.json("GET", path, undefined, undefined, limit).catch((e) => {
+      throw limit.aborted ? cloudUnreachable() : e;
+    });
+  };
 
   /** A write with a fresh Idempotency-Key, or the caller's. */
   private write = (method: string, path: string, body: unknown, key = this.uuid()) => this.json(method, path, body, key);
@@ -586,6 +599,7 @@ export class PhantomWebTransport implements Transport {
   }
 
   private async connectedCaps() {
+    this.options.auth.assertAnswered();
     if (!this.options.auth.account().connected) return null;
     const { subject } = this.options.auth.account();
     this.caps ??= this.read("/v1/capabilities").then(
@@ -678,13 +692,15 @@ export class PhantomWebTransport implements Transport {
     return this.repos.get(response.repository.id)!;
   }
 
-  private load(): Promise<void> {
-    if (!this.options.auth.account().connected) return Promise.resolve();
+  private async load(): Promise<void> {
+    this.options.auth.assertAnswered();
+    if (!this.options.auth.account().connected) return;
     this.loaded ??= (async () => {
       await this.connectedCaps();
       await this.readTasks(false);
       await this.restoreDrafts();
       this.linkRelatedTasks();
+      this.started = true;
     })().catch((e) => {
       this.loaded = null;
       throw e;

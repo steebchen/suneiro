@@ -14,7 +14,7 @@ import { CLOUD_FULL, isAccountLimit, isCloudFull, isPlanLimitReached, isPlanRequ
 import { type Retention, chatRetention } from "./retention";
 import { useRepoAccess } from "./taskLocation";
 import { ROOT_ID } from "./root";
-import { errorText, startProblem } from "./web/errorText";
+import { errorText, isUnanswered, startProblem } from "./web/errorText";
 import { forgetCaches, onMoved, onSent } from "./forgetChat";
 import { afterEdit, inComposer, NEW_TASK, withoutSent, type SentDraft, type SentRef, type StoredSentDraft } from "./sentDraft";
 
@@ -281,8 +281,8 @@ async function startFailed(e: unknown) {
   const [account, settings] = await Promise.all([api.cloudAccount(), api.getSettings()]);
   applyTheme(settings.theme);
   startupEvents.length = 0;
-  // Without a session it is the sign-in page.
-  set({ ready: true, startProblem: account.connected ? startProblem(e) : null, cloudAccount: account, settings, agents: [], repos: [], workspaces: [], sessions: {}, views: {}, selectedSession: {}, selectedWorkspace: null });
+  // Without a session it is the sign-in page, but no answer about the session is not that.
+  set({ ready: true, startProblem: account.connected || isUnanswered(e) ? startProblem(e) : null, cloudAccount: account, settings, agents: [], repos: [], workspaces: [], sessions: {}, views: {}, selectedSession: {}, selectedWorkspace: null });
 }
 
 function handleEvents(events: CoreEvent[]) {

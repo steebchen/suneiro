@@ -259,7 +259,7 @@ export function PlanGate({ where, className }: { where: "draft" | "dialog" | "ta
       <StartNotice label="Plan needed" className={className}>
         <div className="space-y-0.5">
           <p className="font-medium">
-            {where === "task" ? "New messages need a Cloud plan." : "Running tasks needs a Cloud plan."} Plans aren't on sale yet. You can already add repositories.
+            {where === "task" ? "New messages need a Cloud plan." : "Running tasks needs a Cloud plan."} Plans aren't on sale yet. You can already add public repositories.
           </p>
           {where === "task" && chatsKept(retention) && <p className="text-muted">{chatsKept(retention)}</p>}
         </div>
