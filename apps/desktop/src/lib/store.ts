@@ -16,14 +16,13 @@ import { useRepoAccess } from "./taskLocation";
 import { ROOT_ID } from "./root";
 import { errorText, isUnanswered, startProblem } from "./web/errorText";
 import { forgetCaches, onMoved, onSent } from "./forgetChat";
+import { cloudPause } from "./cloudPause";
 import { afterEdit, inComposer, NEW_TASK, withoutSent, type SentDraft, type SentRef, type StoredSentDraft } from "./sentDraft";
 
 let cloudCatalogGeneration = 0;
 /** Failed catalog reads in a row, and the automatic read waiting for its pause to end. */
 let cloudFailures = 0;
 let cloudRetry: ReturnType<typeof setTimeout> | undefined;
-/** 1 s, doubled with every failure up to 4 min, plus up to a quarter so that many apps don't ask in step. */
-const cloudPause = () => Math.min(1000 * 2 ** cloudFailures++, 240_000) * (1 + Math.random() / 4);
 
 function isCloudSession(sessionId: string) {
   const s = useStore.getState();
@@ -782,7 +781,7 @@ export const actions = {
       }
     } else if (error && !String(error).includes("HTTP 401)")) {
       // A refused session (401) is read again only when the user acts or signs in.
-      cloudRetry = setTimeout(() => void actions.loadCloudCatalogs(), cloudPause());
+      cloudRetry = setTimeout(() => void actions.loadCloudCatalogs(), cloudPause(cloudFailures++));
     }
   },
 
