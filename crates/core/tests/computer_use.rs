@@ -181,6 +181,30 @@ async fn only_the_chat_with_the_switch_gets_the_tools() {
 }
 
 #[tokio::test]
+async fn a_message_looks_at_the_history_only_after_the_switch_and_a_failure_leaves_the_chat_usable() {
+    let app = App::new();
+    let chat = app.chat().await;
+    assert_eq!(app.ask(&chat, "hello").await, "hello");
+    app.core.store.events(&chat).unwrap();
+    let db = rusqlite::Connection::open(app.dir.path().join("data/suneiro.sqlite")).unwrap();
+    db.busy_timeout(WAIT).unwrap();
+    // A row that can't be read as text: whoever goes through the whole chat fails.
+    db.execute("INSERT INTO events (session_id, data) VALUES (?1, x'00')", [&chat]).unwrap();
+    assert!(app.core.store.events(&chat).is_err());
+    assert_eq!(app.ask(&chat, "off").await, "off");
+    app.core.set_chrome(&chat, true).unwrap();
+    assert!(app.ask(&chat, OBSERVE).await.contains("No Chrome tab is shared"), "the first message is enough");
+
+    app.core.set_chrome(&chat, false).unwrap();
+    app.core.set_chrome(&chat, true).unwrap();
+    db.execute_batch("ALTER TABLE events RENAME TO away").unwrap();
+    let failed = app.core.agents.prompt(&chat, "lost".into()).map_err(|e| e.to_string());
+    db.execute_batch("ALTER TABLE away RENAME TO events").unwrap();
+    assert!(failed.unwrap_err().contains("events"));
+    assert_eq!(app.ask(&chat, "again").await, "again");
+}
+
+#[tokio::test]
 async fn a_shared_tab_is_read_and_acted_on_and_the_app_shows_it() {
     let app = App::new();
     // The agent of an unused chat can't resume: it must start afresh, not fail.

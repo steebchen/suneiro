@@ -76,8 +76,8 @@ export function ChromeBar({ sessionId }: { sessionId: string }) {
       <ul className="list-disc space-y-0.5 pl-4 text-muted">
         <li>You pick the tab in Chrome. The agent can read that site’s text and controls there, and they go to the model of this chat.</li>
         <li>You approve every click and every entry in Chrome, one at a time.</li>
-        <li>It can’t see pictures or layout, use other tabs or sites, enter passwords, or upload and download files.</li>
-        <li>This covers Suneiro’s Chrome tools. Browser tools you added to the agent yourself follow their own settings.</li>
+        <li>Through Suneiro it can’t see pictures or layout, use other tabs or sites, enter passwords, or upload and download files.</li>
+        <li>This limits only Suneiro’s Chrome tools. The agent may have its own browser tool, as Codex does, which can see your other tabs and doesn’t ask here.</li>
         <li>It stays on for this chat until you stop it or quit Suneiro.</li>
       </ul>
       {other && <p className="text-warn">Chrome is on in “{other}”. It stops there.</p>}

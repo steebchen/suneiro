@@ -24,7 +24,7 @@ test("nothing is shown until the user asks, and where Chrome isn't available", (
 
 test("the question says what the agent gets and what it can't do before the switch", () => {
   const html = bar({ asking: "s" });
-  for (const text of [/go to the model of this chat/, /approve every click and every entry/, /can’t see pictures or layout/, /Browser tools you added to the agent yourself/, /Turn on Chrome/, /Not now/]) assert.match(html, text);
+  for (const text of [/go to the model of this chat/, /approve every click and every entry/, /can’t see pictures or layout/, /Through Suneiro it can’t see/, /may have its own browser tool, as Codex does, which can see your other tabs and doesn’t ask here/, /Turn on Chrome/, /Not now/]) assert.match(html, text);
   assert.doesNotMatch(html, /It stops there/);
   assert.match(bar({ asking: "s", status: status({ sessionId: "other" }) }), /Chrome is on in “another chat”. It stops there/);
 });

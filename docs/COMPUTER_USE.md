@@ -52,17 +52,19 @@ flowchart LR
 
 ## Security
 
-- **No access for anyone else.** The agent gets the token over ACP, not in its environment, and its MCP server uses it up before the agent can run anything. A copy is useless. On macOS both ends also check that the other process is this app's executable. `SUNEIRO_COMPUTER_*` is removed from every process Suneiro starts. Root, restricted reviewers and Cloud chats are refused.
+- **One way in on Suneiro's side.** The agent gets the token over ACP, not in its environment, and its MCP server uses it up before the agent can run anything. A copy is useless. On macOS both ends also check that the other process is this app's executable. `SUNEIRO_COMPUTER_*` is removed from every process Suneiro starts. Root, restricted reviewers and Cloud chats are refused.
 - **Pages are data.** Page text is marked untrusted for the agent. The question in Chrome keeps the page's own labels apart from what the extension knows, because a page can call a Pay button "Cancel".
 - **Permissions of the extension:** `activeTab`, `scripting`, `nativeMessaging`, `storage` (only to say that sharing stopped after a restart). No access to sites by default, no debugger.
 - **Refused before asking:** links and forms to other sites or new windows, links marked as downloads, file fields, protected fields.
 
 Limits to know:
 
-- **It limits Suneiro's tools, not the agent's own.** Codex, for example, can have its own browser tool, which reaches other tabs under its own settings. In one test it used that instead of the shared tab. The chat now tells the agent to use Suneiro's tools for the shared tab, which is a request, not a barrier.
+- **It limits Suneiro's tools, not the agent's own.** Codex ships its own browser tools and has them on by default. They can reach other tabs and don't ask in Chrome. In one test it used one instead of the shared tab. The question before the switch says so. The chat now tells the agent to use Suneiro's tools for the shared tab, which is a request, not a barrier.
 - An allowed click can do whatever the page does with it, including with the user's login there. Stop can't undo it. An action already sent to the page can't be recalled either: if the page is busy, it can still run up to 2 seconds after Allow, also after Stop.
 - What the page shows goes to the model's provider. Protected fields are recognised by their names and types, which is not a guarantee.
-- Another program of the same user can start the app's executable as Chrome would and offer it a made-up page. It gets nothing from Chrome.
+- **It doesn't protect against other programs of the same user.** Such a program can replace `com.suneiro.computer_use.json` in Chrome's folder with its own. The extension then talks to that program instead of Suneiro: it reads the next page the user shares, under any chat name it likes. Suneiro isn't involved, so its check of the other process can't help. Every action still needs Allow in Chrome.
+- Such a program can also start the app's executable as Chrome would and offer the agent a made-up page, and the chat then shows that site as shared.
+- Links marked as downloads are refused, but a site can still answer an ordinary link or form with a file.
 
 ## Development
 

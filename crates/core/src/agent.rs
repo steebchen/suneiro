@@ -128,9 +128,6 @@ impl Agents {
     /// take tools only at startup: stop it, so the next connect brings them along.
     #[cfg(unix)]
     async fn restart_for_chrome(&self, s: &LiveSession, unused: bool) -> Result<()> {
-        if !self.chrome().is_some_and(|chrome| chrome.needs_restart(&s.id)) {
-            return Ok(());
-        }
         crate::accounts::disconnect(&s.transport, &s.conn).await;
         // Agents don't save a conversation without messages, so there is none to resume.
         if unused {
@@ -881,12 +878,16 @@ impl Agents {
         let _guard = lock.try_lock().map_err(|_| anyhow!("workspace operation is running; wait for it to finish"))?;
         let ws = self.store.workspace(&s.workspace_id)?;
         let permit = self.admissions.admit(&self.store, session_id, &ws.repo_id)?;
+        // Before the turn starts: a failed look must not leave the chat "working".
+        #[cfg(unix)]
+        let restart = match self.chrome() {
+            Some(chrome) if chrome.needs_restart(&s.id) => Some(!self.store.has_user_message(&s.id)?),
+            _ => None,
+        };
         if s.running.swap(true, Ordering::SeqCst) {
             bail!("agent is still working");
         }
         s.cancelled.store(false, Ordering::SeqCst);
-        #[cfg(unix)]
-        let unused = !self.store.events(&s.id)?.iter().any(|event| event["type"] == "userMessage");
         if !s.titled.load(Ordering::SeqCst) && !text.trim().is_empty() {
             self.auto_title(&s, &text);
         }
@@ -902,7 +903,9 @@ impl Agents {
                     crate::accounts::disconnect(&s.transport, &s.conn).await;
                 }
                 #[cfg(unix)]
-                this.restart_for_chrome(&s, unused).await?;
+                if let Some(unused) = restart {
+                    this.restart_for_chrome(&s, unused).await?;
+                }
                 let conn = this.connect(&s).await?;
                 this.checkpoint(&s).await;
                 let acp_id = s.acp_session_id.lock().clone().unwrap_or_default();
