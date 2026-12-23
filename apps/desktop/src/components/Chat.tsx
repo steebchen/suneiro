@@ -20,7 +20,10 @@ import { recoveryBlocksSend } from "../lib/cloudRecovery";
 import { AgentError } from "./AgentError";
 import { CloudAccessPendingNotice, PlanLimitNotice, PlanRequiredNotice } from "./Paywall";
 import { isPlanLimitReached, isPlanRequired } from "../lib/plans";
-import { platform } from "../lib/platform";
+import { IS_WEB, platform } from "../lib/platform";
+import { AccountSwitch, ChatAccount } from "./ChatAccount";
+import { ROOT_ID, chatNotes, fromRoot, isAutomatic, rootStep } from "../lib/root";
+import { FromRootMessage, NoteCards, RootEmpty, RootRequestCard, RootStepRow } from "./RootChat";
 
 export function Chat({ sessionId, workspaceId }: { sessionId: string; workspaceId: string }) {
   const items = useStore((s) => s.views[sessionId]?.transcript.items) ?? EMPTY;
@@ -142,7 +145,7 @@ export function Chat({ sessionId, workspaceId }: { sessionId: string; workspaceI
           if (search) requestAnimationFrame(highlight);
         }}
         className="min-h-0 flex-1 overflow-x-hidden overflow-y-auto">
-        {loaded && items.length === 0 && <EmptyChat state={state} />}
+        {loaded && items.length === 0 && (sessionId === ROOT_ID ? <RootEmpty /> : <EmptyChat state={state} />)}
         <div className="relative mx-auto w-full max-w-3xl" style={{ height: virtualizer.getTotalSize() }}>
           {virtualizer.getVirtualItems().map((row) => (
             <div
@@ -166,7 +169,12 @@ export function Chat({ sessionId, workspaceId }: { sessionId: string; workspaceI
         )}
       </div>
       <div className="mx-auto w-full max-w-3xl px-5 pb-4">
-        {questions[0] && <QuestionCard key={questions[0].requestId} sessionId={sessionId} question={questions[0]} />}
+        {questions[0] &&
+          (questions[0].schema?.["x-suneiro-root"] ? (
+            <RootRequestCard key={questions[0].requestId} question={questions[0]} request={questions[0].schema["x-suneiro-root"]} />
+          ) : (
+            <QuestionCard key={questions[0].requestId} sessionId={sessionId} question={questions[0]} />
+          ))}
         {permissions.map((p) => (
           <PermissionPrompt key={p.requestId} sessionId={sessionId} permission={p} />
         ))}
@@ -229,7 +237,11 @@ function EmptyChat({ state }: { state: string }) {
 
 const Row = memo(function Row({ item, sessionId }: { item: Item; sessionId: string }) {
   switch (item.kind) {
-    case "user":
+    case "user": {
+      const notes = sessionId === ROOT_ID ? chatNotes(item.text) : null;
+      if (notes) return <NoteCards notes={notes} />;
+      const root = fromRoot(item.text);
+      if (root !== null) return <FromRootMessage text={root} />;
       return (
         <div className="group flex items-start justify-end gap-1.5 pt-5 pb-1">
           {item.checkpoint && <RestoreButton sessionId={sessionId} commit={item.checkpoint} />}
@@ -247,6 +259,9 @@ const Row = memo(function Row({ item, sessionId }: { item: Item; sessionId: stri
           </div>
         </div>
       );
+    }
+    case "account":
+      return <AccountSwitch item={item} />;
     case "restored":
       return (
         <div className="flex items-center gap-2 py-2 text-[11px] text-faint">
@@ -269,12 +284,14 @@ const Row = memo(function Row({ item, sessionId }: { item: Item; sessionId: stri
       );
     case "thought":
       return <Thought text={item.text} />;
-    case "tool":
+    case "tool": {
+      const step = sessionId === ROOT_ID ? rootStep(item.call) : null;
       return (
         <div className="py-1">
-          <ToolCallCard call={item.call} />
+          {step ? <RootStepRow step={step} running={item.call.status === "in_progress" || item.call.status === "pending"} /> : <ToolCallCard call={item.call} />}
         </div>
       );
+    }
     case "plan":
       return (
         <div className="my-2 rounded-md border border-border px-3 py-2">
@@ -316,7 +333,7 @@ function RetryBar({ sessionId, items }: { sessionId: string; items: Item[] }) {
   const cloud = useStore((s) => { const session = Object.values(s.sessions).flat().find((x) => x.id === sessionId); return isCloudWorkspace(s.workspaces.find((w) => w.id === session?.workspaceId)); });
   const [reconnecting, setReconnecting] = useState(false);
   if (cloud) return <div className="mx-auto flex w-full max-w-3xl items-center gap-2 px-5 pb-4 text-xs text-muted"><button disabled={reconnecting} onClick={async () => { setReconnecting(true); try { await actions.reconnectCloud(sessionId); } finally { setReconnecting(false); } }} className="flex items-center gap-1 rounded-md border border-border px-2 py-1 hover:bg-hover hover:text-fg disabled:opacity-50"><RotateCw size={11} />Reconnect cloud task</button><span>Check status without resending your message.</span></div>;
-  const last = [...items].reverse().find((it): it is Extract<Item, { kind: "user" }> => it.kind === "user");
+  const last = [...items].reverse().find((it): it is Extract<Item, { kind: "user" }> => it.kind === "user" && !isAutomatic(it.text));
   if (!last) return null;
   return (
     <div className="mx-auto flex w-full max-w-3xl items-center gap-2 px-5 pb-4 text-xs text-muted">
@@ -553,6 +570,7 @@ function PermissionPrompt({ sessionId, permission }: { sessionId: string; permis
 
 function Composer({ sessionId, workspaceId }: { sessionId: string; workspaceId: string }) {
   const cloud = useStore((s) => isCloudWorkspace(s.workspaces.find((w) => w.id === workspaceId)));
+  const root = sessionId === ROOT_ID;
   const agentId = useStore((s) => (s.sessions[workspaceId] ?? []).find((x) => x.id === sessionId)?.agentId ?? "claude");
   const draft = useStore((s) => s.drafts[sessionId] ?? "");
   const state = useStore((s) => s.views[sessionId]?.state ?? "disconnected");
@@ -649,7 +667,7 @@ function Composer({ sessionId, workspaceId }: { sessionId: string; workspaceId: 
       setSuggestIndex(0);
       return;
     }
-    const m = mentionAt(text, caret);
+    const m = root ? null : mentionAt(text, caret);
     if (!m) return setSuggest(null);
     void workspaceFiles(workspaceId).then((files) => {
       const items = rankFiles(files, m.query).map((f) => {
@@ -681,7 +699,7 @@ function Composer({ sessionId, workspaceId }: { sessionId: string; workspaceId: 
   // ↑/↓ in an empty (or recalled) composer walks through earlier prompts.
   const history = useRef<{ index: number; text: string } | null>(null);
   const recall = (dir: -1 | 1) => {
-    const sent = (useStore.getState().views[sessionId]?.transcript.items ?? []).flatMap((it) => (it.kind === "user" ? [it.text] : []));
+    const sent = (useStore.getState().views[sessionId]?.transcript.items ?? []).flatMap((it) => (it.kind === "user" && !isAutomatic(it.text) ? [it.text] : []));
     const cur = history.current;
     if (cur && cur.text !== draft) history.current = null;
     if (!history.current && (draft || dir === 1)) return false;
@@ -746,6 +764,7 @@ function Composer({ sessionId, workspaceId }: { sessionId: string; workspaceId: 
       )}
       <textarea
         ref={ref}
+        data-composer
         value={draft}
         onPaste={onPaste}
         onChange={(e) => {
@@ -778,7 +797,7 @@ function Composer({ sessionId, workspaceId }: { sessionId: string; workspaceId: 
             toggleFast(sessionId, config);
           } else if (e.key === "Tab" && e.shiftKey) {
             e.preventDefault();
-            void actions.togglePlan(sessionId);
+            if (!root) void actions.togglePlan(sessionId);
           } else if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
             e.preventDefault();
             send();
@@ -787,11 +806,11 @@ function Composer({ sessionId, workspaceId }: { sessionId: string; workspaceId: 
           }
         }}
         rows={1}
-        placeholder={running ? "Queue a follow-up… (Esc to stop)" : `Ask the agent to do something · @ to mention a file${commands.length ? " · / for commands" : ""}`}
+        placeholder={running ? "Queue a follow-up… (Esc to stop)" : root ? "Ask about your chats, or say what to start" : `Ask the agent to do something · @ to mention a file${commands.length ? " · / for commands" : ""}`}
         className="selectable block max-h-72 w-full resize-none bg-transparent px-3.5 pt-3 pb-1 text-[13.5px] leading-relaxed outline-none placeholder:text-faint"
       />
       <div className="flex flex-wrap items-center gap-1 px-2 pb-2 whitespace-nowrap">
-        <button
+        {!root && <button
           onClick={() => actions.togglePlan(sessionId)}
           title={
             plan
@@ -806,16 +825,18 @@ function Composer({ sessionId, workspaceId }: { sessionId: string; workspaceId: 
           {plan ? <ListChecks size={12} /> : <ChevronsRight size={12} />}
           {plan ? "Plan" : "Auto"}
           <kbd className="ml-0.5 font-sans font-normal text-faint">⇧⇥</kbd>
-        </button>
-        <span className="mx-0.5 h-3.5 w-px bg-border" />
-        <ModelPicker sessionId={sessionId} workspaceId={workspaceId} agentId={agentId} config={config} />
-        {visibleConfig.map((c) => (
+        </button>}
+        {!root && <span className="mx-0.5 h-3.5 w-px bg-border" />}
+        {/* In Suneiro Cloud the service picks Root's model, and it reads no images. */}
+        {!(root && IS_WEB) && <ModelPicker sessionId={sessionId} workspaceId={workspaceId} agentId={agentId} config={config} />}
+        {!root && visibleConfig.map((c) => (
           <ConfigControl key={c.id} sessionId={sessionId} option={c} />
         ))}
         <div className="flex-1" />
-        <button disabled={cloud && imageInput !== true} onClick={() => void pickImages()} title={cloud && imageInput !== true ? CLOUD_IMAGE_REASON : imageInput === false ? "Attach image files (sent as file links; this agent does not advertise image input)" : "Attach images (paste or drop; image understanding depends on the selected model)"} className="shrink-0 rounded p-1 text-faint hover:bg-hover hover:text-fg disabled:opacity-40">
+        {!(root && IS_WEB) && <button disabled={cloud && imageInput !== true} onClick={() => void pickImages()} title={cloud && imageInput !== true ? CLOUD_IMAGE_REASON : imageInput === false ? "Attach image files (sent as file links; this agent does not advertise image input)" : "Attach images (paste or drop; image understanding depends on the selected model)"} className="shrink-0 rounded p-1 text-faint hover:bg-hover hover:text-fg disabled:opacity-40">
           <Paperclip size={13} />
-        </button>
+        </button>}
+        {!cloud && <ChatAccount sessionId={sessionId} agentId={agentId} />}
         <SessionCost sessionId={sessionId} />
         {usage && usage.size > 0 && <ContextUsage used={usage.used} size={usage.size} />}
         {running ? (

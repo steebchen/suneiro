@@ -1,5 +1,6 @@
 import type { AgentDef, CloudAccount, CoreEvent, Repo, Session, Settings, Workspace, Branch, OpenPr, PrivateRefs } from "../api";
 import { EventLog, snapshotEvents, type RemoteEvent, type TaskSnapshot } from "../phantomEvents";
+import { fromRoot, ROOT_ID } from "../root";
 import { UnsupportedCommand, type Transport } from "../transport";
 import { checkWorkspaceRequest, filePatch, FORK_PR_REFUSED, reviewFiles, safeRelativePath, stripInvisible, validBranch, validContentHash, validPrUrl, validSha, validUuid, checkConsentUrl, consentPermissions, trustedBrokerOrigin } from "./cloudOps";
 import { canonicalUrl, githubResolver, parseGitHubRepo, type RevisionResolver } from "./github";
@@ -49,6 +50,10 @@ type Link = {
   /** Related task: the source task and its frozen committed snapshot, sent when the task is created. */
   parentTaskId: string | null;
   sourceSnapshotId: string | null;
+  /** The account's Root chat (`/v1/root`): a task without a source, docs/ROOT-CLOUD.md. */
+  root?: boolean;
+  /** Replaying stored history: recorded, not announced. */
+  quiet?: boolean;
 };
 
 type Attachment = { mimeType: string; data: string };
@@ -123,10 +128,15 @@ const EMPTY: Record<string, () => unknown> = {
   repo_controls: () => ({ maxConcurrent: 0, paused: false, warningUsd: null, stopUsd: null, spendSince: 0 }),
 };
 
+const linkPath = (link: Link) => (link.root ? "/v1/root" : `/v1/tasks/${encodeURIComponent(link.taskId!)}`);
+/** Root did something to the task list: show it without a reload. */
+const changesTasks = (event: CoreEvent) => event.type === "sessionUpdate" && event.update?.sessionUpdate === "tool_call" && /__(start_chat|clear_chats)$/.test(event.update.title ?? "") && /"executed":\s*(true|"partial"|"unknown")/.test(event.update.content?.[0]?.content?.text ?? "");
+
 export class PhantomWebTransport implements Transport {
   readonly kind = "web" as const;
   private listeners = new Set<(events: CoreEvent[]) => void>();
   private links = new Map<string, Link>();
+  private root: Link | null = null;
   private repos = new Map<string, CloudRepo>();
   private attachments = new Map<string, Attachment>();
   private caps: Promise<any> | null = null;
@@ -189,6 +199,8 @@ export class PhantomWebTransport implements Transport {
       const link = this.links.get(workspaceId);
       return link ? [{ ...link.session }] : [];
     },
+    root_chat: () => this.rootChat(),
+    find_task: ({ taskId }: { taskId: string }) => this.findTask(taskId),
     claim_notification: () => true,
     set_workspace_unread: ({ workspaceId, unread }: { workspaceId: string; unread: boolean }) => {
       const link = this.links.get(workspaceId);
@@ -365,6 +377,8 @@ export class PhantomWebTransport implements Transport {
 
   private reset() {
     for (const link of this.links.values()) link.stream?.abort();
+    this.root?.stream?.abort();
+    this.root = null;
     this.links.clear();
     this.repos.clear();
     this.attachments.clear();
@@ -416,7 +430,7 @@ export class PhantomWebTransport implements Transport {
 
   private mutate(link: Link, method: string, suffix: string, body: unknown) {
     if (!link.taskId) throw new Error("The cloud task has not started yet.");
-    return this.write(method, `/v1/tasks/${encodeURIComponent(link.taskId)}/${suffix}`, body);
+    return this.write(method, `${linkPath(link)}/${suffix}`, body);
   }
 
   private async connectedCaps() {
@@ -505,12 +519,23 @@ export class PhantomWebTransport implements Transport {
   }
 
   private importTask(task: any) {
-    if (typeof task?.id !== "string" || [...this.links.values()].some((l) => l.taskId === task.id)) return;
+    if (typeof task?.id !== "string") return;
+    const known = this.byTask(task.id);
+    if (known) {
+      // Cleared elsewhere, for example by Root.
+      if (task.status === ARCHIVED && known.workspace.status !== ARCHIVED) {
+        known.stream?.abort();
+        known.workspace = { ...known.workspace, status: ARCHIVED, archivedAt: Date.parse(task.updatedAt) || Date.now() };
+        this.emit({ type: "workspaceStatus", workspaceId: known.workspace.id, status: ARCHIVED });
+      }
+      return;
+    }
     const repo = this.repos.get(task.source?.repositoryId);
     if (!repo) return;
     const archived = task.status === ARCHIVED;
     const created = Date.parse(task.createdAt) || Date.now();
-    const prompt = typeof task.turns?.[0]?.prompt === "string" ? task.turns[0].prompt : "";
+    const first = typeof task.turns?.[0]?.prompt === "string" ? task.turns[0].prompt : "";
+    const prompt = fromRoot(first) ?? first;
     const workspace: Workspace = {
       id: task.id,
       repoId: repo.id,
@@ -544,7 +569,37 @@ export class PhantomWebTransport implements Transport {
     return link;
   }
 
+  private byTask(taskId: string) {
+    return [...this.links.values()].find((l) => l.taskId === taskId);
+  }
+
+  // ---- Root ----
+
+  /** The account's Root chat, or null where this deployment has none. Its history is read quietly; `connect_session` announces what follows. */
+  private async rootChat() {
+    if ((await this.connectedCaps())?.features?.root !== true) return null;
+    if (!this.root) {
+      const task = (await this.read("/v1/root"))?.task;
+      if (!validUuid(task?.id) || task.kind !== "root") throw new Error("Invalid Root chat");
+      const created = Date.parse(task.createdAt) || 0;
+      const workspace: Workspace = { id: ROOT_ID, repoId: ROOT_ID, name: "Root", branch: "", baseBranch: "", path: "", status: "ready", createdAt: created, title: "Root", archivedAt: null, unread: false };
+      const session: Session = { id: ROOT_ID, workspaceId: ROOT_ID, agentId: task.agent?.family ?? "claude", acpSessionId: null, title: "Root", createdAt: created, model: task.agent?.model ?? null, effort: null, parentSessionId: null };
+      this.root ??= { ...this.newLink(workspace, session, task.id, ROOT_ID, "", false), root: true, quiet: true };
+    }
+    await this.syncOnce(this.root);
+    this.root.quiet = false;
+    return { session: { ...this.root.session }, held: 0 };
+  }
+
+  /** Where this app shows a task: Root's links carry task ids, and a task started here has other ones. */
+  private async findTask(taskId: string) {
+    if (!this.byTask(taskId)) await this.handlers.cloud_refresh();
+    const link = this.byTask(taskId);
+    return link && link.workspace.status !== ARCHIVED ? { workspaceId: link.workspace.id, sessionId: link.session.id } : null;
+  }
+
   private bySession(sessionId: string) {
+    if (sessionId === ROOT_ID && this.root) return this.root;
     for (const link of this.links.values()) if (link.session.id === sessionId) return link;
     throw new Error("Cloud chat not found");
   }
@@ -640,6 +695,8 @@ export class PhantomWebTransport implements Transport {
   private publish(link: Link, events: CoreEvent[]) {
     if (!events.length) return;
     link.history.push(...events);
+    if (link.quiet) return;
+    if (link.root && events.some(changesTasks)) void this.handlers.cloud_refresh().catch(() => {});
     this.emit(...events.map((event) => ({ type: "cloudEvent", sessionId: link.session.id, seq: event.cloudSeq!, event }) as CoreEvent));
   }
 
@@ -648,7 +705,7 @@ export class PhantomWebTransport implements Transport {
     link.sync ??= (async () => {
       const log = this.ensureLog(link);
       for (;;) {
-        const page = await this.read(`/v1/tasks/${encodeURIComponent(link.taskId!)}/events?after=${log.cursor}`);
+        const page = await this.read(`${linkPath(link)}/events?after=${log.cursor}`);
         if (!Array.isArray(page?.events) || typeof page.hasMore !== "boolean" || typeof page.lastSeq !== "number") throw new Error("Invalid cloud event page");
         const before = log.cursor;
         this.publish(link, log.append(page.events as RemoteEvent[]));
@@ -664,9 +721,9 @@ export class PhantomWebTransport implements Transport {
   }
 
   private async reconcile(link: Link) {
-    const snapshot: TaskSnapshot = await this.read(`/v1/tasks/${encodeURIComponent(link.taskId!)}`);
+    const snapshot: TaskSnapshot = await this.read(linkPath(link));
     if (snapshot?.task?.id !== link.taskId) throw new Error("Cloud snapshot task mismatch");
-    if (snapshot.task?.source?.repositoryId !== link.repositoryId || snapshot.task?.source?.revision !== link.revision) throw new Error("Cloud snapshot source does not match pinned repository/revision");
+    if (!link.root && (snapshot.task?.source?.repositoryId !== link.repositoryId || snapshot.task?.source?.revision !== link.revision)) throw new Error("Cloud snapshot source does not match pinned repository/revision");
     const caps = await this.capabilities();
     const previous = link.snapshot;
     link.snapshot = snapshot;
@@ -689,7 +746,7 @@ export class PhantomWebTransport implements Transport {
       let failures = 0;
       while (!controller.signal.aborted) {
         try {
-          const response = await this.fetch(`${this.endpoint}/v1/tasks/${encodeURIComponent(link.taskId!)}/events?after=${this.ensureLog(link).cursor}`, {
+          const response = await this.fetch(`${this.endpoint}${linkPath(link)}/events?after=${this.ensureLog(link).cursor}`, {
             headers: { Authorization: `Bearer ${await this.options.auth.token()}`, Accept: "text/event-stream" },
             credentials: "omit",
             signal: controller.signal,
@@ -741,6 +798,7 @@ export class PhantomWebTransport implements Transport {
     const link = this.bySession(sessionId);
     if (link.workspace.status === ARCHIVED) throw new Error("Restore the cloud workspace before replying");
     if (link.uncertain) throw new Error("Previous cloud prompt acknowledgement is uncertain. Reload to reconcile before submitting again; nothing was replayed.");
+    if (link.root) return this.promptRoot(link, text, images);
     const agent = await this.agent(link.session.agentId);
     if (!agent) throw new Error("Agent not offered by this cloud service");
     if (agent.available !== true) throw new Error("This agent is unavailable in cloud; no provider credential was substituted");
@@ -786,9 +844,21 @@ export class PhantomWebTransport implements Transport {
     await this.connect(sessionId).catch((e) => this.emit({ type: "cloudConnection", sessionId, connected: false, error: String(e) }));
   }
 
+  /** The user's words to Root. Sent once, like any prompt. */
+  private async promptRoot(link: Link, text: string, images: string[]) {
+    if (images.length) throw new Error("Root can't read images yet");
+    try {
+      await this.mutate(link, "POST", "messages", { prompt: text });
+    } catch (error) {
+      if (!(error instanceof PhantomError && error.definite)) link.uncertain = true;
+      throw error;
+    }
+    await this.connect(ROOT_ID).catch((e) => this.emit({ type: "cloudConnection", sessionId: ROOT_ID, connected: false, error: String(e) }));
+  }
+
   private async steer(sessionId: string, text: string, images: string[]): Promise<"injected" | "sent"> {
     const link = this.bySession(sessionId);
-    if (!link.taskId) {
+    if (!link.taskId || link.root) {
       await this.prompt(sessionId, text, images);
       return "sent";
     }
@@ -822,7 +892,7 @@ export class PhantomWebTransport implements Transport {
   private async answer(sessionId: string, requestId: string, kind: "question" | "permission", response: Record<string, unknown>) {
     const link = this.bySession(sessionId);
     if (!link.taskId) throw new Error("Cloud task not started");
-    const snapshot = await this.read(`/v1/tasks/${encodeURIComponent(link.taskId)}`);
+    const snapshot = await this.read(linkPath(link));
     const pending = (snapshot?.pendingRequests ?? []).find((r: any) => r.id === requestId && r.kind === kind && r.resolvedAt == null);
     if (!pending) throw new Error("Cloud request was resolved or is no longer pending; reconnect for current questions");
     if (!Number.isInteger(pending.version) || pending.version <= 0) throw new Error("Invalid cloud pending-request version");
@@ -855,6 +925,7 @@ export class PhantomWebTransport implements Transport {
       /** Stops every live event stream (page unload, tests). */
       close() {
         for (const link of this.links.values()) link.stream?.abort();
+        this.root?.stream?.abort();
       }
 
       // ---- Workspace commands (review, diffs, file index, commit, checkpoints, push, PR) ----

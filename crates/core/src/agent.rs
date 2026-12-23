@@ -15,6 +15,7 @@ use tokio::sync::mpsc;
 
 use crate::acp::{AcpConnection, Incoming, PROTOCOL_VERSION};
 use crate::events::Event;
+use crate::root::is_root;
 use crate::store::{now, Session, Store};
 use crate::Emitter;
 
@@ -127,6 +128,9 @@ impl Agents {
         let mut servers = core
             .map(|core| core.delegation_servers(session))
             .unwrap_or_else(|| json!([]));
+        if is_root(session) {
+            return servers;
+        }
         if let Some(config) = crate::computer_use::mcp_config(session, crate::env::computer_grant()) {
             if let Some(servers) = servers.as_array_mut() {
                 servers.push(config);
@@ -261,7 +265,8 @@ impl Agents {
         tokio::time::timeout(std::time::Duration::from_secs(300), ready)
             .await
             .map_err(|_| anyhow!("workspace setup timed out after 5 minutes; see the Setup tab"))??;
-        let (conn, rx) = AcpConnection::spawn(&s.agent.command, &s.agent.args, &s.cwd)?;
+        let (account, moving) = crate::accounts::start(&self.core, &s.id, &s.agent.id)?;
+        let (conn, rx) = AcpConnection::spawn_as(&s.agent.command, &s.agent.args, &s.cwd, &account)?;
         let mut attempt = Connecting(Some(conn.clone()));
         *s.transport.lock() = Some(conn.clone());
         self.resolve_requests(s);
@@ -303,7 +308,10 @@ impl Agents {
         let existing = s.acp_session_id.lock().clone();
         let is_new = existing.is_none();
         let response = if let Some(id) = &existing {
-            let params = json!({"sessionId": id, "cwd": cwd, "mcpServers": mcp_servers});
+            let mut params = json!({"sessionId": id, "cwd": cwd, "mcpServers": mcp_servers});
+            if is_root(&s.id) {
+                params["_meta"] = root_meta();
+            }
             let result = if caps.pointer("/sessionCapabilities/resume").is_some_and(Value::is_object) {
                 conn.request("session/resume", params).await
             } else if caps.get("loadSession").and_then(Value::as_bool) == Some(true) {
@@ -316,7 +324,11 @@ impl Agents {
             };
             result.map_err(|e| anyhow!("could not resume saved conversation `{id}`: {e:#}. Existing conversation was kept; no prompt was replayed. Retry or start a new chat explicitly"))?
         } else {
-            let response = conn.request("session/new", json!({"cwd": cwd, "mcpServers": mcp_servers})).await?;
+            let mut params = json!({"cwd": cwd, "mcpServers": mcp_servers});
+            if is_root(&s.id) {
+                params["_meta"] = root_meta();
+            }
+            let response = conn.request("session/new", params).await?;
             let id = response
                 .get("sessionId")
                 .and_then(Value::as_str)
@@ -343,7 +355,10 @@ impl Agents {
         if let Some(opts) = response.get("configOptions").filter(|v| v.is_array()) {
             self.set_config_options(s, opts.clone());
         }
-        if is_new || (matches!(s.agent.id.as_str(), "opencode" | "codex") && s.initial.lock().is_some()) {
+        if let Some(moving) = &moving {
+            *s.initial.lock() = Some(moving.wanted());
+        }
+        if is_new || moving.is_some() || (matches!(s.agent.id.as_str(), "opencode" | "codex") && s.initial.lock().is_some()) {
             // Claude permission-mode changes can switch models; apply the user's pin last.
             if s.agent.id == "claude" {
                 if let Err(e) = self.apply_mode(s, &conn).await {
@@ -369,6 +384,9 @@ impl Agents {
         }
         if !conn.is_alive() || s.closed.load(Ordering::SeqCst) || s.cancelled.load(Ordering::SeqCst) {
             bail!("agent disconnected or startup canceled before the session was ready");
+        }
+        if let Some(moving) = moving {
+            crate::accounts::arrived(&self.core, &s.id, &s.agent.id, moving)?;
         }
         if !s.running.load(Ordering::SeqCst) {
             self.state(s, "idle", None);
@@ -414,7 +432,8 @@ impl Agents {
                 }
                 Incoming::Notification { .. } => {}
                 Incoming::Request { id, method, params } => match method.as_str() {
-                    "session/request_permission" if self.is_reviewer(&s.id) => {
+                    // Root's own tools are pre-approved; it gets nothing else.
+                    "session/request_permission" if self.is_reviewer(&s.id) || is_root(&s.id) => {
                         let _ = conn.respond(id, json!({"outcome": {"outcome": "cancelled"}})).await;
                     }
                     "session/request_permission" if !s.plan.load(Ordering::SeqCst) => {
@@ -621,6 +640,10 @@ impl Agents {
             let config = s.config.lock();
             let modes = reviewer_modes(&config).ok_or_else(|| anyhow!("agent does not advertise a restricted review mode"))?;
             if modes.iter().all(|(id, value)| option(&config, id).is_some_and(|o| o["currentValue"] == *value)) { Vec::new() } else { modes }
+        } else if is_root(&s.id) {
+            let config = s.config.lock();
+            let ask = option(&config, "mode").is_some_and(|o| has_value(o, "default") && o["currentValue"] != "default");
+            if ask { vec![("mode".into(), "default".into())] } else { Vec::new() }
         } else if s.agent.id == "codex" {
             crate::codex::mode_changes(&s.config.lock(), s.plan.load(Ordering::SeqCst))?
         } else {
@@ -704,6 +727,7 @@ impl Agents {
 
     pub async fn set_plan_mode(self: &Arc<Self>, session_id: &str, plan: bool) -> Result<()> {
         if self.is_reviewer(session_id) && !plan { bail!("reviewer permissions cannot be elevated; create a task instead"); }
+        if is_root(session_id) { bail!("Root has no plan mode; it only uses its own tools"); }
         let s = self.get(session_id)?;
         s.plan.store(plan, Ordering::SeqCst);
         self.emitter.emit(Event::SessionMode { session_id: s.id.clone(), plan });
@@ -745,6 +769,7 @@ impl Agents {
     /// Instant heuristic title, upgraded to a Haiku summary when it arrives.
     /// The workspace gets the same title if it doesn't have one yet.
     fn auto_title(self: &Arc<Self>, s: &Arc<LiveSession>, text: &str) {
+        let text = crate::root::strip_marker(text);
         let quick = crate::title::quick_title(text);
         self.set_title(s, &quick);
         let title_workspace = self.store.workspace(&s.workspace_id).map(|w| w.title.is_empty()).unwrap_or(false);
@@ -851,7 +876,10 @@ impl Agents {
         let this = self.clone();
         tokio::spawn(async move {
             let _permit = permit;
-            let result = async {
+            let mut result = async {
+                if crate::accounts::should_move(&this.core, &s.id, &s.agent.id) {
+                    crate::accounts::disconnect(&s.transport, &s.conn).await;
+                }
                 let conn = this.connect(&s).await?;
                 this.checkpoint(&s).await;
                 let acp_id = s.acp_session_id.lock().clone().unwrap_or_default();
@@ -885,6 +913,20 @@ impl Agents {
                 }
                 r
             }.await;
+            while crate::accounts::should_continue(&this.core, &s.id, &s.agent.id, &result).await && !s.cancelled.load(Ordering::SeqCst) {
+                this.record_usage(&s, &json!({}));
+                result = async {
+                    crate::accounts::disconnect(&s.transport, &s.conn).await;
+                    let conn = this.connect(&s).await?;
+                    if s.closed.load(Ordering::SeqCst) || s.cancelled.load(Ordering::SeqCst) {
+                        bail!("canceled while the chat moved to another account");
+                    }
+                    let acp_id = s.acp_session_id.lock().clone().unwrap_or_default();
+                    let prompt = json!([{"type": "text", "text": crate::accounts::CONTINUE}]);
+                    let r = conn.request("session/prompt", json!({"sessionId": acp_id, "prompt": prompt})).await?;
+                    conn.drain().await.map(|()| r)
+                }.await;
+            }
             s.running.store(false, Ordering::SeqCst);
             if let Ok(r) = &result {
                 this.record_usage(&s, r);
@@ -909,6 +951,9 @@ impl Agents {
     /// Snapshot the worktree before a turn so the user can go back to it.
     /// Best-effort: a failure only means there's no restore point.
     async fn checkpoint(&self, s: &LiveSession) {
+        if is_root(&s.id) {
+            return; // no files of its own
+        }
         let lock = self.workspace_lock(&s.workspace_id);
         let _guard = lock.lock().await;
         let refname = format!("refs/runner/checkpoints/{}/{}", s.id, now());
@@ -928,6 +973,12 @@ impl Agents {
         for s in self.sessions.lock().values().filter(|s| s.workspace_id == workspace_id) {
             s.notes.lock().push(note.to_string());
         }
+    }
+
+    /// Tell one chat something along with its next prompt.
+    pub(crate) fn note_session(&self, session_id: &str, note: &str) -> Result<()> {
+        self.get(session_id)?.notes.lock().push(note.to_string());
+        Ok(())
     }
 
     /// Whether any chat of the workspace is in the middle of a turn.
@@ -1073,6 +1124,7 @@ impl Agents {
 
     pub async fn set_config(self: &Arc<Self>, session_id: &str, config_id: &str, value: Value) -> Result<()> {
         if self.is_reviewer(session_id) { bail!("reviewer configuration is fixed; create a task instead"); }
+        if is_root(session_id) && config_id == "mode" { bail!("Root's permission mode is fixed"); }
         let s = self.get(session_id)?;
         // A stale OpenCode loadout must not trap the chat on a failed preset.
         if s.agent.id == "opencode" && config_id == "model" {
@@ -1096,12 +1148,18 @@ impl Agents {
         if let Some(opts) = r.get("configOptions").filter(|v| v.is_array()) {
             self.set_config_options(&s, opts.clone());
         }
-        Ok(())
+        let config = s.config.lock().clone();
+        crate::accounts::chose(&self.store, &s.id, &config, config_id, &value)
     }
 
     /// Workspace of every chat in the middle of a turn, one entry per chat.
     pub fn running_workspaces(&self) -> Vec<String> {
         self.sessions.lock().values().filter(|s| s.running.load(Ordering::SeqCst)).map(|s| s.workspace_id.clone()).collect()
+    }
+
+    /// Whether a message can reach the agent mid-turn without stopping it.
+    pub fn can_steer(&self, session_id: &str) -> bool {
+        self.sessions.lock().get(session_id).is_some_and(|s| s.steering.load(Ordering::SeqCst))
     }
 
     pub fn is_running(&self, session_id: &str) -> bool {
@@ -1129,6 +1187,21 @@ impl Agents {
             self.close(&id);
         }
     }
+}
+
+/// Claude Code options for Root: only Suneiro's Root tools, no built-in tools
+/// and nothing from the user's own settings (MCP servers, hooks, CLAUDE.md),
+/// because any other tool would bypass the checks in root.rs.
+fn root_meta() -> Value {
+    json!({
+        "systemPrompt": crate::root::instructions(),
+        "claudeCode": {"options": {
+            "tools": [],
+            "settingSources": [],
+            "strictMcpConfig": true,
+            "allowedTools": [format!("mcp__{}", crate::root::MCP_SERVER)],
+        }}
+    })
 }
 
 /// The prompt text plus every `@path` that names a file in the worktree:

@@ -11,6 +11,7 @@ use tauri::ipc::{Channel, InvokeResponseBody};
 use tauri::{Emitter, Manager, RunEvent, State};
 
 
+mod accounts;
 mod supervision;
 
 mod delegation;
@@ -66,6 +67,14 @@ fn subscribe(app: State<'_, App>, channel: Channel<Vec<Event>>) {
 #[tauri::command]
 fn list_agents(app: State<'_, App>) -> Vec<AgentDef> {
     app.core.agents.defs()
+}
+
+/// The user's Root chat and how many notes wait for them to write to it.
+#[tauri::command]
+fn root_chat(app: State<'_, App>) -> Res<Value> {
+    let session = app.core.root_chat().map_err(err)?;
+    let held = app.core.root_held().map_err(err)?;
+    Ok(serde_json::json!({ "session": session, "held": held }))
 }
 
 #[tauri::command]
@@ -607,7 +616,10 @@ pub fn run() {
             let core = Core::new(&data_dir, Arc::new(move |e| sink_bus.queue.lock().push(e)))?;
             core.set_delegation_executable(&std::env::current_exe()?)?;
             let poller = core.clone();
-            tauri::async_runtime::spawn(async move { poller.start_pr_poller() });
+            tauri::async_runtime::spawn(async move {
+                poller.start_pr_poller();
+                poller.start_root();
+            });
             app.manage(App { core, bus });
             install_menu(app)?;
             updater::start(app.handle());
@@ -646,6 +658,13 @@ pub fn run() {
             cloud::create_cloud_workspace,
 
 
+            accounts::accounts,
+            accounts::session_accounts,
+            accounts::refresh_accounts,
+            accounts::begin_sign_in,
+            accounts::finish_sign_in,
+            accounts::order_accounts,
+            accounts::sign_out_account,
             supervision::subtree_resources,
             supervision::supervision_inbox,
             supervision::dismiss_inbox,
@@ -657,6 +676,7 @@ pub fn run() {
             subscribe,
 
             list_agents,
+            root_chat,
             list_repos,
             add_repo,
             remove_repo,

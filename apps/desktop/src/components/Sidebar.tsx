@@ -28,6 +28,7 @@ import { actions, formatCost, useStore, workspaceActivity } from "../lib/store";
 import { type PrStatus, type Repo, type Workspace } from "../lib/api";
 import { BrandMark } from "./BrandMark";
 import { AddRepoMenu } from "./AddRepoMenu";
+import { RootButton } from "./RootChat";
 import { openRepoSettings } from "./RepoSettings";
 import { isCloudWorkspace } from "../lib/cloud";
 import { IS_WEB } from "../lib/platform";
@@ -135,6 +136,7 @@ export function Sidebar() {
         <span className="suneiro-wordmark text-base">Suneiro</span>
       </div>
       <div className="space-y-0.5 px-2 pb-2">
+        <RootButton />
         <HomeButton />
                   {!IS_WEB && <InsightsButton />}
       </div>

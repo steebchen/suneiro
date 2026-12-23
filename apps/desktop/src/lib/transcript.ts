@@ -20,6 +20,7 @@ export type PlanEntry = { content: string; priority: string; status: "pending" |
 export type Item =
   | { kind: "user"; key: string; text: string; ts: number; images?: string[]; checkpoint?: string }
   | { kind: "restored"; key: string; commit: string; undo: string | null; ts: number }
+  | { kind: "account"; key: string; from: string | null; to: string; limit: string | null; resetsAt: number | null; modelFrom: string | null; modelTo: string | null; ts: number }
   | { kind: "assistant"; key: string; messageId?: string; text: string }
   | { kind: "thought"; key: string; messageId?: string; text: string }
   | { kind: "tool"; key: string; call: ToolCall }
@@ -68,6 +69,9 @@ export function applyEvents(t: Transcript, events: CoreEvent[]): Transcript {
         break;
       case "checkpointRestored":
         items.push({ kind: "restored", key: key(), commit: e.commit, undo: e.undo, ts: e.ts });
+        break;
+      case "accountSwitched":
+        items.push({ kind: "account", key: key(), from: e.from, to: e.to, limit: e.limit, resetsAt: e.resetsAt, modelFrom: e.modelFrom, modelTo: e.modelTo, ts: e.ts });
         break;
       case "turnEnd":
         {

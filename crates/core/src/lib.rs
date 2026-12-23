@@ -2,6 +2,7 @@
 //! and GitHub integration. Deliberately free of any UI framework so it can back
 //! the desktop app, a CLI or a headless daemon.
 
+pub mod accounts;
 pub mod acp;
 pub mod agent;
 pub mod attachments;
@@ -25,6 +26,7 @@ pub mod forge;
 pub mod git;
 pub mod pty;
 pub mod recent;
+pub mod root;
 pub mod setup;
 pub mod storage;
 pub mod store;
@@ -118,6 +120,7 @@ impl Emitter {
                 self.store.append_event(session_id, v);
             }
         }
+        root::observe(&self.store, &event);
         mobile::observe(&self.store, &event);
         (self.sink)(event);
         for change in changes {
@@ -133,6 +136,7 @@ pub struct Core {
     pub agents: Arc<Agents>,
     pub terminals: pty::Terminals,
     pub cloud: Arc<cloud::Cloud>,
+    pub accounts: Arc<accounts::Accounts>,
     emitter: Emitter,
     /// Last PR info sent per workspace, to only emit changes.
     prs: parking_lot::Mutex<std::collections::HashMap<String, Value>>,
@@ -150,6 +154,8 @@ impl Core {
         let store = Arc::new(Store::open(&storage::database_path(data_dir))?);
 
         store.recover_inbox()?;
+        let accounts = Arc::new(accounts::Accounts::new(store.clone(), data_dir));
+        let sink = accounts.watch(sink);
         let emitter = Emitter {
             store: store.clone(),
             sink,
@@ -168,6 +174,7 @@ impl Core {
             agents,
             terminals: Default::default(),
             cloud,
+            accounts,
             emitter,
             prs: Default::default(),
             pr_refresh: tokio::sync::Notify::new(),

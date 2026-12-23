@@ -14,6 +14,7 @@ import type { UpdateStatus } from "./lib/api";
 import { Settings } from "./components/Settings";
 import { Welcome } from "./components/Welcome";
 import { Home } from "./components/Home";
+import { RootView } from "./components/RootChat";
 import { Insights } from "./components/Insights";
 import { NewWorkspaceDialog } from "./components/NewWorkspaceDialog";
 import { ConductorHint, ConductorImportDialog } from "./components/ConductorImport";
@@ -132,6 +133,9 @@ export function App() {
           if (isCloudWorkspace(ws)) { toast("Local editors are unavailable for cloud tasks.", "info"); return; }
           void api.openPath(ws.path, s.settings?.editor || undefined).catch((err) => toast(String(err)));
         }
+      } else if (e.key === "0" && !e.shiftKey && !IS_WEB) {
+        e.preventDefault();
+        actions.openRoot();
       } else if (e.key >= "1" && e.key <= "9") {
         const ws = s.workspaces[Number(e.key) - 1];
         if (ws) {
@@ -170,6 +174,8 @@ export function App() {
           <Settings />
         ) : page === "home" ? (
           <Home />
+        ) : page === "root" ? (
+          <RootView />
         ) : page === "insights" ? (
           <Insights />
         ) : selected ? (
