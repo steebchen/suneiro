@@ -33,12 +33,84 @@ chats are related tasks, below); a draft becomes a task on its first prompt; his
 continues over SSE (`Accept: text/event-stream`, reopened from the cursor when
 Phantom closes it); replays must be gap-free and unchanged; answers carry the
 pending request's `expectedVersion`; every write has its own `Idempotency-Key`,
-and a prompt whose acknowledgement was lost is never resent (the chat refuses
-new prompts until a reload reconciles it). Everything is in memory; a reload
-rebuilds the workspace list from `GET /v1/tasks`.
+and a prompt whose acknowledgement was lost is never resent by itself (sent again
+by the user it keeps its key; the chat refuses other prompts until the cloud is
+known to have it, or a reload finds that it doesn't). A reload rebuilds everything from Phantom
+(next section).
 
 A public task's revision comes from the public GitHub REST API (the desktop uses
 `git ls-remote`): the default branch head, a named branch, or a PR head.
+
+### Chats live in the cloud API
+
+Phantom is the only place a Cloud chat is stored (its `docs/CHAT-STORAGE.md`). The web app
+reads it, holds what it shows in memory and writes none of it to the browser, so a second
+browser shows the same.
+
+| In the browser | Kept where | What it is |
+| --- | --- | --- |
+| `suneiro.web.drafts`, `suneiro.web.leave`, `suneiro.web.consentReturn` | sessionStorage, over a reload and while the user is on GitHub or a hosted page, at most an hour and for the same account | Text and start point of what was **not sent** yet, in every chat; of a sent message that is back in the composer only its task and event ID, and a message sent **without a clear answer** only until the cloud is known to have it (below) |
+| Attached images, queued follow-ups (`lib/store.ts`) | memory | **Not sent** yet; a reload loses them, except a queued message without a clear answer, whose text is kept as above. Dropped on sign-out |
+| Unread marks, open chat, selected tab | memory | View |
+| Theme, panel widths, collapsed groups and chats (by id), dismissed desktop hint, last task location | localStorage | View |
+| Sign-in: PKCE verifier and state | sessionStorage (account links also localStorage, 24 h) | No chat |
+| Chat list, titles, history, questions, diffs, file names | memory | Copy of what the cloud last said; read again on every load |
+
+`src/dev/web-two-browsers.test.mjs` holds this up with two separate browsers on one account.
+
+- **List** (`readTasks` in `phantomTransport.ts`): `GET /v1/tasks` page by page, merged by id; with
+  more than one page the first is read once more, because a chat that became active meanwhile moved
+  there. The order is the cloud's `lastActivityAt`, then the id (`byActivity` in `lib/cloud.ts`).
+  `lib/web/chatSync.ts` reads it again when the user comes back to the tab, and its first page every
+  minute while the tab is visible. A chat that is missing from the whole list is asked for by
+  itself and leaves only if it is expired or gone.
+- **Title**: `task.title`. Renaming is `PATCH /v1/tasks/{id} {title}` and offered only with
+  `features.rename`; a title the cloud refused goes back to the old one. A name given to a chat
+  before its first message is sent along with it. An answer that was asked for before a rename,
+  archive or restore finished never overwrites it (`asOf`).
+- **History that can't be read** (503 `chat_archive_unavailable`): the chat says so and asks again
+  after 2, 5, 10 and then every 30 seconds while it is open (`HistoryNotice`). It never looks like
+  an empty chat; neither does one that failed to load for another reason.
+- **Saved diff**: once the sandbox is gone (410 `workspace_unavailable` and the like), Changes shows
+  the newest `<commandId>.changes.diff` artifact, checked against its SHA-256, with its time and
+  whether a later turn is missing from it. No action and no line comment is offered there. Needs
+  `features.savedChanges`; the runner's own `<commandId>.diff` lacks new files and is never used.
+- **Repository lost**: a signed-in owner keeps reading such a chat. Its repository is listed as
+  *Repository not connected* (`Repo.unavailable`; the task carries only an id), the composer is
+  replaced by the reason (`ReadOnlyNotice`), and every action except *Delete chat* is off without
+  asking the cloud. When a write is answered 404 the repository list is read again to tell this case
+  from a deleted chat.
+- **A Phantom without this** (before steebchen/phantom#38): order by creation, the title from the
+  first message once a chat was opened (*Cloud · 1234abcd* before), no rename, no saved diff.
+- **Archived chats** open from Home (and from Root's links) as they are: read from the API, with
+  `ReadOnlyNotice` instead of the composer and the saved diff in Changes. They are not in the sidebar.
+  A chat that another device or Root archives while it is open here stays open and turns read-only.
+  *Restore* is offered only where Phantom still allows it. It refuses once the sandbox was given
+  back, and does not publish that, so `restorableUntil` (`phantomTransport.ts`) reads it from
+  `archivedStatus`, `availabilityReason`, `executionExpiresAt` and `retentionUntil`; a 409
+  `resume_unavailable` counts too, and the chat then says so. The repository must be connected, as
+  for renaming, but not for deleting. The desktop still has to restore a chat to open it.
+- **Rename** is in the chat's menu (*Chat options*, in the header and in Home) and in the sidebar's
+  right-click menu. An archived chat can be renamed and deleted too, but not continued.
+- **A sent message that is back in the composer** (*Start a new task with this message*, ↑, or a
+  refused second send) is never written to the browser, edited or not (`lib/sentDraft.ts`). Over a
+  reload, and while the user is on GitHub or a hosted page, only its task and event ID are kept;
+  afterwards the message is read again. Changes to it are lost, and a message that is gone leaves the composer empty; a line
+  above the composer says so. What the user wrote is kept until it is sent, also over an ordinary
+  reload (`pagehide` in `lib/web/billing.ts`) and in chats that aren't open; attached images are not.
+- **A message sent without a clear answer** (the connection broke, so Suneiro Cloud may have it) goes
+  back into the composer with a line that says so, and its text is kept like a draft's: it may be the
+  only copy. `settle` (`phantomTransport.ts`) asks for its Idempotency-Key
+  (`GET /v1/operations/{key}`), never for the same words: right after the failure, when the chat's
+  stream shows a message, on every refresh or reconnect, and before anything else is sent there. Once
+  the cloud has it, the text leaves the composer, the queue and sessionStorage; only what the user
+  changed or added stays. If the task a first message started is in the list already, that goes to
+  the task's composer (`moveUnsent`), and the task's chat opens if the draft was the open one. After a reload the cloud is asked first, and the message is a draft again
+  only if it isn't there; a queued one comes back in the composer. Sent again unchanged by the user it
+  goes out under the same key, also after a reload, so the cloud has it once even if the first request
+  arrives later. A 409 `idempotency_conflict` means that it did (uploaded images get new IDs) and is
+  looked up like a lost answer. A changed message is not sent while the first one is open. Signing out
+  drops all of it, and a send that fails after that puts nothing back. A refused message (a definite 4xx) is an ordinary draft right away.
 
 ### Same as the desktop's cloud features
 
@@ -92,20 +164,17 @@ These are served by Phantom exactly as for the desktop (`cloud/workspace.rs`,
   that 409 `revision_unavailable` arrives on the first send: a toast
   ("PhantomError: Pinned source revision is not a commit in this repository
   (Phantom revision_unavailable, HTTP 409)") and the message goes back into the
-  composer.
+  composer. Without `repositoryAccess.connect.available` none of this is
+  offered: *Add repository*, Settings and the GitHub lookup say "Private repositories
+  aren't available in Suneiro Cloud yet." instead.
   Without the lookup, or when the broker cannot answer, Phantom checks the
   commit only when it launches the task (with its scoped grant): a well-formed but
   wrong SHA is accepted, counts against the plan and then fails at launch. The
-  chat never shows Phantom's own error text: every cloud `error` event becomes a
-  fixed Suneiro message (`phantomEvents.ts` / `cloud/cache.rs`), and nothing is
-  guessed from the event sequence. A Phantom that does not name the cause shows
-  "Cloud execution reported an error; reconnect to reconcile server state", then
-  "Cloud task interrupted; no prompt was replayed". A Phantom that names it
-  (error code `source_revision_unavailable`, steebchen/phantom#16) shows
-  "Suneiro Cloud could not start this task: its start commit is not in the
-  repository. Nothing was started; start a new task from a branch or another
-  commit." (`SOURCE_REVISION_UNAVAILABLE`), then "Cloud task interrupted; no
-  prompt was replayed".
+  chat never shows Phantom's own error text (see *Failed tasks* below); a Phantom
+  that names this cause (error code `source_revision_unavailable`,
+  steebchen/phantom#16) shows "Suneiro Cloud could not start this task: its start
+  commit is not in the repository. Nothing was started; start a new task from a
+  branch or another commit." (`SOURCE_REVISION_UNAVAILABLE`).
 - **More chats per task**: *New related chat* creates a child or sibling cloud
   task from a frozen `source_snapshot` of the source task's committed HEAD
   (`parentTaskId` + `sourceSnapshotId`), up to four levels. After a reload,
@@ -116,8 +185,8 @@ These are served by Phantom exactly as for the desktop (`cloud/workspace.rs`,
   reads it and sends the user's words and clicks (`docs/ROOT-CLOUD.md`). Shown only when
   capabilities report `features.root: true`.
 - **Plan status**: Settings → Cloud shows the plan Phantom advertises in
-  capabilities (`CloudPlan`), and the plan cards when a plan is required.
-  "Choose plan" opens `suneiro.com/pricing?plan=…&source=web`.
+  capabilities (`PlanStatus`) and links to *Billing* (below). The desktop's plan
+  cards (`Paywall.tsx`) do not appear on the web.
 
 ### Authentication
 
@@ -130,13 +199,15 @@ credential check still goes through Ploy Auth (Phantom `docs/WEB-CLIENTS.md`).
 1. *Sign in* redirects to `authorizePath` with `response_type=code`,
    `client_id`, `redirect_uri` (this app's origin + `/`), an S256
    `code_challenge` and `state`. The verifier and state are the only values
-   kept across the redirect, in `sessionStorage`, and are deleted on return.
+   kept across the redirect, in `sessionStorage`, and are deleted on return
+   (creating an account or resetting a password also shares them between tabs,
+   see *Accounts* below).
 2. Phantom's hosted page signs in with Ploy Auth and redirects back with a
    short-lived code bound to the challenge, client and redirect URI. The code
    expires after 60 s and is strictly single-use: Phantom records each redeemed
    code in `phantom_web_auth_codes`, so a replay gets `invalid_grant` (Phantom
    `docs/WEB-CLIENTS.md`). Redeeming it also needs the PKCE verifier, which
-   never leaves this tab.
+   never leaves this browser.
 3. The app posts the code and verifier to `tokenPath` (credentialed CORS).
    Phantom returns the access token in the body and sets the refresh token as an
    `HttpOnly; Secure; SameSite=Strict` cookie. `app.suneiro.com` and
@@ -147,7 +218,8 @@ credential check still goes through Ploy Auth (Phantom `docs/WEB-CLIENTS.md`).
    preflight (CSRF guard).
 
 Tokens are never written to `localStorage`. The only `localStorage` keys are
-per-device conveniences: the theme and the dismissed desktop banner. For
+per-device conveniences (the theme, the dismissed desktop banner, panel widths,
+collapsed repositories) and the one-time verifier of an account flow. For
 development, *Use a tenant API key* keeps a Phantom key in memory for the tab.
 
 The server side (CORS allowlist, web client, cookie refresh) is in the Phantom
@@ -166,6 +238,62 @@ reducer, tool cards, questions, model picker, sidebar, home, command palette,
 store) plus about 1,260 web-only lines (`lib/web/*`, `WebSignIn`,
 `DesktopNudge`). Shared logic such as `phantomEvents.ts`, `transport.ts` and
 `platform.ts` is counted as shared.
+
+## Accounts, support and failed tasks
+
+- **Create account** and **Forgot password?** on the sign-in screen
+  (`WebSignIn.tsx`) open the deployment's hosted Ploy Auth pages,
+  `/_ploy/auth/sign-up` and `/_ploy/auth/forgot-password` (advertised as
+  `authentication.ployAuth`). The password never enters this app. Their
+  `redirectTo` is the PKCE authorize request as a path on the deployment's own
+  origin, the only kind of return target Ploy Auth accepts by default, so the user
+  ends at Phantom's sign-in page and from there back in the app. The verification
+  and reset emails open another tab, so for these two flows the one-time verifier
+  is also kept in `localStorage` for up to 24 hours and removed on use; a link
+  opened in another browser ends in "Sign in again to continue".
+- **Help and support** (sidebar and sign-in screen, `WebSupport.tsx`) links to
+  Discord (`DISCORD_URL` in `lib/web/support.ts`, same as `discordUrl` in the
+  website's `src/lib/site.ts`) and offers details to copy: app version, task ID,
+  error code and time. Only values that look like such identifiers get in.
+- **Failed tasks**: `lib/taskFailure.ts` turns what Phantom reports into one
+  message per cause, shown once with the task ID, the code, the time and the next
+  step (`CloudTaskFailure.tsx`). Known codes, reasons and fixed Phantom sentences
+  map to fixed Suneiro sentences; for a failed turn the agent's own error is
+  quoted with absolute paths, local addresses, hosts with ports and key-like
+  strings hidden (`lib/redact.ts`); everything else says that the cloud gave no reason. Phantom refuses
+  follow-ups to such a task, so the step is *Start a new task with this message*
+  (a new draft with the message in the composer, nothing is sent), and *Check
+  status* only while the start is unconfirmed. The desktop keeps its messages
+  (`cloud/cache.rs`).
+- **How long chats are kept** is only said as far as `limits.retentionDays` says it
+  (`lib/retention.ts`, the one place for these sentences): a number of days from the
+  task's creation, `null` for "until you delete them", and nothing when it is missing.
+  Once a task's storage period is over Phantom deletes its events and answers
+  `resync_required`; the task then opens with that explanation and no stream.
+- **Deleting a chat**: *Delete chat* is in the chat's menu (`ChatMenu` in the header and in
+  Home, also for archived chats; right-click in the sidebar), after a confirmation
+  (`DeleteChat.tsx`, wording and refusals in `lib/web/deleteChat.ts`). It is
+  `DELETE /v1/tasks/{id} {confirm: id}`. Phantom marks the task as expired, ends its
+  storage period at once, then erases its events, commands,
+  images, results and sandbox; a bare record (IDs, repository, commit, agent, turn times)
+  and the plan usage stay, as do pushed branches and pull requests on GitHub. It refuses
+  during a turn (`turn_active`). The chat leaves the list only once Phantom confirmed, or
+  answered 410, or 404 while the account still has the repository. The owner may delete without
+  the repository too; an older Phantom answers 404 to that although the chat still exists, so
+  the task is read then, and the chat stays with the reason unless the task says that it is
+  deleted. A turn can't be stopped without the repository, so the app says to wait for it. An
+  unconfirmed deletion is never sent again by itself. `workspaceDeleted` then clears the
+  chat from the store and, through `lib/forgetChat.ts`, from every cache and from the
+  browser's storage. An older Phantom lists a deleted task until it is erased; `isDeletedTask`
+  (`lib/retention.ts`) leaves it out, and tells it from a task whose period ran out.
+- **Back from GitHub**: while a repository consent is open, `lib/web/consentReturn.ts`
+  checks it when the tab is looked at and every five seconds. On approval it
+  refreshes the repository list and reopens the unsent draft the user came from.
+  The browser may discard the tab meanwhile, so the draft and its text are kept in
+  `sessionStorage` until GitHub is done or the user signs out (images are not).
+- **Narrow screens** (below 768 px): the sidebar is a drawer behind a menu button
+  and the changes panel covers the chat. These classes are only added when
+  `IS_WEB`.
 
 ## Not feasible in a browser
 
@@ -205,8 +333,60 @@ Phantom can serve these, but the web transport does not implement them yet; the
 features are reported as unavailable so the UI hides them:
 
 - Resource recovery (`recovery`) and provider API-key connections.
-- Email/password sign-up and password reset inside the app (the hosted sign-in
-  page handles accounts).
+- Email/password sign-up and password reset inside the app (the hosted pages
+  handle accounts, below).
+
+## Account and billing
+
+Two pages next to Settings (`page: "account" | "billing"`), opened from the
+sidebar, Settings → Cloud and the command palette. State and wording live in
+`lib/web/billing.ts`, the pages in `WebAccountPage.tsx` and `WebBilling.tsx`.
+
+- **Account**: account ID, email (only if the sign-in answer carries `email`;
+  Phantom sends none today), *Sign out*, and *Change password* through the hosted
+  reset page. There is no API to delete an account, so that section points to
+  support.
+- **Billing** reads the plan from `GET /v1/capabilities` (`plan`,
+  `features.billing`) and says it in plain words: state, paid until, cancelled at
+  the period's end, failed payment, ended. *Subscribe* is
+  `POST /v1/billing/checkout {planId}`, *Manage billing* is
+  `POST /v1/billing/portal` (steebchen/phantom#35); both answer with a hosted page
+  that opens in the same tab. Without `features.billing`, or after a 503, the page
+  says that billing isn't available and shows neither button.
+- **What is never shown**: a price, an amount or a limit the API did not send.
+  Capabilities carry no plan list, so the choices are the plans in `PLANS_ON_SALE`
+  (`lib/plans.ts`, today `cloud-pro` alone; the desktop's plan cards offer the same) by name only; the other known plans keep
+  their names for accounts that have one. The hosted checkout shows the price. Usage is shown as reported.
+- **Coming back**: set the accounts service's `CHECKOUT_SUCCESS_URL` to
+  `https://app.suneiro.com/?checkout=success`, `CHECKOUT_CANCEL_URL` to
+  `https://app.suneiro.com/?checkout=canceled` and `PORTAL_RETURN_URL` to
+  `https://app.suneiro.com/?billing=return`. The plain address works too, for the
+  tab that left. The result only decides what the page says and how long it waits:
+  up to 60 s after a finished checkout (15 s otherwise) it reads the plan every
+  3 s; only an entitled plan from Phantom counts as active. While a finished
+  checkout is unconfirmed, *Subscribe* is not offered again. Focusing the window
+  re-reads the plan too, for one bought elsewhere.
+- **Drafts**: before leaving, the unsent drafts, their text and the open task are
+  kept in this tab's sessionStorage (at most an hour, for the same account,
+  removed once the plan is active or on sign-out). Images are not kept; the page
+  says so when there are some.
+- **Without an active plan** nothing is started: `PlanGate` above a new task's
+  composer, in the private-repository dialog and on the empty start screen says so
+  and leads to Billing; the send button of an unstarted draft is off, and a refusal
+  (402 `plan_required`) puts the message back. What happens to existing chats is
+  said only as `lib/retention.ts` knows it. Phantom refuses new messages to existing tasks as well, so their composer
+  says that; whether to accept one is left to Phantom.
+- **Suneiro Cloud full** (429 `project_budget_exhausted`, web and desktop): the message goes
+  back to the composer with its images, and the app says that Suneiro Cloud is full right now
+  and to try again later. No paywall, since no plan helps, and nothing is resent
+  by itself. Phantom sends the same code when the requests of all customers for the day are
+  used up; the app can't tell the two apart, so it names no time.
+- **Account limits** (429, the same on every plan, so no paywall): `daily_limit` counts the turns
+  of the last 24 hours, not of a UTC day; 402 `plan_limit_reached` with `dailyTurns` reads the
+  same, because the 24 hours still apply after its reset at 00:00 UTC. `concurrency_limit` means
+  too many running turns, or with `details.limit: "sandboxes"` too many held tasks: a finished
+  one counts until its time is over. The words are in `accountLimitText` (`lib/plans.ts`) and,
+  for the desktop, in `cloud/http.rs`.
 
 ## Deploy (static hosting on Ploy as app.suneiro.com)
 
@@ -277,6 +457,24 @@ Each deploy is a fast-forward of the Ploy repository's `main` from the new
   private-repository consent (owner only, no ticket kept, no GitHub lookups) and
   explicit start commits; related tasks from source snapshots and their
   hierarchy after a reload.
+- `src/dev/web-open.test.mjs`: hosted account pages and the email link's tab,
+  support details, one specific message per failed task, the way back from GitHub
+  (also after a reload), and the sidebar on narrow screens.
+- `src/dev/web-billing.test.mjs`: billing calls and refusals, the plan in words,
+  no price or limit that the API did not send, billing unavailable, what a missing
+  plan blocks, the way through a hosted page and back (wait, late, left, reload,
+  signed out, another account), the account page, and the unchanged desktop paywall.
+- `src/dev/web-delete.test.mjs`: the whole web app in a DOM (clicks, keys, focus): the
+  confirmation, refusals, errors, already deleted chats, what stays in the browser, reloads,
+  archived chats and drafts, and the desktop without any of it.
+- `src/dev/web-cloud-chats.test.mjs`: the list over several pages while it changes, titles and
+  renames, changes from other devices, unreadable histories, the saved diff, chats without
+  their repository (also deleting them, on an older cloud too), archived chats, also one that is open, a Phantom before all that, and what the browser stores.
+- `src/dev/web-sent-drafts.test.mjs`: a sent message in a composer while the user is on GitHub, a
+  billing or an account page: what is stored, what comes back, edits, gone messages, another
+  account, sign-out; messages sent without a clear answer, in the page and after a reload; and
+  messages sent while offline, which go out again under their key, over an ordinary reload too.
+- `src/dev/web-two-browsers.test.mjs`: one account in two browsers (a process each, over HTTP).
 - `src/dev/web-render.test.mjs`: loads the app through Vite in `web` mode,
   backs it with the fake Phantom and renders the sign-in screen, the cloud-only
   shell with the desktop banner and the reduced settings.
@@ -290,4 +488,9 @@ cd apps/desktop
 npx tsx src/dev/fakePhantomServer.mjs                                  # http://127.0.0.1:8787 (127.0.0.1 only)
 VITE_SUNEIRO_CLOUD_ENDPOINT=http://127.0.0.1:8787 pnpm dev:web         # sign in with "Use a tenant API key": phantom-test-key
 curl -X POST 127.0.0.1:8787/__approve                                  # approve pending private-repo consents
+# FAKE_SESSION=1 FAKE_BILLING=1 FAKE_PLAN=none (before the first command) starts signed in, with billing and no plan
+curl -X POST '127.0.0.1:8787/__plan?status=active'                     # what a payment's webhook would do; also past_due, canceled, cancel=1, billing=0
+curl -X POST '127.0.0.1:8787/__archive?unavailable=1'                  # histories can't be read; also /__sandbox?task=<id> and /__forget (repositories)
+# FAKE_LEGACY=1 (before the first command) is the Phantom without server titles
+# a message starting with "fail:turn-fails" (or another launch of fakePhantom.ts) makes the task fail that way
 ```

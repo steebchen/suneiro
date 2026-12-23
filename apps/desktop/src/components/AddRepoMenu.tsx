@@ -1,11 +1,12 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import clsx from "clsx";
-import { ArrowDownToLine, Folder, FolderOpen, Globe, Loader2 } from "lucide-react";
+import { ArrowDownToLine, Folder, FolderOpen, Globe, Loader2, Lock } from "lucide-react";
 import { actions, useStore } from "../lib/store";
 import { pickRepo } from "../App";
 import { useConductorPending } from "./ConductorImport";
 import { IS_WEB } from "../lib/platform";
+import { PRIVATE_REPOSITORIES_UNAVAILABLE } from "../lib/web/github";
 
 const tilde = (p: string) => p.replace(/^\/Users\/[^/]+/, "~");
 
@@ -26,6 +27,32 @@ export function AddRepoMenu({ trigger, align = "left" }: { trigger: (open: () =>
       </span>
       {open && anchor.current && <Popover anchor={anchor.current} align={align} onClose={() => setOpen(false)} />}
     </>
+  );
+}
+
+const row = "flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-[13px] hover:bg-hover";
+
+/** Web: the way to a private repository, or that there is none. Says nothing before the service has answered once. */
+export function PrivateRepositoryRow({ onClose }: { onClose: () => void }) {
+  const known = useStore((s) => Object.keys(s.cloudFeatures).length > 0);
+  const available = useStore((s) => s.cloudRepositoryPolicy.privateAvailable);
+  if (!known) return null;
+  if (!available)
+    return (
+      <p className="flex items-center gap-2.5 px-2.5 py-2 text-xs text-muted">
+        <Lock size={14} className="shrink-0" /> {PRIVATE_REPOSITORIES_UNAVAILABLE}
+      </p>
+    );
+  return (
+    <button
+      className={clsx(row, "text-xs")}
+      onClick={() => {
+        onClose();
+        actions.openSettings(true);
+      }}
+    >
+      <Lock size={14} className="shrink-0 text-muted" /> Private repository? Give access on GitHub
+    </button>
   );
 }
 
@@ -72,8 +99,6 @@ function Popover({ anchor, align, onClose }: { anchor: HTMLElement; align: "left
     if (ok) onClose();
   };
 
-  const row = "flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-[13px] hover:bg-hover";
-
   return createPortal(
     <div
       ref={ref}
@@ -101,6 +126,7 @@ function Popover({ anchor, align, onClose }: { anchor: HTMLElement; align: "left
         </button>
       )}
       {cloning ? (
+        <>
         <div className="flex items-center gap-2 px-2.5 py-1.5">
           <Globe size={15} className="shrink-0 text-muted" />
           <input
@@ -124,6 +150,8 @@ function Popover({ anchor, align, onClose }: { anchor: HTMLElement; align: "left
             {IS_WEB ? (busy ? "Adding" : "Add") : busy ? "Cloning" : "Clone"}
           </button>
         </div>
+        {IS_WEB && <PrivateRepositoryRow onClose={onClose} />}
+        </>
       ) : (
         <button className={row} onClick={() => setCloning(true)}>
           <Globe size={15} className="text-muted" /> Clone from GitHub…

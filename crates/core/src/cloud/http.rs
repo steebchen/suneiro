@@ -98,7 +98,7 @@ fn utc_label(value: &str) -> Option<String> {
 /// much was used and when it resets. Only validated numbers, a known limit
 /// name and a strict UTC timestamp from `error.details` are used; server text
 /// and the server's upgrade URL are never shown. The UI matches
-/// "(Phantom plan_limit_reached, " to show the upgrade prompt.
+/// "(Phantom plan_limit_reached, " and offers the plans that raise the limit, if any.
 pub(super) fn plan_limit_message(details: Option<&Value>) -> String {
     let field = |key: &str| details.and_then(|d| d.get(key));
     let number = |key: &str| {
@@ -110,28 +110,20 @@ pub(super) fn plan_limit_message(details: Option<&Value>) -> String {
     let resets = field("resetsAt")
         .and_then(Value::as_str)
         .and_then(utc_label);
-    let of = |unit: &str| match (used, allowed) {
-        (Some(used), Some(allowed)) => format!(" ({used} of {allowed} {unit})"),
-        (None, Some(allowed)) => format!(" ({allowed} {unit})"),
-        _ => String::new(),
-    };
-    let reset = |verb: &str| {
-        resets
-            .as_ref()
-            .map(|at| format!("; {verb} at {at}"))
-            .unwrap_or_default()
-    };
-    let reason = match field("limit").and_then(Value::as_str) {
-        Some("dailyTurns") => format!(
-            "Daily cloud turn limit of your plan reached{}{}",
-            of("turns"),
-            reset("it resets")
-        ),
-        Some("monthlySandboxMinutes") => format!(
-            "Sandbox minutes of your plan used up for this billing period{}{}",
-            of("minutes"),
-            reset("they reset")
-        ),
+    match field("limit").and_then(Value::as_str) {
+        // `resetsAt` is left out: after 00:00 UTC the last 24 hours still count (`daily_limit`).
+        Some("dailyTurns") => turn_limit_message(allowed),
+        Some("monthlySandboxMinutes") => {
+            let of = match (used, allowed) {
+                (Some(used), Some(allowed)) => format!(" ({used} of {allowed} minutes)"),
+                (None, Some(allowed)) => format!(" ({allowed} minutes)"),
+                _ => String::new(),
+            };
+            let reset = resets
+                .map(|at| format!("; they reset at {at}"))
+                .unwrap_or_default();
+            format!("Sandbox minutes of your plan used up for this billing period{of}{reset}")
+        }
         Some("maxConcurrentTasks") => match allowed {
             Some(1) => "Your plan runs 1 cloud task at a time; wait for it to finish".to_owned(),
             Some(n) => format!("Your plan runs {n} cloud tasks at a time; wait for one to finish"),
@@ -139,15 +131,40 @@ pub(super) fn plan_limit_message(details: Option<&Value>) -> String {
                 .to_owned(),
         },
         _ => "A limit of your Suneiro Cloud plan is reached".to_owned(),
-    };
-    format!("{reason}. Upgrade your plan for higher limits")
+    }
 }
 
-fn admission_message(code: &str) -> Option<&'static str> {
-    Some(match code {
-        "project_budget_exhausted" => "Suneiro Cloud is at capacity right now; try again later",
-        "daily_limit" => "You reached today's cloud task limit",
-        "concurrency_limit" => "Another cloud task is still running; wait for it to finish",
+/// Phantom gives every account the same turns per rolling 24 hours, whatever its
+/// plan. The UI recognizes the start of this text (`isTurnLimit` in lib/plans.ts,
+/// which has the same words for the web app).
+fn turn_limit_message(allowed: Option<u64>) -> String {
+    let turns = allowed
+        .filter(|n| *n > 1)
+        .map_or_else(|| "your".to_owned(), |n| n.to_string());
+    format!("You've used all {turns} cloud turns of the last 24 hours. Each turn comes back 24 hours after you used it. No plan has more turns")
+}
+
+/// 429 `concurrency_limit` has two causes: too many running turns (no details), or
+/// too many held sandboxes (`limit: "sandboxes"`), which finished tasks count towards.
+fn concurrency_message(details: Option<&Value>) -> String {
+    let field = |key: &str| details.and_then(|d| d.get(key));
+    if field("limit").and_then(Value::as_str) != Some("sandboxes") {
+        return "You already run as many cloud tasks as you can at once. Wait for one to finish, or stop one".to_owned();
+    }
+    let most = field("allowed")
+        .and_then(Value::as_u64)
+        .filter(|n| (1..=1000).contains(n))
+        .map(|n| format!(" ({n})"))
+        .unwrap_or_default();
+    format!("You hold the most cloud tasks you can{most}, running and finished together. A finished task counts until its time is over, up to 30 minutes after you created it. Continue in one of them, or try again later")
+}
+
+fn admission_message(code: &str, details: Option<&Value>) -> Option<String> {
+    let text = match code {
+        "daily_limit" => return Some(turn_limit_message(None)),
+        "concurrency_limit" => return Some(concurrency_message(details)),
+        // Also sent when the requests everybody shares are used up for the day, so no time is named.
+        "project_budget_exhausted" => "Suneiro Cloud is full right now; try again later",
         "admission_paused" => "New cloud tasks are paused",
         // Only deployments still in invite mode send this; sign-up is open behind the plan gate.
         "cloud_invite_required" => "Suneiro Cloud access is not open for this account yet",
@@ -157,7 +174,8 @@ fn admission_message(code: &str) -> Option<&'static str> {
         // The UI matches "(Phantom plan_required, " to show the plan paywall.
         "plan_required" => "Suneiro Cloud needs an active plan; choose one to run cloud tasks",
         _ => return None,
-    })
+    };
+    Some(text.to_owned())
 }
 
 /// A rejection the server made before accepting the command.
@@ -258,7 +276,7 @@ pub async fn response(
                 status.as_u16()
             );
         }
-        if let Some(message) = admission_message(code) {
+        if let Some(message) = admission_message(code, data.pointer("/error/details")) {
             bail!(
                 "{message} (Phantom {code}, HTTP {}); the command was not accepted.",
                 status.as_u16()
@@ -301,19 +319,19 @@ mod tests {
         let message = |details| plan_limit_message(Some(&details));
         assert_eq!(
             message(json!({"limit":"dailyTurns","used":100,"allowed":100,"resetsAt":"2027-01-16T00:00:00.000Z","plan":"cloud-starter","upgradeUrl":"https://evil.example"})),
-            "Daily cloud turn limit of your plan reached (100 of 100 turns); it resets at 2027-01-16 00:00 UTC. Upgrade your plan for higher limits"
+            "You've used all 100 cloud turns of the last 24 hours. Each turn comes back 24 hours after you used it. No plan has more turns"
         );
         assert_eq!(
             message(json!({"limit":"monthlySandboxMinutes","used":2405,"allowed":2400,"resetsAt":"2027-02-05T12:30:00.000Z"})),
-            "Sandbox minutes of your plan used up for this billing period (2405 of 2400 minutes); they reset at 2027-02-05 12:30 UTC. Upgrade your plan for higher limits"
+            "Sandbox minutes of your plan used up for this billing period (2405 of 2400 minutes); they reset at 2027-02-05 12:30 UTC"
         );
         assert_eq!(
             message(json!({"limit":"maxConcurrentTasks","used":1,"allowed":1,"resetsAt":null})),
-            "Your plan runs 1 cloud task at a time; wait for it to finish. Upgrade your plan for higher limits"
+            "Your plan runs 1 cloud task at a time; wait for it to finish"
         );
         assert_eq!(
             message(json!({"limit":"maxConcurrentTasks","used":3,"allowed":3})),
-            "Your plan runs 3 cloud tasks at a time; wait for one to finish. Upgrade your plan for higher limits"
+            "Your plan runs 3 cloud tasks at a time; wait for one to finish"
         );
     }
 
@@ -327,15 +345,15 @@ mod tests {
         })));
         assert_eq!(
             text,
-            "Daily cloud turn limit of your plan reached. Upgrade your plan for higher limits"
+            "You've used all your cloud turns of the last 24 hours. Each turn comes back 24 hours after you used it. No plan has more turns"
         );
         assert_eq!(
             plan_limit_message(Some(&json!({"limit":"gold","message":"server text"}))),
-            "A limit of your Suneiro Cloud plan is reached. Upgrade your plan for higher limits"
+            "A limit of your Suneiro Cloud plan is reached"
         );
         assert_eq!(
             plan_limit_message(None),
-            "A limit of your Suneiro Cloud plan is reached. Upgrade your plan for higher limits"
+            "A limit of your Suneiro Cloud plan is reached"
         );
         assert_eq!(
             utc_label("2027-01-16T00:00:00Z").as_deref(),

@@ -101,7 +101,10 @@ test("Root launches a task after Allow; the chat, the card and the result live i
 
     // The first browser hears it: the row, and the new task in its list under the user's words.
     await until("the new task", async () => env.events.some((e) => e.type === "workspaceAdded" && e.workspace.id === task.id));
-    assert.equal(env.events.find((e) => e.type === "workspaceAdded").workspace.title, "Add a dark theme");
+    // The cloud's title is the message's first line, Root's marker: the chat is named by the request once it is read.
+    assert.equal(env.events.find((e) => e.type === "workspaceAdded").workspace.title, "");
+    await env.t.invoke("session_events", { sessionId: task.id });
+    assert.equal(env.events.find((e) => e.type === "workspaceTitle").title, "Add a dark theme");
     const steps = (await env.history()).filter((i) => i.kind === "tool").map((i) => rootStep(i.call));
     assert.deepEqual(steps.map((s) => s.label), ["Held for your OK, not done yet", "Started"]);
     assert.deepEqual(await env.t.invoke("find_task", { taskId: steps[1].chat.workspaceId }), { workspaceId: task.id, sessionId: task.id });
@@ -155,7 +158,7 @@ test("Root stops on the exact command, and asks before it clears", async () => {
     assert.equal(rootStep((await env.history()).at(-1).call).label, "Cleared");
     await until("cleared here too", async () => env.events.some((e) => e.type === "workspaceStatus" && e.workspaceId === theme.ws.id && e.status === "archived"));
     assert.deepEqual(await list(), [keys.ws.id]);
-    assert.equal(await env.t.invoke("find_task", { taskId: theme.task.id }), null);
+    assert.equal((await env.t.invoke("find_task", { taskId: theme.task.id })).workspaceId, theme.ws.id, "Root's link still opens it, to be read");
 
     // Several at once are one card that names them all.
     const more = await env.start(FAKE_REPO.id, "Write the readme");

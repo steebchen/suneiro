@@ -2,7 +2,7 @@ import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useStat
 import { useVirtualizer } from "@tanstack/react-virtual";
 import clsx from "clsx";
 import { ArrowDown, ArrowUp, Brain, Check, ChevronDown, ChevronRight, ChevronUp, ChevronsRight, Circle, CircleCheck, CircleDot, Clock, Copy, CornerDownLeft, History, Image as ImageIcon, ListChecks, Paperclip, RotateCw, Search, Pencil, ShieldQuestion, Square, X, Zap } from "lucide-react";
-import { actions, formatCost, formatTokens, totals, useStore, type PendingQuestion, type Permission, type Queued, type SlashCommand, toast } from "../lib/store";
+import { actions, formatCost, formatTokens, totals, readOnlyReason, useStore, type PendingQuestion, type Permission, type Queued, type SlashCommand, toast } from "../lib/store";
 import { ImageThumb } from "./ImageThumb";
 import { useShallow } from "zustand/react/shallow";
 import { QuestionCard } from "./QuestionCard";
@@ -19,8 +19,11 @@ import { isCloudWorkspace, CLOUD_IMAGE_REASON } from "../lib/cloud";
 import { CloudRecoveryNotice } from "./CloudRecoveryNotice";
 import { recoveryBlocksSend } from "../lib/cloudRecovery";
 import { AgentError } from "./AgentError";
+import { HistoryNotice, ReadOnlyNotice, SentDraftNote } from "./CloudChatNotices";
+import { CloudTaskFailure } from "./CloudTaskFailure";
 import { CloudAccessPendingNotice, PlanLimitNotice, PlanRequiredNotice } from "./Paywall";
-import { isPlanLimitReached, isPlanRequired } from "../lib/plans";
+import { PlanGate } from "./WebBilling";
+import { isPlanLimitReached, isPlanRequired, planLimitReason, usePlanStore } from "../lib/plans";
 import { IS_WEB, platform } from "../lib/platform";
 import { AccountSwitch, ChatAccount } from "./ChatAccount";
 import { ROOT_ID, chatNotes, fromRoot, isAutomatic, rootStep } from "../lib/root";
@@ -32,6 +35,7 @@ export function Chat({ sessionId, workspaceId }: { sessionId: string; workspaceI
   const loaded = useStore((s) => s.views[sessionId]?.loaded ?? false);
   const permissions = useStore((s) => s.views[sessionId]?.permissions) ?? EMPTY_PERMS;
   const questions = useStore((s) => s.views[sessionId]?.questions) ?? EMPTY_QUESTIONS;
+  const readOnly = useStore((s) => readOnlyReason(s, workspaceId));
   const scrollRef = useRef<HTMLDivElement>(null);
   const stick = useRef(true);
   const [atBottom, setAtBottom] = useState(true);
@@ -147,6 +151,7 @@ export function Chat({ sessionId, workspaceId }: { sessionId: string; workspaceI
         }}
         className="min-h-0 flex-1 overflow-x-hidden overflow-y-auto">
         {loaded && items.length === 0 && (sessionId === ROOT_ID ? <RootEmpty /> : <EmptyChat state={state} />)}
+        {IS_WEB && !loaded && items.length === 0 && <HistoryNotice sessionId={sessionId} />}
         <div className="relative mx-auto w-full max-w-3xl" style={{ height: virtualizer.getTotalSize() }}>
           {virtualizer.getVirtualItems().map((row) => (
             <div
@@ -169,7 +174,7 @@ export function Chat({ sessionId, workspaceId }: { sessionId: string; workspaceI
           </div>
         )}
       </div>
-      <div className="mx-auto w-full max-w-3xl px-5 pb-4">
+      {readOnly ? <div className="mx-auto w-full max-w-3xl px-5 pb-4"><ReadOnlyNotice sessionId={sessionId} workspaceId={workspaceId} reason={readOnly} /></div> : <div className="mx-auto w-full max-w-3xl px-5 pb-4">
         {questions[0] &&
           (questions[0].schema?.["x-suneiro-root"] ? (
             <RootRequestCard key={questions[0].requestId} question={questions[0]} request={questions[0].schema["x-suneiro-root"]} />
@@ -181,7 +186,7 @@ export function Chat({ sessionId, workspaceId }: { sessionId: string; workspaceI
         ))}
         {questions.length === 0 && permissions.length === 0 && <DelegationPanel key={sessionId} sessionId={sessionId} />}
         <Composer sessionId={sessionId} workspaceId={workspaceId} />
-      </div>
+      </div>}
     </div>
   );
 }
@@ -230,7 +235,7 @@ const EMPTY_QUESTIONS: PendingQuestion[] = [];
 
 function EmptyChat({ state }: { state: string }) {
   return (
-    <div className="mx-auto mt-24 max-w-md text-center text-muted">
+    <div className={clsx("mx-auto mt-24 max-w-md text-center text-muted", IS_WEB && "max-md:px-5")}>
       {state === "connecting" ? "Starting agent…" : "Describe a task. The agent works in this workspace's checkout."}
     </div>
   );
@@ -323,7 +328,9 @@ const Row = memo(function Row({ item, sessionId }: { item: Item; sessionId: stri
       );
     }
     case "error":
-      return (
+      return item.failure ? (
+        <CloudTaskFailure sessionId={sessionId} failure={item.failure} />
+      ) : (
         <SessionError sessionId={sessionId} text={item.text} />
       );
   }
@@ -333,6 +340,9 @@ const Row = memo(function Row({ item, sessionId }: { item: Item; sessionId: stri
 function RetryBar({ sessionId, items }: { sessionId: string; items: Item[] }) {
   const cloud = useStore((s) => { const session = Object.values(s.sessions).flat().find((x) => x.id === sessionId); return isCloudWorkspace(s.workspaces.find((w) => w.id === session?.workspaceId)); });
   const [reconnecting, setReconnecting] = useState(false);
+  // A failure that names its cause carries its own next step; reconnecting would not help it.
+  const latest = [...items].reverse().find((it) => it.kind === "error" || it.kind === "user");
+  if (latest?.kind === "error" && latest.failure) return null;
   if (cloud) return <div className="mx-auto flex w-full max-w-3xl items-center gap-2 px-5 pb-4 text-xs text-muted"><button disabled={reconnecting} onClick={async () => { setReconnecting(true); try { await actions.reconnectCloud(sessionId); } finally { setReconnecting(false); } }} className="flex items-center gap-1 rounded-md border border-border px-2 py-1 hover:bg-hover hover:text-fg disabled:opacity-50"><RotateCw size={11} />Reconnect cloud task</button><span>Check status without resending your message.</span></div>;
   const last = [...items].reverse().find((it): it is Extract<Item, { kind: "user" }> => it.kind === "user" && !isAutomatic(it.text));
   if (!last) return null;
@@ -459,14 +469,16 @@ function QueuedMessage({ sessionId, index, item }: { sessionId: string; index: n
         )}
         {text}
       </span>
-      {(running || recoveryHeld) && (
+      {(running || recoveryHeld || item.returned) && (
         <button
           disabled={recoveryBlocked || cloud && running && canSteer !== true}
-          onClick={() => { if (recoveryHeld && !running) void actions.sendHeldCloudQueued(sessionId, index); else void actions.steerQueued(sessionId, index); }}
+          onClick={() => { if (recoveryHeld && !running) void actions.sendHeldCloudQueued(sessionId, index); else if (item.returned && !running) void actions.sendCloudQueued(sessionId, index); else void actions.steerQueued(sessionId, index); }}
           className="flex shrink-0 items-center gap-1 rounded px-1 py-0.5 text-[11px] text-faint hover:bg-hover hover:text-fg"
           title={
             recoveryHeld && !running
               ? "Explicitly send this held follow-up after verified resource recovery. No automatic queue replay."
+              : item.returned && !running
+              ? "Suneiro Cloud didn't confirm this message. Sending it again is safe: it is never sent twice."
               : cloud && canSteer !== true
               ? "Live steering is unavailable for this cloud task; this message waits for the turn to finish"
               : canSteer === true
@@ -476,7 +488,7 @@ function QueuedMessage({ sessionId, index, item }: { sessionId: string; index: n
                 : "Send now: may stop the current turn if live steering is unavailable"
           }
         >
-          <CornerDownLeft size={11} /> {recoveryHeld ? "Send explicitly" : "Send now"}
+          <CornerDownLeft size={11} /> {recoveryHeld ? "Send explicitly" : item.returned && !running ? "Send again" : "Send now"}
         </button>
       )}
       <button onClick={start} className="shrink-0 rounded p-0.5 text-faint hover:bg-hover hover:text-fg" title="Edit">
@@ -609,11 +621,14 @@ function Composer({ sessionId, workspaceId }: { sessionId: string; workspaceId: 
   const images = useStore((s) => s.attachments[sessionId]) ?? EMPTY_IMAGES;
   const imageInput = useStore((s) => s.views[sessionId]?.capabilities?.images);
   const recoveryBlocked = useStore((state) => recoveryBlocksSend(state.views[sessionId] ?? {}));
-  const canSend = !recoveryBlocked && (!cloud || imageInput === true || images.length === 0) && (!!draft.trim() || images.length > 0);
+  // Web: a task can't start without a plan. The message stays here instead of being sent and refused.
+  const started = useStore((s) => !!s.views[sessionId]?.cloudConnection?.taskId || (s.views[sessionId]?.transcript.items.length ?? 0) > 0);
+  const planNeeded = usePlanStore((s) => IS_WEB && s.required) && cloud;
+  const canSend = !(planNeeded && !started) && !recoveryBlocked && (!cloud || imageInput === true || images.length === 0) && (!!draft.trim() || images.length > 0);
   const send = () => {
     const text = draft.trim();
     if (!canSend) return;
-    actions.setDraft(sessionId, "");
+    actions.takeDraft(sessionId);
     actions.setAttachments(sessionId, []);
     // While the agent works, follow-ups wait and go out when the turn ends.
     if (running) actions.queue(sessionId, text, images);
@@ -700,7 +715,7 @@ function Composer({ sessionId, workspaceId }: { sessionId: string; workspaceId: 
   // ↑/↓ in an empty (or recalled) composer walks through earlier prompts.
   const history = useRef<{ index: number; text: string } | null>(null);
   const recall = (dir: -1 | 1) => {
-    const sent = (useStore.getState().views[sessionId]?.transcript.items ?? []).flatMap((it) => (it.kind === "user" && !isAutomatic(it.text) ? [it.text] : []));
+    const sent = (useStore.getState().views[sessionId]?.transcript.items ?? []).flatMap((it) => (it.kind === "user" && !isAutomatic(it.text) ? [it] : []));
     const cur = history.current;
     if (cur && cur.text !== draft) history.current = null;
     if (!history.current && (draft || dir === 1)) return false;
@@ -711,12 +726,15 @@ function Composer({ sessionId, workspaceId }: { sessionId: string; workspaceId: 
       actions.setDraft(sessionId, "");
       return true;
     }
-    history.current = { index, text: sent[index] };
-    actions.setDraft(sessionId, sent[index]);
+    history.current = { index, text: sent[index].text };
+    actions.recallSent(sessionId, sent[index]);
     return true;
   };
 
   return (
+    <>
+    {IS_WEB && <SentDraftNote sessionId={sessionId} />}
+    {planNeeded && <PlanGate where={started ? "task" : "draft"} className="mb-2" />}
     <div
       onDragOver={(e) => { if (cloud && imageInput !== true && e.dataTransfer.types.includes("Files")) e.preventDefault(); }}
       onDrop={(e) => { if (cloud && imageInput !== true && e.dataTransfer.files.length) { e.preventDefault(); toast(CLOUD_IMAGE_REASON, "info"); } }}
@@ -770,7 +788,7 @@ function Composer({ sessionId, workspaceId }: { sessionId: string; workspaceId: 
         value={draft}
         onPaste={onPaste}
         onChange={(e) => {
-          actions.setDraft(sessionId, e.target.value);
+          actions.setDraft(sessionId, e.target.value, /^history/.test((e.nativeEvent as InputEvent).inputType ?? ""));
           updateSuggestions(e.target.value, e.target.selectionStart);
         }}
         onBlur={() => setSuggest(null)}
@@ -850,7 +868,7 @@ function Composer({ sessionId, workspaceId }: { sessionId: string; workspaceId: 
           <button
             onClick={send}
             disabled={!canSend}
-            title="Send (Enter)"
+            title={planNeeded && !started ? "Starting a Cloud task needs an active plan" : "Send (Enter)"}
             className="rounded-md bg-accent p-1.5 text-accent-fg disabled:opacity-40"
           >
             <ArrowUp size={14} />
@@ -858,6 +876,7 @@ function Composer({ sessionId, workspaceId }: { sessionId: string; workspaceId: 
         )}
       </div>
     </div>
+    </>
   );
 }
 
@@ -981,8 +1000,9 @@ function SessionError({ sessionId, text }: { sessionId: string; text: string }) 
     const session = Object.values(s.sessions).flat().find((entry) => entry.id === sessionId);
     return isCloudWorkspace(s.workspaces.find((workspace) => workspace.id === session?.workspaceId));
   });
-  if (cloud && isPlanRequired(text)) return <PlanRequiredNotice />;
-  if (cloud && isPlanLimitReached(text)) return <PlanLimitNotice text={text} />;
+  // The web explains a missing plan above the composer (PlanGate).
+  if (cloud && isPlanRequired(text)) return IS_WEB ? null : <PlanRequiredNotice />;
+  if (cloud && isPlanLimitReached(text)) return IS_WEB ? <AgentError text={planLimitReason(text)} agentId={agentId} cloud onOpenSettings={() => {}} /> : <PlanLimitNotice text={text} />;
   if (cloud && text.includes("(Phantom cloud_invite_required, ")) return <CloudAccessPendingNotice />;
   return <AgentError text={text} agentId={agentId} cloud={cloud} onOpenSettings={() => actions.openSettings(true)} />;
 }

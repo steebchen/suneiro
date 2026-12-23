@@ -1,4 +1,5 @@
 import type { CoreEvent } from "./api";
+import type { TaskFailure } from "./taskFailure";
 
 export type ToolContent =
   | { type: "content"; content: { type: string; text?: string } }
@@ -18,7 +19,7 @@ export type ToolCall = {
 export type PlanEntry = { content: string; priority: string; status: "pending" | "in_progress" | "completed" };
 
 export type Item =
-  | { kind: "user"; key: string; text: string; ts: number; images?: string[]; checkpoint?: string }
+  | { kind: "user"; key: string; text: string; ts: number; images?: string[]; checkpoint?: string; /** its event in the cloud task */ seq?: number }
   | { kind: "restored"; key: string; commit: string; undo: string | null; ts: number }
   | { kind: "account"; key: string; from: string | null; to: string; limit: string | null; resetsAt: number | null; modelFrom: string | null; modelTo: string | null; ts: number }
   | { kind: "assistant"; key: string; messageId?: string; text: string }
@@ -26,7 +27,7 @@ export type Item =
   | { kind: "tool"; key: string; call: ToolCall }
   | { kind: "plan"; key: string; entries: PlanEntry[] }
   | { kind: "turnEnd"; key: string; stopReason: string; ts: number; startedAt: number | null }
-  | { kind: "error"; key: string; text: string };
+  | { kind: "error"; key: string; text: string; failure?: TaskFailure };
 
 export type Transcript = {
   items: Item[];
@@ -50,11 +51,25 @@ export function applyEvents(t: Transcript, events: CoreEvent[]): Transcript {
   let toolIndex = t.toolIndex;
   let { planIndex, usage, seq } = t;
   const key = () => `i${++seq}`;
+  // The same cause arrives with the turn's end and with every later status check: show it once.
+  const fail = (failure: TaskFailure) => {
+    for (let i = items.length - 1; i >= 0 && items[i].kind !== "user"; i--) {
+      const it = items[i];
+      if (it.kind !== "error" || !it.failure) continue;
+      if (it.text === failure.message) return;
+      // First expired, then its history was deleted: only the latter is still true.
+      if (it.failure.code === "expired" && failure.code === "expired") {
+        items[i] = { ...it, text: failure.message, failure };
+        return;
+      }
+    }
+    items.push({ kind: "error", key: key(), text: failure.message, failure });
+  };
 
   for (const e of events) {
     switch (e.type) {
       case "userMessage":
-        items.push({ kind: "user", key: key(), text: e.text, ts: e.ts, images: e.images?.length ? e.images : undefined });
+        items.push({ kind: "user", key: key(), text: e.text, ts: e.ts, images: e.images?.length ? e.images : undefined, ...(e.cloudSeq === undefined ? {} : { seq: e.cloudSeq }) });
         planIndex = null;
         break;
       case "checkpoint":
@@ -84,10 +99,12 @@ export function applyEvents(t: Transcript, events: CoreEvent[]): Transcript {
             if (it.kind === "user") startedAt = it.ts;
           }
           items.push({ kind: "turnEnd", key: key(), stopReason: e.stopReason, ts: e.ts, startedAt });
+          if (e.failure) fail(e.failure);
         }
         break;
       case "sessionState":
-        if (e.state === "error" && e.error) items.push({ kind: "error", key: key(), text: e.error });
+        if (e.state === "error" && e.failure) fail(e.failure);
+        else if (e.state === "error" && e.error) items.push({ kind: "error", key: key(), text: e.error });
         break;
       case "sessionUpdate": {
         const u = e.update;

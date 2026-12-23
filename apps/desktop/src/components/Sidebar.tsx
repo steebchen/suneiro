@@ -1,4 +1,4 @@
-import { memo, useEffect, useRef, useState } from "react";
+import { memo, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import clsx from "clsx";
 import {
@@ -8,6 +8,7 @@ import {
   CircleDashed,
   CircleX,
   Download,
+  EyeOff,
   FolderPlus,
   GitBranch,
   GitMerge,
@@ -20,20 +21,23 @@ import {
   Pencil,
   Plus,
   Settings as SettingsIcon,
-  Trash2, Cloud } from "lucide-react";
+  Trash2, Cloud, UserRound } from "lucide-react";
 import { checkSummary, prAppearance } from "../lib/pr";
 import { useResizable } from "../lib/resize";
 import { ResizeHandle } from "./ResizeHandle";
-import { actions, formatCost, useStore, workspaceActivity } from "../lib/store";
+import { RenameInput } from "./RenameInput";
+import { actions, canRename, formatCost, inList, repositoryLost, useStore, workspaceActivity } from "../lib/store";
 import { type PrStatus, type Repo, type Workspace } from "../lib/api";
 import { BrandMark } from "./BrandMark";
 import { AddRepoMenu } from "./AddRepoMenu";
 import { RootButton } from "./RootChat";
 import { openRepoSettings } from "./RepoSettings";
-import { isCloudWorkspace } from "../lib/cloud";
+import { isCloudWorkspace, NO_REPOSITORY, NO_REPOSITORY_HINT } from "../lib/cloud";
 import { IS_WEB } from "../lib/platform";
+import { askDeleteChat, deleteBlocked } from "../lib/web/deleteChat";
 import { LocationTag } from "./LocationTag";
 import { planName, statusLabel, usePlanStore } from "../lib/plans";
+import { SupportButton } from "./WebSupport";
 
 /** Collapsed repo groups (a per-device convenience). */
 function useCollapsed() {
@@ -105,7 +109,10 @@ function useRepoDrag(listRef: React.RefObject<HTMLDivElement | null>) {
   return { drag, dragged, startDrag };
 }
 
-export function Sidebar() {
+/** Web below the `md` width: a drawer over the content instead of a fixed column. */
+const DRAWER = "max-md:fixed max-md:inset-y-0 max-md:left-0 max-md:z-40 max-md:w-[min(300px,85vw)]! max-md:shadow-2xl";
+
+export function Sidebar({ drawer = false, onNavigate }: { drawer?: boolean; onNavigate?: () => void } = {}) {
   const repos = useStore((s) => s.repos);
   const { collapsed, toggle } = useCollapsed();
   const listRef = useRef<HTMLDivElement>(null);
@@ -118,7 +125,12 @@ export function Sidebar() {
     <aside
       ref={ref as React.RefObject<HTMLElement>}
       style={{ width }}
-      className="relative flex shrink-0 flex-col border-r border-border bg-panel"
+      className={clsx("relative flex shrink-0 flex-col border-r border-border bg-panel", IS_WEB && [DRAWER, !drawer && "max-md:hidden"])}
+      onClick={(e) => {
+        // Going somewhere closes the drawer, also when it is where the user already was.
+        const hit = (e.target as HTMLElement).closest("button, [role=button]");
+        if (hit?.matches("[role=button], [data-navigates]")) onNavigate?.();
+      }}
     >
       <ResizeHandle edge="right" onPointerDown={onPointerDown} />
       <div className="flex h-13 shrink-0 items-center justify-end px-2" data-tauri-drag-region>
@@ -159,7 +171,10 @@ export function Sidebar() {
       <div className="shrink-0 border-t border-border p-2">
         {!IS_WEB && <UpdateButton />}
         <CloudAccountButton />
+        {IS_WEB && <AccountButton />}
+        {IS_WEB && <SupportButton />}
         <button
+          data-navigates
           onClick={() => actions.openSettings(useStore.getState().page !== "settings")}
           className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-muted hover:bg-hover hover:text-fg"
         >
@@ -194,9 +209,10 @@ function UpdateButton() {
 
 function HomeButton() {
   const active = useStore((s) => s.page === "home");
-  const count = useStore((s) => s.workspaces.length);
+  const count = useStore((s) => s.workspaces.filter(inList).length);
   return (
     <button
+      data-navigates
       onClick={() => actions.openHome()}
       className={clsx(
         "flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left",
@@ -252,7 +268,8 @@ function RepoGroup({
   onToggle: () => void;
   onPointerDown: (e: React.PointerEvent) => void;
 }) {
-  const workspaces = useStore((s) => s.workspaces);
+  const all = useStore((s) => s.workspaces);
+  const workspaces = useMemo(() => all.filter(inList), [all]);
   const list = workspaces.filter((w) => w.repoId === repo.id);
   return (
     <div data-repo-id={repo.id} className={clsx("relative pb-3", dragging && "opacity-50")}>
@@ -266,14 +283,15 @@ function RepoGroup({
         <button
           onClick={onToggle}
           aria-expanded={!collapsed}
-          title={repo.path}
+          title={repo.unavailable ? NO_REPOSITORY : repo.path}
           className="flex min-w-0 flex-1 items-center gap-1 rounded py-1 text-left tracking-wide uppercase hover:text-fg"
         >
           <ChevronRight size={12} className={clsx("shrink-0 text-faint transition-transform", !collapsed && "rotate-90")} />
           <span className="truncate">{repo.name}</span>
           {collapsed && list.length > 0 && <span className="font-normal text-faint">{list.length}</span>}
         </button>
-        {list.length === 0 && (
+        {repo.unavailable && <EyeOff size={12} aria-label={NO_REPOSITORY_HINT} className="shrink-0 text-faint" />}
+        {list.length === 0 && !repo.unavailable && (
           <button
             data-no-drag
             onClick={() => actions.removeRepo(repo.id)}
@@ -299,14 +317,14 @@ function RepoGroup({
         >
           <SettingsIcon size={12} />
         </button></>}
-        <button
+        {!repo.unavailable && <button
           data-no-drag
           onClick={() => actions.createWorkspace(repo.id)}
           title="New workspace (⌘N)"
           className="rounded p-1 hover:bg-hover hover:text-fg"
         >
           <Plus size={13} />
-        </button>
+        </button>}
       </div>
       {!collapsed && list.map((w) => <WorkspaceRow key={w.id} ws={w} index={workspaces.indexOf(w)} />)}
     </div>
@@ -322,7 +340,12 @@ const WorkspaceRow = memo(function WorkspaceRow({ ws, index }: { ws: Workspace; 
   const [renaming, setRenaming] = useState(false);
   const title = ws.title || sessionTitle;
   const display = title || (ws.status === "creating" ? "New workspace" : ws.name);
-  const showArchive = !renaming && ws.status !== "creating";
+  const deletable = IS_WEB && isCloudWorkspace(ws);
+  const blocked = useStore((s) => (deletable ? deleteBlocked(s, ws.id) : null));
+  const readOnly = useStore((s) => repositoryLost(s, ws.repoId));
+  const renamable = useStore((s) => canRename(s, ws));
+  const off = readOnly ? NO_REPOSITORY_HINT : null;
+  const showArchive = !renaming && !readOnly && ws.status !== "creating";
 
   return (
     <>
@@ -394,8 +417,9 @@ const WorkspaceRow = memo(function WorkspaceRow({ ws, index }: { ws: Workspace; 
             ws.unread
               ? { label: "Mark as read", icon: MailOpen, onSelect: () => actions.markUnread(ws.id, false) }
               : { label: "Mark as unread", icon: Mail, onSelect: () => actions.markUnread(ws.id, true) },
-            { label: "Rename…", icon: Pencil, onSelect: () => setRenaming(true) },
-            { label: "Archive", icon: Archive, onSelect: () => actions.archiveWorkspace(ws.id) },
+            ...(renamable ? [{ label: "Rename…", icon: Pencil, disabled: off, onSelect: () => setRenaming(true) }] : []),
+            { label: "Archive", icon: Archive, disabled: off, onSelect: () => actions.archiveWorkspace(ws.id) },
+            ...(deletable ? [{ label: "Delete chat", icon: Trash2, disabled: blocked, onSelect: () => askDeleteChat(ws.id, display) }] : []),
           ]}
         />
       )}
@@ -432,26 +456,8 @@ function PrBadge({ pr }: { pr: PrStatus }) {
   );
 }
 
-function RenameInput({ initial, onDone }: { initial: string; onDone: (value: string | null) => void }) {
-  const [value, setValue] = useState(initial);
-  return (
-    <input
-      autoFocus
-      value={value}
-      onFocus={(e) => e.target.select()}
-      onChange={(e) => setValue(e.target.value)}
-      onClick={(e) => e.stopPropagation()}
-      onBlur={() => onDone(value)}
-      onKeyDown={(e) => {
-        if (e.key === "Enter") onDone(value);
-        else if (e.key === "Escape") onDone(null);
-      }}
-      className="selectable min-w-0 flex-1 rounded border border-accent bg-bg px-1 text-[13px] outline-none"
-    />
-  );
-}
-
-type MenuItem = { label: string; icon: typeof Archive; onSelect: () => void };
+/** `disabled`: why the item can't be used now. */
+type MenuItem = { label: string; icon: typeof Archive; disabled?: string | null; onSelect: () => void };
 
 function ContextMenu({ at, items, onClose }: { at: { x: number; y: number }; items: MenuItem[]; onClose: () => void }) {
   useEffect(() => {
@@ -477,14 +483,22 @@ function ContextMenu({ at, items, onClose }: { at: { x: number; y: number }; ite
       {items.map((item) => (
         <button
           key={item.label}
+          disabled={!!item.disabled}
           onClick={() => {
             onClose();
             item.onSelect();
           }}
-          className="flex w-full items-center gap-2 rounded px-2 py-1.5 text-left text-[13px] hover:bg-hover"
+          className={clsx("flex w-full items-center gap-2 rounded px-2 py-1.5 text-left text-[13px]", !item.disabled && "hover:bg-hover")}
         >
-          <item.icon size={13} className="text-muted" />
-          {item.label}
+          <item.icon size={13} className="shrink-0 text-muted" />
+          {item.disabled ? (
+            <span className="max-w-52 text-muted">
+              {item.label}
+              <span className="block text-[11px]">{item.disabled}</span>
+            </span>
+          ) : (
+            item.label
+          )}
         </button>
       ))}
     </div>,
@@ -508,6 +522,16 @@ function StatusDot({ activity, setup }: { activity: ReturnType<typeof workspaceA
         }[activity];
   return <span className={clsx("h-2 w-2 shrink-0 rounded-full", cls)} />;
 }
+/** Web: the account page. */
+function AccountButton() {
+  const active = useStore((s) => s.page === "account");
+  return (
+    <button data-navigates onClick={() => actions.openAccount()} className={clsx("flex w-full items-center gap-2 rounded-md px-2 py-1.5 hover:bg-hover hover:text-fg", active ? "bg-hover text-fg" : "text-muted")}>
+      <UserRound size={14} className="shrink-0" /> Account
+    </button>
+  );
+}
+
 /** The Suneiro Cloud account and plan, one click from anywhere: sign in, choose a plan, or see the current plan. */
 function CloudAccountButton() {
   const account = useStore((s) => s.cloudAccount);
@@ -517,14 +541,15 @@ function CloudAccountButton() {
   const label = !account.connected
     ? "Sign in to Suneiro Cloud"
     : required
-      ? "Choose a Cloud plan"
+      ? IS_WEB ? (current?.status === "past_due" ? "Payment failed" : "No active plan") : "Choose a Cloud plan"
       : current && current.status !== "unknown"
         ? `${planName(current.planId)} · ${statusLabel(current)}`
         : "Suneiro Cloud";
   return (
     <button
-      onClick={() => actions.openSettings(true)}
-      title={account.connected ? `Suneiro Cloud${account.subject ? " · " + account.subject : ""}` : "Sign in or create a Suneiro account"}
+      data-navigates
+      onClick={() => (IS_WEB ? actions.openBilling() : actions.openSettings(true))}
+      title={IS_WEB ? "Billing" : account.connected ? `Suneiro Cloud${account.subject ? " · " + account.subject : ""}` : "Sign in or create a Suneiro account"}
       className={clsx("flex w-full items-center gap-2 rounded-md px-2 py-1.5 hover:bg-hover", required ? "text-warn" : account.connected ? "text-fg" : "text-accent")}
     >
       <Cloud size={14} /> <span className="truncate">{label}</span>

@@ -12,17 +12,42 @@
  * Sign in with "Use a tenant API key" and the key `phantom-test-key`. The public
  * repository is a real public GitHub repository (the web resolves its head with the
  * GitHub REST API). `POST /__approve` approves pending private-repository consents,
- * as the user would on the broker page.
+ * as the user would on the broker page. A message starting with `fail:<launch>` (see
+ * `launch` in fakePhantom.ts, e.g. `fail:turn-fails`) makes that task fail that way.
+ *
+ * Accounts and billing:
+ * - FAKE_SESSION=1 signs every tab in through the refresh cookie route (as a returning user).
+ * - FAKE_BILLING=1 turns the billing routes on; FAKE_PLAN=none|active|past_due|canceled|trialing
+ *   picks the first plan (default active; "off" reports none at all).
+ * - `POST /__plan?status=active&cancel=1` changes the plan, as a webhook would. The hosted
+ *   pages are on https://billing.test, which does not exist: open the app's return
+ *   address by hand (`/?checkout=success`, `/?checkout=canceled`, `/?billing=return`).
+ *
+ * FAKE_PRIVATE=off is a service that can't connect private repositories (as production),
+ * FAKE_RETENTION=7 or `forever` what it says about keeping chats (default: nothing), and
+ * `POST /__expire` ends every task's storage period and deletes its events.
+ * `POST /__full` makes Suneiro Cloud full (429 for every new task), `POST /__full?on=0` ends that.
+ *
+ * Chats: FAKE_LEGACY=1 is the build before server titles (100ba1e). `POST /__archive?unavailable=1`
+ * makes stored histories unreadable (0 ends it), `POST /__sandbox?task=<id>` ends a task's sandbox and
+ * `POST /__forget?repo=<id>` takes a repository away from the account (all of them without `repo`).
  */
 import { createServer } from "node:http";
-import { FAKE_REPO, PRIVATE_REPO, fakePhantom } from "./fakePhantom.ts";
+import { FAKE_REPO, PRIVATE_REPO, fakePhantom, plan } from "./fakePhantom.ts";
 
 const HOST = "127.0.0.1";
 const port = Number(process.env.PORT ?? 8787);
 const endpoint = `http://${HOST}:${port}`;
 const phantom = fakePhantom({
   endpoint,
-  plan: { status: "active", planId: "cloud-pro", currentPeriodEnd: "2027-01-20T00:00:00.000Z", entitled: true, plansUrl: "https://suneiro.com/pricing" },
+  clock: Date.now,
+  legacy: !!process.env.FAKE_LEGACY,
+  privateAvailable: process.env.FAKE_PRIVATE !== "off",
+  ...(process.env.FAKE_RETENTION ? { retentionDays: process.env.FAKE_RETENTION === "forever" ? null : Number(process.env.FAKE_RETENTION) } : {}),
+  launch: (body) => /^fail:([a-z-]+)/.exec(body.prompt)?.[1],
+  plan: process.env.FAKE_PLAN === "off" ? undefined : plan(process.env.FAKE_PLAN ?? "active"),
+  billing: !!process.env.FAKE_BILLING,
+  session: process.env.FAKE_SESSION ? { subject: "user_2f6c1b7e90d44a5f" } : undefined,
 });
 phantom.repositories[0] = { ...FAKE_REPO, url: process.env.FAKE_PUBLIC_REPO ?? "https://github.com/octocat/Hello-World", label: "octocat/Hello-World", permissions: ["read", "publish"] };
 // FAKE_PRIVATE_CONNECTED=1 starts with the private repository already connected (skips the consent step).
@@ -35,12 +60,37 @@ createServer(async (req, res) => {
   const origin = typeof req.headers.origin === "string" && LOCAL_ORIGIN.test(req.headers.origin) ? req.headers.origin : null;
   const cors = {
     ...(origin ? { "Access-Control-Allow-Origin": origin, Vary: "Origin" } : {}),
+    // As Phantom: credentials only on the cookie routes.
+    ...(origin && req.url?.startsWith("/v1/web-auth/") ? { "Access-Control-Allow-Credentials": "true" } : {}),
     "Access-Control-Allow-Methods": "GET, POST, PATCH, DELETE, OPTIONS",
     "Access-Control-Allow-Headers": "Authorization, Content-Type, Accept, Idempotency-Key, X-Phantom-Web",
   };
   if (req.method === "OPTIONS") return res.writeHead(204, cors).end();
   if (req.url === "/__approve" && req.method === "POST") {
     for (const [id, consent] of phantom.consents) if (consent.status === "pending") phantom.approve(id);
+    return res.writeHead(204, cors).end();
+  }
+  if (req.url?.startsWith("/__plan") && req.method === "POST") {
+    const query = new URL(req.url, endpoint).searchParams;
+    const status = query.get("status") ?? "active";
+    phantom.accounts.plan = status === "off" ? undefined : status === "unknown" ? { status, plansUrl: "https://suneiro.com/pricing" } : plan(status, query.has("cancel") ? { cancelAtPeriodEnd: query.get("cancel") === "1" } : {});
+    if (query.has("billing")) phantom.accounts.billing = query.get("billing") === "1";
+    return res.writeHead(204, cors).end();
+  }
+  if (req.url?.startsWith("/__full") && req.method === "POST") {
+    phantom.capacity.full = new URL(req.url, endpoint).searchParams.get("on") !== "0";
+    return res.writeHead(204, cors).end();
+  }
+  if (req.url === "/__expire" && req.method === "POST") {
+    for (const id of phantom.tasks.keys()) phantom.expire(id);
+    return res.writeHead(204, cors).end();
+  }
+  const control = new URL(req.url, endpoint);
+  if (req.method === "POST" && ["/__archive", "/__sandbox", "/__forget"].includes(control.pathname)) {
+    const query = control.searchParams;
+    if (control.pathname === "/__archive") phantom.archive.unavailable = query.get("unavailable") === "1";
+    else if (control.pathname === "/__sandbox") phantom.endSandbox(query.get("task"));
+    else phantom.repositories.splice(0, Infinity, ...phantom.repositories.filter((r) => query.has("repo") && r.id !== query.get("repo")));
     return res.writeHead(204, cors).end();
   }
   const chunks = [];

@@ -98,7 +98,7 @@ export function RootView() {
 
 /** What Root is for, with prompts that work right away. */
 export function RootEmpty() {
-  const project = useStore((s) => s.repos[0]?.name);
+  const project = useStore((s) => s.repos.find((r) => !r.unavailable)?.name);
   const fill = (text: string) => {
     actions.setDraft(ROOT_ID, text);
     document.querySelector<HTMLTextAreaElement>("textarea[data-composer]")?.focus();

@@ -25,9 +25,9 @@ export function DesktopNudge() {
         The web app runs cloud tasks only. Get the desktop app for local repositories, worktrees, terminals and your own agent logins.
       </span>
       <a href={DESKTOP_DOWNLOAD_URL} className="shrink-0 rounded-md bg-accent px-2 py-0.5 font-medium text-accent-fg">
-        Download for macOS
+        Download<span className="max-md:hidden"> for macOS</span>
       </a>
-      <a href={WEBSITE_DOWNLOAD_URL} target="_blank" rel="noreferrer" className="shrink-0 text-muted underline hover:text-fg">
+      <a href={WEBSITE_DOWNLOAD_URL} target="_blank" rel="noreferrer" className="shrink-0 text-muted underline hover:text-fg max-md:hidden">
         Other options
       </a>
       <button

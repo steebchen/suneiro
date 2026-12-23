@@ -1,12 +1,13 @@
 import type { RecoveryMetadata, RecoveryPreview, RecoveryNativeConfirmation } from "./cloudRecovery";
 import { transport } from "./transport";
+import type { TaskFailure } from "./taskFailure";
 
 /** Every command goes through the current transport (Tauri on desktop, Phantom on web). */
 const invoke = <T,>(command: string, args?: Record<string, unknown>) => transport().invoke<T>(command, args);
 
 
 /** `visibility` is set by the web app for cloud repositories (private ones need an explicit start commit there). */
-export type Repo = { id: string; name: string; path: string; defaultBranch: string; visibility?: "public" | "private" };
+export type Repo = { id: string; name: string; path: string; defaultBranch: string; visibility?: "public" | "private"; /** Web: the account no longer has it; its Cloud chats can only be read. */ unavailable?: boolean };
 
 export type Workspace = {
   id: string;
@@ -21,6 +22,10 @@ export type Workspace = {
   title: string;
   archivedAt: number | null;
   unread: boolean;
+  /** Web: when the Cloud chat last did something, as Suneiro Cloud says; its list is sorted by it. */
+  lastActivityAt?: number;
+  /** Web, archived chats: Suneiro Cloud would still restore it. One it won't can only be read. */
+  restorable?: boolean;
 };
 
 /** A Conductor worktree that can be imported (see core `conductor.rs`). */
@@ -150,6 +155,9 @@ export type AgentStatus = {
   logoutCommand: string;
 };
 
+/** Web: the whole task's diff that Suneiro Cloud saved after a turn. `afterLastTurn`: no later turn is missing from it. */
+export type SavedChanges = { diff: string; savedAt: number; afterLastTurn: boolean };
+
 export type ChangedFile = { path: string; status: string; additions: number | null; deletions: number | null };
 
 export type SelectOption = { value: string; name: string; description?: string | null };
@@ -204,7 +212,8 @@ export type PermissionOption = { optionId: string; name: string; kind: string };
 export type AcpUpdate = { sessionUpdate: string; [key: string]: any };
 
 export type CoreEvent = (| { type: "cloudRecoveryState"; sessionId: string; state: RecoveryMetadata }
-  | { type: "cloudConnection"; sessionId: string; connected: boolean; error: string | null }
+  /** `taskId`: the started cloud task behind this chat (web only, for support details). */
+  | { type: "cloudConnection"; sessionId: string; connected: boolean; error: string | null; taskId?: string }
   | { type: "cloudEvent"; sessionId: string; seq: number; event: CoreEvent }
   | { type: "cloudAccount"; account: CloudAccount }
   | { type: "accounts"; provider: string; accounts: Account[] }
@@ -216,8 +225,9 @@ export type CoreEvent = (| { type: "cloudRecoveryState"; sessionId: string; stat
   | { type: "userMessage"; sessionId: string; text: string; ts: number; images?: string[] }
   | { type: "checkpoint"; sessionId: string; commit: string }
   | { type: "checkpointRestored"; sessionId: string; commit: string; undo: string | null; ts: number }
-  | { type: "turnEnd"; sessionId: string; stopReason: string; ts: number }
-  | { type: "sessionState"; sessionId: string; state: string; error: string | null }
+  /** `failure`: why a cloud task stopped (web only; the desktop core sends plain text). */
+  | { type: "turnEnd"; sessionId: string; stopReason: string; ts: number; failure?: TaskFailure }
+  | { type: "sessionState"; sessionId: string; state: string; error: string | null; failure?: TaskFailure }
   | { type: "sessionConfig"; sessionId: string; configOptions: ConfigOption[] }
   | { type: "sessionCapabilities"; sessionId: string; capabilities: SessionCapabilities }
   | { type: "sessionTitle"; sessionId: string; title: string }
@@ -241,7 +251,15 @@ export type CoreEvent = (| { type: "cloudRecoveryState"; sessionId: string; stat
   | { type: "questionResolved"; sessionId: string; requestId: string }
   | { type: "verificationChanged"; workspaceId: string; run: CheckRun }
   | { type: "workspaceStatus"; workspaceId: string; status: string }
+  /** Web: the chat no longer exists in Suneiro Cloud. `elsewhere`: this tab didn't ask for it. */
+  | { type: "workspaceDeleted"; workspaceId: string; sessionIds: string[]; elsewhere: boolean }
   | { type: "workspaceTitle"; workspaceId: string; title: string }
+  /** Web: the Cloud chat's new place in the list. */
+  | { type: "workspaceActivity"; workspaceId: string; at: number }
+  /** Web: whether Suneiro Cloud would still restore this archived chat. */
+  | { type: "workspaceRestorable"; workspaceId: string; restorable: boolean }
+  /** Web: the account's repositories changed, or which of them it can still use. */
+  | { type: "cloudRepositories"; repos: Repo[] }
   | { type: "workspaceBranch"; workspaceId: string; branch: string }
   | { type: "workspacePr"; workspaceId: string; pr: PrStatus | null }
   | { type: "scriptOutput"; workspaceId: string; data: string }
@@ -285,6 +303,8 @@ export const api = {
   cloudRecoveryStatus: (workspaceId: string) => invoke<RecoveryMetadata>("cloud_recovery_status", { workspaceId }),
   cloudCommand: (workspaceId: string, commandId: string) => invoke<unknown>("cloud_command", { workspaceId, commandId }),
   cloudWorkspaceState: (workspaceId: string) => invoke<unknown>("cloud_workspace_state", { workspaceId }),
+  /** Web: null when Suneiro Cloud has none (or doesn't save any). */
+  cloudSavedChanges: (workspaceId: string) => invoke<SavedChanges | null>("cloud_saved_changes", { workspaceId }),
   cloudWorkspaceOperation: (workspaceId: string, request: CloudWorkspaceRequest) => invoke<unknown>("cloud_workspace_operation", { workspaceId, request }),
   cloudCheckpoints: (workspaceId: string) => invoke<unknown>("cloud_checkpoints", { workspaceId }),
   configureCloudSession: (sessionId: string, agentId: string, model: string | null = null, effort: string | null = null) => invoke<Session>("configure_cloud_session", { sessionId, agentId, model, effort }),
@@ -295,7 +315,8 @@ export const api = {
   cloudRepositoryAccess: (repoId: string) => invoke<unknown>("cloud_repository_access", { repoId }),
   cloudConnectRepository: (repoId: string) => invoke<string>("cloud_connect_repository", { repoId }),
   createRelatedCloudWorkspace: (parentSessionId: string, relation: "child" | "sibling", agentId: string | null = null, model: string | null = null, effort: string | null = null) => invoke<Workspace>("create_related_cloud_workspace", { parentSessionId, relation, agentId, model, effort }),
-  cloudRefresh: () => invoke<void>("cloud_refresh"),
+  /** `recent` (web): only the chats with the latest activity. */
+  cloudRefresh: (recent?: boolean) => invoke<void>("cloud_refresh", recent ? { recent } : undefined),
   cloudConnections: () => invoke<CloudConnections>("cloud_connections"),
   cloudConnectProvider: (family: CloudFamily, provider: "anthropic" | "openai", apiKey: string) => invoke<{ connection: CloudProviderConnection }>("cloud_connect_provider", { family, provider, apiKey }),
   cloudDisconnectProvider: (family: CloudFamily) => invoke<void>("cloud_disconnect_provider", { family }),
@@ -308,7 +329,17 @@ export const api = {
   cloudResendVerification: (email: string) => invoke<void>("cloud_resend_verification", { email }),
   cloudForgotPasswordUrl: () => invoke<string>("cloud_forgot_password_url"),
   cloudSignOut: () => invoke<void>("cloud_sign_out"),
-  cloudCapabilities: () => invoke<unknown>("cloud_capabilities"),
+  /** `fresh` (web): ask Suneiro Cloud again instead of answering from what this tab already read. */
+  cloudCapabilities: (fresh = false) => invoke<unknown>("cloud_capabilities", fresh ? { fresh } : undefined),
+  /** Web: the hosted checkout for a plan, and the hosted page to manage an existing subscription. */
+  cloudBillingCheckout: (planId: string) => invoke<string>("cloud_billing_checkout", { planId }),
+  cloudBillingPortal: () => invoke<string>("cloud_billing_portal"),
+  /** Web: the text of a message already sent, or null when it can't be read any more. */
+  cloudSentMessage: (taskId: string, seq: number) => invoke<string | null>("cloud_sent_message", { taskId, seq }),
+  /** Web, after a reload: whether the cloud has the message that was sent under this key without a clear answer. Throws when it can't say. */
+  cloudMessageSent: (sessionId: string, operation: string, text?: string) => invoke<boolean>("cloud_message_sent", { sessionId, operation, text }),
+  /** Web: keep (or stop keeping) this tab's unsent drafts while the user is on a hosted page. */
+  cloudKeepDrafts: (keep: boolean) => invoke<void>("cloud_keep_drafts", { keep }),
   /**
    * Web, private repositories only: `revision` is an explicit commit to start from;
    * `expectedRevision` is the head the picker showed for `branch`/`pr` (refused if it moved).
@@ -334,7 +365,7 @@ export const api = {
   listAgents: () => invoke<AgentDef[]>("list_agents"),
   /** The user's one Root chat (created on first call) and how many notes wait for the user to write to it. */
   rootChat: () => invoke<{ session: Session; held: number } | null>("root_chat"),
-  /** Web: the workspace and chat that show a cloud task, or null when it is archived or gone. */
+  /** Web: the workspace and chat that show a cloud task, or null when it is gone. The chat may be archived. */
   findTask: (taskId: string) => invoke<{ workspaceId: string; sessionId: string } | null>("find_task", { taskId }),
   listRepos: () => invoke<Repo[]>("list_repos"),
   addRepo: (path: string) => invoke<Repo>("add_repo", { path }),
@@ -353,6 +384,10 @@ export const api = {
   listAllWorkspaces: () => invoke<Workspace[]>("list_all_workspaces"),
   restoreWorkspace: (workspaceId: string) => invoke<Workspace>("restore_workspace", { workspaceId }),
   archiveWorkspace: (workspaceId: string) => invoke<void>("archive_workspace", { workspaceId }),
+  /** Web: deletes the Cloud chat for good; resolves only once it is gone. */
+  deleteCloudChat: (workspaceId: string) => invoke<void>("delete_cloud_chat", { workspaceId }),
+  /** Web: drops attached images that will not be sent. */
+  discardAttachments: (paths: string[]) => invoke<void>("discard_attachments", { paths }),
   repoConfig: (workspaceId: string) => invoke<RepoConfig>("repo_config", { workspaceId }),
   repoSettings: (repoId: string) =>
     invoke<{ config: RepoConfig; file: { name: string; config: RepoConfig } | null }>("repo_settings", { repoId }),
@@ -448,7 +483,8 @@ export type DelegationRequest = { requestKey: string; base: "caller_head" | "rep
 export type DelegatedTask = { id: string; callerSessionId: string; sessionId: string | null; workspaceId: string | null; state: string; request: DelegationRequest; report: string | null };
 export type CloudConfig = { endpoint: string };
 export type CloudSignUp = "verifyEmail" | "signedIn";
-export type CloudAccount = { configured: boolean; connected: boolean; endpoint: string; subject: string | null; error: string | null };
+/** `email`: only when the sign-in answer carries it (web). */
+export type CloudAccount = { configured: boolean; connected: boolean; endpoint: string; subject: string | null; error: string | null; email?: string };
 export type TaskLocation = "local" | "cloud";
 export type CloudFamily = "claude" | "codex" | "opencode";
 export type CloudProviderConnection = { id: string; family: CloudFamily; provider: "anthropic" | "openai"; version: number; status: "active" | "revoking"; createdAt: number };

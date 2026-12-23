@@ -15,7 +15,7 @@ import {
   usageLabel,
   usePlanStore,
 } from "../lib/plans.ts";
-import { Paywall, PlanStatus } from "../components/Paywall.tsx";
+import { Paywall, PlanLimitNotice, PlanRequiredHint, PlanStatus } from "../components/Paywall.tsx";
 
 // Exactly what crates/core/src/cloud/http.rs reports for Phantom's 402.
 const PLAN_ERROR =
@@ -23,7 +23,7 @@ const PLAN_ERROR =
 
 // Exactly what crates/core/src/cloud/http.rs reports for Phantom's 402 plan_limit_reached.
 const LIMIT_ERROR =
-  "Daily cloud turn limit of your plan reached (100 of 100 turns); it resets at 2027-01-16 00:00 UTC. Upgrade your plan for higher limits (Phantom plan_limit_reached, HTTP 402); the command was not accepted.";
+  "You've used all 50 cloud turns of the last 24 hours. Each turn comes back 24 hours after you used it. No plan has more turns (Phantom plan_limit_reached, HTTP 402); the command was not accepted.";
 
 test("catalog has no free plan and only placeholder prices", () => {
   assert.deepEqual(PLANS.map((p) => p.id), ["cloud-starter", "cloud-pro", "cloud-team"]);
@@ -35,12 +35,48 @@ test("catalog has no free plan and only placeholder prices", () => {
   }
 });
 
-test("catalog mirrors the accounts service limits", () => {
+// What Phantom's production gives every account today, whatever its plan (`scripts/provision-production.ts`).
+// Change it only together with steebchen/phantom#39 and steebchen/suneiro-waitlist#6.
+const PRODUCTION = { maxConcurrentTasks: 2, dailyTurns: 50, maxTurnSeconds: 600, maxModelRequests: 20 };
+
+test("catalog mirrors production's limits", () => {
   assert.deepEqual(Object.fromEntries(PLANS.map((p) => [p.id, p.entitlements])), {
-    "cloud-starter": { maxConcurrentTasks: 1, monthlySandboxMinutes: 2400, dailyTurns: 100, maxTurnSeconds: 600 },
-    "cloud-pro": { maxConcurrentTasks: 3, monthlySandboxMinutes: 9000, dailyTurns: 400, maxTurnSeconds: 600 },
-    "cloud-team": { maxConcurrentTasks: 8, monthlySandboxMinutes: 30000, dailyTurns: 1500, maxTurnSeconds: 600 },
+    "cloud-starter": { ...PRODUCTION, maxConcurrentTasks: 1 },
+    "cloud-pro": PRODUCTION,
+    "cloud-team": PRODUCTION,
   });
+});
+
+test("no plan's text promises more than production gives, or a number of minutes per month", () => {
+  for (const { id, description, features } of PLANS) {
+    const text = [description, ...features].join("\n");
+    for (const [said, most] of [
+      [/([\d,]+) cloud tasks?\b/g, PRODUCTION.maxConcurrentTasks],
+      [/([\d,]+) turns\b/g, PRODUCTION.dailyTurns],
+      [/([\d,]+) minutes per task\b/g, PRODUCTION.maxTurnSeconds / 60],
+      [/([\d,]+) model requests\b/g, PRODUCTION.maxModelRequests],
+    ]) {
+      const numbers = [...text.matchAll(said)].map((match) => Number(match[1].replaceAll(",", "")));
+      assert.ok(numbers.length, `${id} names ${said}`);
+      for (const number of numbers) assert.ok(number <= most, `${id}: ${number} is more than ${most} (${said})`);
+    }
+    assert.doesNotMatch(text, /\d[^\n]*\bmonth/, id);
+  }
+});
+
+test("every plan's text names its limits as upper limits, and only what Cloud has", () => {
+  for (const { id, entitlements: limits, features } of PLANS)
+    assert.deepEqual(
+      features,
+      [
+        limits.maxConcurrentTasks === 1 ? "1 cloud task at a time" : `Up to ${limits.maxConcurrentTasks} cloud tasks at once`,
+        `Up to ${limits.dailyTurns} turns per day`,
+        `Up to ${limits.maxTurnSeconds / 60} minutes per task, or ${limits.maxModelRequests} model requests if sooner`,
+        "The model gpt-6-luna included",
+        ...(id === "cloud-pro" ? ["Web app"] : []),
+      ],
+      id,
+    );
 });
 
 test("recognizes plan_limit_reached and keeps only the core's explanation", () => {
@@ -51,29 +87,51 @@ test("recognizes plan_limit_reached and keeps only the core's explanation", () =
   assert.equal(isPlanLimitReached("agent said plan_limit_reached"), false);
   assert.equal(
     planLimitReason(new Error(LIMIT_ERROR)),
-    "Daily cloud turn limit of your plan reached (100 of 100 turns); it resets at 2027-01-16 00:00 UTC. Upgrade your plan for higher limits",
+    "You've used all 50 cloud turns of the last 24 hours. Each turn comes back 24 hours after you used it. No plan has more turns.",
   );
 });
 
-test("a plan limit refusal records an upgrade prompt, not the no-plan paywall", () => {
+test("a plan limit refusal records the limit, not the no-plan paywall", () => {
   const store = usePlanStore.getState();
   store.reset();
   assert.equal(store.noteError(LIMIT_ERROR), true);
   assert.equal(usePlanStore.getState().required, false);
-  assert.match(usePlanStore.getState().limitReached ?? "", /^Daily cloud turn limit/);
+  assert.match(usePlanStore.getState().limitReached ?? "", /^You've used all 50 cloud turns/);
   store.reset();
   assert.equal(usePlanStore.getState().limitReached, null);
 });
 
-test("upgrade prompt names the limit and marks the current plan", () => {
-  const html = renderToStaticMarkup(
-    createElement(Paywall, { limitReason: planLimitReason(LIMIT_ERROR), currentPlanId: "cloud-starter", compact: true }),
-  );
+// Exactly what crates/core/src/cloud/http.rs reports for the limit that a larger plan raises.
+const MINUTES_ERROR =
+  "Sandbox minutes of your plan used up for this billing period (2405 of 2400 minutes); they reset at 2027-02-05 12:30 UTC (Phantom plan_limit_reached, HTTP 402); the command was not accepted.";
+
+test("a limit offers only the plans that raise it", () => {
+  const shown = (error, currentPlanId) => renderToStaticMarkup(createElement(Paywall, { limitReason: planLimitReason(error), currentPlanId, compact: true }));
+  const html = shown(MINUTES_ERROR, "cloud-starter");
   assert.match(html, /Plan limit reached/);
-  assert.match(html, /resets at 2027-01-16 00:00 UTC/);
-  assert.match(html, /Current plan/);
-  assert.equal(html.match(/<button[^>]*>Upgrade/g)?.length, PLANS.length - 1);
-  assert.doesNotMatch(html, /needs an active plan/);
+  assert.match(html, /they reset at 2027-02-05 12:30 UTC\.</);
+  assert.match(html, /Your plan: Cloud Starter/);
+  assert.equal(html.match(/<button[^>]*>Upgrade/g)?.length, 1);
+  assert.doesNotMatch(html, /needs an active plan|Cloud Team|Up to 2,400 sandbox/);
+  // The plan on sale is not an upgrade for those who have it or a larger one.
+  for (const [planId, name] of [["cloud-pro", /Your plan: Cloud Pro/], ["cloud-team", /Your plan: Cloud Team/]]) {
+    const own = shown(MINUTES_ERROR, planId);
+    assert.match(own, name);
+    assert.doesNotMatch(own, /<button|Upgrade/, planId);
+  }
+});
+
+test("the turn limit offers no plan and names no reset at midnight, since every plan has the same turns", () => {
+  const store = usePlanStore.getState();
+  for (const planId of ["cloud-starter", "cloud-pro", "cloud-team", null]) {
+    store.reset();
+    if (planId) usePlanStore.setState({ current: { status: "active", planId, currentPeriodEnd: null, entitled: true, plansUrl: PLANS_URL } });
+    const html = renderToStaticMarkup(createElement(PlanLimitNotice, { text: LIMIT_ERROR }));
+    assert.match(html.replaceAll("&#x27;", "'"), /You've used all 50 cloud turns of the last 24 hours\. Each turn comes back 24 hours after you used it\. No plan has more turns\.</);
+    assert.match(html, /Your message was not sent\. Send it again later\.</);
+    assert.doesNotMatch(html, /<button|upgrade|UTC|Price/i, String(planId));
+  }
+  store.reset();
 });
 
 test("reads plan usage from capabilities and labels enforced limits", () => {
@@ -99,7 +157,7 @@ test("reads plan usage from capabilities and labels enforced limits", () => {
   assert.equal(planFromCapabilities({ plan: { status: "active", entitled: true, usage: { turnsToday: -1 } } }).usage, undefined);
 });
 
-test("the upgrade prompt clears once fresh capabilities show the limit reset", () => {
+test("the limit prompt clears once fresh capabilities show the limit reset", () => {
   const caps = (turnsToday, entitled = true) => ({
     plan: {
       planId: "cloud-starter",
@@ -122,7 +180,7 @@ test("the upgrade prompt clears once fresh capabilities show the limit reset", (
   // Still used up: the prompt stays.
   store().startLoading();
   store().setFromCapabilities(caps(100));
-  assert.match(store().limitReached ?? "", /^Daily cloud turn limit/);
+  assert.match(store().limitReached ?? "", /^You've used all 50 cloud turns/);
   // A new UTC day: usage is under the limit again.
   store().startLoading();
   store().setFromCapabilities(caps(0));
@@ -131,9 +189,9 @@ test("the upgrade prompt clears once fresh capabilities show the limit reset", (
   store().startLoading();
   store().noteError(LIMIT_ERROR);
   store().setFromCapabilities(caps(0));
-  assert.match(store().limitReached ?? "", /^Daily cloud turn limit/);
+  assert.match(store().limitReached ?? "", /^You've used all 50 cloud turns/);
   // Concurrency is not in usage: a later read drops it; a lapsed plan drops any.
-  store().noteError("Your plan runs 1 cloud task at a time; wait for it to finish. Upgrade your plan for higher limits (Phantom plan_limit_reached, HTTP 402)");
+  store().noteError("Your plan runs 1 cloud task at a time; wait for it to finish (Phantom plan_limit_reached, HTTP 402)");
   store().startLoading();
   store().setFromCapabilities(caps(100));
   assert.equal(store().limitReached, null);
@@ -249,10 +307,16 @@ test("plan status row never spins once capabilities answered or failed", () => {
   assert.doesNotMatch(active, /animate-spin/);
 });
 
-test("paywall renders every plan with a Choose plan action and placeholder price", () => {
+test("paywall offers only the plan on sale, with a placeholder price; the others keep their names", () => {
   const html = renderToStaticMarkup(createElement(Paywall, {}));
-  for (const plan of PLANS) assert.match(html, new RegExp(plan.name));
-  assert.equal(html.match(/Choose plan/g)?.length, PLANS.length);
+  assert.deepEqual(PLANS.filter((plan) => html.includes(plan.name)).map((plan) => plan.id), ["cloud-pro"]);
+  assert.equal(html.match(/Choose plan/g)?.length, 1);
+  const hint = renderToStaticMarkup(createElement(PlanRequiredHint));
+  assert.deepEqual(PLANS.filter((plan) => hint.includes(plan.name)).map((plan) => plan.id), ["cloud-pro"]);
+  for (const plan of PLANS) {
+    const status = renderToStaticMarkup(createElement(PlanStatus, { current: { status: "active", planId: plan.id, currentPeriodEnd: null, entitled: true, plansUrl: PLANS_URL }, required: false, load: "loaded" }));
+    assert.match(status, new RegExp(plan.name));
+  }
   assert.match(html, /Price TBA/);
   assert.match(html, /needs an active plan/);
 });
