@@ -2,8 +2,11 @@
  * Why a cloud task stopped, for the web app: a fixed Suneiro sentence for every cause
  * Phantom names, the task ID, the error code and what to do next. Phantom's own error
  * text is matched, never shown; only what the agent itself reported for a failed turn
- * is quoted. Nothing is guessed: an unnamed cause says so.
+ * is quoted, without paths, addresses and keys. Nothing is guessed: an unnamed cause says so.
  */
+import { redact } from "./redact";
+import { expiredMessage, type Retention, STORAGE_ENDED, withChatsKept } from "./retention";
+
 export type TaskFailure = {
   taskId: string;
   /** Phantom's error code, reason or task status (support needs it; never a secret). */
@@ -47,14 +50,14 @@ const CAUSES: Record<string, Known> = {
   source_revision_unavailable: over(SOURCE_REVISION_UNAVAILABLE),
   execution_allocation_ending: over(allocationMessage("execution_allocation_ending")!),
   execution_allocation_expired: over(allocationMessage("execution_allocation_expired")!),
-  resume_unavailable: over("This task's cloud workspace stopped and can't be resumed. The chat history is kept."),
+  resume_unavailable: over("This task's cloud workspace stopped and can't be resumed."),
   connection_revoked: over("The provider connection this task used was removed, so the task was stopped."),
   private_execution_unavailable: over("Suneiro Cloud can't run this task right now. Nothing was sent again."),
   runner_stopped: over("The cloud workspace for this task stopped, or never started. Your message was not sent again."),
   runner_lease_expired: over("The cloud workspace running this task stopped responding, so the task was stopped. Your message was not sent again."),
   request_deadline_expired: over("A question or permission request in this task was not answered in time, so the task was stopped."),
   runner_restarted: over("The cloud workspace restarted while it worked on your message. The message was not sent again."),
-  retention_expired: over("This task reached the end of its storage period and its cloud workspace was deleted."),
+  retention_expired: over(STORAGE_ENDED),
   launch_uncertain: { message: "Suneiro Cloud could not confirm yet that this task started. It keeps checking and does not send your message twice.", next: "check-status", ends: false },
   config_rejected: notice("The agent did not accept this setting. The task keeps the previous one."),
   diff_unavailable: notice("Suneiro Cloud could not collect the changes of this turn."),
@@ -77,8 +80,10 @@ const SENTENCES: Record<string, string> = {
 const STATUS: Record<string, string> = {
   failed: "This task failed, and Suneiro Cloud gave no further reason. Your message was not sent again.",
   interrupted: "This task was interrupted, and Suneiro Cloud gave no further reason. Your message was not sent again.",
-  expired: "This task expired. The chat history is kept.",
+  expired: expiredMessage(undefined, false),
 };
+/** The task ended because its storage period did; whatever stopped it before no longer matters. */
+export const hasExpired = (failure: TaskFailure) => failure.code === "expired" || failure.code === "retention_expired";
 
 const CODE = /^[a-z][a-z0-9_]{0,63}$/;
 /** Control, zero-width and direction-changing characters never reach the chat or a support message. */
@@ -99,7 +104,7 @@ function named(...values: unknown[]): string | null {
 type FailedEvent = { type: string; taskId: string; ts: string; payload: Record<string, any> };
 
 /** Why this event stopped (or disturbed) the task; null for every other event. */
-export function eventCause(event: FailedEvent, availabilityReason?: unknown): Cause | null {
+export function eventCause(event: FailedEvent, availabilityReason?: unknown, retention?: Retention): Cause | null {
   const p = event.payload ?? {};
   const status = event.type === "status" ? text(p.status) : "";
   if (event.type === "status" ? !Object.hasOwn(STATUS, status) : !["error", "interrupted", "turn_failed"].includes(event.type)) return null;
@@ -110,23 +115,24 @@ export function eventCause(event: FailedEvent, availabilityReason?: unknown): Ca
   const code = (ended && allocationMessage(ended) ? ended : null) ?? named(p.message) ?? named(p.code, p.reason);
   if (code) {
     const known = CAUSES[code];
-    return { failure: { ...base, code, message: known.message, next: known.next }, named: true, ends: known.ends };
+    return { failure: { ...base, code, message: code === "resume_unavailable" ? withChatsKept(known.message, retention) : known.message, next: known.next }, named: true, ends: known.ends };
   }
   if (event.type === "turn_failed") {
-    const agent = text(p.message).replace(HIDDEN, " ").trim();
+    const agent = redact(text(p.message).replace(HIDDEN, " ").trim());
     const shown = agent.length > MAX_AGENT_TEXT ? `${agent.slice(0, MAX_AGENT_TEXT)}…` : agent;
     return { failure: { ...base, code: errorCode(p.code) ?? "turn_failed", message: shown ? `The agent stopped with an error: ${shown}` : STATUS.failed, next: "new-task" }, named: !!shown, ends: true };
   }
   if (event.type === "error")
     return { failure: { ...base, code: errorCode(p.code) ?? "error", message: "Suneiro Cloud reported a problem with this task without explaining it. Your message was not sent again.", next: "check-status" }, named: false, ends: false };
-  return { failure: { ...base, code: errorCode(p.code) ?? (status || "interrupted"), message: STATUS[status || "interrupted"], next: "new-task" }, named: false, ends: true };
+  return { failure: { ...base, code: errorCode(p.code) ?? (status || "interrupted"), message: status === "expired" ? expiredMessage(retention, p.purged === true) : STATUS[status || "interrupted"], next: "new-task" }, named: false, ends: true };
 }
 
 /** Why a task that is over stopped: the cause its events named, else what the snapshot says. */
-export function snapshotFailure(task: Record<string, any>, known: TaskFailure | null): TaskFailure | null {
+export function snapshotFailure(task: Record<string, any>, known: TaskFailure | null, retention?: Retention): TaskFailure | null {
   if (!Object.hasOwn(STATUS, text(task.status))) return null;
   const at = Date.parse(text(task.updatedAt));
   const base = { taskId: text(task.id) || known?.taskId || "", at: known?.at ?? (Number.isFinite(at) ? at : null), next: "new-task" as const };
+  if (task.status === "expired") return known?.code === "retention_expired" ? known : { ...base, code: "expired", message: expiredMessage(retention, !!task.purgedAt) };
   const allocation = allocationMessage(task.availabilityReason);
   if (allocation) return { ...base, code: task.availabilityReason, message: allocation };
   return known ?? { ...base, code: task.status, message: STATUS[task.status] };

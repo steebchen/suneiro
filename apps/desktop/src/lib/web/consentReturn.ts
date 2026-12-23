@@ -51,16 +51,23 @@ function watch(next: Return) {
 /** A grant is open on GitHub, so the kept drafts are still needed. */
 export const consentPending = () => current !== null;
 
-/** Stops waiting (approved, declined, expired or cancelled). */
+/** Stops waiting (approved, declined, expired, cancelled or signed out). */
 export function stop() {
-  if (timer) clearInterval(timer);
-  timer = null;
   current = null;
   try {
     sessionStorage.removeItem(KEY);
   } catch {}
+  if (!timer) return;
+  clearInterval(timer);
+  timer = null;
   window.removeEventListener("focus", onLook);
   document.removeEventListener("visibilitychange", onLook);
+}
+
+/** The user signed out: no text they wrote and didn't send stays, in storage or in the page. */
+export function forgetUnsent() {
+  stop();
+  useStore.setState({ drafts: {}, attachments: {}, newTaskDraft: null, newTaskRepo: null });
 }
 
 /** GitHub is opening for this consent: remember the draft and wait for the approval. */

@@ -22,6 +22,10 @@
  * - `POST /__plan?status=active&cancel=1` changes the plan, as a webhook would. The hosted
  *   pages are on https://billing.test, which does not exist: open the app's return
  *   address by hand (`/?checkout=success`, `/?checkout=canceled`, `/?billing=return`).
+ *
+ * FAKE_PRIVATE=off is a service that can't connect private repositories (as production),
+ * FAKE_RETENTION=7 or `forever` what it says about keeping chats (default: nothing), and
+ * `POST /__expire` ends every task's storage period and deletes its events.
  */
 import { createServer } from "node:http";
 import { FAKE_REPO, PRIVATE_REPO, fakePhantom, plan } from "./fakePhantom.ts";
@@ -31,6 +35,8 @@ const port = Number(process.env.PORT ?? 8787);
 const endpoint = `http://${HOST}:${port}`;
 const phantom = fakePhantom({
   endpoint,
+  privateAvailable: process.env.FAKE_PRIVATE !== "off",
+  ...(process.env.FAKE_RETENTION ? { retentionDays: process.env.FAKE_RETENTION === "forever" ? null : Number(process.env.FAKE_RETENTION) } : {}),
   launch: (body) => /^fail:([a-z-]+)/.exec(body.prompt)?.[1],
   plan: process.env.FAKE_PLAN === "off" ? undefined : plan(process.env.FAKE_PLAN ?? "active"),
   billing: !!process.env.FAKE_BILLING,
@@ -62,6 +68,10 @@ createServer(async (req, res) => {
     const status = query.get("status") ?? "active";
     phantom.accounts.plan = status === "off" ? undefined : status === "unknown" ? { status, plansUrl: "https://suneiro.com/pricing" } : plan(status, query.has("cancel") ? { cancelAtPeriodEnd: query.get("cancel") === "1" } : {});
     if (query.has("billing")) phantom.accounts.billing = query.get("billing") === "1";
+    return res.writeHead(204, cors).end();
+  }
+  if (req.url === "/__expire" && req.method === "POST") {
+    for (const id of phantom.tasks.keys()) phantom.expire(id);
     return res.writeHead(204, cors).end();
   }
   const chunks = [];

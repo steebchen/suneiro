@@ -6,6 +6,8 @@ import { checkWorkspaceRequest, filePatch, FORK_PR_REFUSED, reviewFiles, safeRel
 import { canonicalUrl, githubResolver, parseGitHubRepo, type RevisionResolver } from "./github";
 import { isSafeCloudBrowserUrl } from "../cloud";
 import { DRAFTS_KEY, LEAVE_KEY } from "./keys";
+import { type Retention, chatRetention } from "../retention";
+import { forgetUnsent } from "./consentReturn";
 import { noteCloudError } from "./support";
 import type { WebAuth } from "./webAuth";
 
@@ -59,6 +61,8 @@ type Link = {
   root?: boolean;
   /** Replaying stored history: recorded, not announced. */
   quiet?: boolean;
+  /** The cloud deleted this expired task's events: there is nothing left to stream. */
+  purged?: boolean;
 };
 
 type Attachment = { mimeType: string; data: string };
@@ -148,6 +152,9 @@ export class PhantomWebTransport implements Transport {
   private repos = new Map<string, CloudRepo>();
   private attachments = new Map<string, Attachment>();
   private caps: Promise<any> | null = null;
+  /** From the last capabilities read: how long chats are kept, and whether private repositories can be connected. */
+  private retention: Retention;
+  private privateAvailable = false;
   /** The browser repository consent in progress (metadata only; the one-time ticket URL is never kept). */
   private consent: Record<string, unknown> | null = null;
   private loaded: Promise<void> | null = null;
@@ -160,7 +167,7 @@ export class PhantomWebTransport implements Transport {
   constructor(private options: PhantomWebOptions) {
     this.endpoint = options.endpoint.replace(/\/+$/, "");
     this.fetch = options.fetch ?? ((...args) => globalThis.fetch(...args));
-    this.resolveRevision = options.resolveRevision ?? githubResolver(this.fetch);
+    this.resolveRevision = options.resolveRevision ?? githubResolver(this.fetch, () => this.privateAvailable);
     this.uuid = options.uuid ?? (() => crypto.randomUUID());
     const theme = options.storage?.getItem("suneiro.web.theme");
     this.settings = { ...WEB_SETTINGS, theme: theme === "light" || theme === "dark" ? theme : "system" };
@@ -237,6 +244,7 @@ export class PhantomWebTransport implements Transport {
     cloud_sign_out: () => {
         this.options.draftStorage?.removeItem(DRAFTS_KEY);
         this.options.draftStorage?.removeItem(LEAVE_KEY);
+        forgetUnsent();
         return this.options.auth.signOut();
       },
     cloud_connect_key: async ({ apiKey }: { apiKey: string }) => {
@@ -402,6 +410,8 @@ export class PhantomWebTransport implements Transport {
     for (const link of this.links.values()) link.stream?.abort();
     this.root?.stream?.abort();
     this.root = null;
+    this.retention = undefined;
+    this.privateAvailable = false;
     this.links.clear();
     this.repos.clear();
     this.attachments.clear();
@@ -467,10 +477,17 @@ export class PhantomWebTransport implements Transport {
 
   private async connectedCaps() {
     if (!this.options.auth.account().connected) return null;
-    this.caps ??= this.read("/v1/capabilities").catch((e) => {
-      this.caps = null;
-      throw e;
-    });
+    this.caps ??= this.read("/v1/capabilities").then(
+      (caps) => {
+        this.retention = chatRetention(caps);
+        this.privateAvailable = caps?.repositoryAccess?.connect?.available === true;
+        return caps;
+      },
+      (e) => {
+        this.caps = null;
+        throw e;
+      },
+    );
     return this.caps;
   }
 
@@ -746,11 +763,11 @@ export class PhantomWebTransport implements Transport {
     const link = this.bySession(sessionId);
     if (!link.taskId) return this.emitDraftState(link);
     await this.syncOnce(link);
-    this.startStream(link);
+    if (!link.purged) this.startStream(link);
   }
 
   private ensureLog(link: Link) {
-    link.log ??= new EventLog(link.taskId!, link.session.id, () => ({ agent: link.session.agentId, model: link.session.model, workspaceId: link.workspace.id, repoId: link.repositoryId }));
+    link.log ??= new EventLog(link.taskId!, link.session.id, () => ({ agent: link.session.agentId, model: link.session.model, workspaceId: link.workspace.id, repoId: link.repositoryId, retention: this.retention }));
     return link.log;
   }
 
@@ -766,8 +783,13 @@ export class PhantomWebTransport implements Transport {
   private syncOnce(link: Link): Promise<void> {
     link.sync ??= (async () => {
       const log = this.ensureLog(link);
+      let gone: PhantomError | null = null;
       for (;;) {
-        const page = await this.read(`${linkPath(link)}/events?after=${log.cursor}`);
+        const page = await this.read(`${linkPath(link)}/events?after=${log.cursor}`).catch((e) => {
+          if (!(e instanceof PhantomError && e.code === "resync_required")) throw e;
+          gone = e;
+        });
+        if (gone) break;
         if (!Array.isArray(page?.events) || typeof page.hasMore !== "boolean" || typeof page.lastSeq !== "number") throw new Error("Invalid cloud event page");
         const before = log.cursor;
         this.publish(link, log.append(page.events as RemoteEvent[]));
@@ -776,6 +798,9 @@ export class PhantomWebTransport implements Transport {
         if (log.cursor <= before) throw new Error("Cloud replay made no progress");
       }
       await this.reconcile(link);
+      // Without its events only the snapshot can tell what happened, and an expired task's does.
+      if (gone && link.snapshot?.task?.status !== "expired") throw gone;
+      link.purged = !!gone;
     })().finally(() => {
       link.sync = null;
     });
@@ -790,7 +815,7 @@ export class PhantomWebTransport implements Transport {
     const previous = link.snapshot;
     link.snapshot = snapshot;
     const status = snapshot.task?.status === ARCHIVED ? ARCHIVED : "ready";
-    const events = snapshotEvents(link.session.id, snapshot, previous, caps.features ?? {}, link.log?.failure ?? null);
+    const events = snapshotEvents(link.session.id, snapshot, previous, caps.features ?? {}, link.log?.failure ?? null, this.retention);
     if (link.workspace.status !== status) {
       link.workspace = { ...link.workspace, status, archivedAt: status === ARCHIVED ? Date.now() : null };
       events.unshift({ type: "workspaceStatus", workspaceId: link.workspace.id, status });
@@ -831,6 +856,7 @@ export class PhantomWebTransport implements Transport {
           try {
             await sleep(Math.min(30_000, (this.options.reconnectMs ?? 1000) * 2 ** Math.min(failures, 5)), controller.signal);
             await this.syncOnce(link);
+            if (link.purged) controller.abort();
           } catch {}
           continue;
         }

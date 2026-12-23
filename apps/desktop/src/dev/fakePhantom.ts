@@ -69,7 +69,10 @@ export const FAKE_PULLS = [
   { number: 21, title: "Bump deps \u202Edetaerc yb\u202C", headRef: "patch-1", headSha: "5".repeat(40), baseRef: "main", draft: false, crossRepository: true },
 ];
 
-export function fakePhantom(options: { endpoint?: string; agents?: any[]; features?: Record<string, boolean>; nativeOwner?: boolean; scopes?: string[]; plan?: Record<string, unknown>; listFiles?: string[]; launch?: (body: any) => "bad-commit" | "revision-missing" | "uncertain-then-runs" | "runs-then-stops" | "allocation-expired" | "turn-fails" | "connection-revoked" | "unnamed" | undefined; refs?: boolean; billing?: boolean; session?: { subject: string; email?: string } } = {}) {
+/** What an agent could report with everything in it that must not be shown (the key is made up). */
+export const LEAKY_ERROR = "Internal error: can't read /home/agent/.config/claude/settings.json, connect ECONNREFUSED 127.0.0.1:8790 (http://localhost:8790/v1/messages), key sk-ant-api03-FAKEfake0123456789abcdef";
+
+export function fakePhantom(options: { endpoint?: string; agents?: any[]; features?: Record<string, boolean>; nativeOwner?: boolean; scopes?: string[]; plan?: Record<string, unknown>; listFiles?: string[]; launch?: (body: any) => "bad-commit" | "revision-missing" | "uncertain-then-runs" | "runs-then-stops" | "allocation-expired" | "turn-fails" | "turn-leaks" | "connection-revoked" | "unnamed" | undefined; refs?: boolean; privateAvailable?: boolean; retentionDays?: number | null; billing?: boolean; session?: { subject: string; email?: string } } = {}) {
   /** What the accounts service answers; change it as a payment, a webhook or an outage would. `refuse` answers the next billing calls. */
   const accounts: { plan?: Record<string, unknown>; billing: boolean; refuse?: { status: number; code: string; details?: Record<string, unknown> } } = { plan: options.plan, billing: options.billing === true };
   const refLookups = new Map<number, number>();
@@ -96,7 +99,7 @@ export function fakePhantom(options: { endpoint?: string; agents?: any[]; featur
   ];
   const publicTask = ({ events: _e, ...task }: Task) => task;
   const push = (task: Task, type: string, payload: Record<string, unknown>, turnId: string | null = null) => {
-    const seq = task.events.length + 1;
+    const seq = task.lastSeq + 1;
     task.events.push({ schemaVersion: 1, id: `${task.id}-e${seq}`, taskId: task.id, seq, turnId, ts: now(), type, payload });
     task.lastSeq = seq;
   };
@@ -144,9 +147,9 @@ export function fakePhantom(options: { endpoint?: string; agents?: any[]; featur
         schemaVersion: 1,
         agents,
         repositories,
-        repositoryAccess: { publicRegistration: true, privateRepositories: true, connect: { available: true, origin: BROKER_ORIGIN }, refs: options.refs !== false && (options.nativeOwner ?? true) },
+        repositoryAccess: { publicRegistration: true, privateRepositories: true, connect: options.privateAvailable === false ? { available: false } : { available: true, origin: BROKER_ORIGIN }, refs: options.refs !== false && (options.nativeOwner ?? true) },
         features: { events: true, sse: true, questions: true, permissions: true, steering: true, imageUploads: true, recovery: true, relatedTasks: true, sourceSnapshots: true, publicRepositories: true, privateRepositories: true, repositoryConnections: true, workspaceCommands: true, workspaceReview: true, checkpoints: true, checkpointRestore: true, files: true, gitPublish: true, billing: accounts.billing && options.nativeOwner !== false, ...options.features },
-        limits: { maxWorkspaceResultBytes: 1_000_000 },
+        limits: { maxWorkspaceResultBytes: 1_000_000, ...("retentionDays" in options ? { retentionDays: options.retentionDays } : {}) },
         auth: { mode: "bearer", tenantId: "tenant-1", keyId: "key-1", capabilities: scopes, nativeOwner: options.nativeOwner ?? true },
         ...(accounts.plan ? { plan: accounts.plan } : {}),
       });
@@ -203,6 +206,7 @@ export function fakePhantom(options: { endpoint?: string; agents?: any[]; featur
         // - runs-then-stops: the task ran a turn, then its runner stopped
         // - allocation-expired: the execution allocation ended before the agent ran
         // - turn-fails: the agent's turn failed with the message it reported
+        // - turn-leaks: the same, and the message names a path, a local address and a key
         // - connection-revoked: the task's provider connection was removed (a `status` with a reason)
         // - unnamed: the task is interrupted and nothing says why
         const launch = options.launch?.(body);
@@ -227,6 +231,10 @@ export function fakePhantom(options: { endpoint?: string; agents?: any[]; featur
           push(task, "status", { status: "running" }, "t");
           push(task, "turn_failed", { message: "Internal error: model gpt-cheap is overloaded, try again later" }, "t");
           task.status = "failed";
+        } else if (launch === "turn-leaks") {
+          push(task, "status", { status: "running" }, "t");
+          push(task, "turn_failed", { message: LEAKY_ERROR }, "t");
+          task.status = "failed";
         } else if (launch === "connection-revoked") {
           push(task, "status", { status: "interrupted", reason: "connection_revoked" });
           task.status = "interrupted";
@@ -245,6 +253,7 @@ export function fakePhantom(options: { endpoint?: string; agents?: any[]; featur
     if (!action && method === "GET") return snapshot();
     if (action === "events") {
       const after = Number(url.searchParams.get("after") ?? 0);
+      if ((task.events[0]?.seq ?? task.lastSeq + 1) > after + 1) return error(409, "resync_required", "Event history expired; fetch current snapshot");
       const page = task.events.filter((e) => e.seq > after);
       if (headers.accept?.includes("text/event-stream")) {
         const text = page.map((e) => `id: ${e.seq}\nevent: ${e.type}\ndata: ${JSON.stringify(e)}\n\n`).join("") + ": keepalive\n\n";
@@ -327,6 +336,17 @@ export function fakePhantom(options: { endpoint?: string; agents?: any[]; featur
     if (!repositories.some((r) => r.id === PRIVATE_REPO.id)) repositories.push({ ...PRIVATE_REPO, permissions: consent.permissions });
   };
 
+  /** Retention, as Phantom's retention.ts: the task expires, then (`purge`) its events are deleted. */
+  const expire = (taskId: string, purge = true) => {
+    const task = tasks.get(taskId)! as Task & { purgedAt?: string };
+    if (task.status !== "expired") push(task, "status", { status: "expired", ...(options.retentionDays === null ? {} : { reason: "Retention cleanup pending" }) });
+    task.status = "expired";
+    if (!purge) return;
+    task.events = [];
+    task.purgedAt = now();
+    push(task, "status", { status: "expired", purged: true });
+  };
+
   /** Puts a question (or permission) in front of the user, as the runner would. */
   const ask = (taskId: string, kind: "question" | "permission", requestId: string) => {
     const task = tasks.get(taskId)!;
@@ -339,7 +359,7 @@ export function fakePhantom(options: { endpoint?: string; agents?: any[]; featur
     push(task, kind, { request }, "t");
   };
 
-  return { endpoint, fetch: fetch as typeof globalThis.fetch, accounts, requests, tasks, ask, repositories, approve, consents, branches, pulls };
+  return { endpoint, fetch: fetch as typeof globalThis.fetch, accounts, requests, tasks, ask, expire, repositories, approve, consents, branches, pulls };
 }
 
 /** GitHub stand-in: every ref resolves to `REVISION`. */

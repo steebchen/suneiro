@@ -31,8 +31,8 @@ const vite = (mode) => createServer({ root, mode, logLevel: "silent", appType: "
 const server = await vite("web");
 test.after(() => server.close());
 const mod = (path) => server.ssrLoadModule(path);
-const [{ setTransport }, { PhantomWebTransport }, { WebAuth }, { githubResolver }, support, store, consent, { App }, { CloudTaskFailure }, { SupportDialog }, { setPlatform }, { webPlatform }, fake] = await Promise.all(
-  ["/src/lib/transport.ts", "/src/lib/web/phantomTransport.ts", "/src/lib/web/webAuth.ts", "/src/lib/web/github.ts", "/src/lib/web/support.ts", "/src/lib/store.ts", "/src/lib/web/consentReturn.ts", "/src/App.tsx", "/src/components/CloudTaskFailure.tsx", "/src/components/WebSupport.tsx", "/src/lib/platform.ts", "/src/lib/web/platformWeb.ts", "/src/dev/fakePhantom.ts"].map(mod),
+const [{ setTransport }, { PhantomWebTransport }, { WebAuth }, { githubResolver }, support, store, consent, { App }, { CloudTaskFailure }, { SupportDialog }, { setPlatform }, { webPlatform }, fake, { PrivateRepositoryRow }, { CloudRepositoryAccess }, retention] = await Promise.all(
+  ["/src/lib/transport.ts", "/src/lib/web/phantomTransport.ts", "/src/lib/web/webAuth.ts", "/src/lib/web/github.ts", "/src/lib/web/support.ts", "/src/lib/store.ts", "/src/lib/web/consentReturn.ts", "/src/App.tsx", "/src/components/CloudTaskFailure.tsx", "/src/components/WebSupport.tsx", "/src/lib/platform.ts", "/src/lib/web/platformWeb.ts", "/src/dev/fakePhantom.ts", "/src/components/AddRepoMenu.tsx", "/src/components/CloudRepositoryAccess.tsx", "/src/lib/retention.ts"].map(mod),
 );
 setPlatform(webPlatform);
 const { actions, useStore } = store;
@@ -152,6 +152,7 @@ test("failed cloud tasks show the cause once, with the task ID and a step that f
       ["revision-missing", "source_revision_unavailable", /start commit is not in the repository/],
       ["allocation-expired", "execution_allocation_expired", /allocation has expired/],
       ["turn-fails", "turn_failed", /^The agent stopped with an error: Internal error: model gpt-cheap is overloaded/],
+      ["turn-leaks", "turn_failed", /^The agent stopped with an error: Internal error: can't read \[path\], connect ECONNREFUSED \[address\] \(\[address\]\), key \[key\]$/],
       ["connection-revoked", "connection_revoked", /provider connection this task used was removed/],
       ["runs-then-stops", "runner_lease_expired", /stopped responding/],
       ["unnamed", "interrupted", /gave no further reason/],
@@ -185,15 +186,115 @@ test("failed cloud tasks show the cause once, with the task ID and a step that f
   }
 });
 
-test("private repositories point to the web's own access flow, not to the desktop app", async () => {
-  const reply = (body, status) => githubResolver(async () => Response.json(body, { status }));
-  for (const resolve of [reply({}, 404), reply({ private: true }, 200)]) {
-    await assert.rejects(resolve({ owner: "octo", name: "secret" }, null, null), (e) => {
-      assert.match(e.message, /give access on GitHub in Settings → Cloud/);
-      assert.doesNotMatch(e.message, /desktop app|only public/);
-      return true;
-    });
+/** Loads the app on a cloud that keeps chats for `retentionDays` (left out: it doesn't say), with one task that ran. */
+async function ranTask(options) {
+  const phantom = fake.fakePhantom(options);
+  const t = await tab(phantom);
+  await actions.createWorkspace(fake.FAKE_REPO.id);
+  const { sessionId } = open();
+  await actions.send(sessionId, "Add tests");
+  await until("answered", () => open().view.transcript.items.some((it) => it.kind === "assistant"));
+  return { phantom, t, sessionId, taskId: [...phantom.tasks.keys()].at(-1) };
+}
+
+test("an expired task says what happened to its chat, and promises nothing the cloud doesn't", { timeout: 30_000 }, async () => {
+  const ENDED = "This task reached the end of its storage period. Its chat history was deleted.";
+  for (const [options, expired, purged] of [
+    [{ retentionDays: 7 }, ENDED, ENDED],
+    [{ retentionDays: null }, "This task expired. Its chat is kept until you delete it.", "This task expired. Its chat history was deleted."],
+    // It named the cause, but not how long it keeps chats.
+    [{}, ENDED, ENDED],
+  ]) {
+    const what = JSON.stringify(options);
+    const { phantom, t, sessionId, taskId } = await ranTask(options);
+    try {
+      phantom.expire(taskId, false);
+      await actions.reconnectCloud(sessionId);
+      await until(`${what}: expired`, () => failures().length > 0);
+      assert.deepEqual(failures().map((it) => it.text), [expired], what);
+      phantom.expire(taskId);
+      await until(`${what}: deleted`, () => failures().at(-1)?.text === purged);
+      assert.equal(failures().length, 1, `${what}: one message, the latest`);
+    } finally {
+      t.close();
+    }
+    // Opened later: the messages are gone in the cloud, and the task still explains itself.
+    const later = await tab(phantom);
+    try {
+      actions.selectWorkspace(taskId);
+      await actions.loadHistory(taskId);
+      await actions.reconnectCloud(taskId);
+      assert.deepEqual(useStore.getState().views[taskId].transcript.items.map((it) => it.text), [options.retentionDays === 7 ? ENDED : "This task expired. Its chat history was deleted."], what);
+      assert.equal(useStore.getState().toast, null, `${what}: no raw resync error`);
+      const reads = () => phantom.requests.filter((r) => r.path.includes(`${taskId}/events`)).length;
+      const before = reads();
+      await new Promise((r) => setTimeout(r, 50));
+      assert.equal(reads(), before, "deleted events are not asked for again and again");
+    } finally {
+      later.close();
+    }
   }
+});
+
+test("how long chats are kept is only said when the cloud says it", async () => {
+  const { chatRetention, chatsKept, expiredMessage } = retention;
+  assert.equal(chatRetention({ limits: { retentionDays: 7 } }), 7);
+  assert.equal(chatRetention({ limits: { retentionDays: null } }), null);
+  for (const caps of [null, {}, { limits: {} }, { limits: { retentionDays: "7" } }, { limits: { retentionDays: 0 } }, { limits: { retentionDays: 1.5 } }]) assert.equal(chatRetention(caps), undefined, JSON.stringify(caps));
+  assert.equal(chatsKept(7), "Chats are deleted 7 days after their task was created.");
+  assert.equal(chatsKept(1), "Chats are deleted 1 day after their task was created.");
+  assert.equal(chatsKept(null), "Chats are kept until you delete them.");
+  assert.equal(chatsKept(undefined), "");
+  assert.equal(expiredMessage(undefined, false), "This task expired.");
+
+  const { eventCause } = await mod("/src/lib/taskFailure.ts");
+  const expired = (payload, days) => eventCause({ type: "status", taskId: "t", ts: "2026-12-01T10:00:00Z", payload: { status: "expired", ...payload } }, undefined, days).failure.message;
+  assert.equal(expired({}, 7), "This task reached the end of its storage period. Its chat history was deleted.");
+  assert.equal(expired({}, null), "This task expired. Its chat is kept until you delete it.");
+  assert.equal(expired({}, undefined), "This task expired.");
+  assert.equal(expired({ purged: true }, null), "This task expired. Its chat history was deleted.");
+
+  // A task that can't be resumed keeps its chat for just as long.
+  const stopped = (days) => eventCause({ type: "error", taskId: "t", ts: "2026-12-01T10:00:00Z", payload: { code: "resume_unavailable" } }, undefined, days).failure.message;
+  assert.equal(stopped(undefined), "This task's cloud workspace stopped and can't be resumed.");
+  assert.match(stopped(7), /can't be resumed\. Chats are deleted 7 days after/);
+  assert.match(stopped(null), /can't be resumed\. Chats are kept until you delete them\./);
+});
+
+test("private repositories: the way to give access only where the cloud can connect them", async () => {
+  const text = (html) => html.replaceAll("&#x27;", "'");
+  for (const available of [true, false]) {
+    const phantom = fake.fakePhantom({ privateAvailable: available });
+    const t = await tab(phantom);
+    try {
+      await until("capabilities", () => Object.keys(useStore.getState().cloudFeatures).length > 0);
+      const menu = text(renderToStaticMarkup(createElement(PrivateRepositoryRow, { onClose: () => {} })));
+      const settings = text(renderToStaticMarkup(createElement(CloudRepositoryAccess)));
+      const unavailable = "Private repositories aren't available in Suneiro Cloud yet.";
+      assert.equal(/Give access on GitHub<\/button>/.test(menu), available);
+      assert.equal(/[Gg]ive access/.test(settings), available);
+      assert.equal(menu.includes(unavailable), !available);
+      assert.equal(settings.includes(unavailable), !available);
+
+      // The same in the answer to a repository GitHub doesn't show, with the transport's own lookup.
+      for (const github of [() => Response.json({}, { status: 404 }), () => Response.json({ private: true })]) {
+        const auth = new WebAuth({ endpoint: phantom.endpoint, redirectUri: "https://app.test/", fetch: phantom.fetch });
+        const real = new PhantomWebTransport({ endpoint: phantom.endpoint, auth, fetch: async (input, init) => (String(input).startsWith("https://api.github.com/") ? github() : phantom.fetch(input, init)) });
+        await real.invoke("cloud_connect_key", { apiKey: fake.FAKE_KEY });
+        await assert.rejects(real.invoke("create_cloud_workspace", { repoId: fake.FAKE_REPO.id, branch: null, pr: null }), (e) => {
+          assert.equal(/give access on GitHub in Settings → Cloud/.test(e.message), available, e.message);
+          assert.equal(e.message.includes(unavailable), !available, e.message);
+          assert.doesNotMatch(e.message, /desktop app|only public/);
+          return true;
+        });
+        real.close();
+      }
+    } finally {
+      t.close();
+    }
+  }
+  useStore.setState({ cloudFeatures: {} });
+  assert.equal(renderToStaticMarkup(createElement(PrivateRepositoryRow, { onClose: () => {} })), "", "nothing is claimed before the cloud answered");
 });
 
 /** The user writes a task, goes to Settings and opens GitHub to give access to a private repository. */
@@ -264,6 +365,25 @@ test("a tab the browser discarded meanwhile comes back with the draft, and only 
   other.close();
   assert.ok(!useStore.getState().workspaces.some((w) => w.id === "x"));
   assert.equal(sessionStorage.getItem("suneiro.web.drafts"), null);
+});
+
+test("signing out while GitHub is open leaves no unsent text behind", async () => {
+  const phantom = fake.fakePhantom();
+  const t = await tab(phantom, sessionStorage);
+  try {
+    await openGitHub(phantom);
+    assert.match(JSON.stringify([...sessionStorage.map]), /Use the secret API client/);
+    await t.invoke("cloud_sign_out");
+    assert.deepEqual([...sessionStorage.map], []);
+    assert.doesNotMatch(JSON.stringify(useStore.getState().drafts), /secret/);
+    assert.equal(listeners.get("focus")?.size ?? 0, 0, "it no longer waits for GitHub");
+    // Nothing writes it back when the tab is looked at again.
+    await consent.checkConsentReturn();
+    assert.deepEqual([...sessionStorage.map], []);
+  } finally {
+    consent.stop();
+    t.close();
+  }
 });
 
 test("narrow screens: the web sidebar is a drawer behind a menu button; the desktop's is unchanged", async () => {
