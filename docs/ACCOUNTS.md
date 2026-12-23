@@ -24,6 +24,7 @@ Added accounts start without `ANTHROPIC_API_KEY` and the other credentials that 
 - **Money:** fallback only goes to subscription logins the user added, in their order. When Claude Code reports that a chat now draws on paid usage credits, that account counts as out and the next message goes to the next account. Without another account, Claude Code behaves as the user set it up at Anthropic.
 - **What the user sees:** a line in the conversation names both accounts, the limit and its reset time, and the composer shows the chat's account.
 - **What a switch costs:** background commands of the old process stop, and the new account reads the conversation without a prompt cache.
+- **Model:** the chat keeps its model and effort. If the next account's plan does not offer that model, the chat runs on that account's default and the composer shows it. Going back to the higher account does not restore the earlier choice.
 
 ## Where the numbers come from
 
