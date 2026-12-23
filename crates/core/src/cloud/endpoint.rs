@@ -9,8 +9,10 @@ use anyhow::Result;
 /// (`SUNEIRO_CLOUD_ENDPOINT` at build time, or Advanced connection settings).
 pub const STAGING_CLOUD_ENDPOINT: &str = "https://cloud.suneiro.com";
 
-/// Shown once to people who used the staging deployment, until they sign in.
-const MOVED: &str = "Suneiro Cloud moved to new accounts, so you were signed out. Create an account to use it again. Earlier Cloud chats are no longer listed; agents and chats on your Mac are unchanged.";
+/// Shown to everybody who used an account on staging, until they sign in. Some were
+/// signed out before the move, or have a production account that staging refused:
+/// the text has to be true for them too.
+const MOVED: &str = "Suneiro Cloud has moved, and accounts from the earlier version don't work here. Sign in with your app.suneiro.com account, or create one. Earlier Cloud chats are no longer listed; agents and chats on your Mac are unchanged.";
 
 /// Leaves staging once per install: a saved staging endpoint goes back to the
 /// default and the staging session is removed from the credential store. Nothing
@@ -37,6 +39,10 @@ pub(super) fn leave_staging(store: &Store, vault: &dyn TokenVault) -> Result<()>
         let is_staging = |key: &str| -> Result<bool> {
             Ok(store.setting(key)?.as_deref() == Some(namespace.as_str()))
         };
+        // Sign-in, sign-up and a developer key write this marker before the answer is
+        // known, and signing out empties it. Without it, no account was tried here,
+        // except on the older builds below.
+        let tried_account = store.setting("cloud_auth_namespace")?.is_some();
         let mut signed_in = is_staging("cloud_auth_namespace")?;
         // Older builds loaded a saved endpoint's credential without this marker.
         if !signed_in && saved.is_some() && !is_staging("cloud_config_discovered")? {
@@ -48,7 +54,7 @@ pub(super) fn leave_staging(store: &Store, vault: &dyn TokenVault) -> Result<()>
                 "Could not remove the previous Suneiro Cloud session from the credential store"
             );
         }
-        notify = signed_in || !store.cloud_links()?.is_empty();
+        notify = tried_account || signed_in || !store.cloud_links()?.is_empty();
     }
     store.cloud_left_staging(on_staging, notify, DEFAULT_CLOUD_ENDPOINT)
 }

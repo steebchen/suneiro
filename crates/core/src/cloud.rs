@@ -67,7 +67,7 @@ pub struct CloudAccount {
     pub endpoint: String,
     pub subject: Option<String>,
     pub error: Option<String>,
-    /// Why a person who used the previous deployment has to sign in again.
+    /// Tells a person who used an account on the previous deployment that accounts moved.
     pub notice: Option<String>,
 }
 

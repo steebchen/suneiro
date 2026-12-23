@@ -523,7 +523,7 @@ function StatusDot({ activity, setup }: { activity: ReturnType<typeof workspaceA
         }[activity];
   return <span className={clsx("h-2 w-2 shrink-0 rounded-full", cls)} />;
 }
-/** Why someone who used the previous cloud deployment is signed out; stays until dismissed or signed in. */
+/** Tells someone who used an account on the previous cloud deployment that accounts moved; stays until dismissed or signed in. */
 export function CloudMovedNote() {
   const key = "suneiro.cloudMovedDismissed";
   const notice = useStore((s) => s.cloudAccount?.notice);
