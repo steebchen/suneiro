@@ -12,6 +12,7 @@ use tauri::{Emitter, Manager, RunEvent, State};
 
 
 mod accounts;
+mod chrome;
 mod supervision;
 
 mod delegation;
@@ -615,6 +616,8 @@ pub fn run() {
             let sink_bus = bus.clone();
             let core = Core::new(&data_dir, Arc::new(move |e| sink_bus.queue.lock().push(e)))?;
             core.set_delegation_executable(&std::env::current_exe()?)?;
+            #[cfg(unix)]
+            core.set_chrome_executable(&std::env::current_exe()?, suneiro_core::computer_use::bridge::chrome_hosts_folder())?;
             let poller = core.clone();
             tauri::async_runtime::spawn(async move {
                 poller.start_pr_poller();
@@ -658,6 +661,8 @@ pub fn run() {
             cloud::create_cloud_workspace,
 
 
+            chrome::chrome_info,
+            chrome::set_chrome,
             accounts::accounts,
             accounts::session_accounts,
             accounts::refresh_accounts,

@@ -1,4 +1,4 @@
-# Deterministic checks for the developer-only computer-use MVP (docs/COMPUTER_USE.md).
+# Deterministic checks for Chrome in a chat (docs/COMPUTER_USE.md).
 # No real browser, Accessibility grant or model call is needed.
 name: Computer use
 
@@ -8,6 +8,7 @@ on:
       - "crates/core/src/computer_use**"
       - "crates/core/src/bin/suneiro-computer.rs"
       - "crates/core/tests/computer_use.rs"
+      - "crates/core/tests/chrome_agent.mjs"
       - "extensions/chrome/**"
       - "native/computer-use/**"
       - ".github/workflows/computer-use.yml"
@@ -17,6 +18,7 @@ on:
       - "crates/core/src/computer_use**"
       - "crates/core/src/bin/suneiro-computer.rs"
       - "crates/core/tests/computer_use.rs"
+      - "crates/core/tests/chrome_agent.mjs"
       - "extensions/chrome/**"
       - "native/computer-use/**"
       - ".github/workflows/computer-use.yml"
@@ -50,6 +52,8 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: cargo test -p suneiro-core --lib computer_use
       - run: cargo test -p suneiro-core --test computer_use
+      # Development only; the app is never built with it.
+      - run: cargo check -p suneiro-core --all-targets --features native-helper
 
   swift:
     runs-on: macos-latest

@@ -42,11 +42,15 @@ async function fixture(t, { saved } = {}) {
   const calls = [];
   const targets = [];
   let disconnected = false;
+  let gone = false;
   let connects = 0;
   const native = {
     onMessage: event(),
     onDisconnect: event(),
-    postMessage(value) { posted.push(value); waiters.shift()?.(value); },
+    postMessage(value) {
+      if (gone) throw new Error('Attempting to use a disconnected port object');
+      posted.push(value); waiters.shift()?.(value);
+    },
     disconnect() { disconnected = true; },
   };
   const popupEvent = event();
@@ -83,6 +87,8 @@ async function fixture(t, { saved } = {}) {
   t.after(() => popup('stop'));
   return {
     chrome, tab, page, session, calls, targets, posted, native, popup, tick,
+    /** The other end closes the port, as when the app stops sharing. */
+    close: () => { gone = true; native.onDisconnect.fire(); },
     send: message => new Promise(resolve => { waiters.push(resolve); native.onMessage.fire(message); }),
     status: async () => (await popup('status')).result,
     actions: () => calls.filter(method => method === 'act').length,
@@ -93,7 +99,7 @@ async function fixture(t, { saved } = {}) {
 async function shared(t, options) {
   const f = await fixture(t, options);
   assert.equal((await f.popup('start', { tabId: 1 })).result.origin, ORIGIN);
-  f.native.onMessage.fire({ event: 'ready', socket: '/tmp/sncu-501/chrome.sock' });
+  f.native.onMessage.fire({ event: 'ready', chat: 'Fix the counter' });
   assert.equal((await f.send({ method: 'observe', params: {} })).result.snapshot, 's');
   return f;
 }
@@ -111,7 +117,7 @@ test('mutation is not dispatched before exact, once-only popup approval', async 
   const { reply, pending } = await awaitingApproval(f);
   assert.equal(f.actions(), 0);
   const status = await f.status();
-  assert.deepEqual([status.agent, status.socket], ['connected', '/tmp/sncu-501/chrome.sock']);
+  assert.deepEqual([status.agent, status.chat], ['connected', 'Fix the counter']);
   // The preview keeps page-provided text apart and shows where a submit button sends the form.
   assert.deepEqual(pending.preview, { action: 'click', origin: ORIGIN, element: { tag: 'button', type: 'submit', text: 'Fixture button', ariaLabel: 'Fixture', form: { action: ORIGIN + '/pay', method: 'post', target: '', submits: true } } });
   for (const id of [undefined, 'wrong-nonce', { id: pending.id }]) assert.match((await f.popup('approve', { id })).error, /expired/);
@@ -166,6 +172,15 @@ test('the approval opens by itself under the toolbar button', async t => {
   f.tick(1200);
   await settle();
 });
+test('the app hears which site is shared, and can refuse it', async t => {
+  const f = await fixture(t);
+  await f.popup('start', { tabId: 1 });
+  assert.deepEqual(f.posted, [{ hello: { origin: ORIGIN } }]);
+  f.native.onMessage.fire({ event: 'refused', reason: 'Open Suneiro and turn on Chrome in a chat first.' });
+  const status = await f.status();
+  assert.deepEqual([status.origin, status.notice], [undefined, 'Open Suneiro and turn on Chrome in a chat first.']);
+  assert.equal(f.disconnected(), true);
+});
 test('with Chrome in the background the approval gets its own window, which closes with it', async t => {
   const f = await shared(t);
   const opened = [], removed = [];
@@ -207,7 +222,7 @@ test('browser capabilities distinguish supported actions from consent policy', a
   const permissions = (await f.send({ method: 'permissions', params: {} })).result;
   assert.deepEqual(permissions.actions, ['click', 'fill', 'select', 'press', 'scroll']);
   assert.equal(permissions.screenshots, false);
-  assert.match(permissions.approval, /human approval.*45s/);
+  assert.match(permissions.approval, /approves every action.*45s/);
 });
 test('approval expires after 45s without executing; the share stays', async t => {
   const f = await shared(t);
@@ -232,13 +247,23 @@ test('an approval that arrives after the agent has given up executes nothing', a
   } finally { Date.now = now; }
   assert.equal(f.actions(), 0);
 });
-test('denial replies non-recoverably and stops', async t => {
+test('the app going away during an approval revokes the tab and the waiting action', async t => {
+  const f = await shared(t);
+  const { pending } = await awaitingApproval(f);
+  f.close();
+  const status = await f.status();
+  assert.deepEqual([status.origin, status.pending], [undefined, null]);
+  assert.match((await f.popup('approve', { id: pending.id })).error, /expired/);
+  assert.equal(f.actions(), 0);
+});
+test('a declined action does not run; the tab stays shared', async t => {
   const f = await shared(t);
   const { reply, pending } = await awaitingApproval(f);
   await f.popup('deny', { id: pending.id });
-  assert.deepEqual(await reply, { error: 'User declined; no action executed', recoverable: false });
+  assert.deepEqual(await reply, { error: 'The user declined this action and nothing was executed. Do not try it again unless they ask', recoverable: true });
   assert.equal(f.actions(), 0);
-  assert.equal(f.disconnected(), true);
+  assert.equal(f.disconnected(), false);
+  assert.match((await f.popup('approve', { id: pending.id })).error, /expired/);
 });
 test('native stop method acknowledges, then disconnects', async t => {
   const f = await shared(t);

@@ -120,6 +120,26 @@ impl Agents {
     pub fn attach_core(&self, core: std::sync::Weak<crate::Core>) {
         *self.core.lock() = Some(core);
     }
+    #[cfg(unix)]
+    fn chrome(&self) -> Option<Arc<crate::computer_use::bridge::Chrome>> {
+        Some(self.core.lock().as_ref()?.upgrade()?.chrome.clone())
+    }
+    /// The chat's Chrome switch was turned on after its agent started, and agents
+    /// take tools only at startup: stop it, so the next connect brings them along.
+    #[cfg(unix)]
+    async fn restart_for_chrome(&self, s: &LiveSession, unused: bool) -> Result<()> {
+        if !self.chrome().is_some_and(|chrome| chrome.needs_restart(&s.id)) {
+            return Ok(());
+        }
+        crate::accounts::disconnect(&s.transport, &s.conn).await;
+        // Agents don't save a conversation without messages, so there is none to resume.
+        if unused {
+            let session = self.store.session(&s.id)?;
+            *s.acp_session_id.lock() = None;
+            *s.initial.lock() = Some((session.model, session.effort));
+        }
+        Ok(())
+    }
     fn delegation_servers(&self, session: &str) -> Value {
         if self.is_reviewer(session) {
             return json!([]);
@@ -131,10 +151,9 @@ impl Agents {
         if is_root(session) {
             return servers;
         }
-        if let Some(config) = crate::computer_use::mcp_config(session, crate::env::computer_grant()) {
-            if let Some(servers) = servers.as_array_mut() {
-                servers.push(config);
-            }
+        #[cfg(unix)]
+        if let (Some(config), Some(servers)) = (self.chrome().and_then(|chrome| chrome.mcp_config(session)), servers.as_array_mut()) {
+            servers.push(config);
         }
         servers
     }
@@ -866,6 +885,8 @@ impl Agents {
             bail!("agent is still working");
         }
         s.cancelled.store(false, Ordering::SeqCst);
+        #[cfg(unix)]
+        let unused = !self.store.events(&s.id)?.iter().any(|event| event["type"] == "userMessage");
         if !s.titled.load(Ordering::SeqCst) && !text.trim().is_empty() {
             self.auto_title(&s, &text);
         }
@@ -880,6 +901,8 @@ impl Agents {
                 if crate::accounts::should_move(&this.core, &s.id, &s.agent.id) {
                     crate::accounts::disconnect(&s.transport, &s.conn).await;
                 }
+                #[cfg(unix)]
+                this.restart_for_chrome(&s, unused).await?;
                 let conn = this.connect(&s).await?;
                 this.checkpoint(&s).await;
                 let acp_id = s.acp_session_id.lock().clone().unwrap_or_default();
@@ -1049,6 +1072,10 @@ impl Agents {
     }
 
     pub async fn cancel(&self, session_id: &str) -> Result<()> {
+        #[cfg(unix)]
+        if let Some(chrome) = self.chrome() {
+            chrome.withdraw(session_id);
+        }
         let s = self.get(session_id)?;
         let connecting = s.conn.try_lock().is_err();
         if !connecting && !s.running.load(Ordering::SeqCst) {
@@ -1172,6 +1199,7 @@ impl Agents {
             if let Some(bridge) = core.delegation.bridge.lock().as_ref() {
                 bridge.revoke(session_id);
             }
+            core.chrome.turn_off(Some(session_id));
         }
         if let Some(s) = self.sessions.lock().remove(session_id) {
             s.closed.store(true, Ordering::SeqCst);

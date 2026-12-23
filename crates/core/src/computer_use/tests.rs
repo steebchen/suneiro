@@ -1,80 +1,12 @@
 use super::*;
 use tokio::{io::DuplexStream, task::JoinHandle};
 
-fn grant(pairs: &[(&str, &str)]) -> HashMap<String, String> {
-    pairs
-        .iter()
-        .map(|(k, v)| (format!("SUNEIRO_COMPUTER_{k}"), v.to_string()))
-        .collect()
-}
-#[test]
-fn registration_is_opt_in_and_bound_to_one_chat() {
-    let mut vars = grant(&[
-        ("BINARY", "/opt/suneiro-computer"),
-        ("SOCKET", "/private/c.sock"),
-    ]);
-    assert!(mcp_config("chat", &vars).is_none());
-    vars.insert("SUNEIRO_COMPUTER_SESSION".into(), "chat".into());
-    assert_eq!(
-        mcp_config("chat", &vars).unwrap(),
-        json!({"name":"suneiro-computer","command":"/opt/suneiro-computer","args":["--chrome-socket","/private/c.sock"],"env":[]})
-    );
-    assert!(mcp_config("another-chat", &vars).is_none());
-    // The socket wins over a native helper.
-    vars.insert("SUNEIRO_COMPUTER_HELPER".into(), "/opt/helper".into());
-    vars.insert("SUNEIRO_COMPUTER_APP".into(), "com.example".into());
-    assert_eq!(
-        mcp_config("chat", &vars).unwrap()["args"][0],
-        "--chrome-socket"
-    );
-    vars.insert("SUNEIRO_COMPUTER_SOCKET".into(), "relative.sock".into());
-    assert!(mcp_config("chat", &vars).is_none());
-    vars.insert("SUNEIRO_COMPUTER_BINARY".into(), "relative".into());
-    vars.remove("SUNEIRO_COMPUTER_SOCKET");
-    assert!(mcp_config("chat", &vars).is_none());
-    // An empty session never matches, not even an empty session id.
-    assert!(mcp_config("", &grant(&[("SESSION", ""), ("BINARY", "/b")])).is_none());
-}
-#[test]
-fn registration_native_helper_branch_and_desktop_fallback() {
-    let base = [("SESSION", "chat"), ("BINARY", "/b")];
-    let native = |extra: &[(&str, &str)]| {
-        let mut pairs = base.to_vec();
-        pairs.extend_from_slice(extra);
-        mcp_config("chat", &grant(&pairs))
-    };
-    assert_eq!(
-        native(&[("HELPER", "/opt/helper"), ("APP", "com.example")]).unwrap()["args"],
-        json!(["--native-helper", "/opt/helper", "--app", "com.example"])
-    );
-    assert!(native(&[("HELPER", "helper"), ("APP", "com.example")]).is_none());
-    assert!(native(&[("HELPER", "/opt/helper"), ("APP", "")]).is_none());
-    assert!(native(&[("HELPER", "/opt/helper")]).is_none());
-    // Without a binary the running (desktop) executable serves MCP behind a flag,
-    // and Chrome mode defaults to the stable rendezvous socket.
-    let config = mcp_config(
-        "chat",
-        &grant(&[("SESSION", "chat"), ("RUNTIME_DIR", "/r")]),
-    )
-    .unwrap();
-    let exe = std::env::current_exe().unwrap();
-    assert_eq!(config["command"], exe.to_str().unwrap());
-    let uid = unsafe { libc::geteuid() };
-    assert_eq!(
-        config["args"],
-        json!([
-            MCP_FLAG,
-            "--chrome-socket",
-            format!("/r/sncu-{uid}/chrome.sock")
-        ])
-    );
-}
 #[test]
 fn cli_args_recognize_desktop_flag_and_chrome_launch() {
     let args = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
     assert_eq!(
-        cli_args(&args(&[MCP_FLAG, "--chrome"])),
-        Some(args(&["--chrome"]))
+        cli_args(&args(&[MCP_FLAG, "--extra"])),
+        Some(args(&["--extra"]))
     );
     let chrome = args(&["chrome-extension://abc/", "--parent-window=0"]);
     assert_eq!(cli_args(&chrome), Some(chrome.clone()));
@@ -111,10 +43,12 @@ fn fake_driver() -> (Driver, DuplexStream) {
     let (read, write) = tokio::io::split(client);
     let connection = Connection {
         read: BufReader::new(Box::new(read)),
+        buf: Vec::new(),
         write: Box::new(write),
+        waiting: false,
         child: None,
-        #[cfg(unix)]
-        lease: None,
+        #[cfg(feature = "native-helper")]
+        _lease: None,
     };
     let driver = Driver {
         target: None,
@@ -144,7 +78,7 @@ fn backend(server: DuplexStream, replies: Vec<Value>) -> JoinHandle<Vec<Value>> 
 async fn assert_stopped(driver: &mut Driver) {
     assert!(driver.stopped && driver.connection.is_none());
     let error = driver.call("observe", json!({})).await.unwrap_err();
-    assert!(error.to_string().contains("stopped"), "{error:#}");
+    assert!(error.to_string().contains("no access"), "{error:#}");
 }
 #[tokio::test]
 async fn driver_failure_stops_without_replay() {
@@ -341,7 +275,7 @@ async fn mcp_json_rpc_surface() {
     assert_eq!(rows[10]["result"]["isError"], true);
     assert_eq!(rows[11]["result"]["isError"], false);
     assert_eq!(rows[12]["result"]["isError"], true);
-    assert!(text(&rows[12]).contains("stopped"));
+    assert!(text(&rows[12]).contains("no access"));
     assert_eq!(rows[13]["result"], json!({}));
     let seen = fake.await.unwrap();
     let methods: Vec<&str> = seen.iter().map(|r| r["method"].as_str().unwrap()).collect();
@@ -386,9 +320,18 @@ fn silent_backend(server: DuplexStream) -> (tokio::sync::oneshot::Receiver<Value
     (seen_rx, fake)
 }
 #[tokio::test]
-async fn cancellation_closes_driver_and_never_replies() {
+async fn cancellation_withdraws_the_call_and_never_replies() {
     let (driver, server) = fake_driver();
-    let (seen_rx, fake) = silent_backend(server);
+    let (seen_tx, seen_rx) = tokio::sync::oneshot::channel();
+    // Like the app: the waiting call is answered once "cancel" arrives, not before.
+    let fake = tokio::spawn(async move {
+        let mut read = BufReader::new(server);
+        seen_tx.send(read_line(&mut read).await.unwrap().unwrap()).unwrap();
+        assert_eq!(read_line(&mut read).await.unwrap().unwrap()["method"], "cancel");
+        write_line(read.get_mut(), &json!({"error":"Cancelled","recoverable":true})).await.unwrap();
+        assert_eq!(read_line(&mut read).await.unwrap().unwrap()["method"], "act");
+        write_line(read.get_mut(), &json!({"result":"second"})).await.unwrap();
+    });
     let (mut stdin, mut stdout, task) = serve_live(driver);
     let click = json!({"action":"click","snapshot":"s","element":"1"});
     write_line(&mut stdin, &call(7, "suneiro_computer_act", click.clone()))
@@ -414,13 +357,13 @@ async fn cancellation_closes_driver_and_never_replies() {
     )
     .await
     .unwrap();
-    fake.await.unwrap();
     write_line(&mut stdin, &call(10, "suneiro_computer_act", click))
         .await
         .unwrap();
     let after = next_row(&mut stdout).await.unwrap();
     assert_eq!(after["id"], 10, "no reply for the cancelled id");
-    assert!(text(&after).contains("stopped"));
+    assert!(text(&after).contains("second"), "the late answer is not mistaken for the next one");
+    fake.await.unwrap();
     drop(stdin);
     task.await.unwrap();
     assert!(next_row(&mut stdout).await.is_none());
@@ -438,37 +381,4 @@ async fn client_disconnect_during_a_call_closes_driver() {
     task.await.unwrap();
     assert!(next_row(&mut stdout).await.is_none(), "no reply after EOF");
     fake.await.unwrap();
-}
-#[cfg(unix)]
-#[tokio::test]
-async fn chrome_connects_lazily_and_reconnects_only_to_a_new_share() {
-    use std::os::unix::fs::PermissionsExt;
-    let dir = tempfile::tempdir().unwrap();
-    std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
-    let socket = dir.path().join("chrome.sock");
-    let mut driver = Driver::new(Target::Chrome(socket.clone()));
-    let error = driver.call("observe", json!({})).await.unwrap_err();
-    assert!(error.to_string().contains("share a tab"), "{error:#}");
-    let share = |reply: Value| {
-        let listener = tokio::net::UnixListener::bind(&socket).unwrap();
-        std::fs::set_permissions(&socket, std::fs::Permissions::from_mode(0o600)).unwrap();
-        let path = socket.clone();
-        tokio::spawn(async move {
-            let (stream, _) = listener.accept().await.unwrap();
-            std::fs::remove_file(path).unwrap(); // one controller per share
-            let mut read = BufReader::new(stream);
-            assert!(read_line(&mut read).await.unwrap().is_some());
-            write_line(read.get_mut(), &reply).await.unwrap();
-            assert!(read_line(&mut read).await.unwrap().is_none());
-        })
-    };
-    let first = share(json!({"error":"user declined","recoverable":false}));
-    assert!(driver.call("act", json!({})).await.is_err());
-    first.await.unwrap();
-    let error = driver.call("observe", json!({})).await.unwrap_err();
-    assert!(error.to_string().contains("share again"), "{error:#}");
-    let second = share(json!({"result":{"stopped":true}}));
-    driver.call("stop", json!({})).await.unwrap();
-    second.await.unwrap();
-    assert!(driver.stopped);
 }
