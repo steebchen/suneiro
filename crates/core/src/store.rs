@@ -551,6 +551,10 @@ fn migrate(conn: &Connection) -> Result<()> {
     add_column("sessions", "effort", "TEXT")?;
     add_column("sessions", "parent_session_id", "TEXT REFERENCES sessions(id) ON DELETE SET NULL")?;
     conn.execute_batch("CREATE INDEX IF NOT EXISTS sessions_parent ON sessions(parent_session_id);")?;
+    // Only in data folders that the first, unreleased build of Root created.
+    if conn.prepare("SELECT 1 FROM pragma_table_info('root_counters') WHERE name = 'replies'")?.exists([])? {
+        conn.execute_batch("ALTER TABLE root_counters DROP COLUMN replies;")?;
+    }
     // 0 for repos added before ordering existed, which keeps them sorted by name.
     add_column("repos", "position", "INTEGER NOT NULL DEFAULT 0")?;
     // Workspaces imported from another tool (e.g. Conductor), keyed by the
