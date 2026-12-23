@@ -153,6 +153,43 @@ test("the mode says Auto only when the agent works without asking", () =>
     await act(async () => void win.dispatchEvent(new win.KeyboardEvent("keydown", { key: "k", metaKey: true, bubbles: true })));
   }));
 
+test("a switch to Plan that didn't happen isn't shown", () =>
+  run({}, async (p) => {
+    const id = await p.start("Edit the readme", { family: "codex" });
+    p.configure(id, mode("read-only"));
+    // As the real stream: it stays open, so nothing else reads the task again meanwhile.
+    const open = async (url, init) => {
+      if (!String(init?.headers?.Accept).includes("event-stream")) return p.fetch(url, init);
+      let sent = Number(new URL(url).searchParams.get("after"));
+      let timer;
+      const body = new ReadableStream({
+        start(c) {
+          timer = setInterval(() => {
+            for (const e of p.tasks.get(id).events.filter((e) => e.seq > sent)) c.enqueue(new TextEncoder().encode(`data: ${JSON.stringify(e)}\n\n`));
+            sent = p.tasks.get(id).lastSeq;
+          }, 2);
+          init.signal.addEventListener("abort", () => (clearInterval(timer), c.error(new Error("aborted"))));
+        },
+      });
+      return new Response(body, { headers: { "Content-Type": "text/event-stream" } });
+    };
+    await app.open(p.endpoint, open);
+    await app.openChat("Edit the readme");
+    const label = () => [...doc.querySelectorAll("main button")].find((b) => /⇧⇥/.test(b.textContent));
+    p.controls.refuse = true;
+    await click(label());
+    await until("refused", () => s().toast !== null);
+    assert.match(text(label()), /^May ask/);
+    p.controls.refuse = false;
+    p.controls.reject = true;
+    await click(label());
+    await until("rejected", () => /^May ask/.test(text(label())) && p.tasks.get(id).events.at(-1).payload.rejected);
+    p.controls.reject = false;
+    await click(label());
+    await app.settle(30);
+    assert.match(text(label()), /^Plan/);
+  }));
+
 test("without a plan no message can be sent in a chat that already ran, and again once there is one", () =>
   run({ billing: true }, async (p) => {
     await p.start("Greet by name");
@@ -181,6 +218,7 @@ test("without a plan no message can be sent in a chat that already ran, and agai
 test("a chat names the default branch the repository really has, or none", () =>
   run({}, async (p) => {
     p.github.defaultBranch = "trunk";
+    p.github.down = ["octo/down"];
     p.repositories.push(fake.PRIVATE_REPO, { ...fake.FAKE_REPO, id: "github_43", label: "octo/down", url: "https://github.com/octo/down" });
     await p.start("Public");
     await p.start("Second");
@@ -197,7 +235,6 @@ test("a chat names the default branch the repository really has, or none", () =>
     await app.openChat("Second");
     assert.match(header(), /→ trunk/);
     assert.equal(p.github.asked.filter((path) => path === "/repos/octo/hello").length, 1);
-    p.github.down = true;
     await app.openChat("Unreachable");
     await until("asked", () => p.github.asked.includes("/repos/octo/down"));
     await app.settle(20);

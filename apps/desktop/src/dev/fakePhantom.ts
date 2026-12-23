@@ -100,8 +100,10 @@ export function fakePhantom(options: { legacy?: boolean; /** Reads without the r
   const capacity: { full: boolean; refuse?: { status: number; code: string; message: string; details?: Record<string, unknown> } } = { full: false };
   /** `refuse`: too many repositories added or connections changed. */
   const changes: { refuse?: { retryAfterSeconds?: unknown } } = {};
-  /** What GitHub says about every repository, publicly and to the cloud's own lookup. `down`: it answers with an error. */
-  const github: { defaultBranch: string; down: boolean; asked: string[] } = { defaultBranch: "main", down: false, asked: [] };
+  /** What GitHub says about every repository, publicly and to the cloud's own lookup. `down`: the repositories it answers an error for. */
+  const github: { defaultBranch: string; down: string[]; asked: string[] } = { defaultBranch: "main", down: [], asked: [] };
+  /** A change of the agent's controls is refused at once, or accepted and then rejected by the agent. */
+  const controls = { refuse: false, reject: false };
   /** `gone`: the saved diffs are listed, but not stored any more. */
   const saved = { gone: false };
   const DAY = 86_400_000;
@@ -222,7 +224,7 @@ export function fakePhantom(options: { legacy?: boolean; /** Reads without the r
     const asked = `${path} ${String(init.body)}`;
     if (url.origin === "https://api.github.com") {
       github.asked.push(url.pathname);
-      return github.down ? json({ message: "Server Error" }, 500) : /^\/repos\/[^/]+\/[^/]+$/.test(url.pathname) ? json({ private: false, default_branch: github.defaultBranch }) : json({ message: "Not Found" }, 404);
+      return github.down.some((name) => url.pathname === `/repos/${name}`) ? json({ message: "Server Error" }, 500) : /^\/repos\/[^/]+\/[^/]+$/.test(url.pathname) ? json({ private: false, default_branch: github.defaultBranch }) : json({ message: "Not Found" }, 404);
     }
     requests.push({ method, path, headers, body });
     if (!url.href.startsWith(endpoint)) return error(404, "not_found", "unknown host");
@@ -476,6 +478,14 @@ export function fakePhantom(options: { legacy?: boolean; /** Reads without the r
       push(task, "status", { status: task.status });
       return json({ task: publicTask(task), commandId: uuid() });
     }
+    if (action === "config" && method === "PATCH" && controls.refuse) return error(409, "turn_active", "Configure only at safe idle boundary");
+    if (action === "config" && method === "PATCH" && controls.reject) {
+      push(task, "error", { code: "config_rejected", message: "Unsupported control" });
+      push(task, "config", { rejected: true, message: "Unsupported control", configOptions: task.configOptions });
+    } else if (action === "config" && method === "PATCH") {
+      task.agent = { ...task.agent, ...body };
+      push(task, "config", { ...body, configOptions: task.configOptions });
+    }
     if (action === "config" && method === "PATCH") return json({ task: publicTask(task), commandId: uuid() });
     if (action === "workspace" && method === "POST") {
       if (task.sandboxDeleted) return error(410, "workspace_unavailable", "Workspace filesystem is no longer available");
@@ -578,7 +588,7 @@ export function fakePhantom(options: { legacy?: boolean; /** Reads without the r
     push(task, kind, { request }, "t");
   };
 
-  return { endpoint, changes, github, saved, say, configure, network, capacity, archive, endSandbox, saveChanges, deletion, fetch: fetch as typeof globalThis.fetch, accounts, requests, tasks, ask, expire, repositories, approve, consents, branches, pulls };
+  return { endpoint, changes, controls, github, saved, say, configure, network, capacity, archive, endSandbox, saveChanges, deletion, fetch: fetch as typeof globalThis.fetch, accounts, requests, tasks, ask, expire, repositories, approve, consents, branches, pulls };
 }
 
 /** GitHub stand-in: every ref resolves to `REVISION`. */
