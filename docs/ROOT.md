@@ -13,10 +13,12 @@ Root runs on Claude Code with the user's own login, in `<data dir>/root`. The se
 | Tool | |
 | --- | --- |
 | `list_projects`, `list_chats`, `read_chat`, `search_chats` | Read local and Cloud chats: state, what each is doing, last message, open questions |
-| `start_chat`, `message_chat`, `stop_chat`, `answer_question` | Act; checked first |
+| `start_chat`, `message_chat`, `stop_chat`, `clear_chats`, `answer_question` | Act; checked first |
 | `follow_chat` | Get notes about a chat |
 
-There is no tool to approve a permission request, push, merge, deploy, archive or delete. Ordinary chats have `suneiro_note_root {kind, text}`.
+`clear_chats` archives up to 20 chats at once, local or Cloud: the workspace leaves the list with all its chats, and its branch and history stay. On this Mac uncommitted work is stashed and a restore from Home brings it back. A Cloud task often can't be restored once its run has ended, so clearing one always asks and the card says so. A chat that runs or waits is refused, also when it started after the card was made. The card lists every chat of each workspace; if another one was opened there before the click, that workspace is left alone.
+
+There is no tool to approve a permission request, push, merge, deploy or delete. Ordinary chats have `suneiro_note_root {kind, text}`.
 
 ## Messages
 
@@ -27,11 +29,12 @@ There is no tool to approve a permission request, push, merge, deploy, archive o
 
 The host decides, not the model (`policy::decide` and `policy::scope`, cases in `crates/core/tests/fixtures/root-policy.json`).
 
-**The rule.** Every start, message, stop and answer becomes a card in the Root chat (**Allow** / **Don't allow**, with the target and the full text), unless the user's latest message *is* that command from its first word to its last:
+**The rule.** Every start, message, stop, clear and answer becomes a card in the Root chat (**Allow** / **Don't allow**, with the target and the full text), unless the user's latest message *is* that command from its first word to its last:
 
 - `Start a task in <project>: <words>` (also `create`/`open`, `a new`/`another`, `chat`, and `to` instead of the colon)
 - `Tell <chat> to <words>` (also `Ask`/`Message`, and a colon)
 - `Stop <chat>`
+- `Clear <chat>` (also `Archive`)
 - `Answer <chat>: <answer>`
 
 and all of this holds:
@@ -41,7 +44,8 @@ and all of this holds:
 3. Root sends exactly those words. Anything Root writes itself is a card, however sensible.
 4. It is the first action for this message. One message allows one action; the card for the next one says so. At most 5 cards are open.
 5. It isn't Suneiro Cloud work. Starting there, and messages and answers to Cloud chats, always ask because they use the plan.
-6. For an answer: it is the chat's only open question, it has one part, and it was asked before the user wrote. A bare yes, no or OK always asks. `userQuote` must be the user's own words from this chat, or the call is refused. The card shows the question.
+6. For clearing: it is one workspace on this Mac with one chat. Several are one card that lists each of them; a Cloud task always asks.
+7. For an answer: it is the chat's only open question, it has one part, and it was asked before the user wrote. A bare yes, no or OK always asks. `userQuote` must be the user's own words from this chat, or the call is refused. The card shows the question.
 
 The word lists in the policy can only turn a direct action into a card, never the other way round.
 
@@ -61,7 +65,7 @@ Every step is a row in Root's transcript, linked to the chat. The checks don't j
 
 ## Not in this version
 
-- **Web app.** Root there needs a model outside a sandbox. Cloud agents get no tools from Suneiro (`mcpServers: []`), a Cloud task is bound to one repository, and its shell could leak one project's text while reading another's. It needs a small Phantom endpoint with its own metering. The web app doesn't show Root.
+- **Suneiro Cloud's own Root.** The web app has a client for it ([ROOT-CLOUD.md](ROOT-CLOUD.md)), hidden until the cloud API offers `features.root`. It is a separate chat from the one on the Mac.
 - Several Roots, schedules, Root on the phone, other agents as Root, notes from Cloud agents by their own choice (they send the automatic ones).
 
 ## Tests

@@ -319,7 +319,9 @@ export const api = {
   delegationFinish: (sessionId: string, taskId: string, report: string) => invoke<DelegatedTask>("delegation_finish", { sessionId, taskId, report }),
   listAgents: () => invoke<AgentDef[]>("list_agents"),
   /** The user's one Root chat (created on first call) and how many notes wait for the user to write to it. */
-  rootChat: () => invoke<{ session: Session; held: number }>("root_chat"),
+  rootChat: () => invoke<{ session: Session; held: number } | null>("root_chat"),
+  /** Web: the workspace and chat that show a cloud task, or null when it is archived or gone. */
+  findTask: (taskId: string) => invoke<{ workspaceId: string; sessionId: string } | null>("find_task", { taskId }),
   listRepos: () => invoke<Repo[]>("list_repos"),
   addRepo: (path: string) => invoke<Repo>("add_repo", { path }),
   recentProjects: () => invoke<{ path: string; name: string; lastUsed: number }[]>("recent_projects"),
