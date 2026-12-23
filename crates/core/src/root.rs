@@ -325,6 +325,8 @@ impl Store {
 
     /// What the user themselves wrote in the Root chat, oldest first.
     fn root_user_words(&self) -> Result<Vec<String>> {
+        // Events are stored a moment late; the message before this one may still be queued.
+        self.flush_events();
         let mut words: Vec<String> = self
             .events(ROOT_ID)?
             .iter()
