@@ -52,6 +52,8 @@ test("the web cloud subset uses the desktop command names and argument shapes", 
   webOnly.add("find_task");
   // The desktop archives cloud tasks; deleting one, and what the tab still holds of it, is the web's.
   webOnly.add("delete_cloud_chat").add("discard_attachments");
+  // The desktop keeps showing the review it has; the web reads the diff the cloud saved.
+  webOnly.add("cloud_saved_changes");
   for (const command of Object.keys(t.handlers)) {
     if (!webOnly.has(command)) assert.ok(desktop.has(command), `${command} is a Tauri command`);
     assert.ok(apiSource.includes(`"${command}"`), `${command} is called from api.ts`);
@@ -113,12 +115,13 @@ test("draft -> first prompt creates the task, replays history and continues over
     assert.deepEqual(create.body, { source: { repositoryId: FAKE_REPO.id, revision: REVISION }, agent: { family: "codex", plan: false, model: "gpt-cheap" }, prompt: "Add tests" });
     await assert.rejects(t.invoke("configure_cloud_session", { sessionId: session.id, agentId: "claude", model: null, effort: null }), /already started/);
     const history = await t.invoke("session_events", { sessionId: session.id });
-    assert.deepEqual(history.map((e) => e.cloudSeq), [1, 2, 3, 4, 5]);
+    // The sixth is the saved diff's `artifact` event, which the transcript leaves out.
+    assert.deepEqual(history.map((e) => e.cloudSeq), [1, 2, 3, 4, 5, 6]);
     assert.match(JSON.stringify(applyEvents(emptyTranscript(), history)), /Done: Add tests/);
     await t.invoke("send_prompt", { sessionId: session.id, text: "And docs", images: [] });
     const live = unwrap(events, session.id);
     assert.ok(live.some((e) => e.type === "userMessage" && e.text === "And docs"));
-    assert.deepEqual([...new Set(live.map((e) => e.cloudSeq))].sort((a, b) => a - b), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10], "every sequence number arrives, none twice after dedup");
+    assert.deepEqual([...new Set(live.map((e) => e.cloudSeq))].sort((a, b) => a - b), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12], "every sequence number arrives, none twice after dedup");
     const writes = phantom.requests.filter((r) => r.method !== "GET");
     assert.ok(writes.every((r) => r.headers["idempotency-key"]));
     assert.equal(new Set(writes.map((r) => r.headers["idempotency-key"])).size, writes.length, "one key per write");

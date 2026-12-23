@@ -283,8 +283,9 @@ test("nothing of the chat stays in this browser, and other chats keep theirs", (
     consent.stop();
   }));
 
-test("a deleted chat stays away after a reload although the cloud still lists it; an expired one stays", () =>
-  run({ retentionDays: 7 }, async (p, app) => {
+// steebchen/phantom#38 lists neither of them (web-cloud-chats.test.mjs).
+test("a deleted chat stays away after a reload although an older cloud still lists it; an expired one stays", () =>
+  run({ legacy: true, retentionDays: 7 }, async (p, app) => {
     const expired = await chat(p, "Expired");
     const { workspaceId, taskId } = await chat(p);
     await remove();

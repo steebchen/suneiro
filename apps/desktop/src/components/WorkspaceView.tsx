@@ -3,7 +3,7 @@ import clsx from "clsx";
 import { Archive, ExternalLink, GitBranch, Loader2, PanelRight } from "lucide-react";
 import { useResizable } from "../lib/resize";
 import { ResizeHandle } from "./ResizeHandle";
-import { actions, toast, useStore } from "../lib/store";
+import { actions, repositoryLost, toast, useStore } from "../lib/store";
 import { PR_TAB, PrView } from "./PrView";
 import { api } from "../lib/api";
 import { Chat } from "./Chat";
@@ -39,6 +39,9 @@ export function WorkspaceView({ workspaceId }: { workspaceId: string }) {
   const failed = useStore((s) => s.workspaces.find((w) => w.id === workspaceId)?.status === "failed");
   const editor = useStore((s) => s.settings?.editor);
   const cloudReview = useStore((s) => s.cloudFeatures.workspaceReview === true && s.cloudFeatures.workspaceCommands === true);
+  // A diff the cloud saved can be read without the task's sandbox.
+  const savedChanges = useStore((s) => IS_WEB && s.cloudFeatures.savedChanges === true);
+  const readOnly = useStore((s) => repositoryLost(s, s.workspaces.find((w) => w.id === workspaceId)?.repoId));
   const sessionTitle = useStore((s) => (s.sessions[workspaceId] ?? []).find((x) => x.title)?.title ?? "");
   const [panel, setPanel] = useState(false);
   const [tab, setTab] = useState<Tab>("changes");
@@ -61,7 +64,7 @@ export function WorkspaceView({ workspaceId }: { workspaceId: string }) {
         <div className="flex min-w-0 items-center gap-2" data-tauri-drag-region>
           <span className="max-w-64 truncate font-medium" title={ws.title || sessionTitle || ws.name}>{ws.title || sessionTitle || ws.name}</span>
           <span className="flex items-center gap-1 truncate text-xs text-muted" data-tauri-drag-region>
-            <LocationTag workspace={ws} chip /><GitBranch size={11} /> {ws.branch} → {ws.baseBranch}
+            <LocationTag workspace={ws} chip /><GitBranch size={11} /> {ws.branch}{ws.baseBranch && ` → ${ws.baseBranch}`}
           </span>
           {!cloud && ws.status !== "creating" && ws.status !== "failed" && <SyncBadge workspace={ws} sessionId={chatId} />}
         </div>
@@ -82,7 +85,7 @@ export function WorkspaceView({ workspaceId }: { workspaceId: string }) {
           ]}
         />}
         {IS_WEB && cloud ? (
-          <ChatMenu workspaceId={ws.id} title={ws.title || sessionTitle || ws.name} onArchive={() => void actions.archiveWorkspace(ws.id)} />
+          <ChatMenu workspaceId={ws.id} title={ws.title || sessionTitle || ws.name} readOnly={readOnly} onArchive={() => void actions.archiveWorkspace(ws.id)} />
         ) : (
           <button
             title={cloud ? "Archive cloud task" : "Archive workspace (removes the worktree, keeps the branch)"}
@@ -145,7 +148,7 @@ export function WorkspaceView({ workspaceId }: { workspaceId: string }) {
             ) : (
               <>
                 <div className={clsx("min-h-0 flex-1", tab !== "changes" && "hidden")}>
-                  {cloud && cloudReview ? <CloudChangesPanel key={ws.id} workspaceId={ws.id} sessionId={chatId} /> : <ChangesPanel key={ws.id} workspaceId={ws.id} sessionId={chatId} />}
+                  {cloud && (cloudReview || savedChanges) ? <CloudChangesPanel key={ws.id} workspaceId={ws.id} sessionId={chatId} readOnly={readOnly} /> : <ChangesPanel key={ws.id} workspaceId={ws.id} sessionId={chatId} />}
                 </div>
                 {/* Terminals stay mounted so switching tabs never loses scrollback. */}
                 {!cloud && <div className={clsx("min-h-0 flex-1", tab !== "terminal" && "hidden")}>

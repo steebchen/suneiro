@@ -206,7 +206,8 @@ test("an expired task says what happened to its chat, and promises nothing the c
     [{}, ENDED, ENDED],
   ]) {
     const what = JSON.stringify(options);
-    const { phantom, t, sessionId, taskId } = await ranTask(options);
+    // The build that still lists expired tasks: only there can one be opened later.
+    const { phantom, t, sessionId, taskId } = await ranTask({ ...options, legacy: true });
     try {
       phantom.expire(taskId, false);
       await actions.reconnectCloud(sessionId);

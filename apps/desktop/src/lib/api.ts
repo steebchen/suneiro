@@ -7,7 +7,7 @@ const invoke = <T,>(command: string, args?: Record<string, unknown>) => transpor
 
 
 /** `visibility` is set by the web app for cloud repositories (private ones need an explicit start commit there). */
-export type Repo = { id: string; name: string; path: string; defaultBranch: string; visibility?: "public" | "private" };
+export type Repo = { id: string; name: string; path: string; defaultBranch: string; visibility?: "public" | "private"; /** Web: the account no longer has it; its Cloud chats can only be read. */ unavailable?: boolean };
 
 export type Workspace = {
   id: string;
@@ -22,6 +22,8 @@ export type Workspace = {
   title: string;
   archivedAt: number | null;
   unread: boolean;
+  /** Web: when the Cloud chat last did something, as Suneiro Cloud says; its list is sorted by it. */
+  lastActivityAt?: number;
 };
 
 /** A Conductor worktree that can be imported (see core `conductor.rs`). */
@@ -151,6 +153,9 @@ export type AgentStatus = {
   logoutCommand: string;
 };
 
+/** Web: the whole task's diff that Suneiro Cloud saved after a turn. `afterLastTurn`: no later turn is missing from it. */
+export type SavedChanges = { diff: string; savedAt: number; afterLastTurn: boolean };
+
 export type ChangedFile = { path: string; status: string; additions: number | null; deletions: number | null };
 
 export type SelectOption = { value: string; name: string; description?: string | null };
@@ -247,6 +252,10 @@ export type CoreEvent = (| { type: "cloudRecoveryState"; sessionId: string; stat
   /** Web: the chat no longer exists in Suneiro Cloud. `elsewhere`: this tab didn't ask for it. */
   | { type: "workspaceDeleted"; workspaceId: string; sessionIds: string[]; elsewhere: boolean }
   | { type: "workspaceTitle"; workspaceId: string; title: string }
+  /** Web: the Cloud chat's new place in the list. */
+  | { type: "workspaceActivity"; workspaceId: string; at: number }
+  /** Web: the account's repositories changed, or which of them it can still use. */
+  | { type: "cloudRepositories"; repos: Repo[] }
   | { type: "workspaceBranch"; workspaceId: string; branch: string }
   | { type: "workspacePr"; workspaceId: string; pr: PrStatus | null }
   | { type: "scriptOutput"; workspaceId: string; data: string }
@@ -276,6 +285,8 @@ export const api = {
   cloudRecoveryStatus: (workspaceId: string) => invoke<RecoveryMetadata>("cloud_recovery_status", { workspaceId }),
   cloudCommand: (workspaceId: string, commandId: string) => invoke<unknown>("cloud_command", { workspaceId, commandId }),
   cloudWorkspaceState: (workspaceId: string) => invoke<unknown>("cloud_workspace_state", { workspaceId }),
+  /** Web: null when Suneiro Cloud has none (or doesn't save any). */
+  cloudSavedChanges: (workspaceId: string) => invoke<SavedChanges | null>("cloud_saved_changes", { workspaceId }),
   cloudWorkspaceOperation: (workspaceId: string, request: CloudWorkspaceRequest) => invoke<unknown>("cloud_workspace_operation", { workspaceId, request }),
   cloudCheckpoints: (workspaceId: string) => invoke<unknown>("cloud_checkpoints", { workspaceId }),
   configureCloudSession: (sessionId: string, agentId: string, model: string | null = null, effort: string | null = null) => invoke<Session>("configure_cloud_session", { sessionId, agentId, model, effort }),
@@ -286,7 +297,8 @@ export const api = {
   cloudRepositoryAccess: (repoId: string) => invoke<unknown>("cloud_repository_access", { repoId }),
   cloudConnectRepository: (repoId: string) => invoke<string>("cloud_connect_repository", { repoId }),
   createRelatedCloudWorkspace: (parentSessionId: string, relation: "child" | "sibling", agentId: string | null = null, model: string | null = null, effort: string | null = null) => invoke<Workspace>("create_related_cloud_workspace", { parentSessionId, relation, agentId, model, effort }),
-  cloudRefresh: () => invoke<void>("cloud_refresh"),
+  /** `recent` (web): only the chats with the latest activity. */
+  cloudRefresh: (recent?: boolean) => invoke<void>("cloud_refresh", recent ? { recent } : undefined),
   cloudConnections: () => invoke<CloudConnections>("cloud_connections"),
   cloudConnectProvider: (family: CloudFamily, provider: "anthropic" | "openai", apiKey: string) => invoke<{ connection: CloudProviderConnection }>("cloud_connect_provider", { family, provider, apiKey }),
   cloudDisconnectProvider: (family: CloudFamily) => invoke<void>("cloud_disconnect_provider", { family }),

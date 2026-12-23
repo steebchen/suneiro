@@ -2,7 +2,7 @@ import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useStat
 import { useVirtualizer } from "@tanstack/react-virtual";
 import clsx from "clsx";
 import { ArrowDown, ArrowUp, Brain, Check, ChevronDown, ChevronRight, ChevronUp, ChevronsRight, Circle, CircleCheck, CircleDot, Clock, Copy, CornerDownLeft, History, Image as ImageIcon, ListChecks, Paperclip, RotateCw, Search, Pencil, ShieldQuestion, Square, X, Zap } from "lucide-react";
-import { actions, formatCost, formatTokens, totals, useStore, type PendingQuestion, type Permission, type Queued, type SlashCommand, toast } from "../lib/store";
+import { actions, formatCost, formatTokens, totals, repositoryLost, useStore, type PendingQuestion, type Permission, type Queued, type SlashCommand, toast } from "../lib/store";
 import { ImageThumb } from "./ImageThumb";
 import { useShallow } from "zustand/react/shallow";
 import { QuestionCard } from "./QuestionCard";
@@ -18,6 +18,7 @@ import { isCloudWorkspace, CLOUD_IMAGE_REASON } from "../lib/cloud";
 import { CloudRecoveryNotice } from "./CloudRecoveryNotice";
 import { recoveryBlocksSend } from "../lib/cloudRecovery";
 import { AgentError } from "./AgentError";
+import { HistoryNotice, ReadOnlyNotice } from "./CloudChatNotices";
 import { CloudTaskFailure } from "./CloudTaskFailure";
 import { CloudAccessPendingNotice, PlanLimitNotice, PlanRequiredNotice } from "./Paywall";
 import { PlanGate } from "./WebBilling";
@@ -33,6 +34,7 @@ export function Chat({ sessionId, workspaceId }: { sessionId: string; workspaceI
   const loaded = useStore((s) => s.views[sessionId]?.loaded ?? false);
   const permissions = useStore((s) => s.views[sessionId]?.permissions) ?? EMPTY_PERMS;
   const questions = useStore((s) => s.views[sessionId]?.questions) ?? EMPTY_QUESTIONS;
+  const readOnly = useStore((s) => repositoryLost(s, s.workspaces.find((w) => w.id === workspaceId)?.repoId));
   const scrollRef = useRef<HTMLDivElement>(null);
   const stick = useRef(true);
   const [atBottom, setAtBottom] = useState(true);
@@ -148,6 +150,7 @@ export function Chat({ sessionId, workspaceId }: { sessionId: string; workspaceI
         }}
         className="min-h-0 flex-1 overflow-x-hidden overflow-y-auto">
         {loaded && items.length === 0 && (sessionId === ROOT_ID ? <RootEmpty /> : <EmptyChat state={state} />)}
+        {IS_WEB && !loaded && items.length === 0 && <HistoryNotice sessionId={sessionId} />}
         <div className="relative mx-auto w-full max-w-3xl" style={{ height: virtualizer.getTotalSize() }}>
           {virtualizer.getVirtualItems().map((row) => (
             <div
@@ -170,7 +173,7 @@ export function Chat({ sessionId, workspaceId }: { sessionId: string; workspaceI
           </div>
         )}
       </div>
-      <div className="mx-auto w-full max-w-3xl px-5 pb-4">
+      {readOnly ? <div className="mx-auto w-full max-w-3xl px-5 pb-4"><ReadOnlyNotice sessionId={sessionId} /></div> : <div className="mx-auto w-full max-w-3xl px-5 pb-4">
         {questions[0] &&
           (questions[0].schema?.["x-suneiro-root"] ? (
             <RootRequestCard key={questions[0].requestId} question={questions[0]} request={questions[0].schema["x-suneiro-root"]} />
@@ -182,7 +185,7 @@ export function Chat({ sessionId, workspaceId }: { sessionId: string; workspaceI
         ))}
         {questions.length === 0 && permissions.length === 0 && <DelegationPanel key={sessionId} sessionId={sessionId} />}
         <Composer sessionId={sessionId} workspaceId={workspaceId} />
-      </div>
+      </div>}
     </div>
   );
 }

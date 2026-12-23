@@ -6,6 +6,23 @@ export function isCloudWorkspace(
   return workspace?.path.startsWith("phantom://") ?? false;
 }
 
+/** Why nothing can be written in a Cloud chat whose repository the account lost (web). */
+export const NO_REPOSITORY =
+  "Your account no longer has access to this chat's repository. You can read the chat, but not change it.";
+
+export const NO_REPOSITORY_HINT = "No access to this chat's repository";
+
+/** Suneiro Cloud's order: latest activity first, then by id. A cloud that doesn't say, and a chat not sent yet, count from their creation. */
+export function byActivity(
+  a: Pick<Workspace, "id" | "createdAt" | "lastActivityAt">,
+  b: Pick<Workspace, "id" | "createdAt" | "lastActivityAt">,
+): number {
+  return (
+    (b.lastActivityAt ?? b.createdAt) - (a.lastActivityAt ?? a.createdAt) ||
+    (a.id < b.id ? 1 : a.id > b.id ? -1 : 0)
+  );
+}
+
 export function cloudCatalogs(value: unknown): Record<string, Catalog> {
   if (
     !value ||

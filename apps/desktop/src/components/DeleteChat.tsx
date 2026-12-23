@@ -3,16 +3,18 @@ import { createPortal } from "react-dom";
 import clsx from "clsx";
 import { Archive, Loader2, MoreHorizontal, Trash2 } from "lucide-react";
 import { api } from "../lib/api";
+import { NO_REPOSITORY } from "../lib/cloud";
 import { toast, useStore } from "../lib/store";
 import { askDeleteChat, deleteBlocked, deleteProblem, type DeleteTarget, useDeleteChat } from "../lib/web/deleteChat";
 
 /** Web: what can be done with a Cloud chat, for mouse, touch and keyboard. */
-export function ChatMenu({ workspaceId, title, onArchive }: { workspaceId: string; title: string; onArchive?: () => void }) {
+export function ChatMenu({ workspaceId, title, readOnly = false, onArchive }: { workspaceId: string; title: string; /** The account lost its repository. */ readOnly?: boolean; onArchive?: () => void }) {
   const [open, setOpen] = useState(false);
   const [pos, setPos] = useState<{ top: number; right: number }>();
   const trigger = useRef<HTMLButtonElement>(null);
   const list = useRef<HTMLDivElement>(null);
-  const blocked = useStore((s) => deleteBlocked(s, workspaceId));
+  const running = useStore((s) => deleteBlocked(s, workspaceId));
+  const blocked = readOnly ? NO_REPOSITORY : running;
   const reason = useId();
 
   useLayoutEffect(() => {
@@ -85,13 +87,16 @@ export function ChatMenu({ workspaceId, title, onArchive }: { workspaceId: strin
                 type="button"
                 role="menuitem"
                 tabIndex={-1}
+                aria-disabled={readOnly}
+                aria-describedby={readOnly ? reason : undefined}
                 onClick={() => {
+                  if (readOnly) return;
                   close();
                   onArchive();
                 }}
-                className={clsx(item, "hover:bg-hover focus:bg-hover")}
+                className={clsx(item, "focus:bg-hover", readOnly ? "cursor-default text-muted" : "hover:bg-hover")}
               >
-                <Archive size={13} className="mt-0.5 shrink-0 text-muted" /> Archive
+                <Archive size={13} className={clsx("mt-0.5 shrink-0", readOnly ? "text-faint" : "text-muted")} /> Archive
               </button>
             )}
             <button

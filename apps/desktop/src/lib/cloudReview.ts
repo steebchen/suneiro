@@ -77,6 +77,30 @@ export function parseCloudReview(value: unknown): CloudReview {
   };
 }
 
+/** The files of a `git diff`, with their changed lines counted. */
+export function filesInDiff(diff: string): ChangedFile[] {
+  const files: { path: string; status: string; additions: number; deletions: number }[] = [];
+  let hunk = false;
+  for (const line of diff.split("\n")) {
+    // Inside a hunk every line starts with a space, +, - or a backslash.
+    if (line.startsWith("diff --git ")) {
+      hunk = false;
+      files.push({ path: line.replace(/^diff --git .* "?b\//, "").replace(/"$/, ""), status: "M", additions: 0, deletions: 0 });
+      continue;
+    }
+    const file = files.at(-1);
+    if (!file) continue;
+    if (line.startsWith("@@")) hunk = true;
+    else if (hunk) {
+      if (line.startsWith("+")) file.additions++;
+      else if (line.startsWith("-")) file.deletions++;
+    } else if (line.startsWith("new file mode ")) file.status = "A";
+    else if (line.startsWith("deleted file mode ")) file.status = "D";
+    else if (line.startsWith("rename from ")) file.status = "R";
+  }
+  return files;
+}
+
 export function parseCloudCheckpoints(value: unknown): CloudCheckpoint[] {
   if (!record(value) || !Array.isArray(value.checkpoints)) return [];
   return value.checkpoints.flatMap((entry) =>

@@ -34,12 +34,54 @@ continues over SSE (`Accept: text/event-stream`, reopened from the cursor when
 Phantom closes it); replays must be gap-free and unchanged; answers carry the
 pending request's `expectedVersion`; every write has its own `Idempotency-Key`,
 and a prompt whose acknowledgement was lost is never resent (the chat refuses
-new prompts until a reload reconciles it). Everything is in memory; a reload
-rebuilds the workspace list from `GET /v1/tasks` (unsent drafts survive it only
-while GitHub access is being granted, below).
+new prompts until a reload reconciles it). A reload rebuilds everything from Phantom
+(next section).
 
 A public task's revision comes from the public GitHub REST API (the desktop uses
 `git ls-remote`): the default branch head, a named branch, or a PR head.
+
+### Chats live in the cloud API
+
+Phantom is the only place a Cloud chat is stored (its `docs/CHAT-STORAGE.md`). The web app
+reads it, holds what it shows in memory and writes none of it to the browser, so a second
+browser shows the same.
+
+| In the browser | Kept where | What it is |
+| --- | --- | --- |
+| `suneiro.web.drafts`, `suneiro.web.leave`, `suneiro.web.consentReturn` | sessionStorage, only while the user is on GitHub or a hosted page | Text and start point of chats that were **not sent** yet |
+| Draft text, attached images, queued follow-ups (`lib/store.ts`) | memory | **Not sent** yet; dropped on sign-out |
+| Unread marks, open chat, selected tab | memory | View |
+| Theme, panel widths, collapsed groups and chats (by id), dismissed desktop hint, last task location | localStorage | View |
+| Sign-in: PKCE verifier and state | sessionStorage (account links also localStorage, 24 h) | No chat |
+| Chat list, titles, history, questions, diffs, file names | memory | Copy of what the cloud last said; read again on every load |
+
+`src/dev/web-two-browsers.test.mjs` holds this up with two separate browsers on one account.
+
+- **List** (`readTasks` in `phantomTransport.ts`): `GET /v1/tasks` page by page, merged by id; with
+  more than one page the first is read once more, because a chat that became active meanwhile moved
+  there. The order is the cloud's `lastActivityAt`, then the id (`byActivity` in `lib/cloud.ts`).
+  `lib/web/chatSync.ts` reads it again when the user comes back to the tab, and its first page every
+  minute while the tab is visible. A chat that is missing from the whole list is asked for by
+  itself and leaves only if it is expired or gone.
+- **Title**: `task.title`. Renaming is `PATCH /v1/tasks/{id} {title}` and offered only with
+  `features.rename`; a title the cloud refused goes back to the old one. A name given to a chat
+  before its first message is sent along with it. An answer that was asked for before a rename,
+  archive or restore finished never overwrites it (`asOf`).
+- **History that can't be read** (503 `chat_archive_unavailable`): the chat says so and asks again
+  after 2, 5, 10 and then every 30 seconds while it is open (`HistoryNotice`). It never looks like
+  an empty chat; neither does one that failed to load for another reason.
+- **Saved diff**: once the sandbox is gone (410 `workspace_unavailable` and the like), Changes shows
+  the newest `<commandId>.changes.diff` artifact, checked against its SHA-256, with its time and
+  whether a later turn is missing from it. No action and no line comment is offered there. Needs
+  `features.savedChanges`; the runner's own `<commandId>.diff` lacks new files and is never used.
+- **Repository lost**: a signed-in owner keeps reading such a chat. Its repository is listed as
+  *Repository not connected* (`Repo.unavailable`; the task carries only an id), the composer is
+  replaced by the reason (`ReadOnlyNotice`), and every action is off without asking the cloud. When a
+  write is answered 404 the repository list is read again to tell this case from a deleted chat.
+- **A Phantom without this** (before steebchen/phantom#38): order by creation, the title from the
+  first message once a chat was opened (*Cloud · 1234abcd* before), no rename, no saved diff.
+- An archived chat has to be restored before it can be opened, here as on the desktop. When its
+  sandbox is gone or its repository is lost Phantom refuses that, and the app can't show it.
 
 ### Same as the desktop's cloud features
 
@@ -211,7 +253,7 @@ store) plus about 1,260 web-only lines (`lib/web/*`, `WebSignIn`,
   Phantom answers 404 for a chat that still exists, so that one stays with the reason). An
   unconfirmed deletion is never sent again by itself. `workspaceDeleted` then clears the
   chat from the store and, through `lib/forgetChat.ts`, from every cache and from the
-  browser's storage. Phantom may list a deleted task until it is erased; `isDeletedTask`
+  browser's storage. An older Phantom lists a deleted task until it is erased; `isDeletedTask`
   (`lib/retention.ts`) leaves it out, and tells it from a task whose period ran out.
 - **Back from GitHub**: while a repository consent is open, `lib/web/consentReturn.ts`
   checks it when the tab is looked at and every five seconds. On approval it
@@ -383,6 +425,10 @@ Each deploy is a fast-forward of the Ploy repository's `main` from the new
 - `src/dev/web-delete.test.mjs`: the whole web app in a DOM (clicks, keys, focus): the
   confirmation, refusals, errors, already deleted chats, what stays in the browser, reloads,
   archived chats and drafts, and the desktop without any of it.
+- `src/dev/web-cloud-chats.test.mjs`: the list over several pages while it changes, titles and
+  renames, changes from other devices, unreadable histories, the saved diff, chats without
+  their repository, a Phantom before all that, and what the browser stores.
+- `src/dev/web-two-browsers.test.mjs`: one account in two browsers (a process each, over HTTP).
 - `src/dev/web-render.test.mjs`: loads the app through Vite in `web` mode,
   backs it with the fake Phantom and renders the sign-in screen, the cloud-only
   shell with the desktop banner and the reduced settings.
@@ -398,5 +444,7 @@ VITE_SUNEIRO_CLOUD_ENDPOINT=http://127.0.0.1:8787 pnpm dev:web         # sign in
 curl -X POST 127.0.0.1:8787/__approve                                  # approve pending private-repo consents
 # FAKE_SESSION=1 FAKE_BILLING=1 FAKE_PLAN=none (before the first command) starts signed in, with billing and no plan
 curl -X POST '127.0.0.1:8787/__plan?status=active'                     # what a payment's webhook would do; also past_due, canceled, cancel=1, billing=0
+curl -X POST '127.0.0.1:8787/__archive?unavailable=1'                  # histories can't be read; also /__sandbox?task=<id> and /__forget (repositories)
+# FAKE_LEGACY=1 (before the first command) is the Phantom without server titles
 # a message starting with "fail:turn-fails" (or another launch of fakePhantom.ts) makes the task fail that way
 ```

@@ -2,12 +2,12 @@ import { memo, useEffect, useMemo, useRef, useState, type KeyboardEvent } from "
 import clsx from "clsx";
 import { ChevronDown, ChevronRight, GitPullRequest, Plus, Unlink, X } from "lucide-react";
 import type { Session, Workspace } from "../lib/api";
-import { actions, useStore } from "../lib/store";
+import { actions, repositoryLost, useStore } from "../lib/store";
 import { AgentIcon } from "../lib/models";
 import { Menu } from "./Menu";
 import { PR_TAB } from "./PrView";
 import { prAppearance } from "../lib/pr";
-import { isCloudWorkspace } from "../lib/cloud";
+import { isCloudWorkspace, NO_REPOSITORY_HINT } from "../lib/cloud";
 import { onForgetChat } from "../lib/forgetChat";
 
 type Node = { session: Session; depth: number; children: string[]; descendants: string[] };
@@ -91,7 +91,8 @@ export const TabHierarchy = memo(function TabHierarchy({ workspaceId, activeId }
   const workspaces = useStore((s) => s.workspaces);
   const maxDepth = useStore((s) => s.settings?.maxTabDepth ?? 4);
   const horizontal = useStore((s) => s.settings?.chatTabLayout !== "tree");
-  const relatedCloudTasks = useStore((s) => s.cloudFeatures.relatedTasks === true);
+  const relatedCloudTasks = useStore((s) => s.cloudFeatures.relatedTasks === true && !repositoryLost(s, s.workspaces.find((w) => w.id === workspaceId)?.repoId));
+  const readOnly = useStore((s) => repositoryLost(s, s.workspaces.find((w) => w.id === workspaceId)?.repoId));
   const pr = useStore((s) => s.prs[workspaceId]);
   const tree = useMemo(() => buildTree(lists, workspaceId), [lists, workspaceId]);
   const [collapsed, setCollapsed] = useState(readCollapsed);
@@ -225,9 +226,9 @@ export const TabHierarchy = memo(function TabHierarchy({ workspaceId, activeId }
         <button
           aria-label="New chat"
           disabled={cloud && (!relatedCloudTasks || !active)}
-          title={cloud ? relatedCloudTasks ? "New isolated related cloud task" : "Isolated related cloud tasks are not advertised by this service" : "New chat (⌘T)"}
+          title={cloud ? relatedCloudTasks ? "New isolated related cloud task" : readOnly ? NO_REPOSITORY_HINT : "Isolated related cloud tasks are not advertised by this service" : "New chat (⌘T)"}
           onClick={() => { if (cloud && active) void actions.newRelatedChat(active.id, "sibling"); else void actions.newChat(workspaceId); }}
-          className="shrink-0 rounded p-1 text-muted hover:bg-hover hover:text-fg"
+          className={clsx("shrink-0 rounded p-1 text-muted", readOnly ? "opacity-40" : "hover:bg-hover hover:text-fg")}
         >
           <Plus size={14} />
         </button>

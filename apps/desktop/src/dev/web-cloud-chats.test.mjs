@@ -1,0 +1,360 @@
+import assert from "node:assert/strict";
+import { fileURLToPath } from "node:url";
+import test from "node:test";
+import { webApp } from "./webApp.mjs";
+
+// Web: Cloud chats are the cloud's. The app shows its list, order, titles and history, and keeps no copy.
+const app = await webApp();
+const { s, act, api, actions, fake, settle, until, text, $, button, click, doc, win } = app;
+test.after(() => app.stop());
+
+let runs = 0;
+const phantom = (options = {}) => fake.fakePhantom({ ids: ++runs, session: { subject: "user_1" }, plan: fake.plan("active"), ...options });
+/** One test's cloud and a fresh browser on it. */
+const run = async (options, body) => {
+  app.clearStorage();
+  const p = phantom(options);
+  // Another device of the same account.
+  p.call = async (method, path, value) => {
+    const response = await p.fetch(`${p.endpoint}/v1${path}`, { method, headers: { Authorization: `Bearer ${fake.FAKE_KEY}`, "Idempotency-Key": crypto.randomUUID() }, body: value && JSON.stringify(value) });
+    const answer = await response.json();
+    assert.ok(response.ok, JSON.stringify(answer));
+    return answer;
+  };
+  p.start = async (prompt, repositoryId = fake.FAKE_REPO.id) => (await p.call("POST", "/tasks", { source: { repositoryId, revision: fake.REVISION }, agent: { family: "claude" }, prompt })).task.id;
+  try {
+    await body(p);
+  } finally {
+    await app.close();
+  }
+};
+const main = () => text($("main"));
+const writes = (p) => p.requests.filter((r) => r.method !== "GET" && !r.path.includes("/web-auth/"));
+const openPanel = async () => {
+  await click($('[aria-label="Show changes and terminal"]'));
+  await until("the changes", () => !/Loading/.test(text($("#workspace-details"))));
+  return () => text($("#workspace-details"));
+};
+const contextMenu = async (title) => {
+  const row = [...doc.querySelectorAll("[data-repo-id] [role=button]")].find((r) => text(r).includes(title));
+  await act(async () => void row.dispatchEvent(new win.MouseEvent("contextmenu", { bubbles: true, clientX: 5, clientY: 5 })));
+  const items = [...doc.querySelectorAll("body > .fixed button")];
+  await act(async () => void win.dispatchEvent(new win.MouseEvent("mousedown", { bubbles: true })));
+  return items.map((b) => [text(b), b.disabled]);
+};
+
+test("every page of the list, each chat once and in the cloud's order, also when one moves up while it is read", { timeout: 60_000 }, () =>
+  run({}, async (p) => {
+    const ids = [];
+    for (let i = 0; i < 250; i++) ids.push(await p.start(`Chat ${i}`));
+    let pages = 0;
+    const fetch = async (url, init) => {
+      const response = await p.fetch(url, init);
+      // The oldest chat, still on the last page, gets a message once the first page is read.
+      if (String(url).includes("/v1/tasks?") && ++pages === 1) await p.call("POST", `/tasks/${ids[0]}/messages`, { prompt: "More" });
+      return response;
+    };
+    await app.open(p.endpoint, fetch);
+    await app.look();
+    const server = [...p.tasks.values()].sort((a, b) => (a.turns.at(-1).completedAt < b.turns.at(-1).completedAt ? 1 : -1)).map((t) => t.title);
+    assert.deepEqual(app.titles(), server);
+    assert.equal(server[0], "Chat 0");
+    assert.equal(new Set(s().workspaces.map((w) => w.id)).size, 250);
+    // Later reads: the minute's look at what is new takes one page.
+    const before = p.requests.length;
+    await p.start("From the phone");
+    await act(() => api.cloudRefresh(true));
+    assert.equal(app.titles()[0], "From the phone");
+    assert.deepEqual(p.requests.slice(before).filter((r) => r.method === "GET" && r.path.startsWith("/v1/tasks?")).map((r) => r.path), ["/v1/tasks?limit=100"]);
+  }));
+
+test("the title is the cloud's; a rename is stored there, and one it refuses doesn't stay", () =>
+  run({}, async (p) => {
+    let refuse = false;
+    let hold = null;
+    await app.open(p.endpoint, async (url, init) => {
+      if (init?.method === "PATCH" && refuse) return new Response(JSON.stringify({ error: { code: "internal_error", message: "no" } }), { status: 500 });
+      const response = await p.fetch(url, init);
+      if (hold && String(url).includes("/v1/tasks?")) await hold;
+      return response;
+    });
+    const long = "Please rewrite the whole checkout so that it keeps the basket when the payment fails twice";
+    const id = await app.newChat(`\n  ${long}\nand more`);
+    const task = [...p.tasks.values()][0];
+    assert.ok(task.title.endsWith("…") && long.startsWith(task.title.slice(0, -1)));
+    assert.deepEqual(app.titles(), [task.title], "not shortened a second way here");
+
+    const rename = (name) => act(() => actions.renameWorkspace(id, name));
+    await rename("  Keep the\tbasket ");
+    assert.equal(task.title, "Keep the basket");
+    assert.deepEqual(app.titles(), ["Keep the basket"]);
+    const patch = p.requests.find((r) => r.method === "PATCH");
+    assert.deepEqual([patch.path, patch.body, !!patch.headers["idempotency-key"]], [`/v1/tasks/${task.id}`, { title: "Keep the basket" }, true]);
+
+    // A list asked for before the rename and answered after it is out of date.
+    let answer;
+    hold = new Promise((r) => (answer = r));
+    const look = api.cloudRefresh();
+    await settle(10);
+    await rename("Basket");
+    answer();
+    hold = null;
+    await act(() => look);
+    assert.deepEqual(app.titles(), ["Basket"]);
+
+    refuse = true;
+    await rename("Not taken");
+    assert.deepEqual(app.titles(), ["Basket"]);
+    assert.ok(s().toast);
+    await rename("x".repeat(201));
+    assert.deepEqual(app.titles(), ["Basket"]);
+    refuse = false;
+
+    // Named before its first message: the name goes along with it.
+    const draft = await app.newChat();
+    await act(() => actions.renameWorkspace(draft, "Named first"));
+    await app.send("Do it");
+    await until("stored", () => [...p.tasks.values()].at(-1).title === "Named first");
+    assert.equal(app.titles()[0], "Named first");
+  }));
+
+test("a list read while a chat is being started doesn't show it twice", () =>
+  run({}, async (p) => {
+    let accepted;
+    const wait = new Promise((r) => (accepted = r));
+    await app.open(p.endpoint, async (url, init) => {
+      const response = await p.fetch(url, init);
+      if (init?.method === "POST" && String(url).endsWith("/v1/tasks")) await wait;
+      return response;
+    });
+    const id = await app.newChat();
+    const sending = actions.send(app.sessionOf(id), "Once");
+    await until("created", () => p.tasks.size === 1);
+    await act(() => api.cloudRefresh());
+    assert.equal(s().workspaces.length, 1);
+    accepted();
+    await act(() => sending);
+    await app.look();
+    assert.deepEqual(app.titles(), ["Once"]);
+  }));
+
+test("archived, restored, deleted or expired elsewhere: this list follows", () =>
+  run({ retentionDays: 7 }, async (p) => {
+    const a = await p.start("Alpha");
+    const b = await p.start("Beta");
+    const c = await p.start("Gamma");
+    await app.open(p.endpoint, p.fetch);
+    assert.deepEqual(app.titles(), ["Gamma", "Beta", "Alpha"]);
+    await p.call("POST", `/tasks/${b}/archive`, {});
+    await app.look();
+    assert.deepEqual(app.titles(), ["Gamma", "Alpha"]);
+    await p.call("POST", `/tasks/${b}/restore`, {});
+    await app.look();
+    assert.deepEqual(app.titles(), ["Gamma", "Beta", "Alpha"]);
+    await app.openChat("Beta");
+    assert.equal(app.messages().length, 2);
+    await p.call("DELETE", `/tasks/${a}`, { confirm: a });
+    p.expire(c);
+    await app.look();
+    assert.deepEqual(app.titles(), ["Beta"]);
+  }));
+
+test("a history that can't be read right now says so, is asked for again and never looks empty", () =>
+  run({ eventPage: 3 }, async (p) => {
+    const id = await p.start("Long story");
+    for (const more of ["Two", "Three"]) await p.call("POST", `/tasks/${id}/messages`, { prompt: more });
+    p.archive.unavailable = true;
+    await app.open(p.endpoint, p.fetch);
+    await until("told", () => /can't read this chat's history right now/.test(main()));
+    assert.match(main(), /Nothing is lost/);
+    assert.doesNotMatch(main(), /Describe a task|chat_archive_unavailable/);
+    assert.equal(s().toast, null, "no raw error");
+    const asked = p.requests.length;
+    await until("asked again by itself", () => p.requests.slice(asked).some((r) => r.path.includes("/events")));
+    assert.ok(button("Try again", $("main")));
+    p.archive.unavailable = false;
+    await until("there", () => app.messages().length === 6);
+    assert.doesNotMatch(main(), /can't read/);
+    // It is connected now: what another device writes arrives.
+    await p.call("POST", `/tasks/${id}/messages`, { prompt: "Four" });
+    await until("live", () => app.messages().at(-1) === "assistant: Reply: Four");
+    assert.deepEqual(app.messages().filter((m) => m.startsWith("user")), ["user: Long story", "user: Two", "user: Three", "user: Four"]);
+  }));
+
+test("a chat that can't be loaded for another reason can be asked for again by hand", () =>
+  run({}, async (p) => {
+    await p.start("Broken line");
+    let down = true;
+    await app.open(p.endpoint, async (url, init) => {
+      if (down && String(url).includes("/events")) throw new TypeError("Failed to fetch");
+      return p.fetch(url, init);
+    });
+    await until("told", () => /This chat couldn't be loaded/.test(main()));
+    down = false;
+    await click(button("Try again", $("main")));
+    await until("there", () => app.messages().length === 2);
+  }));
+
+test("without its sandbox a task shows the newest saved diff, read-only", () =>
+  run({}, async (p) => {
+    const id = await p.start("Greet by name");
+    await app.open(p.endpoint, p.fetch);
+    await app.openChat("Greet by name");
+    let panel = await openPanel();
+    assert.match(panel(), /2 changed files · b{12}/);
+    assert.ok(button("Commit changes"));
+    await click($('[aria-label="Hide changes and terminal"]'));
+
+    const newest = "diff --git a/notes/über uns.md b/notes/über uns.md\nnew file mode 100644\n--- /dev/null\n+++ b/notes/über uns.md\n@@ -0,0 +1,3 @@\n+one\n+++ two\n+--- three\n";
+    p.saveChanges(p.tasks.get(id), newest);
+    // The runner's own diff has no new files; it is never taken for the whole one.
+    p.tasks.get(id).artifacts.push({ ...p.tasks.get(id).artifacts[0], name: `${crypto.randomUUID()}.diff`, createdAt: "2027-01-01T00:00:00.000Z" });
+    p.endSandbox(id);
+    panel = await openPanel();
+    await until("saved", () => /saved diff/.test(panel()));
+    assert.match(panel(), /1 changed file · saved diff/);
+    assert.match(panel(), /Saved after the last turn,.*The task's sandbox has ended/);
+    assert.ok(!button("Commit changes") && !button("Create PR"));
+    assert.deepEqual(s().diffStats[id], { files: 1, add: 3, del: 0 });
+    assert.ok(!$("#workspace-details [role=alert]"));
+  }));
+
+test("a saved diff that is older, missing or not what the cloud recorded is said to be so", () =>
+  run({ features: { savedChanges: true } }, async (p) => {
+    const id = await p.start("One");
+    const task = p.tasks.get(id);
+    await p.call("POST", `/tasks/${id}/messages`, { prompt: "Two" });
+    task.artifacts.pop();
+    p.endSandbox(id);
+    await app.open(p.endpoint, p.fetch);
+    let panel = await openPanel();
+    await until("saved", () => /Saved after an earlier turn.*Later changes are not in it/.test(panel()));
+    const [kept] = task.artifacts;
+    for (const [artifacts, expected] of [
+      [[{ ...kept, sha256: "0".repeat(64) }], /The saved diff failed verification/],
+      [[], /The task's sandbox has ended, and Suneiro Cloud saved no diff/],
+    ]) {
+      task.artifacts = artifacts;
+      await click($('[aria-label="Refresh cloud review"]'));
+      await until(String(expected), () => expected.test(panel()));
+    }
+  }));
+
+test("a chat whose repository the account lost can be read, and only read", () =>
+  run({}, async (p) => {
+    const id = await p.start("Old work");
+    p.repositories.length = 0;
+    p.requests.length = 0;
+    await app.open(p.endpoint, p.fetch);
+    assert.deepEqual(app.titles(), ["Old work"]);
+    await until("read", () => app.messages().length === 2);
+    assert.match(main(), /Your account no longer has access to this chat's repository\. You can read the chat, but not change it\./);
+    assert.ok(!$("[data-composer]"));
+    assert.match(text($("aside")), /Repository not connected/);
+    assert.ok(![...doc.querySelectorAll("button")].some((b) => /^New workspace|^Archive workspace|^Remove repository/.test(b.title + (b.getAttribute("aria-label") ?? ""))));
+    assert.equal($('[aria-label="New chat"]').disabled, true);
+    const why = "No access to this chat's repository";
+    assert.deepEqual(await contextMenu("Old work"), [["Mark as unread", false], [`Rename…${why}`, true], [`Archive${why}`, true], [`Delete chat${why}`, true]]);
+    await click($('header [aria-label^="Chat options"]'));
+    const items = [...doc.querySelectorAll("[role=menuitem]")];
+    assert.deepEqual(items.map((i) => i.getAttribute("aria-disabled")), ["true", "true"]);
+    for (const item of items) await click(item);
+    for (const act_ of [() => actions.renameWorkspace(id, "New"), () => actions.archiveWorkspace(id), () => actions.newRelatedChat(id, "sibling"), () => actions.createWorkspace(fake.FAKE_REPO.id)]) {
+      app.useStore.setState({ toast: null });
+      await act(act_);
+      assert.match(s().toast.text, /no longer has access/);
+    }
+    assert.deepEqual(writes(p), [], "nothing was even tried");
+    // The diff was saved, so it can be read too.
+    const panel = await openPanel();
+    await until("saved", () => /2 changed files · saved diff/.test(panel()));
+    assert.match(panel(), /No access to this chat's repository, so its files can't be changed here/);
+    assert.deepEqual(writes(p), []);
+
+    // Connected again: everything is back.
+    p.repositories.push(fake.FAKE_REPO);
+    await app.look();
+    await until("back", () => $("[data-composer]"));
+    assert.match(text($("aside")), /octo\/hello/);
+    await app.send("Go on");
+    assert.equal(app.messages().at(-1), "assistant: Reply: Go on");
+  }));
+
+test("the repository is lost while the chat is open: the refusal says why, and the unsent text stays", () =>
+  run({}, async (p) => {
+    await app.open(p.endpoint, p.fetch);
+    const id = await app.newChat("Start");
+    p.repositories.length = 0;
+    await act(() => actions.send(app.sessionOf(id), "One more thing"));
+    await until("told", () => /no longer has access/.test(main()));
+    assert.match(main(), /Not sent:One more thing/);
+    assert.equal(app.messages().length, 2);
+    assert.deepEqual(app.titles(), ["Start"]);
+    assert.match(text($("aside")), /octo\/hello/, "the name it had is still known in this tab");
+  }));
+
+test("today's cloud has none of this: its own order, titles from the first message, no rename, nothing asked for", { timeout: 60_000 }, () =>
+  run({ legacy: true }, async (p) => {
+    for (let i = 0; i < 120; i++) await p.start(`Chat ${i}`);
+    await app.open(p.endpoint, p.fetch);
+    assert.equal(s().workspaces.length, 120, "both pages");
+    const newest = [...p.tasks.values()].sort((a, b) => (a.createdAt < b.createdAt ? 1 : -1));
+    assert.deepEqual(s().workspaces.map((w) => w.id), newest.map((t) => t.id));
+    // It sends no title, so an unopened chat has only its number.
+    assert.equal(s().workspaces.at(-1).title, "");
+    await until("named by its first message", () => app.titles()[0] === "Chat 119");
+    const id = await app.newChat("Fix the login\nplease");
+    assert.equal(app.titles()[0], "Fix the login");
+    assert.ok(!(await contextMenu("Fix the login")).some(([label]) => label.startsWith("Rename")));
+    const task = [...p.tasks.values()].at(-1);
+    p.endSandbox(task.id);
+    const panel = await openPanel();
+    await until("as before", () => /workspace_unavailable/.test(panel()));
+    await app.look();
+    assert.equal(s().workspaces.find((w) => w.id === id).title, "Fix the login");
+    assert.ok(!p.requests.some((r) => r.method === "PATCH" || r.path.includes("/artifacts")));
+  }));
+
+test("the browser keeps no message, title, file name or diff of a Cloud chat", () =>
+  run({}, async (p) => {
+    await app.open(p.endpoint, p.fetch);
+    const id = await app.newChat("Secret launch plan");
+    await act(() => actions.renameWorkspace(id, "Secret name"));
+    await openPanel();
+    await act(async () => actions.setDraft(app.sessionOf(id), "Unsent words"));
+    await act(() => api.cloudKeepDrafts(true));
+    const billing = await app.load("/src/lib/web/billing.ts");
+    billing.browser.assign = () => {};
+    await act(() => billing.openPasswordPage());
+    assert.match(app.stored(), /Unsent words/, "what was not sent exists only here");
+    assert.doesNotMatch(app.stored(), /Secret|Done:|hello\.ts|diff --git/);
+  }));
+
+test("the desktop keeps its order and titles", async () => {
+  const { createServer } = await import("vite");
+  const server = await createServer({ root: fileURLToPath(new URL("../..", import.meta.url)), logLevel: "silent", appType: "custom", server: { middlewareMode: true, hmr: false, watch: null } });
+  try {
+    const [store, { setTransport }] = await Promise.all(["/src/lib/store.ts", "/src/lib/transport.ts"].map((path) => server.ssrLoadModule(path)));
+    const ws = (id, createdAt, lastActivityAt) => ({ id, repoId: "r", name: id, branch: "b", baseBranch: "main", path: `phantom://${id}`, status: "ready", createdAt, title: id, archivedAt: null, unread: false, lastActivityAt });
+    const calls = [];
+    setTransport({
+      kind: "tauri",
+      subscribe: async () => {},
+      stream: async () => {},
+      invoke: async (command, args) => {
+        calls.push(command);
+        if (command === "rename_workspace") throw new Error(`no: ${args.title}`);
+      },
+    });
+    const { useStore, canRename, repositoryLost, actions: desktop } = store;
+    useStore.setState({ ready: true, workspaces: [ws("a", 1, 9), ws("b", 2)], repos: [{ id: "r", name: "r", path: "", defaultBranch: "main", unavailable: true }] });
+    assert.equal(canRename(useStore.getState(), ws("a", 1)), true);
+    assert.equal(repositoryLost(useStore.getState(), "r"), false);
+    await desktop.renameWorkspace("a", "Mine");
+    assert.deepEqual(useStore.getState().workspaces.map((w) => w.title), ["Mine", "b"]);
+    assert.deepEqual(calls.at(-1), "rename_workspace");
+  } finally {
+    await server.close();
+  }
+});
+

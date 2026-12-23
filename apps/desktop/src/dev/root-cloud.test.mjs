@@ -101,7 +101,10 @@ test("Root launches a task after Allow; the chat, the card and the result live i
 
     // The first browser hears it: the row, and the new task in its list under the user's words.
     await until("the new task", async () => env.events.some((e) => e.type === "workspaceAdded" && e.workspace.id === task.id));
-    assert.equal(env.events.find((e) => e.type === "workspaceAdded").workspace.title, "Add a dark theme");
+    // The cloud's title is the message's first line, Root's marker: the chat is named by the request once it is read.
+    assert.equal(env.events.find((e) => e.type === "workspaceAdded").workspace.title, "");
+    await env.t.invoke("session_events", { sessionId: task.id });
+    assert.equal(env.events.find((e) => e.type === "workspaceTitle").title, "Add a dark theme");
     const steps = (await env.history()).filter((i) => i.kind === "tool").map((i) => rootStep(i.call));
     assert.deepEqual(steps.map((s) => s.label), ["Held for your OK, not done yet", "Started"]);
     assert.deepEqual(await env.t.invoke("find_task", { taskId: steps[1].chat.workspaceId }), { workspaceId: task.id, sessionId: task.id });

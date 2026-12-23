@@ -8,6 +8,7 @@ import {
   CircleDashed,
   CircleX,
   Download,
+  EyeOff,
   FolderPlus,
   GitBranch,
   GitMerge,
@@ -24,13 +25,13 @@ import {
 import { checkSummary, prAppearance } from "../lib/pr";
 import { useResizable } from "../lib/resize";
 import { ResizeHandle } from "./ResizeHandle";
-import { actions, formatCost, useStore, workspaceActivity } from "../lib/store";
+import { actions, canRename, formatCost, repositoryLost, useStore, workspaceActivity } from "../lib/store";
 import { type PrStatus, type Repo, type Workspace } from "../lib/api";
 import { BrandMark } from "./BrandMark";
 import { AddRepoMenu } from "./AddRepoMenu";
 import { RootButton } from "./RootChat";
 import { openRepoSettings } from "./RepoSettings";
-import { isCloudWorkspace } from "../lib/cloud";
+import { isCloudWorkspace, NO_REPOSITORY, NO_REPOSITORY_HINT } from "../lib/cloud";
 import { IS_WEB } from "../lib/platform";
 import { askDeleteChat, deleteBlocked } from "../lib/web/deleteChat";
 import { LocationTag } from "./LocationTag";
@@ -280,14 +281,15 @@ function RepoGroup({
         <button
           onClick={onToggle}
           aria-expanded={!collapsed}
-          title={repo.path}
+          title={repo.unavailable ? NO_REPOSITORY : repo.path}
           className="flex min-w-0 flex-1 items-center gap-1 rounded py-1 text-left tracking-wide uppercase hover:text-fg"
         >
           <ChevronRight size={12} className={clsx("shrink-0 text-faint transition-transform", !collapsed && "rotate-90")} />
           <span className="truncate">{repo.name}</span>
           {collapsed && list.length > 0 && <span className="font-normal text-faint">{list.length}</span>}
         </button>
-        {list.length === 0 && (
+        {repo.unavailable && <EyeOff size={12} aria-label={NO_REPOSITORY_HINT} className="shrink-0 text-faint" />}
+        {list.length === 0 && !repo.unavailable && (
           <button
             data-no-drag
             onClick={() => actions.removeRepo(repo.id)}
@@ -313,14 +315,14 @@ function RepoGroup({
         >
           <SettingsIcon size={12} />
         </button></>}
-        <button
+        {!repo.unavailable && <button
           data-no-drag
           onClick={() => actions.createWorkspace(repo.id)}
           title="New workspace (⌘N)"
           className="rounded p-1 hover:bg-hover hover:text-fg"
         >
           <Plus size={13} />
-        </button>
+        </button>}
       </div>
       {!collapsed && list.map((w) => <WorkspaceRow key={w.id} ws={w} index={workspaces.indexOf(w)} />)}
     </div>
@@ -338,7 +340,10 @@ const WorkspaceRow = memo(function WorkspaceRow({ ws, index }: { ws: Workspace; 
   const display = title || (ws.status === "creating" ? "New workspace" : ws.name);
   const deletable = IS_WEB && isCloudWorkspace(ws);
   const blocked = useStore((s) => (deletable ? deleteBlocked(s, ws.id) : null));
-  const showArchive = !renaming && ws.status !== "creating";
+  const readOnly = useStore((s) => repositoryLost(s, ws.repoId));
+  const renamable = useStore((s) => canRename(s, ws));
+  const off = readOnly ? NO_REPOSITORY_HINT : null;
+  const showArchive = !renaming && !readOnly && ws.status !== "creating";
 
   return (
     <>
@@ -410,9 +415,9 @@ const WorkspaceRow = memo(function WorkspaceRow({ ws, index }: { ws: Workspace; 
             ws.unread
               ? { label: "Mark as read", icon: MailOpen, onSelect: () => actions.markUnread(ws.id, false) }
               : { label: "Mark as unread", icon: Mail, onSelect: () => actions.markUnread(ws.id, true) },
-            { label: "Rename…", icon: Pencil, onSelect: () => setRenaming(true) },
-            { label: "Archive", icon: Archive, onSelect: () => actions.archiveWorkspace(ws.id) },
-            ...(deletable ? [{ label: "Delete chat", icon: Trash2, disabled: blocked, onSelect: () => askDeleteChat(ws.id, display) }] : []),
+            ...(renamable ? [{ label: "Rename…", icon: Pencil, disabled: off, onSelect: () => setRenaming(true) }] : []),
+            { label: "Archive", icon: Archive, disabled: off, onSelect: () => actions.archiveWorkspace(ws.id) },
+            ...(deletable ? [{ label: "Delete chat", icon: Trash2, disabled: off ?? blocked, onSelect: () => askDeleteChat(ws.id, display) }] : []),
           ]}
         />
       )}

@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import clsx from "clsx";
 import { ArrowDownToLine, ArrowRight, ChartColumn, CreditCard, FolderPlus, GitBranch, House, Keyboard, ListChecks, Network, Plus, Search, Settings as SettingsIcon, UserRound } from "lucide-react";
-import { actions, useStore } from "../lib/store";
+import { actions, repositoryLost, useStore } from "../lib/store";
 import { AgentIcon, effortName, findModel, modelName } from "../lib/models";
 import { pickRepo } from "../App";
 import { IS_WEB } from "../lib/platform";
@@ -57,7 +57,7 @@ export function CommandPalette({ onClose, onShortcuts }: { onClose: () => void; 
           run: () => actions.createSession(ws.id, l.agent, l.model, l.effort),
         });
       }
-      if (sessionId) {
+      if (sessionId && !repositoryLost(s, ws.repoId)) {
         out.push({
           id: "plan",
           label: s.views[sessionId]?.plan ? "Switch to Auto mode" : "Switch to Plan mode",
@@ -68,7 +68,7 @@ export function CommandPalette({ onClose, onShortcuts }: { onClose: () => void; 
         });
       }
     }
-    for (const r of s.repos) {
+    for (const r of s.repos.filter((r) => !r.unavailable)) {
       out.push({
         id: `new:${r.id}`,
         label: `New workspace in ${r.name}`,

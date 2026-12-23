@@ -30,6 +30,7 @@ import { AccountPage } from "./components/WebAccountPage";
 import { BillingPage, PlanGate } from "./components/WebBilling";
 import { DeleteChatDialog } from "./components/DeleteChat";
 import { resumeBilling } from "./lib/web/billing";
+import { startChatSync } from "./lib/web/chatSync";
 import { useDeleteChat } from "./lib/web/deleteChat";
 import { resumeConsentReturn } from "./lib/web/consentReturn";
 
@@ -38,6 +39,9 @@ export async function pickRepo() {
       const path = await platform.pickDirectory({ title: "Choose a git repository" });
       if (typeof path === "string") await actions.addRepo(path);
 }
+
+/** Where a new workspace goes when none is open. */
+const firstRepo = (s: ReturnType<typeof useStore.getState>) => s.repos.find((r) => !r.unavailable)?.id;
 
 /** Handle a command from the native menu or a keyboard shortcut. */
 type Toggle = (open: boolean | ((o: boolean) => boolean)) => void;
@@ -63,14 +67,14 @@ function runCommand(id: string, setPalette: Toggle, setShortcuts?: Toggle) {
     case "shortcuts":
       return setShortcuts?.((o) => !o);
     case "new-workspace": {
-      const repoId = ws?.repoId ?? s.repos[0]?.id;
+      const repoId = ws?.repoId ?? firstRepo(s);
       if (repoId) void actions.createWorkspace(repoId);
       return;
     }
     case "import-conductor":
       return actions.openConductorImport();
     case "new-workspace-from": {
-      const repoId = ws?.repoId ?? s.repos[0]?.id;
+      const repoId = ws?.repoId ?? firstRepo(s);
       if (repoId) actions.openNewFrom(repoId);
       return;
     }
@@ -120,7 +124,9 @@ export function App() {
     // Native menu items (Settings…, New Chat, Close Chat, …).
     const unlisten = platform.onMenu((id) => runCommand(id, setPalette, setShortcuts));
     const unlistenUpdate = platform.onUpdate((update: UpdateStatus) => useStore.setState({ update }));
+    const stopSync = IS_WEB ? startChatSync() : undefined;
     return () => {
+      stopSync?.();
       unlisten();
       unlistenUpdate();
     };
@@ -155,7 +161,7 @@ export function App() {
         }
       } else if (e.key === "n" && !e.shiftKey) {
         const ws = s.workspaces.find((w) => w.id === s.selectedWorkspace);
-        const repoId = ws?.repoId ?? s.repos[0]?.id;
+        const repoId = ws?.repoId ?? firstRepo(s);
         if (repoId) {
           e.preventDefault();
           void actions.createWorkspace(repoId);
