@@ -594,7 +594,7 @@ pub(crate) fn arrived(core: &Mutex<Option<Weak<Core>>>, session_id: &str, agent_
         _ => (None, None),
     };
 
-    let hold = accounts.refused.lock().get(&(session_id.to_string(), from.clone())).map(|r| r.hold.clone());
+    let hold = accounts.refused.lock().get(&(session_id.to_string(), from.clone())).filter(|r| r.model == choice.model).map(|r| r.hold.clone());
     let ran = accounts.runs_on(session_id, &from, choice.model.as_deref());
     let open = || list.iter().find(|a| a.id == from)?.limits.hold(Some(&ran), false, crate::store::now());
     let hold = hold.filter(|h| h.until > crate::store::now()).or_else(open);
