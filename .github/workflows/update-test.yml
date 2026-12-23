@@ -1,0 +1,81 @@
+# TEMPORARY, never merge. Update test v0.12.0 -> 0.12.1 on a clean Mac runner with
+# made-up data (scripts/update-test/run.py). No secrets, no tag, no release.
+#
+#   before-tag  an unsigned build of HEAD_SHA made here is put over the installed app
+#   published   the installed v0.12.0 updates itself from the published release
+#
+# Starts on a push to this branch (before-tag) or by hand; never on a tag:
+#   gh workflow run update-test.yml --ref test/update-0.12.1 -f way=published
+name: Update test 0.12.1 (temporary)
+
+on:
+  push:
+    branches: [test/update-0.12.1]
+  workflow_dispatch:
+    inputs:
+      way:
+        type: choice
+        options: [before-tag, published]
+        default: before-tag
+
+permissions:
+  contents: read
+
+concurrency:
+  group: update-test-82e536d9ed1d9f71cd9b3a6eab00978f6225ad42-${{ inputs.way || 'before-tag' }}
+  cancel-in-progress: false
+
+jobs:
+  update:
+    runs-on: macos-latest
+    timeout-minutes: 45
+    env:
+      HEAD_SHA: 82e536d9ed1d9f71cd9b3a6eab00978f6225ad42
+      WAY: ${{ inputs.way || 'before-tag' }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: test
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: 82e536d9ed1d9f71cd9b3a6eab00978f6225ad42
+          path: app
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: pnpm/action-setup@v4
+        if: env.WAY == 'before-tag'
+        with:
+          package_json_file: app/package.json
+      - uses: actions/setup-node@v4
+        if: env.WAY == 'before-tag'
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: app/pnpm-lock.yaml
+      - uses: dtolnay/rust-toolchain@stable
+        if: env.WAY == 'before-tag'
+      - uses: Swatinem/rust-cache@v2
+        if: env.WAY == 'before-tag'
+        with:
+          workspaces: app
+          cache-on-failure: true
+      - name: Build the head, unsigned
+        if: env.WAY == 'before-tag'
+        working-directory: app
+        run: |
+          test "$(git rev-parse HEAD)" = "$HEAD_SHA"
+          pnpm install --frozen-lockfile
+          pnpm --filter desktop tauri build --bundles app
+
+      - name: Update test
+        timeout-minutes: 25
+        run: python3 -u test/scripts/update-test/run.py "$WAY"
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: update-test-${{ env.WAY }}-${{ github.run_id }}
+          path: out
+          if-no-files-found: warn
