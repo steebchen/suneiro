@@ -9,6 +9,11 @@ import { noRepositoryPolicy, repositoryPolicy, RepositoryPolicy } from "./reposi
 import { acknowledgeRecoverySend, foldRecoveryMetadata, parseRecoveryMetadata, parseRecoveryPreview, recoveryBlocksSend, recoveryIdentityMatches, recoveryPausesQueue, recoveryResourcesMatch, RecoveryConfirmation, RecoveryIdentity, RecoveryMetadata } from "./cloudRecovery";
 
 let cloudCatalogGeneration = 0;
+/** Failed catalog reads in a row, and the automatic read waiting for its pause to end. */
+let cloudFailures = 0;
+let cloudRetry: ReturnType<typeof setTimeout> | undefined;
+/** 1 s, doubled with every failure up to 4 min, plus up to a quarter so that many apps don't ask in step. */
+const cloudPause = () => Math.min(1000 * 2 ** cloudFailures++, 240_000) * (1 + Math.random() / 4);
 
 function isCloudSession(sessionId: string) {
   const s = useStore.getState();
@@ -220,8 +225,13 @@ function handleEvents(events: CoreEvent[]) {
 
   for (const e of events) {
     if (e.type === "cloudAccount") {
+      const before = get().cloudAccount;
       set({ cloudAccount: e.account, ...(!e.account.connected ? { cloudCatalogs: {}, cloudFeatures: {}, cloudScopes: [], cloudRepositoryPolicy: { ...noRepositoryPolicy } } : {}) });
-      if (e.account.connected) void actions.loadCloudCatalogs();
+      // The core also reports the unchanged account after every failed read. Reading again then would never end.
+      if (before?.connected !== e.account.connected || before?.endpoint !== e.account.endpoint || before?.subject !== e.account.subject) {
+        cloudFailures = 0;
+        void actions.loadCloudCatalogs();
+      }
       continue;
     }
     if (e.type === "cloudRecoveryState") {
@@ -498,21 +508,39 @@ export const actions = {
     try { await connection; } finally { cloudConnections.delete(sessionId); }
   },
 
+  /** Reads at once, in place of a waiting automatic read. After a failure it reads again by itself, with a growing pause. */
   async loadCloudCatalogs() {
     const generation = ++cloudCatalogGeneration;
+    clearTimeout(cloudRetry);
     const account = get().cloudAccount;
     if (!account?.connected) return;
-    const capabilities = await guard(api.cloudCapabilities());
+    let error: unknown;
+    const capabilities = await guard(api.cloudCapabilities().catch((e) => { error = e; throw e; }));
     const current = get().cloudAccount;
-    if (generation === cloudCatalogGeneration && capabilities && current?.connected && current.endpoint === account.endpoint && current.subject === account.subject) {
+    if (generation !== cloudCatalogGeneration || !current?.connected || current.endpoint !== account.endpoint || current.subject !== account.subject) return;
+    if (capabilities) {
+      cloudFailures = 0;
       set({ cloudCatalogs: cloudCatalogs(capabilities), cloudFeatures: cloudFeatures(capabilities), cloudScopes: cloudScopes(capabilities), cloudRepositoryPolicy: repositoryPolicy(capabilities) });
+    } else if (error && !String(error).includes("(HTTP 401)")) {
+      // A refused session (401) is read again only when the user acts or signs in.
+      cloudRetry = setTimeout(() => void actions.loadCloudCatalogs(), cloudPause());
     }
   },
 
   async refreshCloudAccount() {
     const account = await guard(api.cloudAccount());
+    const generation = cloudCatalogGeneration;
     if (account) handleEvents([{ type: "cloudAccount", account }]);
+    if (generation === cloudCatalogGeneration) void actions.loadCloudCatalogs();
     return account;
+  },
+
+  /** After another cloud address was saved: only the chats the core still lists (`cloud/endpoint.rs`). */
+  async reloadWorkspaces() {
+    const workspaces = await guard(api.listWorkspaces());
+    if (!workspaces) return;
+    const { selectedWorkspace } = get();
+    set({ workspaces, selectedWorkspace: workspaces.some((w) => w.id === selectedWorkspace) ? selectedWorkspace : (workspaces[0]?.id ?? null) });
   },
 
   async init() {

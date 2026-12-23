@@ -1,4 +1,6 @@
 use super::*;
+#[path = "endpoint_tests.rs"]
+mod endpoint_tests;
 include!("recovery_tests.rs");
 use std::sync::atomic::{AtomicUsize, Ordering};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -189,6 +191,21 @@ fn setup(endpoint: &str) -> Fixture {
     let cloud =
         Cloud::with_vault(store.clone(), emitter, Admissions::default(), vault.clone()).unwrap();
     (dir, store, cloud, vault, events)
+}
+/// Opens the cloud layer on an existing database, like an app start.
+#[allow(clippy::type_complexity)]
+fn open(
+    store: &Arc<Store>,
+    vault: &Arc<Vault>,
+) -> Result<(Arc<Cloud>, Arc<Mutex<Vec<Value>>>)> {
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let out = events.clone();
+    let emitter = Emitter {
+        store: store.clone(),
+        sink: Arc::new(move |e| out.lock().push(serde_json::to_value(e).unwrap())),
+    };
+    let cloud = Cloud::with_vault(store.clone(), emitter, Admissions::default(), vault.clone())?;
+    Ok((cloud, events))
 }
 fn attach(store: &Store, cloud: &Cloud, task_id: Option<&str>) -> (Workspace, Session) {
     let repo = crate::Repo {
@@ -911,6 +928,57 @@ async fn offline_reader_never_marks_cloud_execution_failed_or_resolves_questions
         .iter()
         .rev()
         .any(|e| e["type"] == "cloudConnection" && e["connected"] == true));
+    cloud.detach();
+    Ok(())
+}
+#[tokio::test]
+async fn refused_session_ends_the_reader_until_a_reconnect_and_signs_nobody_out() -> Result<()> {
+    let task = uuid::Uuid::new_v4().to_string();
+    let remote = task.clone();
+    let status = Arc::new(std::sync::atomic::AtomicU16::new(200));
+    let reply = status.clone();
+    let fixture = server(move |r| {
+        if r.path == "/v1/capabilities" {
+            return Reply::ok(capabilities());
+        }
+        if r.path == "/v1/tasks?limit=100" {
+            return Reply::ok(json!({"tasks":[]}));
+        }
+        match reply.load(Ordering::SeqCst) {
+            200 if r.path.contains("/events?after=") => {
+                Reply::ok(json!({"events":[],"lastSeq":0,"hasMore":false}))
+            }
+            200 => Reply::ok(snapshot(fixture_task(&remote, "running", 0))),
+            refused => Reply::error(refused),
+        }
+    })
+    .await;
+    let (_dir, store, cloud, _, events) = setup(&fixture.endpoint);
+    cloud.connect_key("tenant-secret").await?;
+    let (_, session) = attach(&store, &cloud, Some(&task));
+    let interrupted = || async {
+        while cloud.connections.lock().get("session") != Some(&false) {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        cloud.watchers.lock()["session"].is_finished()
+    };
+    for (code, ended) in [(503, false), (401, true)] {
+        status.store(200, Ordering::SeqCst);
+        cloud.connect(&session.id).await?;
+        assert!(!cloud.watchers.lock()["session"].is_finished());
+        status.store(code, Ordering::SeqCst);
+        let finished = tokio::time::timeout(Duration::from_secs(10), interrupted()).await?;
+        assert_eq!(finished, ended, "HTTP {code}");
+        assert!(cloud.account().connected, "HTTP {code}");
+    }
+    status.store(200, Ordering::SeqCst);
+    cloud.connect(&session.id).await?;
+    assert!(!cloud.watchers.lock()["session"].is_finished());
+    assert!(!events
+        .lock()
+        .iter()
+        .any(|e| e["type"] == "cloudAccount" && e["account"]["connected"] == false));
     cloud.detach();
     Ok(())
 }
@@ -2679,8 +2747,11 @@ fn workspace_snapshot_cache_migrates_legacy_links_without_resetting_saved_identi
     };
     store.add_session(&session)?;
     let task = uuid::Uuid::new_v4().to_string();
-    store.conn.lock().execute_batch("CREATE TABLE cloud_links(workspace_id TEXT PRIMARY KEY,session_id TEXT UNIQUE,task_id TEXT,fingerprint TEXT NOT NULL,repository_id TEXT NOT NULL,remote_url TEXT NOT NULL,revision TEXT NOT NULL,cursor INTEGER NOT NULL DEFAULT 0,projection TEXT NOT NULL DEFAULT '{}',snapshot_seq INTEGER NOT NULL DEFAULT 0)")?;
+    store.conn.lock().execute_batch("DROP VIEW cloud_hidden; DROP TABLE cloud_events; DROP TABLE cloud_commands; DROP TABLE cloud_links; CREATE TABLE cloud_links(workspace_id TEXT PRIMARY KEY,session_id TEXT UNIQUE,task_id TEXT,fingerprint TEXT NOT NULL,repository_id TEXT NOT NULL,remote_url TEXT NOT NULL,revision TEXT NOT NULL,cursor INTEGER NOT NULL DEFAULT 0,projection TEXT NOT NULL DEFAULT '{}',snapshot_seq INTEGER NOT NULL DEFAULT 0)")?;
     store.conn.lock().execute("INSERT INTO cloud_links(workspace_id,session_id,task_id,fingerprint,repository_id,remote_url,revision) VALUES('legacy','saved-session',?1,'old-scope','repo','github.com/org/repo',?2)",rusqlite::params![task,"a".repeat(40)])?;
+    // An app start opens the old database.
+    drop(store);
+    let store = Arc::new(Store::open(&path)?);
     let vault = Arc::new(Vault::default());
     let cloud = Cloud::with_vault(
         store.clone(),
@@ -3026,6 +3097,16 @@ async fn admission_refusals_are_definite_and_free_the_chat() -> Result<()> {
         (429, "daily_limit", "today's cloud task limit"),
         (409, "admission_paused", "paused"),
         (403, "cloud_invite_required", "invitation"),
+        (
+            402,
+            "plan_required",
+            "Running tasks needs a Cloud plan. Plans aren't on sale yet.",
+        ),
+        (
+            429,
+            "repository_refs_rate_limited",
+            "Too many repository checks. Try again in a minute.",
+        ),
     ] {
         let fixture = server(move |r| {
             if r.path == "/v1/capabilities" {
@@ -3076,5 +3157,74 @@ async fn admission_refusals_are_definite_and_free_the_chat() -> Result<()> {
             .count();
         assert_eq!(posts, 2);
     }
+    Ok(())
+}
+
+#[tokio::test]
+async fn first_message_refused_by_the_repository_check_limit_leaves_the_chat_usable() -> Result<()>
+{
+    let id = uuid::Uuid::new_v4().to_string();
+    let remote = id.clone();
+    let refused = std::sync::atomic::AtomicBool::new(false);
+    let fixture = server(move |r| {
+        if r.path == "/v1/capabilities" {
+            return Reply::ok(capabilities());
+        }
+        if r.path == "/v1/tasks?limit=100" {
+            return Reply::ok(json!({"tasks":[]}));
+        }
+        if r.method == "POST" && r.path == "/v1/tasks" {
+            if !refused.swap(true, Ordering::SeqCst) {
+                return Reply {
+                    status: 429,
+                    body: json!({"error":{"code":"repository_refs_rate_limited","message":"server text is not shown","details":{"retryAfterSeconds":60}}}),
+                    drop: false,
+                };
+            }
+            return Reply::ok(
+                json!({"task":fixture_task(&remote,"queued",0),"commandId":"command"}),
+            );
+        }
+        // Nothing was stored for the refused message, so asking for it finds nothing.
+        Reply::error(404)
+    })
+    .await;
+    let (_dir, store, cloud, _, _) = setup(&fixture.endpoint);
+    cloud.connect_key("tenant-secret").await?;
+    let (_, session) = attach(&store, &cloud, None);
+    let states = || -> Result<Vec<String>> {
+        let conn = store.conn.lock();
+        let mut stmt = conn.prepare("SELECT state FROM cloud_commands ORDER BY rowid")?;
+        let rows = stmt.query_map([], |r| r.get(0))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    };
+
+    let error = cloud
+        .prompt(&session.id, "first".into(), vec![])
+        .await
+        .unwrap_err()
+        .to_string();
+    assert_eq!(states()?, ["rejected"], "{error}");
+    assert!(!cloud.is_running(&session.id));
+    assert_eq!(
+        error,
+        "Too many repository checks. Try again in a minute. (Phantom repository_refs_rate_limited, HTTP 429); the command was not accepted."
+    );
+
+    cloud.prompt(&session.id, "second".into(), vec![]).await?;
+    assert_eq!(states()?, ["rejected", "accepted"]);
+    assert_eq!(
+        store.cloud_link("workspace")?.task_id.as_deref(),
+        Some(id.as_str())
+    );
+    let prompts: Vec<_> = fixture
+        .requests
+        .lock()
+        .iter()
+        .filter(|r| r.method == "POST" && r.path == "/v1/tasks")
+        .map(|r| r.body["prompt"].clone())
+        .collect();
+    assert_eq!(prompts, ["first", "second"], "nothing is sent again");
+    cloud.detach();
     Ok(())
 }

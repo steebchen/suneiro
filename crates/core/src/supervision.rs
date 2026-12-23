@@ -201,7 +201,7 @@ impl Store {
     }
     pub fn inbox(&self) -> Result<Vec<InboxItem>> {
         let conn = self.conn.lock();
-        let mut stmt = conn.prepare("SELECT id,session_id,workspace_id,repo_id,kind,message,created_at,resolved FROM supervision_inbox WHERE resolved=0 ORDER BY created_at DESC,id")?;
+        let mut stmt = conn.prepare("SELECT id,session_id,workspace_id,repo_id,kind,message,created_at,resolved FROM supervision_inbox WHERE resolved=0 AND workspace_id NOT IN (SELECT workspace_id FROM cloud_hidden) ORDER BY created_at DESC,id")?;
         let rows = stmt.query_map([], |r| {
             Ok(InboxItem {
                 id: r.get(0)?,
