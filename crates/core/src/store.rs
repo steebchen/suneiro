@@ -157,7 +157,10 @@ impl Store {
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir)?;
         }
-        let conn = Connection::open(path)?;
+        let mut conn = Connection::open(path)?;
+        // The event writer has its own connection. A transaction that reads first and then writes
+        // fails at once if the writer got in between; taking the write lock up front waits for it.
+        conn.set_transaction_behavior(rusqlite::TransactionBehavior::Immediate);
         conn.execute_batch(SCHEMA)?;
         conn.execute_batch(crate::supervision::SCHEMA)?;
         conn.execute_batch(crate::root::SCHEMA)?;
@@ -718,6 +721,48 @@ mod tests {
         let out = coalesce_chunks(vec![("s".into(), chunk("hel", "m1")), ("s".into(), chunk("lo", "m1")), ("s".into(), chunk("x", "m2"))]);
         assert_eq!(out.len(), 2);
         assert_eq!(out[0].1.pointer("/update/content/text").unwrap(), "hello");
+    }
+
+    /// Chats store their events on a second connection. Creating a chat must wait for it, not fail.
+    #[test]
+    fn a_chat_can_be_created_while_events_are_stored() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("db.sqlite");
+        let store = Store::open(&path).unwrap();
+        store
+            .conn
+            .lock()
+            .execute_batch(
+                "INSERT INTO repos (id, name, path, default_branch, created_at) VALUES ('r', 'r', '/r', 'main', 0);
+                 INSERT INTO workspaces (id, repo_id, name, branch, base_branch, path, status, created_at) VALUES ('w', 'r', 'w', 'b', 'main', '/w', 'ready', 0);",
+            )
+            .unwrap();
+        let stop = std::sync::atomic::AtomicBool::new(false);
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                let events = Connection::open(&path).unwrap();
+                while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                    events.execute("INSERT INTO events (session_id, data) VALUES ('busy', '{}')", []).unwrap();
+                }
+            });
+            let created: Result<Vec<()>> = (0..500)
+                .map(|i| {
+                    store.add_session(&Session {
+                        id: format!("s{i}"),
+                        workspace_id: "w".into(),
+                        agent_id: "claude".into(),
+                        acp_session_id: None,
+                        title: String::new(),
+                        created_at: i,
+                        model: None,
+                        effort: None,
+                        parent_session_id: None,
+                    })
+                })
+                .collect();
+            stop.store(true, std::sync::atomic::Ordering::Relaxed);
+            created.unwrap();
+        });
     }
 
     #[test]
