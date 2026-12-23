@@ -111,6 +111,8 @@ export function fakePhantom(options: { legacy?: boolean; /** Reads without the r
   const controls = { refuse: false, reject: false };
   /** `gone`: the saved diffs are listed, but not stored any more. */
   const saved = { gone: false };
+  /** The installed codex-acp has no `collaboration_mode`: a Codex task with Plan doesn't start, and a later switch is rejected. */
+  const planned = (agent: { family?: string }, change: { plan?: boolean }) => agent?.family === "codex" && change?.plan === true;
   const DAY = 86_400_000;
   const refLookups = new Map<number, number>();
   // Per instance, so a test can move a branch head between the list and the start.
@@ -363,7 +365,7 @@ export function fakePhantom(options: { legacy?: boolean; /** Reads without the r
         // - connection-revoked: the task's provider connection was removed (a `status` with a reason)
         // - unnamed: the task is interrupted and nothing says why
         // - keeps-running: the first turn doesn't end
-        const launch = options.launch?.(body);
+        const launch = options.launch?.(body) ?? (planned(body.agent, body.agent) ? "bad-commit" : undefined);
         const interruptTurn = (message: string) => {
           push(task, "interrupted", { message }, "t");
           task.status = "interrupted";
@@ -488,7 +490,7 @@ export function fakePhantom(options: { legacy?: boolean; /** Reads without the r
       return json({ task: publicTask(task), commandId: uuid() });
     }
     if (action === "config" && method === "PATCH" && controls.refuse) return error(409, "turn_active", "Configure only at safe idle boundary");
-    if (action === "config" && method === "PATCH" && controls.reject) {
+    if (action === "config" && method === "PATCH" && (controls.reject || planned(task.agent, body))) {
       push(task, "error", { code: "config_rejected", message: "Unsupported control" });
       push(task, "config", { rejected: true, message: "Unsupported control", configOptions: task.configOptions });
     } else if (action === "config" && method === "PATCH") {

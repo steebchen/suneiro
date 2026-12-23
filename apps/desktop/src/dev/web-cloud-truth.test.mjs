@@ -298,48 +298,90 @@ test("changes that are no longer stored are said calmly", () =>
     assert.doesNotMatch(panel(), /no longer stored/);
   }));
 
-const mode = (currentValue) => [{ id: "mode", category: "mode", name: "Mode", type: "select", currentValue, options: ["read-only", "auto", "full-access", "agent-full-access", "default", "bypassPermissions"].map((value) => ({ value, name: value })) }];
+const mode = (currentValue) => [{ id: "mode", category: "mode", name: "Mode", type: "select", currentValue, options: ["read-only", "auto", "full-access", "agent-full-access", "default", "acceptEdits", "bypassPermissions"].map((value) => ({ value, name: value })) }];
 
-test("the mode says Auto only when the agent works without asking", () =>
+/** The mode in the composer: a button where Plan can be switched, else only a word, or nothing. */
+const control = () => [...$("main [data-composer]").nextElementSibling.children].find((el) => /^(Auto|May ask|Plan)/.test(text(el)));
+const word = () => (control() ? /^(Auto|May ask|Plan off|Plan)/.exec(text(control()))[0] : null);
+const palette = () => act(async () => void win.dispatchEvent(new win.KeyboardEvent("keydown", { key: "k", metaKey: true, bubbles: true })));
+const changed = (p) => p.requests.filter((r) => r.path.endsWith("/config")).map((r) => r.body);
+
+test("the mode is named only once the agent has reported one", async () => {
+  const asks = /may ask you before it changes files or runs commands/;
+  const never = /edits files and runs commands without asking/;
+  for (const [family, unknown, reported] of [
+    ["codex", null, [["read-only", "May ask", asks], ["auto", "May ask", asks], ["something-new", null], ["agent-full-access", "Auto", never], ["full-access", "Auto", never]]],
+    ["claude", "Plan off", [["default", "May ask", asks], ["acceptEdits", "May ask", asks], ["something-new", "Plan off"], ["bypassPermissions", "Auto", never]]],
+  ])
+    await run({}, async (p) => {
+      const id = await p.start("Edit the readme", { family });
+      await app.open(p.endpoint, p.fetch);
+      await app.openChat("Edit the readme");
+      const says = (shown, title, what) => {
+        assert.equal(word(), shown, what);
+        if (title) assert.match(control().title, title, what);
+        else assert.doesNotMatch(control()?.title ?? "", /\bask|without/, what);
+      };
+      says(unknown, null, `${family}: nothing reported yet`);
+      for (const [value, shown, title] of reported) {
+        p.configure(id, mode(value));
+        await until(value, () => view().config.find((c) => c.id === "mode")?.currentValue === value);
+        says(shown, title, `${family}: ${value}`);
+      }
+      await app.open(p.endpoint, p.fetch);
+      await app.openChat("Edit the readme");
+      await until("read again", () => word() === "Auto");
+      // Reading the label changes nothing about what the agent may do.
+      assert.deepEqual(changed(p), []);
+      if (family === "codex") return;
+      await click(control());
+      assert.equal(word(), "Plan");
+      assert.deepEqual(changed(p), [{ plan: true }]);
+      // A task that doesn't exist yet has no mode to report.
+      await app.newChat();
+      assert.equal(word(), "Plan off");
+      await palette();
+      await until("the palette", () => /Turn Plan on/.test(text(doc.body)));
+      assert.doesNotMatch(text(doc.body), /Auto mode/);
+      await palette();
+    });
+});
+
+test("Plan is not offered for a Codex task, and none is started with it", () =>
   run({}, async (p) => {
     const id = await p.start("Edit the readme", { family: "codex" });
+    p.configure(id, mode("full-access"));
     await app.open(p.endpoint, p.fetch);
     await app.openChat("Edit the readme");
-    const label = () => [...doc.querySelectorAll("main button")].find((b) => /⇧⇥/.test(b.textContent));
-    const shows = (word) => text(label()).startsWith(word);
-    assert.ok(shows("May ask"), "the cloud reported no mode yet");
-    for (const [value, word, title] of [
-      ["read-only", "May ask", /may ask you before it changes files or runs commands/],
-      ["full-access", "Auto", /without asking/],
-      ["auto", "May ask", /may ask/],
-      ["agent-full-access", "Auto", /without asking/],
-      ["default", "May ask", /may ask/],
-      ["bypassPermissions", "Auto", /without asking/],
-      ["something-new", "May ask", /may ask/],
-    ]) {
-      p.configure(id, mode(value));
-      await until(value, () => view().config.find((c) => c.id === "mode")?.currentValue === value);
-      assert.ok(shows(word), `${value}: ${text(label())}`);
-      assert.match(label().title, title, value);
-    }
-    // Reading the label changes nothing about what the agent may do.
-    assert.deepEqual(p.requests.filter((r) => r.path.endsWith("/config")), []);
-    await click(label());
-    assert.ok(shows("Plan"));
-    assert.deepEqual(p.requests.filter((r) => r.path.endsWith("/config")).map((r) => r.body), [{ plan: true }]);
-    // A task that doesn't exist yet has no mode to report.
-    await app.newChat();
-    assert.ok(shows("May ask"));
-    await act(async () => void win.dispatchEvent(new win.KeyboardEvent("keydown", { key: "k", metaKey: true, bubbles: true })));
-    await until("the palette", () => /Turn Plan on/.test(text(doc.body)));
-    assert.doesNotMatch(text(doc.body), /Auto mode/);
-    await act(async () => void win.dispatchEvent(new win.KeyboardEvent("keydown", { key: "k", metaKey: true, bubbles: true })));
+    await until("the mode", () => word() === "Auto");
+    assert.notEqual(control().tagName, "BUTTON");
+    assert.doesNotMatch(control().title, /Plan/);
+    const key = new win.KeyboardEvent("keydown", { key: "Tab", shiftKey: true, bubbles: true, cancelable: true });
+    await act(async () => void $("[data-composer]").dispatchEvent(key));
+    assert.equal(key.defaultPrevented, false, "the key only moves the focus");
+    await palette();
+    await until("the palette", () => /New workspace in/.test(text(doc.body)));
+    assert.doesNotMatch(text(doc.body), /Turn Plan/);
+    await palette();
+    assert.equal(view().plan, false);
+    assert.deepEqual(changed(p), []);
+    // Plan was on for Claude, then the user chose Codex.
+    const session = app.sessionOf(await app.newChat());
+    await click(control());
+    assert.equal(word(), "Plan");
+    await act(() => actions.configureCloudSession(session, "codex", "gpt-cheap"));
+    assert.equal(word(), null);
+    await app.send("Say hi");
+    const { agent } = p.requests.filter((r) => r.method === "POST" && r.path === "/v1/tasks").at(-1).body;
+    assert.deepEqual([agent.family, agent.plan], ["codex", false]);
+    assert.equal(app.messages().at(-1), "assistant: Done: Say hi");
+    assert.deepEqual(alerts(), []);
   }));
 
 test("a switch to Plan that didn't happen isn't shown", () =>
   run({}, async (p) => {
-    const id = await p.start("Edit the readme", { family: "codex" });
-    p.configure(id, mode("read-only"));
+    const id = await p.start("Edit the readme", { family: "claude" });
+    p.configure(id, mode("default"));
     await app.open(p.endpoint, stays(p));
     await app.openChat("Edit the readme");
     const label = () => [...doc.querySelectorAll("main button")].find((b) => /⇧⇥/.test(b.textContent));
@@ -411,20 +453,38 @@ test("a chat names the default branch the repository really has, or none", () =>
 
 const NOTICE = "Model metadata for `gpt-cheap` not found. Defaulting to fallback metadata; this can degrade performance and cause issues.";
 
-test("the notice about model metadata never reaches the chat; every other warning does", () =>
+test("only Codex's own notice about model metadata is left out of the chat", () =>
   run({ launch: () => "keeps-running" }, async (p) => {
     const id = await p.start("Go", { family: "codex" });
-    p.say(id, `${NOTICE}\n\n`);
+    p.say(id, NOTICE);
     await app.open(p.endpoint, p.fetch);
     await app.openChat("Go");
     assert.deepEqual(app.messages(), ["user: Go"]);
-    p.say(id, `Warning: ${NOTICE.replaceAll("`", "")}\nLooking.`);
-    p.say(id, " Warning: the tests are slow.");
-    await until("live", () => app.messages().length === 2 && /slow/.test(app.messages()[1]));
-    assert.equal(app.messages()[1], "assistant: Looking. Warning: the tests are slow.");
-    p.say(id, `\nThe log says: ${NOTICE}`);
-    await until("quoted", () => app.messages()[1].endsWith(NOTICE));
-    assert.doesNotMatch(main(), /degrade performance.*Looking/);
+    p.say(id, NOTICE);
+    p.say(id, "Looking.");
+    await until("live", () => app.messages().length === 2);
+    assert.equal(app.messages()[1], "assistant: Looking.");
+    // Anything that isn't exactly the notice stays, whole.
+    const others = [
+      " Warning: the tests are slow.",
+      `${NOTICE} The task stops now.`,
+      `Warning: ${NOTICE}`,
+      "Model metadata for `gpt-cheap` not found.",
+      "Model metadata for `gpt-cheap` not found. Defaulting to fallback metadata; the task may fail.",
+      `The log says: ${NOTICE}`,
+    ];
+    for (const other of others) {
+      p.say(id, other);
+      await until(other, () => app.messages()[1].endsWith(other));
+    }
+    assert.equal(app.messages()[1], `assistant: Looking.${others.join("")}`);
+    // Another agent that writes the same sentence means something else by it.
+    p.say(await p.start("Quote it", { family: "claude" }), NOTICE);
+    await app.open(p.endpoint, p.fetch);
+    await app.openChat("Go");
+    assert.equal(app.messages()[1], `assistant: Looking.${others.join("")}`, "after a reload");
+    await app.openChat("Quote it");
+    assert.deepEqual(app.messages(), ["user: Quote it", `assistant: ${NOTICE}`]);
   }));
 
 test("tasks at once and time per task are shown only as the cloud enforces them", async () => {
