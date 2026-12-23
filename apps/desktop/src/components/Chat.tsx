@@ -13,6 +13,7 @@ import { ToolCallCard } from "./ToolCallCard";
 import { ChromeBar, ChromeButton } from "./ChromeUse";
 import { ModelPicker, cycleEffort, toggleFast } from "./ModelPicker";
 import { effortOption, fastOption, modelOption } from "../lib/models";
+import { cloudMode } from "../lib/web/agentMode";
 import { mentionAt, rankFiles, workspaceFiles } from "../lib/mentions";
 import { DelegationPanel } from "./DelegationPanel";
 import { isCloudWorkspace, CLOUD_IMAGE_REASON, TASKS_CLOSED } from "../lib/cloud";
@@ -624,6 +625,7 @@ function Composer({ sessionId, workspaceId }: { sessionId: string; workspaceId: 
   // Web: a task can't start without a plan. The message stays here instead of being sent and refused.
   const started = useStore((s) => !!s.views[sessionId]?.cloudConnection?.taskId || (s.views[sessionId]?.transcript.items.length ?? 0) > 0);
   const planNeeded = usePlanStore((s) => IS_WEB && s.required) && cloud;
+  const mode = IS_WEB && cloud ? cloudMode(plan, config) : null;
   const closed = useStore((s) => IS_WEB && s.cloudTasksClosed) && cloud;
   const canSend = !((planNeeded || closed) && !started) && !recoveryBlocked && (!cloud || imageInput === true || images.length === 0) && (!!draft.trim() || images.length > 0);
   const send = () => {
@@ -834,7 +836,9 @@ function Composer({ sessionId, workspaceId }: { sessionId: string; workspaceId: 
         {!root && <button
           onClick={() => actions.togglePlan(sessionId)}
           title={
-            plan
+            mode
+              ? mode.title
+              : plan
               ? "Plan: the agent plans first and asks before making changes. Shift+Tab to switch."
               : "Auto: the agent edits files and runs commands without asking. Shift+Tab to switch."
           }
@@ -844,7 +848,7 @@ function Composer({ sessionId, workspaceId }: { sessionId: string; workspaceId: 
           )}
         >
           {plan ? <ListChecks size={12} /> : <ChevronsRight size={12} />}
-          {plan ? "Plan" : "Auto"}
+          {mode ? mode.label : plan ? "Plan" : "Auto"}
           <kbd className="ml-0.5 font-sans font-normal text-faint">⇧⇥</kbd>
         </button>}
         {!root && <span className="mx-0.5 h-3.5 w-px bg-border" />}

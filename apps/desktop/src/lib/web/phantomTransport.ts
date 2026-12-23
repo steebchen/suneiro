@@ -1224,6 +1224,12 @@ export class PhantomWebTransport implements Transport {
             const fresh = this.ensureLog(link).append([event]);
             this.publish(link, fresh);
             changed ||= fresh.length > 0;
+            // The agent refused a change of its controls: the task says what still holds, for example whether it plans.
+            if (fresh.length && event.type === "config" && event.payload.rejected === true) {
+              await this.syncOnce(link);
+              link.plan = link.snapshot?.task?.agent?.plan === true;
+              this.emit({ type: "sessionMode", sessionId: link.session.id, plan: link.plan });
+            }
           }
           // The server closes streams after ~25s; reconcile pending requests and status, then reopen.
           if (changed && !controller.signal.aborted) await this.syncOnce(link);

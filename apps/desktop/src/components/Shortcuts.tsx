@@ -1,6 +1,7 @@
 import { useEffect } from "react";
 import { createPortal } from "react-dom";
 import { X } from "lucide-react";
+import { IS_WEB } from "../lib/platform";
 
 const GROUPS: [string, [string, string][]][] = [
   [
@@ -32,7 +33,7 @@ const GROUPS: [string, [string, string][]][] = [
       ["↩", "Send (queues while the agent works)"],
       ["⇧↩", "New line"],
       ["Esc", "Stop the agent"],
-      ["⇧⇥", "Switch Plan / Auto"],
+      ["⇧⇥", IS_WEB ? "Turn Plan on or off" : "Switch Plan / Auto"],
       ["⇧⌘/", "Cycle effort"],
       ["⇧⌘E", "Toggle fast mode"],
       ["@  /", "Mention a file / run a command"],

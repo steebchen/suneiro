@@ -60,7 +60,7 @@ export function CommandPalette({ onClose, onShortcuts }: { onClose: () => void; 
       if (sessionId && !readOnlyReason(s, ws.id)) {
         out.push({
           id: "plan",
-          label: s.views[sessionId]?.plan ? "Switch to Auto mode" : "Switch to Plan mode",
+          label: IS_WEB ? (s.views[sessionId]?.plan ? "Turn Plan off" : "Turn Plan on") : s.views[sessionId]?.plan ? "Switch to Auto mode" : "Switch to Plan mode",
           hint: "⇧⇥",
           icon: <ListChecks size={13} />,
           group: "Actions",

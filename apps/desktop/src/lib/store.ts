@@ -1505,7 +1505,14 @@ export const actions = {
     if (!v) return;
     const plan = !v.plan;
     set({ views: { ...s.views, [sessionId]: { ...v, plan } } });
-    await guard(api.setPlanMode(sessionId, plan));
+    await guard(
+      api.setPlanMode(sessionId, plan).catch((e) => {
+        // Web: the agent goes on as before, and the button must not say otherwise.
+        const current = get().views[sessionId];
+        if (IS_WEB && current?.plan === plan) set({ views: { ...get().views, [sessionId]: { ...current, plan: !plan } } });
+        throw e;
+      }),
+    );
   },
 
   async setConfig(sessionId: string, configId: string, value: string | boolean) {
