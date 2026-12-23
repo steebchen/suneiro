@@ -236,6 +236,39 @@ test("the session can't be renewed later on: 429 and 5xx keep the user signed in
     assert.ok(screen().includes("Cloud sign-in expired; sign in again."));
   }));
 
+test("capabilities that stay refused with a new token are not asked in a loop; after a failure they are read again after a pause", () =>
+  run({}, async (p, net) => {
+    await app.open(p.endpoint, net.fetch);
+    let [asked, renewed, status] = [0, 0, 401];
+    net.answer = async (path) => {
+      if (path === REFRESH) renewed++;
+      if (path !== "/v1/capabilities") return;
+      asked++;
+      // A loop must not keep the test's own timers from running.
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      return status ? refused(status, status === 401 ? "unauthorized" : "busy", "Not now") : undefined;
+    };
+    try {
+      await act(() => api.cloudCapabilities(true).catch(() => {}));
+      await settle(300);
+      assert.deepEqual([asked, renewed], [2, 1], "once more with the new token, and no more");
+      await act(() => actions.loadCloudCatalogs());
+      await settle(1500);
+      assert.deepEqual([asked, renewed], [4, 2], "one read per action of the user");
+      assert.equal(s().cloudAccount.connected, true);
+
+      [asked, status] = [0, 503];
+      await act(() => actions.loadCloudCatalogs());
+      await settle(300);
+      assert.equal(asked, 1);
+      status = 0;
+      await settle(1200);
+      assert.equal(asked, 2, "read again by itself");
+    } finally {
+      status = 0;
+    }
+  }));
+
 test("the sign-in page says what an account gets today, above Create account", () =>
   run({ session: undefined }, async (p, net) => {
     await app.open(p.endpoint, net.fetch, signIn);
