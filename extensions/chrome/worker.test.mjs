@@ -42,11 +42,16 @@ async function fixture(t, { saved } = {}) {
   const calls = [];
   const targets = [];
   let disconnected = false;
+  let gone = false;
   let connects = 0;
   const native = {
     onMessage: event(),
     onDisconnect: event(),
-    postMessage(value) { posted.push(value); waiters.shift()?.(value); },
+    postMessage(value) {
+      if (gone) throw new Error('Attempting to use a disconnected port object');
+      posted.push(value);
+      waiters.shift()?.(value);
+    },
     disconnect() { disconnected = true; },
   };
   const popupEvent = event();
@@ -83,6 +88,8 @@ async function fixture(t, { saved } = {}) {
   t.after(() => popup('stop'));
   return {
     chrome, tab, page, session, calls, targets, posted, native, popup, tick,
+    /** The other end closes the port. */
+    close: () => { gone = true; native.onDisconnect.fire(); },
     send: message => new Promise(resolve => { waiters.push(resolve); native.onMessage.fire(message); }),
     status: async () => (await popup('status')).result,
     actions: () => calls.filter(method => method === 'act').length,
@@ -230,6 +237,15 @@ test('an approval that arrives after the agent has given up executes nothing', a
     await f.popup('approve', { id: pending.id });
     assert.match((await reply).error, /too late; no action executed/);
   } finally { Date.now = now; }
+  assert.equal(f.actions(), 0);
+});
+test('the bridge going away during an approval revokes the tab and the waiting action', async t => {
+  const f = await shared(t);
+  const { pending } = await awaitingApproval(f);
+  f.close();
+  const status = await f.status();
+  assert.deepEqual([status.origin, status.pending], [undefined, null]);
+  assert.match((await f.popup('approve', { id: pending.id })).error, /expired/);
   assert.equal(f.actions(), 0);
 });
 test('denial replies non-recoverably and stops', async t => {

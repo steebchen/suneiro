@@ -35,7 +35,8 @@ function stop(reason = 'Stopped by user') {
   epoch++;
   const previousGrant = grant;
   // Tell the agent why its waiting action will never happen; the port closes right after.
-  if (pending) port?.postMessage({ error: reason + '; no action executed', recoverable: false });
+  // The port may be what just closed, and then posting throws: revoking must go on.
+  if (pending) try { port?.postMessage({ error: reason + '; no action executed', recoverable: false }); } catch {}
   takePending()?.reject(fatal(reason));
   grant = null;
   observation = null;
