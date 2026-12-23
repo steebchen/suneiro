@@ -44,6 +44,25 @@ const type = async (value) => {
 const pressEnter = () => act(async () => void $("[data-composer]").dispatchEvent(new win.KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true })));
 const sent = (p) => p.requests.filter((r) => r.method === "POST" && /\/(tasks|messages)$/.test(r.path)).length;
 
+/** As the real stream: it stays open, so nothing else reads the task again meanwhile. */
+const stays = (p) => async (url, init) => {
+  if (!String(init?.headers?.Accept).includes("event-stream")) return p.fetch(url, init);
+  const task = p.tasks.get(new URL(url).pathname.split("/")[3]);
+  let sent = Number(new URL(url).searchParams.get("after"));
+  let timer;
+  const body = new ReadableStream({
+    start(c) {
+      timer = setInterval(() => {
+        for (const e of task.events.filter((e) => e.seq > sent)) c.enqueue(new TextEncoder().encode(`data: ${JSON.stringify(e)}\n\n`));
+        sent = task.lastSeq;
+      }, 2);
+      init.signal.addEventListener("abort", () => (clearInterval(timer), c.error(new Error("aborted"))));
+    },
+  });
+  return new Response(body, { headers: { "Content-Type": "text/event-stream" } });
+};
+const sendButton = () => $("main [data-composer]").parentElement.querySelector('button[title*="Send"], button[title*="plan"], button[title*="ended"]');
+
 const OVER = "This task is finished, and its cloud workspace has ended. To go on, start a new task.";
 
 test("a finished task stays finished when its cloud workspace ends, live and after a reload", () =>
@@ -81,6 +100,170 @@ test("a finished turn also outlives a workspace that stopped for another reason"
     await until("told", () => main().includes(OVER));
     assert.deepEqual(alerts(), []);
     assert.equal(view().state, "idle");
+  }));
+
+/** Suneiro Cloud says it in one of two ways: a finished task keeps its state, or it becomes `interrupted`. */
+const ENDS = ["execution_allocation_expired", "runner_lease_expired", "runner_stopped"].flatMap((reason) => [true, false].map((keeps) => ({ reason, keeps })));
+
+test("a finished task takes a message only until its workspace has ended", async () => {
+  for (const end of ENDS)
+    await run({}, async (p) => {
+      const what = JSON.stringify(end);
+      const id = await p.start("Greet by name");
+      await app.open(p.endpoint, stays(p));
+      await app.openChat("Greet by name");
+      await type("And in French");
+      assert.equal(sendButton().disabled, false, "it can still go on");
+      p.endSandbox(id, { ...end, released: false });
+      await until(what, () => main().includes(OVER));
+      const before = sent(p);
+      const over = async (when) => {
+        assert.deepEqual([view().state, view().error, alerts()], ["idle", null, []], `${what} ${when}`);
+        assert.equal(main().split(OVER).length, 2, `${what} ${when}: said once`);
+        assert.equal(sendButton().disabled, true, `${what} ${when}`);
+        assert.match(sendButton().title, /^This task has ended/);
+        await pressEnter();
+        assert.equal(sent(p), before, `${what} ${when}: nothing is sent`);
+        assert.equal($("[data-composer]").value, "And in French", `${what} ${when}: the text stays`);
+      };
+      await over("live");
+      // The workspace is deleted a little later, which is said with the state alone.
+      p.endSandbox(id, end);
+      await app.settle(30);
+      await over("once it is deleted");
+      await app.open(p.endpoint, p.fetch);
+      await app.openChat("Greet by name");
+      await until("told again", () => main().includes(OVER));
+      await type("And in French");
+      await over("after a reload");
+      // The text goes along to the new task.
+      await click(button("Start a new task", $("main")));
+      await until("a new draft", () => s().selectedWorkspace !== id);
+      assert.equal(s().drafts[app.sessionOf(s().selectedWorkspace)], "And in French");
+      assert.equal(sendButton().disabled, false);
+      assert.equal(sent(p), before);
+    });
+});
+
+test("a turn that finishes just before the end is finished, and a message that waited for it is not lost", async () => {
+  for (const keeps of [true, false])
+    await run({ launch: () => "keeps-running" }, async (p) => {
+      const id = await p.start("Long job");
+      await app.open(p.endpoint, stays(p));
+      await app.openChat("Long job");
+      await until("running", () => view().state === "running");
+      await type("And docs");
+      await pressEnter();
+      assert.deepEqual(view().queued.map((q) => q.text), ["And docs"]);
+      p.endSandbox(id, { last: true, keeps, released: false });
+      await until(`keeps: ${keeps}`, () => main().includes(OVER));
+      await app.settle(30);
+      assert.deepEqual([view().state, view().error, alerts()], ["idle", null, []]);
+      assert.equal(p.tasks.get(id).turns.length, 1);
+      assert.deepEqual(view().queued.map((q) => q.text), ["And docs"]);
+      assert.equal(sendButton().disabled, true);
+      await type("In German");
+      await click(button("Start a new task", $("main")));
+      await until("a new draft", () => s().selectedWorkspace !== id);
+      assert.equal(s().drafts[app.sessionOf(s().selectedWorkspace)], "And docs\n\nIn German");
+    });
+});
+
+test("a message sent before the app knows that the task has ended comes back, and the chat says why", async () => {
+  for (const end of ENDS)
+    await run({}, async (p) => {
+      const id = await p.start("Greet by name");
+      await app.open(p.endpoint, stays(p));
+      await app.openChat("Greet by name");
+      // The app hears of it only through the answer to the message.
+      const events = p.tasks.get(id).events;
+      p.tasks.get(id).events = { filter: () => [], push: (...e) => events.push(...e), at: (i) => events.at(i) };
+      p.endSandbox(id, { ...end, released: false });
+      p.tasks.get(id).events = events;
+      await act(() => actions.send(app.sessionOf(id), "And in French"));
+      const what = JSON.stringify(end);
+      assert.equal(s().toast?.text, "This task has ended, so your message was not sent. Start a new task to go on.", what);
+      assert.equal(s().drafts[app.sessionOf(id)], "And in French", what);
+      assert.ok(main().includes(OVER), what);
+      assert.equal(sendButton().disabled, true, what);
+    });
+});
+
+test("a failed or stopped task keeps its own words when its workspace ends", async () => {
+  for (const keeps of [true, false]) {
+    await run({ launch: () => "turn-fails" }, async (p) => {
+      const id = await p.start("Break it");
+      await app.open(p.endpoint, stays(p));
+      await app.openChat("Break it");
+      p.endSandbox(id, { keeps });
+      await until("told", () => view().ended);
+      for (const when of ["live", "after a reload"]) {
+        assert.equal(alerts().length, 1, when);
+        assert.match(alerts()[0], /The agent stopped with an error: .*overloaded/, when);
+        assert.doesNotMatch(main(), /allocation|is finished/, when);
+        assert.equal(view().state, "error", when);
+        assert.equal(sendButton().disabled, true, when);
+        if (when === "live") {
+          await app.open(p.endpoint, p.fetch);
+          await app.openChat("Break it");
+          await until("read again", () => view().ended);
+        }
+      }
+    });
+    await run({ launch: () => "keeps-running" }, async (p) => {
+      const id = await p.start("Long job");
+      await app.open(p.endpoint, stays(p));
+      await app.openChat("Long job");
+      await until("running", () => view().state === "running");
+      await act(() => api.cancelPrompt(app.sessionOf(id)));
+      await until("stopped", () => view().state === "idle");
+      assert.ok(!main().includes(OVER));
+      p.endSandbox(id, { keeps });
+      await until("told", () => main().includes(OVER));
+      assert.deepEqual([view().state, view().error, alerts()], ["idle", null, []]);
+      assert.equal(sendButton().disabled, true);
+    });
+  }
+});
+
+test("a finished task doesn't look busy while its workspace is taken down", () =>
+  run({}, async (p) => {
+    const id = await p.start("Greet by name");
+    p.tasks.get(id).status = "cancelling";
+    await app.open(p.endpoint, p.fetch);
+    await app.openChat("Greet by name");
+    await app.settle(20);
+    assert.equal(view().state, "idle");
+    assert.equal(sendButton().disabled, true, "it takes no message any more");
+    assert.deepEqual(alerts(), []);
+  }));
+
+test("the changes a finished task saved stay readable after its workspace has ended", async () => {
+  for (const end of [...ENDS, ...ENDS.map((end) => ({ ...end, released: false }))])
+    await run({}, async (p) => {
+      const what = JSON.stringify(end);
+      const id = await p.start("Greet by name");
+      p.endSandbox(id, end);
+      await app.open(p.endpoint, p.fetch);
+      await app.openChat("Greet by name");
+      const panel = await openPanel();
+      await until(what, () => /saved diff/.test(panel()));
+      assert.match(panel(), /[1-9]\d* changed files? · saved diff/, what);
+      assert.ok(!$("#workspace-details [role=alert]"), what);
+      assert.doesNotMatch(panel(), /no longer stored|internal|HTTP/, what);
+    });
+});
+
+test("a full list of public repositories is said in the cloud's words, whichever they are", () =>
+  run({}, async (p) => {
+    await app.open(p.endpoint, p.fetch);
+    for (const said of ["The list of repositories is full", "You can add up to 5 public repositories."]) {
+      p.changes.full = said;
+      app.useStore.setState({ toast: null });
+      await act(() => actions.addRepo("octo/new"));
+      assert.equal(s().toast?.text, `${said.replace(/\.$/, "")}.`);
+      assert.ok(!s().repos.some((r) => r.name === "octo/new"));
+    }
   }));
 
 test("a task that was cut off in the middle of a turn is still an error", () =>
@@ -157,23 +340,7 @@ test("a switch to Plan that didn't happen isn't shown", () =>
   run({}, async (p) => {
     const id = await p.start("Edit the readme", { family: "codex" });
     p.configure(id, mode("read-only"));
-    // As the real stream: it stays open, so nothing else reads the task again meanwhile.
-    const open = async (url, init) => {
-      if (!String(init?.headers?.Accept).includes("event-stream")) return p.fetch(url, init);
-      let sent = Number(new URL(url).searchParams.get("after"));
-      let timer;
-      const body = new ReadableStream({
-        start(c) {
-          timer = setInterval(() => {
-            for (const e of p.tasks.get(id).events.filter((e) => e.seq > sent)) c.enqueue(new TextEncoder().encode(`data: ${JSON.stringify(e)}\n\n`));
-            sent = p.tasks.get(id).lastSeq;
-          }, 2);
-          init.signal.addEventListener("abort", () => (clearInterval(timer), c.error(new Error("aborted"))));
-        },
-      });
-      return new Response(body, { headers: { "Content-Type": "text/event-stream" } });
-    };
-    await app.open(p.endpoint, open);
+    await app.open(p.endpoint, stays(p));
     await app.openChat("Edit the readme");
     const label = () => [...doc.querySelectorAll("main button")].find((b) => /⇧⇥/.test(b.textContent));
     p.controls.refuse = true;

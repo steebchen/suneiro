@@ -78,6 +78,11 @@ export const FAKE_PULLS = [
 /** What an agent could report with everything in it that must not be shown (the key is made up). */
 export const LEAKY_ERROR = "Internal error: can't read /home/agent/.config/claude/settings.json, connect ECONNREFUSED 127.0.0.1:8790 (http://localhost:8790/v1/messages), key sk-ant-api03-FAKEfake0123456789abcdef";
 
+const ENDED: Record<string, string> = {
+  execution_allocation_expired: "Execution allocation expired",
+  runner_lease_expired: "Runner lease expired",
+  runner_stopped: "Runner stopped or launch could not be established; no prompt replay",
+};
 const TERMINAL = ["completed", "failed", "cancelled", "interrupted"];
 const oneLine = (text: string) => text.replace(/[\p{Cc}\p{Zl}\p{Zp}\s]+/gu, " ").trim();
 /** chat-list.ts `chatTitle`. */
@@ -98,8 +103,8 @@ export function fakePhantom(options: { legacy?: boolean; /** Reads without the r
   const deletion: { refuse?: { status: number; code: string }; drop?: boolean; hold?: Promise<void> } = { refuse: options.deleteChat };
   /** `full`: every sandbox of the deployment is taken (or its requests for the day are), so nobody gets a new task. `refuse`: one of this account's limits. */
   const capacity: { full: boolean; refuse?: { status: number; code: string; message: string; details?: Record<string, unknown> } } = { full: false };
-  /** `refuse`: too many repositories added or connections changed. */
-  const changes: { refuse?: { retryAfterSeconds?: unknown } } = {};
+  /** `refuse`: too many repositories added or connections changed. `full`: no more public repositories, in the cloud's words. */
+  const changes: { refuse?: { retryAfterSeconds?: unknown }; full?: string } = {};
   /** What GitHub says about every repository, publicly and to the cloud's own lookup. `down`: the repositories it answers an error for. */
   const github: { defaultBranch: string; down: string[]; asked: string[] } = { defaultBranch: "main", down: [], asked: [] };
   /** A change of the agent's controls is refused at once, or accepted and then rejected by the agent. */
@@ -292,6 +297,7 @@ export function fakePhantom(options: { legacy?: boolean; /** Reads without the r
       return json({ status: consent.status, ...(consent.status === "active" ? { selection: { repository: { ...PRIVATE_REPO, permissions: consent.permissions } } } : {}) });
     }
     if (resource === "repositories" && id === "public" && method === "POST") {
+      if (changes.full) return error(429, "public_repository_limit", changes.full);
       const name = String(body?.url ?? "").replace("https://github.com/", "");
       const repo = { id: `github_${100 + repositories.length}`, url: `https://github.com/${name}`, label: name, visibility: "public" };
       repositories.push(repo);
@@ -447,7 +453,9 @@ export function fakePhantom(options: { legacy?: boolean; /** Reads without the r
       if (again) return again;
       const refused = planRefusal();
       if (refused) return refused;
+      if (task.availabilityReason === "execution_allocation_expired") return error(410, task.availabilityReason, "internal allocation detail");
       if (task.sandboxDeleted) return error(409, "task_unavailable", "Task unavailable");
+      if (task.availabilityReason || task.status === "interrupted") return error(409, "resume_unavailable", "internal lease detail");
       const commandId = startTurn(task, body.prompt);
       operations.set(headers["idempotency-key"], { task, commandId });
       push(task, "user_message", { text: body.prompt, attachments: (body.attachmentIds ?? []).map((a: string) => ({ id: a })) }, task.turns.at(-1).id);
@@ -457,6 +465,7 @@ export function fakePhantom(options: { legacy?: boolean; /** Reads without the r
     if (action === "attachments" && method === "POST") return json({ attachment: { id: `0b6e4a52-3f7c-4f0e-9a51-${String(++ids).padStart(12, "0")}`, mimeType: body.mimeType } }, 201);
     if (action === "cancel" && method === "POST") {
       push(task, "cancelled", { stopReason: "cancelled" }, "t");
+      task.status = "cancelled";
       return json({ task: publicTask(task), commandId: uuid() });
     }
     if ((action === "questions" || action === "permissions") && subAction === "answer" && method === "POST") {
@@ -489,6 +498,8 @@ export function fakePhantom(options: { legacy?: boolean; /** Reads without the r
     if (action === "config" && method === "PATCH") return json({ task: publicTask(task), commandId: uuid() });
     if (action === "workspace" && method === "POST") {
       if (task.sandboxDeleted) return error(410, "workspace_unavailable", "Workspace filesystem is no longer available");
+      if (task.availabilityReason === "execution_allocation_expired") return error(410, task.availabilityReason, "internal allocation detail");
+      if (task.availabilityReason || ["interrupted", "failed"].includes(task.status)) return error(409, "resume_unavailable", "internal lease detail");
       if (task.status !== "idle") return error(409, "workspace_busy", "Workspace operation requires an idle task with no pending controls");
       const command = { id: uuid(), taskId: task.id, kind: "workspace", status: "completed", payload: body, result: { result: workspace(task, body) } };
       commands.set(command.id, command);
@@ -551,17 +562,28 @@ export function fakePhantom(options: { legacy?: boolean; /** Reads without the r
     push(task, "status", { status: "expired", purged: true });
   };
 
-  /** sandbox-release.ts: the task's execution time is over. Its chat and what was saved stay, and an archived one stays archived. */
-  const endSandbox = (taskId: string) => {
+  /**
+   * sandbox-release.ts: the task's execution time is over, or its runner is gone (`reason`). Its chat and what was
+   * saved stay, and an archived one stays archived. `keeps`: a finished task keeps its status and names the reason,
+   * where it otherwise becomes `interrupted`. `last`: a turn that still ran completes just before, and only the task
+   * says that it is over. `released: false`: the sandbox isn't deleted yet.
+   */
+  const endSandbox = (taskId: string, { reason = "execution_allocation_expired", keeps = false, last = false, released = true }: { reason?: string; keeps?: boolean; last?: boolean; released?: boolean } = {}) => {
     const task = tasks.get(taskId)!;
-    task.availabilityReason = "execution_allocation_expired";
-    if (!TERMINAL.includes(task.turns.at(-1).outcome)) {
+    const turn = task.turns.at(-1);
+    const message = ENDED[reason];
+    if (last) push(task, "turn_completed", { stopReason: "end_turn" }, turn.id);
+    if (reason === "execution_allocation_expired" || keeps) task.availabilityReason = reason;
+    if (!TERMINAL.includes(turn.outcome)) {
       task.status = "interrupted";
-      push(task, "interrupted", { code: "execution_allocation_expired", message: "Execution allocation expired" }, task.turns.at(-1).id);
-    } else if (task.status !== "archived") {
-      task.status = "interrupted";
-      push(task, "error", { code: "resume_unavailable", message: "Execution allocation expired" });
+      push(task, "interrupted", { code: reason, message }, turn.id);
+    } else if (last) task.status = keeps ? "idle" : "interrupted";
+    else if (!["archived", "failed", "cancelled"].includes(task.status)) {
+      task.status = keeps ? "idle" : "interrupted";
+      if (keeps) push(task, "status", { status: task.status, reason });
+      else push(task, "error", { code: "resume_unavailable", message });
     }
+    if (!released) return;
     task.sandboxDeleted = true;
     push(task, "status", { status: task.status, reason: "sandbox_released" });
   };

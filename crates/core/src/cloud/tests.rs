@@ -3016,6 +3016,73 @@ async fn allocation_admission_errors_are_explicit_without_retry_timeout_or_task_
 }
 
 #[tokio::test]
+async fn a_finished_task_that_keeps_its_state_after_its_end_is_not_an_error() -> Result<()> {
+    let fixture = server(|r| {
+        if r.path == "/v1/capabilities" {
+            Reply::ok(capabilities())
+        } else if r.path == "/v1/tasks?limit=100" {
+            Reply::ok(json!({"tasks":[]}))
+        } else {
+            Reply::error(409)
+        }
+    })
+    .await;
+    for reason in [
+        "execution_allocation_expired",
+        "runner_lease_expired",
+        "runner_stopped",
+    ] {
+        let (_dir, store, cloud, _, _) = setup(&fixture.endpoint);
+        cloud.connect_key("tenant-key").await?;
+        let task = uuid::Uuid::new_v4().to_string();
+        let (workspace, session) = attach(&store, &cloud, Some(&task));
+        let link = store.cloud_link(&workspace.id)?;
+        let event = |seq, kind: &str, turn: Option<String>, payload: Value| RemoteEvent {
+            schema_version: 1,
+            id: format!("{reason}-{seq}"),
+            task_id: task.clone(),
+            seq,
+            turn_id: turn,
+            ts: "2026-10-31T00:00:00Z".into(),
+            kind: kind.into(),
+            payload,
+        };
+        store.cloud_cache_page(
+            &link,
+            &[
+                event(
+                    1,
+                    "turn_completed",
+                    Some("completed-turn".into()),
+                    json!({"stopReason":"end_turn"}),
+                ),
+                event(2, "status", None, json!({"status":"idle","reason":reason})),
+                event(
+                    3,
+                    "status",
+                    None,
+                    json!({"status":"idle","reason":"sandbox_released"}),
+                ),
+            ],
+        )?;
+        let history = cloud.events(&session.id)?;
+        assert_eq!(
+            history.iter().filter(|e| e["type"] == "turnEnd").count(),
+            1,
+            "{reason}"
+        );
+        for state in history.iter().filter(|e| e["type"] == "sessionState") {
+            assert_eq!(state["state"], "idle", "{reason}");
+            assert!(state["error"].is_null(), "{reason}");
+        }
+        let cached = store.cloud_link(&workspace.id)?;
+        assert_eq!(cached.projection["task"]["status"], "idle", "{reason}");
+        cloud.detach();
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn allocation_only_expiry_preserves_completed_turn_and_cached_availability_reason(
 ) -> Result<()> {
     let fixture = server(|r| {
