@@ -13,7 +13,7 @@ import { ToolCallCard } from "./ToolCallCard";
 import { ChromeBar, ChromeButton } from "./ChromeUse";
 import { ModelPicker, cycleEffort, toggleFast } from "./ModelPicker";
 import { effortOption, fastOption, modelOption } from "../lib/models";
-import { cloudMode } from "../lib/web/agentMode";
+import { canPlan, cloudMode } from "../lib/web/agentMode";
 import { mentionAt, rankFiles, workspaceFiles } from "../lib/mentions";
 import { DelegationPanel } from "./DelegationPanel";
 import { isCloudWorkspace, CLOUD_IMAGE_REASON, TASKS_CLOSED } from "../lib/cloud";
@@ -627,7 +627,8 @@ function Composer({ sessionId, workspaceId }: { sessionId: string; workspaceId: 
   // Web: without a plan neither a task starts nor a message goes to one that ran. It stays here instead of being sent and refused.
   const started = useStore((s) => !!s.views[sessionId]?.cloudConnection?.taskId || (s.views[sessionId]?.transcript.items.length ?? 0) > 0);
   const planNeeded = usePlanStore((s) => IS_WEB && s.required) && cloud;
-  const mode = IS_WEB && cloud ? cloudMode(plan, config) : null;
+  const mode = IS_WEB && cloud ? cloudMode(agentId, plan, config) : null;
+  const planOffered = !(IS_WEB && cloud) || canPlan(agentId);
   const closed = useStore((s) => IS_WEB && s.cloudTasksClosed) && cloud;
   // The task says so before any message is refused; the text stays, and "Start a new task" takes it along.
   const ended = useStore((s) => IS_WEB && (s.views[sessionId]?.ended ?? false)) && cloud;
@@ -822,7 +823,7 @@ function Composer({ sessionId, workspaceId }: { sessionId: string; workspaceId: 
           } else if (e.metaKey && e.shiftKey && e.key.toLowerCase() === "e") {
             e.preventDefault();
             toggleFast(sessionId, config);
-          } else if (e.key === "Tab" && e.shiftKey) {
+          } else if (e.key === "Tab" && e.shiftKey && (root || planOffered)) {
             e.preventDefault();
             if (!root) void actions.togglePlan(sessionId);
           } else if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
@@ -837,7 +838,8 @@ function Composer({ sessionId, workspaceId }: { sessionId: string; workspaceId: 
         className="selectable block max-h-72 w-full resize-none bg-transparent px-3.5 pt-3 pb-1 text-[13.5px] leading-relaxed outline-none placeholder:text-faint"
       />
       <div className="flex flex-wrap items-center gap-1 px-2 pb-2 whitespace-nowrap">
-        {!root && <button
+        {!root && !planOffered && mode && <span title={mode.title} className="flex shrink-0 items-center gap-1 px-1.5 py-1 text-xs font-medium text-muted"><ChevronsRight size={12} />{mode.label}</span>}
+        {!root && planOffered && <button
           onClick={() => actions.togglePlan(sessionId)}
           title={
             mode
@@ -855,7 +857,7 @@ function Composer({ sessionId, workspaceId }: { sessionId: string; workspaceId: 
           {mode ? mode.label : plan ? "Plan" : "Auto"}
           <kbd className="ml-0.5 font-sans font-normal text-faint">⇧⇥</kbd>
         </button>}
-        {!root && <span className="mx-0.5 h-3.5 w-px bg-border" />}
+        {!root && (planOffered || mode) && <span className="mx-0.5 h-3.5 w-px bg-border" />}
         {/* In Suneiro Cloud the service picks Root's model, and it reads no images. */}
         {!(root && IS_WEB) && <ModelPicker sessionId={sessionId} workspaceId={workspaceId} agentId={agentId} config={config} />}
         {!root && visibleConfig.map((c) => (

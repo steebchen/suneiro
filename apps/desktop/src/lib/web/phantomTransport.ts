@@ -5,6 +5,7 @@ import { UnsupportedCommand, type Transport } from "../transport";
 import { byActivity, isSafeCloudBrowserUrl, NO_REPOSITORY, NOT_RESTORABLE, TASKS_CLOSED, tasksClosed } from "../cloud";
 import { forgetSent, moveUnsent } from "../forgetChat";
 import { checkWorkspaceRequest, filePatch, FORK_PR_REFUSED, reviewFiles, safeRelativePath, stripInvisible, validBranch, validContentHash, validPrUrl, validSha, validUuid, checkConsentUrl, consentPermissions, trustedBrokerOrigin } from "./cloudOps";
+import { canPlan } from "./agentMode";
 import { canonicalUrl, githubDefaultBranch, githubResolver, parseGitHubRepo, type RevisionResolver } from "./github";
 import { accountChangesLimit, accountLimitText } from "../plans";
 import { DRAFTS_KEY, LEAVE_KEY } from "./keys";
@@ -1343,7 +1344,7 @@ export class PhantomWebTransport implements Transport {
         }
         await this.deliver(link, text, images, again, (key) => this.mutate(link, "POST", "messages", body, key));
       } else {
-        const agentConfig: Record<string, unknown> = { family: link.session.agentId, plan: link.plan };
+        const agentConfig: Record<string, unknown> = { family: link.session.agentId, plan: link.plan && canPlan(link.session.agentId) };
         if (link.session.model) agentConfig.model = link.session.model;
         if (link.session.effort) agentConfig.effort = link.session.effort;
         const body: Record<string, unknown> = { source: { repositoryId: link.repositoryId, revision: link.revision }, agent: agentConfig, prompt: text };

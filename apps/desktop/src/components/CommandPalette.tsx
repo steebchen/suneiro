@@ -7,6 +7,7 @@ import { AgentIcon, effortName, findModel, modelName } from "../lib/models";
 import { pickRepo } from "../App";
 import { IS_WEB } from "../lib/platform";
 import { ROOT_ID } from "../lib/root";
+import { canPlan } from "../lib/web/agentMode";
 
 type Command = { id: string; label: string; hint?: string; icon: React.ReactNode; group: string; run: () => void };
 
@@ -57,7 +58,7 @@ export function CommandPalette({ onClose, onShortcuts }: { onClose: () => void; 
           run: () => actions.createSession(ws.id, l.agent, l.model, l.effort),
         });
       }
-      if (sessionId && !readOnlyReason(s, ws.id)) {
+      if (sessionId && !readOnlyReason(s, ws.id) && (!IS_WEB || canPlan(s.sessions[ws.id]?.find((x) => x.id === sessionId)?.agentId))) {
         out.push({
           id: "plan",
           label: IS_WEB ? (s.views[sessionId]?.plan ? "Turn Plan off" : "Turn Plan on") : s.views[sessionId]?.plan ? "Switch to Auto mode" : "Switch to Plan mode",

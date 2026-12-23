@@ -294,10 +294,15 @@ store) plus about 1,260 web-only lines (`lib/web/*`, `WebSignIn`,
   `lib/taskFailure.ts`); `idle` alone doesn't mean that it can. The text and the queue stay. A
   message that is refused because the task ended meanwhile comes back, and the chat says so. A
   failed turn keeps its own reason, whatever happens to its workspace later.
-- **Mode**: the composer says *Plan* when the task plans, and *Auto* only while the agent
-  reports a mode that never asks (`lib/web/agentMode.ts`). Otherwise it says *May ask*, also
-  before the task exists: the web never assumes a mode. A switch that the cloud or the agent
-  refuses is taken back.
+- **Mode**: the composer says *Plan* when the task plans, *Auto* while the agent reports a mode
+  that never asks, and *May ask* while it reports one in which it may (`lib/web/agentMode.ts`).
+  Without a reported mode, before the task exists, or in a mode the app doesn't know, it says
+  *Plan off*: the web never assumes a mode. A switch that the cloud or the agent refuses is
+  taken back.
+- **No Plan for Codex**: the installed codex-acp can't plan, so with Plan the task doesn't start
+  and a later switch is rejected. The composer, ⇧⇥ and the palette don't offer it (`canPlan`),
+  a new task is sent with `plan: false`, and the mode is a word without a button, shown once the
+  agent reports it.
 - **Default branch**: capabilities don't name it. The app asks once per repository when a chat
   of it is opened (GitHub for a public one, the ref lookup for a private one); until it knows,
   the header names no target branch.
