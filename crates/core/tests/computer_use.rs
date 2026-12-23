@@ -364,7 +364,12 @@ async fn turning_on_registers_our_extension_with_chrome_and_nothing_else() {
     assert_eq!(manifest["path"], app.executable.to_str().unwrap());
     let key = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../extensions/chrome/manifest.json")).unwrap();
     let key = serde_json::from_str::<Value>(&key).unwrap()["key"].as_str().unwrap().to_owned();
-    assert_eq!(manifest["allowed_origins"], json!([format!("chrome-extension://{}/", extension_id(&key))]));
+    let mut origins = vec!["chrome-extension://klejncpipagdmepgngpeklbmhmkjkbfg/".to_owned()];
+    // The development key is public, so a release build must not trust its id.
+    if cfg!(debug_assertions) {
+        origins.push(format!("chrome-extension://{}/", extension_id(&key)));
+    }
+    assert_eq!(manifest["allowed_origins"], json!(origins));
 }
 /// Chrome's rule: the first 16 bytes of the key's SHA-256, written with a–p.
 fn extension_id(key: &str) -> String {
