@@ -3,10 +3,15 @@ import clsx from "clsx";
 import { Archive, ArchiveRestore, GitBranch, GitPullRequest, Loader2, Search } from "lucide-react";
 import { prAppearance } from "../lib/pr";
 import { api, type Workspace } from "../lib/api";
-import { actions, useStore } from "../lib/store";
+import { actions, canRename, repositoryLost, useStore } from "../lib/store";
 import { ago } from "../lib/time";
 import { ConductorHint } from "./ConductorImport";
 import { LocationTag } from "./LocationTag";
+import { IS_WEB } from "../lib/platform";
+import { byActivity, isCloudWorkspace } from "../lib/cloud";
+import { useDeleteChat } from "../lib/web/deleteChat";
+import { ChatMenu } from "./DeleteChat";
+import { RenameInput } from "./RenameInput";
 
 type Filter = "active" | "archived" | "all";
 
@@ -28,11 +33,14 @@ export function Home() {
       .catch(() => setAll([]));
   }, []);
 
+  // An archived chat is not among the active ones: read the list again once its deletion was answered.
+  const deleting = useDeleteChat((s) => s.target);
   // Live statuses and titles for active workspaces come from the store.
-  useEffect(refresh, [refresh, active.length]);
+  useEffect(refresh, [refresh, active.length, deleting]);
   const merged = useMemo(() => {
     const live = new Map(active.map((w) => [w.id, w]));
-    return (all ?? []).map((w) => live.get(w.id) ?? w);
+    const list = (all ?? []).map((w) => live.get(w.id) ?? w);
+    return IS_WEB ? list.sort(byActivity) : list;
   }, [all, active]);
 
   const counts = {
@@ -56,7 +64,7 @@ export function Home() {
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
-      <header className="flex h-13 shrink-0 items-center gap-3 border-b border-border px-5" data-tauri-drag-region>
+      <header className={clsx("flex h-13 shrink-0 items-center gap-3 border-b border-border px-5", IS_WEB && "max-md:h-auto max-md:flex-wrap max-md:px-4 max-md:py-2.5")} data-tauri-drag-region>
         <span className="font-medium">Workspaces</span>
         <div className="flex-1" data-tauri-drag-region />
         {done.length > 0 && (
@@ -139,17 +147,36 @@ function Row({ ws, busy, onRun }: { ws: Workspace; busy: boolean; onRun: (fn: ()
   const sessionTitle = useStore((s) => (s.sessions[ws.id] ?? []).find((x) => x.title)?.title ?? "");
   const pr = useStore((s) => (archived ? undefined : s.prs[ws.id]));
   const stats = useStore((s) => (archived ? undefined : s.diffStats[ws.id]));
-  const open = () => !archived && actions.selectWorkspace(ws.id);
+  const menu = IS_WEB && isCloudWorkspace(ws);
+  // An archived Cloud chat opens as it is, to be read.
+  const openable = !archived || menu;
+  const open = () => openable && (archived ? void actions.openArchived(ws.id) : actions.selectWorkspace(ws.id));
+  const renamable = useStore((s) => menu && canRename(s, ws));
+  const [renaming, setRenaming] = useState(false);
+  const title = ws.title || sessionTitle || ws.name;
+  const readOnly = useStore((s) => repositoryLost(s, ws.repoId));
   return (
     <div
       onClick={open}
       className={clsx(
         "group flex items-center gap-3 border-b border-border px-3.5 py-2.5 last:border-b-0",
-        archived ? "bg-transparent" : "bg-elevated hover:bg-hover/60",
+        archived ? "bg-transparent" : "bg-elevated",
+        openable && "hover:bg-hover/60",
       )}
     >
       <div className="min-w-0 flex-1">
-        <div className={clsx("truncate", archived ? "text-muted" : "font-medium")}>{ws.title || sessionTitle || ws.name}</div>
+        {renaming ? (
+          <RenameInput
+            initial={title}
+            onDone={(value) => {
+              setRenaming(false);
+              if (value?.trim() && value.trim() !== title) onRun(() => actions.renameWorkspace(ws.id, value));
+            }}
+            className="w-full py-1 max-md:text-base"
+          />
+        ) : (
+          <div className={clsx("truncate", archived ? "text-muted" : "font-medium")}>{title}</div>
+        )}
         <div className="mt-0.5 flex items-center gap-1.5 text-[11px] text-muted">
           <LocationTag workspace={ws} />
           <span className="text-faint">·</span>
@@ -157,7 +184,7 @@ function Row({ ws, busy, onRun }: { ws: Workspace; busy: boolean; onRun: (fn: ()
           <span className="truncate">{ws.branch}</span>
           <span className="text-faint">·</span>
           <span className="shrink-0">
-            {archived && ws.archivedAt ? `archived ${ago(ws.archivedAt)}` : `created ${ago(ws.createdAt)}`}
+            {archived && ws.archivedAt ? `archived ${ago(ws.archivedAt)}` : ws.lastActivityAt ? `active ${ago(ws.lastActivityAt)}` : `created ${ago(ws.createdAt)}`}
           </span>
           {stats && stats.files > 0 && (
             <>
@@ -180,36 +207,45 @@ function Row({ ws, busy, onRun }: { ws: Workspace; busy: boolean; onRun: (fn: ()
       {busy ? (
         <Loader2 size={13} className="animate-spin text-muted" />
       ) : archived ? (
-        <button
-          onClick={(e) => {
-            e.stopPropagation();
-            onRun(async () => {
-              const restored = await actions.restoreWorkspace(ws.id);
-              if (restored) actions.selectWorkspace(restored.id);
-            });
-          }}
-          title="Check the branch out into a new worktree and continue where you left off"
-          className="flex items-center gap-1.5 rounded-md border border-border px-2.5 py-1 text-xs hover:bg-hover"
-        >
-          <ArchiveRestore size={12} /> Restore
-        </button>
+        <>
+          {(!menu || (ws.restorable && !readOnly)) && (
+            <button
+              onClick={(e) => {
+                e.stopPropagation();
+                onRun(async () => {
+                  const restored = await actions.restoreWorkspace(ws.id);
+                  if (restored) actions.selectWorkspace(restored.id);
+                });
+              }}
+              title={menu ? "Restore the chat and continue where you left off" : "Check the branch out into a new worktree and continue where you left off"}
+              className="flex items-center gap-1.5 rounded-md border border-border px-2.5 py-1 text-xs hover:bg-hover"
+            >
+              <ArchiveRestore size={12} /> Restore
+            </button>
+          )}
+          {/* The click reaches the row, which opens the chat. */}
+          {menu && <button className="rounded-md bg-accent px-2.5 py-1 text-xs font-medium text-accent-fg">Open</button>}
+        </>
       ) : (
         <>
-          <button
-            onClick={(e) => {
-              e.stopPropagation();
-              onRun(() => actions.archiveWorkspace(ws.id));
-            }}
-            title="Remove the worktree (the branch is kept, so it can be restored)"
-            className="invisible flex items-center gap-1.5 rounded-md px-2 py-1 text-xs text-muted group-hover:visible hover:bg-bg hover:text-fg"
-          >
-            <Archive size={12} /> Archive
-          </button>
+          {!menu && (
+            <button
+              onClick={(e) => {
+                e.stopPropagation();
+                onRun(() => actions.archiveWorkspace(ws.id));
+              }}
+              title="Remove the worktree (the branch is kept, so it can be restored)"
+              className="invisible flex items-center gap-1.5 rounded-md px-2 py-1 text-xs text-muted group-hover:visible hover:bg-bg hover:text-fg"
+            >
+              <Archive size={12} /> Archive
+            </button>
+          )}
           <button onClick={open} className="rounded-md bg-accent px-2.5 py-1 text-xs font-medium text-accent-fg">
             Open
           </button>
         </>
       )}
+      {menu && !busy && <ChatMenu workspaceId={ws.id} title={title} readOnly={readOnly} onRename={renamable ? () => setRenaming(true) : undefined} onArchive={archived ? undefined : () => onRun(() => actions.archiveWorkspace(ws.id))} />}
     </div>
   );
 }

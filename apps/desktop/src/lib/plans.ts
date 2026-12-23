@@ -5,18 +5,25 @@ import { create } from "zustand";
  * without an active plan with 402 `plan_required`, which the core reports as
  * "(Phantom plan_required, HTTP 402)". An entitled plan that used up one of
  * its limits gets 402 `plan_limit_reached`; the core reports which limit and
- * when it resets, ending in "(Phantom plan_limit_reached, HTTP 402)".
+ * when it frees, ending in "(Phantom plan_limit_reached, HTTP 402)".
  *
- * Mirror of the accounts service catalog (`suneiro-waitlist/src/plans.ts`,
+ * IDs and names mirror the accounts service catalog (`suneiro-waitlist/src/plans.ts`,
  * served at `GET /v1/plans`). Prices and limits are placeholders until pricing
  * is final; show `priceDisplay` verbatim.
+ *
+ * The limits, in `entitlements` and in the words of `features`, mirror what Phantom's
+ * production gives every account today (`scripts/provision-production.ts`: 2 tasks at once,
+ * 50 turns in 24 hours, 10 minutes and 20 model requests per task), also where the accounts
+ * service says more. Change them only together with steebchen/phantom#39 and
+ * steebchen/suneiro-waitlist#6. Minutes per month are not decided, so no number is named here;
+ * the apps show the server's (`usageLabel`).
  */
 export type PlanId = "cloud-starter" | "cloud-pro" | "cloud-team";
 export interface PlanLimits {
   maxConcurrentTasks: number;
-  monthlySandboxMinutes: number;
   dailyTurns: number;
   maxTurnSeconds: number;
+  maxModelRequests: number;
 }
 export interface Plan {
   id: PlanId;
@@ -35,9 +42,14 @@ export const PLANS: readonly Plan[] = [
     description: "For trying agents in the cloud, one task at a time.",
     priceDisplay: "Price TBA",
     pricePlaceholder: true,
-    entitlements: { maxConcurrentTasks: 1, monthlySandboxMinutes: 2400, dailyTurns: 100, maxTurnSeconds: 600 },
+    entitlements: { maxConcurrentTasks: 1, dailyTurns: 50, maxTurnSeconds: 600, maxModelRequests: 20 },
     limitsPlaceholder: true,
-    features: ["1 cloud task at a time", "2,400 sandbox minutes per month", "100 turns per day", "Claude Code, Codex and OpenCode"],
+    features: [
+      "1 cloud task at a time",
+      "Up to 50 turns per day",
+      "Up to 10 minutes per task, or 20 model requests if sooner",
+      "The model gpt-6-luna included",
+    ],
   },
   {
     id: "cloud-pro",
@@ -45,33 +57,38 @@ export const PLANS: readonly Plan[] = [
     description: "For individual developers running agents in the cloud.",
     priceDisplay: "Price TBA",
     pricePlaceholder: true,
-    entitlements: { maxConcurrentTasks: 3, monthlySandboxMinutes: 9000, dailyTurns: 400, maxTurnSeconds: 600 },
+    entitlements: { maxConcurrentTasks: 2, dailyTurns: 50, maxTurnSeconds: 600, maxModelRequests: 20 },
     limitsPlaceholder: true,
     features: [
-      "3 cloud tasks at once",
-      "9,000 sandbox minutes per month",
-      "400 turns per day",
-      "Claude Code, Codex and OpenCode",
-      "Desktop, web and mobile apps",
+      "Up to 2 cloud tasks at once",
+      "Up to 50 turns per day",
+      "Up to 10 minutes per task, or 20 model requests if sooner",
+      "The model gpt-6-luna included",
+      "Web app",
     ],
   },
   {
     id: "cloud-team",
     name: "Cloud Team",
-    description: "For heavy users and small teams running many agents.",
+    description: "For heavier use: more sandbox minutes per month.",
     priceDisplay: "Price TBA",
     pricePlaceholder: true,
-    entitlements: { maxConcurrentTasks: 8, monthlySandboxMinutes: 30000, dailyTurns: 1500, maxTurnSeconds: 600 },
+    entitlements: { maxConcurrentTasks: 2, dailyTurns: 50, maxTurnSeconds: 600, maxModelRequests: 20 },
     limitsPlaceholder: true,
     features: [
-      "8 cloud tasks at once",
-      "30,000 sandbox minutes per month",
-      "1,500 turns per day",
-      "Claude Code, Codex and OpenCode",
-      "Priority support",
+      "Up to 2 cloud tasks at once",
+      "Up to 50 turns per day",
+      "Up to 10 minutes per task, or 20 model requests if sooner",
+      "The model gpt-6-luna included",
     ],
   },
 ];
+
+/**
+ * The plans the apps offer to subscribe to. The others are not on sale yet; their names
+ * above only tell which plan an account already has.
+ */
+export const PLANS_ON_SALE: readonly PlanId[] = ["cloud-pro"];
 
 export const PLANS_URL = "https://suneiro.com/pricing";
 const ALLOWED_PLANS_ORIGIN = "https://suneiro.com";
@@ -91,6 +108,8 @@ export type CurrentPlan =
       currentPeriodEnd: string | null;
       entitled: boolean;
       plansUrl: string;
+      /** Whether the plan ends instead of renewing; left out while the server doesn't say. */
+      cancelAtPeriodEnd?: boolean;
       usage?: PlanUsage;
     }
   | { status: "unknown"; plansUrl: string };
@@ -105,6 +124,17 @@ export function isPlanRequired(error: unknown): boolean {
   return String(error ?? "").includes("(Phantom plan_required, ");
 }
 
+/**
+ * What the user reads when Suneiro Cloud has no room for anybody's new task, or the requests everybody
+ * shares are used up for the day (one code for both, so no time is named). Not a plan limit: no plan helps.
+ */
+export const CLOUD_FULL = "Suneiro Cloud is full right now. Try again later.";
+
+/** True when a cloud error says that Suneiro Cloud as a whole is full (429), not this account's plan. */
+export function isCloudFull(error: unknown): boolean {
+  return String(error ?? "").includes("(Phantom project_budget_exhausted, ");
+}
+
 const PLAN_LIMIT_MARKER = " (Phantom plan_limit_reached, ";
 
 /** True when a cloud error is Phantom's refusal for a used-up plan limit. */
@@ -112,11 +142,33 @@ export function isPlanLimitReached(error: unknown): boolean {
   return String(error ?? "").includes(PLAN_LIMIT_MARKER);
 }
 
-/** The core's explanation of a plan_limit_reached refusal (which limit, when it resets), without the protocol suffix. */
+/** True for a refusal over what every account gets, whatever its plan (429): turns in 24 hours, or tasks at once. */
+export function isAccountLimit(error: unknown): boolean {
+  return /\(Phantom (daily_limit|concurrency_limit), /.test(String(error ?? ""));
+}
+
+/** The explanation of a limit refusal (which limit, when it frees), without the protocol suffix, as a sentence. */
 export function planLimitReason(error: unknown): string {
-  const text = String(error ?? "");
-  const at = text.indexOf(PLAN_LIMIT_MARKER);
-  return (at >= 0 ? text.slice(0, at) : text).replace(/^Error:\s*/, "").trim();
+  const text = String(error ?? "").replace(/ \(Phantom [a-z_]+, .*$/s, "").replace(/^\w*Error:\s*/, "").trim();
+  return /[.!?]$/.test(text) ? text : `${text}.`;
+}
+
+/**
+ * The web app's words for Phantom's account limits, the same as the core's (`turn_limit_message` and
+ * `concurrency_message` in crates/core/src/cloud/http.rs). Null for other refusals.
+ */
+export function accountLimitText(code: string, details: Record<string, unknown>): string | null {
+  const allowed = Number.isSafeInteger(details.allowed) && (details.allowed as number) > 1 ? (details.allowed as number) : null;
+  if (code === "daily_limit" || (code === "plan_limit_reached" && details.limit === "dailyTurns"))
+    return `You've used all ${allowed ?? "your"} cloud turns of the last 24 hours. Each turn comes back 24 hours after you used it. No plan has more turns`;
+  if (code !== "concurrency_limit") return null;
+  if (details.limit !== "sandboxes") return "You already run as many cloud tasks as you can at once. Wait for one to finish, or stop one";
+  return `You hold the most cloud tasks you can${allowed ? ` (${allowed})` : ""}, running and finished together. A finished task counts until its time is over, up to 30 minutes after you created it. Continue in one of them, or try again later`;
+}
+
+/** Whether a limit's `reason` is the one for turns, which is the same on every plan. */
+export function isTurnLimit(reason: string): boolean {
+  return /^You've used all \S+ cloud turns/.test(reason);
 }
 
 /** Only suneiro.com pages may be opened from server-provided plan URLs. */
@@ -155,6 +207,7 @@ export function planFromCapabilities(value: unknown): CurrentPlan | null {
     currentPeriodEnd: typeof p.currentPeriodEnd === "string" ? p.currentPeriodEnd : null,
     entitled: p.entitled === true,
     plansUrl,
+    ...(typeof p.cancelAtPeriodEnd === "boolean" ? { cancelAtPeriodEnd: p.cancelAtPeriodEnd } : {}),
     ...(usage ? { usage } : {}),
   };
 }
@@ -215,7 +268,7 @@ interface PlanState {
   inviteRequired: boolean;
   /** Whether capabilities were read; separates "still loading" from "Phantom advertises no plan". */
   load: PlanLoad;
-  /** Reason of the last plan_limit_reached refusal (which limit, when it resets); drives the upgrade prompt. */
+  /** Reason of the last plan_limit_reached refusal (which limit, when it frees); drives the limit prompt. */
   limitReached: string | null;
   /** Bumped by `startLoading` and `noteError`: a capabilities read only judges refusals noted before it started. */
   seq: number;
@@ -288,6 +341,11 @@ export const usePlanStore = create<PlanState>((set, get) => ({
   },
   reset: () => set((s) => ({ current: null, required: false, inviteRequired: false, load: "idle", limitReached: null, epoch: s.epoch + 1 })),
 }));
+
+/** Web: Suneiro Cloud can't say right now whether there is a plan, which is not the same as none. */
+export const planUnread = ({ current, load }: Pick<PlanState, "current" | "load">) =>
+  current?.status === "unknown" || (load === "failed" && !current?.entitled);
+
 /**
  * Whether fresh capabilities still show the limit behind a plan_limit_reached
  * `reason` (the core's text, see `plan_limit_message` in crates/core/src/cloud/http.rs).
@@ -299,7 +357,7 @@ export const usePlanStore = create<PlanState>((set, get) => ({
 export function limitStillReached(reason: string, current: CurrentPlan | null): boolean {
   if (!current || current.status === "unknown" || !current.entitled) return false;
   const usage = current.usage;
-  if (reason.startsWith("Daily cloud turn limit")) {
+  if (isTurnLimit(reason)) {
     if (!usage) return true;
     return usage.limits.dailyTurns !== null && usage.turnsToday >= usage.limits.dailyTurns;
   }

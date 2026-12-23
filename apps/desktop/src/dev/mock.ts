@@ -1,5 +1,6 @@
 
 import { mockAccounts } from "./accountsMock";
+import { mockChrome } from "./chromeMock";
 import { mockSupervision } from "./supervision";
 import type { CloudConfig, CloudAccount, CloudProviderConnection } from "../lib/api";
 import { isCloudWorkspace } from "../lib/cloud";
@@ -35,7 +36,7 @@ function mockCloudPlan() {
         planId: "cloud-pro",
         status,
         currentPeriodEnd: "2027-02-01T00:00:00.000Z",
-        maxConcurrentTasks: 3,
+        maxConcurrentTasks: 2,
         entitled: status === "active" || status === "trialing",
         plansUrl: "https://suneiro.com/pricing",
         usage: {
@@ -43,7 +44,8 @@ function mockCloudPlan() {
           sandboxMinutesThisPeriod: 340,
           periodStart: "2027-01-01T00:00:00.000Z",
           periodEnd: "2027-02-01T00:00:00.000Z",
-          limits: { maxConcurrentTasks: 3, monthlySandboxMinutes: 9000, dailyTurns: 400, maxTurnSeconds: 600 },
+          // Production's limits today, as in `lib/plans.ts`; the minutes are only an example of a server's number.
+          limits: { maxConcurrentTasks: 2, monthlySandboxMinutes: 3000, dailyTurns: 50, maxTurnSeconds: 600 },
         },
       };
 }
@@ -364,6 +366,7 @@ const handlers: Record<string, (a: any) => any> = {
   save_settings: (a) => void (settings = a.settings),
   report_error: () => undefined,
   ...mockAccounts(emit),
+  ...mockChrome(emit),
   detect_agents: async () => {
     await sleep(400);
     return [

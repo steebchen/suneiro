@@ -2,9 +2,14 @@
  * Phantom task events -> Suneiro core events. A TypeScript port of the Rust
  * core's `cloud/cache.rs` (`normalize`, `project`, `state`) and the snapshot
  * part of `cloud.rs` (`emit_snapshot`), so the web app renders cloud tasks with
- * the same transcript reducer as the desktop. Keep both in sync.
+ * the same transcript reducer as the desktop. Keep both in sync, except for why a
+ * task stopped: the web attaches a `TaskFailure` (taskFailure.ts) with the cause,
+ * the task ID and the next step, where the desktop shows its generic messages.
  */
 import type { CoreEvent, Usage } from "./api";
+import type { Retention } from "./retention";
+import { allocationMessage, eventCause, hasExpired, snapshotFailure, type TaskFailure } from "./taskFailure";
+export { allocationMessage, SOURCE_REVISION_UNAVAILABLE } from "./taskFailure";
 
 /** Envelope of `GET /v1/tasks/{id}/events` (schema version 1). */
 export type RemoteEvent = {
@@ -22,20 +27,6 @@ export type TaskSnapshot = { task?: Record<string, any>; lastSeq?: number; pendi
 
 const SHA = /^[0-9a-f]{40}$/;
 export const validSha = (value: unknown): value is string => typeof value === "string" && SHA.test(value);
-
-export function allocationMessage(reason: unknown): string | null {
-  if (reason === "execution_allocation_ending")
-    return "Cloud execution allocation is ending; new work was not accepted. Saved history and recorded artifacts remain available.";
-  if (reason === "execution_allocation_expired")
-    return "Cloud execution allocation has expired. Saved history and recorded artifacts remain available; no prompt was replayed.";
-  return null;
-}
-
-/**
- * Phantom's `source_revision_unavailable`: the launch found the task's start commit missing
- * from the repository before anything ran. Same text as `SOURCE_REVISION_UNAVAILABLE` in cloud/cache.rs.
- */
-export const SOURCE_REVISION_UNAVAILABLE = "Suneiro Cloud could not start this task: its start commit is not in the repository. Nothing was started; start a new task from a branch or another commit.";
 
 /** Phantom task status -> chat state. */
 export function cloudState(status: unknown): "connecting" | "running" | "error" | "idle" {
@@ -85,9 +76,11 @@ export function checkEnvelope(event: RemoteEvent, taskId: string) {
 }
 
 /** One Phantom event as the core event the transcript reducer understands. */
-export function normalizeEvent(session: string, event: RemoteEvent, ts: number, context: { agent?: string; model?: string | null; workspaceId?: string; repoId?: string } = {}): CoreEvent {
+export function normalizeEvent(session: string, event: RemoteEvent, ts: number, context: { agent?: string; model?: string | null; workspaceId?: string; repoId?: string; retention?: Retention } = {}): CoreEvent {
   const p = event.payload ?? {};
   const allocation = allocationMessage(str(p.availabilityReason) ?? str(p.reason));
+  const failure = eventCause(event, undefined, context.retention)?.failure;
+  const failed = failure ? { failure } : {};
   const request = p.request ?? p;
   const id = str(request.id) ?? str(request.requestId) ?? "";
   let value: any;
@@ -115,7 +108,8 @@ export function normalizeEvent(session: string, event: RemoteEvent, ts: number, 
         type: "sessionState",
         sessionId: session,
         state: cloudState(status),
-        error: ["failed", "interrupted", "expired"].includes(status) ? (allocation ?? "Cloud execution stopped; reconnect for server state") : null,
+        error: failure?.message ?? null,
+        ...failed,
       };
       break;
     }
@@ -133,15 +127,15 @@ export function normalizeEvent(session: string, event: RemoteEvent, ts: number, 
       break;
     case "interrupted":
       if (event.turnId == null && allocation) {
-        value = { type: "sessionState", sessionId: session, state: "error", error: allocation };
+        value = { type: "sessionState", sessionId: session, state: "error", error: allocation, ...failed };
         break;
       }
-      value = { type: "turnEnd", sessionId: session, stopReason: str(p.stopReason) ?? event.type, ts };
+      value = { type: "turnEnd", sessionId: session, stopReason: str(p.stopReason) ?? event.type, ts, ...failed };
       break;
     case "turn_completed":
     case "turn_failed":
     case "cancelled":
-      value = { type: "turnEnd", sessionId: session, stopReason: str(p.stopReason) ?? event.type, ts };
+      value = { type: "turnEnd", sessionId: session, stopReason: str(p.stopReason) ?? event.type, ts, ...failed };
       break;
     case "checkpoint":
       value = validSha(p.checkpoint?.sha) ? { type: "checkpoint", sessionId: session, commit: p.checkpoint.sha } : { type: "cloudIgnored", sessionId: session };
@@ -153,8 +147,8 @@ export function normalizeEvent(session: string, event: RemoteEvent, ts: number, 
           : { type: "cloudIgnored", sessionId: session };
       break;
     case "error":
-      // EventLog swaps in the allocation message for `resume_unavailable`, from the projected task.
-      value = { type: "sessionState", sessionId: session, state: "error", error: p.code === "source_revision_unavailable" ? SOURCE_REVISION_UNAVAILABLE : "Cloud execution reported an error; reconnect to reconcile server state" };
+      // EventLog refines this with the projected task and the cause named earlier.
+      value = { type: "sessionState", sessionId: session, state: "error", error: failure!.message, failure };
       break;
     case "usage": {
       const cost = typeof p.costUsd === "number" && Number.isFinite(p.costUsd) && p.costUsd >= 0 ? p.costUsd : null;
@@ -247,17 +241,20 @@ export function projectEvent(snapshot: TaskSnapshot, event: RemoteEvent): TaskSn
 /**
  * Events derived from a task snapshot (state, capabilities, config, mode and
  * open questions), as the core emits after every sync. `previous` resolves
- * questions that are no longer pending.
+ * questions that are no longer pending; `known` is the cause the task's events named and
+ * `retention` how long the cloud keeps chats.
  */
-export function snapshotEvents(session: string, snapshot: TaskSnapshot, previous: TaskSnapshot | null, features: Record<string, unknown>): CoreEvent[] {
+export function snapshotEvents(session: string, snapshot: TaskSnapshot, previous: TaskSnapshot | null, features: Record<string, unknown>, known: TaskFailure | null = null, retention?: Retention): CoreEvent[] {
   const task = snapshot.task ?? {};
   const status = str(task.status) ?? "interrupted";
+  const failure = snapshotFailure({ ...task, status }, known, retention);
   const out: CoreEvent[] = [
     {
       type: "sessionState",
       sessionId: session,
       state: cloudState(status),
-      error: ["failed", "interrupted", "expired"].includes(status) ? (allocationMessage(task.availabilityReason) ?? `Cloud task ${status}; no prompt was replayed`) : null,
+      error: failure?.message ?? null,
+      ...(failure ? { failure } : {}),
     },
     {
       type: "sessionCapabilities",
@@ -298,7 +295,12 @@ export function snapshotEvents(session: string, snapshot: TaskSnapshot, previous
 export class EventLog {
   cursor = 0;
   snapshot: TaskSnapshot = {};
+  /** Why the latest turn ended the task: a cause the cloud named wins over a later plain "interrupted". */
+  failure: TaskFailure | null = null;
+  private causeNamed = false;
   private raw = new Map<number, string>();
+  /** The event of each turn's prompt. */
+  readonly prompts = new Map<string, number>();
 
   constructor(readonly taskId: string, readonly session: string, private context: () => Parameters<typeof normalizeEvent>[3] = () => ({})) {}
 
@@ -315,14 +317,29 @@ export class EventLog {
       if (event.seq !== this.cursor + 1) throw new Error(`Cloud event gap: expected ${this.cursor + 1}, received ${event.seq}`);
       const normalized = normalizeEvent(this.session, event, eventTime(event.ts), this.context());
       this.snapshot = projectEvent(this.snapshot, event);
-      if (event.type === "error" && event.payload?.code === "resume_unavailable") {
-        const message = allocationMessage(this.snapshot.task?.availabilityReason);
-        if (message) (normalized as any).error = message;
-      }
+      this.explain(event, normalized);
       this.raw.set(event.seq, raw);
+      if (event.type === "user_message" && event.turnId && event.payload.steering !== true) this.prompts.set(event.turnId, event.seq);
       this.cursor = event.seq;
       out.push(normalized);
     }
     return out;
+  }
+
+  private explain(event: RemoteEvent, normalized: CoreEvent) {
+    // A new prompt starts over; steering joins the running turn.
+    if (event.type === "user_message" && event.payload?.steering !== true) {
+      this.failure = null;
+      this.causeNamed = false;
+    }
+    const cause = eventCause(event, this.snapshot.task?.availabilityReason, this.context()?.retention);
+    if (!cause || (normalized.type !== "sessionState" && normalized.type !== "turnEnd")) return;
+    const expired = hasExpired(cause.failure);
+    if (cause.ends && (!this.failure || (cause.named && !this.causeNamed) || (expired && this.failure.code !== "retention_expired"))) {
+      this.failure = cause.failure;
+      this.causeNamed = cause.named || expired;
+    }
+    normalized.failure = cause.ends ? this.failure! : cause.failure;
+    if (normalized.type === "sessionState") normalized.error = normalized.failure.message;
   }
 }

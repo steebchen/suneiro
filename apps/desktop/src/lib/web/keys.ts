@@ -1,0 +1,4 @@
+/** sessionStorage: unsent drafts kept over a reload and while the user is on GitHub or a hosted page (phantomTransport.ts); never their text. */
+export const DRAFTS_KEY = "suneiro.web.drafts";
+/** sessionStorage: what billing.ts remembers meanwhile. It holds draft text, so signing out removes it. */
+export const LEAVE_KEY = "suneiro.web.leave";

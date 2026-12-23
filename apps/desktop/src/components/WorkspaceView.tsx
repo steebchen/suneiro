@@ -3,7 +3,7 @@ import clsx from "clsx";
 import { Archive, ExternalLink, GitBranch, Loader2, PanelRight } from "lucide-react";
 import { useResizable } from "../lib/resize";
 import { ResizeHandle } from "./ResizeHandle";
-import { actions, toast, useStore } from "../lib/store";
+import { actions, canRename, readOnlyReason, toast, useStore } from "../lib/store";
 import { PR_TAB, PrView } from "./PrView";
 import { api } from "../lib/api";
 import { Chat } from "./Chat";
@@ -17,8 +17,11 @@ import { Menu } from "./Menu";
 import { TabHierarchy } from "./TabHierarchy";
 import { SavedReplyLimits } from "./SavedReplyLimits";
 import { isCloudWorkspace } from "../lib/cloud";
+import { IS_WEB } from "../lib/platform";
 import { CloudChangesPanel } from "./CloudChangesPanel";
 import { LocationTag } from "./LocationTag";
+import { ChatMenu } from "./DeleteChat";
+import { RenameInput } from "./RenameInput";
 
 type Tab = "changes" | "terminal" | "setup";
 
@@ -37,6 +40,11 @@ export function WorkspaceView({ workspaceId }: { workspaceId: string }) {
   const failed = useStore((s) => s.workspaces.find((w) => w.id === workspaceId)?.status === "failed");
   const editor = useStore((s) => s.settings?.editor);
   const cloudReview = useStore((s) => s.cloudFeatures.workspaceReview === true && s.cloudFeatures.workspaceCommands === true);
+  // A diff the cloud saved can be read without the task's sandbox.
+  const savedChanges = useStore((s) => IS_WEB && s.cloudFeatures.savedChanges === true);
+  const readOnly = useStore((s) => readOnlyReason(s, workspaceId));
+  const renamable = useStore((s) => !!ws && canRename(s, ws));
+  const [renaming, setRenaming] = useState(false);
   const sessionTitle = useStore((s) => (s.sessions[workspaceId] ?? []).find((x) => x.title)?.title ?? "");
   const [panel, setPanel] = useState(false);
   const [tab, setTab] = useState<Tab>("changes");
@@ -52,14 +60,27 @@ export function WorkspaceView({ workspaceId }: { workspaceId: string }) {
 
   if (!ws) return null;
   const cloud = isCloudWorkspace(ws);
+  const title = ws.title || sessionTitle || ws.name;
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       <header className="flex h-13 shrink-0 items-center gap-2 border-b border-border px-3" data-tauri-drag-region>
         <div className="flex min-w-0 items-center gap-2" data-tauri-drag-region>
-          <span className="max-w-64 truncate font-medium" title={ws.title || sessionTitle || ws.name}>{ws.title || sessionTitle || ws.name}</span>
-          <span className="flex items-center gap-1 truncate text-xs text-muted" data-tauri-drag-region>
-            <LocationTag workspace={ws} chip /><GitBranch size={11} /> {ws.branch} → {ws.baseBranch}
+          {renaming ? (
+            <RenameInput
+              initial={title}
+              onDone={(value) => {
+                setRenaming(false);
+                if (value?.trim() && value.trim() !== title) void actions.renameWorkspace(ws.id, value);
+              }}
+              // Safari zooms into a field with smaller text on a phone.
+              className="w-64 py-1 max-md:text-base"
+            />
+          ) : (
+            <span className="max-w-64 truncate font-medium" title={title}>{title}</span>
+          )}
+          <span className={clsx("flex items-center gap-1 truncate text-xs text-muted", renaming && "max-md:hidden")} data-tauri-drag-region>
+            <LocationTag workspace={ws} chip /><GitBranch size={11} /> {ws.branch}{ws.baseBranch && ` → ${ws.baseBranch}`}
           </span>
           {!cloud && ws.status !== "creating" && ws.status !== "failed" && <SyncBadge workspace={ws} sessionId={chatId} />}
         </div>
@@ -79,13 +100,17 @@ export function WorkspaceView({ workspaceId }: { workspaceId: string }) {
             { label: "Copy branch name", onSelect: () => void navigator.clipboard.writeText(ws.branch).then(() => toast("Branch name copied", "info")) },
           ]}
         />}
-        <button
-          title={cloud ? "Archive cloud task" : "Archive workspace (removes the worktree, keeps the branch)"}
-          onClick={() => actions.archiveWorkspace(ws.id)}
-          className="rounded p-1.5 text-muted hover:bg-hover hover:text-fg"
-        >
-          <Archive size={14} />
-        </button>
+        {IS_WEB && cloud ? (
+          <ChatMenu workspaceId={ws.id} title={title} readOnly={readOnly === "repository"} onRename={renamable ? () => setRenaming(true) : undefined} onArchive={ws.status === "archived" ? undefined : () => void actions.archiveWorkspace(ws.id)} />
+        ) : (
+          <button
+            title={cloud ? "Archive cloud task" : "Archive workspace (removes the worktree, keeps the branch)"}
+            onClick={() => actions.archiveWorkspace(ws.id)}
+            className="rounded p-1.5 text-muted hover:bg-hover hover:text-fg"
+          >
+            <Archive size={14} />
+          </button>
+        )}
         <button
           title={panel ? "Hide changes and terminal" : "Show changes and terminal"}
             aria-label={panel ? "Hide changes and terminal" : "Show changes and terminal"}
@@ -98,7 +123,7 @@ export function WorkspaceView({ workspaceId }: { workspaceId: string }) {
         </button>
       </header>
 
-      <div className="flex min-h-0 flex-1">
+      <div className={clsx("flex min-h-0 flex-1", IS_WEB && "relative")}>
         <section className="flex min-w-0 flex-1 flex-col">
           <TabHierarchy workspaceId={ws.id} activeId={sessionId} />
           {sessionId !== PR_TAB && <SavedReplyLimits repoId={ws.repoId} />}
@@ -115,7 +140,7 @@ export function WorkspaceView({ workspaceId }: { workspaceId: string }) {
             id="workspace-details"
               ref={panelSize.ref as React.RefObject<HTMLElement>}
             style={{ width: panelSize.width }}
-            className="relative flex max-w-[65%] shrink-0 flex-col border-l border-border bg-panel"
+            className={clsx("relative flex max-w-[65%] shrink-0 flex-col border-l border-border bg-panel", IS_WEB && "max-md:absolute max-md:inset-0 max-md:z-30 max-md:w-full! max-md:max-w-none max-md:border-l-0")}
           >
             <ResizeHandle edge="left" onPointerDown={panelSize.onPointerDown} />
             <div className="flex h-9 shrink-0 items-center gap-1 border-b border-border px-2">
@@ -139,7 +164,7 @@ export function WorkspaceView({ workspaceId }: { workspaceId: string }) {
             ) : (
               <>
                 <div className={clsx("min-h-0 flex-1", tab !== "changes" && "hidden")}>
-                  {cloud && cloudReview ? <CloudChangesPanel key={ws.id} workspaceId={ws.id} sessionId={chatId} /> : <ChangesPanel key={ws.id} workspaceId={ws.id} sessionId={chatId} />}
+                  {cloud && (cloudReview || savedChanges) ? <CloudChangesPanel key={ws.id} workspaceId={ws.id} sessionId={chatId} readOnly={readOnly} /> : <ChangesPanel key={ws.id} workspaceId={ws.id} sessionId={chatId} />}
                 </div>
                 {/* Terminals stay mounted so switching tabs never loses scrollback. */}
                 {!cloud && <div className={clsx("min-h-0 flex-1", tab !== "terminal" && "hidden")}>

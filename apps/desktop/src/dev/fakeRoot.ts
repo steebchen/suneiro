@@ -233,6 +233,9 @@ export function fakeRoot(phantom: ReturnType<typeof fakePhantom>, model: RootMod
       const caps = await response.json();
       return json({ ...caps, features: { ...caps.features, root: true } });
     }
+    const operation = url.pathname.replace("/v1/operations/", "");
+    // The service keeps only the command of a message to Root.
+    if (seen.has(operation)) return json({ result: { commandId: operation } });
     if (url.pathname !== "/v1/root" && !url.pathname.startsWith("/v1/root/")) return phantom.fetch(input, init);
     const method = (init.method ?? "GET").toUpperCase();
     const headers = Object.fromEntries(Object.entries((init.headers ?? {}) as Record<string, string>).map(([k, v]) => [k.toLowerCase(), v]));

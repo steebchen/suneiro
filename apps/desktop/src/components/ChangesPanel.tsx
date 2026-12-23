@@ -7,15 +7,20 @@ import { actions, toast, useStore } from "../lib/store";
 import { parseUnifiedDiff, type DiffLine } from "../lib/diff";
 import { highlightLine, languageFor } from "../lib/highlight";
 import { isCloudWorkspace, readCloudResource } from "../lib/cloud";
+import { onForgetChat } from "../lib/forgetChat";
+import { IS_WEB } from "../lib/platform";
 
 type Comment = { path: string; line: number; text: string };
 
 /** Fingerprint of a file's change, so "viewed" resets when it changes again. */
 const fingerprint = (f: ChangedFile) => `${f.status}:${f.additions}:${f.deletions}`;
 
+const viewedKey = (workspaceId: string) => `runner.viewed.${workspaceId}`;
+onForgetChat(({ workspaceId }) => localStorage.removeItem(viewedKey(workspaceId)));
+
 /** Files marked as viewed, per workspace (a per-device review aid). */
 function useViewed(workspaceId: string) {
-  const key = `runner.viewed.${workspaceId}`;
+  const key = viewedKey(workspaceId);
   const [viewed, setViewed] = useState<Record<string, string>>(() => {
     try {
       return JSON.parse(localStorage.getItem(key) ?? "{}");
@@ -28,7 +33,8 @@ function useViewed(workspaceId: string) {
       const next = { ...v };
       if (next[f.path] === fingerprint(f)) delete next[f.path];
       else next[f.path] = fingerprint(f);
-      localStorage.setItem(key, JSON.stringify(next));
+      // On the web they are file names of a Cloud chat, which this browser doesn't keep.
+      if (!IS_WEB) localStorage.setItem(key, JSON.stringify(next));
       return next;
     });
   };

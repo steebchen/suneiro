@@ -1,6 +1,8 @@
 import { api } from "./api";
+import { onForgetChat } from "./forgetChat";
 
 const cache = new Map<string, { at: number; files: Promise<string[]> }>();
+onForgetChat(({ workspaceId }) => void cache.delete(workspaceId));
 
 /** Files of a workspace for @-mentions, cached briefly. */
 export function workspaceFiles(workspaceId: string): Promise<string[]> {

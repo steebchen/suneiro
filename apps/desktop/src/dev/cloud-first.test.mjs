@@ -54,6 +54,9 @@ setTransport({
         return cloud.repo === "authorized" ? { available: true, status: "authorized", reason: null } : { available: false, status: "unavailable", reason: "not registered", ...cloud.access };
       case "create_cloud_workspace":
         throw new Error(cloud.refuse ?? "unexpected cloud task");
+      case "send_prompt":
+        // As Tauri: the core's error as a plain string.
+        throw cloud.refuse;
       case "list_branches":
         return [{ name: "feature/login", subject: "Redesign the login", updatedAt: Date.now(), remote: false }];
       case "open_prs":
@@ -251,6 +254,29 @@ test("onboarding only names the clients that work today", () => {
   assert.doesNotMatch(html, /iPhone|the web/, "this build promises neither");
 });
 
+test("onboarding says which agents run where", () => {
+  const html = welcome();
+  assert.match(html, /gpt-6-luna in Suneiro Cloud, or Claude Code, Codex and OpenCode on your Mac\./);
+  assert.doesNotMatch(html, /OpenCode[^<]*Suneiro Cloud/);
+});
+
+test("the desktop says an account limit in plain words, without a paywall", async () => {
+  await reset();
+  await signIn();
+  const before = useStore.getState();
+  useStore.setState({ workspaces: [{ id: "limit", repoId: REPO.id, path: "phantom://limit", status: "ready", title: "" }], sessions: { limit: [{ id: "limit-1", workspaceId: "limit", agentId: "codex", parentSessionId: null }] }, views: { "limit-1": { state: "disconnected", queued: [], capabilities: {} } } });
+  try {
+    cloud.refuse = "You already run as many cloud tasks as you can at once. Wait for one to finish, or stop one (Phantom concurrency_limit, HTTP 429); the command was not accepted.";
+    await actions.send("limit-1", "Fix the login", []);
+    const { toast, drafts } = useStore.getState();
+    assert.equal(toast?.text, "You already run as many cloud tasks as you can at once. Wait for one to finish, or stop one.");
+    assert.equal(drafts["limit-1"], "Fix the login");
+    assert.equal(usePlanStore.getState().limitReached, null);
+  } finally {
+    useStore.setState({ workspaces: before.workspaces, sessions: before.sessions, views: before.views, drafts: before.drafts, toast: null });
+  }
+});
+
 test("tasks are labelled Cloud or This Mac with the shared wording", () => {
   assert.deepEqual(LOCATION_LABEL, { cloud: "Cloud", local: "This Mac" });
   assert.deepEqual(LOCATION_HINT, { cloud: "Runs in Suneiro Cloud", local: "Runs on your Mac" });
@@ -321,15 +347,38 @@ test("Cloud picked when this account can start there: both dialogs start (the re
 });
 
 // As #24 on main: a plan over one of its limits is still entitled. Only the refused turn shows the
-// upgrade prompt (PlanLimitNotice); the dialogs neither block Cloud nor change the default, since limits reset.
+// limit prompt (PlanLimitNotice); the dialogs neither block Cloud nor change the default, since limits free up.
 test("a plan over its limit (plan_limit_reached) keeps Cloud the default and startable", async () => {
   await reset();
   await signIn();
-  assert.equal(usePlanStore.getState().noteError("Daily cloud turn limit of your plan reached (100 of 100 turns); it resets at 2027-01-16 00:00 UTC. Upgrade your plan for higher limits (Phantom plan_limit_reached, HTTP 402); the command was not accepted."), true);
-  assert.match(usePlanStore.getState().limitReached ?? "", /^Daily cloud turn limit/);
+  assert.equal(usePlanStore.getState().noteError("You've used all 50 cloud turns of the last 24 hours. Each turn comes back 24 hours after you used it. No plan has more turns (Phantom plan_limit_reached, HTTP 402); the command was not accepted."), true);
+  assert.match(usePlanStore.getState().limitReached ?? "", /^You've used all 50 cloud turns/);
   const fresh = read(renderToStaticMarkup(createElement(NewTaskDialog, { repoId: REPO.id, onClose: () => {} })));
   assert.deepEqual([fresh.selected, fresh.startEnabled, fresh.reason], ["cloud", true, null]);
   assert.equal(newFromInCloud().refused, false);
+});
+
+test("Suneiro Cloud is full: said in plain words, the message and image stay, and there is no paywall", async () => {
+  await reset();
+  await signIn();
+  const before = useStore.getState();
+  useStore.setState({ workspaces: [{ id: "full", repoId: REPO.id, path: "phantom://full", status: "ready", title: "" }], sessions: { full: [{ id: "full-1", workspaceId: "full", agentId: "codex", parentSessionId: null }] }, views: { "full-1": { state: "disconnected", queued: [], capabilities: { images: true } } } });
+  try {
+    // Exactly what crates/core/src/cloud/http.rs reports for Phantom's 429.
+    cloud.refuse = "Suneiro Cloud is full right now; try again later (Phantom project_budget_exhausted, HTTP 429); the command was not accepted.";
+    await actions.send("full-1", "Fix the login", ["/data/shot.png"]);
+    const { toast, drafts, attachments } = useStore.getState();
+    assert.deepEqual(toast, { text: "Suneiro Cloud is full right now. Try again later.", kind: "error" });
+    assert.equal(drafts["full-1"], "Fix the login");
+    assert.deepEqual(attachments["full-1"], ["/data/shot.png"]);
+    const plans = usePlanStore.getState();
+    assert.deepEqual([plans.required, plans.limitReached, plans.inviteRequired], [false, null, false]);
+    const task = newTaskInCloud();
+    assert.deepEqual([task.selected, task.startEnabled, task.reason], ["cloud", true, null], "the next try is not blocked");
+    assert.doesNotMatch(task.html, /Upgrade|Choose plan/);
+  } finally {
+    useStore.setState({ workspaces: before.workspaces, sessions: before.sessions, views: before.views, drafts: before.drafts, attachments: before.attachments, toast: null });
+  }
 });
 
 // The keyboard path: Enter in the branch filter starts the highlighted row. Rendered in a real DOM
@@ -434,7 +483,7 @@ test("an unreachable repository with connections available: says to give access 
 
 const INVITE = "Suneiro Cloud isn't open yet (Phantom cloud_invite_required, HTTP 403)";
 const PLAN_REQUIRED = "Suneiro Cloud needs a plan (Phantom plan_required, HTTP 402)";
-const PLAN_LIMIT = "Daily cloud turn limit of your plan reached (100 of 100 turns); it resets at 2027-01-16 00:00 UTC. Upgrade your plan for higher limits (Phantom plan_limit_reached, HTTP 402); the command was not accepted.";
+const PLAN_LIMIT = "You've used all 50 cloud turns of the last 24 hours. Each turn comes back 24 hours after you used it. No plan has more turns (Phantom plan_limit_reached, HTTP 402); the command was not accepted.";
 
 /** A pending Phantom answer for the next call, released by the test. */
 function holdNext() {

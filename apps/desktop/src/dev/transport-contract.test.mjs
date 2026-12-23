@@ -46,9 +46,18 @@ test("the web cloud subset uses the desktop command names and argument shapes", 
   const apiSource = source("../lib/api.ts");
   // The one deliberate exception: the private-repository picker reads the cloud's ref lookup
   // (full SHAs, whether the list was cut short). The desktop lists refs with git instead.
-  const webOnly = new Set(["private_repository_refs"]);
+  // And billing: the desktop has no hosted pages to come back from.
+  const webOnly = new Set(["private_repository_refs", "cloud_billing_checkout", "cloud_billing_portal", "cloud_keep_drafts"]);
   // Root's links carry cloud task ids, which the web app has to look up.
   webOnly.add("find_task");
+  // The desktop archives cloud tasks; deleting one, and what the tab still holds of it, is the web's.
+  webOnly.add("delete_cloud_chat").add("discard_attachments");
+  // The desktop keeps showing the review it has; the web reads the diff the cloud saved.
+  webOnly.add("cloud_saved_changes");
+  // A sent message that was back in the composer is read again instead of being kept in the browser.
+  webOnly.add("cloud_sent_message").add("cloud_message_sent");
+  // The desktop knows its sign-in without asking the cloud.
+  webOnly.add("cloud_resume");
   for (const command of Object.keys(t.handlers)) {
     if (!webOnly.has(command)) assert.ok(desktop.has(command), `${command} is a Tauri command`);
     assert.ok(apiSource.includes(`"${command}"`), `${command} is called from api.ts`);
@@ -110,12 +119,13 @@ test("draft -> first prompt creates the task, replays history and continues over
     assert.deepEqual(create.body, { source: { repositoryId: FAKE_REPO.id, revision: REVISION }, agent: { family: "codex", plan: false, model: "gpt-cheap" }, prompt: "Add tests" });
     await assert.rejects(t.invoke("configure_cloud_session", { sessionId: session.id, agentId: "claude", model: null, effort: null }), /already started/);
     const history = await t.invoke("session_events", { sessionId: session.id });
-    assert.deepEqual(history.map((e) => e.cloudSeq), [1, 2, 3, 4, 5]);
+    // The sixth is the saved diff's `artifact` event, which the transcript leaves out.
+    assert.deepEqual(history.map((e) => e.cloudSeq), [1, 2, 3, 4, 5, 6]);
     assert.match(JSON.stringify(applyEvents(emptyTranscript(), history)), /Done: Add tests/);
     await t.invoke("send_prompt", { sessionId: session.id, text: "And docs", images: [] });
     const live = unwrap(events, session.id);
     assert.ok(live.some((e) => e.type === "userMessage" && e.text === "And docs"));
-    assert.deepEqual([...new Set(live.map((e) => e.cloudSeq))].sort((a, b) => a - b), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10], "every sequence number arrives, none twice after dedup");
+    assert.deepEqual([...new Set(live.map((e) => e.cloudSeq))].sort((a, b) => a - b), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12], "every sequence number arrives, none twice after dedup");
     const writes = phantom.requests.filter((r) => r.method !== "GET");
     assert.ok(writes.every((r) => r.headers["idempotency-key"]));
     assert.equal(new Set(writes.map((r) => r.headers["idempotency-key"])).size, writes.length, "one key per write");
@@ -159,6 +169,8 @@ test("existing tasks are listed; answers carry the pending request version", asy
     ]);
     await assert.rejects(t2.invoke("answer_question", { sessionId: session.id, requestId: "q/1", response: { action: "cancel" } }), /no longer pending/);
     await t2.invoke("cancel_prompt", { sessionId: session.id });
+    // The runner acknowledged it; nothing is archived during a turn.
+    env.phantom.tasks.get(taskId).status = "idle";
     await t2.invoke("archive_workspace", { workspaceId: ws.id });
     assert.deepEqual(await t2.invoke("list_workspaces"), []);
     assert.equal((await t2.invoke("list_all_workspaces"))[0].status, "archived");
@@ -167,10 +179,14 @@ test("existing tasks are listed; answers carry the pending request version", asy
   }
 });
 
-test("an uncertain create is never resent automatically", async () => {
+test("an uncertain create is never resent automatically, and by hand only under the same key", async () => {
   const env = web();
+  const keys = [];
   const failing = async (input, init = {}) => {
-    if ((init.method ?? "GET") === "POST" && new URL(String(input)).pathname === "/v1/tasks") throw new TypeError("network down");
+    if ((init.method ?? "GET") === "POST" && new URL(String(input)).pathname === "/v1/tasks") {
+      keys.push(init.headers["Idempotency-Key"]);
+      throw new TypeError("network down");
+    }
     return env.phantom.fetch(input, init);
   };
   const t = new PhantomWebTransport({ endpoint: env.phantom.endpoint, auth: env.auth, fetch: failing, resolveRevision: fakeResolver });
@@ -178,8 +194,33 @@ test("an uncertain create is never resent automatically", async () => {
   const ws = await t.invoke("create_cloud_workspace", { repoId: FAKE_REPO.id, branch: null, pr: null });
   const [session] = await t.invoke("list_sessions", { workspaceId: ws.id });
   await assert.rejects(t.invoke("send_prompt", { sessionId: session.id, text: "once", images: [] }), /network down/);
-  await assert.rejects(t.invoke("send_prompt", { sessionId: session.id, text: "once", images: [] }), /uncertain/);
+  await assert.rejects(t.invoke("send_prompt", { sessionId: session.id, text: "twice", images: [] }), /hasn't confirmed your earlier message, so this one was not sent/);
+  await t.invoke("connect_session", { sessionId: session.id });
+  await t.invoke("cloud_refresh");
+  assert.equal(keys.length, 1, "nothing is resent by itself, and nothing else is sent");
+  await assert.rejects(t.invoke("send_prompt", { sessionId: session.id, text: "once", images: [] }), /network down/);
+  assert.deepEqual(keys, [keys[0], keys[0]]);
   assert.equal(env.phantom.requests.filter((r) => r.method === "POST" && r.path === "/v1/tasks").length, 0);
+});
+
+test("a message without a clear answer is not steered into the turn it may have started", async () => {
+  const { t, phantom } = await signedIn();
+  try {
+    const ws = await t.invoke("create_cloud_workspace", { repoId: FAKE_REPO.id, branch: null, pr: null });
+    const [session] = await t.invoke("list_sessions", { workspaceId: ws.id });
+    await t.invoke("send_prompt", { sessionId: session.id, text: "Add tests", images: [] });
+    Object.assign(phantom.network, { lose: "answer", noLookup: true });
+    await assert.rejects(t.invoke("send_prompt", { sessionId: session.id, text: "And docs", images: [] }), /Failed to fetch/);
+    phantom.network.noLookup = false;
+    const [task] = phantom.tasks.values();
+    Object.assign(task, { status: "running", runtimeCapabilities: { images: true, steering: true, steeringMode: "session_steering" } });
+    const outcome = await t.invoke("steer", { sessionId: session.id, text: "And docs", images: [] }).catch((e) => e.code);
+    assert.ok(!phantom.requests.some((r) => r.path.endsWith("/steer")), "it is not sent a second way");
+    assert.equal(outcome, "sent");
+    assert.equal(task.events.filter((e) => e.type === "user_message" && e.payload.text === "And docs").length, 1);
+  } finally {
+    t.close();
+  }
 });
 
 test("public repositories are added by owner/repo or URL; images upload when advertised", async () => {

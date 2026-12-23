@@ -6,6 +6,29 @@ export function isCloudWorkspace(
   return workspace?.path.startsWith("phantom://") ?? false;
 }
 
+/** Why nothing can be written in a Cloud chat whose repository the account lost (web). */
+export const NO_REPOSITORY =
+  "Your account no longer has access to this chat's repository. You can read the chat, but not change it.";
+
+/** Why a Cloud chat can only be read (web). */
+export type ReadOnly = "repository" | "archived";
+export const ARCHIVED_NOTE = "This chat is archived. You can read it here, but not continue it.";
+export const NOT_RESTORABLE = "This chat is archived, and its cloud workspace has ended, so it can't be restored. You can still read it.";
+export const ARCHIVED_HINT = "This chat is archived";
+
+export const NO_REPOSITORY_HINT = "No access to this chat's repository";
+
+/** Suneiro Cloud's order: latest activity first, then by id. A cloud that doesn't say, and a chat not sent yet, count from their creation. */
+export function byActivity(
+  a: Pick<Workspace, "id" | "createdAt" | "lastActivityAt">,
+  b: Pick<Workspace, "id" | "createdAt" | "lastActivityAt">,
+): number {
+  return (
+    (b.lastActivityAt ?? b.createdAt) - (a.lastActivityAt ?? a.createdAt) ||
+    (a.id < b.id ? 1 : a.id > b.id ? -1 : 0)
+  );
+}
+
 export function cloudCatalogs(value: unknown): Record<string, Catalog> {
   if (
     !value ||
@@ -75,6 +98,17 @@ export function mergeCloudHistory(
     return true;
   });
   return [...history, ...tail];
+}
+
+export const TASKS_CLOSED =
+  "Cloud tasks aren't available right now. You can still connect repositories.";
+
+/** The cloud offers no agent, so nobody can start a task. */
+export function tasksClosed(value: unknown): boolean {
+  const agents = (value as { agents?: unknown } | null | undefined)?.agents;
+  return !(
+    Array.isArray(agents) && agents.some((agent) => agent?.available === true)
+  );
 }
 
 export function cloudFeatures(value: unknown): Record<string, boolean> {

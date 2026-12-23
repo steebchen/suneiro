@@ -15,7 +15,7 @@ import { CloudSettings } from "./CloudSettings";
 import { WebLinksAddon } from "@xterm/addon-web-links";
 import { IS_WEB, platform } from "../lib/platform";
 import { WebAccount } from "./WebSignIn";
-import { CloudPlan } from "./Paywall";
+import { WebPlanRow } from "./WebBilling";
 import { CloudRepositoryAccess } from "./CloudRepositoryAccess";
 
 const openUrl = (url: string) => platform.openUrl(url);
@@ -47,7 +47,7 @@ export function Settings() {
               <Section title="Cloud">
                 <div className="space-y-3 text-xs">
                   <WebAccount />
-                  <CloudPlan />
+                  <WebPlanRow />
                   <div className="border-t border-border pt-3"><CloudRepositoryAccess /></div>
                 </div>
               </Section>

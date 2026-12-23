@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
-import { FolderPlus } from "lucide-react";
-import { actions, startBadgeSync, toast, useStore } from "./lib/store";
+import clsx from "clsx";
+import { FolderPlus, Menu as MenuIcon } from "lucide-react";
+import { actions, inList, startBadgeSync, toast, useStore } from "./lib/store";
 import { CommandPalette } from "./components/CommandPalette";
 import { AddRepoMenu } from "./components/AddRepoMenu";
 import { PR_TAB } from "./components/PrView";
@@ -24,13 +25,25 @@ import { isCloudWorkspace } from "./lib/cloud";
 import { IS_WEB, platform } from "./lib/platform";
 import { DesktopNudge } from "./components/DesktopNudge";
 import { WebSignIn } from "./components/WebSignIn";
+import { Connecting } from "./components/Connecting";
+import { WebStartProblem } from "./components/WebStartProblem";
 import { PrivateTaskDialog } from "./components/PrivateTaskDialog";
+import { AccountPage } from "./components/WebAccountPage";
+import { BillingPage, PlanGate } from "./components/WebBilling";
+import { DeleteChatDialog } from "./components/DeleteChat";
+import { resumeBilling } from "./lib/web/billing";
+import { startChatSync } from "./lib/web/chatSync";
+import { useDeleteChat } from "./lib/web/deleteChat";
+import { resumeConsentReturn } from "./lib/web/consentReturn";
 
 export async function pickRepo() {
       if (IS_WEB) return;
       const path = await platform.pickDirectory({ title: "Choose a git repository" });
       if (typeof path === "string") await actions.addRepo(path);
 }
+
+/** Where a new workspace goes when none is open. */
+const firstRepo = (s: ReturnType<typeof useStore.getState>) => s.repos.find((r) => !r.unavailable)?.id;
 
 /** Handle a command from the native menu or a keyboard shortcut. */
 type Toggle = (open: boolean | ((o: boolean) => boolean)) => void;
@@ -56,14 +69,14 @@ function runCommand(id: string, setPalette: Toggle, setShortcuts?: Toggle) {
     case "shortcuts":
       return setShortcuts?.((o) => !o);
     case "new-workspace": {
-      const repoId = ws?.repoId ?? s.repos[0]?.id;
+      const repoId = ws?.repoId ?? firstRepo(s);
       if (repoId) void actions.createWorkspace(repoId);
       return;
     }
     case "import-conductor":
       return actions.openConductorImport();
     case "new-workspace-from": {
-      const repoId = ws?.repoId ?? s.repos[0]?.id;
+      const repoId = ws?.repoId ?? firstRepo(s);
       if (repoId) actions.openNewFrom(repoId);
       return;
     }
@@ -91,8 +104,20 @@ function cycleChat(dir: number) {
   actions.selectSession(ws, next.id);
 }
 
+/** Reads everything; on the web then goes on where the user was. After a failed try that waits for the next one. */
+async function start() {
+  if ((await actions.init()) && IS_WEB) await resumeConsentReturn().then(resumeBilling);
+}
+
+/** Web, Try again: first the session, if Suneiro Cloud hasn't said yet whether there is one. */
+async function retryStart() {
+  await api.cloudResume();
+  await start();
+}
+
 export function App() {
   const ready = useStore((s) => s.ready);
+  const startProblem = useStore((s) => s.startProblem);
   const selected = useStore((s) => s.selectedWorkspace);
   const hasRepos = useStore((s) => s.repos.length > 0);
   const page = useStore((s) => s.page);
@@ -102,14 +127,20 @@ export function App() {
   const conductorImport = useStore((s) => s.conductorImport);
   const newTaskRepo = useStore((s) => s.newTaskRepo);
   const cloudConnected = useStore((s) => s.cloudAccount?.connected ?? false);
+  const deleting = useDeleteChat((s) => s.target);
+  // Web on a narrow screen: the sidebar is a drawer behind the menu button.
+  const [drawer, setDrawer] = useState(false);
+  useEffect(() => setDrawer(false), [page, selected]);
 
   useEffect(() => {
-    void actions.init();
+    void start();
     startBadgeSync();
     // Native menu items (Settings…, New Chat, Close Chat, …).
     const unlisten = platform.onMenu((id) => runCommand(id, setPalette, setShortcuts));
     const unlistenUpdate = platform.onUpdate((update: UpdateStatus) => useStore.setState({ update }));
+    const stopSync = IS_WEB ? startChatSync() : undefined;
     return () => {
+      stopSync?.();
       unlisten();
       unlistenUpdate();
     };
@@ -137,14 +168,14 @@ export function App() {
         e.preventDefault();
         actions.openRoot();
       } else if (e.key >= "1" && e.key <= "9") {
-        const ws = s.workspaces[Number(e.key) - 1];
+        const ws = s.workspaces.filter(inList)[Number(e.key) - 1];
         if (ws) {
           e.preventDefault();
           actions.selectWorkspace(ws.id);
         }
       } else if (e.key === "n" && !e.shiftKey) {
         const ws = s.workspaces.find((w) => w.id === s.selectedWorkspace);
-        const repoId = ws?.repoId ?? s.repos[0]?.id;
+        const repoId = ws?.repoId ?? firstRepo(s);
         if (repoId) {
           e.preventDefault();
           void actions.createWorkspace(repoId);
@@ -161,19 +192,34 @@ export function App() {
     return () => window.removeEventListener("keydown", onKey);
   }, []);
 
-  if (!ready) return <div className="h-full" data-tauri-drag-region />;
+  if (!ready) return IS_WEB ? <Connecting /> : <div className="h-full" data-tauri-drag-region />;
+  if (startProblem) return <WebStartProblem text={startProblem} onRetry={retryStart} />;
   if (IS_WEB && !cloudConnected) return <WebSignIn />;
 
   return (
     <div className="flex h-full flex-col">
     {IS_WEB && <DesktopNudge />}
+    {IS_WEB && (
+      <div className="flex h-12 shrink-0 items-center gap-2 border-b border-border bg-panel px-2 md:hidden">
+        <button type="button" aria-label="Open navigation" aria-expanded={drawer} onClick={() => setDrawer(true)} className="rounded-md p-2.5 text-muted hover:bg-hover hover:text-fg">
+          <MenuIcon size={18} />
+        </button>
+        <BrandMark size={20} className="text-fg" />
+        <span className="suneiro-wordmark text-sm">Suneiro</span>
+      </div>
+    )}
     <div className="flex min-h-0 flex-1">
-      <Sidebar />
-      <main className="flex min-w-0 flex-1 flex-col">
+      {IS_WEB && drawer && <div data-testid="drawer-backdrop" className="fixed inset-0 z-30 bg-black/40 md:hidden" onClick={() => setDrawer(false)} />}
+      <Sidebar drawer={drawer} onNavigate={() => setDrawer(false)} />
+      <main className="flex min-w-0 flex-1 flex-col outline-none">
         {page === "settings" ? (
           <Settings />
         ) : page === "home" ? (
           <Home />
+        ) : IS_WEB && page === "billing" ? (
+          <BillingPage />
+        ) : IS_WEB && page === "account" ? (
+          <AccountPage />
         ) : page === "root" ? (
           <RootView />
         ) : page === "insights" ? (
@@ -188,7 +234,7 @@ export function App() {
             <div className="text-lg font-medium">{hasRepos ? "No workspace selected" : "Welcome to Suneiro"}</div>
             <div className="max-w-sm text-center text-muted">
               {IS_WEB
-                ? "Run Claude Code, Codex and OpenCode cloud tasks on your GitHub repositories."
+                ? "Run coding tasks in Suneiro Cloud on your GitHub repositories."
                 : "Start a task with + next to a repository. Choose Cloud to run it in Suneiro Cloud, or This Mac to run it on your Mac."}
             </div>
             <AddRepoMenu
@@ -199,17 +245,19 @@ export function App() {
                 </button>
               )}
             />
+            {IS_WEB && <PlanGate where="dialog" className="mx-4 mt-2 max-w-lg" />}
             {!IS_WEB && <ConductorHint className="mt-4 w-full max-w-lg" />}
           </div>
         )}
       </main>
-      <div className="fixed right-4 bottom-4 z-50 flex flex-col items-end gap-2">
+      <div className={clsx("fixed right-4 bottom-4 z-50 flex flex-col items-end gap-2", IS_WEB && "max-md:top-28 max-md:bottom-auto max-md:left-4")}>
         <UpdateToast />
         <Toast />
       </div>
       {palette && <CommandPalette onClose={() => setPalette(false)} onShortcuts={() => setShortcuts(true)} />}
       {shortcuts && <Shortcuts onClose={() => setShortcuts(false)} />}
-      {newTaskRepo && (IS_WEB ? <PrivateTaskDialog repoId={newTaskRepo} onClose={() => useStore.setState({ newTaskRepo: null })} /> : <NewTaskDialog repoId={newTaskRepo} onClose={() => useStore.setState({ newTaskRepo: null })} />)}
+      {newTaskRepo && (IS_WEB ? page !== "billing" && page !== "account" && <PrivateTaskDialog repoId={newTaskRepo} onClose={actions.closeNewTask} /> : <NewTaskDialog repoId={newTaskRepo} onClose={() => useStore.setState({ newTaskRepo: null })} />)}
+      {IS_WEB && deleting && <DeleteChatDialog key={deleting.workspaceId} target={deleting} />}
       {newFromRepo && <NewWorkspaceDialog repoId={newFromRepo} onClose={() => actions.openNewFrom(null)} />}
       {conductorImport && <ConductorImportDialog onClose={() => actions.openConductorImport(false)} />}
     </div>
