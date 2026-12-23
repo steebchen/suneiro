@@ -6,6 +6,9 @@ import { webApp } from "./webApp.mjs";
 const app = await webApp();
 const { s, act, api, actions, fake, settle, until, text, $, button, click, doc } = app;
 test.after(() => app.stop());
+// The page doesn't wait for it: a rejection would end the running test before its assertion, and overlap the next one.
+const { init } = actions;
+actions.init = () => init().catch(() => false);
 
 const UNREACHABLE = "Suneiro Cloud can't be reached right now.";
 const CLOSED = "Cloud tasks aren't available right now. You can still connect repositories.";
