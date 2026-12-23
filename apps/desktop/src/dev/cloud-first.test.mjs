@@ -67,9 +67,10 @@ const { actions, useStore } = await load("/src/lib/store.ts");
 const { usePlanStore } = await load("/src/lib/plans.ts");
 const { useRepoAccess, rememberLocation, canStart, cloudReadiness, LOCATION_LABEL, LOCATION_HINT } = await load("/src/lib/taskLocation.ts");
 const { checkRepoAccess } = await load("/src/lib/cloudReadiness.ts");
-const { NewTaskDialog } = await load("/src/components/CloudSettings.tsx");
+const { NewTaskDialog, CloudSettings } = await load("/src/components/CloudSettings.tsx");
 const { NewWorkspaceDialog } = await load("/src/components/NewWorkspaceDialog.tsx");
 const { Welcome, cloudPoints } = await load("/src/components/Welcome.tsx");
+const { CloudMovedNote } = await load("/src/components/Sidebar.tsx");
 const { LocationTag } = await load("/src/components/LocationTag.tsx");
 const { PlanStatus, CloudAccessPendingNotice, CloudPlan, refreshPlan } = await load("/src/components/Paywall.tsx");
 // As after `init` (events are buffered until the store is ready).
@@ -112,6 +113,22 @@ function read(html) {
 const newTask = () => read(renderToStaticMarkup(createElement(NewTaskDialog, { repoId: REPO.id, onClose: () => {} })));
 const newFrom = () => read(renderToStaticMarkup(createElement(NewWorkspaceDialog, { repoId: REPO.id, onClose: () => {} })));
 const welcome = (props = {}) => renderToStaticMarkup(createElement(Welcome, props));
+
+test("someone moved off the previous deployment reads why once, and signing in clears it", async () => {
+  await reset();
+  const note = () => renderToStaticMarkup(createElement(CloudMovedNote));
+  assert.equal(note(), "", "nobody else sees it");
+  cloud.account = { ...cloud.account, notice: "Suneiro Cloud moved to new accounts, so you were signed out." };
+  await actions.refreshCloudAccount();
+  assert.match(note(), /role="note".*you were signed out.*Got it/);
+  assert.match(renderToStaticMarkup(createElement(CloudSettings)), /data-testid="cloud-notice"/);
+  memory.set("suneiro.cloudMovedDismissed", "1");
+  assert.equal(note(), "", "dismissed for good");
+  memory.clear();
+  cloud.account = { ...cloud.account, notice: null };
+  await signIn();
+  assert.equal(note(), "");
+});
 
 test("signed in with an active plan and a reachable repository: Cloud is the default and can start", async () => {
   await reset();

@@ -254,7 +254,12 @@ export function CloudSettings() {
           available.
         </p>
       )}
-      {configured && !account?.connected && <CloudSignInForm prepare={save} />}
+      {account?.notice && (
+        <p role="note" data-testid="cloud-notice" className="rounded-md border border-border bg-hover px-2.5 py-2 text-fg">
+          {account.notice}
+        </p>
+      )}
+      {configured && !account?.connected && <CloudSignInForm key={account?.notice ? "moved" : "form"} prepare={save} initialMode={account?.notice ? "signUp" : "signIn"} />}
       {(error || account?.error) && (
         <p role="alert" className="selectable text-danger">
           {error || account?.error}
