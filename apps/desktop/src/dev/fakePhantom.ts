@@ -91,13 +91,19 @@ export function chatTitle(prompt: string, attachments: { name: string }[] = []):
   return `${(word > 40 ? cut.slice(0, word) : cut).trimEnd()}…`;
 }
 
-export function fakePhantom(options: { legacy?: boolean; /** Reads without the repository, but doesn't delete without it: a build between `legacy` and the fixed steebchen/phantom#38. */ deleteNeedsRepository?: boolean; /** Keeps the task ids of several clouds in one test file apart. */ ids?: number; /** Events per page. */ eventPage?: number; /** The server's clock; a counter by default. */ clock?: () => number; endpoint?: string; agents?: any[]; features?: Record<string, boolean>; nativeOwner?: boolean; scopes?: string[]; plan?: Record<string, unknown>; listFiles?: string[]; launch?: (body: any) => "bad-commit" | "revision-missing" | "uncertain-then-runs" | "runs-then-stops" | "allocation-expired" | "turn-fails" | "turn-leaks" | "connection-revoked" | "unnamed" | "keeps-running" | undefined; refs?: boolean; privateAvailable?: boolean; retentionDays?: number | null; billing?: boolean; deleteChat?: { status: number; code: string }; session?: { subject: string; email?: string } } = {}) {
+export function fakePhantom(options: { legacy?: boolean; /** Reads without the repository, but doesn't delete without it: a build between `legacy` and the fixed steebchen/phantom#38. */ deleteNeedsRepository?: boolean; /** Keeps the task ids of several clouds in one test file apart. */ ids?: number; /** Events per page. */ eventPage?: number; /** The server's clock; a counter by default. */ clock?: () => number; endpoint?: string; agents?: any[]; features?: Record<string, boolean>; nativeOwner?: boolean; scopes?: string[]; plan?: Record<string, unknown>; listFiles?: string[]; launch?: (body: any) => "bad-commit" | "revision-missing" | "uncertain-then-runs" | "runs-then-stops" | "allocation-expired" | "turn-fails" | "turn-leaks" | "connection-revoked" | "unnamed" | "keeps-running" | undefined; refs?: boolean; privateAvailable?: boolean; retentionDays?: number | null; /** More of capabilities `limits`. */ limits?: Record<string, unknown>; billing?: boolean; deleteChat?: { status: number; code: string }; session?: { subject: string; email?: string } } = {}) {
   /** What the accounts service answers; change it as a payment, a webhook or an outage would. `refuse` answers the next billing calls. */
   const accounts: { plan?: Record<string, unknown>; billing: boolean; refuse?: { status: number; code: string; details?: Record<string, unknown> } } = { plan: options.plan, billing: options.billing === true };
   /** `refuse` answers the next deletions with an error; `drop` deletes, but the answer is lost. */
   const deletion: { refuse?: { status: number; code: string }; drop?: boolean; hold?: Promise<void> } = { refuse: options.deleteChat };
   /** `full`: every sandbox of the deployment is taken (or its requests for the day are), so nobody gets a new task. `refuse`: one of this account's limits. */
   const capacity: { full: boolean; refuse?: { status: number; code: string; message: string; details?: Record<string, unknown> } } = { full: false };
+  /** `refuse`: too many repositories added or connections changed. */
+  const changes: { refuse?: { retryAfterSeconds?: unknown } } = {};
+  /** What GitHub says about every repository, publicly and to the cloud's own lookup. `down`: it answers with an error. */
+  const github: { defaultBranch: string; down: boolean; asked: string[] } = { defaultBranch: "main", down: false, asked: [] };
+  /** `gone`: the saved diffs are listed, but not stored any more. */
+  const saved = { gone: false };
   const DAY = 86_400_000;
   const refLookups = new Map<number, number>();
   // Per instance, so a test can move a branch head between the list and the start.
@@ -214,6 +220,10 @@ export function fakePhantom(options: { legacy?: boolean; /** Reads without the r
     const body = typeof init.body === "string" ? JSON.parse(init.body) : undefined;
     const path = url.pathname + url.search;
     const asked = `${path} ${String(init.body)}`;
+    if (url.origin === "https://api.github.com") {
+      github.asked.push(url.pathname);
+      return github.down ? json({ message: "Server Error" }, 500) : /^\/repos\/[^/]+\/[^/]+$/.test(url.pathname) ? json({ private: false, default_branch: github.defaultBranch }) : json({ message: "Not Found" }, 404);
+    }
     requests.push({ method, path, headers, body });
     if (!url.href.startsWith(endpoint)) return error(404, "not_found", "unknown host");
     if (url.pathname === "/.well-known/phantom")
@@ -245,7 +255,7 @@ export function fakePhantom(options: { legacy?: boolean; /** Reads without the r
         repositories,
         repositoryAccess: { publicRegistration: true, privateRepositories: true, connect: options.privateAvailable === false ? { available: false } : { available: true, origin: BROKER_ORIGIN }, refs: options.refs !== false && (options.nativeOwner ?? true) },
         features: features(),
-        limits: { maxWorkspaceResultBytes: 1_000_000, ...("retentionDays" in options ? { retentionDays: options.retentionDays } : {}) },
+        limits: { maxWorkspaceResultBytes: 1_000_000, ...options.limits, ...("retentionDays" in options ? { retentionDays: options.retentionDays } : {}) },
         auth: { mode: "bearer", tenantId: "tenant-1", keyId: "key-1", capabilities: scopes, nativeOwner: options.nativeOwner ?? true },
         ...(accounts.plan ? { plan: accounts.plan } : {}),
       });
@@ -265,8 +275,10 @@ export function fakePhantom(options: { legacy?: boolean; /** Reads without the r
       const per = kind === "branches" ? 100 : 50;
       const slice = list.slice((page - 1) * per, page * per);
       const more = page * per < list.length && page < 10;
-      return json({ repositoryId: id, kind, page, nextPage: more ? page + 1 : null, defaultBranch: "main", ...(kind === "branches" ? { refs: slice } : { pulls: slice }) });
+      return json({ repositoryId: id, kind, page, nextPage: more ? page + 1 : null, defaultBranch: github.defaultBranch, ...(kind === "branches" ? { refs: slice } : { pulls: slice }) });
     }
+    if (resource === "repositories" && ["connect", "public"].includes(id) && method === "POST" && changes.refuse)
+      return error(429, "account_changes_rate_limited", "Too many account changes; internal detail", changes.refuse);
     if (resource === "repositories" && id === "connect") {
       if (method === "POST") {
         const consentId = uuid();
@@ -400,7 +412,7 @@ export function fakePhantom(options: { legacy?: boolean; /** Reads without the r
     if (action === "artifacts" && method === "GET") {
       if (!sub) return json({ artifacts: task.artifacts });
       if (!task.artifacts.some((a: any) => a.id === sub)) return error(404, "not_found", "Artifact not found");
-      if (task.purgedAt || task.status === "expired") return error(410, "artifact_expired", "Artifact content is no longer available");
+      if (saved.gone || task.purgedAt || task.status === "expired") return error(410, "artifact_expired", "Artifact content is no longer available");
       return new Response(artifacts.get(sub), { headers: { "Content-Type": "application/octet-stream" } });
     }
     if (!action && method === "DELETE") {
@@ -533,12 +545,25 @@ export function fakePhantom(options: { legacy?: boolean; /** Reads without the r
   const endSandbox = (taskId: string) => {
     const task = tasks.get(taskId)!;
     task.availabilityReason = "execution_allocation_expired";
-    if (task.status !== "archived") {
+    if (!TERMINAL.includes(task.turns.at(-1).outcome)) {
+      task.status = "interrupted";
+      push(task, "interrupted", { code: "execution_allocation_expired", message: "Execution allocation expired" }, task.turns.at(-1).id);
+    } else if (task.status !== "archived") {
       task.status = "interrupted";
       push(task, "error", { code: "resume_unavailable", message: "Execution allocation expired" });
     }
     task.sandboxDeleted = true;
     push(task, "status", { status: task.status, reason: "sandbox_released" });
+  };
+
+  /** What the agent itself writes in an open task. */
+  const say = (taskId: string, text: string) => push(tasks.get(taskId)!, "acp", { update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text } } }, "t");
+
+  /** The agent's own controls, as the runner reports them. */
+  const configure = (taskId: string, configOptions: Record<string, unknown>[]) => {
+    const task = tasks.get(taskId)!;
+    task.configOptions = configOptions;
+    push(task, "config", { configOptions });
   };
 
   /** Puts a question (or permission) in front of the user, as the runner would. */
@@ -553,7 +578,7 @@ export function fakePhantom(options: { legacy?: boolean; /** Reads without the r
     push(task, kind, { request }, "t");
   };
 
-  return { endpoint, network, capacity, archive, endSandbox, saveChanges, deletion, fetch: fetch as typeof globalThis.fetch, accounts, requests, tasks, ask, expire, repositories, approve, consents, branches, pulls };
+  return { endpoint, changes, github, saved, say, configure, network, capacity, archive, endSandbox, saveChanges, deletion, fetch: fetch as typeof globalThis.fetch, accounts, requests, tasks, ask, expire, repositories, approve, consents, branches, pulls };
 }
 
 /** GitHub stand-in: every ref resolves to `REVISION`. */
