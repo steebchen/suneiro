@@ -265,7 +265,8 @@ impl Agents {
         tokio::time::timeout(std::time::Duration::from_secs(300), ready)
             .await
             .map_err(|_| anyhow!("workspace setup timed out after 5 minutes; see the Setup tab"))??;
-        let (conn, rx) = AcpConnection::spawn(&s.agent.command, &s.agent.args, &s.cwd)?;
+        let (account, moving) = crate::accounts::start(&self.core, &s.id, &s.agent.id)?;
+        let (conn, rx) = AcpConnection::spawn_as(&s.agent.command, &s.agent.args, &s.cwd, &account)?;
         let mut attempt = Connecting(Some(conn.clone()));
         *s.transport.lock() = Some(conn.clone());
         self.resolve_requests(s);
@@ -354,7 +355,10 @@ impl Agents {
         if let Some(opts) = response.get("configOptions").filter(|v| v.is_array()) {
             self.set_config_options(s, opts.clone());
         }
-        if is_new || (matches!(s.agent.id.as_str(), "opencode" | "codex") && s.initial.lock().is_some()) {
+        if let Some(moving) = &moving {
+            *s.initial.lock() = Some(moving.wanted());
+        }
+        if is_new || moving.is_some() || (matches!(s.agent.id.as_str(), "opencode" | "codex") && s.initial.lock().is_some()) {
             // Claude permission-mode changes can switch models; apply the user's pin last.
             if s.agent.id == "claude" {
                 if let Err(e) = self.apply_mode(s, &conn).await {
@@ -380,6 +384,9 @@ impl Agents {
         }
         if !conn.is_alive() || s.closed.load(Ordering::SeqCst) || s.cancelled.load(Ordering::SeqCst) {
             bail!("agent disconnected or startup canceled before the session was ready");
+        }
+        if let Some(moving) = moving {
+            crate::accounts::arrived(&self.core, &s.id, &s.agent.id, moving)?;
         }
         if !s.running.load(Ordering::SeqCst) {
             self.state(s, "idle", None);
@@ -869,7 +876,10 @@ impl Agents {
         let this = self.clone();
         tokio::spawn(async move {
             let _permit = permit;
-            let result = async {
+            let mut result = async {
+                if crate::accounts::should_move(&this.core, &s.id, &s.agent.id) {
+                    crate::accounts::disconnect(&s.transport, &s.conn).await;
+                }
                 let conn = this.connect(&s).await?;
                 this.checkpoint(&s).await;
                 let acp_id = s.acp_session_id.lock().clone().unwrap_or_default();
@@ -903,6 +913,20 @@ impl Agents {
                 }
                 r
             }.await;
+            while crate::accounts::should_continue(&this.core, &s.id, &s.agent.id, &result).await && !s.cancelled.load(Ordering::SeqCst) {
+                this.record_usage(&s, &json!({}));
+                result = async {
+                    crate::accounts::disconnect(&s.transport, &s.conn).await;
+                    let conn = this.connect(&s).await?;
+                    if s.closed.load(Ordering::SeqCst) || s.cancelled.load(Ordering::SeqCst) {
+                        bail!("canceled while the chat moved to another account");
+                    }
+                    let acp_id = s.acp_session_id.lock().clone().unwrap_or_default();
+                    let prompt = json!([{"type": "text", "text": crate::accounts::CONTINUE}]);
+                    let r = conn.request("session/prompt", json!({"sessionId": acp_id, "prompt": prompt})).await?;
+                    conn.drain().await.map(|()| r)
+                }.await;
+            }
             s.running.store(false, Ordering::SeqCst);
             if let Ok(r) = &result {
                 this.record_usage(&s, r);
@@ -1124,7 +1148,8 @@ impl Agents {
         if let Some(opts) = r.get("configOptions").filter(|v| v.is_array()) {
             self.set_config_options(&s, opts.clone());
         }
-        Ok(())
+        let config = s.config.lock().clone();
+        crate::accounts::chose(&self.store, &s.id, &config, config_id, &value)
     }
 
     /// Workspace of every chat in the middle of a turn, one entry per chat.

@@ -74,6 +74,31 @@ pub enum Event {
         session_id: String,
         capabilities: crate::capabilities::SessionCapabilities,
     },
+    /// Accounts of one subscription provider, in the user's order.
+    Accounts {
+        provider: String,
+        accounts: Vec<crate::accounts::Account>,
+    },
+    /// The account a chat's agent process was started with.
+    SessionAccount {
+        session_id: String,
+        account_id: String,
+    },
+    /// The chat continues on another account. `limit` names what the account
+    /// before ran into; without it the order or a sign-in changed, or a
+    /// higher account is available again.
+    AccountSwitched {
+        session_id: String,
+        from: Option<String>,
+        to: String,
+        limit: Option<String>,
+        resets_at: Option<i64>,
+        /// Both set when the chat runs on another model than before, e.g.
+        /// because the account's plan does not include the chosen one.
+        model_from: Option<String>,
+        model_to: Option<String>,
+        ts: i64,
+    },
     SessionTitle {
         session_id: String,
         title: String,
@@ -197,6 +222,7 @@ impl Event {
             Event::UserMessage { session_id, .. }
             | Event::TurnEnd { session_id, .. }
             | Event::Checkpoint { session_id, .. }
+            | Event::AccountSwitched { session_id, .. }
             | Event::CheckpointRestored { session_id, .. } => Some(session_id),
             Event::SessionState {
                 session_id, state, ..

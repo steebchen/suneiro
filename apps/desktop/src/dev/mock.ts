@@ -1,4 +1,5 @@
 
+import { mockAccounts } from "./accountsMock";
 import { mockSupervision } from "./supervision";
 import type { CloudConfig, CloudAccount, CloudProviderConnection } from "../lib/api";
 import { isCloudWorkspace } from "../lib/cloud";
@@ -360,6 +361,7 @@ const handlers: Record<string, (a: any) => any> = {
   get_settings: () => settings,
   save_settings: (a) => void (settings = a.settings),
   report_error: () => undefined,
+  ...mockAccounts(emit),
   detect_agents: async () => {
     await sleep(400);
     return [
@@ -641,6 +643,7 @@ const handlers: Record<string, (a: any) => any> = {
   },
   setup_terminal_open: (a) => {
     setTimeout(() => send(a.onData, new TextEncoder().encode("Opening browser to sign in…\r\n").buffer), 100);
+    if (a.command.includes("auth login")) setTimeout(() => send(a.onExit, true), 2500);
   },
   terminal_write: () => {},
   terminal_resize: () => {},

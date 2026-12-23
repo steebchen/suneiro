@@ -87,7 +87,9 @@ pub async fn summarize(text: &str) -> Option<String> {
 /// with no tools, settings or session history. `None` if Claude isn't
 /// installed, isn't signed in, fails or takes longer than `timeout`.
 pub async fn ask_haiku(prompt: &str, timeout: Duration) -> Option<String> {
-    let mut child = tokio_command("claude")
+    let mut cmd = tokio_command("claude");
+    crate::accounts::one_off_env().apply(&mut cmd);
+    let mut child = cmd
         .args([
             "-p",
             "--model",
