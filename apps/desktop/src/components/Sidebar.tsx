@@ -36,7 +36,7 @@ import { isCloudWorkspace, NO_REPOSITORY, NO_REPOSITORY_HINT } from "../lib/clou
 import { IS_WEB } from "../lib/platform";
 import { askDeleteChat, deleteBlocked } from "../lib/web/deleteChat";
 import { LocationTag } from "./LocationTag";
-import { planName, statusLabel, usePlanStore } from "../lib/plans";
+import { planName, planUnread, statusLabel, usePlanStore } from "../lib/plans";
 import { SupportButton } from "./WebSupport";
 
 /** Collapsed repo groups (a per-device convenience). */
@@ -536,7 +536,8 @@ function AccountButton() {
 function CloudAccountButton() {
   const account = useStore((s) => s.cloudAccount);
   const current = usePlanStore((s) => s.current);
-  const required = usePlanStore((s) => s.required);
+  // Web: a plan that can't be read now is not a missing one.
+  const required = usePlanStore((s) => s.required && !(IS_WEB && planUnread(s)));
   if (!account?.configured) return null;
   const label = !account.connected
     ? "Sign in to Suneiro Cloud"

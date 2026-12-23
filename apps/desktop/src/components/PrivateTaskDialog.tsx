@@ -32,6 +32,7 @@ export function PrivateTaskDialog({ repoId, onClose }: { repoId: string; onClose
   const [revision, setRevision] = useState("");
   const [base, setBase] = useState(repo?.defaultBranch ?? "main");
   const [busy, setBusy] = useState(false);
+  const closed = useStore((s) => s.cloudTasksClosed);
   const load = async (kind: "branches" | "pulls", pages?: number) => {
     try {
       const refs = await api.privateRepositoryRefs(repoId, kind, pages);
@@ -72,7 +73,7 @@ export function PrivateTaskDialog({ repoId, onClose }: { repoId: string; onClose
   const sha = revision.trim().toLowerCase();
   const valid = tab === "branch" ? !!branch : tab === "pr" ? pr !== null : SHA.test(sha) && !!base.trim();
   const start = async () => {
-    if (!valid || busy) return;
+    if (!valid || busy || closed) return;
     setBusy(true);
     const ok =
       tab === "commit"
@@ -220,7 +221,7 @@ export function PrivateTaskDialog({ repoId, onClose }: { repoId: string; onClose
           <button type="button" onClick={onClose} className="rounded px-3 py-1.5 hover:bg-hover">
             Cancel
           </button>
-          <button disabled={!valid || busy} className="flex items-center gap-1.5 rounded bg-accent px-3 py-1.5 text-accent-fg disabled:opacity-50">
+          <button disabled={!valid || busy || closed} className="flex items-center gap-1.5 rounded bg-accent px-3 py-1.5 text-accent-fg disabled:opacity-50">
             {busy && <Loader2 size={12} className="animate-spin" />} Start task
           </button>
         </div>

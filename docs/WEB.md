@@ -250,7 +250,20 @@ store) plus about 1,260 web-only lines (`lib/web/*`, `WebSignIn`,
   ends at Phantom's sign-in page and from there back in the app. The verification
   and reset emails open another tab, so for these two flows the one-time verifier
   is also kept in `localStorage` for up to 24 hours and removed on use; a link
-  opened in another browser ends in "Sign in again to continue".
+  opened in another browser ends in "Sign in once more to continue in this browser",
+  which is not shown as an error.
+- **When the start fails**: if the first reads are refused or get no answer,
+  `init()` sets `startProblem` and `WebStartProblem.tsx` takes the app's place, with
+  *Try again*, *Sign out* and *Help and support*, and nothing of any account. Drafts and
+  the way back from a hosted page wait for a try that works. If a script doesn't load,
+  `main.tsx` shows `StartFailed.tsx` with *Reload*.
+- **Starting tasks**: `PlanGate` (`WebBilling.tsx`) says wherever a task is started
+  what stands in the way, from what capabilities return: the plan can't be read
+  (`plan.status: "unknown"`, or no answer; with *Try again*), there is no active plan
+  (without `features.billing` plans aren't on sale), or no agent is `available`. The
+  transport reports the last one with every read as a `cloudTasks` event.
+- **Errors in words**: `lib/web/errorText.ts` turns an error into one sentence, by its
+  code. Toasts and the sign-in screen use it; the desktop keeps its own texts.
 - **Help and support** (sidebar and sign-in screen, `WebSupport.tsx`) links to
   Discord (`DISCORD_URL` in `lib/web/support.ts`, same as `discordUrl` in the
   website's `src/lib/site.ts`) and offers details to copy: app version, task ID,
@@ -475,6 +488,12 @@ Each deploy is a fast-forward of the Ploy repository's `main` from the new
   account, sign-out; messages sent without a clear answer, in the page and after a reload; and
   messages sent while offline, which go out again under their key, over an ordinary reload too.
 - `src/dev/web-two-browsers.test.mjs`: one account in two browsers (a process each, over HTTP).
+- `src/dev/web-start.test.mjs`: the whole app when the start is refused or gets no answer (try
+  again, sign out, also during a try), and what it says where a task is started: no plan, a plan
+  that can't be read, no agent; and GitHub's limit while a repository is added.
+- `src/dev/web-main.test.mjs`: `main.tsx` itself when a script doesn't load, and when a sign-in comes
+  back to another browser.
+- `src/dev/web-errors.test.mjs`: the sentence for every error code.
 - `src/dev/web-render.test.mjs`: loads the app through Vite in `web` mode,
   backs it with the fake Phantom and renders the sign-in screen, the cloud-only
   shell with the desktop banner and the reduced settings.

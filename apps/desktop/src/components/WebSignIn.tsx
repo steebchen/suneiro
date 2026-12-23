@@ -5,13 +5,15 @@ import { BrandMark } from "./BrandMark";
 import { DesktopNudge, DESKTOP_DOWNLOAD_URL, WEBSITE_DOWNLOAD_URL } from "./DesktopNudge";
 import { SupportButton } from "./WebSupport";
 import { useEffect, useState } from "react";
+import clsx from "clsx";
+import { errorText, isSignInAgain } from "../lib/web/errorText";
 
 const startupError = () => import("../lib/web/boot").then((m) => m.webSignInError).catch(() => null);
 
 /** Web build, signed out: sign in to Suneiro Cloud (redirect + PKCE), or use a tenant key for development. */
 export function WebSignIn() {
   const account = useStore((s) => s.cloudAccount);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<unknown>(null);
   const [busy, setBusy] = useState(false);
   const [keyMode, setKeyMode] = useState(false);
   const [key, setKey] = useState("");
@@ -24,7 +26,7 @@ export function WebSignIn() {
     try {
       await action();
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+      setError(e);
     } finally {
       setBusy(false);
     }
@@ -97,7 +99,11 @@ export function WebSignIn() {
                 <KeyRound size={12} /> Use a tenant API key
               </button>
             )}
-            {(error || account.error) && <p role="alert" className="text-center text-xs text-red-500">{error ?? account.error}</p>}
+            {error || account.error ? (
+              <p role={isSignInAgain(error) ? "status" : "alert"} className={clsx("text-center text-xs", isSignInAgain(error) ? "text-muted" : "text-red-500")}>
+                {error ? errorText(error) : account.error}
+              </p>
+            ) : null}
           </div>
         )}
         <a className="mt-6 text-xs text-muted underline" href={DESKTOP_DOWNLOAD_URL}>

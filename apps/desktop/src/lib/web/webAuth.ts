@@ -25,6 +25,9 @@ const LINK_TTL_MS = 86_400_000;
 /** Required by Phantom on refresh/sign-out: forces a CORS preflight (CSRF guard). */
 export const WEB_AUTH_HEADER = "X-Phantom-Web";
 
+/** `code` picks the sentence the user reads (errorText.ts). */
+const authError = (code: string, message: string) => Object.assign(new Error(message), { code });
+
 const b64url = (bytes: Uint8Array) => btoa(String.fromCharCode(...bytes)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
 const random = (n = 32) => b64url(crypto.getRandomValues(new Uint8Array(n)));
 export async function pkceChallenge(verifier: string) {
@@ -62,7 +65,7 @@ export class WebAuth {
         return await request(...args);
       } catch {
         noteCloudError("cloud_unreachable");
-        throw new Error("Suneiro Cloud can't be reached right now. Check your connection and try again.");
+        throw authError("cloud_unreachable", "Suneiro Cloud can't be reached right now. Check your connection and try again.");
       }
     };
     this.now = options.now ?? Date.now;
@@ -87,13 +90,13 @@ export class WebAuth {
       const response = await this.fetch(`${this.endpoint}/.well-known/phantom`, { credentials: "omit" });
       if (!response.ok) {
         noteCloudError(`cloud_http_${response.status}`);
-        throw new Error(`Suneiro Cloud is unavailable (HTTP ${response.status})`);
+        throw authError("cloud_unavailable", `Suneiro Cloud is unavailable (HTTP ${response.status})`);
       }
       const value = await response.json();
       const web = value?.authentication?.web;
       const path = (p: unknown) => typeof p === "string" && p.startsWith("/") && !p.startsWith("//");
       if (value?.schemaVersion !== 1 || value?.authentication?.mode !== "bearer" || typeof web?.clientId !== "string" || ![web.authorizePath, web.tokenPath, web.refreshPath, web.signOutPath].every(path))
-        throw new Error("This cloud deployment does not offer browser sign-in");
+        throw authError("sign_in_unavailable", "This cloud deployment does not offer browser sign-in");
       const ploy = value.authentication.ployAuth;
       return { ...web, accounts: path(ploy?.path) ? { path: ploy.path.replace(/\/+$/, ""), signup: ploy.signup === true } : null } as WebAuthMetadata;
     })().catch((e) => {
@@ -117,8 +120,8 @@ export class WebAuth {
    */
   async pageUrl(page: AuthPage): Promise<string> {
     const meta = await this.discover();
-    if (page !== "signIn" && !meta.accounts) throw new Error("This cloud deployment does not offer accounts on the web");
-    if (page === "signUp" && !meta.accounts!.signup) throw new Error("Creating an account is not available on this cloud deployment");
+    if (page !== "signIn" && !meta.accounts) throw authError("accounts_unavailable", "This cloud deployment does not offer accounts on the web");
+    if (page === "signUp" && !meta.accounts!.signup) throw authError("sign_up_unavailable", "Creating an account is not available on this cloud deployment");
     const pending: Pending = { verifier: random(48), state: random(24), redirectUri: this.options.redirectUri };
     this.options.storage?.setItem(PENDING_KEY, JSON.stringify(pending));
     if (page !== "signIn") this.options.linkStorage?.setItem(LINK_KEY, JSON.stringify({ ...pending, expiresAt: this.now() + LINK_TTL_MS }));
@@ -163,8 +166,8 @@ export class WebAuth {
     const failure = url.searchParams.get("error");
     if (!code && !failure) return false;
     const pending = this.takePending(state);
-    if (failure) throw new Error("Sign-in was cancelled or refused.");
-    if (!pending) throw new Error("This sign-in did not match this browser, or its link was already used. Sign in again to continue.");
+    if (failure) throw authError("sign_in_cancelled", "Sign-in was cancelled or refused.");
+    if (!pending) throw authError("sign_in_again", "This sign-in did not match this browser, or its link was already used. Sign in again to continue.");
     const meta = await this.discover();
     const response = await this.fetch(new URL(meta.tokenPath, this.endpoint), {
       method: "POST",
@@ -174,7 +177,7 @@ export class WebAuth {
     });
     if (!response.ok) {
       noteCloudError(`sign_in_http_${response.status}`);
-      throw new Error(`Sign-in failed (HTTP ${response.status})`);
+      throw authError("sign_in_failed", `Sign-in failed (HTTP ${response.status})`);
     }
     this.accept(await response.json());
     return true;

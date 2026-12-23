@@ -260,6 +260,8 @@ export type CoreEvent = (| { type: "cloudRecoveryState"; sessionId: string; stat
   | { type: "workspaceRestorable"; workspaceId: string; restorable: boolean }
   /** Web: the account's repositories changed, or which of them it can still use. */
   | { type: "cloudRepositories"; repos: Repo[] }
+  /** Web: whether Suneiro Cloud runs tasks at all right now, each time it says what it offers. */
+  | { type: "cloudTasks"; closed: boolean }
   | { type: "workspaceBranch"; workspaceId: string; branch: string }
   | { type: "workspacePr"; workspaceId: string; pr: PrStatus | null }
   | { type: "scriptOutput"; workspaceId: string; data: string }

@@ -9,7 +9,7 @@ import { WebAuth } from "./webAuth";
 export const WEB_CLOUD_ENDPOINT: string = (import.meta.env.VITE_SUNEIRO_CLOUD_ENDPOINT as string | undefined) || "https://cloud.suneiro.com";
 
 export let webAuth: WebAuth | null = null;
-export let webSignInError: string | null = null;
+export let webSignInError: unknown = null;
 
 /** Installs the web platform and Phantom transport, then finishes a sign-in redirect or resumes a session. */
 export async function bootWeb() {
@@ -24,7 +24,7 @@ export async function bootWeb() {
     else await auth.resume();
   } catch (e) {
     // An email link or a second tab may finish a sign-in that already succeeded here.
-    if (!(await auth.resume().catch(() => false))) webSignInError = e instanceof Error ? e.message : String(e);
+    if (!(await auth.resume().catch(() => false))) webSignInError = e;
     if (new URL(location.href).searchParams.has("state")) history.replaceState(null, "", "/");
   }
 }

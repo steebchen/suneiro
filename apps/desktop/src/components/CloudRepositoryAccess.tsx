@@ -12,6 +12,7 @@ import {
 import { actions, useStore } from "../lib/store";
 import { IS_WEB } from "../lib/platform";
 import { stop as stopConsentReturn, waitForConsent } from "../lib/web/consentReturn";
+import { errorText, isGithubLimited } from "../lib/web/errorText";
 import { PRIVATE_REPOSITORIES_UNAVAILABLE } from "../lib/web/github";
 
 type Access = {
@@ -193,10 +194,10 @@ export function CloudRepositoryAccess({ repoId }: { repoId?: string }) {
                   setPublicConfirmed(false);
                   await refresh();
                 })
-                .catch(() => {
+                .catch((e) => {
                   if (accountGeneration === identity.current)
                     setError(
-                      "Public registration could not be confirmed. No automatic retry was made; refresh access or explicitly submit again.",
+                      IS_WEB && isGithubLimited(e) ? errorText(e) : "Public registration could not be confirmed. No automatic retry was made; refresh access or explicitly submit again.",
                     );
                 })
                 .finally(() => {
