@@ -1,5 +1,6 @@
 import clsx from "clsx";
 import { ArrowRight, Check, CircleAlert, CircleCheck, Loader2, MessageCircleQuestion, Network, Search, ShieldQuestion, X } from "lucide-react";
+import { IS_WEB } from "../lib/platform";
 import { actions, useStore, workspaceActivity, type PendingQuestion } from "../lib/store";
 import { ROOT_ID, type RootNote, type RootRequest, type RootStep } from "../lib/root";
 import { Chat } from "./Chat";
@@ -22,6 +23,8 @@ export function RootButton() {
   const view = useStore((s) => s.views[ROOT_ID]);
   const waiting = useStore((s) => s.workspaces.filter((w) => workspaceActivity(s, w.id) === "needs-input").length);
   const asks = view?.questions.length ?? 0;
+  // Only where the cloud deployment has a Root.
+  if (IS_WEB && !view) return null;
   const status = asks
     ? "Needs your OK"
     : view?.state === "running"
@@ -31,8 +34,9 @@ export function RootButton() {
         : "Oversees all your chats";
   return (
     <button
+      data-navigates
       onClick={() => actions.openRoot()}
-      title="Root (⌘0)"
+      title={IS_WEB ? "Root" : "Root (⌘0)"}
       className={clsx(
         "mb-1.5 flex w-full items-center gap-2.5 rounded-lg border px-2 py-2 text-left",
         active ? "border-accent/50 bg-accent/15" : "border-accent/25 bg-accent/5 hover:bg-accent/10",
@@ -73,7 +77,7 @@ export function RootView() {
         <RootMark />
         <span className="font-medium" data-tauri-drag-region>Root</span>
         <span className="truncate text-xs text-muted" data-tauri-drag-region>
-          Sees all your chats, on this Mac and in Suneiro Cloud.
+          {IS_WEB ? "Sees all your Cloud tasks." : "Sees all your chats, on this Mac and in Suneiro Cloud."}
         </span>
       </header>
       {blocked && (
@@ -110,10 +114,14 @@ export function RootEmpty() {
       <RootMark size={44} />
       <h2 className="mt-4 text-[17px] font-medium">{ROOT_TAGLINE}</h2>
       <p className="mt-1.5 leading-relaxed text-muted">
-        Ask what is going on, or say what to start. A plain command like “Stop the billing chat” runs right away, one per message. Everything else, and all Suneiro Cloud work, waits for your OK.
+        {IS_WEB
+          ? "Ask what is going on, or say what to start or clear. A plain command like “Stop the billing task” runs right away, one per message. Everything else waits for your OK."
+          : "Ask what is going on, or say what to start or clear. A plain command like “Stop the billing chat” runs right away, one per message. Everything else, and all Suneiro Cloud work, waits for your OK."}
       </p>
       <p className="mt-2 text-xs leading-relaxed text-muted">
-        Root runs on your Claude account, so the chats it reads go to Anthropic, also those from Codex, OpenCode and Suneiro Cloud.
+        {IS_WEB
+          ? "This chat is stored in Suneiro Cloud, like your tasks, and keeps going when you close the page."
+          : "Root runs on your Claude account, so the chats it reads go to Anthropic, also those from Codex, OpenCode and Suneiro Cloud."}
       </p>
       <div className="mt-5 flex flex-wrap justify-center gap-2">
         {ideas.map(([label, run]) => (

@@ -20,7 +20,7 @@ import { recoveryBlocksSend } from "../lib/cloudRecovery";
 import { AgentError } from "./AgentError";
 import { CloudAccessPendingNotice, PlanLimitNotice, PlanRequiredNotice } from "./Paywall";
 import { isPlanLimitReached, isPlanRequired } from "../lib/plans";
-import { platform } from "../lib/platform";
+import { IS_WEB, platform } from "../lib/platform";
 import { ROOT_ID, chatNotes, fromRoot, isAutomatic, rootStep } from "../lib/root";
 import { FromRootMessage, NoteCards, RootEmpty, RootRequestCard, RootStepRow } from "./RootChat";
 
@@ -824,14 +824,15 @@ function Composer({ sessionId, workspaceId }: { sessionId: string; workspaceId: 
           <kbd className="ml-0.5 font-sans font-normal text-faint">⇧⇥</kbd>
         </button>}
         {!root && <span className="mx-0.5 h-3.5 w-px bg-border" />}
-        <ModelPicker sessionId={sessionId} workspaceId={workspaceId} agentId={agentId} config={config} />
+        {/* In Suneiro Cloud the service picks Root's model, and it reads no images. */}
+        {!(root && IS_WEB) && <ModelPicker sessionId={sessionId} workspaceId={workspaceId} agentId={agentId} config={config} />}
         {!root && visibleConfig.map((c) => (
           <ConfigControl key={c.id} sessionId={sessionId} option={c} />
         ))}
         <div className="flex-1" />
-        <button disabled={cloud && imageInput !== true} onClick={() => void pickImages()} title={cloud && imageInput !== true ? CLOUD_IMAGE_REASON : imageInput === false ? "Attach image files (sent as file links; this agent does not advertise image input)" : "Attach images (paste or drop; image understanding depends on the selected model)"} className="shrink-0 rounded p-1 text-faint hover:bg-hover hover:text-fg disabled:opacity-40">
+        {!(root && IS_WEB) && <button disabled={cloud && imageInput !== true} onClick={() => void pickImages()} title={cloud && imageInput !== true ? CLOUD_IMAGE_REASON : imageInput === false ? "Attach image files (sent as file links; this agent does not advertise image input)" : "Attach images (paste or drop; image understanding depends on the selected model)"} className="shrink-0 rounded p-1 text-faint hover:bg-hover hover:text-fg disabled:opacity-40">
           <Paperclip size={13} />
-        </button>
+        </button>}
         <SessionCost sessionId={sessionId} />
         {usage && usage.size > 0 && <ContextUsage used={usage.used} size={usage.size} />}
         {running ? (
