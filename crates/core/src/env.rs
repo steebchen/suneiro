@@ -7,16 +7,25 @@ use std::process::Stdio;
 use std::sync::OnceLock;
 use std::time::Duration;
 
-static LOGIN_ENV: OnceLock<HashMap<String, String>> = OnceLock::new();
+type Env = HashMap<String, String>;
+static LOGIN_ENV: OnceLock<Env> = OnceLock::new();
 
 const MARKER: &str = "__SUNEIRO_ENV_START__";
+/// How the app hands Chrome to one chat's tools; never anyone else's business.
+const PRIVATE_PREFIX: &str = "SUNEIRO_COMPUTER_";
 
 pub fn user_shell() -> String {
     std::env::var("SHELL").unwrap_or_else(|_| "/bin/zsh".into())
 }
 
-pub fn login_env() -> &'static HashMap<String, String> {
-    LOGIN_ENV.get_or_init(|| capture().unwrap_or_else(|| std::env::vars().collect()))
+/// Environment for every spawned process. Never contains `SUNEIRO_COMPUTER_*`,
+/// so agents, terminals and scripts cannot inherit access to Chrome.
+pub fn login_env() -> &'static Env {
+    LOGIN_ENV.get_or_init(|| {
+        let mut env = capture().unwrap_or_else(|| std::env::vars().collect());
+        env.retain(|key, _| !key.starts_with(PRIVATE_PREFIX));
+        env
+    })
 }
 
 fn capture() -> Option<HashMap<String, String>> {

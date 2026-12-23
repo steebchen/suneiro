@@ -1,19 +1,24 @@
 {
   "manifest_version": 3,
-  "name": "Suneiro Computer Use (MVP)",
-  "version": "0.1.0",
-  "description": "Explicitly share one tab with a local Suneiro agent. Review every action.",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEApO106dnu2mpMqCd1WQodttjIwYHkfiXurp2tyU+PzAd0UQ3zs0LemU8DkfuiIOFzFAficKqDhZZ1+zKGer9TPqke656i4wO1MS+jwrOL3HJu8LX0iZysBMEktlTb5yI3n6OcBsLWx4A38PfI1RA8YsKWOc5gbRWH1H3i2j0U+QkC/998+bs3z7gx8jQRBYHa7ekgAYLg/ZSzbnm2b9Ry9/vHJaSkkWHL6Gcg6J0mh0PfnxMdezrAScy+a93PFUHX4VAHNZB1vfrMzjjgGB9GLXkqOaU7va0mFPIkxgQ6kBPvJwN7tH/uUnkiibQEe3mbxPC9wf21lLHG779tBU8fIQIDAQAB",
+  "name": "Suneiro",
+  "version": "1.0.0",
+  "description": "Share one tab with a chat in the Suneiro desktop app. The agent reads the page; you approve every action.",
+  "icons": { "16": "icons/16.png", "32": "icons/32.png", "48": "icons/48.png", "128": "icons/128.png" },
+  "minimum_chrome_version": "116",
   "permissions": [
     "activeTab",
     "scripting",
-    "nativeMessaging"
+    "nativeMessaging",
+    "storage"
   ],
   "background": {
     "service_worker": "worker.mjs",
     "type": "module"
   },
   "action": {
-    "default_popup": "popup.html"
+    "default_popup": "popup.html",
+    "default_title": "Share this tab with Suneiro"
   },
   "commands": {
     "stop-computer-use": {
@@ -21,7 +26,7 @@
         "default": "Ctrl+Shift+X",
         "mac": "Command+Shift+X"
       },
-      "description": "Stop Suneiro computer use"
+      "description": "Stop sharing the tab"
     }
   }
 }

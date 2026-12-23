@@ -2,6 +2,7 @@ import { create } from "zustand";
 import { api, type ChangedFile, type AgentDef, type AgentStatus, type Catalog, type LoadoutEntry, type PrStatus, type Settings, type Usage, type UpdateStatus, type ConfigOption, type CoreEvent, type PermissionOption, type Repo, type Session, type Workspace, type SessionCapabilities, type ConductorScan } from "./api";
 import { applyEvents, emptyTranscript, type Transcript } from "./transcript";
 import { handleAccountEvents, loadAccounts } from "./accounts";
+import { handleChromeEvents, loadChrome } from "./chrome";
 import { handleSupervisionEvents, loadInbox } from "./supervision";
 import { notifyOnce } from "./notifications";
 import type { CloudAccount, TaskLocation } from "./api";
@@ -280,6 +281,7 @@ function handleEvents(events: CoreEvent[]) {
     }
   }
   handleAccountEvents(events);
+  handleChromeEvents(events);
   handleSupervisionEvents(events);
   const s = get();
   const attention: Attention[] = [];
@@ -466,7 +468,7 @@ function handleEvents(events: CoreEvent[]) {
       if (e.elsewhere) toast("This chat was deleted from Suneiro Cloud.", "info");
       continue;
     }
-    if (e.type === "accounts" || e.type === "sessionAccount") continue; // handleAccountEvents
+    if (e.type === "accounts" || e.type === "sessionAccount" || e.type === "chrome") continue; // handled above
     let list = bySession.get(e.sessionId);
     if (!list) bySession.set(e.sessionId, (list = []));
     list.push(e);
@@ -791,6 +793,7 @@ export const actions = {
     applyTheme(settings.theme);
     if (!IS_WEB) {
       // The model list is read with the first signed-in account.
+      void loadChrome().catch(() => {});
       void Promise.all([actions.detectAgents(), loadAccounts().catch(() => {})]).then(() => actions.ensureCatalogs());
       void actions.loadRecents();
       void actions.loadConductor();

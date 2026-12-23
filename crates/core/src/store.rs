@@ -506,6 +506,14 @@ impl Store {
         self.query_events("SELECT data FROM events WHERE session_id = ?1 ORDER BY seq", &[&session_id])
     }
 
+    /// Whether the user ever wrote in this chat; stops reading at the first message.
+    pub fn has_user_message(&self, session_id: &str) -> Result<bool> {
+        self.flush_events();
+        let sql = "SELECT 1 FROM events WHERE session_id = ?1
+                   AND CASE WHEN json_valid(data) THEN json_extract(data, '$.type') = 'userMessage' END ORDER BY seq LIMIT 1";
+        Ok(self.conn.lock().prepare(sql)?.exists([session_id])?)
+    }
+
     /// The last `limit` events, oldest first.
     pub fn recent_events(&self, session_id: &str, limit: usize) -> Result<Vec<Value>> {
         self.query_events(
@@ -789,6 +797,20 @@ mod tests {
             store.flush_events();
             assert_eq!(store.events("s1").unwrap().len(), i + 1);
         }
+    }
+
+    #[test]
+    fn knows_whether_the_user_wrote_in_a_chat() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(&dir.path().join("db.sqlite")).unwrap();
+        store.append_event("s1", json!({"type": "sessionUpdate", "update": {"rawInput": {"type": "userMessage"}}}));
+        store.append_event("s2", json!({"type": "userMessage", "text": "hi"}));
+        store.flush_events();
+        store.conn.lock().execute("INSERT INTO events (session_id, data) VALUES ('s1', 'not json')", []).unwrap();
+        assert!(!store.has_user_message("s1").unwrap(), "only the event itself counts");
+        store.append_event("s1", json!({"type": "userMessage", "text": "hi"}));
+        assert!(store.has_user_message("s1").unwrap(), "seen at once");
+        assert!(!store.has_user_message("s3").unwrap());
     }
 
     #[test]

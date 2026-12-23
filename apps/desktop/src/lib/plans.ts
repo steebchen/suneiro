@@ -7,16 +7,23 @@ import { create } from "zustand";
  * its limits gets 402 `plan_limit_reached`; the core reports which limit and
  * when it frees, ending in "(Phantom plan_limit_reached, HTTP 402)".
  *
- * Mirror of the accounts service catalog (`suneiro-waitlist/src/plans.ts`,
+ * IDs and names mirror the accounts service catalog (`suneiro-waitlist/src/plans.ts`,
  * served at `GET /v1/plans`). Prices and limits are placeholders until pricing
  * is final; show `priceDisplay` verbatim.
+ *
+ * The limits, in `entitlements` and in the words of `features`, mirror what Phantom's
+ * production gives every account today (`scripts/provision-production.ts`: 2 tasks at once,
+ * 50 turns in 24 hours, 10 minutes and 20 model requests per task), also where the accounts
+ * service says more. Change them only together with steebchen/phantom#39 and
+ * steebchen/suneiro-waitlist#6. Minutes per month are not decided, so no number is named here;
+ * the apps show the server's (`usageLabel`).
  */
 export type PlanId = "cloud-starter" | "cloud-pro" | "cloud-team";
 export interface PlanLimits {
   maxConcurrentTasks: number;
-  monthlySandboxMinutes: number;
   dailyTurns: number;
   maxTurnSeconds: number;
+  maxModelRequests: number;
 }
 export interface Plan {
   id: PlanId;
@@ -35,13 +42,12 @@ export const PLANS: readonly Plan[] = [
     description: "For trying agents in the cloud, one task at a time.",
     priceDisplay: "Price TBA",
     pricePlaceholder: true,
-    entitlements: { maxConcurrentTasks: 1, monthlySandboxMinutes: 2400, dailyTurns: 50, maxTurnSeconds: 1800 },
+    entitlements: { maxConcurrentTasks: 1, dailyTurns: 50, maxTurnSeconds: 600, maxModelRequests: 20 },
     limitsPlaceholder: true,
     features: [
       "1 cloud task at a time",
-      "Up to 2,400 sandbox minutes per month",
       "Up to 50 turns per day",
-      "Up to 30 minutes per task, or 100 model requests if sooner",
+      "Up to 10 minutes per task, or 20 model requests if sooner",
       "The model gpt-6-luna included",
     ],
   },
@@ -51,13 +57,12 @@ export const PLANS: readonly Plan[] = [
     description: "For individual developers running agents in the cloud.",
     priceDisplay: "Price TBA",
     pricePlaceholder: true,
-    entitlements: { maxConcurrentTasks: 3, monthlySandboxMinutes: 3000, dailyTurns: 50, maxTurnSeconds: 1800 },
+    entitlements: { maxConcurrentTasks: 2, dailyTurns: 50, maxTurnSeconds: 600, maxModelRequests: 20 },
     limitsPlaceholder: true,
     features: [
-      "Up to 3 cloud tasks at once",
-      "Up to 3,000 sandbox minutes per month",
+      "Up to 2 cloud tasks at once",
       "Up to 50 turns per day",
-      "Up to 30 minutes per task, or 100 model requests if sooner",
+      "Up to 10 minutes per task, or 20 model requests if sooner",
       "The model gpt-6-luna included",
       "Web app",
     ],
@@ -68,13 +73,12 @@ export const PLANS: readonly Plan[] = [
     description: "For heavier use: more sandbox minutes per month.",
     priceDisplay: "Price TBA",
     pricePlaceholder: true,
-    entitlements: { maxConcurrentTasks: 3, monthlySandboxMinutes: 30000, dailyTurns: 50, maxTurnSeconds: 1800 },
+    entitlements: { maxConcurrentTasks: 2, dailyTurns: 50, maxTurnSeconds: 600, maxModelRequests: 20 },
     limitsPlaceholder: true,
     features: [
-      "Up to 3 cloud tasks at once",
-      "Up to 30,000 sandbox minutes per month",
+      "Up to 2 cloud tasks at once",
       "Up to 50 turns per day",
-      "Up to 30 minutes per task, or 100 model requests if sooner",
+      "Up to 10 minutes per task, or 20 model requests if sooner",
       "The model gpt-6-luna included",
     ],
   },

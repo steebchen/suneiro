@@ -35,12 +35,33 @@ test("catalog has no free plan and only placeholder prices", () => {
   }
 });
 
-test("catalog mirrors the accounts service limits", () => {
+// What Phantom's production gives every account today, whatever its plan (`scripts/provision-production.ts`).
+// Change it only together with steebchen/phantom#39 and steebchen/suneiro-waitlist#6.
+const PRODUCTION = { maxConcurrentTasks: 2, dailyTurns: 50, maxTurnSeconds: 600, maxModelRequests: 20 };
+
+test("catalog mirrors production's limits", () => {
   assert.deepEqual(Object.fromEntries(PLANS.map((p) => [p.id, p.entitlements])), {
-    "cloud-starter": { maxConcurrentTasks: 1, monthlySandboxMinutes: 2400, dailyTurns: 50, maxTurnSeconds: 1800 },
-    "cloud-pro": { maxConcurrentTasks: 3, monthlySandboxMinutes: 3000, dailyTurns: 50, maxTurnSeconds: 1800 },
-    "cloud-team": { maxConcurrentTasks: 3, monthlySandboxMinutes: 30000, dailyTurns: 50, maxTurnSeconds: 1800 },
+    "cloud-starter": { ...PRODUCTION, maxConcurrentTasks: 1 },
+    "cloud-pro": PRODUCTION,
+    "cloud-team": PRODUCTION,
   });
+});
+
+test("no plan's text promises more than production gives, or a number of minutes per month", () => {
+  for (const { id, description, features } of PLANS) {
+    const text = [description, ...features].join("\n");
+    for (const [said, most] of [
+      [/([\d,]+) cloud tasks?\b/g, PRODUCTION.maxConcurrentTasks],
+      [/([\d,]+) turns\b/g, PRODUCTION.dailyTurns],
+      [/([\d,]+) minutes per task\b/g, PRODUCTION.maxTurnSeconds / 60],
+      [/([\d,]+) model requests\b/g, PRODUCTION.maxModelRequests],
+    ]) {
+      const numbers = [...text.matchAll(said)].map((match) => Number(match[1].replaceAll(",", "")));
+      assert.ok(numbers.length, `${id} names ${said}`);
+      for (const number of numbers) assert.ok(number <= most, `${id}: ${number} is more than ${most} (${said})`);
+    }
+    assert.doesNotMatch(text, /\d[^\n]*\bmonth/, id);
+  }
 });
 
 test("every plan's text names its limits as upper limits, and only what Cloud has", () => {
@@ -49,9 +70,8 @@ test("every plan's text names its limits as upper limits, and only what Cloud ha
       features,
       [
         limits.maxConcurrentTasks === 1 ? "1 cloud task at a time" : `Up to ${limits.maxConcurrentTasks} cloud tasks at once`,
-        `Up to ${limits.monthlySandboxMinutes.toLocaleString("en-US")} sandbox minutes per month`,
         `Up to ${limits.dailyTurns} turns per day`,
-        `Up to ${limits.maxTurnSeconds / 60} minutes per task, or 100 model requests if sooner`,
+        `Up to ${limits.maxTurnSeconds / 60} minutes per task, or ${limits.maxModelRequests} model requests if sooner`,
         "The model gpt-6-luna included",
         ...(id === "cloud-pro" ? ["Web app"] : []),
       ],

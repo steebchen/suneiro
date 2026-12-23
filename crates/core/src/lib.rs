@@ -146,6 +146,8 @@ pub struct Core {
     /// Workspaces with a setup/archive in progress (count per workspace).
     jobs: Arc<parking_lot::Mutex<std::collections::HashMap<String, usize>>>,
     pub delegation: Arc<delegation::Delegation>,
+    #[cfg(unix)]
+    pub chrome: Arc<computer_use::bridge::Chrome>,
     verification: verification::Runner,
 }
 
@@ -169,6 +171,8 @@ impl Core {
             env::login_env();
         });
         let core = Arc::new(Self {
+            #[cfg(unix)]
+            chrome: computer_use::bridge::Chrome::new(emitter.clone()),
             store,
             data_dir: data_dir.to_path_buf(),
             agents,
@@ -204,6 +208,8 @@ impl Core {
     pub fn shutdown(&self) {
         self.cloud.detach();
         self.verification.cancel_all();
+        #[cfg(unix)]
+        self.chrome.turn_off(None);
         self.agents.shutdown();
         self.terminals.kill_all();
     }
