@@ -299,6 +299,8 @@ export class EventLog {
   failure: TaskFailure | null = null;
   private causeNamed = false;
   private raw = new Map<number, string>();
+  /** The event of each turn's prompt. */
+  readonly prompts = new Map<string, number>();
 
   constructor(readonly taskId: string, readonly session: string, private context: () => Parameters<typeof normalizeEvent>[3] = () => ({})) {}
 
@@ -317,6 +319,7 @@ export class EventLog {
       this.snapshot = projectEvent(this.snapshot, event);
       this.explain(event, normalized);
       this.raw.set(event.seq, raw);
+      if (event.type === "user_message" && event.turnId && event.payload.steering !== true) this.prompts.set(event.turnId, event.seq);
       this.cursor = event.seq;
       out.push(normalized);
     }

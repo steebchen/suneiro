@@ -8,6 +8,7 @@ import { parseUnifiedDiff, type DiffLine } from "../lib/diff";
 import { highlightLine, languageFor } from "../lib/highlight";
 import { isCloudWorkspace, readCloudResource } from "../lib/cloud";
 import { onForgetChat } from "../lib/forgetChat";
+import { IS_WEB } from "../lib/platform";
 
 type Comment = { path: string; line: number; text: string };
 
@@ -32,7 +33,8 @@ function useViewed(workspaceId: string) {
       const next = { ...v };
       if (next[f.path] === fingerprint(f)) delete next[f.path];
       else next[f.path] = fingerprint(f);
-      localStorage.setItem(key, JSON.stringify(next));
+      // On the web they are file names of a Cloud chat, which this browser doesn't keep.
+      if (!IS_WEB) localStorage.setItem(key, JSON.stringify(next));
       return next;
     });
   };

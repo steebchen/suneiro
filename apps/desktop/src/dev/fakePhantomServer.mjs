@@ -27,6 +27,10 @@
  * FAKE_RETENTION=7 or `forever` what it says about keeping chats (default: nothing), and
  * `POST /__expire` ends every task's storage period and deletes its events.
  * `POST /__full` makes Suneiro Cloud full (429 for every new task), `POST /__full?on=0` ends that.
+ *
+ * Chats: FAKE_LEGACY=1 is the build before server titles (100ba1e). `POST /__archive?unavailable=1`
+ * makes stored histories unreadable (0 ends it), `POST /__sandbox?task=<id>` ends a task's sandbox and
+ * `POST /__forget?repo=<id>` takes a repository away from the account (all of them without `repo`).
  */
 import { createServer } from "node:http";
 import { FAKE_REPO, PRIVATE_REPO, fakePhantom, plan } from "./fakePhantom.ts";
@@ -36,6 +40,8 @@ const port = Number(process.env.PORT ?? 8787);
 const endpoint = `http://${HOST}:${port}`;
 const phantom = fakePhantom({
   endpoint,
+  clock: Date.now,
+  legacy: !!process.env.FAKE_LEGACY,
   privateAvailable: process.env.FAKE_PRIVATE !== "off",
   ...(process.env.FAKE_RETENTION ? { retentionDays: process.env.FAKE_RETENTION === "forever" ? null : Number(process.env.FAKE_RETENTION) } : {}),
   launch: (body) => /^fail:([a-z-]+)/.exec(body.prompt)?.[1],
@@ -77,6 +83,14 @@ createServer(async (req, res) => {
   }
   if (req.url === "/__expire" && req.method === "POST") {
     for (const id of phantom.tasks.keys()) phantom.expire(id);
+    return res.writeHead(204, cors).end();
+  }
+  const control = new URL(req.url, endpoint);
+  if (req.method === "POST" && ["/__archive", "/__sandbox", "/__forget"].includes(control.pathname)) {
+    const query = control.searchParams;
+    if (control.pathname === "/__archive") phantom.archive.unavailable = query.get("unavailable") === "1";
+    else if (control.pathname === "/__sandbox") phantom.endSandbox(query.get("task"));
+    else phantom.repositories.splice(0, Infinity, ...phantom.repositories.filter((r) => query.has("repo") && r.id !== query.get("repo")));
     return res.writeHead(204, cors).end();
   }
   const chunks = [];

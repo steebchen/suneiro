@@ -1,13 +1,14 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import clsx from "clsx";
-import { Archive, Loader2, MoreHorizontal, Trash2 } from "lucide-react";
+import { Archive, Loader2, MoreHorizontal, Pencil, Trash2 } from "lucide-react";
 import { api } from "../lib/api";
+import { NO_REPOSITORY_HINT } from "../lib/cloud";
 import { toast, useStore } from "../lib/store";
 import { askDeleteChat, deleteBlocked, deleteProblem, type DeleteTarget, useDeleteChat } from "../lib/web/deleteChat";
 
 /** Web: what can be done with a Cloud chat, for mouse, touch and keyboard. */
-export function ChatMenu({ workspaceId, title, onArchive }: { workspaceId: string; title: string; onArchive?: () => void }) {
+export function ChatMenu({ workspaceId, title, readOnly = false, onRename, onArchive }: { workspaceId: string; title: string; /** The account lost its repository: no renaming, no archiving. Deleting stays possible. */ readOnly?: boolean; onRename?: () => void; onArchive?: () => void }) {
   const [open, setOpen] = useState(false);
   const [pos, setPos] = useState<{ top: number; right: number }>();
   const trigger = useRef<HTMLButtonElement>(null);
@@ -80,19 +81,39 @@ export function ChatMenu({ workspaceId, title, onArchive }: { workspaceId: strin
             style={pos ?? { top: 0, right: 0 }}
             className="fixed z-50 w-60 max-w-[calc(100vw-16px)] rounded-md border border-border bg-elevated p-1 text-fg shadow-xl"
           >
-            {onArchive && (
-              <button
-                type="button"
-                role="menuitem"
-                tabIndex={-1}
-                onClick={() => {
-                  close();
-                  onArchive();
-                }}
-                className={clsx(item, "hover:bg-hover focus:bg-hover")}
-              >
-                <Archive size={13} className="mt-0.5 shrink-0 text-muted" /> Archive
-              </button>
+            {(
+              [
+                ["Rename…", Pencil, onRename],
+                ["Archive", Archive, onArchive],
+              ] as const
+            ).map(
+              ([label, Icon, run], i) =>
+                run && (
+                  <button
+                    key={label}
+                    type="button"
+                    role="menuitem"
+                    tabIndex={-1}
+                    aria-disabled={readOnly}
+                    aria-describedby={readOnly ? `${reason}${i}` : undefined}
+                    onClick={() => {
+                      if (readOnly) return;
+                      close();
+                      run();
+                    }}
+                    className={clsx(item, "focus:bg-hover", readOnly ? "cursor-default text-muted" : "hover:bg-hover")}
+                  >
+                    <Icon size={13} className={clsx("mt-0.5 shrink-0", readOnly ? "text-faint" : "text-muted")} />
+                    <span className="min-w-0">
+                      {label}
+                      {readOnly && (
+                        <span id={`${reason}${i}`} className="block text-[11px]">
+                          {NO_REPOSITORY_HINT}
+                        </span>
+                      )}
+                    </span>
+                  </button>
+                ),
             )}
             <button
               type="button"

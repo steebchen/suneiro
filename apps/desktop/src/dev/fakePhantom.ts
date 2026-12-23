@@ -1,7 +1,13 @@
 /**
  * Deterministic in-memory Phantom for web-transport tests: the subset of the
  * HTTP API the web app uses, as a `fetch` function. Requests are recorded.
+ *
+ * Chats behave as in steebchen/phantom#38 (1d0195f, docs/API.md and docs/CHAT-STORAGE.md there):
+ * server titles and order, rename, the saved diff, reading without the repository. `legacy` is the
+ * build before it (100ba1e), which has none of that.
  */
+import { createHash } from "node:crypto";
+
 type Event = { schemaVersion: 1; id: string; taskId: string; seq: number; turnId: string | null; ts: string; type: string; payload: Record<string, unknown> };
 type Task = Record<string, any> & { id: string; events: Event[] };
 export type Recorded = { method: string; path: string; headers: Record<string, string>; body: any };
@@ -72,7 +78,20 @@ export const FAKE_PULLS = [
 /** What an agent could report with everything in it that must not be shown (the key is made up). */
 export const LEAKY_ERROR = "Internal error: can't read /home/agent/.config/claude/settings.json, connect ECONNREFUSED 127.0.0.1:8790 (http://localhost:8790/v1/messages), key sk-ant-api03-FAKEfake0123456789abcdef";
 
-export function fakePhantom(options: { endpoint?: string; agents?: any[]; features?: Record<string, boolean>; nativeOwner?: boolean; scopes?: string[]; plan?: Record<string, unknown>; listFiles?: string[]; launch?: (body: any) => "bad-commit" | "revision-missing" | "uncertain-then-runs" | "runs-then-stops" | "allocation-expired" | "turn-fails" | "turn-leaks" | "connection-revoked" | "unnamed" | "keeps-running" | undefined; refs?: boolean; privateAvailable?: boolean; retentionDays?: number | null; billing?: boolean; deleteChat?: { status: number; code: string }; session?: { subject: string; email?: string } } = {}) {
+const TERMINAL = ["completed", "failed", "cancelled", "interrupted"];
+const oneLine = (text: string) => text.replace(/[\p{Cc}\p{Zl}\p{Zp}\s]+/gu, " ").trim();
+/** chat-list.ts `chatTitle`. */
+export function chatTitle(prompt: string, attachments: { name: string }[] = []): string {
+  const line = prompt.split(/[\r\n]+/).map(oneLine).find(Boolean) ?? oneLine(attachments[0]?.name ?? "");
+  if (!line) return "New chat";
+  const chars = Array.from(line);
+  if (chars.length <= 80) return line;
+  const cut = chars.slice(0, 79).join("");
+  const word = cut.lastIndexOf(" ");
+  return `${(word > 40 ? cut.slice(0, word) : cut).trimEnd()}…`;
+}
+
+export function fakePhantom(options: { legacy?: boolean; /** Reads without the repository, but doesn't delete without it: a build between `legacy` and the fixed steebchen/phantom#38. */ deleteNeedsRepository?: boolean; /** Keeps the task ids of several clouds in one test file apart. */ ids?: number; /** Events per page. */ eventPage?: number; /** The server's clock; a counter by default. */ clock?: () => number; endpoint?: string; agents?: any[]; features?: Record<string, boolean>; nativeOwner?: boolean; scopes?: string[]; plan?: Record<string, unknown>; listFiles?: string[]; launch?: (body: any) => "bad-commit" | "revision-missing" | "uncertain-then-runs" | "runs-then-stops" | "allocation-expired" | "turn-fails" | "turn-leaks" | "connection-revoked" | "unnamed" | "keeps-running" | undefined; refs?: boolean; privateAvailable?: boolean; retentionDays?: number | null; billing?: boolean; deleteChat?: { status: number; code: string }; session?: { subject: string; email?: string } } = {}) {
   /** What the accounts service answers; change it as a payment, a webhook or an outage would. `refuse` answers the next billing calls. */
   const accounts: { plan?: Record<string, unknown>; billing: boolean; refuse?: { status: number; code: string; details?: Record<string, unknown> } } = { plan: options.plan, billing: options.billing === true };
   /** `refuse` answers the next deletions with an error; `drop` deletes, but the answer is lost. */
@@ -92,8 +111,13 @@ export function fakePhantom(options: { endpoint?: string; agents?: any[]; featur
   const repositories: Record<string, unknown>[] = [FAKE_REPO];
   const scopes = options.scopes ?? ["tasks:read", "tasks:create", "tasks:write", "repositories:write", "artifacts:read", "workspace:write", "git:publish", "tasks:delete"];
   let ids = 0;
-  const uuid = () => `00000000-0000-4000-8000-${String(++ids).padStart(12, "0")}`;
-  const now = () => new Date(Date.UTC(2026, 11, 1, 10, 0, ids)).toISOString();
+  let ticks = 0;
+  const legacy = options.legacy === true;
+  /** `unavailable`: stored histories can't be read right now (503 chat_archive_unavailable). */
+  const archive = { unavailable: false };
+  const artifacts = new Map<string, string>();
+  const uuid = () => `${String(options.ids ?? 0).padStart(8, "0")}-0000-4000-8000-${String(++ids).padStart(12, "0")}`;
+  const now = () => new Date(options.clock?.() ?? Date.UTC(2026, 11, 1, 10, 0, ++ticks)).toISOString();
   const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
   const error = (status: number, code: string, message: string, details?: Record<string, unknown>) => json({ error: { code, message, ...(details ? { details } : {}) } }, status);
   /** As Phantom's plan admission: a new task or message needs an entitled plan, when plans are enforced at all. */
@@ -102,11 +126,48 @@ export function fakePhantom(options: { endpoint?: string; agents?: any[]; featur
     { family: "claude", available: true, models: ["claude-cheap"], images: true },
     { family: "codex", available: true, models: ["gpt-cheap"], images: false },
   ];
-  const publicTask = ({ events: _e, ...task }: Task) => task;
+  /** protocol `lastActivityAt`: the end of the last turn, or the last event while one runs. */
+  const lastActivityAt = (task: Task): string => {
+    const last = task.turns.at(-1);
+    return !last ? task.createdAt : TERMINAL.includes(last.outcome) ? (last.completedAt ?? last.createdAt) : task.updatedAt;
+  };
+  // A turn never carries its prompt, and nothing says that the sandbox is gone.
+  const publicTask = (task: Task) => {
+    const { events: _events, sandboxDeleted: _gone, title, ...rest } = task;
+    return { ...rest, turns: task.turns.map(({ prompt: _prompt, ...turn }: any) => turn), ...(legacy ? {} : { ...(title ? { title } : {}), lastActivityAt: lastActivityAt(task) }) };
+  };
+  const listed = (id: string) => repositories.some((r) => r.id === id);
+  /** service.ts `mayRead`: the signed-in owner keeps reading a chat after its repository was removed. */
+  const mayRead = (task: Task) => listed(task.source.repositoryId) || (!legacy && options.nativeOwner !== false);
+  const compare = (a: { at: string; id: string }, b: { at: string; id: string }) => (a.at === b.at ? (a.id < b.id ? 1 : a.id > b.id ? -1 : 0) : a.at < b.at ? 1 : -1);
+  const startTurn = (task: Task, prompt: string) => {
+    const commandId = uuid();
+    const at = now();
+    task.turns.push({ id: task.turns.length ? `t${task.turns.length + 1}` : "t", commandId, outcome: "running", createdAt: at, prompt });
+    return commandId;
+  };
+  const endTurn = (task: Task, outcome: string) => {
+    const turn = task.turns.at(-1);
+    if (!turn || TERMINAL.includes(turn.outcome)) return;
+    turn.outcome = outcome;
+    turn.completedAt = now();
+  };
+  /** service.ts `saveChanges`: the whole task's diff, stored when a turn ends while the sandbox runs. */
+  const saveChanges = (task: Task, diff = FAKE_DIFF) => {
+    if (legacy || features().savedChanges !== true || task.sandboxDeleted || !diff) return;
+    const commandId = task.turns.at(-1).commandId;
+    const artifact = { id: uuid(), name: `${commandId}.changes.diff`, kind: "diff", contentType: "text/x-diff", size: Buffer.byteLength(diff), sha256: createHash("sha256").update(diff).digest("hex"), createdAt: now() };
+    artifacts.set(artifact.id, diff);
+    task.artifacts.push(artifact);
+    push(task, "artifact", { artifact });
+  };
+  const features = (): Record<string, boolean> => ({ events: true, sse: true, questions: true, permissions: true, steering: true, imageUploads: true, recovery: true, relatedTasks: true, sourceSnapshots: true, publicRepositories: true, privateRepositories: true, repositoryConnections: true, workspaceCommands: true, workspaceReview: true, checkpoints: true, checkpointRestore: true, files: true, gitPublish: true, billing: accounts.billing && options.nativeOwner !== false, ...(legacy ? {} : { rename: true, savedChanges: true }), ...options.features });
   const push = (task: Task, type: string, payload: Record<string, unknown>, turnId: string | null = null) => {
     const seq = task.lastSeq + 1;
     task.events.push({ schemaVersion: 1, id: `${task.id}-e${seq}`, taskId: task.id, seq, turnId, ts: now(), type, payload });
     task.lastSeq = seq;
+    task.updatedAt = task.events.at(-1)!.ts;
+    if (["turn_completed", "turn_failed", "cancelled", "interrupted"].includes(type) && turnId) endTurn(task, type.replace("turn_", ""));
   };
   /** Simulates the runner finishing a turn. */
   const respond = (task: Task, text: string) => {
@@ -115,14 +176,44 @@ export function fakePhantom(options: { endpoint?: string; agents?: any[]; featur
     push(task, "turn_completed", { stopReason: "end_turn" }, "t");
     push(task, "status", { status: "idle" });
     task.status = "idle";
+    saveChanges(task);
   };
 
+  /**
+   * The next prompt gets no answer: `answer` is lost after Phantom accepted it, `request` before it arrives (`arrive`
+   * lets it through later). `noLookup`: `GET /v1/operations/{key}` is out of order.
+   */
+  const network: { lose?: "answer" | "request"; arrive?: () => Promise<Response>; noLookup?: boolean } = {};
+  /** http.ts `/v1/operations/{key}`: the task and command an Idempotency-Key was accepted for. */
+  const operations = new Map<string, { task: Task; commandId: string }>();
+  /** The first answer per key. A repeated request gets it again, whatever plan and limits say by then; another one under the same key is refused. */
+  const answered = new Map<string, { request: string; answer: string }>();
+  const repeated = (key: string, request: string) => {
+    const first = answered.get(key);
+    if (!first) return null;
+    return first.request === request ? json(JSON.parse(first.answer), 202) : error(409, "idempotency_conflict", "Idempotency-Key was used for another request");
+  };
+  const accepted = (key: string, request: string, task: Task, commandId: string) => {
+    const answer = { task: publicTask(task), commandId };
+    answered.set(key, { request, answer: JSON.stringify(answer) });
+    return json(answer, 202);
+  };
   const fetch = async (input: RequestInfo | URL, init: RequestInit = {}): Promise<Response> => {
+    const lose = network.lose;
+    if (!lose || init.method !== "POST" || !/\/v1\/tasks(\/[^/]+\/messages)?$/.test(String(input))) return answer(input, init);
+    network.lose = undefined;
+    if (lose === "answer") await answer(input, init);
+    else network.arrive = () => answer(input, init);
+    throw new TypeError("Failed to fetch");
+  };
+
+  const answer = async (input: RequestInfo | URL, init: RequestInit = {}): Promise<Response> => {
     const url = new URL(String(input));
     const method = (init.method ?? "GET").toUpperCase();
     const headers = Object.fromEntries(Object.entries((init.headers ?? {}) as Record<string, string>).map(([k, v]) => [k.toLowerCase(), v]));
     const body = typeof init.body === "string" ? JSON.parse(init.body) : undefined;
     const path = url.pathname + url.search;
+    const asked = `${path} ${String(init.body)}`;
     requests.push({ method, path, headers, body });
     if (!url.href.startsWith(endpoint)) return error(404, "not_found", "unknown host");
     if (url.pathname === "/.well-known/phantom")
@@ -153,7 +244,7 @@ export function fakePhantom(options: { endpoint?: string; agents?: any[]; featur
         agents,
         repositories,
         repositoryAccess: { publicRegistration: true, privateRepositories: true, connect: options.privateAvailable === false ? { available: false } : { available: true, origin: BROKER_ORIGIN }, refs: options.refs !== false && (options.nativeOwner ?? true) },
-        features: { events: true, sse: true, questions: true, permissions: true, steering: true, imageUploads: true, recovery: true, relatedTasks: true, sourceSnapshots: true, publicRepositories: true, privateRepositories: true, repositoryConnections: true, workspaceCommands: true, workspaceReview: true, checkpoints: true, checkpointRestore: true, files: true, gitPublish: true, billing: accounts.billing && options.nativeOwner !== false, ...options.features },
+        features: features(),
         limits: { maxWorkspaceResultBytes: 1_000_000, ...("retentionDays" in options ? { retentionDays: options.retentionDays } : {}) },
         auth: { mode: "bearer", tenantId: "tenant-1", keyId: "key-1", capabilities: scopes, nativeOwner: options.nativeOwner ?? true },
         ...(accounts.plan ? { plan: accounts.plan } : {}),
@@ -192,18 +283,52 @@ export function fakePhantom(options: { endpoint?: string; agents?: any[]; featur
       repositories.push(repo);
       return json({ repository: repo }, 201);
     }
+    if (resource === "operations" && id && method === "GET") {
+      if (network.noLookup) return error(503, "storage_pressure", "Try again");
+      const found = operations.get(id);
+      return found && mayRead(found.task) ? json({ result: { task: publicTask(found.task), commandId: found.commandId } }) : error(404, "not_found", "Operation not found");
+    }
     if (resource !== "tasks") return error(404, "not_found", "Not found");
     if (!id) {
-      if (method === "GET") return json({ tasks: [...tasks.values()].map(publicTask) });
+      if (method === "GET") {
+        const cursor = url.searchParams.get("cursor") ?? "";
+        const all = [...tasks.values()].filter((t) => mayRead(t));
+        if (legacy) {
+          // 100ba1e http.ts: by id, whatever `limit` says, deleted and expired tasks included.
+          const rest = all.filter((t) => t.id > cursor).sort((a, b) => a.id.localeCompare(b.id));
+          return json({ tasks: rest.slice(0, 100).map(publicTask), ...(rest.length > 100 ? { nextCursor: rest[99].id } : {}) });
+        }
+        const limit = Number(url.searchParams.get("limit") ?? 100);
+        if (!Number.isSafeInteger(limit) || limit < 1) return error(400, "invalid_limit", "limit must be 1 to 100");
+        let after: { at: string; id: string } | undefined;
+        if (cursor && !/^[0-9a-f-]{36}$/.test(cursor))
+          try {
+            const [at, id] = JSON.parse(Buffer.from(cursor, "base64url").toString("utf8"));
+            after = { at, id };
+          } catch {
+            return error(400, "invalid_cursor", "Unknown task list cursor");
+          }
+        const sorted = all
+          .filter((t) => !t.purgedAt && t.status !== "expired")
+          .map((task) => ({ task, at: lastActivityAt(task), id: task.id }))
+          .filter((e) => !after || compare(after, e) < 0)
+          .sort(compare);
+        const page = sorted.slice(0, Math.min(limit, 100));
+        return json({ tasks: page.map((e) => publicTask(e.task)), ...(sorted.length > page.length ? { nextCursor: Buffer.from(JSON.stringify([page.at(-1)!.at, page.at(-1)!.id])).toString("base64url") } : {}) });
+      }
       if (method === "POST") {
+        const again = repeated(headers["idempotency-key"], asked);
+        if (again) return again;
         const refused = planRefusal();
         if (refused) return refused;
         if (!repositories.some((r) => r.id === body?.source?.repositoryId)) return error(403, "repository_forbidden", "Repository not authorized");
         if (capacity.refuse) return json({ error: capacity.refuse }, capacity.refuse.status);
         if (capacity.full) return error(429, "project_budget_exhausted", "Project-wide beta capacity or request budget exhausted");
-        const task: Task = { id: uuid(), ...(body.parentTaskId ? { parentTaskId: body.parentTaskId } : {}), source: body.source, agent: body.agent, status: "queued", lastSeq: 0, createdAt: now(), updatedAt: now(), retentionUntil: 0, turns: [{ id: "t", prompt: body.prompt }], pendingRequests: [], configOptions: [], runtimeCapabilities: { images: true, steering: false }, events: [] };
+        const task: Task = { id: uuid(), ...(body.parentTaskId ? { parentTaskId: body.parentTaskId } : {}), source: body.source, agent: body.agent, status: "queued", lastSeq: 0, createdAt: now(), updatedAt: now(), retentionUntil: 0, title: chatTitle(body.prompt, body.attachments), artifacts: [], turns: [], pendingRequests: [], configOptions: [], runtimeCapabilities: { images: true, steering: false }, events: [] };
         task.retentionUntil = options.retentionDays === null ? Date.UTC(9999, 11, 31) : Date.parse(task.createdAt) + (options.retentionDays ?? 7) * DAY;
         tasks.set(task.id, task);
+        const commandId = startTurn(task, body.prompt);
+        operations.set(headers["idempotency-key"], { task, commandId });
         push(task, "user_message", { text: body.prompt, attachments: (body.attachments ?? []).map((a: any, i: number) => ({ id: `0b6e4a52-3f7c-4f0e-9a51-${String(i).padStart(12, "0")}`, name: a.name, mimeType: a.mimeType })) }, "t");
         // Launch paths of Phantom's reconciler, with the events it actually sends:
         // `interrupt()` while the first turn is open is an `interrupted` event on that turn
@@ -256,13 +381,28 @@ export function fakePhantom(options: { endpoint?: string; agents?: any[]; featur
           push(task, "error", { code: "resume_unavailable", message: "Runner lease expired" });
           task.status = "interrupted";
         }
-        return json({ task: publicTask(task), commandId: uuid() }, 202);
+        return accepted(headers["idempotency-key"], asked, task, commandId);
       }
     }
     const task = tasks.get(id);
-    if (!task) return error(404, "not_found", "Task not found");
+    if (!task || !mayRead(task)) return error(404, "not_found", "Task not found");
+    // Writes, and everything that reads the live workspace, still need the repository. Only deleting doesn't: the chat is the owner's.
+    const deleting = method === "DELETE" && !action && !legacy && options.deleteNeedsRepository !== true;
+    if (((method !== "GET" && !deleting) || ["changes", "files", "file"].includes(action)) && !listed(task.source.repositoryId)) return error(404, "not_found", "Task not found");
     const snapshot = () => json({ task: publicTask(task), lastSeq: task.lastSeq, pendingRequests: task.pendingRequests });
     if (!action && method === "GET") return snapshot();
+    if (!action && method === "PATCH" && !legacy) {
+      if (Object.keys(body ?? {}).some((k) => k !== "title") || typeof body?.title !== "string" || body.title.length > 200 || !oneLine(body.title)) return error(400, "validation_error", "Title required");
+      if (task.purgedAt || task.status === "expired") return error(409, "task_unavailable", "Task unavailable");
+      task.title = oneLine(body.title);
+      return snapshot();
+    }
+    if (action === "artifacts" && method === "GET") {
+      if (!sub) return json({ artifacts: task.artifacts });
+      if (!task.artifacts.some((a: any) => a.id === sub)) return error(404, "not_found", "Artifact not found");
+      if (task.purgedAt || task.status === "expired") return error(410, "artifact_expired", "Artifact content is no longer available");
+      return new Response(artifacts.get(sub), { headers: { "Content-Type": "application/octet-stream" } });
+    }
     if (!action && method === "DELETE") {
       // http.ts and service.ts `lifecycle`: an exact confirmation, never during a turn. The task is listed until `erase`.
       await deletion.hold;
@@ -279,19 +419,26 @@ export function fakePhantom(options: { endpoint?: string; agents?: any[]; featur
     if (action === "events") {
       const after = Number(url.searchParams.get("after") ?? 0);
       if ((task.events[0]?.seq ?? task.lastSeq + 1) > after + 1) return error(409, "resync_required", "Event history expired; fetch current snapshot");
-      const page = task.events.filter((e) => e.seq > after);
+      if (archive.unavailable && !legacy) return error(503, "chat_archive_unavailable", "Stored chat history is temporarily unavailable");
+      const page = task.events.filter((e) => e.seq > after).slice(0, options.eventPage ?? 1000);
       if (headers.accept?.includes("text/event-stream")) {
         const text = page.map((e) => `id: ${e.seq}\nevent: ${e.type}\ndata: ${JSON.stringify(e)}\n\n`).join("") + ": keepalive\n\n";
         return new Response(new Blob([text]).stream(), { headers: { "Content-Type": "text/event-stream" } });
       }
-      return json({ events: page, lastSeq: task.lastSeq, hasMore: false });
+      const lastSeq = page.at(-1)?.seq ?? after;
+      return json({ events: page, lastSeq, hasMore: task.lastSeq > lastSeq });
     }
     if (action === "messages" && method === "POST") {
+      const again = repeated(headers["idempotency-key"], asked);
+      if (again) return again;
       const refused = planRefusal();
       if (refused) return refused;
-      push(task, "user_message", { text: body.prompt, attachments: (body.attachmentIds ?? []).map((a: string) => ({ id: a })) }, "t2");
+      if (task.sandboxDeleted) return error(409, "task_unavailable", "Task unavailable");
+      const commandId = startTurn(task, body.prompt);
+      operations.set(headers["idempotency-key"], { task, commandId });
+      push(task, "user_message", { text: body.prompt, attachments: (body.attachmentIds ?? []).map((a: string) => ({ id: a })) }, task.turns.at(-1).id);
       respond(task, `Reply: ${body.prompt}`);
-      return json({ task: publicTask(task), commandId: uuid() }, 202);
+      return accepted(headers["idempotency-key"], asked, task, commandId);
     }
     if (action === "attachments" && method === "POST") return json({ attachment: { id: `0b6e4a52-3f7c-4f0e-9a51-${String(++ids).padStart(12, "0")}`, mimeType: body.mimeType } }, 201);
     if (action === "cancel" && method === "POST") {
@@ -307,11 +454,19 @@ export function fakePhantom(options: { endpoint?: string; agents?: any[]; featur
       return json({ task: publicTask(task), commandId: uuid() });
     }
     if ((action === "archive" || action === "restore") && method === "POST") {
-      task.status = action === "archive" ? "archived" : "idle";
+      // service.ts `lifecycle`: neither during a turn; no restore once the sandbox was given back.
+      if (["queued", "provisioning", "running", "cancelling", "waiting_for_input"].includes(task.status)) return error(409, "turn_active", "Cancel and acknowledge the active turn first");
+      if (action === "restore" && task.sandboxDeleted) return error(409, "resume_unavailable", "Retained conversation unavailable");
+      if (action === "archive" && task.status !== "archived") {
+        task.archivedStatus = task.status;
+        task.status = "archived";
+      } else if (action === "restore" && task.status === "archived") task.status = task.archivedStatus ?? "idle";
+      push(task, "status", { status: task.status });
       return json({ task: publicTask(task), commandId: uuid() });
     }
     if (action === "config" && method === "PATCH") return json({ task: publicTask(task), commandId: uuid() });
     if (action === "workspace" && method === "POST") {
+      if (task.sandboxDeleted) return error(410, "workspace_unavailable", "Workspace filesystem is no longer available");
       if (task.status !== "idle") return error(409, "workspace_busy", "Workspace operation requires an idle task with no pending controls");
       const command = { id: uuid(), taskId: task.id, kind: "workspace", status: "completed", payload: body, result: { result: workspace(task, body) } };
       commands.set(command.id, command);
@@ -368,8 +523,22 @@ export function fakePhantom(options: { endpoint?: string; agents?: any[]; featur
     task.status = "expired";
     if (!purge) return;
     task.events = [];
+    delete (task as any).title;
+    task.artifacts = [];
     task.purgedAt = now();
     push(task, "status", { status: "expired", purged: true });
+  };
+
+  /** sandbox-release.ts: the task's execution time is over. Its chat and what was saved stay, and an archived one stays archived. */
+  const endSandbox = (taskId: string) => {
+    const task = tasks.get(taskId)!;
+    task.availabilityReason = "execution_allocation_expired";
+    if (task.status !== "archived") {
+      task.status = "interrupted";
+      push(task, "error", { code: "resume_unavailable", message: "Execution allocation expired" });
+    }
+    task.sandboxDeleted = true;
+    push(task, "status", { status: task.status, reason: "sandbox_released" });
   };
 
   /** Puts a question (or permission) in front of the user, as the runner would. */
@@ -384,7 +553,7 @@ export function fakePhantom(options: { endpoint?: string; agents?: any[]; featur
     push(task, kind, { request }, "t");
   };
 
-  return { endpoint, capacity, deletion, fetch: fetch as typeof globalThis.fetch, accounts, requests, tasks, ask, expire, repositories, approve, consents, branches, pulls };
+  return { endpoint, network, capacity, archive, endSandbox, saveChanges, deletion, fetch: fetch as typeof globalThis.fetch, accounts, requests, tasks, ask, expire, repositories, approve, consents, branches, pulls };
 }
 
 /** GitHub stand-in: every ref resolves to `REVISION`. */

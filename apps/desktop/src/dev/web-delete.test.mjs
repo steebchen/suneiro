@@ -283,8 +283,9 @@ test("nothing of the chat stays in this browser, and other chats keep theirs", (
     consent.stop();
   }));
 
-test("a deleted chat stays away after a reload although the cloud still lists it; an expired one stays", () =>
-  run({ retentionDays: 7 }, async (p, app) => {
+// steebchen/phantom#38 lists neither of them (web-cloud-chats.test.mjs).
+test("a deleted chat stays away after a reload although an older cloud still lists it; an expired one stays", () =>
+  run({ legacy: true, retentionDays: 7 }, async (p, app) => {
     const expired = await chat(p, "Expired");
     const { workspaceId, taskId } = await chat(p);
     await remove();
@@ -376,10 +377,11 @@ test("keyboard: open, move, close, answer, with focus where it belongs", () =>
     await act(async () => trigger.focus());
     await click(trigger);
     assert.equal(trigger.getAttribute("aria-expanded"), "true");
-    assert.deepEqual([$("[role=menu]").getAttribute("aria-label"), items().map((i) => i.textContent.trim())], ["Chat options: Fix the login", ["Archive", "Delete chat"]]);
+    assert.deepEqual([$("[role=menu]").getAttribute("aria-label"), items().map((i) => i.textContent.trim())], ["Chat options: Fix the login", ["Rename…", "Archive", "Delete chat"]]);
     assert.ok(doc.activeElement === items()[0]);
     await key("ArrowDown");
     assert.ok(doc.activeElement === items()[1]);
+    await key("End");
     await key("ArrowDown");
     assert.ok(doc.activeElement === items()[0]);
     await key("Escape");

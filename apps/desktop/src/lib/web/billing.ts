@@ -1,9 +1,11 @@
 import { create } from "zustand";
 import { api } from "../api";
-import { onForgetChat } from "../forgetChat";
+import { onForgetChat, onMoved, onSent } from "../forgetChat";
 import { type CurrentPlan, type PlanId, usePlanStore } from "../plans";
 import { type Retention, withChatsKept } from "../retention";
-import { actions, useStore } from "../store";
+import { ROOT_ID } from "../root";
+import { afterConfirmed, NEW_TASK, storable, type StoredSentDraft, withQueued } from "../sentDraft";
+import { actions, idAfterReload, useStore } from "../store";
 import { consentPending } from "./consentReturn";
 import { LEAVE_KEY } from "./keys";
 
@@ -13,6 +15,8 @@ import { LEAVE_KEY } from "./keys";
  * return, and the plan is read again until the payment provider's confirmation has reached
  * Suneiro Cloud (a bounded wait). Nothing here states an amount, and a return URL never
  * counts as a payment: only the plan Suneiro Cloud reports does.
+ *
+ * An ordinary reload keeps unsent text the same way (`pagehide`), without a hosted page to come back from.
  */
 export type HostedPage = "checkout" | "portal" | "account";
 /** `success`: checkout says it finished. `maybe`: back from checkout without a word. */
@@ -20,14 +24,15 @@ type Wait = "success" | "maybe" | "portal";
 type Leave = {
   subject: string | null;
   at: number;
-  /** The hosted page the user went to; null once they are back. */
+  /** The hosted page the user went to; null once they are back, and for an ordinary reload. */
   page: HostedPage | null;
   /** The plan before leaving, to notice a change. */
   before: string;
   workspaceId: string | null;
+  /** The user's own words only. Of a message sent before, `sent` has the place it is read from again (also `NEW_TASK`), and of one sent without a clear answer its key. */
   drafts: Record<string, string>;
+  sent?: Record<string, StoredSentDraft>;
   newTaskRepo: string | null;
-  newTaskDraft: string | null;
 };
 
 const RESULT_KEY = "suneiro.web.billingResult";
@@ -128,24 +133,56 @@ function read(): Leave | null {
 
 function snapshot(page: HostedPage | null, before: string): Leave {
   const s = useStore.getState();
+  const unsent = withQueued({ ...s.drafts, ...(s.newTaskDraft ? { [NEW_TASK]: s.newTaskDraft } : {}) }, s.sentDrafts, Object.fromEntries(Object.entries(s.views).map(([id, view]) => [id, view.queued])));
+  const kept = storable(unsent.drafts, unsent.sent);
+  const reloaded = <T>(all: Record<string, T>) => Object.fromEntries(Object.entries(all).map(([id, value]) => [idAfterReload(s, id), value]));
+  const workspace = s.selectedWorkspace;
   return {
     subject: s.cloudAccount?.subject ?? null,
     at: Date.now(),
     page,
     before,
-    workspaceId: s.selectedWorkspace,
-    drafts: Object.fromEntries(Object.entries(s.drafts).filter(([, text]) => text.trim())),
+    workspaceId: workspace && idAfterReload(s, s.selectedSession[workspace], workspace),
+    drafts: reloaded(kept.drafts),
+    sent: reloaded(kept.sent),
     newTaskRepo: s.newTaskRepo,
-    newTaskDraft: s.newTaskDraft,
   };
 }
 
 onForgetChat(({ workspaceId, sessionIds }) => {
   const saved = read();
   if (!saved) return;
-  const drafts = Object.fromEntries(Object.entries(saved.drafts).filter(([id]) => !sessionIds.includes(id)));
-  sessionStorage.setItem(LEAVE_KEY, JSON.stringify({ ...saved, drafts, workspaceId: saved.workspaceId === workspaceId ? null : saved.workspaceId }));
+  sessionStorage.setItem(LEAVE_KEY, JSON.stringify({ ...without(saved, sessionIds), workspaceId: [workspaceId, ...sessionIds].includes(saved.workspaceId ?? "") ? null : saved.workspaceId }));
 });
+
+// A draft kept until the plan is there was sent before that.
+onSent((sessionId, confirmed) => {
+  const saved = read();
+  if (!saved) return;
+  // A chat started in this tab is stored under its task's ID.
+  const ids = [sessionId, confirmed?.taskId ?? sessionId];
+  const next = without(saved, ids);
+  const key = confirmed && ids.find((id) => saved.sent?.[id]?.pending?.operation === confirmed.operation);
+  if (key) {
+    const { text, sent } = afterConfirmed(saved.drafts[key], saved.sent![key], confirmed);
+    const id = idAfterReload(useStore.getState(), sessionId);
+    if (text) next.drafts[id] = text;
+    if (sent) next.sent![id] = sent;
+  }
+  sessionStorage.setItem(LEAVE_KEY, JSON.stringify(next));
+});
+
+onMoved(({ workspaceId, sessionId }, taskId) => {
+  const saved = read();
+  if (!saved) return;
+  const move = <T,>(kept: Record<string, T> = {}) => Object.fromEntries(Object.entries(kept).map(([id, value]) => [id === sessionId ? taskId : id, value]));
+  sessionStorage.setItem(LEAVE_KEY, JSON.stringify({ ...saved, workspaceId: saved.workspaceId === workspaceId ? taskId : saved.workspaceId, drafts: move(saved.drafts), sent: move(saved.sent) }));
+});
+
+function without(saved: Leave, sessionIds: string[]): Leave {
+  const rest = <T,>(kept: Record<string, T>) => Object.fromEntries(Object.entries(kept).filter(([id]) => !sessionIds.includes(id)));
+  return { ...saved, drafts: rest(saved.drafts), sent: rest(saved.sent ?? {}) };
+}
 
 async function keep(next: Leave) {
   await api.cloudKeepDrafts(true);
@@ -168,7 +205,7 @@ async function leave(page: HostedPage, target: () => Promise<string>) {
     const url = await target();
     const next = snapshot(page, planKey());
     await keep(next).catch(() => {
-      if (Object.keys(next.drafts).length) throw { code: "draft_not_kept" };
+      if (Object.keys({ ...next.drafts, ...next.sent }).length) throw { code: "draft_not_kept" };
     });
     browser.assign(url);
     // Normally this page is gone by then.
@@ -199,26 +236,37 @@ export function noteReturn(url: URL): boolean {
   return true;
 }
 
-function restore(saved: Leave) {
+/** `archived`: chats that are not in the store until they are opened. */
+function restore(saved: Leave, archived: Set<string>) {
   const s = useStore.getState();
-  for (const [sessionId, text] of Object.entries(saved.drafts)) if (s.views[sessionId] && !s.drafts[sessionId]) actions.setDraft(sessionId, text);
+  // Root's chat comes with the account, a moment later.
+  const open = (sessionId: string) => (!!s.views[sessionId] || sessionId === ROOT_ID || archived.has(sessionId)) && !s.drafts[sessionId];
+  const { drafts, sent = {} } = saved;
+  // One that may have been sent is not an unsent draft until the cloud was asked.
+  for (const [sessionId, text] of Object.entries(drafts)) if (open(sessionId) && !sent[sessionId]?.pending) actions.setDraft(sessionId, text);
+  for (const [sessionId, one] of Object.entries(sent)) if (open(sessionId)) void actions.bringBackSent(sessionId, one, drafts[sessionId]);
   if (saved.workspaceId && s.workspaces.some((w) => w.id === saved.workspaceId)) actions.selectWorkspace(saved.workspaceId);
-  if (saved.newTaskRepo && s.repos.some((r) => r.id === saved.newTaskRepo)) useStore.setState({ newTaskRepo: saved.newTaskRepo, newTaskDraft: saved.newTaskDraft });
+  if (saved.newTaskRepo && s.repos.some((r) => r.id === saved.newTaskRepo)) {
+    useStore.setState({ newTaskRepo: saved.newTaskRepo });
+    if (saved.sent?.[NEW_TASK]) void actions.bringBackSent(NEW_TASK, saved.sent[NEW_TASK]);
+  }
 }
 
-/** On start: continues after a hosted page (or a reload meanwhile). */
+/** On start: continues after a hosted page or a reload. */
 export async function resumeBilling() {
   watch();
-  const saved = read();
   const result = sessionStorage.getItem(RESULT_KEY);
-  if (!saved && !result) return;
+  if (!read() && !result) return;
   const account = await api.cloudAccount();
   // Signed out meanwhile: the sign-in reloads this tab, and this continues then.
   if (!account.connected) return;
+  const archived = await api.listAllWorkspaces().catch(() => []);
   sessionStorage.removeItem(RESULT_KEY);
+  // Read only now: a message may have been confirmed meanwhile.
+  const saved = read();
   const mine = saved?.subject === account.subject ? saved : null;
   if (mine) {
-    restore(mine);
+    restore(mine, new Set(archived.filter((w) => w.status === "archived").map((w) => w.id)));
     sessionStorage.setItem(LEAVE_KEY, JSON.stringify({ ...mine, page: null }));
   } else await forget();
   const page = result ? "billing" : mine?.page === "checkout" || mine?.page === "portal" ? "billing" : mine?.page;
@@ -260,10 +308,17 @@ let lastRead = 0;
 function watch() {
   if (watching) return;
   watching = true;
-  // Reloading while the plan is still missing must not lose the draft either.
+  // Reloading must not lose what was not sent, nor the way back while the plan is still missing.
   window.addEventListener("pagehide", () => {
+    const s = useStore.getState();
+    // Signed out, there is nothing to keep; and what was kept before the sign-in expired belongs to an account this page no longer knows.
+    if (!s.cloudAccount?.connected) return;
     const saved = read();
-    if (saved) void keep(snapshot(saved.page, saved.before)).catch(() => {});
+    const next = snapshot(saved?.page ?? null, saved?.before ?? planKey());
+    if (!saved && !Object.keys({ ...next.drafts, ...next.sent }).length) return;
+    // The next page opens a chat only for a user who was in one, or on the way back to it.
+    const inChat = s.page === "workspace" || (!!saved && (s.page === "billing" || s.page === "account"));
+    void keep(inChat ? next : { ...next, workspaceId: null }).catch(() => {});
   });
   // The browser's Back button can bring this very page back from the hosted one.
   window.addEventListener("pageshow", (e) => {

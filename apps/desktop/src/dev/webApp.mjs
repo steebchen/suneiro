@@ -1,0 +1,120 @@
+import { fileURLToPath } from "node:url";
+import assert from "node:assert/strict";
+import { Window } from "happy-dom";
+import { createServer } from "vite";
+
+/**
+ * The whole web app in a real DOM, for tests: one browser with its own storage, store and module
+ * graph. It takes over the globals of its process, so a second browser needs a process (webAppProcess.mjs).
+ */
+export async function webApp({ width = 1280, height = 800 } = {}) {
+  const root = fileURLToPath(new URL("../..", import.meta.url));
+  const server = await createServer({ root, mode: "web", logLevel: "silent", appType: "custom", server: { middlewareMode: true, hmr: false, watch: null } });
+  const win = new Window({ url: "https://app.test/", width, height });
+  for (const name of ["document", "localStorage", "sessionStorage", "HTMLElement", "Element", "Node", "Event", "KeyboardEvent", "MouseEvent", "MutationObserver", "ResizeObserver", "getComputedStyle", "requestAnimationFrame", "cancelAnimationFrame", "innerWidth", "innerHeight"])
+    Object.defineProperty(globalThis, name, { value: typeof win[name] === "function" && /^[a-z]/.test(name) ? win[name].bind(win) : win[name], configurable: true, writable: true });
+  globalThis.window = win;
+  globalThis.CSS ??= {};
+  globalThis.IS_REACT_ACT_ENVIRONMENT = true;
+  // The cloud answers whenever it does; React would say so for every event.
+  const { error } = console;
+  console.error = (...args) => void (/not wrapped in act/.test(String(args[0])) || error(...args));
+  win.document.hasFocus = () => true;
+  win.HTMLElement.prototype.scrollIntoView ??= () => {};
+  const { act, createElement } = await import("react");
+  const { createRoot } = await import("react-dom/client");
+  const load = (path) => server.ssrLoadModule(path);
+  const [{ setTransport }, { api }, { PhantomWebTransport }, { WebAuth }, store, { chatSync }, { App }, { setPlatform }, { webPlatform }, fake] = await Promise.all(
+    ["/src/lib/transport.ts", "/src/lib/api.ts", "/src/lib/web/phantomTransport.ts", "/src/lib/web/webAuth.ts", "/src/lib/store.ts", "/src/lib/web/chatSync.ts", "/src/App.tsx", "/src/lib/platform.ts", "/src/lib/web/platformWeb.ts", "/src/dev/fakePhantom.ts"].map(load),
+  );
+  setPlatform(webPlatform);
+  chatSync.atMostEveryMs = 0;
+  const { actions, useStore, historyRetryMs } = store;
+  historyRetryMs.splice(0, Infinity, 20);
+  const initial = useStore.getState();
+  const doc = win.document;
+  const s = () => useStore.getState();
+  const settle = (ms = 0) => act(() => new Promise((r) => setTimeout(r, ms)));
+  const until = async (what, done) => {
+    for (let i = 0; i < 400; i++) {
+      if (await done()) return;
+      await settle(5);
+    }
+    assert.fail(`timed out: ${what}`);
+  };
+  let close = async () => {};
+  const text = (el) => el?.textContent.replace(/\s+/g, " ").trim() ?? null;
+
+  const app = {
+    win, doc, s, act, api, actions, fake, load, settle, until, text, useStore,
+    $: (selector) => doc.querySelector(selector),
+    button: (name, within = doc) => [...within.querySelectorAll("button")].find((b) => text(b) === name || b.getAttribute("aria-label") === name),
+    click: (el) => act(async () => el.click()),
+    /** Loads the page, signed in through the session cookie. The same storage again is a reload. */
+    async open(endpoint, fetch = globalThis.fetch) {
+      await close();
+      useStore.setState(initial, true);
+      const auth = new WebAuth({ endpoint, redirectUri: "https://app.test/", fetch, storage: sessionStorage, linkStorage: localStorage });
+      const t = new PhantomWebTransport({ endpoint, auth, fetch: (...args) => fetch(...args), resolveRevision: fake.fakeResolver, reconnectMs: 5, storage: localStorage, draftStorage: sessionStorage });
+      setTransport(t);
+      await auth.resume();
+      const container = doc.createElement("div");
+      doc.body.appendChild(container);
+      const ui = createRoot(container);
+      await act(async () => ui.render(createElement(App)));
+      close = async () => {
+        close = async () => {};
+        await act(async () => ui.unmount());
+        container.remove();
+        t.close();
+      };
+      await until("signed in", () => s().ready && s().cloudAccount?.connected && Object.keys(s().cloudFeatures).length > 0);
+      return t;
+    },
+    close: () => close(),
+    /** The user comes back to this tab. */
+    async look() {
+      await act(async () => void win.dispatchEvent(new win.Event("focus")));
+      await settle(20);
+    },
+    sessionOf: (workspaceId) => s().selectedSession[workspaceId],
+    async newChat(message) {
+      await act(() => actions.createWorkspace(s().repos.find((r) => !r.unavailable).id));
+      const workspaceId = s().selectedWorkspace;
+      if (message) await app.send(message);
+      return workspaceId;
+    },
+    /** Sends in the open chat and waits for the answer. */
+    async send(message) {
+      const sessionId = app.sessionOf(s().selectedWorkspace);
+      await act(() => actions.send(sessionId, message));
+      await until(`an answer to ${message}`, () => {
+        const items = s().views[sessionId]?.transcript.items ?? [];
+        const asked = items.findLastIndex((it) => it.kind === "user" && it.text === message);
+        return asked >= 0 && items.slice(asked).some((it) => it.kind === "turnEnd" || it.kind === "error");
+      });
+    },
+    async openChat(title) {
+      const ws = s().workspaces.find((w) => w.title === title);
+      assert.ok(ws, `${title} is not in the list: ${s().workspaces.map((w) => w.title).join(", ")}`);
+      await act(async () => actions.selectWorkspace(ws.id));
+      await until(`${title} loaded`, () => s().views[app.sessionOf(ws.id)]?.loaded);
+      return ws.id;
+    },
+    titles: () => s().workspaces.map((w) => w.title),
+    /** What the open chat shows: every message in order. */
+    messages: () => (s().views[app.sessionOf(s().selectedWorkspace)]?.transcript.items ?? []).flatMap((it) => (it.kind === "user" || it.kind === "assistant" ? [`${it.kind}: ${it.text}`] : [])),
+    /** Everything the browser keeps, as text. */
+    stored: () => [sessionStorage, localStorage].flatMap((store) => [...Array(store.length)].map((_, i) => `${store.key(i)}=${store.getItem(store.key(i))}`)).join("\n"),
+    clearStorage() {
+      sessionStorage.clear();
+      localStorage.clear();
+    },
+    async stop() {
+      await close();
+      await server.close();
+      await win.happyDOM.close();
+    },
+  };
+  return app;
+}

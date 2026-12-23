@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { Loader2, MessageSquarePlus, RefreshCw } from "lucide-react";
 import clsx from "clsx";
-import { api, type CloudWorkspaceOperation } from "../lib/api";
+import { api, type CloudWorkspaceOperation, type SavedChanges } from "../lib/api";
 import {
   parseCloudCheckpoints,
   parseCloudReview,
@@ -10,7 +10,14 @@ import {
   type CloudCheckpoint,
   type CloudReview,
 } from "../lib/cloudReview";
+import { ARCHIVED_HINT, NO_REPOSITORY_HINT, type ReadOnly } from "../lib/cloud";
+import { filesInDiff } from "../lib/cloudReview";
+import { IS_WEB } from "../lib/platform";
 import { actions, toast, useStore } from "../lib/store";
+
+/** Phantom's answers when a task has no workspace to read any more. */
+const WORKSPACE_GONE = new Set(["workspace_unavailable", "resume_unavailable", "execution_allocation_expired", "execution_allocation_ending", "repository_unavailable"]);
+const readsSaved = () => IS_WEB && useStore.getState().cloudFeatures.savedChanges === true;
 
 const labels: Record<CloudWorkspaceOperation, string> = {
   checkpoint: "Take checkpoint",
@@ -24,9 +31,12 @@ const labels: Record<CloudWorkspaceOperation, string> = {
 export function CloudChangesPanel({
   workspaceId,
   sessionId,
+  readOnly = null,
 }: {
   workspaceId: string;
   sessionId?: string;
+  /** Web: why the workspace can't be read; what the cloud saved of its changes still can. */
+  readOnly?: ReadOnly | null;
 }) {
   const canWrite = useStore((s) => s.cloudScopes.includes("workspace:write"));
   const checkpoints = useStore((s) => s.cloudFeatures.checkpoints === true);
@@ -37,6 +47,8 @@ export function CloudChangesPanel({
       s.cloudScopes.includes("git:publish"),
   );
   const [review, setReview] = useState<CloudReview | null>(null);
+  /** Web: the task's sandbox is gone. What the cloud saved of its changes, or null when it saved nothing. */
+  const [saved, setSaved] = useState<SavedChanges | null | undefined>();
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [blocked, setBlocked] = useState(false);
@@ -54,10 +66,25 @@ export function CloudChangesPanel({
       setError(null);
       try {
         if (reconnect && sessionId) await actions.reconnectCloud(sessionId);
-        const snapshot = parseCloudReview(
-          await api.cloudWorkspaceState(workspaceId),
-        );
+        const live = readOnly
+          ? undefined
+          : await api.cloudWorkspaceState(workspaceId).catch((e) => {
+              if (!readsSaved() || !WORKSPACE_GONE.has(e?.code)) throw e;
+            });
+        if (live === undefined) {
+          const changes = await api.cloudSavedChanges(workspaceId);
+          if (current !== epoch.current) return;
+          setSaved(changes);
+          setReview(null);
+          setOperation(null);
+          setCommentLine(null);
+          setBlocked(false);
+          actions.setDiffStats(workspaceId, changes ? filesInDiff(changes.diff) : []);
+          return;
+        }
+        const snapshot = parseCloudReview(live);
         if (current !== epoch.current) return;
+        setSaved(undefined);
         setReview(snapshot);
         setBlocked(false);
         setCommentLine(null);
@@ -73,7 +100,7 @@ export function CloudChangesPanel({
         if (current === epoch.current) setBusy(false);
       }
     },
-    [workspaceId, sessionId],
+    [workspaceId, sessionId, readOnly],
   );
   useEffect(() => {
     void refresh();
@@ -82,9 +109,19 @@ export function CloudChangesPanel({
     };
   }, [refresh]);
   const lines = useMemo(
-    () => (review?.diff ? review.diff.split("\n") : []),
-    [review],
+    () => {
+      const diff = review?.diff ?? saved?.diff;
+      return diff ? diff.split("\n") : [];
+    },
+    [review, saved],
   );
+  const savedFiles = useMemo(
+    () => (saved ? filesInDiff(saved.diff).length : 0),
+    [saved],
+  );
+  const why = readOnly === "repository" ? NO_REPOSITORY_HINT : readOnly ? ARCHIVED_HINT : "The task's sandbox has ended";
+  // The task can't take a comment on what is only a record.
+  const commentable = !!sessionId && !saved;
   const virtual = useVirtualizer({
     count: lines.length,
     getScrollElement: () => scroll.current,
@@ -116,7 +153,7 @@ export function CloudChangesPanel({
       setBusy(false);
     }
   };
-  const operations: CloudWorkspaceOperation[] = canWrite
+  const operations: CloudWorkspaceOperation[] = canWrite && saved === undefined && !readOnly
     ? [
         "commit",
         "revert_file",
@@ -133,7 +170,9 @@ export function CloudChangesPanel({
             ? review.files.length +
               " changed files · " +
               review.revision.slice(0, 12)
-            : "Cloud changes"}
+            : saved
+              ? savedFiles + (savedFiles === 1 ? " changed file" : " changed files") + " · saved diff"
+              : "Cloud changes"}
         </span>
         <span className="flex-1" />
         <button
@@ -175,7 +214,23 @@ export function CloudChangesPanel({
           </p>
         </div>
       )}
-      {!review && (
+      {saved && (
+        <div role="note" className="border-b border-border bg-hover/50 px-3 py-2 text-xs">
+          <p>
+            Saved after {saved.afterLastTurn ? "the last turn" : "an earlier turn"}, {new Date(saved.savedAt).toLocaleString()}.
+            {!saved.afterLastTurn && " Later changes are not in it."}
+          </p>
+          <p className="mt-0.5 text-muted">
+            {why}, so its files can't be changed here.
+          </p>
+        </div>
+      )}
+      {saved === null && (
+        <p className="p-4 text-xs text-muted">
+          {why}, and Suneiro Cloud saved no diff of its changes. Pushed branches are on GitHub.
+        </p>
+      )}
+      {!review && saved === undefined && (
         <p className="p-4 text-xs text-muted">
           {busy
             ? "Loading a revision-bound review…"
@@ -199,7 +254,7 @@ export function CloudChangesPanel({
             <button
               key={row.key}
               type="button"
-              disabled={!sessionId}
+              disabled={!commentable}
               aria-label={"Comment on diff line " + (row.index + 1)}
               onClick={() => {
                 setCommentLine(row.index);
@@ -221,7 +276,7 @@ export function CloudChangesPanel({
                 {row.index + 1}
               </span>
               <span>{lines[row.index] || " "}</span>
-              {sessionId && (
+              {commentable && (
                 <MessageSquarePlus
                   size={11}
                   className="ml-3 shrink-0 opacity-0 group-hover:opacity-100"

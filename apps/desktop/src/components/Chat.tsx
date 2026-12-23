@@ -2,7 +2,7 @@ import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useStat
 import { useVirtualizer } from "@tanstack/react-virtual";
 import clsx from "clsx";
 import { ArrowDown, ArrowUp, Brain, Check, ChevronDown, ChevronRight, ChevronUp, ChevronsRight, Circle, CircleCheck, CircleDot, Clock, Copy, CornerDownLeft, History, Image as ImageIcon, ListChecks, Paperclip, RotateCw, Search, Pencil, ShieldQuestion, Square, X, Zap } from "lucide-react";
-import { actions, formatCost, formatTokens, totals, useStore, type PendingQuestion, type Permission, type Queued, type SlashCommand, toast } from "../lib/store";
+import { actions, formatCost, formatTokens, totals, readOnlyReason, useStore, type PendingQuestion, type Permission, type Queued, type SlashCommand, toast } from "../lib/store";
 import { ImageThumb } from "./ImageThumb";
 import { useShallow } from "zustand/react/shallow";
 import { QuestionCard } from "./QuestionCard";
@@ -19,6 +19,7 @@ import { isCloudWorkspace, CLOUD_IMAGE_REASON } from "../lib/cloud";
 import { CloudRecoveryNotice } from "./CloudRecoveryNotice";
 import { recoveryBlocksSend } from "../lib/cloudRecovery";
 import { AgentError } from "./AgentError";
+import { HistoryNotice, ReadOnlyNotice, SentDraftNote } from "./CloudChatNotices";
 import { CloudTaskFailure } from "./CloudTaskFailure";
 import { CloudAccessPendingNotice, PlanLimitNotice, PlanRequiredNotice } from "./Paywall";
 import { PlanGate } from "./WebBilling";
@@ -34,6 +35,7 @@ export function Chat({ sessionId, workspaceId }: { sessionId: string; workspaceI
   const loaded = useStore((s) => s.views[sessionId]?.loaded ?? false);
   const permissions = useStore((s) => s.views[sessionId]?.permissions) ?? EMPTY_PERMS;
   const questions = useStore((s) => s.views[sessionId]?.questions) ?? EMPTY_QUESTIONS;
+  const readOnly = useStore((s) => readOnlyReason(s, workspaceId));
   const scrollRef = useRef<HTMLDivElement>(null);
   const stick = useRef(true);
   const [atBottom, setAtBottom] = useState(true);
@@ -149,6 +151,7 @@ export function Chat({ sessionId, workspaceId }: { sessionId: string; workspaceI
         }}
         className="min-h-0 flex-1 overflow-x-hidden overflow-y-auto">
         {loaded && items.length === 0 && (sessionId === ROOT_ID ? <RootEmpty /> : <EmptyChat state={state} />)}
+        {IS_WEB && !loaded && items.length === 0 && <HistoryNotice sessionId={sessionId} />}
         <div className="relative mx-auto w-full max-w-3xl" style={{ height: virtualizer.getTotalSize() }}>
           {virtualizer.getVirtualItems().map((row) => (
             <div
@@ -171,7 +174,7 @@ export function Chat({ sessionId, workspaceId }: { sessionId: string; workspaceI
           </div>
         )}
       </div>
-      <div className="mx-auto w-full max-w-3xl px-5 pb-4">
+      {readOnly ? <div className="mx-auto w-full max-w-3xl px-5 pb-4"><ReadOnlyNotice sessionId={sessionId} workspaceId={workspaceId} reason={readOnly} /></div> : <div className="mx-auto w-full max-w-3xl px-5 pb-4">
         {questions[0] &&
           (questions[0].schema?.["x-suneiro-root"] ? (
             <RootRequestCard key={questions[0].requestId} question={questions[0]} request={questions[0].schema["x-suneiro-root"]} />
@@ -183,7 +186,7 @@ export function Chat({ sessionId, workspaceId }: { sessionId: string; workspaceI
         ))}
         {questions.length === 0 && permissions.length === 0 && <DelegationPanel key={sessionId} sessionId={sessionId} />}
         <Composer sessionId={sessionId} workspaceId={workspaceId} />
-      </div>
+      </div>}
     </div>
   );
 }
@@ -466,14 +469,16 @@ function QueuedMessage({ sessionId, index, item }: { sessionId: string; index: n
         )}
         {text}
       </span>
-      {(running || recoveryHeld) && (
+      {(running || recoveryHeld || item.returned) && (
         <button
           disabled={recoveryBlocked || cloud && running && canSteer !== true}
-          onClick={() => { if (recoveryHeld && !running) void actions.sendHeldCloudQueued(sessionId, index); else void actions.steerQueued(sessionId, index); }}
+          onClick={() => { if (recoveryHeld && !running) void actions.sendHeldCloudQueued(sessionId, index); else if (item.returned && !running) void actions.sendCloudQueued(sessionId, index); else void actions.steerQueued(sessionId, index); }}
           className="flex shrink-0 items-center gap-1 rounded px-1 py-0.5 text-[11px] text-faint hover:bg-hover hover:text-fg"
           title={
             recoveryHeld && !running
               ? "Explicitly send this held follow-up after verified resource recovery. No automatic queue replay."
+              : item.returned && !running
+              ? "Suneiro Cloud didn't confirm this message. Sending it again is safe: it is never sent twice."
               : cloud && canSteer !== true
               ? "Live steering is unavailable for this cloud task; this message waits for the turn to finish"
               : canSteer === true
@@ -483,7 +488,7 @@ function QueuedMessage({ sessionId, index, item }: { sessionId: string; index: n
                 : "Send now: may stop the current turn if live steering is unavailable"
           }
         >
-          <CornerDownLeft size={11} /> {recoveryHeld ? "Send explicitly" : "Send now"}
+          <CornerDownLeft size={11} /> {recoveryHeld ? "Send explicitly" : item.returned && !running ? "Send again" : "Send now"}
         </button>
       )}
       <button onClick={start} className="shrink-0 rounded p-0.5 text-faint hover:bg-hover hover:text-fg" title="Edit">
@@ -623,7 +628,7 @@ function Composer({ sessionId, workspaceId }: { sessionId: string; workspaceId: 
   const send = () => {
     const text = draft.trim();
     if (!canSend) return;
-    actions.setDraft(sessionId, "");
+    actions.takeDraft(sessionId);
     actions.setAttachments(sessionId, []);
     // While the agent works, follow-ups wait and go out when the turn ends.
     if (running) actions.queue(sessionId, text, images);
@@ -710,7 +715,7 @@ function Composer({ sessionId, workspaceId }: { sessionId: string; workspaceId: 
   // ↑/↓ in an empty (or recalled) composer walks through earlier prompts.
   const history = useRef<{ index: number; text: string } | null>(null);
   const recall = (dir: -1 | 1) => {
-    const sent = (useStore.getState().views[sessionId]?.transcript.items ?? []).flatMap((it) => (it.kind === "user" && !isAutomatic(it.text) ? [it.text] : []));
+    const sent = (useStore.getState().views[sessionId]?.transcript.items ?? []).flatMap((it) => (it.kind === "user" && !isAutomatic(it.text) ? [it] : []));
     const cur = history.current;
     if (cur && cur.text !== draft) history.current = null;
     if (!history.current && (draft || dir === 1)) return false;
@@ -721,13 +726,14 @@ function Composer({ sessionId, workspaceId }: { sessionId: string; workspaceId: 
       actions.setDraft(sessionId, "");
       return true;
     }
-    history.current = { index, text: sent[index] };
-    actions.setDraft(sessionId, sent[index]);
+    history.current = { index, text: sent[index].text };
+    actions.recallSent(sessionId, sent[index]);
     return true;
   };
 
   return (
     <>
+    {IS_WEB && <SentDraftNote sessionId={sessionId} />}
     {planNeeded && <PlanGate where={started ? "task" : "draft"} className="mb-2" />}
     <div
       onDragOver={(e) => { if (cloud && imageInput !== true && e.dataTransfer.types.includes("Files")) e.preventDefault(); }}
@@ -782,7 +788,7 @@ function Composer({ sessionId, workspaceId }: { sessionId: string; workspaceId: 
         value={draft}
         onPaste={onPaste}
         onChange={(e) => {
-          actions.setDraft(sessionId, e.target.value);
+          actions.setDraft(sessionId, e.target.value, /^history/.test((e.nativeEvent as InputEvent).inputType ?? ""));
           updateSuggestions(e.target.value, e.target.selectionStart);
         }}
         onBlur={() => setSuggest(null)}

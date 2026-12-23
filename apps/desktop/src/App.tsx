@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import clsx from "clsx";
 import { FolderPlus, Menu as MenuIcon } from "lucide-react";
-import { actions, startBadgeSync, toast, useStore } from "./lib/store";
+import { actions, inList, startBadgeSync, toast, useStore } from "./lib/store";
 import { CommandPalette } from "./components/CommandPalette";
 import { AddRepoMenu } from "./components/AddRepoMenu";
 import { PR_TAB } from "./components/PrView";
@@ -30,6 +30,7 @@ import { AccountPage } from "./components/WebAccountPage";
 import { BillingPage, PlanGate } from "./components/WebBilling";
 import { DeleteChatDialog } from "./components/DeleteChat";
 import { resumeBilling } from "./lib/web/billing";
+import { startChatSync } from "./lib/web/chatSync";
 import { useDeleteChat } from "./lib/web/deleteChat";
 import { resumeConsentReturn } from "./lib/web/consentReturn";
 
@@ -38,6 +39,9 @@ export async function pickRepo() {
       const path = await platform.pickDirectory({ title: "Choose a git repository" });
       if (typeof path === "string") await actions.addRepo(path);
 }
+
+/** Where a new workspace goes when none is open. */
+const firstRepo = (s: ReturnType<typeof useStore.getState>) => s.repos.find((r) => !r.unavailable)?.id;
 
 /** Handle a command from the native menu or a keyboard shortcut. */
 type Toggle = (open: boolean | ((o: boolean) => boolean)) => void;
@@ -63,14 +67,14 @@ function runCommand(id: string, setPalette: Toggle, setShortcuts?: Toggle) {
     case "shortcuts":
       return setShortcuts?.((o) => !o);
     case "new-workspace": {
-      const repoId = ws?.repoId ?? s.repos[0]?.id;
+      const repoId = ws?.repoId ?? firstRepo(s);
       if (repoId) void actions.createWorkspace(repoId);
       return;
     }
     case "import-conductor":
       return actions.openConductorImport();
     case "new-workspace-from": {
-      const repoId = ws?.repoId ?? s.repos[0]?.id;
+      const repoId = ws?.repoId ?? firstRepo(s);
       if (repoId) actions.openNewFrom(repoId);
       return;
     }
@@ -120,7 +124,9 @@ export function App() {
     // Native menu items (Settings…, New Chat, Close Chat, …).
     const unlisten = platform.onMenu((id) => runCommand(id, setPalette, setShortcuts));
     const unlistenUpdate = platform.onUpdate((update: UpdateStatus) => useStore.setState({ update }));
+    const stopSync = IS_WEB ? startChatSync() : undefined;
     return () => {
+      stopSync?.();
       unlisten();
       unlistenUpdate();
     };
@@ -148,14 +154,14 @@ export function App() {
         e.preventDefault();
         actions.openRoot();
       } else if (e.key >= "1" && e.key <= "9") {
-        const ws = s.workspaces[Number(e.key) - 1];
+        const ws = s.workspaces.filter(inList)[Number(e.key) - 1];
         if (ws) {
           e.preventDefault();
           actions.selectWorkspace(ws.id);
         }
       } else if (e.key === "n" && !e.shiftKey) {
         const ws = s.workspaces.find((w) => w.id === s.selectedWorkspace);
-        const repoId = ws?.repoId ?? s.repos[0]?.id;
+        const repoId = ws?.repoId ?? firstRepo(s);
         if (repoId) {
           e.preventDefault();
           void actions.createWorkspace(repoId);
@@ -235,7 +241,7 @@ export function App() {
       </div>
       {palette && <CommandPalette onClose={() => setPalette(false)} onShortcuts={() => setShortcuts(true)} />}
       {shortcuts && <Shortcuts onClose={() => setShortcuts(false)} />}
-      {newTaskRepo && (IS_WEB ? page !== "billing" && page !== "account" && <PrivateTaskDialog repoId={newTaskRepo} onClose={() => useStore.setState({ newTaskRepo: null, newTaskDraft: null })} /> : <NewTaskDialog repoId={newTaskRepo} onClose={() => useStore.setState({ newTaskRepo: null })} />)}
+      {newTaskRepo && (IS_WEB ? page !== "billing" && page !== "account" && <PrivateTaskDialog repoId={newTaskRepo} onClose={actions.closeNewTask} /> : <NewTaskDialog repoId={newTaskRepo} onClose={() => useStore.setState({ newTaskRepo: null })} />)}
       {IS_WEB && deleting && <DeleteChatDialog key={deleting.workspaceId} target={deleting} />}
       {newFromRepo && <NewWorkspaceDialog repoId={newFromRepo} onClose={() => actions.openNewFrom(null)} />}
       {conductorImport && <ConductorImportDialog onClose={() => actions.openConductorImport(false)} />}
