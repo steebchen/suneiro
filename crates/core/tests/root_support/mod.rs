@@ -165,6 +165,15 @@ impl Fixture {
     pub fn prompts(&self, chat: &str) -> Vec<String> {
         self.core.store.events(chat).unwrap().iter().filter(|e| e["type"] == "userMessage").map(|e| e["text"].as_str().unwrap().into()).collect()
     }
+    /// Messages sent to this chat, as the app announced them. `prompts` reads the stored
+    /// transcript, which follows a moment later.
+    pub fn sent(&self, chat: &str) -> Vec<String> {
+        let of = |e: &Event| match e {
+            Event::UserMessage { session_id, text, .. } if session_id == chat => Some(text.clone()),
+            _ => None,
+        };
+        self.log.lock().iter().filter_map(of).collect()
+    }
     /// The chat's title in quotes, as the user would name it in a command.
     pub fn name(&self, chat: &str) -> String {
         format!("\"{}\"", self.core.store.session(chat).unwrap().title)

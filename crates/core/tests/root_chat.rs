@@ -197,7 +197,8 @@ async fn start_message_and_stop_are_pending_until_the_click_too() {
         ["message_chat", {"chatId": idle, "text": "Add a test"}],
         ["stop_chat", {"chatId": busy}],
     ]);
-    let untouched = || f.chats() == before && f.prompts(&idle).len() == 1 && f.core.agents.is_running(&busy);
+    let untouched = || f.chats() == before && f.sent(&idle) == ["hello"] && f.core.agents.is_running(&busy);
+    let with_roots = ["hello".to_string(), format!("{FROM_ROOT}\n\nAdd a test")];
     for (round, decision) in ["deny", "allow"].into_iter().enumerate() {
         for call in f.root("What is going on?", calls.clone()).await {
             let held = result(&call);
@@ -209,6 +210,9 @@ async fn start_message_and_stop_are_pending_until_the_click_too() {
         assert_eq!(cards.len(), 3);
         for (card, _) in &cards {
             f.click(card, decision).await;
+        }
+        if decision == "allow" {
+            assert_eq!(f.sent(&idle), with_roots, "sent by the click, not some time after it");
         }
         wait("results for Root", || f.told().len() == 3 * (round + 1)).await;
         let told = f.told().split_off(3 * round);
@@ -222,7 +226,10 @@ async fn start_message_and_stop_are_pending_until_the_click_too() {
             let results: Vec<_> = told.iter().map(|t| t["result"].as_str().unwrap()).collect();
             assert_eq!(results, ["started", "message sent", "stopped"]);
             assert_eq!(f.chats(), before + 1);
-            assert!(f.prompts(&idle)[1].starts_with(FROM_ROOT));
+            // Stored on another thread, which can be later than Root's note.
+            wait("message in the transcript", || f.prompts(&idle).len() > 1).await;
+            assert_eq!(f.prompts(&idle), with_roots);
+            assert_eq!(f.sent(&idle), with_roots, "and only once");
             assert!(!f.core.agents.is_running(&busy));
         }
     }
