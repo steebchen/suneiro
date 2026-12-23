@@ -139,7 +139,9 @@ async fn stdio_mcp_discovery_and_missing_auth_fail_honestly() {
     let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
     input.write_all(b"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\"}\n").await.unwrap();
     let response: serde_json::Value = serde_json::from_str(&lines.next_line().await.unwrap().unwrap()).unwrap();
-    assert_eq!(response["result"]["tools"].as_array().unwrap().len(), 7);
+    let tools = response["result"]["tools"].as_array().unwrap();
+    assert_eq!(tools.len(), 8);
+    assert!(tools.iter().all(|tool| tool["name"].as_str().unwrap().starts_with("suneiro_")), "a chat is never offered Root's tools");
     input
         .write_all(b"{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{\"name\":\"suneiro_reports\",\"arguments\":{}}}\n")
         .await

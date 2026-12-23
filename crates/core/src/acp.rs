@@ -37,6 +37,22 @@ pub enum Incoming {
     },
 }
 
+/// An error the agent answered with, as opposed to a lost or slow process.
+#[derive(Debug)]
+pub struct AgentError {
+    message: String,
+    /// The agent's own category, such as `rate_limit`, when it reports one.
+    pub kind: Option<String>,
+}
+
+impl std::fmt::Display for AgentError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for AgentError {}
+
 type Pending = Mutex<HashMap<u64, oneshot::Sender<Result<Value>>>>;
 
 const CONTROL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
@@ -124,12 +140,19 @@ pub struct AcpConnection {
 }
 
 impl AcpConnection {
-    pub fn spawn(
+    pub fn spawn(program: &str, args: &[String], cwd: &Path) -> Result<(Arc<Self>, mpsc::UnboundedReceiver<Incoming>)> {
+        Self::spawn_as(program, args, cwd, &Default::default())
+    }
+
+    /// Start the agent with one of the user's accounts.
+    pub fn spawn_as(
         program: &str,
         args: &[String],
         cwd: &Path,
+        account: &crate::accounts::AccountEnv,
     ) -> Result<(Arc<Self>, mpsc::UnboundedReceiver<Incoming>)> {
         let mut cmd = tokio_command(program);
+        account.apply(&mut cmd);
         cmd.args(args)
             .current_dir(cwd)
             .stdin(Stdio::piped())
@@ -490,12 +513,12 @@ fn dispatch(msg: Value, pending: &Pending, tx: &mpsc::UnboundedSender<Incoming>)
                         .get("data")
                         .map(safe_error_details)
                         .filter(|data| data != &json!({}));
-                    Err(match details {
-                        Some(details) => {
-                            anyhow!("agent error {code}: {message}; details: {details}")
-                        }
-                        None => anyhow!("agent error {code}: {message}"),
-                    })
+                    let message = match details {
+                        Some(details) => format!("agent error {code}: {message}; details: {details}"),
+                        None => format!("agent error {code}: {message}"),
+                    };
+                    let kind = err.pointer("/data/errorKind").and_then(Value::as_str).map(str::to_string);
+                    Err(AgentError { message, kind }.into())
                 }
                 None => Ok(msg["result"].clone()),
             };

@@ -216,6 +216,9 @@ impl Core {
         text: String,
         images: Vec<String>,
     ) -> Result<()> {
+        if crate::root::is_root(session_id) {
+            return self.root_prompt(text, images).await;
+        }
         if self.is_cloud_session(session_id)? {
             self.ensure_cloud_session_unrestricted(session_id)?;
             self.cloud.prompt(session_id, text, images).await
@@ -230,6 +233,9 @@ impl Core {
         text: String,
         images: Vec<String>,
     ) -> Result<String> {
+        if crate::root::is_root(session_id) {
+            return self.root_steer(text, images).await;
+        }
         if self.is_cloud_session(session_id)? {
             self.ensure_cloud_session_unrestricted(session_id)?;
             self.cloud.steer(session_id, text, images).await.map(str::to_owned)
@@ -270,11 +276,14 @@ impl Core {
     }
 
     pub async fn answer_question(
-        &self,
+        self: &Arc<Self>,
         session_id: &str,
         request_id: &str,
         response: Value,
     ) -> Result<()> {
+        if crate::root::is_root(session_id) {
+            return self.root_decide(request_id, &response).await;
+        }
         if self.is_cloud_session(session_id)? {
             self.cloud.answer_question(session_id, request_id, response).await
         } else {
@@ -307,6 +316,12 @@ impl crate::Emitter {
                 log::error!("cloud supervision persistence: {error:#}");
                 None
             }).unwrap_or_default();
+        if let Some(event) = &observed {
+            crate::root::observe(&self.store, event);
+        }
+        if matches!(event, Event::CloudEvent { .. }) {
+            crate::root::observe(&self.store, &event);
+        }
         crate::mobile::observe(&self.store, &event);
         (self.sink)(event);
         for change in changes {

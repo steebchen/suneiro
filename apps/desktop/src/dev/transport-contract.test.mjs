@@ -48,6 +48,8 @@ test("the web cloud subset uses the desktop command names and argument shapes", 
   // (full SHAs, whether the list was cut short). The desktop lists refs with git instead.
   // And billing: the desktop has no hosted pages to come back from.
   const webOnly = new Set(["private_repository_refs", "cloud_billing_checkout", "cloud_billing_portal", "cloud_keep_drafts"]);
+  // Root's links carry cloud task ids, which the web app has to look up.
+  webOnly.add("find_task");
   for (const command of Object.keys(t.handlers)) {
     if (!webOnly.has(command)) assert.ok(desktop.has(command), `${command} is a Tauri command`);
     assert.ok(apiSource.includes(`"${command}"`), `${command} is called from api.ts`);
