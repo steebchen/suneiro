@@ -397,6 +397,8 @@ function QueuedMessage({ sessionId, index, item }: { sessionId: string; index: n
   const recoveryHeld = useStore((state) => state.views[sessionId]?.cloudRecoveryHold ?? false);
   const recoveryBlocked = useStore((state) => recoveryBlocksSend(state.views[sessionId] ?? {}));
   const cloud = useStore((s) => isCloudWorkspace(s.workspaces.find((w) => s.sessions[w.id]?.some((session) => session.id === sessionId))));
+  // One without a clear answer may still be sent again: it could have arrived while there was a plan.
+  const planNeeded = usePlanStore((s) => IS_WEB && s.required) && cloud && !item.returned;
   const [editing, setEditing] = useState(false);
   const [value, setValue] = useState(text);
   const ref = useRef<HTMLTextAreaElement>(null);
@@ -472,7 +474,7 @@ function QueuedMessage({ sessionId, index, item }: { sessionId: string; index: n
       </span>
       {(running || recoveryHeld || item.returned) && (
         <button
-          disabled={recoveryBlocked || cloud && running && canSteer !== true}
+          disabled={recoveryBlocked || planNeeded || cloud && running && canSteer !== true}
           onClick={() => { if (recoveryHeld && !running) void actions.sendHeldCloudQueued(sessionId, index); else if (item.returned && !running) void actions.sendCloudQueued(sessionId, index); else void actions.steerQueued(sessionId, index); }}
           className="flex shrink-0 items-center gap-1 rounded px-1 py-0.5 text-[11px] text-faint hover:bg-hover hover:text-fg"
           title={
@@ -622,12 +624,12 @@ function Composer({ sessionId, workspaceId }: { sessionId: string; workspaceId: 
   const images = useStore((s) => s.attachments[sessionId]) ?? EMPTY_IMAGES;
   const imageInput = useStore((s) => s.views[sessionId]?.capabilities?.images);
   const recoveryBlocked = useStore((state) => recoveryBlocksSend(state.views[sessionId] ?? {}));
-  // Web: a task can't start without a plan. The message stays here instead of being sent and refused.
+  // Web: without a plan neither a task starts nor a message goes to one that ran. It stays here instead of being sent and refused.
   const started = useStore((s) => !!s.views[sessionId]?.cloudConnection?.taskId || (s.views[sessionId]?.transcript.items.length ?? 0) > 0);
   const planNeeded = usePlanStore((s) => IS_WEB && s.required) && cloud;
   const mode = IS_WEB && cloud ? cloudMode(plan, config) : null;
   const closed = useStore((s) => IS_WEB && s.cloudTasksClosed) && cloud;
-  const canSend = !((planNeeded || closed) && !started) && !recoveryBlocked && (!cloud || imageInput === true || images.length === 0) && (!!draft.trim() || images.length > 0);
+  const canSend = !planNeeded && !(closed && !started) && !recoveryBlocked && (!cloud || imageInput === true || images.length === 0) && (!!draft.trim() || images.length > 0);
   const send = () => {
     const text = draft.trim();
     if (!canSend) return;
@@ -873,7 +875,7 @@ function Composer({ sessionId, workspaceId }: { sessionId: string; workspaceId: 
           <button
             onClick={send}
             disabled={!canSend}
-            title={started ? "Send (Enter)" : planNeeded ? "Starting a Cloud task needs an active plan" : closed ? TASKS_CLOSED : "Send (Enter)"}
+            title={planNeeded ? (started ? "New messages need an active Cloud plan" : "Starting a Cloud task needs an active plan") : closed && !started ? TASKS_CLOSED : "Send (Enter)"}
             className="rounded-md bg-accent p-1.5 text-accent-fg disabled:opacity-40"
           >
             <ArrowUp size={14} />
