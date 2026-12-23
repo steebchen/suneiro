@@ -1,4 +1,4 @@
-import { memo, useEffect, useRef, useState } from "react";
+import { memo, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import clsx from "clsx";
 import {
@@ -25,7 +25,8 @@ import {
 import { checkSummary, prAppearance } from "../lib/pr";
 import { useResizable } from "../lib/resize";
 import { ResizeHandle } from "./ResizeHandle";
-import { actions, canRename, formatCost, repositoryLost, useStore, workspaceActivity } from "../lib/store";
+import { RenameInput } from "./RenameInput";
+import { actions, canRename, formatCost, inList, repositoryLost, useStore, workspaceActivity } from "../lib/store";
 import { type PrStatus, type Repo, type Workspace } from "../lib/api";
 import { BrandMark } from "./BrandMark";
 import { AddRepoMenu } from "./AddRepoMenu";
@@ -208,7 +209,7 @@ function UpdateButton() {
 
 function HomeButton() {
   const active = useStore((s) => s.page === "home");
-  const count = useStore((s) => s.workspaces.length);
+  const count = useStore((s) => s.workspaces.filter(inList).length);
   return (
     <button
       data-navigates
@@ -267,7 +268,8 @@ function RepoGroup({
   onToggle: () => void;
   onPointerDown: (e: React.PointerEvent) => void;
 }) {
-  const workspaces = useStore((s) => s.workspaces);
+  const all = useStore((s) => s.workspaces);
+  const workspaces = useMemo(() => all.filter(inList), [all]);
   const list = workspaces.filter((w) => w.repoId === repo.id);
   return (
     <div data-repo-id={repo.id} className={clsx("relative pb-3", dragging && "opacity-50")}>
@@ -451,25 +453,6 @@ function PrBadge({ pr }: { pr: PrStatus }) {
       <Icon size={11} className={color} />
       <span className={color}>#{pr.number}</span>
     </span>
-  );
-}
-
-function RenameInput({ initial, onDone }: { initial: string; onDone: (value: string | null) => void }) {
-  const [value, setValue] = useState(initial);
-  return (
-    <input
-      autoFocus
-      value={value}
-      onFocus={(e) => e.target.select()}
-      onChange={(e) => setValue(e.target.value)}
-      onClick={(e) => e.stopPropagation()}
-      onBlur={() => onDone(value)}
-      onKeyDown={(e) => {
-        if (e.key === "Enter") onDone(value);
-        else if (e.key === "Escape") onDone(null);
-      }}
-      className="selectable min-w-0 flex-1 rounded border border-accent bg-bg px-1 text-[13px] outline-none"
-    />
   );
 }
 

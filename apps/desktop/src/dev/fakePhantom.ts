@@ -413,7 +413,14 @@ export function fakePhantom(options: { legacy?: boolean; /** Keeps the task ids 
       return json({ task: publicTask(task), commandId: uuid() });
     }
     if ((action === "archive" || action === "restore") && method === "POST") {
-      task.status = action === "archive" ? "archived" : "idle";
+      // service.ts `lifecycle`: neither during a turn; no restore once the sandbox was given back.
+      if (["queued", "provisioning", "running", "cancelling", "waiting_for_input"].includes(task.status)) return error(409, "turn_active", "Cancel and acknowledge the active turn first");
+      if (action === "restore" && task.sandboxDeleted) return error(409, "resume_unavailable", "Retained conversation unavailable");
+      if (action === "archive" && task.status !== "archived") {
+        task.archivedStatus = task.status;
+        task.status = "archived";
+      } else if (action === "restore" && task.status === "archived") task.status = task.archivedStatus ?? "idle";
+      push(task, "status", { status: task.status });
       return json({ task: publicTask(task), commandId: uuid() });
     }
     if (action === "config" && method === "PATCH") return json({ task: publicTask(task), commandId: uuid() });
@@ -481,14 +488,16 @@ export function fakePhantom(options: { legacy?: boolean; /** Keeps the task ids 
     push(task, "status", { status: "expired", purged: true });
   };
 
-  /** sandbox-release.ts: the task's execution time is over. Its chat and what was saved stay. */
+  /** sandbox-release.ts: the task's execution time is over. Its chat and what was saved stay, and an archived one stays archived. */
   const endSandbox = (taskId: string) => {
     const task = tasks.get(taskId)!;
-    task.status = "interrupted";
     task.availabilityReason = "execution_allocation_expired";
-    push(task, "error", { code: "resume_unavailable", message: "Execution allocation expired" });
+    if (task.status !== "archived") {
+      task.status = "interrupted";
+      push(task, "error", { code: "resume_unavailable", message: "Execution allocation expired" });
+    }
     task.sandboxDeleted = true;
-    push(task, "status", { status: "interrupted", reason: "sandbox_released" });
+    push(task, "status", { status: task.status, reason: "sandbox_released" });
   };
 
   /** Puts a question (or permission) in front of the user, as the runner would. */

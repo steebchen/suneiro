@@ -54,6 +54,8 @@ test("the web cloud subset uses the desktop command names and argument shapes", 
   webOnly.add("delete_cloud_chat").add("discard_attachments");
   // The desktop keeps showing the review it has; the web reads the diff the cloud saved.
   webOnly.add("cloud_saved_changes");
+  // A sent message that was back in the composer is read again instead of being kept in the browser.
+  webOnly.add("cloud_sent_message");
   for (const command of Object.keys(t.handlers)) {
     if (!webOnly.has(command)) assert.ok(desktop.has(command), `${command} is a Tauri command`);
     assert.ok(apiSource.includes(`"${command}"`), `${command} is called from api.ts`);
@@ -165,6 +167,8 @@ test("existing tasks are listed; answers carry the pending request version", asy
     ]);
     await assert.rejects(t2.invoke("answer_question", { sessionId: session.id, requestId: "q/1", response: { action: "cancel" } }), /no longer pending/);
     await t2.invoke("cancel_prompt", { sessionId: session.id });
+    // The runner acknowledged it; nothing is archived during a turn.
+    env.phantom.tasks.get(taskId).status = "idle";
     await t2.invoke("archive_workspace", { workspaceId: ws.id });
     assert.deepEqual(await t2.invoke("list_workspaces"), []);
     assert.equal((await t2.invoke("list_all_workspaces"))[0].status, "archived");

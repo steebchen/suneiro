@@ -1,9 +1,11 @@
 import { create } from "zustand";
 import { api } from "../api";
-import { onForgetChat } from "../forgetChat";
+import { onForgetChat, onSent } from "../forgetChat";
 import { type CurrentPlan, type PlanId, usePlanStore } from "../plans";
 import { type Retention, withChatsKept } from "../retention";
-import { actions, useStore } from "../store";
+import { ROOT_ID } from "../root";
+import { NEW_TASK, storable, type StoredSentDraft } from "../sentDraft";
+import { actions, idAfterReload, useStore } from "../store";
 import { consentPending } from "./consentReturn";
 import { LEAVE_KEY } from "./keys";
 
@@ -25,9 +27,10 @@ type Leave = {
   /** The plan before leaving, to notice a change. */
   before: string;
   workspaceId: string | null;
+  /** The user's own words only. Of a message sent before, `sent` has the place it is read from again (also `NEW_TASK`). */
   drafts: Record<string, string>;
+  sent?: Record<string, StoredSentDraft>;
   newTaskRepo: string | null;
-  newTaskDraft: string | null;
 };
 
 const RESULT_KEY = "suneiro.web.billingResult";
@@ -128,24 +131,37 @@ function read(): Leave | null {
 
 function snapshot(page: HostedPage | null, before: string): Leave {
   const s = useStore.getState();
+  const kept = storable({ ...s.drafts, ...(s.newTaskDraft ? { [NEW_TASK]: s.newTaskDraft } : {}) }, s.sentDrafts);
+  const reloaded = <T>(all: Record<string, T>) => Object.fromEntries(Object.entries(all).map(([id, value]) => [idAfterReload(s, id), value]));
+  const workspace = s.selectedWorkspace;
   return {
     subject: s.cloudAccount?.subject ?? null,
     at: Date.now(),
     page,
     before,
-    workspaceId: s.selectedWorkspace,
-    drafts: Object.fromEntries(Object.entries(s.drafts).filter(([, text]) => text.trim())),
+    workspaceId: workspace && idAfterReload(s, s.selectedSession[workspace], workspace),
+    drafts: reloaded(kept.drafts),
+    sent: reloaded(kept.sent),
     newTaskRepo: s.newTaskRepo,
-    newTaskDraft: s.newTaskDraft,
   };
 }
 
 onForgetChat(({ workspaceId, sessionIds }) => {
   const saved = read();
   if (!saved) return;
-  const drafts = Object.fromEntries(Object.entries(saved.drafts).filter(([id]) => !sessionIds.includes(id)));
-  sessionStorage.setItem(LEAVE_KEY, JSON.stringify({ ...saved, drafts, workspaceId: saved.workspaceId === workspaceId ? null : saved.workspaceId }));
+  sessionStorage.setItem(LEAVE_KEY, JSON.stringify({ ...without(saved, sessionIds), workspaceId: [workspaceId, ...sessionIds].includes(saved.workspaceId ?? "") ? null : saved.workspaceId }));
 });
+
+// A draft kept until the plan is there was sent before that.
+onSent((sessionId) => {
+  const saved = read();
+  if (saved) sessionStorage.setItem(LEAVE_KEY, JSON.stringify(without(saved, [sessionId])));
+});
+
+function without(saved: Leave, sessionIds: string[]): Leave {
+  const rest = <T,>(kept: Record<string, T>) => Object.fromEntries(Object.entries(kept).filter(([id]) => !sessionIds.includes(id)));
+  return { ...saved, drafts: rest(saved.drafts), sent: rest(saved.sent ?? {}) };
+}
 
 async function keep(next: Leave) {
   await api.cloudKeepDrafts(true);
@@ -168,7 +184,7 @@ async function leave(page: HostedPage, target: () => Promise<string>) {
     const url = await target();
     const next = snapshot(page, planKey());
     await keep(next).catch(() => {
-      if (Object.keys(next.drafts).length) throw { code: "draft_not_kept" };
+      if (Object.keys({ ...next.drafts, ...next.sent }).length) throw { code: "draft_not_kept" };
     });
     browser.assign(url);
     // Normally this page is gone by then.
@@ -201,9 +217,15 @@ export function noteReturn(url: URL): boolean {
 
 function restore(saved: Leave) {
   const s = useStore.getState();
-  for (const [sessionId, text] of Object.entries(saved.drafts)) if (s.views[sessionId] && !s.drafts[sessionId]) actions.setDraft(sessionId, text);
+  // Root's chat comes with the account, a moment later.
+  const open = (sessionId: string) => (!!s.views[sessionId] || sessionId === ROOT_ID) && !s.drafts[sessionId];
+  for (const [sessionId, text] of Object.entries(saved.drafts)) if (open(sessionId)) actions.setDraft(sessionId, text);
+  for (const [sessionId, sent] of Object.entries(saved.sent ?? {})) if (open(sessionId)) void actions.bringBackSent(sessionId, sent);
   if (saved.workspaceId && s.workspaces.some((w) => w.id === saved.workspaceId)) actions.selectWorkspace(saved.workspaceId);
-  if (saved.newTaskRepo && s.repos.some((r) => r.id === saved.newTaskRepo)) useStore.setState({ newTaskRepo: saved.newTaskRepo, newTaskDraft: saved.newTaskDraft });
+  if (saved.newTaskRepo && s.repos.some((r) => r.id === saved.newTaskRepo)) {
+    useStore.setState({ newTaskRepo: saved.newTaskRepo });
+    if (saved.sent?.[NEW_TASK]) void actions.bringBackSent(NEW_TASK, saved.sent[NEW_TASK]);
+  }
 }
 
 /** On start: continues after a hosted page (or a reload meanwhile). */

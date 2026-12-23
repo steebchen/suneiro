@@ -48,7 +48,7 @@ browser shows the same.
 
 | In the browser | Kept where | What it is |
 | --- | --- | --- |
-| `suneiro.web.drafts`, `suneiro.web.leave`, `suneiro.web.consentReturn` | sessionStorage, only while the user is on GitHub or a hosted page | Text and start point of chats that were **not sent** yet |
+| `suneiro.web.drafts`, `suneiro.web.leave`, `suneiro.web.consentReturn` | sessionStorage, only while the user is on GitHub or a hosted page | Text and start point of chats that were **not sent** yet; of a sent message that is back in the composer only its task and event ID (below) |
 | Draft text, attached images, queued follow-ups (`lib/store.ts`) | memory | **Not sent** yet; dropped on sign-out |
 | Unread marks, open chat, selected tab | memory | View |
 | Theme, panel widths, collapsed groups and chats (by id), dismissed desktop hint, last task location | localStorage | View |
@@ -80,8 +80,20 @@ browser shows the same.
   write is answered 404 the repository list is read again to tell this case from a deleted chat.
 - **A Phantom without this** (before steebchen/phantom#38): order by creation, the title from the
   first message once a chat was opened (*Cloud · 1234abcd* before), no rename, no saved diff.
-- An archived chat has to be restored before it can be opened, here as on the desktop. When its
-  sandbox is gone or its repository is lost Phantom refuses that, and the app can't show it.
+- **Archived chats** open from Home (and from Root's links) as they are: read from the API, with
+  `ReadOnlyNotice` instead of the composer and the saved diff in Changes. They are not in the sidebar.
+  *Restore* is offered only where Phantom still allows it. It refuses once the sandbox was given
+  back, and does not publish that, so `restorableUntil` (`phantomTransport.ts`) reads it from
+  `archivedStatus`, `availabilityReason`, `executionExpiresAt` and `retentionUntil`; a 409
+  `resume_unavailable` counts too, and the chat then says so. The repository must be connected, as
+  for renaming and deleting. The desktop still has to restore a chat to open it.
+- **Rename** is in the chat's menu (*Chat options*, in the header and in Home) and in the sidebar's
+  right-click menu.
+- **A sent message that is back in the composer** (*Start a new task with this message*, ↑, or a
+  refused second send) is never written to the browser, edited or not (`lib/sentDraft.ts`). While the
+  user is on GitHub or a hosted page only its task and event ID are kept; afterwards the message is
+  read again. Changes to it are lost, and a message that is gone leaves the composer empty; a line
+  above the composer says so. What the user wrote is kept until it is sent.
 
 ### Same as the desktop's cloud features
 
@@ -438,7 +450,10 @@ Each deploy is a fast-forward of the Ploy repository's `main` from the new
   archived chats and drafts, and the desktop without any of it.
 - `src/dev/web-cloud-chats.test.mjs`: the list over several pages while it changes, titles and
   renames, changes from other devices, unreadable histories, the saved diff, chats without
-  their repository, a Phantom before all that, and what the browser stores.
+  their repository, archived chats, a Phantom before all that, and what the browser stores.
+- `src/dev/web-sent-drafts.test.mjs`: a sent message in a composer while the user is on GitHub, a
+  billing or an account page: what is stored, what comes back, edits, gone messages, another
+  account, sign-out.
 - `src/dev/web-two-browsers.test.mjs`: one account in two browsers (a process each, over HTTP).
 - `src/dev/web-render.test.mjs`: loads the app through Vite in `web` mode,
   backs it with the fake Phantom and renders the sign-in screen, the cloud-only

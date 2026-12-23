@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import clsx from "clsx";
 import { FolderPlus, Menu as MenuIcon } from "lucide-react";
-import { actions, startBadgeSync, toast, useStore } from "./lib/store";
+import { actions, inList, startBadgeSync, toast, useStore } from "./lib/store";
 import { CommandPalette } from "./components/CommandPalette";
 import { AddRepoMenu } from "./components/AddRepoMenu";
 import { PR_TAB } from "./components/PrView";
@@ -154,7 +154,7 @@ export function App() {
         e.preventDefault();
         actions.openRoot();
       } else if (e.key >= "1" && e.key <= "9") {
-        const ws = s.workspaces[Number(e.key) - 1];
+        const ws = s.workspaces.filter(inList)[Number(e.key) - 1];
         if (ws) {
           e.preventDefault();
           actions.selectWorkspace(ws.id);
@@ -241,7 +241,7 @@ export function App() {
       </div>
       {palette && <CommandPalette onClose={() => setPalette(false)} onShortcuts={() => setShortcuts(true)} />}
       {shortcuts && <Shortcuts onClose={() => setShortcuts(false)} />}
-      {newTaskRepo && (IS_WEB ? page !== "billing" && page !== "account" && <PrivateTaskDialog repoId={newTaskRepo} onClose={() => useStore.setState({ newTaskRepo: null, newTaskDraft: null })} /> : <NewTaskDialog repoId={newTaskRepo} onClose={() => useStore.setState({ newTaskRepo: null })} />)}
+      {newTaskRepo && (IS_WEB ? page !== "billing" && page !== "account" && <PrivateTaskDialog repoId={newTaskRepo} onClose={actions.closeNewTask} /> : <NewTaskDialog repoId={newTaskRepo} onClose={() => useStore.setState({ newTaskRepo: null })} />)}
       {IS_WEB && deleting && <DeleteChatDialog key={deleting.workspaceId} target={deleting} />}
       {newFromRepo && <NewWorkspaceDialog repoId={newFromRepo} onClose={() => actions.openNewFrom(null)} />}
       {conductorImport && <ConductorImportDialog onClose={() => actions.openConductorImport(false)} />}

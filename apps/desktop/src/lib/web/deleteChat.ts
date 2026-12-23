@@ -1,7 +1,7 @@
 import { create } from "zustand";
 import { onForgetChat } from "../forgetChat";
 import { NO_REPOSITORY } from "../cloud";
-import { repositoryLost, useStore } from "../store";
+import { inList, repositoryLost, useStore } from "../store";
 
 /**
  * Web: deleting a Cloud chat (`DELETE /v1/tasks/{id}`). Phantom deletes its messages, images,
@@ -30,6 +30,7 @@ export function deleteBlocked(s: ReturnType<typeof useStore.getState>, workspace
   const workspace = s.workspaces.find((w) => w.id === workspaceId);
   if (!workspace) return null;
   if (repositoryLost(s, workspace.repoId)) return NO_REPOSITORY;
+  if (!inList(workspace)) return null;
   const busy = (s.sessions[workspaceId] ?? []).some(({ id }) => {
     const view = s.views[id];
     return !!view && (view.state === "running" || view.state === "connecting");

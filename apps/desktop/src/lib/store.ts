@@ -5,7 +5,7 @@ import { handleAccountEvents, loadAccounts } from "./accounts";
 import { handleSupervisionEvents, loadInbox } from "./supervision";
 import { notifyOnce } from "./notifications";
 import type { CloudAccount, TaskLocation } from "./api";
-import { isCloudWorkspace, cloudCatalogs, mergeCloudHistory, cloudFeatures, CLOUD_IMAGE_REASON, cloudScopes, byActivity, NO_REPOSITORY } from "./cloud";
+import { isCloudWorkspace, cloudCatalogs, mergeCloudHistory, cloudFeatures, CLOUD_IMAGE_REASON, cloudScopes, byActivity, NO_REPOSITORY, ARCHIVED_NOTE, type ReadOnly } from "./cloud";
 import { noRepositoryPolicy, repositoryPolicy, RepositoryPolicy } from "./repositoryConsent";
 import { acknowledgeRecoverySend, foldRecoveryMetadata, parseRecoveryMetadata, parseRecoveryPreview, recoveryBlocksSend, recoveryIdentityMatches, recoveryPausesQueue, recoveryResourcesMatch, RecoveryConfirmation, RecoveryIdentity, RecoveryMetadata } from "./cloudRecovery";
 import { IS_WEB, platform } from "./platform";
@@ -14,6 +14,7 @@ import { type Retention, chatRetention } from "./retention";
 import { useRepoAccess } from "./taskLocation";
 import { ROOT_ID } from "./root";
 import { forgetCaches } from "./forgetChat";
+import { afterEdit, NEW_TASK, type SentDraft, type SentRef, type StoredSentDraft } from "./sentDraft";
 
 let cloudCatalogGeneration = 0;
 
@@ -40,6 +41,19 @@ const inOrder = (workspaces: Workspace[]) => (IS_WEB ? [...workspaces].sort(byAc
 /** Web: the account no longer has this repository, so its chats can only be read. */
 export const repositoryLost = (s: Pick<State, "repos">, repoId: string | undefined) => IS_WEB && s.repos.some((r) => r.id === repoId && r.unavailable === true);
 const chatRepositoryLost = (s: Pick<State, "repos" | "workspaces">, workspaceId: string) => repositoryLost(s, s.workspaces.find((w) => w.id === workspaceId)?.repoId);
+
+/** Web: how a reload knows this chat, or its workspace (`id`). A task started in this tab has its cloud ID then. */
+export const idAfterReload = (s: Pick<State, "views">, sessionId: string, id = sessionId) => (sessionId === ROOT_ID ? id : (s.views[sessionId]?.cloudConnection?.taskId ?? id));
+
+/** A chat of the list. An archived one the user opened to read (web, `openArchived`) is only in the store. */
+export const inList = (workspace: Workspace) => workspace.status !== "archived";
+const firstListed = (workspaces: Workspace[]) => workspaces.find(inList)?.id ?? null;
+
+/** Web: why this chat can only be read, or null. */
+export function readOnlyReason(s: Pick<State, "repos" | "workspaces">, workspaceId: string): ReadOnly | null {
+  const workspace = IS_WEB ? s.workspaces.find((w) => w.id === workspaceId) : undefined;
+  return !workspace ? null : repositoryLost(s, workspace.repoId) ? "repository" : inList(workspace) ? null : "archived";
+}
 
 /** Cloud titles are the cloud's: without its rename there is nothing to change (web). */
 export const canRename = (s: Pick<State, "cloudFeatures">, workspace: Workspace) => !IS_WEB || !isCloudWorkspace(workspace) || s.cloudFeatures.rename === true;
@@ -143,6 +157,8 @@ type State = {
   newFromRepo: string | null;
   /** unsent composer text per session */
   drafts: Record<string, string>;
+  /** Web: which of them came from a message already sent (lib/sentDraft.ts), also `newTaskDraft` */
+  sentDrafts: Record<string, SentDraft>;
   /** images attached in the composer (stored attachment paths) per session */
   attachments: Record<string, string[]>;
   settings: Settings | null;
@@ -193,6 +209,7 @@ export const useStore = create<State>(() => ({
   toast: null,
   newFromRepo: null,
   drafts: {},
+  sentDrafts: {},
   attachments: {},
   settings: null,
   agentStatus: null,
@@ -398,10 +415,15 @@ function handleEvents(events: CoreEvent[]) {
         // Cleared by Root or on another device.
         const { workspaces, selectedWorkspace } = get();
         const left = workspaces.filter((w) => w.id !== e.workspaceId);
-        set({ workspaces: left, selectedWorkspace: selectedWorkspace === e.workspaceId ? (left[0]?.id ?? null) : selectedWorkspace });
+        set({ workspaces: left, selectedWorkspace: selectedWorkspace === e.workspaceId ? firstListed(left) : selectedWorkspace });
       } else if (e.status !== "dirty") {
         set({ workspaces: get().workspaces.map((w) => (w.id === e.workspaceId ? { ...w, status: e.status } : w)) });
       }
+      continue;
+    }
+    if (e.type === "workspaceRestorable") {
+      if (get().workspaces.some((w) => w.id === e.workspaceId && w.restorable !== e.restorable))
+        set({ workspaces: get().workspaces.map((w) => (w.id === e.workspaceId ? { ...w, restorable: e.restorable } : w)) });
       continue;
     }
     if (e.type === "workspaceDeleted") {
@@ -431,8 +453,9 @@ function handleEvents(events: CoreEvent[]) {
       const open = cur.selectedWorkspace === id;
       set({
         workspaces: left,
-        ...(open ? { selectedWorkspace: left[0]?.id ?? null, ...(cur.page === "workspace" ? { page: "home" as const } : {}) } : {}),
+        ...(open ? { selectedWorkspace: firstListed(left), ...(cur.page === "workspace" ? { page: "home" as const } : {}) } : {}),
         drafts: without(cur.drafts, chats),
+        sentDrafts: without(cur.sentDrafts, chats),
         attachments: without(cur.attachments, chats),
         delegationRevision: without(cur.delegationRevision, chats),
         diffStats: without(cur.diffStats, [id]),
@@ -576,8 +599,46 @@ function isVisible(sessionId: string) {
 }
 
 export const actions = {
-  setDraft(sessionId: string, text: string) {
+  setDraft(sessionId: string, text: string, undo = false) {
     set({ drafts: { ...get().drafts, [sessionId]: text } });
+    markSent(sessionId, afterEdit(get().sentDrafts[sessionId], text, undo));
+  },
+
+  /** A message of this chat, already sent, back in the composer. */
+  recallSent(sessionId: string, message: { text: string; seq?: number }) {
+    set({ drafts: { ...get().drafts, [sessionId]: message.text } });
+    markSent(sessionId, IS_WEB && message.text.trim() ? { ...sentRef(sessionId, message.seq), text: message.text, state: "draft" } : undefined);
+  },
+
+  /** The composer's text goes out. `send` puts it back if it is refused. */
+  takeDraft(sessionId: string) {
+    const sent = get().sentDrafts[sessionId];
+    set({ drafts: { ...get().drafts, [sessionId]: "" } });
+    if (sent?.state !== "reading") markSent(sessionId, sent?.state === "draft" ? { ...sent, state: "sending" } : undefined);
+  },
+
+  /** Web, back from GitHub or a hosted page: reads the sent message that was in a composer again, for which only its place was kept. */
+  async bringBackSent(key: string, { taskId, seq, edited }: StoredSentDraft) {
+    if (get().sentDrafts[key]) return;
+    const reading: SentDraft = { taskId, seq, text: null, state: "reading", editsLost: edited };
+    markSent(key, reading);
+    const text = await api.cloudSentMessage(taskId, seq).catch(() => undefined);
+    // The new task may have got its chat meanwhile. Gone with a deleted chat or the account.
+    const now = Object.keys(get().sentDrafts).find((k) => get().sentDrafts[k] === reading);
+    if (!now) return;
+    if (!text?.trim()) return markSent(now, { ...reading, state: text === undefined ? "unavailable" : "gone" });
+    if (now === NEW_TASK) set({ newTaskDraft: text });
+    else {
+      const typed = get().drafts[now] ?? "";
+      set({ drafts: { ...get().drafts, [now]: typed.trim() ? `${text}\n\n${typed}` : text } });
+    }
+    markSent(now, { ...reading, text, state: "draft" });
+  },
+
+  /** The start of a new task was left without one. */
+  closeNewTask() {
+    set({ newTaskRepo: null, newTaskDraft: null });
+    markSent(NEW_TASK, undefined);
   },
 
   appendDraft(sessionId: string, text: string) {
@@ -759,8 +820,9 @@ export const actions = {
       if (found === undefined) return;
       if (found) ({ workspaceId, sessionId } = found);
     }
-    if (!get().workspaces.some((w) => w.id === workspaceId)) {
-      toast(IS_WEB ? "This chat was archived or deleted. Archived chats are in Home." : "This chat is archived. Restore it from Home to open it.", "info");
+    const known = get().workspaces.some((w) => w.id === workspaceId);
+    if (!known && !(IS_WEB && (await actions.openArchived(workspaceId)))) {
+      toast(IS_WEB ? "This chat was deleted." : "This chat is archived. Restore it from Home to open it.", "info");
       return;
     }
     actions.selectWorkspace(workspaceId);
@@ -915,10 +977,12 @@ export const actions = {
     const ws = s.workspaces.find((w) => s.sessions[w.id]?.some((x) => x.id === sessionId));
     if (!ws) return;
     const last = [...(s.views[sessionId]?.transcript.items ?? [])].reverse().find((it) => it.kind === "user");
-    set({ newTaskDraft: last?.kind === "user" ? last.text : null });
+    const text = last?.kind === "user" ? last.text : "";
+    set({ newTaskDraft: text || null });
+    markSent(NEW_TASK, last?.kind === "user" && text.trim() ? { ...sentRef(sessionId, last.seq), text, state: "draft" } : undefined);
     await actions.createWorkspace(ws.repoId);
     // A private repository asks for its start point first and keeps the draft until then.
-    if (!get().newTaskRepo) set({ newTaskDraft: null });
+    if (!get().newTaskRepo) actions.closeNewTask();
   },
 
   /** Show a new workspace and open its first chat. */
@@ -932,7 +996,10 @@ export const actions = {
       for (const session of list) views[session.id] ??= newView(false);
       set({ sessions: { ...s.sessions, [ws.id]: list }, views });
       const draft = get().newTaskDraft;
+      const sent = get().sentDrafts[NEW_TASK];
       if (draft !== null) set({ newTaskDraft: null });
+      markSent(NEW_TASK, undefined);
+      if (list[0]) markSent(list[0].id, sent);
       if (list[0] && draft) actions.setDraft(list[0].id, draft);
       if (list[0]) { actions.selectSession(ws.id, list[0].id); void actions.reconnectCloud(list[0].id); }
       return;
@@ -965,7 +1032,7 @@ export const actions = {
     const workspaces = before.workspaces.filter((w) => w.id !== workspaceId);
     set({
       workspaces,
-      selectedWorkspace: before.selectedWorkspace === workspaceId ? (workspaces[0]?.id ?? null) : before.selectedWorkspace,
+      selectedWorkspace: before.selectedWorkspace === workspaceId ? firstListed(workspaces) : before.selectedWorkspace,
     });
     const ok = await guard(api.archiveWorkspace(workspaceId).then(() => true));
     if (!ok && ws) {
@@ -1036,19 +1103,23 @@ export const actions = {
   },
 
   async restoreWorkspace(workspaceId: string) {
-    const ws = await guard(api.restoreWorkspace(workspaceId));
-    if (!ws) return;
-    const sessions = (await guard(api.listSessions(ws.id))) ?? [];
-    const s = get();
-    const views = { ...s.views };
-    for (const x of sessions) views[x.id] ??= newView(false);
-    set({
-      workspaces: inOrder([ws, ...s.workspaces.filter((w) => w.id !== ws.id)]),
-      sessions: { ...s.sessions, [ws.id]: sessions },
-      views,
-      selectedSession: sessions.length ? { ...s.selectedSession, [ws.id]: sessions[sessions.length - 1].id } : s.selectedSession,
-    });
+    const ws = await guard(api.restoreWorkspace(workspaceId).catch((e) => {
+      // Suneiro Cloud no longer restores it, or the repository is gone: the chat stays readable.
+      if (!IS_WEB || !["resume_unavailable", "repository_unavailable"].includes(e?.code)) throw e;
+      toast(e.message, "info");
+      return undefined;
+    }));
+    if (ws) await showWorkspace(ws);
     return ws;
+  },
+
+  /** Web: opens an archived chat to read it. False when there is no such chat (any more). */
+  async openArchived(workspaceId: string) {
+    const ws = (await guard(api.listAllWorkspaces()))?.find((w) => w.id === workspaceId);
+    if (!ws) return false;
+    await showWorkspace(ws);
+    actions.selectWorkspace(ws.id);
+    return true;
   },
 
   async markUnread(workspaceId: string, unread = true) {
@@ -1067,6 +1138,8 @@ export const actions = {
   },
 
   selectWorkspace(workspaceId: string) {
+    // A tab of a related chat that is archived.
+    if (IS_WEB && !get().workspaces.some((w) => w.id === workspaceId)) return void actions.openArchived(workspaceId);
     set({ selectedWorkspace: workspaceId, page: "workspace" });
     if (get().workspaces.find((w) => w.id === workspaceId)?.unread) void actions.markUnread(workspaceId, false);
     const sid = get().selectedSession[workspaceId];
@@ -1106,7 +1179,8 @@ export const actions = {
     if (!relative) return;
     const target = workspaceId ?? relative.workspaceId;
     if (isCloudWorkspace(s.workspaces.find((w) => w.id === target))) {
-      if (chatRepositoryLost(s, target)) { toast(NO_REPOSITORY, "info"); return; }
+      const readOnly = readOnlyReason(s, target);
+      if (readOnly) { toast(readOnly === "repository" ? NO_REPOSITORY : ARCHIVED_NOTE, "info"); return; }
       if (!s.cloudFeatures.relatedTasks) { toast("Isolated related cloud tasks are not advertised by this service.", "info"); return; }
       const workspace = await guard(api.createRelatedCloudWorkspace(sessionId, kind));
       if (workspace) await actions.workspaceCreated(workspace);
@@ -1173,6 +1247,8 @@ export const actions = {
   queue(sessionId: string, text: string, images: string[] = []) {
     const v = get().views[sessionId];
     if (v) set({ views: { ...get().views, [sessionId]: { ...v, queued: [...v.queued, { text, images }] } } });
+    // It stays in the queue until it is sent, never again in the composer.
+    if (get().sentDrafts[sessionId]?.state === "sending") markSent(sessionId, undefined);
   },
 
   unqueue(sessionId: string, index: number) {
@@ -1276,11 +1352,14 @@ export const actions = {
       if (get().views[sessionId]?.cloudConnection?.connected === false) throw new Error("Reconnect the cloud task before sending a message.");
       if (recoveryHeld && before) set({ views: { ...get().views, [sessionId]: { ...get().views[sessionId], ...acknowledgeRecoverySend(before) } } });
       await api.sendPrompt(sessionId, text, images);
+      if (get().sentDrafts[sessionId]?.state === "sending") markSent(sessionId, undefined);
     } catch (e) {
       const current = get().views[sessionId];
       if (recoveryHeld && current) set({ views: { ...get().views, [sessionId]: { ...current, cloudRecoveryHold: true } } });
       const draft = get().drafts[sessionId] ?? "";
       actions.setDraft(sessionId, draft ? `${text}\n\n${draft}` : text);
+      const sent = get().sentDrafts[sessionId];
+      if (sent?.state === "sending") markSent(sessionId, { ...sent, state: "draft" });
       actions.setAttachments(sessionId, [...new Set([...images, ...(get().attachments[sessionId] ?? [])])]);
       reportUnsent(e);
     }
@@ -1422,6 +1501,28 @@ const NO_REPOSITORY_START = "Your account no longer has access to this repositor
 function keepOrder(known: Repo[], repos: Repo[]): Repo[] {
   const at = (r: Repo) => { const i = known.findIndex((k) => k.id === r.id); return i < 0 ? known.length : i; };
   return [...repos].sort((a, b) => at(a) - at(b));
+}
+
+/** Where a message of this chat is stored. Without its event it can't be read again, and is still not the browser's to keep. */
+const sentRef = (sessionId: string, seq = 0): SentRef => ({ taskId: sessionId === ROOT_ID ? ROOT_ID : (get().views[sessionId]?.cloudConnection?.taskId ?? ""), seq });
+
+function markSent(key: string, sent: SentDraft | undefined) {
+  const { sentDrafts } = get();
+  if (sentDrafts[key] !== sent) set({ sentDrafts: sent ? { ...sentDrafts, [key]: sent } : without(sentDrafts, [key]) });
+}
+
+/** Puts a workspace that was not in the list, and its chats, into the store. */
+async function showWorkspace(ws: Workspace) {
+  const sessions = (await guard(api.listSessions(ws.id))) ?? [];
+  const s = get();
+  const views = { ...s.views };
+  for (const x of sessions) views[x.id] ??= newView(false);
+  set({
+    workspaces: inOrder([ws, ...s.workspaces.filter((w) => w.id !== ws.id)]),
+    sessions: { ...s.sessions, [ws.id]: sessions },
+    views,
+    selectedSession: sessions.length ? { ...s.selectedSession, [ws.id]: sessions[sessions.length - 1].id } : s.selectedSession,
+  });
 }
 
 /** Phantom couldn't read a stored chat just now (503): nothing is lost, and asking again helps. */

@@ -257,7 +257,7 @@ test("a chat whose repository the account lost can be read, and only read", () =
     assert.deepEqual(await contextMenu("Old work"), [["Mark as unread", false], [`Rename…${why}`, true], [`Archive${why}`, true], [`Delete chat${why}`, true]]);
     await click($('header [aria-label^="Chat options"]'));
     const items = [...doc.querySelectorAll("[role=menuitem]")];
-    assert.deepEqual(items.map((i) => i.getAttribute("aria-disabled")), ["true", "true"]);
+    assert.deepEqual(items.map((i) => i.getAttribute("aria-disabled")), ["true", "true", "true"]);
     for (const item of items) await click(item);
     for (const act_ of [() => actions.renameWorkspace(id, "New"), () => actions.archiveWorkspace(id), () => actions.newRelatedChat(id, "sibling"), () => actions.createWorkspace(fake.FAKE_REPO.id)]) {
       app.useStore.setState({ toast: null });
@@ -278,6 +278,124 @@ test("a chat whose repository the account lost can be read, and only read", () =
     assert.match(text($("aside")), /octo\/hello/);
     await app.send("Go on");
     assert.equal(app.messages().at(-1), "assistant: Reply: Go on");
+  }));
+
+/** Home's archived chats, and the row of one of them. */
+const archivedRow = async (title) => {
+  await act(async () => actions.openHome());
+  await click([...doc.querySelectorAll("main header button")].find((b) => /^Archived/.test(b.textContent)));
+  let row;
+  await until(title, () => (row = $(`main [aria-label="Chat options: ${title}"]`)?.parentElement.parentElement));
+  return row;
+};
+const readArchived = async (title) => {
+  await click(button("Open", await archivedRow(title)));
+  await until("read", () => s().page === "workspace" && app.messages().length >= 2);
+};
+
+test("an archived chat opens read-only straight from the cloud, and goes on once it is restored", () =>
+  run({ retentionDays: null }, async (p) => {
+    const id = await p.start("Old work");
+    await p.start("New work");
+    await p.call("POST", `/tasks/${id}/archive`, {});
+    p.requests.length = 0;
+    await app.open(p.endpoint, p.fetch);
+    assert.deepEqual(app.titles(), ["New work"]);
+    assert.ok(button("Restore", await archivedRow("Old work")));
+    await readArchived("Old work");
+    assert.deepEqual(app.messages(), ["user: Old work", "assistant: Done: Old work"]);
+    assert.match(main(), /This chat is archived\. You can read it here, but not change it\./);
+    assert.ok(!$("[data-composer]"));
+    assert.equal($('[aria-label="New chat"]').disabled, true);
+    const listed = [...doc.querySelectorAll("[data-repo-id] [role=button]")].map(text);
+    assert.ok(listed.length === 1 && /New work/.test(listed[0]), "it is still not in the list");
+    const panel = await openPanel();
+    await until("saved", () => /saved diff/.test(panel()));
+    assert.match(panel(), /This chat is archived, so its files can't be changed here/);
+    await click($('header [aria-label^="Chat options"]'));
+    assert.deepEqual([...doc.querySelectorAll("[role=menuitem]")].map((i) => [text(i), i.getAttribute("aria-disabled")]), [["Rename…", "false"], ["Delete chat", "false"]]);
+    await click($('header [aria-label^="Chat options"]'));
+    // Neither the list's next look nor another chat's turn takes it away.
+    await app.look();
+    assert.equal(s().selectedWorkspace, id);
+    assert.deepEqual(writes(p), []);
+
+    await click(button("Restore", $("main [role=note]").closest("main")));
+    await until("back", () => $("[data-composer]"));
+    assert.equal(writes(p)[0].path, `/v1/tasks/${id}/restore`);
+    assert.equal(doc.querySelectorAll("[data-repo-id] [role=button]").length, 2);
+    await app.send("Go on");
+    assert.equal(app.messages().at(-1), "assistant: Reply: Go on");
+  }));
+
+test("restore is offered only where the cloud allows it; reading and deleting stay", () =>
+  run({ retentionDays: null, launch: (body) => (body.prompt === "Failed" ? "turn-fails" : undefined) }, async (p) => {
+    const ids = {};
+    for (const title of ["Ended", "Failed", "Refused", "Lost"]) {
+      ids[title] = await p.start(title, title === "Lost" ? (p.repositories.push({ ...fake.FAKE_REPO, id: "github_43", label: "octo/lost", url: "https://github.com/octo/lost" }), "github_43") : undefined);
+      await p.call("POST", `/tasks/${ids[title]}/archive`, {});
+    }
+    p.endSandbox(ids.Ended);
+    // Phantom gave this sandbox back and says so nowhere.
+    p.tasks.get(ids.Refused).sandboxDeleted = true;
+    p.repositories.pop();
+    await app.open(p.endpoint, p.fetch);
+    for (const [title, offered] of Object.entries({ Ended: false, Failed: false, Refused: true, Lost: false })) assert.equal(!!button("Restore", await archivedRow(title)), offered, title);
+
+    await readArchived("Ended");
+    assert.match(main(), /This chat is archived, and its cloud workspace has ended, so it can't be restored\. You can still read it\./);
+    assert.ok(!button("Restore", $("main")) && !$("[data-composer]"));
+
+    await readArchived("Lost");
+    assert.match(main(), /no longer has access to this chat's repository.*Once the repository is connected again, you can restore it/);
+    assert.ok(!button("Restore", $("main")));
+    await click($('header [aria-label^="Chat options"]'));
+    assert.deepEqual([...doc.querySelectorAll("[role=menuitem]")].map((i) => i.getAttribute("aria-disabled")), ["true", "true"]);
+    await click($('header [aria-label^="Chat options"]'));
+
+    await readArchived("Refused");
+    await click(button("Restore", $("main")));
+    await until("told", () => /it can't be restored/.test(main()));
+    assert.equal(s().toast.text, "This chat is archived, and its cloud workspace has ended, so it can't be restored. You can still read it.");
+    assert.ok(!button("Restore", $("main")));
+    assert.equal(app.messages().length, 2);
+    assert.ok(!button("Restore", await archivedRow("Refused")));
+
+    await readArchived("Ended");
+    await click($('header [aria-label^="Chat options"]'));
+    await click([...doc.querySelectorAll("[role=menuitem]")].at(-1));
+    await click(button("Delete chat", $("[role=alertdialog]")));
+    await until("deleted", () => p.tasks.get(ids.Ended).status === "expired" && s().page === "home");
+    assert.ok(!s().workspaces.some((w) => w.id === ids.Ended));
+  }));
+
+test("a chat is renamed from its menu, without a right click, also an archived one in Home", () =>
+  run({ retentionDays: null }, async (p) => {
+    const id = await p.start("Fix the login");
+    const old = await p.start("Old work");
+    await p.call("POST", `/tasks/${old}/archive`, {});
+    await app.open(p.endpoint, p.fetch);
+    const rename = async (within, title, key = "Enter") => {
+      await click(within.querySelector("[aria-haspopup=menu]"));
+      await click([...doc.querySelectorAll("[role=menuitem]")].find((i) => text(i) === "Rename…"));
+      const field = $('main input[aria-label="Title"]');
+      assert.ok(doc.activeElement === field);
+      await act(async () => {
+        Object.getOwnPropertyDescriptor(win.HTMLInputElement.prototype, "value").set.call(field, title);
+        field.dispatchEvent(new win.Event("input", { bubbles: true }));
+      });
+      await act(async () => void field.dispatchEvent(new win.KeyboardEvent("keydown", { key, bubbles: true })));
+      assert.ok(!$('main input[aria-label="Title"]'));
+    };
+    await app.openChat("Fix the login");
+    await rename($("main header"), "Not this", "Escape");
+    await rename($("main header"), "Login");
+    await until("stored", () => p.tasks.get(id).title === "Login");
+    assert.match(text($("main header")), /^Login/);
+    await rename(await archivedRow("Old work"), "Older work");
+    await until("stored", () => p.tasks.get(old).title === "Older work");
+    await archivedRow("Older work");
+    assert.equal(writes(p).filter((r) => r.method === "PATCH").length, 2);
   }));
 
 test("the repository is lost while the chat is open: the refusal says why, and the unsent text stays", () =>

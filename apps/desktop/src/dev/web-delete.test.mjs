@@ -377,10 +377,11 @@ test("keyboard: open, move, close, answer, with focus where it belongs", () =>
     await act(async () => trigger.focus());
     await click(trigger);
     assert.equal(trigger.getAttribute("aria-expanded"), "true");
-    assert.deepEqual([$("[role=menu]").getAttribute("aria-label"), items().map((i) => i.textContent.trim())], ["Chat options: Fix the login", ["Archive", "Delete chat"]]);
+    assert.deepEqual([$("[role=menu]").getAttribute("aria-label"), items().map((i) => i.textContent.trim())], ["Chat options: Fix the login", ["Rename…", "Archive", "Delete chat"]]);
     assert.ok(doc.activeElement === items()[0]);
     await key("ArrowDown");
     assert.ok(doc.activeElement === items()[1]);
+    await key("End");
     await key("ArrowDown");
     assert.ok(doc.activeElement === items()[0]);
     await key("Escape");

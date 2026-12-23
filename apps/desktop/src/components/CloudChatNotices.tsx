@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
-import { BookOpen, Loader2, RotateCw } from "lucide-react";
+import { ArchiveRestore, BookOpen, Loader2, RotateCw } from "lucide-react";
 import { useShallow } from "zustand/react/shallow";
-import { NO_REPOSITORY } from "../lib/cloud";
+import { ARCHIVED_NOTE, NO_REPOSITORY, NOT_RESTORABLE, type ReadOnly } from "../lib/cloud";
 import { actions, useStore } from "../lib/store";
 
 const button = "flex items-center gap-1.5 rounded-md border border-border px-2.5 py-1.5 text-xs text-fg hover:bg-hover disabled:opacity-50";
@@ -39,15 +39,18 @@ export function HistoryNotice({ sessionId }: { sessionId: string }) {
   );
 }
 
-/** Web: instead of the composer, in a chat whose repository the account lost. Text that was not sent stays readable. */
-export function ReadOnlyNotice({ sessionId }: { sessionId: string }) {
+/** Web: instead of the composer, in a chat that can only be read: it is archived, or the account lost its repository. Text that was not sent stays readable. */
+export function ReadOnlyNotice({ sessionId, workspaceId, reason }: { sessionId: string; workspaceId: string; reason: ReadOnly }) {
   const unsent = useStore(useShallow((s) => [...(s.views[sessionId]?.queued ?? []).map((q) => q.text), s.drafts[sessionId] ?? ""].filter((t) => t.trim())));
+  const archived = useStore((s) => s.workspaces.find((w) => w.id === workspaceId)?.status === "archived");
+  const restorable = useStore((s) => s.workspaces.find((w) => w.id === workspaceId)?.restorable === true);
+  const [busy, setBusy] = useState(false);
   // The model picker of the composer connects a chat otherwise.
   useEffect(() => void actions.reconnectCloud(sessionId), [sessionId]);
   return (
     <div role="note" className="space-y-2 rounded-xl border border-border bg-elevated px-3.5 py-3 text-xs">
       <p className="flex items-start gap-2 text-[13px]">
-        <BookOpen size={14} className="mt-0.5 shrink-0 text-muted" /> {NO_REPOSITORY}
+        <BookOpen size={14} className="mt-0.5 shrink-0 text-muted" /> {reason === "repository" ? NO_REPOSITORY : restorable ? ARCHIVED_NOTE : NOT_RESTORABLE}
       </p>
       {unsent.length > 0 && (
         <div>
@@ -55,12 +58,52 @@ export function ReadOnlyNotice({ sessionId }: { sessionId: string }) {
           <p className="selectable mt-1 max-h-40 overflow-y-auto rounded-md bg-hover px-2.5 py-1.5 whitespace-pre-wrap wrap-anywhere">{unsent.join("\n\n")}</p>
         </div>
       )}
-      <div className="flex flex-wrap items-center gap-2 text-muted">
-        <button type="button" onClick={() => actions.openSettings(true)} className={button}>
-          Connect the repository
-        </button>
-        <span>Once it is connected again, you can go on here.</span>
-      </div>
+      {reason === "repository" ? (
+        <div className="flex flex-wrap items-center gap-2 text-muted">
+          <button type="button" onClick={() => actions.openSettings(true)} className={button}>
+            Connect the repository
+          </button>
+          <span>{!archived ? "Once it is connected again, you can go on here." : restorable ? "This chat is archived. Once the repository is connected again, you can restore it." : "This chat is archived. Once the repository is connected again, you can delete it."}</span>
+        </div>
+      ) : (
+        restorable && (
+          <div className="flex flex-wrap items-center gap-2 text-muted">
+            <button
+              type="button"
+              disabled={busy}
+              onClick={async () => {
+                setBusy(true);
+                try {
+                  await actions.restoreWorkspace(workspaceId);
+                } finally {
+                  setBusy(false);
+                }
+              }}
+              className={button}
+            >
+              {busy ? <Loader2 size={12} className="animate-spin" /> : <ArchiveRestore size={12} />} Restore
+            </button>
+            <span>Once it is restored, you can go on here.</span>
+          </div>
+        )
+      )}
     </div>
   );
+}
+
+/** Web, after GitHub or a hosted page: a message sent before was in the composer, and only its place was kept. */
+export function SentDraftNote({ sessionId }: { sessionId: string }) {
+  const state = useStore((s) => s.sentDrafts[sessionId]?.state);
+  const editsLost = useStore((s) => s.sentDrafts[sessionId]?.editsLost === true);
+  const text =
+    state === "reading"
+      ? "Getting your message back…"
+      : state === "gone"
+        ? "The message that was here can't be read from Suneiro Cloud any more."
+        : state === "unavailable"
+          ? "The message that was here can't be read from Suneiro Cloud right now. You still find it in the task it came from."
+          : state === "draft" && editsLost
+            ? "This is the message as you first sent it. Your changes to it were lost when you left this page."
+            : null;
+  return text && <p role="status" className="mb-2 rounded-lg border border-border bg-elevated px-3 py-2 text-xs text-muted">{text}</p>;
 }

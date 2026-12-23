@@ -1,8 +1,9 @@
 import type { AgentDef, CloudAccount, CoreEvent, Repo, SavedChanges, Session, Settings, Workspace, Branch, OpenPr, PrivateRefs } from "../api";
-import { EventLog, snapshotEvents, type RemoteEvent, type TaskSnapshot } from "../phantomEvents";
+import { checkEnvelope, EventLog, eventTime, normalizeEvent, snapshotEvents, type RemoteEvent, type TaskSnapshot } from "../phantomEvents";
 import { fromRoot, ROOT_ID } from "../root";
 import { UnsupportedCommand, type Transport } from "../transport";
-import { byActivity, isSafeCloudBrowserUrl, NO_REPOSITORY } from "../cloud";
+import { byActivity, isSafeCloudBrowserUrl, NO_REPOSITORY, NOT_RESTORABLE } from "../cloud";
+import { forgetSent } from "../forgetChat";
 import { checkWorkspaceRequest, filePatch, FORK_PR_REFUSED, reviewFiles, safeRelativePath, stripInvisible, validBranch, validContentHash, validPrUrl, validSha, validUuid, checkConsentUrl, consentPermissions, trustedBrokerOrigin } from "./cloudOps";
 import { canonicalUrl, githubResolver, parseGitHubRepo, type RevisionResolver } from "./github";
 import { accountLimitText } from "../plans";
@@ -70,6 +71,8 @@ type Link = {
   since?: number;
   /** The app has it in its list. */
   listed?: boolean;
+  /** Archived: until when Phantom restores it, in milliseconds; 0 when it doesn't any more. */
+  restorableUntil?: number;
   /** A prompt is on its way to the cloud, or the chat's deletion is: the other one waits. */
   sending?: boolean;
   deleting?: boolean;
@@ -103,6 +106,16 @@ const serverTitle = (task: any): string | null => {
   const title = typeof task?.title === "string" ? oneLine(task.title) : "";
   return title && !title.startsWith("[From Root]") ? title : null;
 };
+
+/**
+ * Until when Phantom restores an archived task (its service.ts `lifecycle`). It refuses once the task's
+ * sandbox was given back (sandbox-release.ts): after a turn that ended the task, and when its time is up.
+ * It doesn't publish that decision, so `restore_workspace` takes a refusal for an answer too.
+ */
+function restorableUntil(task: any): number {
+  if (typeof task?.availabilityReason === "string" || ["failed", "cancelled", "interrupted", "expired"].includes(task?.archivedStatus)) return 0;
+  return Math.min(...[task?.executionExpiresAt, task?.retentionUntil].filter((at) => typeof at === "number"), Infinity);
+}
 
 const AGENT_NAMES: Record<string, string> = { claude: "Claude Code", codex: "Codex", opencode: "OpenCode" };
 /** Desktop features with no web implementation yet; hidden by reporting them unsupported. */
@@ -297,6 +310,7 @@ export class PhantomWebTransport implements Transport {
     // The browser sends its own sign-in and a plan ID, nothing else; the cloud answers with a hosted page.
     cloud_billing_checkout: ({ planId }: { planId: string }) => this.hostedPage("checkout", { planId }),
     cloud_billing_portal: () => this.hostedPage("portal", {}),
+    cloud_sent_message: ({ taskId, seq }: { taskId: string; seq: number }) => this.sentMessage(taskId, seq),
     cloud_keep_drafts: ({ keep }: { keep: boolean }) => (keep ? this.saveDrafts(true) : this.options.draftStorage?.removeItem(DRAFTS_KEY)),
     // `recent`: only the first page, where whatever changed is on top.
     cloud_refresh: ({ recent }: { recent?: boolean } = {}) => this.refresh(recent === true),
@@ -364,7 +378,13 @@ export class PhantomWebTransport implements Transport {
     },
     restore_workspace: async ({ workspaceId }: { workspaceId: string }) => {
       const link = this.need(workspaceId);
-      if (link.taskId) await this.holding(link, () => this.mutate(link, "POST", "restore", {}));
+      if (link.taskId)
+        await this.holding(link, () => this.mutate(link, "POST", "restore", {})).catch((e) => {
+          if (!(e instanceof PhantomError && e.code === "resume_unavailable")) throw e;
+          link.restorableUntil = 0;
+          this.announceRestorable(link);
+          throw new PhantomError(e.status, e.code, NOT_RESTORABLE);
+        });
       link.workspace = { ...link.workspace, status: "ready", archivedAt: null };
       this.emit({ type: "workspaceStatus", workspaceId, status: "ready" });
       return { ...link.workspace };
@@ -722,6 +742,7 @@ export class PhantomWebTransport implements Transport {
   private adopt(link: Link, task: any, askedAt: number): boolean {
     if (askedAt <= (link.asOf ?? 0)) return false;
     link.asOf = askedAt;
+    link.restorableUntil = restorableUntil(task);
     const title = serverTitle(task);
     if (title) this.setTitle(link, title);
     const at = Date.parse(task?.lastActivityAt);
@@ -781,6 +802,7 @@ export class PhantomWebTransport implements Transport {
     const link = this.newLink(workspace, session, task.id, repositoryId, task.source.revision, task.agent?.plan === true, { parentTaskId });
     link.asOf = askedAt;
     link.since = ++this.clock;
+    link.restorableUntil = restorableUntil(task);
     this.links.set(task.id, link);
   }
 
@@ -790,7 +812,14 @@ export class PhantomWebTransport implements Transport {
 
   private async workspaces() {
     await this.load();
-    return [...this.links.values()].map((l) => ({ ...l.workspace })).sort(byActivity);
+    return [...this.links.values()].map((l) => ({ ...l.workspace, ...(l.workspace.status === ARCHIVED ? { restorable: this.restorable(l) } : {}) })).sort(byActivity);
+  }
+
+  /** A chat that was never sent is only this tab's. */
+  private restorable = (link: Link) => !link.taskId || (link.restorableUntil ?? 0) > Date.now();
+
+  private announceRestorable(link: Link) {
+    this.emit({ type: "workspaceRestorable", workspaceId: link.workspace.id, restorable: this.restorable(link) });
   }
 
   private need(workspaceId: string) {
@@ -825,7 +854,7 @@ export class PhantomWebTransport implements Transport {
   private async findTask(taskId: string) {
     if (!this.byTask(taskId)) await this.handlers.cloud_refresh();
     const link = this.byTask(taskId);
-    return link && link.workspace.status !== ARCHIVED ? { workspaceId: link.workspace.id, sessionId: link.session.id } : null;
+    return link ? { workspaceId: link.workspace.id, sessionId: link.session.id } : null;
   }
 
   private bySession(sessionId: string) {
@@ -992,7 +1021,7 @@ export class PhantomWebTransport implements Transport {
     // Chats started from it are tasks of their own and stay.
     for (const other of this.links.values()) if (other.session.parentSessionId === link.session.id) other.session = { ...other.session, parentSessionId: null };
     this.saveDrafts(false);
-    this.emit({ type: "workspaceDeleted", workspaceId: link.workspace.id, sessionIds: [link.session.id], elsewhere: elsewhere && !link.deleting });
+    this.emit({ type: "workspaceDeleted", workspaceId: link.workspace.id, sessionIds: [...new Set([link.session.id, link.taskId ?? link.session.id])], elsewhere: elsewhere && !link.deleting });
   }
 
   // ---- Event replay and live stream ----
@@ -1072,6 +1101,7 @@ export class PhantomWebTransport implements Transport {
     }
     if (typeof snapshot.task?.agent?.model === "string") link.session = { ...link.session, model: snapshot.task.agent.model, effort: snapshot.task.agent.effort ?? null };
     this.emit(...events, { type: "cloudConnection", sessionId: link.session.id, connected: true, error: null, taskId: link.taskId! });
+    if (!link.root && link.workspace.status === ARCHIVED) this.announceRestorable(link);
   }
 
   /** Live events over SSE (`Accept: text/event-stream`), reopened from the cursor until aborted. */
@@ -1114,6 +1144,24 @@ export class PhantomWebTransport implements Transport {
       }
       if (link.stream === controller) link.stream = null;
     })();
+  }
+
+  /** One message the user sent, from the task's stored events; null when it is not there any more. */
+  private async sentMessage(taskId: string, seq: number): Promise<string | null> {
+    const root = taskId === ROOT_ID;
+    if (!(root || validUuid(taskId)) || !Number.isSafeInteger(seq) || seq < 1 || this.removed.has(taskId)) return null;
+    let page: any;
+    try {
+      page = await this.read(`${root ? "/v1/root" : `/v1/tasks/${encodeURIComponent(taskId)}`}/events?after=${seq - 1}`);
+    } catch (e) {
+      if (e instanceof PhantomError && ([404, 410].includes(e.status) || e.code === "resync_required")) return null;
+      throw e;
+    }
+    const event = (Array.isArray(page?.events) ? page.events : []).find((e: any) => e?.seq === seq);
+    if (!event) return null;
+    checkEnvelope(event, root ? event.taskId : taskId);
+    const message = normalizeEvent(taskId, event, eventTime(event.ts));
+    return message.type === "userMessage" ? message.text : null;
   }
 
   // ---- Prompts and answers ----
@@ -1192,6 +1240,7 @@ export class PhantomWebTransport implements Transport {
       throw error;
     }
     this.saveDrafts(false);
+    for (const id of new Set([sessionId, link.taskId!])) forgetSent(id);
     for (const path of images) this.attachments.delete(path);
     // Acceptance is final even if the reader fails; reporting an error here would invite a duplicate send.
     await this.connect(sessionId).catch((e) => this.emit({ type: "cloudConnection", sessionId, connected: false, error: String(e) }));
@@ -1206,6 +1255,7 @@ export class PhantomWebTransport implements Transport {
       if (!(error instanceof PhantomError && error.definite)) link.uncertain = true;
       throw error;
     }
+    forgetSent(ROOT_ID);
     await this.connect(ROOT_ID).catch((e) => this.emit({ type: "cloudConnection", sessionId: ROOT_ID, connected: false, error: String(e) }));
   }
 

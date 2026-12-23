@@ -158,7 +158,7 @@ test("Root stops on the exact command, and asks before it clears", async () => {
     assert.equal(rootStep((await env.history()).at(-1).call).label, "Cleared");
     await until("cleared here too", async () => env.events.some((e) => e.type === "workspaceStatus" && e.workspaceId === theme.ws.id && e.status === "archived"));
     assert.deepEqual(await list(), [keys.ws.id]);
-    assert.equal(await env.t.invoke("find_task", { taskId: theme.task.id }), null);
+    assert.equal((await env.t.invoke("find_task", { taskId: theme.task.id })).workspaceId, theme.ws.id, "Root's link still opens it, to be read");
 
     // Several at once are one card that names them all.
     const more = await env.start(FAKE_REPO.id, "Write the readme");

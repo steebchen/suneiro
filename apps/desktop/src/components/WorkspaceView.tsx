@@ -3,7 +3,7 @@ import clsx from "clsx";
 import { Archive, ExternalLink, GitBranch, Loader2, PanelRight } from "lucide-react";
 import { useResizable } from "../lib/resize";
 import { ResizeHandle } from "./ResizeHandle";
-import { actions, repositoryLost, toast, useStore } from "../lib/store";
+import { actions, canRename, readOnlyReason, toast, useStore } from "../lib/store";
 import { PR_TAB, PrView } from "./PrView";
 import { api } from "../lib/api";
 import { Chat } from "./Chat";
@@ -21,6 +21,7 @@ import { IS_WEB } from "../lib/platform";
 import { CloudChangesPanel } from "./CloudChangesPanel";
 import { LocationTag } from "./LocationTag";
 import { ChatMenu } from "./DeleteChat";
+import { RenameInput } from "./RenameInput";
 
 type Tab = "changes" | "terminal" | "setup";
 
@@ -41,7 +42,9 @@ export function WorkspaceView({ workspaceId }: { workspaceId: string }) {
   const cloudReview = useStore((s) => s.cloudFeatures.workspaceReview === true && s.cloudFeatures.workspaceCommands === true);
   // A diff the cloud saved can be read without the task's sandbox.
   const savedChanges = useStore((s) => IS_WEB && s.cloudFeatures.savedChanges === true);
-  const readOnly = useStore((s) => repositoryLost(s, s.workspaces.find((w) => w.id === workspaceId)?.repoId));
+  const readOnly = useStore((s) => readOnlyReason(s, workspaceId));
+  const renamable = useStore((s) => !!ws && canRename(s, ws));
+  const [renaming, setRenaming] = useState(false);
   const sessionTitle = useStore((s) => (s.sessions[workspaceId] ?? []).find((x) => x.title)?.title ?? "");
   const [panel, setPanel] = useState(false);
   const [tab, setTab] = useState<Tab>("changes");
@@ -57,13 +60,26 @@ export function WorkspaceView({ workspaceId }: { workspaceId: string }) {
 
   if (!ws) return null;
   const cloud = isCloudWorkspace(ws);
+  const title = ws.title || sessionTitle || ws.name;
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       <header className="flex h-13 shrink-0 items-center gap-2 border-b border-border px-3" data-tauri-drag-region>
         <div className="flex min-w-0 items-center gap-2" data-tauri-drag-region>
-          <span className="max-w-64 truncate font-medium" title={ws.title || sessionTitle || ws.name}>{ws.title || sessionTitle || ws.name}</span>
-          <span className="flex items-center gap-1 truncate text-xs text-muted" data-tauri-drag-region>
+          {renaming ? (
+            <RenameInput
+              initial={title}
+              onDone={(value) => {
+                setRenaming(false);
+                if (value?.trim() && value.trim() !== title) void actions.renameWorkspace(ws.id, value);
+              }}
+              // Safari zooms into a field with smaller text on a phone.
+              className="w-64 py-1 max-md:text-base"
+            />
+          ) : (
+            <span className="max-w-64 truncate font-medium" title={title}>{title}</span>
+          )}
+          <span className={clsx("flex items-center gap-1 truncate text-xs text-muted", renaming && "max-md:hidden")} data-tauri-drag-region>
             <LocationTag workspace={ws} chip /><GitBranch size={11} /> {ws.branch}{ws.baseBranch && ` → ${ws.baseBranch}`}
           </span>
           {!cloud && ws.status !== "creating" && ws.status !== "failed" && <SyncBadge workspace={ws} sessionId={chatId} />}
@@ -85,7 +101,7 @@ export function WorkspaceView({ workspaceId }: { workspaceId: string }) {
           ]}
         />}
         {IS_WEB && cloud ? (
-          <ChatMenu workspaceId={ws.id} title={ws.title || sessionTitle || ws.name} readOnly={readOnly} onArchive={() => void actions.archiveWorkspace(ws.id)} />
+          <ChatMenu workspaceId={ws.id} title={title} readOnly={readOnly === "repository"} onRename={renamable ? () => setRenaming(true) : undefined} onArchive={ws.status === "archived" ? undefined : () => void actions.archiveWorkspace(ws.id)} />
         ) : (
           <button
             title={cloud ? "Archive cloud task" : "Archive workspace (removes the worktree, keeps the branch)"}

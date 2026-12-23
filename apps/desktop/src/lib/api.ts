@@ -24,6 +24,8 @@ export type Workspace = {
   unread: boolean;
   /** Web: when the Cloud chat last did something, as Suneiro Cloud says; its list is sorted by it. */
   lastActivityAt?: number;
+  /** Web, archived chats: Suneiro Cloud would still restore it. One it won't can only be read. */
+  restorable?: boolean;
 };
 
 /** A Conductor worktree that can be imported (see core `conductor.rs`). */
@@ -254,6 +256,8 @@ export type CoreEvent = (| { type: "cloudRecoveryState"; sessionId: string; stat
   | { type: "workspaceTitle"; workspaceId: string; title: string }
   /** Web: the Cloud chat's new place in the list. */
   | { type: "workspaceActivity"; workspaceId: string; at: number }
+  /** Web: whether Suneiro Cloud would still restore this archived chat. */
+  | { type: "workspaceRestorable"; workspaceId: string; restorable: boolean }
   /** Web: the account's repositories changed, or which of them it can still use. */
   | { type: "cloudRepositories"; repos: Repo[] }
   | { type: "workspaceBranch"; workspaceId: string; branch: string }
@@ -316,6 +320,8 @@ export const api = {
   /** Web: the hosted checkout for a plan, and the hosted page to manage an existing subscription. */
   cloudBillingCheckout: (planId: string) => invoke<string>("cloud_billing_checkout", { planId }),
   cloudBillingPortal: () => invoke<string>("cloud_billing_portal"),
+  /** Web: the text of a message already sent, or null when it can't be read any more. */
+  cloudSentMessage: (taskId: string, seq: number) => invoke<string | null>("cloud_sent_message", { taskId, seq }),
   /** Web: keep (or stop keeping) this tab's unsent drafts while the user is on a hosted page. */
   cloudKeepDrafts: (keep: boolean) => invoke<void>("cloud_keep_drafts", { keep }),
   /**
@@ -343,7 +349,7 @@ export const api = {
   listAgents: () => invoke<AgentDef[]>("list_agents"),
   /** The user's one Root chat (created on first call) and how many notes wait for the user to write to it. */
   rootChat: () => invoke<{ session: Session; held: number } | null>("root_chat"),
-  /** Web: the workspace and chat that show a cloud task, or null when it is archived or gone. */
+  /** Web: the workspace and chat that show a cloud task, or null when it is gone. The chat may be archived. */
   findTask: (taskId: string) => invoke<{ workspaceId: string; sessionId: string } | null>("find_task", { taskId }),
   listRepos: () => invoke<Repo[]>("list_repos"),
   addRepo: (path: string) => invoke<Repo>("add_repo", { path }),

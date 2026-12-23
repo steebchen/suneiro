@@ -1,6 +1,7 @@
 import { api } from "../api";
-import { onForgetChat } from "../forgetChat";
-import { actions, toast, useStore } from "../store";
+import { onForgetChat, onSent } from "../forgetChat";
+import { storable, type StoredSentDraft } from "../sentDraft";
+import { actions, idAfterReload, toast, useStore } from "../store";
 import { useDeleteChat } from "./deleteChat";
 
 /**
@@ -14,8 +15,8 @@ type Return = {
   subject: string | null;
   consentId: string;
   expiresAt: number;
-  /** The unsent draft to go back to, if there is one. */
-  draft: { workspaceId: string; sessionId: string; text: string } | null;
+  /** The unsent draft to go back to, if there is one: the user's own words, or where the sent message it came from is read again. */
+  draft: { workspaceId: string; sessionId: string; text: string; sent?: StoredSentDraft } | null;
 };
 
 const KEY = "suneiro.web.consentReturn";
@@ -37,13 +38,29 @@ function unsentDraft(): Return["draft"] {
   if (!workspaceId || !sessionId) return null;
   const text = s.drafts[sessionId] ?? "";
   const started = (s.views[sessionId]?.transcript.items.length ?? 0) > 0;
-  return text.trim() || !started ? { workspaceId, sessionId, text } : null;
+  const kept = storable({ [sessionId]: text }, s.sentDrafts);
+  const sent = kept.sent[sessionId];
+  return text.trim() || sent || !started ? { workspaceId, sessionId, text: kept.drafts[sessionId] ?? "", ...(sent ? { sent } : {}) } : null;
+}
+
+/** Written for the page after a reload. */
+function save({ draft, ...waiting }: Return) {
+  const s = useStore.getState();
+  const reloaded = draft && { ...draft, workspaceId: idAfterReload(s, draft.sessionId, draft.workspaceId), sessionId: idAfterReload(s, draft.sessionId) };
+  sessionStorage.setItem(KEY, JSON.stringify({ ...waiting, draft: reloaded }));
 }
 
 onForgetChat(({ workspaceId }) => {
   if (current?.draft?.workspaceId !== workspaceId) return;
   current = { ...current, draft: null };
-  sessionStorage.setItem(KEY, JSON.stringify(current));
+  save(current);
+});
+
+// Sent while GitHub was open: the message is the cloud's now.
+onSent((sessionId) => {
+  if (current?.draft?.sessionId !== sessionId) return;
+  current = { ...current, draft: { workspaceId: current.draft.workspaceId, sessionId, text: "" } };
+  save(current);
 });
 
 const onLook = () => void checkConsentReturn();
@@ -75,7 +92,7 @@ export function stop() {
 /** The user signed out: no text they wrote and didn't send stays, in storage or in the page. */
 export function forgetUnsent() {
   stop();
-  useStore.setState({ drafts: {}, attachments: {}, newTaskDraft: null, newTaskRepo: null });
+  useStore.setState({ drafts: {}, sentDrafts: {}, attachments: {}, newTaskDraft: null, newTaskRepo: null });
   useDeleteChat.setState({ target: null });
 }
 
@@ -90,7 +107,7 @@ export function waitForConsent(consentId: string, ticketExpiresAt: number | null
   };
   watch(next);
   try {
-    sessionStorage.setItem(KEY, JSON.stringify(next));
+    save(next);
   } catch {}
 }
 
@@ -108,7 +125,10 @@ export async function resumeConsentReturn() {
   watch(saved);
   const draft = saved.draft;
   if (draft && useStore.getState().workspaces.some((w) => w.id === draft.workspaceId)) {
-    if (draft.text && !useStore.getState().drafts[draft.sessionId]) actions.setDraft(draft.sessionId, draft.text);
+    if (!useStore.getState().drafts[draft.sessionId]) {
+      if (draft.text) actions.setDraft(draft.sessionId, draft.text);
+      if (draft.sent) void actions.bringBackSent(draft.sessionId, draft.sent);
+    }
     actions.selectWorkspace(draft.workspaceId);
   }
   await checkConsentReturn();

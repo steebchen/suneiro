@@ -19,7 +19,7 @@ export type ToolCall = {
 export type PlanEntry = { content: string; priority: string; status: "pending" | "in_progress" | "completed" };
 
 export type Item =
-  | { kind: "user"; key: string; text: string; ts: number; images?: string[]; checkpoint?: string }
+  | { kind: "user"; key: string; text: string; ts: number; images?: string[]; checkpoint?: string; /** its event in the cloud task */ seq?: number }
   | { kind: "restored"; key: string; commit: string; undo: string | null; ts: number }
   | { kind: "account"; key: string; from: string | null; to: string; limit: string | null; resetsAt: number | null; modelFrom: string | null; modelTo: string | null; ts: number }
   | { kind: "assistant"; key: string; messageId?: string; text: string }
@@ -69,7 +69,7 @@ export function applyEvents(t: Transcript, events: CoreEvent[]): Transcript {
   for (const e of events) {
     switch (e.type) {
       case "userMessage":
-        items.push({ kind: "user", key: key(), text: e.text, ts: e.ts, images: e.images?.length ? e.images : undefined });
+        items.push({ kind: "user", key: key(), text: e.text, ts: e.ts, images: e.images?.length ? e.images : undefined, ...(e.cloudSeq === undefined ? {} : { seq: e.cloudSeq }) });
         planIndex = null;
         break;
       case "checkpoint":

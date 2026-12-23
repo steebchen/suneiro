@@ -10,7 +10,7 @@ import {
   type CloudCheckpoint,
   type CloudReview,
 } from "../lib/cloudReview";
-import { NO_REPOSITORY_HINT } from "../lib/cloud";
+import { ARCHIVED_HINT, NO_REPOSITORY_HINT, type ReadOnly } from "../lib/cloud";
 import { filesInDiff } from "../lib/cloudReview";
 import { IS_WEB } from "../lib/platform";
 import { actions, toast, useStore } from "../lib/store";
@@ -31,12 +31,12 @@ const labels: Record<CloudWorkspaceOperation, string> = {
 export function CloudChangesPanel({
   workspaceId,
   sessionId,
-  readOnly = false,
+  readOnly = null,
 }: {
   workspaceId: string;
   sessionId?: string;
-  /** Web: the account lost the repository; only what the cloud saved can be read. */
-  readOnly?: boolean;
+  /** Web: why the workspace can't be read; what the cloud saved of its changes still can. */
+  readOnly?: ReadOnly | null;
 }) {
   const canWrite = useStore((s) => s.cloudScopes.includes("workspace:write"));
   const checkpoints = useStore((s) => s.cloudFeatures.checkpoints === true);
@@ -119,6 +119,7 @@ export function CloudChangesPanel({
     () => (saved ? filesInDiff(saved.diff).length : 0),
     [saved],
   );
+  const why = readOnly === "repository" ? NO_REPOSITORY_HINT : readOnly ? ARCHIVED_HINT : "The task's sandbox has ended";
   // The task can't take a comment on what is only a record.
   const commentable = !!sessionId && !saved;
   const virtual = useVirtualizer({
@@ -220,13 +221,13 @@ export function CloudChangesPanel({
             {!saved.afterLastTurn && " Later changes are not in it."}
           </p>
           <p className="mt-0.5 text-muted">
-            {readOnly ? NO_REPOSITORY_HINT + ", so" : "The task's sandbox has ended, so"} its files can't be changed here.
+            {why}, so its files can't be changed here.
           </p>
         </div>
       )}
       {saved === null && (
         <p className="p-4 text-xs text-muted">
-          {readOnly ? NO_REPOSITORY_HINT : "The task's sandbox has ended"}, and Suneiro Cloud saved no diff of its changes. Pushed branches are on GitHub.
+          {why}, and Suneiro Cloud saved no diff of its changes. Pushed branches are on GitHub.
         </p>
       )}
       {!review && saved === undefined && (
