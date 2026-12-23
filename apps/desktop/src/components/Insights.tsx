@@ -3,6 +3,7 @@ import clsx from "clsx";
 import { api, type Usage, type Workspace } from "../lib/api";
 import { actions, formatCost, formatTokens, totals, useStore, type Totals } from "../lib/store";
 import { AGENT_NAMES, AgentIcon, findModel, modelName } from "../lib/models";
+import { ROOT_ID } from "../lib/root";
 
 type Range = "7" | "30" | "all";
 const DAY = 86_400_000;
@@ -55,6 +56,7 @@ export function Insights() {
 
   const sessions_ = useStore((s) => s.sessions);
   const wsName = (id: string) => {
+    if (id === ROOT_ID) return "Root";
     const w = workspaces.find((x) => x.id === id);
     const chatTitle = (sessions_[id] ?? []).find((x) => x.title)?.title;
     return w ? w.title || chatTitle || w.name : "Deleted workspace";
@@ -130,7 +132,7 @@ export function Insights() {
 
           <div className="grid grid-cols-2 gap-6">
             <Section title="By repository">
-              <Table rows={groupBy(rows, (u) => u.repoId).map((g) => ({ ...g, label: repos.find((r) => r.id === g.key)?.name ?? "Removed repository" }))} />
+              <Table rows={groupBy(rows, (u) => u.repoId).map((g) => ({ ...g, label: g.key === ROOT_ID ? "Root" : (repos.find((r) => r.id === g.key)?.name ?? "Removed repository") }))} />
             </Section>
             <Section title="Top workspaces">
               <Table rows={groupBy(rows, (u) => u.workspaceId).slice(0, 8).map((g) => ({ ...g, label: wsName(g.key) }))} />

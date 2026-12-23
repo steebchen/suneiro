@@ -3,7 +3,7 @@
 Chats keep their workspace ownership and optionally reference a parent chat. A child may live in another workspace of the same repository; creating a child does not create or move a worktree.
 
 - Existing chats migrate to roots, with their IDs, ACP conversations and history unchanged.
-- New root chat (`+`, ⌘T), Child chat and Sibling chat are separate actions. The related-chat menu also offers existing workspaces in the same repository.
+- New chat (`+`, ⌘T; a top-level chat, not the Root chat of `docs/ROOT.md`), Child chat and Sibling chat are separate actions. The related-chat menu also offers existing workspaces in the same repository.
 - Horizontal tabs are the default for new and existing settings. Root tasks occupy a capped-width, horizontally scrollable row. Each parent on the selected path adds a row of child tabs; unrelated branches do not expand. Full titles and cross-workspace labels remain available on hover. New summary titles use at most four words and 40 characters.
 - Settings → Related chats → Chat tab layout switches back to the original vertical tree and breadcrumbs. `Settings.chat_tab_layout` (`chatTabLayout`) persists this preference in SQLite. Tree collapse state stays on the device. Both layouts roll input/running/error/unread status up from descendants through narrow row subscriptions.
 - Left/Right and Home/End move focus within a horizontal row; Enter/Space opens a chat. Tree arrow keys retain their navigate/expand/collapse behavior. Navigation keeps keyboard focus rather than handing it to the composer.

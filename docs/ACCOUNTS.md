@@ -13,18 +13,20 @@ This is Claude Code's documented way to stay signed in to several accounts. Sign
 
 An added account links the user's own conversations (`projects`), settings, `CLAUDE.md`, agents, commands, skills and plugins, so a chat can resume on another account. MCP servers are copied into its `.claude.json` when an agent starts, because that file also holds the login's identity. An MCP server that needs its own browser sign-in needs it once per account.
 
-Added accounts start without `ANTHROPIC_API_KEY` and the other credentials that Claude Code prefers over a login. Only the user's first account may be something other than a subscription, so skipping a signed-out account never starts to cost money.
+Added accounts start without `ANTHROPIC_API_KEY` and the other credentials that Claude Code prefers over a login. A token from `claude setup-token` counts as a subscription. Only the user's first account may be something other than that, so skipping a signed-out account never starts to cost money.
 
 ## Fallback
 
-- **At a limit:** the agent's turn fails, and Claude Code's own numbers have to confirm that a plan limit is used up. Then the agent process stops, starts on the next account, resumes the same conversation and is asked to continue. The user's message is not sent twice, because it is already part of the conversation. A short rate limit without a used-up plan switches nothing.
+- **At a limit:** the agent's turn fails with Claude Code's message that the plan's usage is used up, or with a refused limit reported during that turn. Its own numbers have to confirm which limit that is. Then the agent process stops, starts on the next account, resumes the same conversation and is asked to continue. The user's message is not sent twice, because it is already part of the conversation. A busy server, a prompt or request that is too large, and a short rate limit switch nothing.
 - **Back:** when the limit's reported reset time has passed, the chat's next message uses the higher account again. A running turn is never moved for this.
-- **One model's limit** (such as "weekly · Opus") only moves chats that use that model.
+- **One model's limit** (such as "weekly · Opus") only moves chats that run on that model. "Default" counts as the model behind it on that account.
 - **No account left:** the chat stays where it is and shows the provider's error.
 - **Money:** fallback only goes to subscription logins the user added, in their order. When Claude Code reports that a chat now draws on paid usage credits, that account counts as out and the next message goes to the next account. Without another account, Claude Code behaves as the user set it up at Anthropic.
-- **What the user sees:** a line in the conversation names both accounts, the limit and its reset time, and the composer shows the chat's account.
-- **What a switch costs:** background commands of the old process stop, and the new account reads the conversation without a prompt cache.
-- **Model:** the chat keeps its model and effort. If the next account's plan does not offer that model, the chat runs on that account's default and the composer shows it. Going back to the higher account does not restore the earlier choice.
+- **What the user sees:** a line in the conversation names the new account, the limit the one before reached and its reset time, and the composer shows the chat's account.
+- **What a switch costs:** background commands of the old process stop, and the new account reads the whole conversation without a prompt cache.
+- **Model:** the chat keeps its model and effort. If the next account's plan does not offer that model, the chat runs on that account's default and the line in the conversation names both models. The user's choice is kept and comes back on an account that offers it, unless the user picks another model meanwhile.
+- **Stop** during a switch sends nothing to the next account.
+- **Root** keeps its restrictions: every start, also on another account, passes the same tool list and ignores the user's settings.
 
 ## Where the numbers come from
 

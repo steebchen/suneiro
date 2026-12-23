@@ -10,6 +10,7 @@ const GROUPS: [string, [string, string][]][] = [
       ["⌘N", "New workspace"],
       ["⇧⌘N", "New workspace from a branch or PR"],
       ["⇧⌘O", "Add repository"],
+      ["⌘0", "Open Root"],
       ["⌘1 – ⌘9", "Go to workspace"],
       ["⌘O", "Open workspace in editor"],
       ["⌘,", "Settings"],

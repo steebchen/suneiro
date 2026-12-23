@@ -22,9 +22,9 @@ async function store(fn, arg) {
 }
 try {
   await page.goto(url.href);
-  await page.getByRole("button", { name: "New root chat", exact: true }).waitFor();
+  await page.getByRole("button", { name: "New chat", exact: true }).waitFor();
   assert.equal(await page.getByRole("button", { name: "changes", exact: true }).count(), 0, "review panel must be closed by default");
-  await page.getByRole("tablist", { name: "Root chats", exact: true }).waitFor();
+  await page.getByRole("tablist", { name: "Top-level chats", exact: true }).waitFor();
   const panelToggle = page.getByRole("button", { name: "Show changes and terminal", exact: true });
   assert.equal(await panelToggle.getAttribute("aria-expanded"), "false");
   await panelToggle.click();
@@ -69,7 +69,7 @@ try {
   for (const width of [1024, 1280, 1440]) {
     await page.setViewportSize({ width, height: 900 });
     const bounds = await page
-      .getByRole("tablist", { name: "Root chats", exact: true })
+      .getByRole("tablist", { name: "Top-level chats", exact: true })
       .evaluate((el) => ({ client: el.clientWidth, scroll: el.scrollWidth, body: document.body.scrollWidth, viewport: innerWidth }));
     assert.ok(bounds.scroll > bounds.client, "many tabs must scroll horizontally");
     assert.ok(bounds.body <= bounds.viewport, `tabs must not overflow the viewport at ${width}px`);

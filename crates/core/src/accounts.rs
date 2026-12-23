@@ -7,7 +7,7 @@
 //! stores a password, code or token. What it keeps is a label (email, plan)
 //! and the order.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::{Arc, Weak};
@@ -18,7 +18,7 @@ use parking_lot::{Mutex, RwLock};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-use crate::acp::AcpConnection;
+use crate::acp::{AcpConnection, AgentError};
 use crate::events::Event;
 use crate::store::Store;
 use crate::Core;
@@ -151,6 +151,32 @@ pub struct Accounts {
     sessions: Mutex<HashMap<String, String>>,
     /// Accounts a chat was refused on, and with which model.
     refused: Mutex<HashMap<(String, String), Refusal>>,
+    /// Name of the model a chat ran on, per account: "default" is another
+    /// model on another plan.
+    models: Mutex<HashMap<(String, String), String>>,
+    /// Chats whose provider reported a refused limit during this turn.
+    rejected: Mutex<HashSet<String>>,
+}
+
+/// The model and effort the user chose for a chat, kept while an account
+/// without that model stands in.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+struct Choice {
+    model: Option<String>,
+    effort: Option<String>,
+}
+
+/// A chat on its way to another account.
+pub(crate) struct Move {
+    from: String,
+    choice: Choice,
+}
+
+impl Move {
+    /// What the new agent process should run with.
+    pub(crate) fn wanted(&self) -> (Option<String>, Option<String>) {
+        (self.choice.model.clone(), self.choice.effort.clone())
+    }
 }
 
 /// A limit the provider enforced on a chat. It counts for the model it was
@@ -173,6 +199,31 @@ pub(crate) fn one_off_env() -> AccountEnv {
 
 fn session_key(session_id: &str) -> String {
     format!("session_account:{session_id}")
+}
+
+fn choice_key(session_id: &str) -> String {
+    format!("session_choice:{session_id}")
+}
+
+/// The name of the model an ACP model option is set to. For "default" that is
+/// the model behind it, which the adapter puts first in the description.
+fn model_name(config: &Value) -> Option<String> {
+    let option = crate::catalog::model_option(config)?;
+    let current = option["currentValue"].as_str()?;
+    let choice = crate::catalog::choices(option).into_iter().find(|c| c.value == current)?;
+    let behind = choice.description.as_deref().and_then(|d| d.split(" · ").next()).map(str::trim).filter(|d| !d.is_empty());
+    Some(if current == "default" { behind.map_or(choice.name, str::to_string) } else { choice.name })
+}
+
+/// Whether the agent's error says that the plan's usage is used up. Other
+/// errors mention limits too: a busy server, a prompt or a request that is too
+/// large.
+fn is_plan_refusal(error: &anyhow::Error, rejected: bool) -> bool {
+    let Some(agent) = error.chain().find_map(|e| e.downcast_ref::<AgentError>()) else { return false };
+    let text = agent.to_string().to_lowercase();
+    let said = ["hit your ", "reached your "].iter().any(|start| text.split_once(start).is_some_and(|(_, rest)| rest.contains("limit")))
+        || text.contains("out of extra usage");
+    agent.kind.as_deref().is_none_or(|kind| kind == "rate_limit") && !text.contains("not your usage limit") && (said || rejected)
 }
 
 fn list_key(provider: &str) -> String {
@@ -199,6 +250,8 @@ impl Accounts {
             pending: Mutex::default(),
             sessions: Mutex::default(),
             refused: Mutex::default(),
+            models: Mutex::default(),
+            rejected: Mutex::default(),
         }
     }
 
@@ -261,7 +314,7 @@ impl Accounts {
     /// choice may be something other than a subscription, so moving down the
     /// list never starts to cost money.
     fn choose(&self, p: &Provider, session_id: Option<&str>) -> String {
-        let model = session_id.and_then(|id| self.store.session(id).ok()).and_then(|s| s.model);
+        let model = session_id.and_then(|id| self.choice(id)).and_then(|c| c.model);
         let current = session_id.and_then(|id| self.account_of(id));
         let now = crate::store::now();
         let lists = self.lists.lock();
@@ -277,7 +330,8 @@ impl Accounts {
             let refused = session_id
                 .and_then(|id| refused.get(&(id.to_string(), a.id.clone())))
                 .is_some_and(|r| r.model == model && r.hold.until > now);
-            !refused && a.limits.hold(model.as_deref(), false, now).is_none()
+            let runs = session_id.map(|id| self.runs_on(id, &a.id, model.as_deref()));
+            !refused && a.limits.hold(runs.as_deref(), false, now).is_none()
         };
         usable
             .iter()
@@ -287,6 +341,19 @@ impl Accounts {
             .copied()
             .or(list.first())
             .map_or_else(|| OWN.into(), |a| a.id.clone())
+    }
+
+    /// What the user chose for a chat, also while it runs on a stand-in.
+    fn choice(&self, session_id: &str) -> Option<Choice> {
+        let kept = self.store.setting(&choice_key(session_id)).ok().flatten().and_then(|s| serde_json::from_str(&s).ok());
+        kept.or_else(|| self.store.session(session_id).ok().map(|s| Choice { model: s.model, effort: s.effort }))
+    }
+
+    /// The model a chat runs on with this account, as far as it is known.
+    fn runs_on(&self, session_id: &str, account: &str, model: Option<&str>) -> String {
+        let model = model.unwrap_or("default");
+        let behind = || self.models.lock().get(&(session_id.to_string(), account.to_string())).cloned();
+        if model == "default" { behind().unwrap_or_else(|| model.into()) } else { model.into() }
     }
 
     /// The account a chat used last, also before a restart.
@@ -308,9 +375,17 @@ impl Accounts {
     }
 
     fn observe(&self, event: &Event) -> Option<Event> {
+        if let Event::SessionConfig { session_id, config_options } = event {
+            let id = self.sessions.lock().get(session_id).cloned()?;
+            self.models.lock().insert((session_id.clone(), id), model_name(config_options)?);
+            return None;
+        }
         let Event::SessionUpdate { session_id, update } = event else { return None };
         let info = update["_meta"].get("_claude/rateLimit")?;
         let id = self.sessions.lock().get(session_id).cloned()?;
+        if info["status"] == "rejected" {
+            self.rejected.lock().insert(session_id.clone());
+        }
         let p = provider("claude").ok()?;
         let accounts = self
             .update(p, |list| {
@@ -408,7 +483,8 @@ fn parse_status(id: &str, stdout: &[u8]) -> Option<Account> {
         organization: text("orgId"),
         plan: text("subscriptionType"),
         signed_in: Some(signed_in),
-        subscription: v["authMethod"] == "claude.ai",
+        // `oauth_token` is a subscription too: the token from `claude setup-token`.
+        subscription: v["authMethod"] == "claude.ai" || v["authMethod"] == "oauth_token",
         limits: Limits::default(),
     })
 }
@@ -467,60 +543,113 @@ fn upgrade(core: &Mutex<Option<Weak<Core>>>) -> Option<Arc<Core>> {
     core.lock().as_ref().and_then(Weak::upgrade)
 }
 
-/// Choose the account for a chat whose agent process is about to start.
-pub(crate) fn start(core: &Mutex<Option<Weak<Core>>>, session_id: &str, agent_id: &str) -> Result<AccountEnv> {
-    let (Ok(p), Some(core)) = (provider(agent_id), upgrade(core)) else { return Ok(AccountEnv::default()) };
+/// Pick the account a chat's agent process starts with. Returns its
+/// environment and, when that is another account than before, the move to
+/// finish with `arrived` once the agent is ready.
+pub(crate) fn start(core: &Mutex<Option<Weak<Core>>>, session_id: &str, agent_id: &str) -> Result<(AccountEnv, Option<Move>)> {
+    let (Ok(p), Some(core)) = (provider(agent_id), upgrade(core)) else { return Ok((AccountEnv::default(), None)) };
     let accounts = &core.accounts;
     let id = accounts.choose(p, Some(session_id));
     accounts.prepare(p, &id)?;
-    let before = accounts.account_of(session_id);
+    accounts.rejected.lock().remove(session_id);
+    let before = accounts.store.setting(&session_key(session_id))?;
+    let moving = match before {
+        Some(from) if from != id => {
+            // Saved before the agent starts, because it reports its own default.
+            let choice = accounts.choice(session_id).unwrap_or_default();
+            accounts.store.set_setting(&choice_key(session_id), &serde_json::to_string(&choice)?)?;
+            Some(Move { from, choice })
+        }
+        Some(_) => None,
+        None => {
+            accounts.store.set_setting(&session_key(session_id), &id)?;
+            None
+        }
+    };
     accounts.sessions.lock().insert(session_id.into(), id.clone());
-    if before.as_ref() != Some(&id) {
-        accounts.store.set_setting(&session_key(session_id), &id)?;
-    }
     core.emitter.emit(Event::SessionAccount { session_id: session_id.into(), account_id: id.clone() });
-    if let Some(before) = before.filter(|before| *before != id) {
-        let list = accounts.list(p.id)?;
-        let label = |id: &str| list.iter().find(|a| a.id == id).map(Account::label);
-        let hold = accounts.refused.lock().get(&(session_id.to_string(), before.clone())).map(|r| r.hold.clone());
-        let hold = hold.or_else(|| accounts.hold(p, &before, None)).filter(|h| h.until > crate::store::now());
-        let to = label(&id).unwrap_or_default();
-        core.emitter.emit(Event::AccountSwitched {
-            session_id: session_id.into(),
-            from: label(&before),
-            to,
-            limit: hold.as_ref().map(|h| h.label.clone()),
-            resets_at: hold.map(|h| h.until),
-            ts: crate::store::now(),
-        });
-    }
-    Ok(core.accounts.env(p, &id))
+    Ok((accounts.env(p, &id), moving))
 }
 
-/// Whether the chat's running process belongs to an account that was signed
-/// out or is no longer the one to use.
+/// The chat's agent is ready on another account: say so in the conversation,
+/// with the limit that caused it and the model if that changed.
+pub(crate) fn arrived(core: &Mutex<Option<Weak<Core>>>, session_id: &str, agent_id: &str, moved: Move) -> Result<()> {
+    let (Ok(p), Some(core)) = (provider(agent_id), upgrade(core)) else { return Ok(()) };
+    let accounts = &core.accounts;
+    let Some(id) = accounts.sessions.lock().get(session_id).cloned() else { return Ok(()) };
+    let list = accounts.list(p.id)?;
+    let label = |id: &str| list.iter().find(|a| a.id == id).map(Account::label);
+    let Move { from, choice } = moved;
+
+    let now_on = accounts.store.session(session_id)?.model;
+    let kept = choice.model.is_none() || choice.model == now_on;
+    if kept {
+        accounts.store.set_setting(&choice_key(session_id), "")?;
+    }
+    let name = |account: &str| accounts.models.lock().get(&(session_id.to_string(), account.to_string())).cloned();
+    // After an app restart the old name is unknown; the chosen id still tells.
+    let before = name(&from).or_else(|| choice.model.clone().filter(|m| !kept && m != "default"));
+    let (model_from, model_to) = match (before, name(&id).or(now_on)) {
+        (Some(before), Some(after)) if before != after => (Some(before), Some(after)),
+        _ => (None, None),
+    };
+
+    let hold = accounts.refused.lock().get(&(session_id.to_string(), from.clone())).map(|r| r.hold.clone());
+    let ran = accounts.runs_on(session_id, &from, choice.model.as_deref());
+    let open = || list.iter().find(|a| a.id == from)?.limits.hold(Some(&ran), false, crate::store::now());
+    let hold = hold.filter(|h| h.until > crate::store::now()).or_else(open);
+    accounts.store.set_setting(&session_key(session_id), &id)?;
+    core.emitter.emit(Event::AccountSwitched {
+        session_id: session_id.into(),
+        from: label(&from),
+        to: label(&id).unwrap_or_default(),
+        limit: hold.as_ref().map(|h| h.label.clone()),
+        resets_at: hold.map(|h| h.until),
+        model_from,
+        model_to,
+        ts: crate::store::now(),
+    });
+    Ok(())
+}
+
+/// The user picked a model or effort: that is the choice from now on.
+pub(crate) fn chose(store: &Store, session_id: &str, config: &Value, config_id: &str, value: &Value) -> Result<()> {
+    let key = choice_key(session_id);
+    let Some(mut kept) = store.setting(&key)?.and_then(|s| serde_json::from_str::<Choice>(&s).ok()) else { return Ok(()) };
+    let is = |option: Option<&Value>| option.is_some_and(|o| o["id"] == config_id);
+    if is(crate::catalog::model_option(config)) {
+        store.set_setting(&key, "")?;
+    } else if is(crate::catalog::effort_option(config)) {
+        kept.effort = value.as_str().map(str::to_string);
+        store.set_setting(&key, &serde_json::to_string(&kept)?)?;
+    }
+    Ok(())
+}
+
+/// Before a turn: whether the chat's running process belongs to an account
+/// that was signed out or is no longer the one to use.
 pub(crate) fn should_move(core: &Mutex<Option<Weak<Core>>>, session_id: &str, agent_id: &str) -> bool {
     let (Ok(p), Some(core)) = (provider(agent_id), upgrade(core)) else { return false };
+    core.accounts.rejected.lock().remove(session_id);
     let current = core.accounts.sessions.lock().get(session_id).cloned();
     current.is_some_and(|current| current != core.accounts.choose(p, Some(session_id)))
 }
 
 /// After a failed turn: whether the account is at a limit and another one can
-/// take over. The agent's error alone is not enough, because a short rate
-/// limit looks the same; the provider's own numbers have to confirm it.
+/// take over. The agent has to say so, and the provider's own numbers have to
+/// confirm which limit it is and until when.
 pub(crate) async fn should_continue(core: &Mutex<Option<Weak<Core>>>, session_id: &str, agent_id: &str, result: &Result<Value>) -> bool {
     let Err(error) = result else { return false };
     let (Ok(p), Some(core)) = (provider(agent_id), upgrade(core)) else { return false };
     let accounts = &core.accounts;
-    // Only an answer from the agent about usage; not a crash, a timeout, a
-    // cancel or an unrelated refusal.
-    let text = format!("{error:#}").to_lowercase();
-    if !text.contains("agent error") || !(text.contains("limit") || text.contains("usage")) || accounts.list(p.id).map_or(0, |l| l.len()) < 2 {
+    let rejected = accounts.rejected.lock().contains(session_id);
+    if !is_plan_refusal(error, rejected) || accounts.list(p.id).map_or(0, |l| l.len()) < 2 {
         return false;
     }
     let Some(id) = accounts.sessions.lock().get(session_id).cloned() else { return false };
-    let model = accounts.store.session(session_id).ok().and_then(|s| s.model);
-    let mut hold = accounts.hold(p, &id, model.as_deref());
+    let now_on = accounts.store.session(session_id).ok().and_then(|s| s.model);
+    let runs = accounts.runs_on(session_id, &id, now_on.as_deref());
+    let mut hold = accounts.hold(p, &id, Some(&runs));
     if hold.is_none() {
         let fresh = accounts.read_limits(p, &id).await;
         if let Some(fresh) = fresh {
@@ -532,28 +661,22 @@ pub(crate) async fn should_continue(core: &Mutex<Option<Weak<Core>>>, session_id
                 core.accounts_changed(p, list);
             }
         }
-        hold = accounts.hold(p, &id, model.as_deref());
+        hold = accounts.hold(p, &id, Some(&runs));
     }
     let Some(hold) = hold else { return false };
+    let model = accounts.choice(session_id).and_then(|c| c.model);
     accounts.refused.lock().insert((session_id.to_string(), id.clone()), Refusal { model, hold });
     accounts.choose(p, Some(session_id)) != id
 }
 
 /// Stop a chat's agent process without reporting it as a crash; the next
-/// connect resumes the same conversation. Returns the chat's model and effort,
-/// because the new process starts from its own defaults.
-pub(crate) async fn disconnect(
-    store: &Store,
-    session_id: &str,
-    transport: &Mutex<Option<Arc<AcpConnection>>>,
-    conn: &tokio::sync::Mutex<Option<Arc<AcpConnection>>>,
-) -> Option<(Option<String>, Option<String>)> {
+/// connect resumes the same conversation.
+pub(crate) async fn disconnect(transport: &Mutex<Option<Arc<AcpConnection>>>, conn: &tokio::sync::Mutex<Option<Arc<AcpConnection>>>) {
     let mut conn = conn.lock().await;
     transport.lock().take();
     if let Some(conn) = conn.take() {
         conn.kill();
     }
-    store.session(session_id).ok().map(|s| (s.model, s.effort))
 }
 
 impl Core {
@@ -699,6 +822,7 @@ mod tests {
         let a = parse_status("x", br#"{"loggedIn":true,"authMethod":"claude.ai","email":"a@b.c","orgId":"o","subscriptionType":"max"}"#).unwrap();
         assert_eq!((a.email.as_deref(), a.plan.as_deref(), a.signed_in, a.subscription), (Some("a@b.c"), Some("max"), Some(true), true));
         assert!(!parse_status("x", br#"{"loggedIn":true,"authMethod":"api_key"}"#).unwrap().subscription);
+        assert!(parse_status("x", br#"{"loggedIn":true,"authMethod":"oauth_token"}"#).unwrap().subscription, "a setup token is a subscription");
         let out = parse_status("x", br#"{"loggedIn":false,"authMethod":"none","email":"stale@b.c"}"#).unwrap();
         assert_eq!((out.signed_in, out.email), (Some(false), None));
         assert!(parse_status("x", b"not json").is_none(), "no answer is not a sign-out");

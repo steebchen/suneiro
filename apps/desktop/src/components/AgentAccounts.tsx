@@ -59,7 +59,7 @@ export function AccountList({ provider, accounts, onRun }: { provider: string; a
   return (
     <div className="mt-3 border-t border-border pt-3">
       <div className="flex items-center gap-3">
-        <p className="min-w-0 flex-1 text-xs text-muted">Suneiro tries these accounts from top to bottom. At a limit the next one takes over; after the reset the higher one is used again.</p>
+        <p className="min-w-0 flex-1 text-xs text-muted">Suneiro tries these accounts from top to bottom. At a limit the chat continues on the next one, which then gets the whole conversation. After the reset the higher one is used again.</p>
         <button
           onClick={() => void signIn(null)}
           disabled={busy}

@@ -1,0 +1,230 @@
+import clsx from "clsx";
+import { ArrowRight, Check, CircleAlert, CircleCheck, Loader2, MessageCircleQuestion, Network, Search, ShieldQuestion, X } from "lucide-react";
+import { actions, useStore, workspaceActivity, type PendingQuestion } from "../lib/store";
+import { ROOT_ID, type RootNote, type RootRequest, type RootStep } from "../lib/root";
+import { Chat } from "./Chat";
+import { Markdown } from "./Markdown";
+
+export const ROOT_TAGLINE = "One chat above all your projects.";
+
+/** Root's mark: always the same filled tile, so it never looks like a workspace. */
+export function RootMark({ size = 20 }: { size?: number }) {
+  return (
+    <span className="inline-flex shrink-0 items-center justify-center rounded-md bg-accent text-accent-fg" style={{ width: size, height: size }}>
+      <Network size={Math.round(size * 0.6)} />
+    </span>
+  );
+}
+
+/** Pinned above the projects. */
+export function RootButton() {
+  const active = useStore((s) => s.page === "root");
+  const view = useStore((s) => s.views[ROOT_ID]);
+  const waiting = useStore((s) => s.workspaces.filter((w) => workspaceActivity(s, w.id) === "needs-input").length);
+  const asks = view?.questions.length ?? 0;
+  const status = asks
+    ? "Needs your OK"
+    : view?.state === "running"
+      ? "Working…"
+      : waiting
+        ? `${waiting} chat${waiting === 1 ? " needs" : "s need"} you`
+        : "Oversees all your chats";
+  return (
+    <button
+      onClick={() => actions.openRoot()}
+      title="Root (⌘0)"
+      className={clsx(
+        "mb-1.5 flex w-full items-center gap-2.5 rounded-lg border px-2 py-2 text-left",
+        active ? "border-accent/50 bg-accent/15" : "border-accent/25 bg-accent/5 hover:bg-accent/10",
+      )}
+    >
+      <RootMark size={26} />
+      <span className="min-w-0 flex-1">
+        <span className="block font-medium text-fg">Root</span>
+        <span className={clsx("block truncate text-[11px]", asks || waiting ? "text-warn" : "text-muted")}>{status}</span>
+      </span>
+      {view?.state === "running" ? (
+        <span className="pulse size-2 shrink-0 rounded-full bg-accent" />
+      ) : view?.unread ? (
+        <span className="size-2 shrink-0 rounded-full bg-add-fg" aria-label="Unread" />
+      ) : null}
+    </button>
+  );
+}
+
+/** Why Root can't work yet, with where to fix it. */
+function useBlocked(): { text: string; action: string; run: () => void } | null {
+  const claude = useStore((s) => s.agentStatus?.find((a) => a.id === "claude"));
+  if (!claude || (claude.installed && claude.loggedIn)) return null;
+  return {
+    text: `Root runs on Claude Code with your own login. ${claude.installed ? "Sign in to Claude Code" : "Install Claude Code"} to use it; your other agents keep working as before.`,
+    action: "Open Settings",
+    run: () => actions.openSettings(true),
+  };
+}
+
+export function RootView() {
+  const session = useStore((s) => s.sessions[ROOT_ID]?.[0]);
+  const held = useStore((s) => s.rootHeld);
+  const blocked = useBlocked();
+  return (
+    <div className="flex min-h-0 flex-1 flex-col">
+      <header className="flex h-13 shrink-0 items-center gap-2.5 border-b border-border px-3" data-tauri-drag-region>
+        <RootMark />
+        <span className="font-medium" data-tauri-drag-region>Root</span>
+        <span className="truncate text-xs text-muted" data-tauri-drag-region>
+          Sees all your chats, on this Mac and in Suneiro Cloud.
+        </span>
+      </header>
+      {blocked && (
+        <div className="flex flex-wrap items-center gap-3 border-b border-border bg-warn/10 px-4 py-2.5 text-xs">
+          <span className="min-w-0 flex-1">{blocked.text}</span>
+          <button onClick={blocked.run} className="rounded-md bg-accent px-2.5 py-1 font-medium text-accent-fg">{blocked.action}</button>
+        </div>
+      )}
+      {held > 0 && (
+        <div className="border-b border-border bg-panel px-4 py-2 text-xs text-muted">
+          {held} note{held === 1 ? "" : "s"} from chats {held === 1 ? "is" : "are"} waiting. Root pauses after a few notes without you; write to it to continue.
+        </div>
+      )}
+      {session ? <Chat key={session.id} sessionId={session.id} workspaceId={ROOT_ID} /> : <div className="flex flex-1 items-center justify-center text-muted"><Loader2 size={14} className="animate-spin" /></div>}
+    </div>
+  );
+}
+
+/** What Root is for, with prompts that work right away. */
+export function RootEmpty() {
+  const project = useStore((s) => s.repos[0]?.name);
+  const fill = (text: string) => {
+    actions.setDraft(ROOT_ID, text);
+    document.querySelector<HTMLTextAreaElement>("textarea[data-composer]")?.focus();
+  };
+  const ideas: [string, () => void][] = [
+    ["What needs me?", () => void actions.send(ROOT_ID, "What needs me?")],
+    ["Summarise today", () => void actions.send(ROOT_ID, "Summarise today")],
+    [`Start a task in ${project ?? "a project"}…`, () => fill(`Start a task in ${project ?? ""} to `)],
+    ["Which chat changed…", () => fill("Which chat changed ")],
+  ];
+  return (
+    <div className="mx-auto mt-20 flex max-w-lg flex-col items-center px-6 text-center">
+      <RootMark size={44} />
+      <h2 className="mt-4 text-[17px] font-medium">{ROOT_TAGLINE}</h2>
+      <p className="mt-1.5 leading-relaxed text-muted">
+        Ask what is going on, or say what to start. A plain command like “Stop the billing chat” runs right away, one per message. Everything else, and all Suneiro Cloud work, waits for your OK.
+      </p>
+      <p className="mt-2 text-xs leading-relaxed text-muted">
+        Root runs on your Claude account, so the chats it reads go to Anthropic, also those from Codex, OpenCode and Suneiro Cloud.
+      </p>
+      <div className="mt-5 flex flex-wrap justify-center gap-2">
+        {ideas.map(([label, run]) => (
+          <button key={label} onClick={run} className="rounded-full border border-border bg-elevated px-3 py-1.5 text-xs hover:border-accent/50 hover:bg-hover">
+            {label}
+          </button>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+function OpenChat({ workspaceId, sessionId, title, project }: { workspaceId: string; sessionId: string; title: string; project: string }) {
+  return (
+    <button
+      onClick={() => actions.openChat(workspaceId, sessionId)}
+      title={`Open this chat in ${project}`}
+      className="flex min-w-0 items-center gap-1 rounded px-1 font-medium text-accent underline-offset-2 hover:underline"
+    >
+      <span className="truncate">{title}</span>
+      <span className="shrink-0 font-normal text-muted">{project}</span>
+    </button>
+  );
+}
+
+const KIND: Record<RootNote["kind"], { label: string; icon: typeof Check; tone: string }> = {
+  finished: { label: "finished", icon: CircleCheck, tone: "text-add-fg" },
+  failed: { label: "failed", icon: CircleAlert, tone: "text-del-fg" },
+  waiting: { label: "is waiting for you", icon: ShieldQuestion, tone: "text-warn" },
+  question: { label: "has a question", icon: MessageCircleQuestion, tone: "text-warn" },
+};
+
+/** Notes that woke Root, each linked to its chat. */
+export function NoteCards({ notes }: { notes: RootNote[] }) {
+  if (!notes.length) return null; // Root woke to a result; its row is already there.
+  return (
+    <div className="space-y-1.5 pt-5 pb-1">
+      {notes.map((n, i) => {
+        const kind = KIND[n.kind] ?? KIND.question;
+        return (
+          <div key={i} className="rounded-lg border border-border bg-panel px-3 py-2">
+            <div className="flex min-w-0 items-center gap-1.5 text-xs">
+              <kind.icon size={13} className={clsx("shrink-0", kind.tone)} />
+              <OpenChat workspaceId={n.workspaceId} sessionId={n.chatId} title={n.title} project={n.project} />
+              <span className="shrink-0 text-muted">{kind.label}</span>
+            </div>
+            <div className="selectable mt-1 max-h-28 overflow-y-auto text-[12.5px] text-fg/85">
+              <Markdown text={n.text} />
+            </div>
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
+/** A message in an ordinary chat that Root sent, not the user. */
+export function FromRootMessage({ text }: { text: string }) {
+  return (
+    <div className="flex justify-end pt-5 pb-1">
+      <div className="max-w-[85%] rounded-xl border border-accent/30 bg-accent/5 px-3.5 py-2">
+        <button onClick={() => actions.openRoot()} title="Open Root" className="mb-1 flex items-center gap-1.5 text-[11px] font-medium text-accent hover:underline">
+          <RootMark size={14} /> From Root
+        </button>
+        <div className="selectable text-[13.5px] leading-relaxed whitespace-pre-wrap">{text}</div>
+      </div>
+    </div>
+  );
+}
+
+/** One thing Root looked at or did. */
+export function RootStepRow({ step, running }: { step: RootStep; running: boolean }) {
+  const Icon = running ? Loader2 : step.tone === "read" ? Search : step.tone === "ask" ? ShieldQuestion : step.tone === "failed" ? X : Check;
+  return (
+    <div className={clsx("rounded-md px-2.5 py-1.5 text-[12.5px]", step.tone === "read" ? "text-muted" : "border border-border bg-elevated/60")}>
+      <div className="flex min-w-0 items-center gap-2">
+        <Icon size={13} className={clsx("shrink-0", running && "animate-spin", step.tone === "done" && "text-add-fg", step.tone === "failed" && "text-del-fg", step.tone === "ask" && "text-warn")} />
+        <span className="shrink-0">{step.label}</span>
+        {step.chat && <OpenChat {...step.chat} />}
+      </div>
+      {step.detail && <div className="selectable mt-1 line-clamp-6 pl-5 whitespace-pre-wrap text-muted">{step.detail}</div>}
+    </div>
+  );
+}
+
+/** Root asks before doing something the user didn't clearly ask for. */
+export function RootRequestCard({ question, request }: { question: PendingQuestion; request: RootRequest }) {
+  const decide = (decision: "allow" | "deny") => void actions.answerQuestion(ROOT_ID, question.requestId, { action: "accept", content: { decision } });
+  return (
+    <div role="group" aria-label="Root needs your OK" className="mb-2 rounded-xl border border-warn/50 bg-elevated p-3.5 shadow-sm">
+      <div className="flex flex-wrap items-center gap-x-1.5 gap-y-1 text-[13.5px] font-medium">
+        <ShieldQuestion size={15} className="shrink-0 text-warn" />
+        <span>Root wants to {request.verb} in {request.project}</span>
+        {request.chatId && request.workspaceId && <OpenChat workspaceId={request.workspaceId} sessionId={request.chatId} title={request.chat || "chat"} project="" />}
+      </div>
+      <p className="mt-1 text-xs text-muted">{request.reason}</p>
+      {request.question && (
+        <div className="selectable mt-2 max-h-40 overflow-y-auto text-[12.5px] whitespace-pre-wrap">
+          <span className="text-muted">The chat asks: </span>{request.question}
+        </div>
+      )}
+      {request.text && (
+        // Plain text on purpose: formatting could hide part of what will be sent.
+        <div aria-label={request.question ? "Answer" : "Text"} className="selectable mt-2 max-h-56 overflow-y-auto rounded-md border border-border bg-bg px-3 py-2 text-[12.5px] whitespace-pre-wrap">{request.text}</div>
+      )}
+      <div className="mt-3 flex gap-2">
+        <button onClick={() => decide("allow")} className="flex items-center gap-1 rounded-md bg-accent px-3 py-1.5 text-xs font-medium text-accent-fg">
+          Allow <ArrowRight size={12} />
+        </button>
+        <button onClick={() => decide("deny")} className="rounded-md border border-border px-3 py-1.5 text-xs font-medium hover:bg-hover">Don't allow</button>
+      </div>
+    </div>
+  );
+}

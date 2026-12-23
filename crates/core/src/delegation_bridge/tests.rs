@@ -81,7 +81,22 @@ async fn socket_is_private_tokens_rotate_and_caller_cannot_be_overridden() {
 #[test]
 fn tool_schemas_expose_real_operations_and_no_arbitrary_paths_or_session_selectors() {
     let tools = tools();
-    assert_eq!(tools.len(), 7);
+    let names: Vec<&str> = tools.iter().map(|tool| tool["name"].as_str().unwrap()).collect();
+    assert_eq!(
+        names,
+        [
+            "suneiro_create_task",
+            "suneiro_task_status",
+            "suneiro_send_message",
+            "suneiro_cancel_task",
+            "suneiro_finish",
+            "suneiro_reports",
+            "suneiro_messages",
+            "suneiro_note_root",
+        ]
+    );
+    // A chat never gets one of Root's own tools.
+    assert!(crate::root::definitions().iter().all(|tool| !names.contains(&tool["name"].as_str().unwrap())));
     for tool in tools {
         let properties = &tool["inputSchema"]["properties"];
         assert!(properties.get("sessionId").is_none());

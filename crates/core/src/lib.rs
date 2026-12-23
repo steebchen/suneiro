@@ -26,6 +26,7 @@ pub mod forge;
 pub mod git;
 pub mod pty;
 pub mod recent;
+pub mod root;
 pub mod setup;
 pub mod storage;
 pub mod store;
@@ -119,6 +120,7 @@ impl Emitter {
                 self.store.append_event(session_id, v);
             }
         }
+        root::observe(&self.store, &event);
         mobile::observe(&self.store, &event);
         (self.sink)(event);
         for change in changes {

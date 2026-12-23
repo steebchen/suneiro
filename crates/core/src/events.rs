@@ -93,6 +93,10 @@ pub enum Event {
         to: String,
         limit: Option<String>,
         resets_at: Option<i64>,
+        /// Both set when the chat runs on another model than before, e.g.
+        /// because the account's plan does not include the chosen one.
+        model_from: Option<String>,
+        model_to: Option<String>,
         ts: i64,
     },
     SessionTitle {
@@ -179,6 +183,11 @@ pub enum Event {
     SessionRemoved {
         session_id: String,
         workspace_id: String,
+    },
+
+    /// Notes to Root that wait until the user writes to it again (loop limit).
+    RootStatus {
+        held: usize,
     },
 
     InboxUpdated {
