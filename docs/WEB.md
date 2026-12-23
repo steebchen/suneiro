@@ -103,7 +103,7 @@ browser shows the same.
   stream shows a message, on every refresh or reconnect, and before anything else is sent there. Once
   the cloud has it, the text leaves the composer, the queue and sessionStorage; only what the user
   changed or added stays. If the task a first message started is in the list already, that goes to
-  the task's composer. After a reload the cloud is asked first, and the message is a draft again
+  the task's composer (`moveUnsent`), and the task's chat opens if the draft was the open one. After a reload the cloud is asked first, and the message is a draft again
   only if it isn't there. A refused message (a definite 4xx) is an ordinary draft right away.
 
 ### Same as the desktop's cloud features

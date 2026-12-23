@@ -79,7 +79,7 @@ type Link = {
 };
 
 /** A prompt sent without a clear answer, by its Idempotency-Key. `reloaded`: by the page before this one; `missing`: the cloud then didn't have it. */
-type Unanswered = { operation: string; text?: string; images?: string[]; reloaded?: boolean; missing?: boolean };
+type Unanswered = { operation: string; text?: string; images?: string[]; reloaded?: boolean; missing?: boolean; /** Images of the message the user sends now, perhaps the same one, edited: they stay in this tab. */ resent?: string[] };
 /** Until this is settled, the chat takes nothing new. */
 const unsure = (link: Link) => !!link.uncertain && !link.uncertain.missing;
 
@@ -904,7 +904,7 @@ export class PhantomWebTransport implements Transport {
       if (!draft.operation) continue;
       // It may have become a task, which is in the list then.
       link.uncertain = { operation: draft.operation, reloaded: true };
-      await this.settle(link).catch(() => {});
+      await this.settle(link, true).catch(() => {});
     }
   }
 
@@ -1214,9 +1214,10 @@ export class PhantomWebTransport implements Transport {
     if (link.workspace.status === ARCHIVED) throw new Error("Restore the cloud workspace before replying");
     const earlier = link.uncertain;
     if (earlier) {
+      earlier.resent = images;
       const asked = await this.settle(link).then(() => true, () => false);
       if (!link.uncertain) {
-        if (earlier.text === text && String(earlier.images ?? []) === String(images)) return;
+        if (earlier.text === text && String(earlier.images ?? []) === String(images)) return images.forEach((path) => this.attachments.delete(path));
         throw new Error("Your earlier message had reached Suneiro Cloud, so this one was not sent. Send it if you still need it.");
       }
       if (!asked || unsure(link)) throw new Error("Previous cloud prompt acknowledgement is uncertain. Reload to reconcile before submitting again; nothing was replayed.");
@@ -1227,6 +1228,7 @@ export class PhantomWebTransport implements Transport {
     if (agent.available !== true) throw new Error("This agent is unavailable in cloud; no provider credential was substituted");
     if (link.session.model && !agent.models?.includes(link.session.model)) throw new Error("Selected model is not advertised for this cloud agent");
     const prepared = await this.prepareImages(link, images);
+    let chat = link;
     try {
       if (link.taskId) {
         const body: Record<string, unknown> = { prompt: text };
@@ -1252,26 +1254,33 @@ export class PhantomWebTransport implements Transport {
         await this.deliver(link, text, images, async (key) => {
           const accepted = await this.write("POST", "/v1/tasks", body, key);
           if (typeof accepted?.task?.id !== "string") throw new Error("Cloud acceptance omitted task ID; reload to reconcile");
-          await this.begin(link, accepted.task);
+          chat = await this.begin(link, accepted.task);
         }).finally(() => this.creating--);
       }
     } finally {
       this.saveDrafts(false);
     }
-    for (const id of new Set([sessionId, link.taskId ?? sessionId])) forgetSent(id);
+    for (const id of new Set([sessionId, chat.taskId ?? sessionId])) forgetSent(id);
     for (const path of images) this.attachments.delete(path);
     // Acceptance is final even if the reader fails; reporting an error here would invite a duplicate send.
-    await this.connect(sessionId).catch((e) => this.emit({ type: "cloudConnection", sessionId, connected: false, error: String(e) }));
+    await this.connect(chat.session.id).catch((e) => this.emit({ type: "cloudConnection", sessionId: chat.session.id, connected: false, error: String(e) }));
   }
 
-  /** The draft is this task now. */
-  private async begin(link: Link, task: any) {
+  /** The draft is this task now. If the list was first and the task has its chat already, the draft goes into that one. Returns the task's chat. */
+  private async begin(link: Link, task: any): Promise<Link> {
+    const listed = this.byTask(task.id);
+    if (listed) {
+      moveUnsent({ workspaceId: link.workspace.id, sessionId: link.session.id }, task.id);
+      this.drop(link, false);
+      return listed;
+    }
     const named = link.workspace.title;
     link.taskId = task.id;
     link.since = ++this.clock;
     this.adopt(link, task, ++this.clock);
     // Renamed before its first message.
     if (named) await this.rename(link, named).catch(() => {});
+    return link;
   }
 
   /** Sends a prompt under its own key. The error of a send that may have been accepted carries it (`operation`); any other one was refused. */
@@ -1300,7 +1309,7 @@ export class PhantomWebTransport implements Transport {
   }
 
   /** Asks whether the cloud has the prompt that got no clear answer. If so, no copy of its text stays in the browser. Throws when it can't say. */
-  private async settle(link: Link) {
+  private async settle(link: Link, loading = false) {
     const asked = link.uncertain;
     if (!asked) return;
     const found = await this.operation(asked.operation);
@@ -1314,18 +1323,15 @@ export class PhantomWebTransport implements Transport {
     const id = link.root ? link.taskId : found.task?.id;
     if (!validUuid(id) || (link.taskId && link.taskId !== id)) throw new Error("Cloud operation task mismatch");
     link.uncertain = null;
-    // The list was first: the task is there already.
-    if (!link.taskId && this.byTask(id)) {
-      moveUnsent({ workspaceId: link.workspace.id, sessionId: link.session.id }, id);
-      return this.drop(link, false);
-    }
-    if (!link.taskId) await this.begin(link, found.task);
+    const chat = link.taskId ? link : await this.begin(link, found.task);
+    // While the page loads, what was unsent is still in the browser's storage: `messageSent` asks again with it.
+    if (loading && chat !== link) return;
     this.saveDrafts(false);
-    for (const path of asked.images ?? []) this.attachments.delete(path);
-    const sessionId = link.session.id;
+    for (const path of asked.images ?? []) if (!asked.resent?.includes(path)) this.attachments.delete(path);
+    const sessionId = chat.session.id;
     await this.connect(sessionId).catch((e) => this.emit({ type: "cloudConnection", sessionId, connected: false, error: String(e) }));
     const turn = found.task?.turns?.find((t: any) => t?.commandId === found.commandId)?.id;
-    forgetSent(sessionId, { operation: asked.operation, taskId: link.root ? ROOT_ID : id, seq: link.log?.prompts.get(turn) ?? 0 });
+    forgetSent(sessionId, { operation: asked.operation, taskId: link.root ? ROOT_ID : id, seq: chat.log?.prompts.get(turn) ?? 0 });
   }
 
   /** After a reload: whether the cloud has the message the page before sent without a clear answer. */

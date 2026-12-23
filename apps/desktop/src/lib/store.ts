@@ -1369,8 +1369,10 @@ export const actions = {
       if (get().views[sessionId]?.cloudConnection?.connected === false) throw new Error("Reconnect the cloud task before sending a message.");
       if (recoveryHeld && before) set({ views: { ...get().views, [sessionId]: { ...get().views[sessionId], ...acknowledgeRecoverySend(before) } } });
       await api.sendPrompt(sessionId, text, images);
-      if (get().sentDrafts[sessionId]?.state === "sending") markSent(sessionId, undefined);
+      const chat = chatNow(sessionId);
+      if (get().sentDrafts[chat]?.state === "sending") markSent(chat, undefined);
     } catch (e) {
+      sessionId = chatNow(sessionId);
       const current = get().views[sessionId];
       if (recoveryHeld && current) set({ views: { ...get().views, [sessionId]: { ...current, cloudRecoveryHold: true } } });
       const draft = get().drafts[sessionId] ?? "";
@@ -1556,17 +1558,25 @@ onSent((sessionId, confirmed) => {
   markSent(sessionId, rest === null ? { taskId, seq, text, state: "draft" } : undefined);
 });
 
+/** Web: drafts whose task turned out to have its chat in the list already, and that chat. */
+const movedTo = new Map<string, string>();
+const chatNow = (sessionId: string) => movedTo.get(sessionId) ?? sessionId;
+
 // Web: the draft's message had started a task that is in the list already. Its composer goes there, and `onSent` above takes the message out.
-onMoved(({ sessionId }, taskId) => {
-  const { drafts, sentDrafts, attachments } = get();
+onMoved(({ workspaceId, sessionId }, taskId) => {
+  movedTo.set(sessionId, taskId);
+  const { drafts, sentDrafts, attachments, selectedWorkspace, page, workspaces } = get();
   const sent = sentDrafts[sessionId];
-  if (!sent?.pending || sentDrafts[taskId]) return;
-  set({
-    drafts: { ...without(drafts, [sessionId]), [taskId]: [drafts[sessionId], drafts[taskId]].filter((t) => t?.trim()).join("\n\n") },
-    sentDrafts: { ...without(sentDrafts, [sessionId]), [taskId]: sent },
-    attachments: { ...without(attachments, [sessionId]), [taskId]: [...(attachments[sessionId] ?? []), ...(attachments[taskId] ?? [])] },
-  });
-  void api.cloudMessageSent(taskId, sent.pending.operation, sent.pending.text).catch(() => {});
+  if (sent?.pending && !sentDrafts[taskId])
+    set({
+      drafts: { ...without(drafts, [sessionId]), [taskId]: [drafts[sessionId], drafts[taskId]].filter((t) => t?.trim()).join("\n\n") },
+      sentDrafts: { ...without(sentDrafts, [sessionId]), [taskId]: sent },
+      attachments: { ...without(attachments, [sessionId]), [taskId]: [...(attachments[sessionId] ?? []), ...(attachments[taskId] ?? [])] },
+    });
+  // The user goes on in that chat, instead of losing the open one.
+  if (selectedWorkspace !== workspaceId) return;
+  if (page === "workspace") actions.selectWorkspace(taskId);
+  else if (workspaces.some((w) => w.id === taskId)) set({ selectedWorkspace: taskId });
 });
 
 /** Puts a workspace that was not in the list, and its chats, into the store. */
