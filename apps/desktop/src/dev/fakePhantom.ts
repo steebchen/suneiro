@@ -91,7 +91,7 @@ export function chatTitle(prompt: string, attachments: { name: string }[] = []):
   return `${(word > 40 ? cut.slice(0, word) : cut).trimEnd()}…`;
 }
 
-export function fakePhantom(options: { legacy?: boolean; /** Keeps the task ids of several clouds in one test file apart. */ ids?: number; /** Events per page. */ eventPage?: number; /** The server's clock; a counter by default. */ clock?: () => number; endpoint?: string; agents?: any[]; features?: Record<string, boolean>; nativeOwner?: boolean; scopes?: string[]; plan?: Record<string, unknown>; listFiles?: string[]; launch?: (body: any) => "bad-commit" | "revision-missing" | "uncertain-then-runs" | "runs-then-stops" | "allocation-expired" | "turn-fails" | "turn-leaks" | "connection-revoked" | "unnamed" | "keeps-running" | undefined; refs?: boolean; privateAvailable?: boolean; retentionDays?: number | null; billing?: boolean; deleteChat?: { status: number; code: string }; session?: { subject: string; email?: string } } = {}) {
+export function fakePhantom(options: { legacy?: boolean; /** Reads without the repository, but doesn't delete without it: a build between `legacy` and the fixed steebchen/phantom#38. */ deleteNeedsRepository?: boolean; /** Keeps the task ids of several clouds in one test file apart. */ ids?: number; /** Events per page. */ eventPage?: number; /** The server's clock; a counter by default. */ clock?: () => number; endpoint?: string; agents?: any[]; features?: Record<string, boolean>; nativeOwner?: boolean; scopes?: string[]; plan?: Record<string, unknown>; listFiles?: string[]; launch?: (body: any) => "bad-commit" | "revision-missing" | "uncertain-then-runs" | "runs-then-stops" | "allocation-expired" | "turn-fails" | "turn-leaks" | "connection-revoked" | "unnamed" | "keeps-running" | undefined; refs?: boolean; privateAvailable?: boolean; retentionDays?: number | null; billing?: boolean; deleteChat?: { status: number; code: string }; session?: { subject: string; email?: string } } = {}) {
   /** What the accounts service answers; change it as a payment, a webhook or an outage would. `refuse` answers the next billing calls. */
   const accounts: { plan?: Record<string, unknown>; billing: boolean; refuse?: { status: number; code: string; details?: Record<string, unknown> } } = { plan: options.plan, billing: options.billing === true };
   /** `refuse` answers the next deletions with an error; `drop` deletes, but the answer is lost. */
@@ -186,6 +186,18 @@ export function fakePhantom(options: { legacy?: boolean; /** Keeps the task ids 
   const network: { lose?: "answer" | "request"; arrive?: () => Promise<Response>; noLookup?: boolean } = {};
   /** http.ts `/v1/operations/{key}`: the task and command an Idempotency-Key was accepted for. */
   const operations = new Map<string, { task: Task; commandId: string }>();
+  /** The first answer per key. A repeated request gets it again, whatever plan and limits say by then; another one under the same key is refused. */
+  const answered = new Map<string, { request: string; answer: string }>();
+  const repeated = (key: string, request: string) => {
+    const first = answered.get(key);
+    if (!first) return null;
+    return first.request === request ? json(JSON.parse(first.answer), 202) : error(409, "idempotency_conflict", "Idempotency-Key was used for another request");
+  };
+  const accepted = (key: string, request: string, task: Task, commandId: string) => {
+    const answer = { task: publicTask(task), commandId };
+    answered.set(key, { request, answer: JSON.stringify(answer) });
+    return json(answer, 202);
+  };
   const fetch = async (input: RequestInfo | URL, init: RequestInit = {}): Promise<Response> => {
     const lose = network.lose;
     if (!lose || init.method !== "POST" || !/\/v1\/tasks(\/[^/]+\/messages)?$/.test(String(input))) return answer(input, init);
@@ -201,6 +213,7 @@ export function fakePhantom(options: { legacy?: boolean; /** Keeps the task ids 
     const headers = Object.fromEntries(Object.entries((init.headers ?? {}) as Record<string, string>).map(([k, v]) => [k.toLowerCase(), v]));
     const body = typeof init.body === "string" ? JSON.parse(init.body) : undefined;
     const path = url.pathname + url.search;
+    const asked = `${path} ${String(init.body)}`;
     requests.push({ method, path, headers, body });
     if (!url.href.startsWith(endpoint)) return error(404, "not_found", "unknown host");
     if (url.pathname === "/.well-known/phantom")
@@ -304,6 +317,8 @@ export function fakePhantom(options: { legacy?: boolean; /** Keeps the task ids 
         return json({ tasks: page.map((e) => publicTask(e.task)), ...(sorted.length > page.length ? { nextCursor: Buffer.from(JSON.stringify([page.at(-1)!.at, page.at(-1)!.id])).toString("base64url") } : {}) });
       }
       if (method === "POST") {
+        const again = repeated(headers["idempotency-key"], asked);
+        if (again) return again;
         const refused = planRefusal();
         if (refused) return refused;
         if (!repositories.some((r) => r.id === body?.source?.repositoryId)) return error(403, "repository_forbidden", "Repository not authorized");
@@ -366,13 +381,14 @@ export function fakePhantom(options: { legacy?: boolean; /** Keeps the task ids 
           push(task, "error", { code: "resume_unavailable", message: "Runner lease expired" });
           task.status = "interrupted";
         }
-        return json({ task: publicTask(task), commandId }, 202);
+        return accepted(headers["idempotency-key"], asked, task, commandId);
       }
     }
     const task = tasks.get(id);
     if (!task || !mayRead(task)) return error(404, "not_found", "Task not found");
-    // Writes, and everything that reads the live workspace, still need the repository.
-    if ((method !== "GET" || ["changes", "files", "file"].includes(action)) && !listed(task.source.repositoryId)) return error(404, "not_found", "Task not found");
+    // Writes, and everything that reads the live workspace, still need the repository. Only deleting doesn't: the chat is the owner's.
+    const deleting = method === "DELETE" && !action && !legacy && options.deleteNeedsRepository !== true;
+    if (((method !== "GET" && !deleting) || ["changes", "files", "file"].includes(action)) && !listed(task.source.repositoryId)) return error(404, "not_found", "Task not found");
     const snapshot = () => json({ task: publicTask(task), lastSeq: task.lastSeq, pendingRequests: task.pendingRequests });
     if (!action && method === "GET") return snapshot();
     if (!action && method === "PATCH" && !legacy) {
@@ -413,6 +429,8 @@ export function fakePhantom(options: { legacy?: boolean; /** Keeps the task ids 
       return json({ events: page, lastSeq, hasMore: task.lastSeq > lastSeq });
     }
     if (action === "messages" && method === "POST") {
+      const again = repeated(headers["idempotency-key"], asked);
+      if (again) return again;
       const refused = planRefusal();
       if (refused) return refused;
       if (task.sandboxDeleted) return error(409, "task_unavailable", "Task unavailable");
@@ -420,7 +438,7 @@ export function fakePhantom(options: { legacy?: boolean; /** Keeps the task ids 
       operations.set(headers["idempotency-key"], { task, commandId });
       push(task, "user_message", { text: body.prompt, attachments: (body.attachmentIds ?? []).map((a: string) => ({ id: a })) }, task.turns.at(-1).id);
       respond(task, `Reply: ${body.prompt}`);
-      return json({ task: publicTask(task), commandId }, 202);
+      return accepted(headers["idempotency-key"], asked, task, commandId);
     }
     if (action === "attachments" && method === "POST") return json({ attachment: { id: `0b6e4a52-3f7c-4f0e-9a51-${String(++ids).padStart(12, "0")}`, mimeType: body.mimeType } }, 201);
     if (action === "cancel" && method === "POST") {

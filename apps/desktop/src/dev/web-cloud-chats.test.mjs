@@ -35,10 +35,13 @@ const openPanel = async () => {
   await until("the changes", () => !/Loading/.test(text($("#workspace-details"))));
   return () => text($("#workspace-details"));
 };
-const contextMenu = async (title) => {
+const rightClick = async (title) => {
   const row = [...doc.querySelectorAll("[data-repo-id] [role=button]")].find((r) => text(r).includes(title));
   await act(async () => void row.dispatchEvent(new win.MouseEvent("contextmenu", { bubbles: true, clientX: 5, clientY: 5 })));
-  const items = [...doc.querySelectorAll("body > .fixed button")];
+  return [...doc.querySelectorAll("body > .fixed button")];
+};
+const contextMenu = async (title) => {
+  const items = await rightClick(title);
   await act(async () => void win.dispatchEvent(new win.MouseEvent("mousedown", { bubbles: true })));
   return items.map((b) => [text(b), b.disabled]);
 };
@@ -254,11 +257,13 @@ test("a chat whose repository the account lost can be read, and only read", () =
     assert.ok(![...doc.querySelectorAll("button")].some((b) => /^New workspace|^Archive workspace|^Remove repository/.test(b.title + (b.getAttribute("aria-label") ?? ""))));
     assert.equal($('[aria-label="New chat"]').disabled, true);
     const why = "No access to this chat's repository";
-    assert.deepEqual(await contextMenu("Old work"), [["Mark as unread", false], [`Rename…${why}`, true], [`Archive${why}`, true], [`Delete chat${why}`, true]]);
+    assert.deepEqual(await contextMenu("Old work"), [["Mark as unread", false], [`Rename…${why}`, true], [`Archive${why}`, true], ["Delete chat", false]]);
     await click($('header [aria-label^="Chat options"]'));
     const items = [...doc.querySelectorAll("[role=menuitem]")];
-    assert.deepEqual(items.map((i) => i.getAttribute("aria-disabled")), ["true", "true", "true"]);
-    for (const item of items) await click(item);
+    assert.deepEqual(items.map((i) => i.getAttribute("aria-disabled")), ["true", "true", "false"]);
+    const blocked = items.slice(0, 2);
+    assert.deepEqual(blocked.map((i) => doc.getElementById(i.getAttribute("aria-describedby"))?.textContent), [why, why]);
+    for (const item of blocked) await click(item);
     for (const act_ of [() => actions.renameWorkspace(id, "New"), () => actions.archiveWorkspace(id), () => actions.newRelatedChat(id, "sibling"), () => actions.createWorkspace(fake.FAKE_REPO.id)]) {
       app.useStore.setState({ toast: null });
       await act(act_);
@@ -304,7 +309,7 @@ test("an archived chat opens read-only straight from the cloud, and goes on once
     assert.ok(button("Restore", await archivedRow("Old work")));
     await readArchived("Old work");
     assert.deepEqual(app.messages(), ["user: Old work", "assistant: Done: Old work"]);
-    assert.match(main(), /This chat is archived\. You can read it here, but not change it\./);
+    assert.match(main(), /This chat is archived\. You can read it here, but not continue it\./);
     assert.ok(!$("[data-composer]"));
     assert.equal($('[aria-label="New chat"]').disabled, true);
     const listed = [...doc.querySelectorAll("[data-repo-id] [role=button]")].map(text);
@@ -350,7 +355,7 @@ test("restore is offered only where the cloud allows it; reading and deleting st
     assert.match(main(), /no longer has access to this chat's repository.*Once the repository is connected again, you can restore it/);
     assert.ok(!button("Restore", $("main")));
     await click($('header [aria-label^="Chat options"]'));
-    assert.deepEqual([...doc.querySelectorAll("[role=menuitem]")].map((i) => i.getAttribute("aria-disabled")), ["true", "true"]);
+    assert.deepEqual([...doc.querySelectorAll("[role=menuitem]")].map((i) => i.getAttribute("aria-disabled")), ["true", "false"]);
     await click($('header [aria-label^="Chat options"]'));
 
     await readArchived("Refused");
@@ -410,6 +415,171 @@ test("the repository is lost while the chat is open: the refusal says why, and t
     assert.deepEqual(app.titles(), ["Start"]);
     assert.match(text($("aside")), /octo\/hello/, "the name it had is still known in this tab");
   }));
+
+// ---- Deleting a chat whose repository the account lost: it is still the user's ----
+
+/** The account has another repository now, and no longer that of the chats. */
+const lose = (p) => void p.repositories.splice(0, Infinity, { ...fake.FAKE_REPO, id: "github_43", label: "octo/other", url: "https://github.com/octo/other" });
+const dialog = () => $("[role=alertdialog]");
+const deletions = (p) => p.requests.filter((r) => r.method === "DELETE");
+const listed = (id) => s().workspaces.some((w) => w.id === id);
+/** "Delete chat" in the menu of `within`. */
+const deleteItem = async (within) => {
+  await click(within.querySelector("[aria-haspopup=menu]"));
+  return [...doc.querySelectorAll("[role=menuitem]")].find((i) => text(i).startsWith("Delete chat"));
+};
+const offered = (item) => assert.ok(!item.disabled && item.getAttribute("aria-disabled") !== "true", `it is offered, not: ${text(item)}`);
+const WAIT = "A turn is still running. Wait until it has finished, then delete the chat.";
+
+for (const [place, find] of Object.entries({
+  "its header": () => deleteItem($("main header")),
+  "Home, archived": async () => deleteItem(await archivedRow("Old work")),
+  "the sidebar": async () => (await rightClick("Old work")).find((b) => text(b).startsWith("Delete chat")),
+}))
+  test(`without its repository a chat is deleted from ${place}`, () =>
+    run({ retentionDays: null }, async (p) => {
+      const id = await p.start("Old work");
+      const archived = place === "Home, archived";
+      if (archived) await p.call("POST", `/tasks/${id}/archive`, {});
+      lose(p);
+      await app.open(p.endpoint, p.fetch);
+      const shown = () => (archived ? !!$('main [aria-label="Chat options: Old work"]') : listed(id));
+      const item = await find();
+      offered(item);
+      if (!archived) assert.match(main(), /You can still delete/);
+      await click(item);
+      assert.match(text(dialog()), /Delete this chat\?.*Old work/);
+      assert.deepEqual(deletions(p), [], "it asks first");
+      let answer;
+      p.deletion.hold = new Promise((r) => (answer = r));
+      await click(button("Delete chat", dialog()));
+      await settle(20);
+      assert.ok(shown(), "still there while the cloud works on it");
+      answer();
+      await until("gone", () => !shown());
+      assert.deepEqual(deletions(p).map((r) => [r.path, r.body]), [[`/v1/tasks/${id}`, { confirm: id }]]);
+      assert.equal(p.tasks.get(id).status, "expired");
+      assert.equal(s().toast.text, "Chat deleted.");
+    }));
+
+test("without its repository a turn can't be stopped: the menu says to wait", () =>
+  run({ launch: () => "keeps-running" }, async (p) => {
+    const id = await p.start("Old work");
+    lose(p);
+    await app.open(p.endpoint, p.fetch);
+    await until("running", () => s().views[id].state === "running");
+    const item = await deleteItem($("main header"));
+    assert.equal(item.getAttribute("aria-disabled"), "true");
+    assert.equal(doc.getElementById(item.getAttribute("aria-describedby")).textContent, WAIT);
+    await click(item);
+    assert.ok(!dialog());
+    assert.deepEqual(deletions(p), []);
+    assert.ok(listed(id));
+  }));
+
+test("without its repository, a turn this page doesn't know of: the cloud's refusal says to wait", () =>
+  run({ launch: (body) => (body.prompt === "Old work" ? "keeps-running" : undefined) }, async (p) => {
+    const id = await p.start("Old work");
+    await p.start("New work");
+    lose(p);
+    await app.open(p.endpoint, p.fetch);
+    await act(async () => actions.openHome());
+    let row;
+    await until("listed", () => (row = $('main [aria-label="Chat options: Old work"]')?.parentElement.parentElement));
+    assert.equal(s().views[id].state, "disconnected", "not opened since the page was loaded");
+    const item = await deleteItem(row);
+    offered(item);
+    await click(item);
+    await click(button("Delete chat", dialog()));
+    await until("refused", () => text(dialog().querySelector("[role=alert]")));
+    assert.equal(text(dialog().querySelector("[role=alert]")), WAIT);
+    assert.ok(listed(id));
+    assert.equal(deletions(p).length, 1);
+  }));
+
+for (const [what, options] of Object.entries({ "it still reads the chat": { deleteNeedsRepository: true }, "it answers 404 to everything": { legacy: true } }))
+  test(`an older cloud doesn't delete without the repository, and nobody says that it did: ${what}`, () =>
+    run(options, async (p) => {
+      const id = await p.start("Old work");
+      await app.open(p.endpoint, p.fetch);
+      await until("read", () => app.messages().length === 2);
+      lose(p);
+      await app.look();
+      await until("read-only", () => !$("[data-composer]"));
+      const said = [];
+      const stop = app.useStore.subscribe((now) => said.push(now.toast?.text));
+      const item = await deleteItem($("main header"));
+      offered(item);
+      await click(item);
+      await click(button("Delete chat", dialog()));
+      await until("answered", () => !dialog() || text(dialog().querySelector("[role=alert]")));
+      assert.equal(text(dialog()?.querySelector("[role=alert]")), "Suneiro Cloud didn't delete this chat: your account no longer has access to this chat's repository. The chat is still in your list. Connect the repository again, then retry.");
+      assert.ok(listed(id));
+      assert.equal(deletions(p).length, 1);
+      // Asked again by hand: one more, and none by itself.
+      await click(button("Try again", dialog()));
+      await until("asked again", () => deletions(p).length === 2);
+      await settle(40);
+      stop();
+      assert.equal(deletions(p).length, 2);
+      assert.ok(listed(id));
+      assert.ok(!said.includes("Chat deleted."), said.join());
+    }));
+
+test("without the repository, a 404 for a chat that was deleted on another device meanwhile: it leaves the list", () =>
+  run({ deleteNeedsRepository: true }, async (p) => {
+    const id = await p.start("Old work");
+    lose(p);
+    await app.open(p.endpoint, p.fetch);
+    await until("read", () => app.messages().length === 2);
+    // Without an event, so that this page can't know it yet.
+    Object.assign(p.tasks.get(id), { status: "expired", retentionUntil: Date.now() });
+    const item = await deleteItem($("main header"));
+    offered(item);
+    await click(item);
+    await click(button("Delete chat", dialog()));
+    await until("gone", () => !listed(id));
+    assert.equal(deletions(p).length, 1);
+    assert.equal(s().toast.text, "Chat deleted.");
+  }));
+
+for (const way of ["the list", "the chat's own stream"])
+  test(`archived elsewhere while it is open, as ${way} says: it stays open and turns read-only, with the unsent text`, () =>
+    run({ retentionDays: null }, async (p) => {
+      const id = await p.start("Old work");
+      await p.start("New work");
+      // For the list to be the first to say it, the stream says nothing.
+      await app.open(p.endpoint, (url, init) =>
+        way === "the list" && init?.headers?.Accept === "text/event-stream" ? new Promise((_, reject) => init.signal.addEventListener("abort", () => reject(new Error("aborted")))) : p.fetch(url, init),
+      );
+      await app.openChat("Old work");
+      await until("connected", () => $("textarea[data-composer]") && s().views[id].cloudConnection?.connected);
+      await act(async () => {
+        actions.setDraft(id, "Half a thought");
+        $("textarea[data-composer]").focus();
+      });
+      assert.ok(doc.activeElement === $("textarea[data-composer]"));
+      await p.call("POST", `/tasks/${id}/archive`, {});
+      p.requests.length = 0;
+      if (way === "the list") await app.look();
+      await until("noticed", () => s().selectedWorkspace !== id || s().workspaces.find((w) => w.id === id)?.status === "archived");
+      await settle(20);
+      assert.equal(s().selectedWorkspace, id, "the chat the user is in stays open");
+      assert.ok(!$("[data-composer]"), "nothing to type into");
+      assert.ok(!doc.activeElement?.matches?.("[data-composer]"));
+      assert.match(main(), /Not sent:Half a thought/);
+      assert.match(main(), /This chat is archived\. You can read it here/);
+      assert.ok(button("Restore", $("main")));
+      const rows = [...doc.querySelectorAll("[data-repo-id] [role=button]")].map(text);
+      assert.ok(rows.length === 1 && /New work/.test(rows[0]), rows.join());
+      assert.deepEqual(writes(p), []);
+
+      await p.call("POST", `/tasks/${id}/restore`, {});
+      await app.look();
+      await until("back", () => $("textarea[data-composer]"));
+      assert.equal(s().selectedWorkspace, id);
+      assert.equal($("textarea[data-composer]").value, "Half a thought");
+    }));
 
 test("today's cloud has none of this: its own order, titles from the first message, no rename, nothing asked for", { timeout: 60_000 }, () =>
   run({ legacy: true }, async (p) => {

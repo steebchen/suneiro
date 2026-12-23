@@ -177,10 +177,14 @@ test("existing tasks are listed; answers carry the pending request version", asy
   }
 });
 
-test("an uncertain create is never resent automatically", async () => {
+test("an uncertain create is never resent automatically, and by hand only under the same key", async () => {
   const env = web();
+  const keys = [];
   const failing = async (input, init = {}) => {
-    if ((init.method ?? "GET") === "POST" && new URL(String(input)).pathname === "/v1/tasks") throw new TypeError("network down");
+    if ((init.method ?? "GET") === "POST" && new URL(String(input)).pathname === "/v1/tasks") {
+      keys.push(init.headers["Idempotency-Key"]);
+      throw new TypeError("network down");
+    }
     return env.phantom.fetch(input, init);
   };
   const t = new PhantomWebTransport({ endpoint: env.phantom.endpoint, auth: env.auth, fetch: failing, resolveRevision: fakeResolver });
@@ -188,8 +192,33 @@ test("an uncertain create is never resent automatically", async () => {
   const ws = await t.invoke("create_cloud_workspace", { repoId: FAKE_REPO.id, branch: null, pr: null });
   const [session] = await t.invoke("list_sessions", { workspaceId: ws.id });
   await assert.rejects(t.invoke("send_prompt", { sessionId: session.id, text: "once", images: [] }), /network down/);
-  await assert.rejects(t.invoke("send_prompt", { sessionId: session.id, text: "once", images: [] }), /uncertain/);
+  await assert.rejects(t.invoke("send_prompt", { sessionId: session.id, text: "twice", images: [] }), /hasn't confirmed your earlier message, so this one was not sent/);
+  await t.invoke("connect_session", { sessionId: session.id });
+  await t.invoke("cloud_refresh");
+  assert.equal(keys.length, 1, "nothing is resent by itself, and nothing else is sent");
+  await assert.rejects(t.invoke("send_prompt", { sessionId: session.id, text: "once", images: [] }), /network down/);
+  assert.deepEqual(keys, [keys[0], keys[0]]);
   assert.equal(env.phantom.requests.filter((r) => r.method === "POST" && r.path === "/v1/tasks").length, 0);
+});
+
+test("a message without a clear answer is not steered into the turn it may have started", async () => {
+  const { t, phantom } = await signedIn();
+  try {
+    const ws = await t.invoke("create_cloud_workspace", { repoId: FAKE_REPO.id, branch: null, pr: null });
+    const [session] = await t.invoke("list_sessions", { workspaceId: ws.id });
+    await t.invoke("send_prompt", { sessionId: session.id, text: "Add tests", images: [] });
+    Object.assign(phantom.network, { lose: "answer", noLookup: true });
+    await assert.rejects(t.invoke("send_prompt", { sessionId: session.id, text: "And docs", images: [] }), /Failed to fetch/);
+    phantom.network.noLookup = false;
+    const [task] = phantom.tasks.values();
+    Object.assign(task, { status: "running", runtimeCapabilities: { images: true, steering: true, steeringMode: "session_steering" } });
+    const outcome = await t.invoke("steer", { sessionId: session.id, text: "And docs", images: [] }).catch((e) => e.code);
+    assert.ok(!phantom.requests.some((r) => r.path.endsWith("/steer")), "it is not sent a second way");
+    assert.equal(outcome, "sent");
+    assert.equal(task.events.filter((e) => e.type === "user_message" && e.payload.text === "And docs").length, 1);
+  } finally {
+    t.close();
+  }
 });
 
 test("public repositories are added by owner/repo or URL; images upload when advertised", async () => {

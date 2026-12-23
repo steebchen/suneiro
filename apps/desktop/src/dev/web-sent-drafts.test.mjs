@@ -587,3 +587,369 @@ test("in a chat that can only be read, it is not called unsent", () =>
     assert.match(text(box), /Not confirmed, it may have been sent: ?Secret launch plan/);
     await act(async () => ui.unmount());
   }));
+
+// ---- Sent while offline: the user sends it again, and the cloud has it once ----
+
+const sends = (p) => p.requests.filter((r) => r.method === "POST" && POSTS.test(r.path));
+/** How many messages with these words the cloud has. */
+const copies = (p, words = SENT) => [...p.tasks.values()].flatMap((t) => t.events).filter((e) => e.type === "user_message" && e.payload.text === words).length;
+const queued = () => s().views[sessionId()].queued.map((q) => q.text);
+/** The page's last word before a reload. */
+const leavePage = () => act(async () => void win.dispatchEvent(new win.Event("pagehide")));
+/** An ordinary reload: the user was on no hosted page. The cloud can be asked again. */
+const reload = async (p) => {
+  await app.close();
+  p.network.noLookup = false;
+  await load(p);
+};
+/** Enter, until the message was accepted or is back with a word about it. */
+const enter = async () => {
+  app.useStore.setState({ toast: null });
+  await key("Enter");
+  await until("answered", () => s().toast || (!draft() && !Object.values(s().sentDrafts).some((d) => d.state === "sending")));
+};
+const attach = async () => {
+  await until("images allowed", () => s().views[sessionId()]?.capabilities?.images);
+  const path = await api.saveAttachment("image/png", "AAAA");
+  await act(async () => actions.setAttachments(sessionId(), [path]));
+  return path;
+};
+/** The first request gets through after all: it has the key of the second one, and nothing of the message is left here. */
+const arriveLate = async (p, count = 1) => {
+  await act(async () => void (await p.network.arrive()));
+  const keys = sends(p).slice(-2).map((r) => r.headers["idempotency-key"]);
+  assert.ok(keys[0]);
+  assert.equal(keys[0], keys[1], "the same key");
+  assert.equal(copies(p), count, "the cloud has it once");
+  await app.look();
+  await nothingLeft();
+};
+const nothingLeft = async () => {
+  assert.deepEqual(Object.values(s().drafts).filter(Boolean), []);
+  assert.deepEqual(s().sentDrafts, {});
+  await leavePage();
+  assert.doesNotMatch(app.stored(), /Secret/);
+};
+
+for (const first of [true, false]) {
+  const which = first ? "a task's first message" : "a reply";
+  test(`${which} sent while offline goes out with the next Enter, once`, () =>
+    run({}, async (p) => {
+      await unanswered(p, "request", { first });
+      p.network.noLookup = false;
+      const before = posts(p);
+      await app.look();
+      assert.equal(posts(p), before, "not by itself");
+      const note = main();
+      await enter();
+      assert.equal(posts(p), before + 1, "sent again");
+      assert.match(note, /It leaves the composer once the cloud shows it\. Sending it again unchanged is safe: it is never sent twice\./);
+      await until("shown", () => app.messages().includes(`user: ${SENT}`));
+      await arriveLate(p);
+      assert.equal(s().workspaces.length, 1, "one chat");
+    }));
+
+  test(`${which} sent while offline survives an ordinary reload, and goes out with the next Enter, once`, () =>
+    run({}, async (p) => {
+      await unanswered(p, "request", { first });
+      await leavePage();
+      assert.match(app.stored(), /Secret/, "it may be the only copy");
+      assert.ok(!/Secret/.test(sessionStorage.getItem("suneiro.web.drafts") ?? ""));
+      await reload(p);
+      await until("back", () => draft() === SENT);
+      assert.match(main(), /Suneiro Cloud doesn't have this message\. It was not sent\./);
+      const before = posts(p);
+      await enter();
+      assert.equal(posts(p), before + 1);
+      await until("shown", () => app.messages().includes(`user: ${SENT}`));
+      await arriveLate(p);
+      assert.equal(s().workspaces.length, 1, "one chat");
+    }));
+}
+
+/** A queued reply whose request is lost. */
+const queueOffline = async (p) => {
+  await app.newChat("Blueprint");
+  Object.assign(p.network, { lose: "request", noLookup: true });
+  await act(async () => actions.queue(sessionId(), SENT));
+  await act(() => actions.sendCloudQueued(sessionId()));
+  assert.deepEqual(queued(), [SENT]);
+};
+
+test("a queued reply sent while offline goes out when the user sends it, once", () =>
+  run({}, async (p) => {
+    await queueOffline(p);
+    p.network.noLookup = false;
+    const before = posts(p);
+    // Looking into it, and leaving it as it is, sends nothing.
+    await act(async () => actions.holdQueue(sessionId(), true));
+    await act(async () => actions.holdQueue(sessionId(), false));
+    await settle(40);
+    assert.equal(posts(p), before, "not by itself");
+    await act(() => actions.sendCloudQueued(sessionId(), 0));
+    assert.equal(posts(p), before + 1, "sent again");
+    assert.deepEqual(queued(), []);
+    await arriveLate(p);
+  }));
+
+test("a queued reply sent while offline is in the composer after an ordinary reload; other queued ones are not kept", () =>
+  run({}, async (p) => {
+    await queueOffline(p);
+    await act(async () => actions.queue(sessionId(), "Later"));
+    await type("And docs");
+    await leavePage();
+    assert.match(app.stored(), /Secret/, "it may be the only copy");
+    assert.doesNotMatch(app.stored(), /Later/);
+    await reload(p);
+    await until("back", () => draft() === `${SENT}\n\nAnd docs`);
+    await type(SENT);
+    const before = posts(p);
+    await enter();
+    assert.equal(posts(p), before + 1);
+    await arriveLate(p);
+  }));
+
+test("a sent message that is called back and queued is not stored either; what is in the composer is", () =>
+  run({}, async (p) => {
+    await app.newChat("Blueprint");
+    await app.send(SENT);
+    await key("ArrowUp");
+    // As the composer does it while a turn runs.
+    await act(async () => {
+      actions.takeDraft(sessionId());
+      actions.queue(sessionId(), SENT);
+    });
+    Object.assign(p.network, { lose: "request", noLookup: true });
+    await act(() => actions.sendCloudQueued(sessionId()));
+    assert.deepEqual(queued(), [SENT]);
+    await type("And docs");
+    await leavePage();
+    assert.match(app.stored(), /And docs/);
+    assert.match(app.stored(), /"seq":\d/, "its place is kept");
+    assert.doesNotMatch(app.stored(), /Secret/);
+    await reload(p);
+    await until("read again", () => draft() === `${SENT}\n\nAnd docs`);
+    await type(SENT);
+    const before = posts(p);
+    await enter();
+    assert.equal(posts(p), before + 1);
+    await arriveLate(p, 2);
+  }));
+
+test("Root: a message sent while offline goes out when the user sends it again, once", async () => {
+  app.clearStorage();
+  const phantom = fake.fakePhantom({ ids: ++runs, session: { subject: "user_1" }, plan: fake.plan("active"), billing: true });
+  const { fakeRoot } = await app.load("/src/dev/fakeRoot.ts");
+  const root = fakeRoot(phantom, async () => {});
+  const keys = [];
+  let offline = true;
+  let arrive;
+  const p = { ...phantom, fetch: async (input, init = {}) => {
+    const path = new URL(String(input)).pathname;
+    if (path === "/v1/root/messages") keys.push(init.headers["Idempotency-Key"]);
+    if (offline && path === "/v1/root/messages") arrive = () => root.fetch(input, init);
+    if (offline && (path === "/v1/root/messages" || path.startsWith("/v1/operations/"))) throw new TypeError("Failed to fetch");
+    return root.fetch(input, init);
+  } };
+  const again = () => act(async () => {
+    actions.takeDraft("root");
+    await actions.send("root", SENT);
+  });
+  try {
+    await load(p);
+    await until("Root", () => s().sessions.root);
+    await act(async () => actions.openRoot());
+    await act(() => actions.send("root", SENT));
+    assert.equal(s().drafts.root, SENT);
+    offline = false;
+    await again();
+    assert.equal(keys.length, 2, "sent again");
+    assert.equal(keys[0], keys[1], "the same key");
+    await act(async () => void (await arrive()));
+    assert.equal(root.events.filter((e) => e.type === "user_message" && e.payload.text === SENT).length, 1);
+    await nothingLeft();
+  } finally {
+    consent.stop();
+    await app.close();
+  }
+});
+
+test("with an image: the first request arrives just before the second one, and that is no error", () =>
+  run({}, async (p) => {
+    // The image goes up again under a new ID, so the second request is another one under the same key.
+    await load({ ...p, fetch: async (input, init) => {
+      const { arrive } = p.network;
+      if (arrive && init?.method === "POST" && String(input).endsWith("/attachments")) {
+        p.network.arrive = undefined;
+        await arrive();
+      }
+      return p.fetch(input, init);
+    } });
+    await app.newChat("Blueprint");
+    await attach();
+    Object.assign(p.network, { lose: "request", noLookup: true });
+    await type(SENT);
+    await key("Enter");
+    await until("back in the composer", () => draft() === SENT && pending());
+    p.network.noLookup = false;
+    const before = posts(p);
+    await enter();
+    assert.equal(posts(p), before + 2, "both requests reached the cloud");
+    const [one, two] = sends(p).slice(-2);
+    assert.equal(one.headers["idempotency-key"], two.headers["idempotency-key"]);
+    assert.notDeepEqual(one.body, two.body);
+    assert.equal(s().toast, null);
+    assert.equal(copies(p), 1);
+    assert.deepEqual(s().attachments[sessionId()] ?? [], []);
+    await nothingLeft();
+  }));
+
+test("an ordinary reload keeps what was not sent, in every chat, until it is sent", () =>
+  run({ retentionDays: null }, async (p) => {
+    const words = { Blueprint: "Secret one", Elsewhere: "Secret two", Open: "Secret three" };
+    for (const [title, own] of Object.entries(words)) {
+      await app.newChat(title);
+      await type(own);
+    }
+    const ids = Object.keys(words).map((title) => taskOf(p, title).id);
+    // One of them is archived on another device meanwhile.
+    const answer = await p.fetch(`${p.endpoint}/v1/tasks/${ids[1]}/archive`, { method: "POST", headers: { Authorization: `Bearer ${fake.FAKE_KEY}`, "Idempotency-Key": crypto.randomUUID() }, body: "{}" });
+    assert.ok(answer.ok);
+    await app.look();
+    await leavePage();
+    for (const own of Object.values(words)) assert.ok(app.stored().includes(own), `${own} is kept`);
+    await reload(p);
+    await until("back", () => Object.keys(s().drafts).length === 3);
+    assert.deepEqual(ids.map((id) => s().drafts[id]), Object.values(words));
+    assert.equal(s().selectedWorkspace, ids[2], "the chat that was open");
+
+    for (const [id, own] of [[ids[2], "Secret three"], [ids[0], "Secret one"]]) {
+      await act(async () => actions.selectWorkspace(id));
+      await key("Enter");
+      await until("sent", () => app.messages().includes(`user: ${own}`));
+      await until("dropped", () => !app.stored().includes(own));
+    }
+    // Not in a chat: the next page opens none because of it.
+    await act(async () => actions.openHome());
+    await leavePage();
+    assert.doesNotMatch(app.stored(), /Secret (one|three)/);
+    const kept = JSON.parse(sessionStorage.getItem("suneiro.web.leave"));
+    assert.deepEqual([kept.workspaceId, kept.drafts], [null, { [ids[1]]: "Secret two" }]);
+  }));
+
+test("while GitHub is open: a reload brings back what was written last", () =>
+  run({}, async (p) => {
+    await app.newChat("Blueprint");
+    await type("My first idea");
+    await WAYS.GitHub();
+    await type("My second idea");
+    await leavePage();
+    await reload(p);
+    await until("back", () => draft());
+    assert.equal(draft(), "My second idea");
+  }));
+
+test("a message called back with the arrow key: an ordinary reload stores only its place", () =>
+  run({}, async (p) => {
+    await app.newChat("Blueprint");
+    await app.send(SENT);
+    await key("ArrowUp");
+    await leavePage();
+    assert.doesNotMatch(app.stored(), /Secret/);
+    assert.match(app.stored(), /"seq":\d/, "its place is kept");
+    await reload(p);
+    await until("read again", () => draft() === SENT);
+    assert.doesNotMatch(app.stored(), /Secret/);
+  }));
+
+test("changed since it was sent without a clear answer, it is not sent, and stays", () =>
+  run({}, async (p) => {
+    await unanswered(p, "request");
+    await type(`${SENT}, but blue`);
+    p.network.noLookup = false;
+    const before = posts(p);
+    await enter();
+    assert.match(s().toast.text, /Suneiro Cloud hasn't confirmed your earlier message, so this one was not sent\. Reload the page, then send it\. Your text is kept\.$/);
+    assert.equal(draft(), `${SENT}, but blue`);
+    assert.equal(posts(p), before);
+    await leavePage();
+    await reload(p);
+    await until("back", () => draft() === `${SENT}, but blue`);
+    await enter();
+    await until("sent", () => app.messages().includes(`user: ${SENT}, but blue`));
+    assert.equal(posts(p), before + 1);
+    assert.equal(copies(p), 0);
+  }));
+
+for (const what of ["a first message", "a reply", "a queued reply"])
+  test(`${what} that fails after the user signed out comes back nowhere`, () =>
+    run({}, async (p) => {
+      let fail;
+      const lost = new Promise((_, reject) => (fail = () => reject(new TypeError("Failed to fetch"))));
+      lost.catch(() => {});
+      let held = false;
+      await load({ ...p, fetch: (input, init) => (held && init?.method === "POST" && POSTS.test(new URL(String(input)).pathname) ? lost : p.fetch(input, init)) });
+      await app.newChat(what === "a first message" ? undefined : "Blueprint");
+      held = true;
+      if (what === "a queued reply") {
+        await act(async () => actions.queue(sessionId(), SENT));
+        await act(async () => void actions.sendCloudQueued(sessionId()));
+      } else {
+        await type(SENT);
+        await key("Enter");
+      }
+      await act(() => api.cloudSignOut());
+      fail();
+      await settle(40);
+      assert.deepEqual([s().drafts, s().sentDrafts, Object.values(s().views).flatMap((v) => v.queued)], [{}, {}, []]);
+      await leavePage();
+      assert.doesNotMatch(app.stored(), /Secret/);
+      await load(fake.fakePhantom({ ids: ++runs, session: { subject: "user_2" }, plan: fake.plan("active"), billing: true }));
+      await settle(40);
+      assert.deepEqual([s().drafts, s().sentDrafts], [{}, {}]);
+    }));
+
+test("an expired sign-in is no sign-out: the text stays, and so does what was kept of it", () =>
+  run({}, async (p) => {
+    let expired = false;
+    await load({ ...p, fetch: (input, init) => (expired ? Promise.resolve(new Response("{}", { status: 401 })) : p.fetch(input, init)) });
+    await app.newChat("Blueprint");
+    await type(SENT);
+    await WAYS["a billing page"]();
+    expired = true;
+    await key("Enter");
+    await until("back", () => !s().cloudAccount.connected && Object.values(s().drafts).includes(SENT));
+    await leavePage();
+    const kept = JSON.parse(sessionStorage.getItem("suneiro.web.leave"));
+    assert.deepEqual([kept.subject, Object.values(kept.drafts)], ["user_1", [SENT]]);
+  }));
+
+for (const edited of [true, false])
+  test(`a first message whose task is listed already, sent again ${edited ? "changed: the text and its image go" : "as it was: the user goes"} to that task's chat`, () =>
+    run({}, async (p) => {
+      const { workspaceId, chat } = await app.newChat().then((workspaceId) => ({ workspaceId, chat: sessionId() }));
+      const image = await attach();
+      Object.assign(p.network, { lose: "answer", noLookup: true });
+      await type(SENT);
+      await key("Enter");
+      await until("back in the composer", () => draft() === SENT && pending());
+      const id = [...p.tasks.keys()].at(-1);
+      await app.look();
+      await until("listed", () => s().workspaces.some((w) => w.id === id));
+      p.network.noLookup = false;
+      const before = posts(p);
+      if (edited) await type(`${SENT}, but blue`);
+      app.useStore.setState({ toast: null });
+      await key("Enter");
+      await until("one chat", () => s().workspaces.length === 1);
+      await settle(40);
+      assert.equal(s().drafts[id] ?? "", edited ? `${SENT}, but blue` : "");
+      assert.deepEqual([s().page, s().selectedWorkspace], ["workspace", id]);
+      assert.deepEqual(s().attachments[id] ?? [], edited ? [image] : []);
+      if (edited) assert.match(await api.attachmentDataUrl(image), /^data:image\/png/);
+      else assert.deepEqual([s().toast, s().sentDrafts], [null, {}]);
+      assert.equal(posts(p), before, "nothing is sent by itself");
+      for (const kept of ["drafts", "sentDrafts", "attachments"]) assert.ok(!(chat in s()[kept]) && !(workspaceId in s()[kept]), `${kept} of the chat that is gone`);
+      await leavePage();
+      assert.doesNotMatch(app.stored(), /Secret|blue/);
+    }));
