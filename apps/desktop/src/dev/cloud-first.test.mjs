@@ -38,6 +38,8 @@ setTransport({
     switch (command) {
       case "cloud_account":
         return { ...cloud.account };
+      case "cloud_config":
+        return { endpoint: cloud.account.endpoint };
       case "cloud_capabilities": {
         if (!cloud.account.connected) throw new Error("Connect to Phantom first.");
         // The answer (or refusal) for the account signed in when the read was sent.
@@ -117,13 +119,16 @@ const newTask = () => read(renderToStaticMarkup(createElement(NewTaskDialog, { r
 const newFrom = () => read(renderToStaticMarkup(createElement(NewWorkspaceDialog, { repoId: REPO.id, onClose: () => {} })));
 const welcome = (props = {}) => renderToStaticMarkup(createElement(Welcome, props));
 
+/** As in the core (`cloud/endpoint.rs`). */
+const MOVED = "Suneiro Cloud has moved, and accounts from the earlier version don't work here. Sign in with your app.suneiro.com account, or create one. Earlier Cloud chats are no longer listed; agents and chats on your Mac are unchanged.";
+
 test("someone moved off the previous deployment reads why once, and signing in clears it", async () => {
   await reset();
   const note = () => renderToStaticMarkup(createElement(CloudMovedNote));
   assert.equal(note(), "", "nobody else sees it");
-  cloud.account = { ...cloud.account, notice: "Suneiro Cloud moved to new accounts, so you were signed out." };
+  cloud.account = { ...cloud.account, notice: MOVED };
   await actions.refreshCloudAccount();
-  assert.match(note(), /role="note".*you were signed out.*Got it/);
+  assert.match(note(), /role="note".*Sign in with your app\.suneiro\.com account, or create one\..*Got it/);
   assert.match(renderToStaticMarkup(createElement(CloudSettings)), /data-testid="cloud-notice"/);
   memory.set("suneiro.cloudMovedDismissed", "1");
   assert.equal(note(), "", "dismissed for good");
@@ -435,6 +440,36 @@ async function withNewTaskInCloud(check) {
     await win.happyDOM.close();
   }
 }
+
+test("someone moved off the previous deployment can create an account in Settings, or say they have one", async () => {
+  await reset();
+  cloud.account = { ...cloud.account, notice: MOVED };
+  await actions.refreshCloudAccount();
+  const win = new Window();
+  const container = win.document.createElement("div");
+  win.document.body.appendChild(container);
+  const root = createRoot(container);
+  try {
+    await React.act(async () => root.render(createElement(CloudSettings)));
+    await React.act(async () => settle());
+    assert.equal(container.querySelector('[data-testid="cloud-notice"]').textContent, MOVED);
+    const form = () => container.querySelector("form");
+    assert.equal(form().getAttribute("aria-label"), "Create a Suneiro account");
+    const buttons = () => [...form().querySelectorAll("button")];
+    assert.deepEqual(buttons().map((b) => b.textContent.trim()), ["Create account", "I already have an account"]);
+    await React.act(async () => {
+      buttons()[1].click();
+      await settle();
+    });
+    assert.equal(form().getAttribute("aria-label"), "Sign in to Suneiro Cloud");
+  } finally {
+    await React.act(async () => root.unmount());
+    await win.happyDOM.close();
+    cloud.account = { ...cloud.account, notice: null };
+    await actions.refreshCloudAccount();
+  }
+});
+
 const OWNER = { nativeOwner: true, capabilities: ["repositories:write"] };
 
 test("an unreachable repository without private connections: the public form is open and prefilled, never confirmed or sent", async () => {
