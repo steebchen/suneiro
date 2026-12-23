@@ -1,3 +1,8 @@
 body { width: 360px; font: 14px system-ui; color-scheme: light dark; }
 pre { white-space: pre-wrap; overflow-wrap: anywhere; }
 button { margin-bottom: 8px; }
+dl { display: grid; grid-template-columns: max-content 1fr; gap: 2px 8px; margin: 4px 0 8px; }
+dt { font-weight: 600; }
+dd { margin: 0; overflow-wrap: anywhere; }
+.warn, .notice { color: #b45309; }
+#page dd { font-family: ui-monospace, monospace; }

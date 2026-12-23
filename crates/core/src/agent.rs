@@ -131,7 +131,7 @@ impl Agents {
         if is_root(session) {
             return servers;
         }
-        if let Some(config) = crate::computer_use::mcp_config(session, crate::env::login_env()) {
+        if let Some(config) = crate::computer_use::mcp_config(session, crate::env::computer_grant()) {
             if let Some(servers) = servers.as_array_mut() {
                 servers.push(config);
             }

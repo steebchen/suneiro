@@ -1,0 +1,61 @@
+# Deterministic checks for the developer-only computer-use MVP (docs/COMPUTER_USE.md).
+# No real browser, Accessibility grant or model call is needed.
+name: Computer use
+
+on:
+  pull_request:
+    paths:
+      - "crates/core/src/computer_use**"
+      - "crates/core/src/bin/suneiro-computer.rs"
+      - "crates/core/tests/computer_use.rs"
+      - "extensions/chrome/**"
+      - "native/computer-use/**"
+      - ".github/workflows/computer-use.yml"
+  push:
+    branches: [main]
+    paths:
+      - "crates/core/src/computer_use**"
+      - "crates/core/src/bin/suneiro-computer.rs"
+      - "crates/core/tests/computer_use.rs"
+      - "extensions/chrome/**"
+      - "native/computer-use/**"
+      - ".github/workflows/computer-use.yml"
+
+concurrency:
+  group: computer-use-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  extension:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        node: [20, 22]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node }}
+      - run: node --test *.test.mjs
+        working-directory: extensions/chrome
+
+  rust:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo test -p suneiro-core --lib computer_use
+      - run: cargo test -p suneiro-core --test computer_use
+
+  swift:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build helper (warnings are errors)
+        run: swiftc -warnings-as-errors native/computer-use/main.swift -o "$RUNNER_TEMP/suneiro-computer-helper"
+      - name: Offline self-test (no Accessibility access requested)
+        run: '"$RUNNER_TEMP/suneiro-computer-helper" --self-test'
