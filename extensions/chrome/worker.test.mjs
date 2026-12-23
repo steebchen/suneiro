@@ -219,10 +219,11 @@ test('browser capabilities distinguish supported actions from consent policy', a
 test('approval expires after 45s without executing; the share stays', async t => {
   const f = await shared(t);
   const { reply, pending } = await awaitingApproval(f);
-  f.tick(44999);
+  // The worker subtracts the real milliseconds this test has taken so far.
+  f.tick(44000);
   await settle();
   assert.ok((await f.status()).pending);
-  f.tick(1);
+  f.tick(1000);
   assert.deepEqual(await reply, { error: 'Nobody approved within 45s; no action executed. Ask the user before trying again', recoverable: true });
   assert.match((await f.popup('approve', { id: pending.id })).error, /expired/);
   assert.equal(f.actions(), 0);
