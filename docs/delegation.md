@@ -33,6 +33,7 @@ proof a model used a tool. No provider-parity claim is made by fixture tests.
   **not** task completion. A failed agent also records a terminal failure report.
 - `suneiro_reports`: inspect assigned/created tasks and durable reports. Mailbox tools
   return `{items,nextOffset}`; use `offset` until `nextOffset` is null.
+- `suneiro_note_root`: one short note to the user's Root chat (`docs/ROOT.md`).
 
 Ask for related work through chat. Agent-created tasks appear as compact **Chat updates**
 with progress, results, **Open chat** and **Stop**. The normal composer and model picker

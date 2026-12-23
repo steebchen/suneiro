@@ -32,6 +32,8 @@ crates/core/              Rust core, UI-agnostic (no Tauri dependency)
                           configOptions (short discovery session or live sessions)
   src/opencode.rs         Native OpenCode readiness and advertised-control validation;
                           deterministic fixtures and opt-in smoke: docs/OPENCODE.md
+  src/root.rs, root/      Root chat: one per user above all projects; its tools, notes from
+                          chats and what it may do without asking (docs/ROOT.md)
   src/verification.rs     Internal revision-bound checks and workspace locks (no desktop setup UI)
   src/review.rs           Legacy restricted-session safety and guarded core integration
   src/workspace.rs        Repo config (suneiro.json / runner.json / conductor.json merged with
@@ -152,6 +154,8 @@ SUNEIRO_E2E_GH_REPO=steebchen/runner-e2e-test cargo test -p suneiro-core --test 
 
 
 - **Delegation:** `delegation.rs` persists scoped task launches, messages and immutable reports; `delegation_bridge.rs` exposes real stdio MCP tools through a private authenticated Unix socket (no TCP). Desktop handles `--suneiro-delegation-mcp` before Tauri starts. Default isolated checkout pins caller committed HEAD; shared files are opt-in. Frozen briefs use `Agents::prompt_brief` (no implicit @file context). Restart interrupts uncertain tasks, never replays a prompt; terminal reports reconcile by task ID. Users can open related chats manually when MCP/Unix support is unavailable; ordinary model selection and chat remain the interface. Contracts, limits and opt-in real-agent check: `docs/delegation.md`.
+
+- **Root chat:** `root.rs` owns the one session with id `root` (`ROOT_ID`; its workspace and repo rows are hidden from `repos()`/`workspaces()`). Its agent gets only the `suneiro-root` MCP tools over the delegation bridge: never give it built-in tools, user MCP servers or a permission approval, because `policy::decide` is the only check. Text from chats is data. Every action is an Allow/Don't allow card unless the user's latest message is exactly that command (grammar in `root/policy.rs`); never widen this by guessing intent from words. Change the policy together with `tests/fixtures/root-policy.json`. Loop limits, message markers and what v1 leaves out (web): `docs/ROOT.md`; tests: `cargo test -p suneiro-core --test root_chat --test root_attacks`, `src/dev/root-chat.test.mjs`.
 
 - **Computer use (developer MVP):** `computer_use.rs` exposes a provider-independent stdio MCP server (`suneiro-computer`). It is off by default; developer environment grants bind exactly one local session to either a human-started, single-controller Chrome extension socket or a macOS accessibility helper scoped to one application. Restricted reviewers get no tools. Every mutation requires native/extension human approval; observations are untrusted, snapshots expire, failures stop without retries. No screenshots, arbitrary JS/shell, clipboard or direct file-transfer tools in this draft; do not claim production availability or vendor parity. Source, setup and remaining gates: `docs/COMPUTER_USE.md`; extension tests: `pnpm --dir extensions/chrome test`; fault tests: `cargo test -p suneiro-core --test computer_use`.
 

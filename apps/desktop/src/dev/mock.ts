@@ -4,6 +4,7 @@ import type { CloudConfig, CloudAccount, CloudProviderConnection } from "../lib/
 import { isCloudWorkspace } from "../lib/cloud";
 import { createRepositoryConsentMock } from "./repositoryConsentMock";
 import { createRecoveryMock } from "./recoveryMock";
+import { rootMock } from "./rootMock";
 const recoveryFixture = createRecoveryMock({ enabled: new URLSearchParams(location.search).has("cloud-recovery"), uncertain: new URLSearchParams(location.search).get("cloud-recovery-outcome") === "uncertain", loseAcknowledgement: new URLSearchParams(location.search).get("cloud-recovery-ack") === "lost", unavailable: new URLSearchParams(location.search).get("cloud-recovery-available") === "false", stalePreview: new URLSearchParams(location.search).has("cloud-recovery-stale") }, (workspaceId) => sessions[workspaceId]?.[0]?.id ?? null, (event) => emit(event));
 
 
@@ -224,6 +225,7 @@ const catalogPrices: Record<string, { input: number; cachedInput: number; output
 const attachments = new Map<string, string>();
 const mergeState: Record<string, any> = {};
 const supervision = mockSupervision(sessions, workspaces, usageRows, emit);
+const rootPreview = rootMock(emit);
 
 let repoSettings: any = { scripts: { run: "pnpm dev --port $SUNEIRO_PORT" }, copy: [".env"] };
 function usageRows() {
@@ -331,6 +333,7 @@ const handlers: Record<string, (a: any) => any> = {
     { id: "codex", name: "Codex", command: "", args: [] },
     { id: "opencode", name: "OpenCode", command: "", args: [] },
   ],
+  root_chat: () => ({ session: { ...rootPreview.session }, held: 0 }),
   list_repos: () => repos.map((r) => ({ ...r })),
   reorder_repos: (a) => void repos.sort((x, y) => a.repoIds.indexOf(x.id) - a.repoIds.indexOf(y.id)),
   list_workspaces: () => workspaces.map((w) => ({ ...w })),
@@ -352,7 +355,7 @@ const handlers: Record<string, (a: any) => any> = {
     return { ...ws };
   },
   list_sessions: (a) => structuredClone(sessions[a.workspaceId] ?? []),
-  session_events: (a) => { const session = Object.values(sessions).flat().find((x) => x.id === a.sessionId); return structuredClone(isCloudWorkspace(workspaces.find((w) => w.id === session?.workspaceId)) ? cloudHistory.get(a.sessionId) ?? [] : sessionHistory(a.sessionId)); },
+  session_events: (a) => { if (a.sessionId === "root") return []; const session = Object.values(sessions).flat().find((x) => x.id === a.sessionId); return structuredClone(isCloudWorkspace(workspaces.find((w) => w.id === session?.workspaceId)) ? cloudHistory.get(a.sessionId) ?? [] : sessionHistory(a.sessionId)); },
   get_settings: () => settings,
   save_settings: (a) => void (settings = a.settings),
   report_error: () => undefined,
@@ -365,6 +368,7 @@ const handlers: Record<string, (a: any) => any> = {
     ];
   },
   answer_question: (a) => {
+    if (a.sessionId === "root") return rootPreview.decide(a.requestId, a.response);
     emit(
       { type: "questionResolved", sessionId: a.sessionId, requestId: a.requestId },
       { type: "sessionUpdate", sessionId: a.sessionId, update: { sessionUpdate: "agent_message_chunk", messageId: `ans${Date.now()}`, content: { type: "text", text: "Thanks. I'll use your answers to continue." } } },
@@ -373,6 +377,7 @@ const handlers: Record<string, (a: any) => any> = {
     );
   },
   send_prompt: (a) => {
+    if (a.sessionId === "root") return rootPreview.send(a.text);
     supervision.admit(a.sessionId);
     const recoveryWorkspace = workspaces.find((workspace) => sessions[workspace.id]?.some((session) => session.id === a.sessionId));
     if (recoveryWorkspace && isCloudWorkspace(recoveryWorkspace)) recoveryFixture.acknowledgeSend(recoveryWorkspace.id);

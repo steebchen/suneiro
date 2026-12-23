@@ -218,6 +218,7 @@ export type CoreEvent = (| { type: "cloudRecoveryState"; sessionId: string; stat
   | { type: "workspaceBranch"; workspaceId: string; branch: string }
   | { type: "workspacePr"; workspaceId: string; pr: PrStatus | null }
   | { type: "scriptOutput"; workspaceId: string; data: string }
+  | { type: "rootStatus"; held: number }
   | { type: "inboxUpdated"; item: InboxItem }
   | { type: "inboxResolved"; id: string }
   | { type: "repoControlsChanged"; repoId: string; controls: RepoControls }) & { cloudSeq?: number };
@@ -290,6 +291,8 @@ export const api = {
   delegationCancel: (sessionId: string, taskId: string) => invoke<DelegatedTask>("delegation_cancel", { sessionId, taskId }),
   delegationFinish: (sessionId: string, taskId: string, report: string) => invoke<DelegatedTask>("delegation_finish", { sessionId, taskId, report }),
   listAgents: () => invoke<AgentDef[]>("list_agents"),
+  /** The user's one Root chat (created on first call) and how many notes wait for the user to write to it. */
+  rootChat: () => invoke<{ session: Session; held: number }>("root_chat"),
   listRepos: () => invoke<Repo[]>("list_repos"),
   addRepo: (path: string) => invoke<Repo>("add_repo", { path }),
   recentProjects: () => invoke<{ path: string; name: string; lastUsed: number }[]>("recent_projects"),
