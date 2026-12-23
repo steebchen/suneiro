@@ -439,7 +439,7 @@ function handleEvents(events: CoreEvent[]) {
       continue;
     }
     if (e.type === "workspaceBranch") {
-      set({ workspaces: get().workspaces.map((w) => (w.id === e.workspaceId ? { ...w, branch: e.branch } : w)) });
+      set({ workspaces: get().workspaces.map((w) => (w.id === e.workspaceId ? { ...w, branch: e.branch, ...(e.baseBranch === undefined ? {} : { baseBranch: e.baseBranch }) } : w)) });
       continue;
     }
     if (e.type === "workspaceStatus") {

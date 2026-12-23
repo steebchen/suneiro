@@ -258,7 +258,7 @@ test("private repositories: browser consent through the cloud broker, explicit s
     const active = await env.t.invoke("cloud_repository_connection", { consentId: started.consentId });
     assert.equal(active.selection.repository.id, PRIVATE_REPO.id);
     const repos = await env.t.invoke("list_repos");
-    assert.deepEqual(repos.find((r) => r.id === PRIVATE_REPO.id), { id: PRIVATE_REPO.id, name: "octo/secret", path: "https://github.com/octo/secret", defaultBranch: "main", visibility: "private" });
+    assert.deepEqual(repos.find((r) => r.id === PRIVATE_REPO.id), { id: PRIVATE_REPO.id, name: "octo/secret", path: "https://github.com/octo/secret", defaultBranch: "", visibility: "private" }, "nobody said yet which branch is the default");
     await assert.rejects(env.t.invoke("create_cloud_workspace", { repoId: PRIVATE_REPO.id, branch: null, pr: 3, revision: "a".repeat(40) }), /not both/);
     await assert.rejects(env.t.invoke("create_cloud_workspace", { repoId: PRIVATE_REPO.id, branch: null, pr: null, revision: "nope" }), /commit SHA/);
     const sha = "a".repeat(40);

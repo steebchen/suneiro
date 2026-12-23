@@ -5,7 +5,7 @@ import { UnsupportedCommand, type Transport } from "../transport";
 import { byActivity, isSafeCloudBrowserUrl, NO_REPOSITORY, NOT_RESTORABLE, TASKS_CLOSED, tasksClosed } from "../cloud";
 import { forgetSent, moveUnsent } from "../forgetChat";
 import { checkWorkspaceRequest, filePatch, FORK_PR_REFUSED, reviewFiles, safeRelativePath, stripInvisible, validBranch, validContentHash, validPrUrl, validSha, validUuid, checkConsentUrl, consentPermissions, trustedBrokerOrigin } from "./cloudOps";
-import { canonicalUrl, githubResolver, parseGitHubRepo, type RevisionResolver } from "./github";
+import { canonicalUrl, githubDefaultBranch, githubResolver, parseGitHubRepo, type RevisionResolver } from "./github";
 import { accountChangesLimit, accountLimitText } from "../plans";
 import { DRAFTS_KEY, LEAVE_KEY } from "./keys";
 import { type Retention, chatRetention, isDeletedTask } from "../retention";
@@ -204,6 +204,8 @@ export class PhantomWebTransport implements Transport {
   /** The account's repositories, as the cloud last listed them; null until it did. A chat of any other one can only be read. */
   private authorized: Set<string> | null = null;
   private announcedRepos = "";
+  /** Repositories whose default branch was asked for. */
+  private branchLookups = new Set<string>();
   /** Orders what was asked and what was written. */
   private clock = 0;
   /** First prompts on their way: a list that has the new task would show it a second time. */
@@ -496,6 +498,7 @@ export class PhantomWebTransport implements Transport {
     this.authorized = null;
     this.announcedRepos = "";
     this.refLookups.clear();
+    this.branchLookups.clear();
   }
 
   // ---- HTTP ----
@@ -665,9 +668,51 @@ export class PhantomWebTransport implements Transport {
     const permissions = Array.isArray(value.permissions) ? value.permissions.filter((p: unknown): p is string => p === "read" || p === "publish") : [];
     const visibility = value.visibility === "private" ? "private" : value.visibility === "public" ? "public" : undefined;
     const known = this.repos.get(value.id);
-    const repo: CloudRepo = { id: value.id, name: value.label ?? `${parsed.owner}/${parsed.name}`, path: canonicalUrl(parsed), defaultBranch: known?.defaultBranch ?? "main", url: canonicalUrl(parsed), permissions, ...(visibility ? { visibility } : {}) };
+    const repo: CloudRepo = { id: value.id, name: value.label ?? `${parsed.owner}/${parsed.name}`, path: canonicalUrl(parsed), defaultBranch: known?.defaultBranch ?? "", url: canonicalUrl(parsed), permissions, ...(visibility ? { visibility } : {}) };
     this.repos.set(repo.id, repo);
     return repo;
+  }
+
+  /** Now it is known, also for the chats that are open already. */
+  private setDefaultBranch(repo: CloudRepo, branch: string) {
+    if (repo.defaultBranch !== branch) {
+      repo.defaultBranch = branch;
+      // Capabilities read meanwhile put a copy in its place.
+      const listed = this.repos.get(repo.id);
+      if (listed) listed.defaultBranch = branch;
+      this.announceRepos();
+    }
+    for (const link of this.links.values()) {
+      if (link.repositoryId !== repo.id || link.workspace.baseBranch) continue;
+      link.workspace = { ...link.workspace, baseBranch: branch };
+      this.emit({ type: "workspaceBranch", workspaceId: link.workspace.id, branch: link.workspace.branch, baseBranch: branch });
+    }
+  }
+
+  /**
+   * The cloud doesn't say which branch is a repository's default. Asked once per repository and page, when a chat of
+   * it is opened; until then, and when nobody answers, the chat names none.
+   */
+  private learnDefaultBranch(link: Link) {
+    const repo = this.repos.get(link.repositoryId);
+    if (link.root || link.workspace.baseBranch || !repo || !this.reachable(repo.id)) return;
+    if (repo.defaultBranch) return this.setDefaultBranch(repo, repo.defaultBranch);
+    if (this.branchLookups.has(repo.id)) return;
+    this.branchLookups.add(repo.id);
+    const { accounts } = this;
+    void this.defaultBranch(repo)
+      .then((branch) => {
+        if (branch && accounts === this.accounts) this.setDefaultBranch(repo, branch);
+      })
+      .catch(() => {});
+  }
+
+  private async defaultBranch(repo: CloudRepo): Promise<string | null> {
+    if (repo.visibility !== "private") return githubDefaultBranch(parseGitHubRepo(repo.url)!, this.fetch).then((branch) => (branch && validBranch(branch) ? branch : null));
+    if ((await this.capabilities()).repositoryAccess?.refs !== true) return null;
+    // Its own read: a lookup of one page must not stand in for the lists that a new task is started from.
+    const result = await this.read(`/v1/repositories/${encodeURIComponent(repo.id)}/refs?kind=branches&page=1`);
+    return result?.repositoryId === repo.id && validBranch(result.defaultBranch) ? result.defaultBranch : null;
   }
 
   private async registerPublic(url: string) {
@@ -983,7 +1028,7 @@ export class PhantomWebTransport implements Transport {
       if (revision !== null || expectedRevision !== null) throw new Error("Public repository tasks start from the branch head GitHub reports");
       source = await this.resolveRevision(parseGitHubRepo(repo.url)!, branch, pr);
       // A branch task's base is the repository's default branch; a PR's base is not.
-      if (pr === null) repo.defaultBranch = source.baseBranch;
+      if (pr === null) this.setDefaultBranch(repo, source.baseBranch);
     }
     const id = this.uuid();
     const workspace: Workspace = { id, repoId, name: `Cloud · ${id.slice(0, 8)}`, branch: source.branch, baseBranch: source.baseBranch, path: `phantom://${id}`, status: "ready", createdAt: Date.now(), title: "", archivedAt: null, unread: false };
@@ -1080,6 +1125,7 @@ export class PhantomWebTransport implements Transport {
     const link = this.bySession(sessionId);
     if (link.uncertain) await this.settle(link).catch(() => {});
     if (!link.taskId) return this.emitDraftState(link);
+    this.learnDefaultBranch(link);
     await this.syncOnce(link);
     if (!link.purged) this.startStream(link);
   }
@@ -1786,7 +1832,7 @@ export class PhantomWebTransport implements Transport {
           lookup.more = result.nextPage === page + 1;
           if (!lookup.more) break;
         }
-        if (lookup.defaultBranch) repo.defaultBranch = lookup.defaultBranch;
+        if (lookup.defaultBranch) this.setDefaultBranch(repo, lookup.defaultBranch);
         this.refLookups.set(`${repo.id}:${kind}`, lookup);
         return lookup;
       }
