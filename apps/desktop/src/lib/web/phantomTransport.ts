@@ -6,7 +6,7 @@ import { byActivity, isSafeCloudBrowserUrl, NO_REPOSITORY, NOT_RESTORABLE, TASKS
 import { forgetSent, moveUnsent } from "../forgetChat";
 import { checkWorkspaceRequest, filePatch, FORK_PR_REFUSED, reviewFiles, safeRelativePath, stripInvisible, validBranch, validContentHash, validPrUrl, validSha, validUuid, checkConsentUrl, consentPermissions, trustedBrokerOrigin } from "./cloudOps";
 import { canonicalUrl, githubResolver, parseGitHubRepo, type RevisionResolver } from "./github";
-import { accountLimitText } from "../plans";
+import { accountChangesLimit, accountLimitText } from "../plans";
 import { DRAFTS_KEY, LEAVE_KEY } from "./keys";
 import { type Retention, chatRetention, isDeletedTask } from "../retention";
 import { forgetUnsent } from "./consentReturn";
@@ -1642,8 +1642,14 @@ export class PhantomWebTransport implements Transport {
         if (selected.length === 2 && !(caps.features?.gitPublish === true && scopes.includes("git:publish")))
           throw new Error("Publishing consent is unavailable; read-only connection does not authorize publishing");
         const origin = trustedBrokerOrigin(caps.repositoryAccess.connect.origin);
+        const earlier = this.consent;
         this.consent = { status: "unconfirmed", permissions: selected, requestedGrantTtlSeconds: ttlSeconds, createdAt: Date.now() };
         const response = await this.write("POST", "/v1/repositories/connect", { permissions: selected, ...(ttlSeconds !== null ? { ttlSeconds } : {}) }).catch((e) => {
+          // Refused before anything began, so an earlier consent is still the one to check.
+          if (accountChangesLimit(e)) {
+            this.consent = earlier;
+            throw e;
+          }
           throw new Error(`Repository consent acknowledgement is unconfirmed. No consent request was replayed; refresh status or explicitly start a new browser consent. (${e instanceof Error ? e.message : e})`);
         });
         const consentId = response?.consentId;

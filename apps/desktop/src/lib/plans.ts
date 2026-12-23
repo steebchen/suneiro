@@ -147,6 +147,12 @@ export function isAccountLimit(error: unknown): boolean {
   return /\(Phantom (daily_limit|concurrency_limit), /.test(String(error ?? ""));
 }
 
+/** The web app's words for that refusal, the same as the core's (`account_changes_message`): only whole seconds up to a day are used. */
+function accountChangesText({ retryAfterSeconds: seconds }: Record<string, unknown>): string {
+  const minutes = count(seconds) && seconds <= 86_400 ? Math.max(1, Math.ceil(seconds / 60)) : null;
+  return `You've added repositories or changed connections too often. Try again ${minutes === null ? "later" : minutes === 1 ? "in 1 minute" : `in ${minutes} minutes`}`;
+}
+
 /**
  * What the user reads when they added repositories or changed connections too often (429
  * `account_changes_rate_limited`); null for every other error. Only the app's own sentence is
@@ -164,10 +170,11 @@ export function planLimitReason(error: unknown): string {
 }
 
 /**
- * The web app's words for Phantom's account limits, the same as the core's (`turn_limit_message` and
- * `concurrency_message` in crates/core/src/cloud/http.rs). Null for other refusals.
+ * The web app's words for Phantom's account limits, the same as the core's (`turn_limit_message`,
+ * `concurrency_message` and `account_changes_message` in crates/core/src/cloud/http.rs). Null for other refusals.
  */
 export function accountLimitText(code: string, details: Record<string, unknown>): string | null {
+  if (code === "account_changes_rate_limited") return accountChangesText(details);
   const allowed = Number.isSafeInteger(details.allowed) && (details.allowed as number) > 1 ? (details.allowed as number) : null;
   if (code === "daily_limit" || (code === "plan_limit_reached" && details.limit === "dailyTurns"))
     return `You've used all ${allowed ?? "your"} cloud turns of the last 24 hours. Each turn comes back 24 hours after you used it. No plan has more turns`;
