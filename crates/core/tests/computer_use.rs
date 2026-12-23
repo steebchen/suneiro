@@ -304,12 +304,21 @@ async fn a_program_posing_as_the_app_gets_no_page() {
 }
 
 #[tokio::test]
-async fn restricted_and_root_chats_are_refused() {
+async fn restricted_root_and_cloud_chats_are_refused() {
     let app = App::new();
     let chat = app.chat().await;
+    let refused = |chat: &str| app.core.set_chrome(chat, true).unwrap_err().to_string();
     app.core.store.set_setting(&format!("review_session:{chat}"), "1").unwrap();
-    assert!(app.core.set_chrome(&chat, true).is_err());
-    assert!(app.core.set_chrome("root", true).is_err());
+    assert!(refused(&chat).contains("restricted"));
+    let root = app.core.root_chat().unwrap().id;
+    assert!(refused(&root).contains("Root"));
+    let mut cloud = app.core.store.workspace("w").unwrap();
+    (cloud.id, cloud.path) = ("c".into(), "phantom://task".into());
+    app.core.store.add_workspace(&cloud).unwrap();
+    let mut session = app.core.store.session(&chat).unwrap();
+    (session.id, session.workspace_id) = ("cloud-chat".into(), "c".into());
+    app.core.store.add_session(&session).unwrap();
+    assert!(refused("cloud-chat").contains("Cloud"));
     assert_eq!(app.core.chrome.status(), None);
 }
 
