@@ -28,7 +28,9 @@ import { WebSignIn } from "./components/WebSignIn";
 import { PrivateTaskDialog } from "./components/PrivateTaskDialog";
 import { AccountPage } from "./components/WebAccountPage";
 import { BillingPage, PlanGate } from "./components/WebBilling";
+import { DeleteChatDialog } from "./components/DeleteChat";
 import { resumeBilling } from "./lib/web/billing";
+import { useDeleteChat } from "./lib/web/deleteChat";
 import { resumeConsentReturn } from "./lib/web/consentReturn";
 
 export async function pickRepo() {
@@ -107,6 +109,7 @@ export function App() {
   const conductorImport = useStore((s) => s.conductorImport);
   const newTaskRepo = useStore((s) => s.newTaskRepo);
   const cloudConnected = useStore((s) => s.cloudAccount?.connected ?? false);
+  const deleting = useDeleteChat((s) => s.target);
   // Web on a narrow screen: the sidebar is a drawer behind the menu button.
   const [drawer, setDrawer] = useState(false);
   useEffect(() => setDrawer(false), [page, selected]);
@@ -187,7 +190,7 @@ export function App() {
     <div className="flex min-h-0 flex-1">
       {IS_WEB && drawer && <div data-testid="drawer-backdrop" className="fixed inset-0 z-30 bg-black/40 md:hidden" onClick={() => setDrawer(false)} />}
       <Sidebar drawer={drawer} onNavigate={() => setDrawer(false)} />
-      <main className="flex min-w-0 flex-1 flex-col">
+      <main className="flex min-w-0 flex-1 flex-col outline-none">
         {page === "settings" ? (
           <Settings />
         ) : page === "home" ? (
@@ -233,6 +236,7 @@ export function App() {
       {palette && <CommandPalette onClose={() => setPalette(false)} onShortcuts={() => setShortcuts(true)} />}
       {shortcuts && <Shortcuts onClose={() => setShortcuts(false)} />}
       {newTaskRepo && (IS_WEB ? page !== "billing" && page !== "account" && <PrivateTaskDialog repoId={newTaskRepo} onClose={() => useStore.setState({ newTaskRepo: null, newTaskDraft: null })} /> : <NewTaskDialog repoId={newTaskRepo} onClose={() => useStore.setState({ newTaskRepo: null })} />)}
+      {IS_WEB && deleting && <DeleteChatDialog key={deleting.workspaceId} target={deleting} />}
       {newFromRepo && <NewWorkspaceDialog repoId={newFromRepo} onClose={() => actions.openNewFrom(null)} />}
       {conductorImport && <ConductorImportDialog onClose={() => actions.openConductorImport(false)} />}
     </div>

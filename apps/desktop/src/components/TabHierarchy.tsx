@@ -8,6 +8,7 @@ import { Menu } from "./Menu";
 import { PR_TAB } from "./PrView";
 import { prAppearance } from "../lib/pr";
 import { isCloudWorkspace } from "../lib/cloud";
+import { onForgetChat } from "../lib/forgetChat";
 
 type Node = { session: Session; depth: number; children: string[]; descendants: string[] };
 const EMPTY: Record<string, Session[]> = {};
@@ -74,6 +75,11 @@ function readCollapsed(): Set<string> {
     return new Set();
   }
 }
+
+onForgetChat(({ sessionIds }) => {
+  const collapsed = readCollapsed();
+  if (sessionIds.filter((id) => collapsed.delete(id)).length) localStorage.setItem(COLLAPSED_KEY, JSON.stringify([...collapsed]));
+});
 
 function navigate(session: Session) {
   actions.selectWorkspace(session.workspaceId);

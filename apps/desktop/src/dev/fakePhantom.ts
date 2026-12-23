@@ -72,9 +72,14 @@ export const FAKE_PULLS = [
 /** What an agent could report with everything in it that must not be shown (the key is made up). */
 export const LEAKY_ERROR = "Internal error: can't read /home/agent/.config/claude/settings.json, connect ECONNREFUSED 127.0.0.1:8790 (http://localhost:8790/v1/messages), key sk-ant-api03-FAKEfake0123456789abcdef";
 
-export function fakePhantom(options: { endpoint?: string; agents?: any[]; features?: Record<string, boolean>; nativeOwner?: boolean; scopes?: string[]; plan?: Record<string, unknown>; listFiles?: string[]; launch?: (body: any) => "bad-commit" | "revision-missing" | "uncertain-then-runs" | "runs-then-stops" | "allocation-expired" | "turn-fails" | "turn-leaks" | "connection-revoked" | "unnamed" | undefined; refs?: boolean; privateAvailable?: boolean; retentionDays?: number | null; billing?: boolean; session?: { subject: string; email?: string } } = {}) {
+export function fakePhantom(options: { endpoint?: string; agents?: any[]; features?: Record<string, boolean>; nativeOwner?: boolean; scopes?: string[]; plan?: Record<string, unknown>; listFiles?: string[]; launch?: (body: any) => "bad-commit" | "revision-missing" | "uncertain-then-runs" | "runs-then-stops" | "allocation-expired" | "turn-fails" | "turn-leaks" | "connection-revoked" | "unnamed" | "keeps-running" | undefined; refs?: boolean; privateAvailable?: boolean; retentionDays?: number | null; billing?: boolean; deleteChat?: { status: number; code: string }; session?: { subject: string; email?: string } } = {}) {
   /** What the accounts service answers; change it as a payment, a webhook or an outage would. `refuse` answers the next billing calls. */
   const accounts: { plan?: Record<string, unknown>; billing: boolean; refuse?: { status: number; code: string; details?: Record<string, unknown> } } = { plan: options.plan, billing: options.billing === true };
+  /** `refuse` answers the next deletions with an error; `drop` deletes, but the answer is lost. */
+  const deletion: { refuse?: { status: number; code: string }; drop?: boolean; hold?: Promise<void> } = { refuse: options.deleteChat };
+  /** `full`: every sandbox of the deployment is taken (or its requests for the day are), so nobody gets a new task. `refuse`: one of this account's limits. */
+  const capacity: { full: boolean; refuse?: { status: number; code: string; message: string; details?: Record<string, unknown> } } = { full: false };
+  const DAY = 86_400_000;
   const refLookups = new Map<number, number>();
   // Per instance, so a test can move a branch head between the list and the start.
   const branches = FAKE_BRANCHES.map((b) => ({ ...b }));
@@ -85,7 +90,7 @@ export function fakePhantom(options: { endpoint?: string; agents?: any[]; featur
   const commands = new Map<string, Record<string, any>>();
   const consents = new Map<string, { status: "pending" | "active" | "revoked"; permissions: string[] }>();
   const repositories: Record<string, unknown>[] = [FAKE_REPO];
-  const scopes = options.scopes ?? ["tasks:read", "tasks:create", "tasks:write", "repositories:write", "artifacts:read", "workspace:write", "git:publish"];
+  const scopes = options.scopes ?? ["tasks:read", "tasks:create", "tasks:write", "repositories:write", "artifacts:read", "workspace:write", "git:publish", "tasks:delete"];
   let ids = 0;
   const uuid = () => `00000000-0000-4000-8000-${String(++ids).padStart(12, "0")}`;
   const now = () => new Date(Date.UTC(2026, 11, 1, 10, 0, ids)).toISOString();
@@ -194,7 +199,10 @@ export function fakePhantom(options: { endpoint?: string; agents?: any[]; featur
         const refused = planRefusal();
         if (refused) return refused;
         if (!repositories.some((r) => r.id === body?.source?.repositoryId)) return error(403, "repository_forbidden", "Repository not authorized");
-        const task: Task = { id: uuid(), ...(body.parentTaskId ? { parentTaskId: body.parentTaskId } : {}), source: body.source, agent: body.agent, status: "queued", lastSeq: 0, createdAt: now(), updatedAt: now(), turns: [{ id: "t", prompt: body.prompt }], pendingRequests: [], configOptions: [], runtimeCapabilities: { images: true, steering: false }, events: [] };
+        if (capacity.refuse) return json({ error: capacity.refuse }, capacity.refuse.status);
+        if (capacity.full) return error(429, "project_budget_exhausted", "Project-wide beta capacity or request budget exhausted");
+        const task: Task = { id: uuid(), ...(body.parentTaskId ? { parentTaskId: body.parentTaskId } : {}), source: body.source, agent: body.agent, status: "queued", lastSeq: 0, createdAt: now(), updatedAt: now(), retentionUntil: 0, turns: [{ id: "t", prompt: body.prompt }], pendingRequests: [], configOptions: [], runtimeCapabilities: { images: true, steering: false }, events: [] };
+        task.retentionUntil = options.retentionDays === null ? Date.UTC(9999, 11, 31) : Date.parse(task.createdAt) + (options.retentionDays ?? 7) * DAY;
         tasks.set(task.id, task);
         push(task, "user_message", { text: body.prompt, attachments: (body.attachments ?? []).map((a: any, i: number) => ({ id: `0b6e4a52-3f7c-4f0e-9a51-${String(i).padStart(12, "0")}`, name: a.name, mimeType: a.mimeType })) }, "t");
         // Launch paths of Phantom's reconciler, with the events it actually sends:
@@ -209,6 +217,7 @@ export function fakePhantom(options: { endpoint?: string; agents?: any[]; featur
         // - turn-leaks: the same, and the message names a path, a local address and a key
         // - connection-revoked: the task's provider connection was removed (a `status` with a reason)
         // - unnamed: the task is interrupted and nothing says why
+        // - keeps-running: the first turn doesn't end
         const launch = options.launch?.(body);
         const interruptTurn = (message: string) => {
           push(task, "interrupted", { message }, "t");
@@ -238,6 +247,9 @@ export function fakePhantom(options: { endpoint?: string; agents?: any[]; featur
         } else if (launch === "connection-revoked") {
           push(task, "status", { status: "interrupted", reason: "connection_revoked" });
           task.status = "interrupted";
+        } else if (launch === "keeps-running") {
+          push(task, "status", { status: "running" }, "t");
+          task.status = "running";
         } else if (launch === "unnamed") interruptTurn("internal detail that must not be shown");
         else respond(task, `Done: ${body.prompt}`);
         if (launch === "runs-then-stops") {
@@ -251,6 +263,19 @@ export function fakePhantom(options: { endpoint?: string; agents?: any[]; featur
     if (!task) return error(404, "not_found", "Task not found");
     const snapshot = () => json({ task: publicTask(task), lastSeq: task.lastSeq, pendingRequests: task.pendingRequests });
     if (!action && method === "GET") return snapshot();
+    if (!action && method === "DELETE") {
+      // http.ts and service.ts `lifecycle`: an exact confirmation, never during a turn. The task is listed until `erase`.
+      await deletion.hold;
+      if (deletion.refuse) return error(deletion.refuse.status, deletion.refuse.code, "internal deletion detail");
+      if (!scopes.includes("tasks:delete")) return error(403, "forbidden", "Missing capability tasks:delete");
+      if (body?.confirm !== id) return error(400, "confirmation_required", "confirm must equal task ID");
+      if (["queued", "provisioning", "running", "cancelling", "waiting_for_input"].includes(task.status)) return error(409, "turn_active", "Cancel and acknowledge the active turn first");
+      task.status = "expired";
+      task.retentionUntil = Date.now();
+      push(task, "status", { status: "expired" });
+      if (deletion.drop) throw new TypeError("Failed to fetch");
+      return snapshot();
+    }
     if (action === "events") {
       const after = Number(url.searchParams.get("after") ?? 0);
       if ((task.events[0]?.seq ?? task.lastSeq + 1) > after + 1) return error(409, "resync_required", "Event history expired; fetch current snapshot");
@@ -359,7 +384,7 @@ export function fakePhantom(options: { endpoint?: string; agents?: any[]; featur
     push(task, kind, { request }, "t");
   };
 
-  return { endpoint, fetch: fetch as typeof globalThis.fetch, accounts, requests, tasks, ask, expire, repositories, approve, consents, branches, pulls };
+  return { endpoint, capacity, deletion, fetch: fetch as typeof globalThis.fetch, accounts, requests, tasks, ask, expire, repositories, approve, consents, branches, pulls };
 }
 
 /** GitHub stand-in: every ref resolves to `REVISION`. */

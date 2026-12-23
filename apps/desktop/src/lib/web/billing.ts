@@ -1,5 +1,6 @@
 import { create } from "zustand";
 import { api } from "../api";
+import { onForgetChat } from "../forgetChat";
 import { type CurrentPlan, type PlanId, usePlanStore } from "../plans";
 import { type Retention, withChatsKept } from "../retention";
 import { actions, useStore } from "../store";
@@ -138,6 +139,13 @@ function snapshot(page: HostedPage | null, before: string): Leave {
     newTaskDraft: s.newTaskDraft,
   };
 }
+
+onForgetChat(({ workspaceId, sessionIds }) => {
+  const saved = read();
+  if (!saved) return;
+  const drafts = Object.fromEntries(Object.entries(saved.drafts).filter(([id]) => !sessionIds.includes(id)));
+  sessionStorage.setItem(LEAVE_KEY, JSON.stringify({ ...saved, drafts, workspaceId: saved.workspaceId === workspaceId ? null : saved.workspaceId }));
+});
 
 async function keep(next: Leave) {
   await api.cloudKeepDrafts(true);

@@ -6,7 +6,9 @@ import { toast, useStore } from "../lib/store";
 import {
   checkoutUrl,
   type CurrentPlan,
+  isTurnLimit,
   PLANS,
+  PLANS_ON_SALE,
   type PlanLoad,
   type PlanId,
   planLimitReason,
@@ -26,10 +28,17 @@ async function openPlan(planId: PlanId, plansUrl?: string) {
   }
 }
 
+const onSale = PLANS.filter((plan) => PLANS_ON_SALE.includes(plan.id));
+/** `PLANS` goes from the smallest plan to the largest; an unknown one can still be upgraded. */
+const rank = (planId: string | null | undefined) => PLANS.findIndex((plan) => plan.id === planId);
+/** The plans on sale that raise the limit named by `reason` for an account on `planId`. Turns are the same on every plan. */
+const upgrades = (reason: string, planId: string | null | undefined) => (isTurnLimit(reason) ? [] : onSale.filter((plan) => rank(plan.id) > rank(planId)));
+
 /**
- * Plan picker shown when Phantom answers 402 plan_required, and as the upgrade
+ * Plan picker shown when Phantom answers 402 plan_required, and the
  * prompt for 402 plan_limit_reached (`limitReason` says which limit and when
- * it resets). There is no free plan; "Choose plan" opens the website checkout
+ * it frees). It offers only the plans on sale, and for a limit only those that raise it;
+ * an account's own plan is named. There is no free plan; "Choose plan" opens the website checkout
  * (which explains billing is coming until it is wired).
  */
 export function Paywall({
@@ -43,10 +52,11 @@ export function Paywall({
   limitReason?: string;
   currentPlanId?: string | null;
 }) {
+  const offered = limitReason ? upgrades(limitReason, currentPlanId) : onSale;
   return (
     <div
       role="region"
-      aria-label={limitReason ? "Upgrade your Suneiro Cloud plan" : "Choose a Suneiro Cloud plan"}
+      aria-label={!limitReason ? "Choose a Suneiro Cloud plan" : offered.length ? "Upgrade your Suneiro Cloud plan" : "Suneiro Cloud plan limit"}
       className="space-y-2 text-xs"
     >
       <div className="flex items-center gap-2 font-medium text-fg">
@@ -62,8 +72,9 @@ export function Paywall({
           </p>
         )
       )}
-      <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
-        {PLANS.map((plan) => (
+      {limitReason && currentPlanId && <p className="text-muted">Your plan: {planName(currentPlanId)}</p>}
+      <div className={clsx("grid gap-2", offered.length > 1 ? "sm:grid-cols-2 lg:grid-cols-3" : "max-w-sm")}>
+        {offered.map((plan) => (
           <div key={plan.id} className="flex flex-col rounded-lg border border-border bg-bg p-3">
             <div className="flex items-baseline justify-between gap-2">
               <span className="font-medium text-fg">{plan.name}</span>
@@ -80,17 +91,13 @@ export function Paywall({
                 </li>
               ))}
             </ul>
-            {plan.id === currentPlanId ? (
-              <span className="mt-3 rounded-md border border-border px-3 py-1.5 text-center text-muted">Current plan</span>
-            ) : (
-              <button
-                type="button"
-                onClick={() => void openPlan(plan.id, plansUrl)}
-                className="mt-3 flex items-center justify-center gap-1.5 rounded-md bg-accent px-3 py-1.5 text-accent-fg"
-              >
-                {limitReason ? "Upgrade" : "Choose plan"} <ExternalLink size={11} />
-              </button>
-            )}
+            <button
+              type="button"
+              onClick={() => void openPlan(plan.id, plansUrl)}
+              className="mt-3 flex items-center justify-center gap-1.5 rounded-md bg-accent px-3 py-1.5 text-accent-fg"
+            >
+              {limitReason ? "Upgrade" : "Choose plan"} <ExternalLink size={11} />
+            </button>
           </div>
         ))}
       </div>
@@ -157,7 +164,7 @@ export function PlanRequiredHint() {
     <div role="status" className="space-y-2 rounded-md border border-border bg-bg px-3 py-2 text-xs">
       <div className="font-medium text-fg">Cloud needs an active plan</div>
       <div className="flex flex-wrap gap-2">
-        {PLANS.map((plan) => (
+        {onSale.map((plan) => (
           <button key={plan.id} type="button" onClick={() => void openPlan(plan.id, current?.plansUrl)} className="flex items-center gap-1 rounded-md bg-accent px-2 py-1 text-accent-fg">
             {plan.name} <ExternalLink size={10} />
           </button>
@@ -168,7 +175,7 @@ export function PlanRequiredHint() {
   );
 }
 
-/** Shown in a cloud chat in place of the raw error when Phantom answers 402 plan_limit_reached: which limit, when it resets, and an upgrade prompt. */
+/** Shown in a cloud chat in place of the raw error when Phantom answers 402 plan_limit_reached: which limit, when it frees, and the plans that raise it. */
 export function PlanLimitNotice({ text }: { text: string }) {
   const reason = planLimitReason(text);
   const current = usePlanStore((s) => s.current);
@@ -183,7 +190,7 @@ export function PlanLimitNotice({ text }: { text: string }) {
         plansUrl={current?.plansUrl}
         currentPlanId={current && current.status !== "unknown" ? current.planId : null}
       />
-      <p className="mt-2 text-xs text-muted">Your message was not sent. Send it again after the limit resets or once you upgrade.</p>
+      <p className="mt-2 text-xs text-muted">Your message was not sent. Send it again later{upgrades(reason, current?.status === "unknown" ? null : current?.planId).length ? ", or once you upgrade" : ""}.</p>
     </div>
   );
 }

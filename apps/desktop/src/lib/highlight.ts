@@ -1,3 +1,4 @@
+import { onForgetChat } from "./forgetChat";
 import hljs from "highlight.js/lib/core";
 import bash from "highlight.js/lib/languages/bash";
 import c from "highlight.js/lib/languages/c";
@@ -60,6 +61,8 @@ export function languageFor(path: string): string | null {
 }
 
 const cache = new Map<string, string>();
+// Lines don't know their chat, so all of them go; the rest is highlighted again.
+onForgetChat(() => cache.clear());
 
 /** One line of code as highlighted, escaped HTML. Lines are highlighted on
  * their own (diffs are fragments), so multi-line strings or comments may be

@@ -32,6 +32,7 @@ import { RootButton } from "./RootChat";
 import { openRepoSettings } from "./RepoSettings";
 import { isCloudWorkspace } from "../lib/cloud";
 import { IS_WEB } from "../lib/platform";
+import { askDeleteChat, deleteBlocked } from "../lib/web/deleteChat";
 import { LocationTag } from "./LocationTag";
 import { planName, statusLabel, usePlanStore } from "../lib/plans";
 import { SupportButton } from "./WebSupport";
@@ -335,6 +336,8 @@ const WorkspaceRow = memo(function WorkspaceRow({ ws, index }: { ws: Workspace; 
   const [renaming, setRenaming] = useState(false);
   const title = ws.title || sessionTitle;
   const display = title || (ws.status === "creating" ? "New workspace" : ws.name);
+  const deletable = IS_WEB && isCloudWorkspace(ws);
+  const blocked = useStore((s) => (deletable ? deleteBlocked(s, ws.id) : null));
   const showArchive = !renaming && ws.status !== "creating";
 
   return (
@@ -409,6 +412,7 @@ const WorkspaceRow = memo(function WorkspaceRow({ ws, index }: { ws: Workspace; 
               : { label: "Mark as unread", icon: Mail, onSelect: () => actions.markUnread(ws.id, true) },
             { label: "Rename…", icon: Pencil, onSelect: () => setRenaming(true) },
             { label: "Archive", icon: Archive, onSelect: () => actions.archiveWorkspace(ws.id) },
+            ...(deletable ? [{ label: "Delete chat", icon: Trash2, disabled: blocked, onSelect: () => askDeleteChat(ws.id, display) }] : []),
           ]}
         />
       )}
@@ -464,7 +468,8 @@ function RenameInput({ initial, onDone }: { initial: string; onDone: (value: str
   );
 }
 
-type MenuItem = { label: string; icon: typeof Archive; onSelect: () => void };
+/** `disabled`: why the item can't be used now. */
+type MenuItem = { label: string; icon: typeof Archive; disabled?: string | null; onSelect: () => void };
 
 function ContextMenu({ at, items, onClose }: { at: { x: number; y: number }; items: MenuItem[]; onClose: () => void }) {
   useEffect(() => {
@@ -490,14 +495,22 @@ function ContextMenu({ at, items, onClose }: { at: { x: number; y: number }; ite
       {items.map((item) => (
         <button
           key={item.label}
+          disabled={!!item.disabled}
           onClick={() => {
             onClose();
             item.onSelect();
           }}
-          className="flex w-full items-center gap-2 rounded px-2 py-1.5 text-left text-[13px] hover:bg-hover"
+          className={clsx("flex w-full items-center gap-2 rounded px-2 py-1.5 text-left text-[13px]", !item.disabled && "hover:bg-hover")}
         >
-          <item.icon size={13} className="text-muted" />
-          {item.label}
+          <item.icon size={13} className="shrink-0 text-muted" />
+          {item.disabled ? (
+            <span className="max-w-52 text-muted">
+              {item.label}
+              <span className="block text-[11px]">{item.disabled}</span>
+            </span>
+          ) : (
+            item.label
+          )}
         </button>
       ))}
     </div>,

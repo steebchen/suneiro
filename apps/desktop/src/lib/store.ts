@@ -10,10 +10,11 @@ import { isCloudWorkspace, cloudCatalogs, mergeCloudHistory, cloudFeatures, CLOU
 import { noRepositoryPolicy, repositoryPolicy, RepositoryPolicy } from "./repositoryConsent";
 import { acknowledgeRecoverySend, foldRecoveryMetadata, parseRecoveryMetadata, parseRecoveryPreview, recoveryBlocksSend, recoveryIdentityMatches, recoveryPausesQueue, recoveryResourcesMatch, RecoveryConfirmation, RecoveryIdentity, RecoveryMetadata } from "./cloudRecovery";
 import { IS_WEB, platform } from "./platform";
-import { isPlanLimitReached, isPlanRequired, planLimitReason, usePlanStore } from "./plans";
+import { CLOUD_FULL, isAccountLimit, isCloudFull, isPlanLimitReached, isPlanRequired, planLimitReason, usePlanStore } from "./plans";
 import { type Retention, chatRetention } from "./retention";
 import { useRepoAccess } from "./taskLocation";
 import { ROOT_ID } from "./root";
+import { forgetCaches } from "./forgetChat";
 
 let cloudCatalogGeneration = 0;
 
@@ -220,6 +221,8 @@ async function guard<T>(p: Promise<T>): Promise<T | undefined> {
  * (`PlanGate`), where the message now is again, instead of with the server's text.
  */
 function reportUnsent(e: unknown) {
+  if (isCloudFull(e)) return toast(CLOUD_FULL);
+  if (isAccountLimit(e)) return toast(planLimitReason(e));
   if (IS_WEB) {
     const text = e instanceof Error ? e.message : String(e);
     usePlanStore.getState().noteError(text);
@@ -378,6 +381,43 @@ function handleEvents(events: CoreEvent[]) {
       }
       continue;
     }
+    if (e.type === "workspaceDeleted") {
+      const id = e.workspaceId;
+      const chats = new Set([...e.sessionIds, ...(sessions[id] ?? []).map((x) => x.id)]);
+      const cur = get();
+      const images = [...chats].flatMap((c) => [...(cur.attachments[c] ?? []), ...(views[c]?.queued ?? []).flatMap((q) => q.images)]);
+      // Chats started from it stay, now without a parent.
+      sessions = Object.fromEntries(
+        Object.entries(sessions).flatMap(([ws, l]) => (ws === id ? [] : [[ws, l.some((x) => chats.has(x.parentSessionId ?? "")) ? l.map((x) => (chats.has(x.parentSessionId ?? "") ? { ...x, parentSessionId: null } : x)) : l]])),
+      );
+      selectedSession = without(selectedSession, [id]);
+      scriptLog = without(scriptLog, [id]);
+      changesTick = without(changesTick, [id]);
+      for (const c of chats) {
+        delete views[c];
+        historyLive.delete(c);
+        cloudHighwater.delete(c);
+        cloudConnections.delete(c);
+      }
+      viewsChanged = true;
+      clearTimeout(statsTimers.get(id));
+      statsTimers.delete(id);
+      const left = cur.workspaces.filter((w) => w.id !== id);
+      const open = cur.selectedWorkspace === id;
+      set({
+        workspaces: left,
+        ...(open ? { selectedWorkspace: left[0]?.id ?? null, ...(cur.page === "workspace" ? { page: "home" as const } : {}) } : {}),
+        drafts: without(cur.drafts, chats),
+        attachments: without(cur.attachments, chats),
+        delegationRevision: without(cur.delegationRevision, chats),
+        diffStats: without(cur.diffStats, [id]),
+        prs: without(cur.prs, [id]),
+      });
+      forgetCaches({ workspaceId: id, sessionIds: [...chats], images });
+      if (images.length) void api.discardAttachments(images).catch(() => {});
+      if (e.elsewhere) toast("This chat was deleted from Suneiro Cloud.", "info");
+      continue;
+    }
     if (e.type === "accounts" || e.type === "sessionAccount" || e.type === "chrome") continue; // handled above
     let list = bySession.get(e.sessionId);
     if (!list) bySession.set(e.sessionId, (list = []));
@@ -463,6 +503,13 @@ function handleEvents(events: CoreEvent[]) {
     for (const id of Object.keys(changesTick)) if (changesTick[id] !== s.changesTick[id]) scheduleDiffStats(id);
   }
   for (const a of attention) notifyAttention(a);
+}
+
+/** `record` without `keys`. */
+function without<T>(record: Record<string, T>, keys: Iterable<string>): Record<string, T> {
+  const next = { ...record };
+  for (const key of keys) delete next[key];
+  return next;
 }
 
 const statsTimers = new Map<string, ReturnType<typeof setTimeout>>();
@@ -684,7 +731,7 @@ export const actions = {
       if (found) ({ workspaceId, sessionId } = found);
     }
     if (!get().workspaces.some((w) => w.id === workspaceId)) {
-      toast("This chat is archived. Restore it from Home to open it.", "info");
+      toast(IS_WEB ? "This chat was archived or deleted. Archived chats are in Home." : "This chat is archived. Restore it from Home to open it.", "info");
       return;
     }
     actions.selectWorkspace(workspaceId);

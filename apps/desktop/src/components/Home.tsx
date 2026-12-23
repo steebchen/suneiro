@@ -8,6 +8,9 @@ import { ago } from "../lib/time";
 import { ConductorHint } from "./ConductorImport";
 import { LocationTag } from "./LocationTag";
 import { IS_WEB } from "../lib/platform";
+import { isCloudWorkspace } from "../lib/cloud";
+import { useDeleteChat } from "../lib/web/deleteChat";
+import { ChatMenu } from "./DeleteChat";
 
 type Filter = "active" | "archived" | "all";
 
@@ -29,8 +32,10 @@ export function Home() {
       .catch(() => setAll([]));
   }, []);
 
+  // An archived chat is not among the active ones: read the list again once its deletion was answered.
+  const deleting = useDeleteChat((s) => s.target);
   // Live statuses and titles for active workspaces come from the store.
-  useEffect(refresh, [refresh, active.length]);
+  useEffect(refresh, [refresh, active.length, deleting]);
   const merged = useMemo(() => {
     const live = new Map(active.map((w) => [w.id, w]));
     return (all ?? []).map((w) => live.get(w.id) ?? w);
@@ -141,6 +146,8 @@ function Row({ ws, busy, onRun }: { ws: Workspace; busy: boolean; onRun: (fn: ()
   const pr = useStore((s) => (archived ? undefined : s.prs[ws.id]));
   const stats = useStore((s) => (archived ? undefined : s.diffStats[ws.id]));
   const open = () => !archived && actions.selectWorkspace(ws.id);
+  const menu = IS_WEB && isCloudWorkspace(ws);
+  const title = ws.title || sessionTitle || ws.name;
   return (
     <div
       onClick={open}
@@ -150,7 +157,7 @@ function Row({ ws, busy, onRun }: { ws: Workspace; busy: boolean; onRun: (fn: ()
       )}
     >
       <div className="min-w-0 flex-1">
-        <div className={clsx("truncate", archived ? "text-muted" : "font-medium")}>{ws.title || sessionTitle || ws.name}</div>
+        <div className={clsx("truncate", archived ? "text-muted" : "font-medium")}>{title}</div>
         <div className="mt-0.5 flex items-center gap-1.5 text-[11px] text-muted">
           <LocationTag workspace={ws} />
           <span className="text-faint">·</span>
@@ -196,21 +203,24 @@ function Row({ ws, busy, onRun }: { ws: Workspace; busy: boolean; onRun: (fn: ()
         </button>
       ) : (
         <>
-          <button
-            onClick={(e) => {
-              e.stopPropagation();
-              onRun(() => actions.archiveWorkspace(ws.id));
-            }}
-            title="Remove the worktree (the branch is kept, so it can be restored)"
-            className="invisible flex items-center gap-1.5 rounded-md px-2 py-1 text-xs text-muted group-hover:visible hover:bg-bg hover:text-fg"
-          >
-            <Archive size={12} /> Archive
-          </button>
+          {!menu && (
+            <button
+              onClick={(e) => {
+                e.stopPropagation();
+                onRun(() => actions.archiveWorkspace(ws.id));
+              }}
+              title="Remove the worktree (the branch is kept, so it can be restored)"
+              className="invisible flex items-center gap-1.5 rounded-md px-2 py-1 text-xs text-muted group-hover:visible hover:bg-bg hover:text-fg"
+            >
+              <Archive size={12} /> Archive
+            </button>
+          )}
           <button onClick={open} className="rounded-md bg-accent px-2.5 py-1 text-xs font-medium text-accent-fg">
             Open
           </button>
         </>
       )}
+      {menu && !busy && <ChatMenu workspaceId={ws.id} title={title} onArchive={archived ? undefined : () => onRun(() => actions.archiveWorkspace(ws.id))} />}
     </div>
   );
 }

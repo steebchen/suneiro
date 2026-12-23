@@ -199,6 +199,20 @@ store) plus about 1,260 web-only lines (`lib/web/*`, `WebSignIn`,
   task's creation, `null` for "until you delete them", and nothing when it is missing.
   Once a task's storage period is over Phantom deletes its events and answers
   `resync_required`; the task then opens with that explanation and no stream.
+- **Deleting a chat**: *Delete chat* is in the chat's menu (`ChatMenu` in the header and in
+  Home, also for archived chats; right-click in the sidebar), after a confirmation
+  (`DeleteChat.tsx`, wording and refusals in `lib/web/deleteChat.ts`). It is
+  `DELETE /v1/tasks/{id} {confirm: id}`. Phantom marks the task as expired, ends its
+  storage period at once, then erases its events, commands,
+  images, results and sandbox; a bare record (IDs, repository, commit, agent, turn times)
+  and the plan usage stay, as do pushed branches and pull requests on GitHub. It refuses
+  during a turn (`turn_active`). The chat leaves the list only once Phantom confirmed, or
+  answered 410, or 404 while the account still has the repository (without the repository
+  Phantom answers 404 for a chat that still exists, so that one stays with the reason). An
+  unconfirmed deletion is never sent again by itself. `workspaceDeleted` then clears the
+  chat from the store and, through `lib/forgetChat.ts`, from every cache and from the
+  browser's storage. Phantom may list a deleted task until it is erased; `isDeletedTask`
+  (`lib/retention.ts`) leaves it out, and tells it from a task whose period ran out.
 - **Back from GitHub**: while a repository consent is open, `lib/web/consentReturn.ts`
   checks it when the tab is looked at and every five seconds. On approval it
   refreshes the repository list and reopens the unsent draft the user came from.
@@ -268,7 +282,7 @@ sidebar, Settings → Cloud and the command palette. State and wording live in
   says that billing isn't available and shows neither button.
 - **What is never shown**: a price, an amount or a limit the API did not send.
   Capabilities carry no plan list, so the choices are the plans in `PLANS_ON_SALE`
-  (`lib/plans.ts`, today `cloud-pro` alone) by name only; the other known plans keep
+  (`lib/plans.ts`, today `cloud-pro` alone; the desktop's plan cards offer the same) by name only; the other known plans keep
   their names for accounts that have one. The hosted checkout shows the price. Usage is shown as reported.
 - **Coming back**: set the accounts service's `CHECKOUT_SUCCESS_URL` to
   `https://app.suneiro.com/?checkout=success`, `CHECKOUT_CANCEL_URL` to
@@ -289,6 +303,17 @@ sidebar, Settings → Cloud and the command palette. State and wording live in
   (402 `plan_required`) puts the message back. What happens to existing chats is
   said only as `lib/retention.ts` knows it. Phantom refuses new messages to existing tasks as well, so their composer
   says that; whether to accept one is left to Phantom.
+- **Suneiro Cloud full** (429 `project_budget_exhausted`, web and desktop): the message goes
+  back to the composer with its images, and the app says that Suneiro Cloud is full right now
+  and to try again later. No paywall, since no plan helps, and nothing is resent
+  by itself. Phantom sends the same code when the requests of all customers for the day are
+  used up; the app can't tell the two apart, so it names no time.
+- **Account limits** (429, the same on every plan, so no paywall): `daily_limit` counts the turns
+  of the last 24 hours, not of a UTC day; 402 `plan_limit_reached` with `dailyTurns` reads the
+  same, because the 24 hours still apply after its reset at 00:00 UTC. `concurrency_limit` means
+  too many running turns, or with `details.limit: "sandboxes"` too many held tasks: a finished
+  one counts until its time is over. The words are in `accountLimitText` (`lib/plans.ts`) and,
+  for the desktop, in `cloud/http.rs`.
 
 ## Deploy (static hosting on Ploy as app.suneiro.com)
 
@@ -366,6 +391,9 @@ Each deploy is a fast-forward of the Ploy repository's `main` from the new
   no price or limit that the API did not send, billing unavailable, what a missing
   plan blocks, the way through a hosted page and back (wait, late, left, reload,
   signed out, another account), the account page, and the unchanged desktop paywall.
+- `src/dev/web-delete.test.mjs`: the whole web app in a DOM (clicks, keys, focus): the
+  confirmation, refusals, errors, already deleted chats, what stays in the browser, reloads,
+  archived chats and drafts, and the desktop without any of it.
 - `src/dev/web-render.test.mjs`: loads the app through Vite in `web` mode,
   backs it with the fake Phantom and renders the sign-in screen, the cloud-only
   shell with the desktop banner and the reduced settings.

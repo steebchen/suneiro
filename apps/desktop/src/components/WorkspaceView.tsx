@@ -20,6 +20,7 @@ import { isCloudWorkspace } from "../lib/cloud";
 import { IS_WEB } from "../lib/platform";
 import { CloudChangesPanel } from "./CloudChangesPanel";
 import { LocationTag } from "./LocationTag";
+import { ChatMenu } from "./DeleteChat";
 
 type Tab = "changes" | "terminal" | "setup";
 
@@ -80,13 +81,17 @@ export function WorkspaceView({ workspaceId }: { workspaceId: string }) {
             { label: "Copy branch name", onSelect: () => void navigator.clipboard.writeText(ws.branch).then(() => toast("Branch name copied", "info")) },
           ]}
         />}
-        <button
-          title={cloud ? "Archive cloud task" : "Archive workspace (removes the worktree, keeps the branch)"}
-          onClick={() => actions.archiveWorkspace(ws.id)}
-          className="rounded p-1.5 text-muted hover:bg-hover hover:text-fg"
-        >
-          <Archive size={14} />
-        </button>
+        {IS_WEB && cloud ? (
+          <ChatMenu workspaceId={ws.id} title={ws.title || sessionTitle || ws.name} onArchive={() => void actions.archiveWorkspace(ws.id)} />
+        ) : (
+          <button
+            title={cloud ? "Archive cloud task" : "Archive workspace (removes the worktree, keeps the branch)"}
+            onClick={() => actions.archiveWorkspace(ws.id)}
+            className="rounded p-1.5 text-muted hover:bg-hover hover:text-fg"
+          >
+            <Archive size={14} />
+          </button>
+        )}
         <button
           title={panel ? "Hide changes and terminal" : "Show changes and terminal"}
             aria-label={panel ? "Hide changes and terminal" : "Show changes and terminal"}

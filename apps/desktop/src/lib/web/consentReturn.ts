@@ -1,5 +1,7 @@
 import { api } from "../api";
+import { onForgetChat } from "../forgetChat";
 import { actions, toast, useStore } from "../store";
+import { useDeleteChat } from "./deleteChat";
 
 /**
  * Web: the way back from granting GitHub access. GitHub opens in another tab; this one
@@ -38,6 +40,12 @@ function unsentDraft(): Return["draft"] {
   return text.trim() || !started ? { workspaceId, sessionId, text } : null;
 }
 
+onForgetChat(({ workspaceId }) => {
+  if (current?.draft?.workspaceId !== workspaceId) return;
+  current = { ...current, draft: null };
+  sessionStorage.setItem(KEY, JSON.stringify(current));
+});
+
 const onLook = () => void checkConsentReturn();
 
 function watch(next: Return) {
@@ -68,6 +76,7 @@ export function stop() {
 export function forgetUnsent() {
   stop();
   useStore.setState({ drafts: {}, attachments: {}, newTaskDraft: null, newTaskRepo: null });
+  useDeleteChat.setState({ target: null });
 }
 
 /** GitHub is opening for this consent: remember the draft and wait for the approval. */

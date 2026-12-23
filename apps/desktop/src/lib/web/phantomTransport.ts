@@ -5,8 +5,9 @@ import { UnsupportedCommand, type Transport } from "../transport";
 import { checkWorkspaceRequest, filePatch, FORK_PR_REFUSED, reviewFiles, safeRelativePath, stripInvisible, validBranch, validContentHash, validPrUrl, validSha, validUuid, checkConsentUrl, consentPermissions, trustedBrokerOrigin } from "./cloudOps";
 import { canonicalUrl, githubResolver, parseGitHubRepo, type RevisionResolver } from "./github";
 import { isSafeCloudBrowserUrl } from "../cloud";
+import { accountLimitText } from "../plans";
 import { DRAFTS_KEY, LEAVE_KEY } from "./keys";
-import { type Retention, chatRetention } from "../retention";
+import { type Retention, chatRetention, isDeletedTask } from "../retention";
 import { forgetUnsent } from "./consentReturn";
 import { noteCloudError } from "./support";
 import type { WebAuth } from "./webAuth";
@@ -63,6 +64,9 @@ type Link = {
   quiet?: boolean;
   /** The cloud deleted this expired task's events: there is nothing left to stream. */
   purged?: boolean;
+  /** A prompt is on its way to the cloud, or the chat's deletion is: the other one waits. */
+  sending?: boolean;
+  deleting?: boolean;
 };
 
 type Attachment = { mimeType: string; data: string };
@@ -151,6 +155,8 @@ export class PhantomWebTransport implements Transport {
   private root: Link | null = null;
   private repos = new Map<string, CloudRepo>();
   private attachments = new Map<string, Attachment>();
+  /** Task and chat ids of deleted chats: an answer still in flight must not bring one back. */
+  private removed = new Set<string>();
   private caps: Promise<any> | null = null;
   /** From the last capabilities read: how long chats are kept, and whether private repositories can be connected. */
   private retention: Retention;
@@ -341,8 +347,12 @@ export class PhantomWebTransport implements Transport {
       this.emit({ type: "workspaceStatus", workspaceId, status: "ready" });
       return { ...link.workspace };
     },
+    delete_cloud_chat: ({ workspaceId }: { workspaceId: string }) => this.deleteChat(workspaceId),
 
     // Images
+    discard_attachments: ({ paths }: { paths: string[] }) => {
+      for (const path of paths) this.attachments.delete(path);
+    },
     save_attachment: ({ mimeType, data }: { mimeType: string; data: string }) => {
       if (!["image/png", "image/jpeg", "image/webp", "image/gif"].includes(mimeType)) throw new Error("Only PNG, JPEG, WebP and GIF images can be attached");
       const path = `web-attachment://${this.uuid()}`;
@@ -402,8 +412,9 @@ export class PhantomWebTransport implements Transport {
 
   // ---- Events ----
 
-  private emit(...events: CoreEvent[]) {
-    for (const listener of this.listeners) listener(events);
+  private emit(...all: CoreEvent[]) {
+    const events = this.removed.size ? all.filter((e) => !("sessionId" in e && this.removed.has(e.sessionId))) : all;
+    if (events.length) for (const listener of this.listeners) listener(events);
   }
 
   private reset() {
@@ -413,6 +424,7 @@ export class PhantomWebTransport implements Transport {
     this.retention = undefined;
     this.privateAvailable = false;
     this.links.clear();
+    this.removed.clear();
     this.repos.clear();
     this.attachments.clear();
     this.consent = null;
@@ -446,7 +458,8 @@ export class PhantomWebTransport implements Transport {
         code = value?.error?.code ?? code;
         if (value?.error?.details && typeof value.error.details === "object") details = value.error.details;
         // Same shape as the core's errors, so shared UI (e.g. the plan_required paywall) recognizes them.
-        if (typeof value?.error?.message === "string") message = `${value.error.message} (Phantom ${code}, HTTP ${response.status})`;
+        const said = accountLimitText(code, details) ?? value?.error?.message;
+        if (typeof said === "string") message = `${said} (Phantom ${code}, HTTP ${response.status})`;
       } catch {}
       noteCloudError(code);
       throw new PhantomError(response.status, code, message, details);
@@ -569,8 +582,12 @@ export class PhantomWebTransport implements Transport {
   }
 
   private importTask(task: any) {
-    if (typeof task?.id !== "string") return;
+    if (typeof task?.id !== "string" || this.removed.has(task.id)) return;
     const known = this.byTask(task.id);
+    if (isDeletedTask(task)) {
+      if (known) this.drop(known, true);
+      return;
+    }
     if (known) {
       // Cleared elsewhere, for example by Root.
       if (task.status === ARCHIVED && known.workspace.status !== ARCHIVED) {
@@ -757,6 +774,64 @@ export class PhantomWebTransport implements Transport {
     );
   }
 
+  // ---- Deleting a chat ----
+
+  /** Returns once the cloud confirmed that the chat is gone (or already was); throws otherwise, and the chat stays. */
+  private async deleteChat(workspaceId: string) {
+    const link = this.links.get(workspaceId);
+    if (!link) return;
+    if (link.sending) throw new PhantomError(409, "message_sending", "A message is still being sent");
+    // The first prompt's acknowledgement was lost: there may be a task whose id is unknown.
+    if (!link.taskId && link.uncertain) throw new PhantomError(409, "start_unconfirmed", "The task's start is unconfirmed");
+    if (link.taskId) {
+      link.deleting = true;
+      try {
+        await this.deleteTask(link, link.taskId);
+      } catch (error) {
+        // The answer was lost, but the chat's stream said meanwhile that it is gone.
+        if (this.links.get(workspaceId) === link) throw error;
+      } finally {
+        link.deleting = false;
+      }
+    }
+    if (this.links.get(workspaceId) === link) this.drop(link, false);
+  }
+
+  private async deleteTask(link: Link, taskId: string) {
+    try {
+      const answer = await this.write("DELETE", linkPath(link), { confirm: taskId });
+      if (answer?.task?.id !== taskId || answer.task.status !== "expired") throw new Error("Suneiro Cloud did not confirm the deletion");
+    } catch (error) {
+      if (!(error instanceof PhantomError)) throw error;
+      if (error.status === 410) return;
+      if (error.status !== 404) throw error;
+      // Deleted elsewhere, or only out of reach: Phantom also answers 404 once the account lost the repository.
+      this.caps = null;
+      const reachable = (await this.connectedCaps())?.repositories?.some((r: any) => r?.id === link.repositoryId);
+      if (!reachable) throw new PhantomError(404, "repository_unavailable", "The chat's repository is not available to this account");
+      const task = await this.read(linkPath(link)).then(
+        (snapshot) => snapshot?.task,
+        (e) => {
+          if (e instanceof PhantomError && (e.status === 404 || e.status === 410)) return null;
+          throw e;
+        },
+      );
+      if (task && !isDeletedTask(task)) throw error;
+    }
+  }
+
+  /** The chat no longer exists in the cloud: nothing of it stays in this tab. */
+  private drop(link: Link, elsewhere: boolean) {
+    link.stream?.abort();
+    this.links.delete(link.workspace.id);
+    this.removed.add(link.session.id);
+    if (link.taskId) this.removed.add(link.taskId);
+    // Chats started from it are tasks of their own and stay.
+    for (const other of this.links.values()) if (other.session.parentSessionId === link.session.id) other.session = { ...other.session, parentSessionId: null };
+    this.saveDrafts(false);
+    this.emit({ type: "workspaceDeleted", workspaceId: link.workspace.id, sessionIds: [link.session.id], elsewhere: elsewhere && !link.deleting });
+  }
+
   // ---- Event replay and live stream ----
 
   private async connect(sessionId: string) {
@@ -810,6 +885,11 @@ export class PhantomWebTransport implements Transport {
   private async reconcile(link: Link) {
     const snapshot: TaskSnapshot = await this.read(linkPath(link));
     if (snapshot?.task?.id !== link.taskId) throw new Error("Cloud snapshot task mismatch");
+    if (this.removed.has(link.session.id)) return;
+    if (!link.root && isDeletedTask(snapshot.task)) {
+      link.snapshot = snapshot;
+      return this.drop(link, true);
+    }
     if (!link.root && (snapshot.task?.source?.repositoryId !== link.repositoryId || snapshot.task?.source?.revision !== link.revision)) throw new Error("Cloud snapshot source does not match pinned repository/revision");
     const caps = await this.capabilities();
     const previous = link.snapshot;
@@ -826,7 +906,7 @@ export class PhantomWebTransport implements Transport {
 
   /** Live events over SSE (`Accept: text/event-stream`), reopened from the cursor until aborted. */
   private startStream(link: Link) {
-    if (link.stream || link.workspace.status === ARCHIVED) return;
+    if (link.stream || link.workspace.status === ARCHIVED || this.removed.has(link.session.id)) return;
     const controller = new AbortController();
     link.stream = controller;
     void (async () => {
@@ -882,6 +962,17 @@ export class PhantomWebTransport implements Transport {
   }
 
   private async prompt(sessionId: string, text: string, images: string[]) {
+    const link = this.bySession(sessionId);
+    if (link.deleting) throw new Error("This chat is being deleted. Your message was not sent.");
+    link.sending = true;
+    try {
+      await this.submit(sessionId, text, images);
+    } finally {
+      link.sending = false;
+    }
+  }
+
+  private async submit(sessionId: string, text: string, images: string[]) {
     if ((!text.trim() && !images.length) || new TextEncoder().encode(text).length > 100_000) throw new Error("Cloud prompt requires text or explicit images and at most 100000 text bytes");
     const link = this.bySession(sessionId);
     if (link.workspace.status === ARCHIVED) throw new Error("Restore the cloud workspace before replying");
