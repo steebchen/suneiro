@@ -2,6 +2,7 @@ import { setPlatform } from "../platform";
 import { setTransport } from "../transport";
 import { PhantomWebTransport } from "./phantomTransport";
 import { webPlatform } from "./platformWeb";
+import { openOtherAccount } from "./accountChange";
 import { noteReturn } from "./billing";
 import { isUnanswered } from "./errorText";
 import { followNotice, noticeOf, storedNotice } from "./signInNotice";
@@ -15,7 +16,7 @@ export let webSignInError: unknown = null;
 
 /** Installs the web platform and Phantom transport, then finishes a sign-in redirect or resumes a session. */
 export async function bootWeb() {
-  const auth = new WebAuth({ endpoint: WEB_CLOUD_ENDPOINT, redirectUri: `${location.origin}/`, storage: sessionStorage, linkStorage: localStorage });
+  const auth = new WebAuth({ endpoint: WEB_CLOUD_ENDPOINT, redirectUri: `${location.origin}/`, storage: sessionStorage, linkStorage: localStorage, onAccountChange: openOtherAccount });
   webAuth = auth;
   setPlatform(webPlatform);
   setTransport(new PhantomWebTransport({ endpoint: WEB_CLOUD_ENDPOINT, auth, storage: localStorage, draftStorage: sessionStorage }));

@@ -228,7 +228,8 @@ credential check still goes through Ploy Auth (Phantom `docs/WEB-CLIENTS.md`).
    never readable by script.
 4. Reloads and expiring tokens call `refreshPath`, and sign-out calls
    `signOutPath`, both with an `X-Phantom-Web: 1` header that forces a CORS
-   preflight (CSRF guard).
+   preflight (CSRF guard). What happens when a sign-out fails, or a refresh comes
+   back for another account, is under *Accounts* below.
 
 Tokens are never written to `localStorage`. The only `localStorage` keys are
 per-device conveniences (the theme, the dismissed desktop banner, panel widths,
@@ -288,14 +289,31 @@ store) plus about 1,260 web-only lines (`lib/web/*`, `WebSignIn`,
   foreign return is never sent, so it can't replace the session. The app can't know whose
   code it was, so the message also shows for the same account; it is a status, not an error.
   It stays until it is closed, over a reload too (`sessionStorage`, with the account ID of
-  the session it is about), and ends with that session; *Sign out* in it leads to the
-  sign-in page. The address is added ("signed in as …") only if Phantom's answer for this
+  the session it is about), and ends with that session, which only a clear answer decides: a
+  token, a 401 or a confirmed sign-out. A 403, an unreadable answer or none keeps it. *Sign out*
+  stands right under its last sentence and leads to the sign-in page. The address is added ("signed in as …") only if Phantom's answer for this
   session carries `email`; it sends none today. Without a session the sign-in page says
   what it said before.
+- **Signing out** (`signOut` in `webAuth.ts`, `signOut.ts`, `WebSignOut.tsx`) clears this tab at once and then asks
+  Suneiro Cloud, after a refresh that is already on its way and for at most 15 seconds:
+  "Signing out…". Only a success or a 401 (there was no session any more) leads to the
+  sign-in page. Anything else says "You aren't signed out yet. Suneiro Cloud didn't confirm
+  it, so this browser may still be signed in." with *Try again*. `sessionStorage`
+  (`suneiro.webAuth.signOut`) keeps that from before the request until it is confirmed, so a
+  reload says it too and opens no session. A sign-in that comes back to the tab ends it.
+- **Another account in an open tab** (`accountChange.ts`): all tabs share one cookie, so after a
+  sign-in as somebody else in another tab, the next refresh here brings that account's token.
+  If its account ID isn't the one the page began with, the page takes no token any more:
+  whatever waits for one, a message, a retry or a queue, fails and is given up. The page
+  drops its unsent text, what `sessionStorage` kept of it, and the way back from GitHub or a
+  billing page, and loads again as the other account. The message above then says once: "This
+  tab switched to another account, because this browser is now signed in to it. Messages you
+  hadn't sent were removed from this tab. To use another account, sign out first." (with the
+  address, if Phantom sends one).
 - **When the start fails**: until the first reads are answered, the page says
   "Connecting to Suneiro Cloud…". Checking the session has 15 seconds, and so has each
   read until the lists were read once (`startLimit` in `webAuth.ts`); nothing later has a
-  limit, and no stream or write ever has. If the reads are refused or get no answer, `init()` sets `startProblem` and `WebStartProblem.tsx` takes the app's place, with
+  limit except signing out, and no stream or other write ever has. If the reads are refused or get no answer, `init()` sets `startProblem` and `WebStartProblem.tsx` takes the app's place, with
   *Try again*, *Sign out* and *Help and support*, and nothing of any account. Drafts and
   the way back from a hosted page wait for a try that works. A session refresh without an
   answer, or with 429 or 5xx, is not signed out: at the start it is this page too, and later
@@ -608,6 +626,11 @@ Each deploy is a fast-forward of the Ploy repository's `main` from the new
   several at a time, tabs at the same moment, broken storage, foreign links and sign-out.
 - `src/dev/web-signin-notice.test.mjs`: `boot.ts` and `main.tsx` when a return signs nobody in but
   the browser has a session: two accounts and one, the message, its buttons, and what ends it.
+- `src/dev/web-sign-out.test.mjs`: a sign-out that fails, hangs or is reloaded, and the message about
+  an unused sign-in while the session check gives no clear answer.
+- `src/dev/web-account-change.test.mjs`: a tab whose session becomes another account's, with a cloud for
+  each account (`webAccounts.mjs`): while a chat is open, text is typed, and messages are on their
+  way, queued or unconfirmed.
 - `src/dev/web-send-status.test.mjs`: a sent message from the click to the answer: at once, refused,
   without a clear answer, over reloads, every status and error, and the note of a finished task.
 - `src/dev/local-send.test.mjs`: the desktop's local chats, which none of this may change, and its Cloud chats.
