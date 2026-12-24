@@ -96,8 +96,16 @@ function hold(b, which) {
   return h;
 }
 const down = (which) => Object.assign((path, init) => (which(path, init) ? refusal(503, "storage_pressure") : github(path)), { held: true });
-/** Everything the browser keeps of this tab and for all of them. */
-const kept = (b, tab) => [tab, b.local].flatMap((store) => [...Array(store.length)].map((_, i) => `${store.key(i)}=${store.getItem(store.key(i))}`)).join("\n") + JSON.stringify(b.historyOf(tab).entries);
+/** Everything the browser keeps of the app: this tab's, for all tabs, and in the tab's history. */
+const kept = (b, tab) => [tab, b.local].flatMap((store) => [...Array(store.length)].map((_, i) => `${store.key(i)}=${store.getItem(store.key(i))}`)).join("\n") + JSON.stringify(b.historyOf(tab).entries.filter((e) => e.href.startsWith(APP)));
+
+/** An entry of this page the app doesn't know, as if from before a reload. */
+function typed(t, path) {
+  const { load } = t.h.now();
+  t.h.open(new URL(path, APP).href);
+  Object.assign(t.h.now(), { load });
+  t.h.onStep();
+}
 
 /** A new task with its page open, before its first message. */
 async function newTask(t) {
@@ -368,7 +376,7 @@ browserTest("5. a task that isn't there: the same page for every reason, and not
     assert.equal(t.path(), `/tasks/${id}`, what);
     assert.equal(t.h.entries.length, 1);
     assert.ok(id === "x" || !t.p.text().includes(id), what);
-    assert.equal(t.asked(LIST), asks ? 2 : 1, `${what}: the cloud is asked for it only if it is an ID`);
+    assert.equal(t.asked(LIST), asks ? 3 : 2, `${what}: the cloud is asked for it only if it is an ID`);
     assert.equal(b.requests.filter((r) => r.path.startsWith(`${LIST}/`)).length, 0, what);
     assert.equal(t.p.doc.activeElement?.textContent, MISSING, "the heading has the focus");
   }
@@ -398,9 +406,7 @@ browserTest("5. no answer is not \"not found\": Try again, and the address stays
   // Started elsewhere since then.
   const late = await make(b, "Late thing");
   b.answer = down((path) => path === LIST);
-  t.h.open(`${APP}tasks/${late}`);
-  t.h.now().load = t.h.entries[0].load;
-  t.h.onStep();
+  typed(t, `/tasks/${late}`);
   await t.p.until("that there is no answer", () => t.main().includes(UNREACHABLE));
   assert.doesNotMatch(t.p.text(), /couldn't find/);
   t.press("Try again");
@@ -548,6 +554,23 @@ browserTest("6. another task opened before the answer: neither page nor address 
   assert.deepEqual(t.h.paths(), ["/tasks", `/tasks/${id}`, `/tasks/${one}`]);
 });
 
+browserTest("6. a link is opened while the first message is on its way: the list can't say yet that a task is missing", async (b) => {
+  b.session = "user_a";
+  const t = await signedIn(b, b.tab(), "/");
+  const { sessionId } = await newTask(t);
+  const late = await make(b, "Late thing");
+  const post = hold(b, (path, init) => path === LIST && init.method === "POST");
+  const sent = t.actions.send(sessionId, "New thing");
+  await t.p.until("the message to leave", () => post.asked === 1);
+  typed(t, `/tasks/${late}`);
+  await t.p.until("that there is no answer", () => t.main().includes(UNREACHABLE));
+  post.release();
+  await sent;
+  t.press("Try again");
+  await t.shows("Late thing");
+  assert.equal(t.path(), `/tasks/${late}`);
+});
+
 browserTest("6. a reload of /new: the unsent text is back; without any it does what `/` does", async (b) => {
   b.session = "user_a";
   const [one, two] = [await make(b, "First thing"), await make(b, "Second thing")];
@@ -673,10 +696,16 @@ browserTest("7. a tenant API key, without leaving the page: the task opens too",
   assert.ok(!kept(b, t.tab).includes(FAKE_KEY));
 });
 
-browserTest("7. signed out without a task: the page says nothing of one", async (b) => {
-  const t = await load(b, b.tab(), "/tasks");
+browserTest("7. signed out: a query leaves the task's address at once, and without a task the page says nothing of one", async (b) => {
+  let t = await load(b, b.tab(), `/tasks/${NOBODYS.toUpperCase()}/?code=c&state=s`);
   await signInPage(t.p);
-  assert.ok(!t.p.text().includes("open this task"));
+  assert.ok(t.p.text().includes(TO_OPEN) && !t.p.text().includes(NOBODYS));
+  assert.deepEqual([t.h.paths(), b.sent], [[`/tasks/${NOBODYS}`], []]);
+  for (const path of ["/tasks", "/tasks/x", "/"]) {
+    t = await load(b, b.tab(), path);
+    await signInPage(t.p);
+    assert.ok(!t.p.text().includes("open this task"), path);
+  }
 });
 
 // ---- 8 ----
