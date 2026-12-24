@@ -21,6 +21,9 @@ export type ToolCall = {
 
 export type PlanEntry = { content: string; priority: string; status: "pending" | "in_progress" | "completed" };
 
+/** What the agent had asked. */
+export type Asked = "command" | "file" | "permission" | "question";
+
 export type Item =
   | { kind: "user"; key: string; text: string; ts: number; images?: string[]; checkpoint?: string; /** its event in the cloud task */ seq?: number }
   | { kind: "restored"; key: string; commit: string; undo: string | null; ts: number }
@@ -30,6 +33,8 @@ export type Item =
   | { kind: "tool"; key: string; call: ToolCall }
   | { kind: "plan"; key: string; entries: PlanEntry[] }
   | { kind: "turnEnd"; key: string; stopReason: string; ts: number; startedAt: number | null }
+  /** Web: a question that ended without an answer. */
+  | { kind: "unanswered"; key: string; asked: Asked }
   | { kind: "error"; key: string; text: string; failure?: TaskFailure };
 
 export type Transcript = {
@@ -69,6 +74,8 @@ export function applyEvents(t: Transcript, events: CoreEvent[]): Transcript {
     items.push({ kind: "error", key: key(), text: failure.message, failure });
   };
 
+  const unanswered = (asked: Asked[] = []) => items.push(...asked.map((a) => ({ kind: "unanswered" as const, key: key(), asked: a })));
+
   for (const e of events) {
     // The note that the task is finished stays the last thing, also when the last events come after it. Taken out first, it doesn't split a text.
     const end = items[items.length - 1];
@@ -105,11 +112,13 @@ export function applyEvents(t: Transcript, events: CoreEvent[]): Transcript {
             // Earliest prompt of the turn (steered messages come later).
             if (it.kind === "user") startedAt = it.ts;
           }
+          unanswered(e.unanswered);
           items.push({ kind: "turnEnd", key: key(), stopReason: e.stopReason, ts: e.ts, startedAt });
           if (e.failure) fail(e.failure);
         }
         break;
       case "sessionState":
+        unanswered(e.unanswered);
         if (e.failure && (e.state === "error" || e.failure.finished)) fail(e.failure);
         else if (e.state === "error" && e.error) items.push({ kind: "error", key: key(), text: e.error });
         break;

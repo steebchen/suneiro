@@ -199,6 +199,8 @@ browserTest("the message waits for a session check that gets no answer, and stan
   await says(p, NOT_USED);
 
   b.answer = () => undefined;
+  // The refusal is there a moment before the try is over, and until then a click does nothing.
+  await p.until("the end of the try", () => !p.button("Try again").disabled);
   p.button("Try again").click();
   await inApp(p);
   await says(p, NOT_USED);

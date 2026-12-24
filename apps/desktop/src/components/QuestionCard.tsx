@@ -2,7 +2,9 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import clsx from "clsx";
 import { Check, ChevronLeft, MessageCircleQuestion } from "lucide-react";
 import { actions, type PendingQuestion } from "../lib/store";
-import { buildContent, isAnswered, parseQuestions, type Answers } from "../lib/questions";
+import { IS_WEB } from "../lib/platform";
+import { AnswerTime } from "./AnswerTime";
+import { buildContent, isAnswered, parseQuestions, withoutChoices, type Answers } from "../lib/questions";
 
 /**
  * Walks the user through an agent's questions one at a time: pick with a
@@ -26,11 +28,24 @@ export function QuestionCard({ sessionId, question }: { sessionId: string; quest
     cardRef.current?.focus();
   }, [step]);
 
-  if (!q) return null;
-
   const submit = () =>
     actions.answerQuestion(sessionId, question.requestId, { action: "accept", content: buildContent(questions, answers, notes) });
   const skip = () => actions.answerQuestion(sessionId, question.requestId, { action: "decline" });
+  const time = IS_WEB && <AnswerTime expiresAt={question.expiresAt} className="px-3.5 pt-2" />;
+  if (!q || withoutChoices(q))
+    return (
+      <div className="mb-2 rounded-xl border border-accent/40 bg-elevated text-[13px] shadow-sm">
+        {time}
+        <p className="selectable max-h-[40dvh] overflow-y-auto px-3.5 pt-3 pb-2 font-medium whitespace-pre-wrap wrap-anywhere">{q?.text || question.message || "The agent has a question."}</p>
+        <div className="flex items-center gap-2 px-3.5 pb-3 text-xs">
+          <span className="min-w-0 flex-1">This question came without choices, so it can't be answered here.</span>
+          <button onClick={skip} className="rounded-md px-2 py-1 text-muted hover:bg-hover hover:text-fg" title="Continue without answering">
+            Skip
+          </button>
+        </div>
+      </div>
+    );
+
   const next = () => (last ? submit() : setStep((s) => s + 1));
 
   const choose = (index: number) => {
@@ -86,7 +101,7 @@ export function QuestionCard({ sessionId, question }: { sessionId: string; quest
       ref={cardRef}
       tabIndex={-1}
       onKeyDown={onKeyDown}
-      className="mb-2 rounded-xl border border-accent/40 bg-elevated shadow-sm outline-none"
+      className="mb-2 rounded-xl border border-accent/40 bg-elevated shadow-sm outline-none max-md:flex max-md:min-h-0 max-md:flex-col max-md:overflow-y-auto"
     >
       <div className="flex items-center gap-2 border-b border-border px-3.5 py-2 text-xs text-muted">
         <MessageCircleQuestion size={13} className="text-accent" />
@@ -101,7 +116,8 @@ export function QuestionCard({ sessionId, question }: { sessionId: string; quest
         {remaining !== null && <span title="The agent continues without an answer after this">Continues in {remaining}s</span>}
       </div>
 
-      <div className="px-3.5 pt-3 pb-2">
+      {time}
+      <div className="px-3.5 pt-3 pb-2 max-md:min-h-24 max-md:overflow-y-auto">
         <div className="selectable mb-2.5 text-[14px] leading-snug font-medium">{q.text}</div>
 
         {q.options.length > 0 && (

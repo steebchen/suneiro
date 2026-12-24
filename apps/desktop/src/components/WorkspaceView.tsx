@@ -18,6 +18,7 @@ import { TabHierarchy } from "./TabHierarchy";
 import { SavedReplyLimits } from "./SavedReplyLimits";
 import { isCloudWorkspace } from "../lib/cloud";
 import { IS_WEB } from "../lib/platform";
+import { useWaiting } from "../lib/web/waiting";
 import { CloudChangesPanel } from "./CloudChangesPanel";
 import { LocationTag } from "./LocationTag";
 import { ChatMenu } from "./DeleteChat";
@@ -51,6 +52,16 @@ export function WorkspaceView({ workspaceId }: { workspaceId: string }) {
   useEffect(() => {
     if (failed) setTab("setup");
   }, [failed]);
+  // Web on a phone: the panel is over the chat, and a question that is opened is below it.
+  useEffect(() => {
+    if (!IS_WEB) return;
+    useWaiting.setState({ panel });
+    return () => useWaiting.setState({ panel: false });
+  }, [panel]);
+  const opened = useWaiting((w) => w.opened);
+  useEffect(() => {
+    if (IS_WEB && opened && window.matchMedia("(max-width: 767.98px)").matches) setPanel(false);
+  }, [opened]);
   const panelSize = useResizable("runner.panelWidth", 560, 320, 1100, "left");
 
   useEffect(() => {
