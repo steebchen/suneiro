@@ -226,10 +226,30 @@ credential check still goes through Ploy Auth (Phantom `docs/WEB-CLIENTS.md`).
    `HttpOnly; Secure; SameSite=Strict` cookie. `app.suneiro.com` and
    `api.cloud.suneiro.com` are the same site, so the cookie is sent to Phantom and
    never readable by script.
-4. Reloads and expiring tokens call `refreshPath`, and sign-out calls
+4. Reloads and expiring tokens call `refreshPath` (*Several tabs* below), and sign-out calls
    `signOutPath`, both with an `X-Phantom-Web: 1` header that forces a CORS
    preflight (CSRF guard). What happens when a sign-out fails, or a refresh comes
    back for another account, is under *Accounts* below.
+
+**Several tabs** of a browser share the refresh cookie, so they are one Ploy Auth session, and in it
+every new access token ends the one before it, also in the middle of an event stream. So they share
+the token, too (`webAuth.ts`), over a `BroadcastChannel`, in memory only:
+
+- A tab that needs a token asks the others first, for 250 ms. Only without an answer does it call
+  `refreshPath`, one tab at a time (`navigator.locks`), and the others take the new token over. While
+  one holds the lock it waits for nothing but the network: a hidden tab's timers run once a minute.
+- A tab waits at most 5 s for another one's refresh, then it goes on alone. That has to stay well
+  below 10 s: for that long Ploy Auth answers a used refresh token with the same new one, and after
+  that it ends the session in every tab.
+- A stream that ends because there is a newer token goes on with it at once and shows no message
+  (`replaced`). A 401 for a token that has been replaced meanwhile costs no new one.
+- Only tokens of the same account are taken over. A tab that shows an account and hears another one's
+  token leaves its own at once (*Another account in an open tab* below). A tab that learns it by its
+  own refresh tells the others before it goes, so none of them hands the old token to the page that
+  loads again.
+- Sign-out tells the others only when Suneiro Cloud has confirmed it, also after *Try again*. They ask
+  it at once and are refused. A token that was refused is never taken from another tab again.
+- Without `BroadcastChannel` each tab gets tokens of its own, as before.
 
 Tokens are never written to `localStorage`. The only `localStorage` keys are
 per-device conveniences (the theme, the dismissed desktop banner, panel widths,
@@ -299,11 +319,11 @@ store) plus about 1,260 web-only lines (`lib/web/*`, `WebSignIn`,
   "Signing out…". Only a success or a 401 (there was no session any more) leads to the
   sign-in page. Anything else says "You aren't signed out yet. Suneiro Cloud didn't confirm
   it, so this browser may still be signed in." with *Try again*. `sessionStorage`
-  (`suneiro.webAuth.signOut`) keeps that from before the request until it is confirmed, so a
+  (`suneiro.webAuth.signOut`, with the account ID) keeps that from before the request until it is confirmed, so a
   reload says it too and opens no session. A sign-in that comes back to the tab ends it.
 - **Another account in an open tab** (`accountChange.ts`): all tabs share one cookie, so after a
-  sign-in as somebody else in another tab, the next refresh here brings that account's token.
-  If its account ID isn't the one the page began with, the page takes no token any more:
+  sign-in as somebody else in another tab, that tab's message or the next refresh here brings that
+  account's token. If its account ID isn't the one the page began with, the page takes no token any more:
   whatever waits for one, a message, a retry or a queue, fails and is given up. The page
   drops its unsent text, what `sessionStorage` kept of it, and the way back from GitHub or a
   billing page, and loads again as the other account. The message above then says once: "This
@@ -624,6 +644,9 @@ Each deploy is a fast-forward of the Ploy repository's `main` from the new
   back to another browser, and when checking the session gets no answer at the first start.
 - `src/dev/web-signin-tabs.test.mjs`: a sign-in that finishes in another tab: once, for a day,
   several at a time, tabs at the same moment, broken storage, foreign links and sign-out.
+- `src/dev/web-tabs-token.test.mjs`: one to five tabs with one account, on a fake clock: new tokens
+  and streams in ten minutes, renewal, sign-out, a revoked session, another account, a tab that hangs
+  or is hidden, with Ploy Auth's rule for used refresh tokens.
 - `src/dev/web-signin-notice.test.mjs`: `boot.ts` and `main.tsx` when a return signs nobody in but
   the browser has a session: two accounts and one, the message, its buttons, and what ends it.
 - `src/dev/web-sign-out.test.mjs`: a sign-out that fails, hangs or is reloaded, and the message about

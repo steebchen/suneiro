@@ -11,9 +11,27 @@ const timers = new Set();
 const noted = (timer) => (timers.add(timer), timer);
 globalThis.setInterval = (...args) => noted(every(...args).unref());
 globalThis.setTimeout = (...args) => noted(args[1] >= 1000 ? after(...args).unref() : after(...args));
+// Its line to the other tabs ends with it: the next page is another test's browser, or the same tab.
+const { BroadcastChannel: Channel } = globalThis;
+const lines = new Set();
+const hangUp = () => {
+  for (const line of lines) line.close();
+  lines.clear();
+};
+globalThis.BroadcastChannel = class extends Channel {
+  constructor(name) {
+    super(name);
+    lines.add(this);
+  }
+  set onmessage(listener) {
+    super.onmessage = listener;
+    this.unref();
+  }
+};
 
 /** `local` and `session`: the storage of a page before, for another tab or a reload. `broken`: a script doesn't load. */
 export async function page(url, { broken = false, local, session, size = {} } = {}) {
+  hangUp();
   const win = new Window({ url, ...size });
   for (const name of ["document", "localStorage", "sessionStorage", "HTMLElement", "Element", "Node", "Event", "KeyboardEvent", "MouseEvent", "MutationObserver", "ResizeObserver", "getComputedStyle", "requestAnimationFrame", "cancelAnimationFrame", "innerWidth", "innerHeight"])
     Object.defineProperty(globalThis, name, { value: typeof win[name] === "function" && /^[a-z]/.test(name) ? win[name].bind(win) : win[name], configurable: true, writable: true });
@@ -46,6 +64,7 @@ export async function page(url, { broken = false, local, session, size = {} } = 
       await server.close();
       for (const timer of timers) clearTimeout(timer);
       timers.clear();
+      hangUp();
     },
     text: () => doc.body.textContent.replace(/\s+/g, " ").trim(),
     doc,

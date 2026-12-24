@@ -538,12 +538,14 @@ export class PhantomWebTransport implements Transport {
   // ---- HTTP ----
 
   private async request(method: string, path: string, body?: unknown, idempotencyKey?: string, limit?: AbortSignal): Promise<Response> {
-    const send = async () =>
-      this.fetch(`${this.endpoint}${path}`, {
+    let token = "";
+    const send = async () => {
+      token = await this.options.auth.token(limit);
+      return this.fetch(`${this.endpoint}${path}`, {
         method,
         credentials: "omit",
         headers: {
-          Authorization: `Bearer ${await this.options.auth.token(limit)}`,
+          Authorization: `Bearer ${token}`,
           Accept: "application/json",
           ...(body !== undefined ? { "Content-Type": "application/json" } : {}),
           ...(idempotencyKey ? { "Idempotency-Key": idempotencyKey } : {}),
@@ -551,9 +553,10 @@ export class PhantomWebTransport implements Transport {
         body: body !== undefined ? JSON.stringify(body) : undefined,
         ...(limit ? { signal: limit } : {}),
       });
+    };
     let response = await send();
     // A 401 means the token was rejected before any work: one refresh, same idempotency key.
-    if (response.status === 401 && (await this.options.auth.unauthorized(limit))) response = await send();
+    if (response.status === 401 && (await this.options.auth.unauthorized(limit, token))) response = await send();
     if (!response.ok) {
       let code = "http_error";
       let details: Record<string, unknown> = {};
@@ -1283,6 +1286,7 @@ export class PhantomWebTransport implements Transport {
       let renewed = false;
       let paused = false;
       while (!controller.signal.aborted) {
+        let token = "";
         try {
           if (paused) {
             paused = false;
@@ -1292,12 +1296,13 @@ export class PhantomWebTransport implements Transport {
             // The read has just tried a new token.
             if (isRefused(error)) throw streamFailed(401);
           }
+          token = await this.options.auth.token();
           const response = await this.fetch(`${this.endpoint}${linkPath(link)}/events?after=${this.ensureLog(link).cursor}`, {
-            headers: { Authorization: `Bearer ${await this.options.auth.token()}`, Accept: "text/event-stream" },
+            headers: { Authorization: `Bearer ${token}`, Accept: "text/event-stream" },
             credentials: "omit",
             signal: controller.signal,
           });
-          if (response.status === 401 && !renewed && (await this.options.auth.unauthorized())) {
+          if (response.status === 401 && !renewed && (await this.options.auth.unauthorized(undefined, token))) {
             renewed = true;
             continue;
           }
@@ -1326,6 +1331,8 @@ export class PhantomWebTransport implements Transport {
           if (controller.signal.aborted) break;
           renewed = false;
           paused = true;
+          // Not an interruption: a new token ended the running stream of the old one. It goes on at once.
+          if (token && !isRefused(error) && (await this.options.auth.replaced(token))) continue;
           this.emit({ type: "cloudConnection", sessionId: link.session.id, connected: false, error: String(error instanceof Error ? error.message : error), taskId: link.taskId! });
           let pause: number;
           if (isRefused(error)) {

@@ -19,11 +19,21 @@ import { noteCloudError } from "./support";
  * of this origin for up to 24 hours, or until the next clean-up (a start, a
  * return or a sign-out) if that is later. Without the matching code, which only
  * the redirect carries, it is worth nothing.
+ *
+ * The tabs of a browser share the refresh cookie, so they share one Ploy Auth
+ * session, in which every new access token ends the one before it. So they also
+ * share the token: a tab asks the others for it first (BroadcastChannel, memory
+ * only), one tab at a time gets a new one, and the others take that over.
  */
 export type WebAuthMetadata = { clientId: string; authorizePath: string; tokenPath: string; refreshPath: string; signOutPath: string; accounts: { path: string; signup: boolean } | null };
 /** The deployment's hosted pages. */
 export type AuthPage = "signIn" | "signUp" | "resetPassword";
 type Access = { token: string; expiresAt: number; subject: string | null; email: string | null };
+/**
+ * Between the tabs of this origin. `renewed`: the newest token of the refresh cookie's session. `signedOut`: a tab
+ * signs that account out, and, once Suneiro Cloud has confirmed it, `ended`.
+ */
+type TabMessage = { type: "ask"; id: string } | { type: "answer"; id: string; access: Access } | { type: "renewed"; access: Access } | { type: "signedOut"; subject: string | null; ended: boolean };
 /** `shared`: also in the list for other tabs, which then decides whether it was used. */
 type Pending = { verifier: string; state: string; redirectUri: string; shared?: boolean };
 /** A started flow in the list for other tabs. */
@@ -37,6 +47,15 @@ const SIGN_OUT_KEY = "suneiro.webAuth.signOut";
 const LINK_TTL_MS = 86_400_000;
 /** More started flows than this aren't kept for other tabs; the oldest go first. */
 const MAX_WAITING = 10;
+const REFRESH_LOCK = "suneiro.webAuth.refresh";
+/** How long a tab waits for the other tabs' token. Meanwhile it reads the metadata it may need next. */
+const TABS_ANSWER_MS = 250;
+/**
+ * How long it waits for another tab's refresh. Then it goes on alone, so that a tab that hangs stops nobody. The
+ * other tab's refresh token may be used by then: for 10 s Ploy Auth answers it again with the same new token, after
+ * that it ends the session in every tab. So this stays well below 10 s.
+ */
+const REFRESH_WAIT_MS = 5_000;
 const isWaiting = (entry: any): entry is Waiting => typeof entry?.expiresAt === "number" && [entry.verifier, entry.state, entry.redirectUri].every((v) => typeof v === "string");
 /** Whether the hosted page sent the browser back with an answer (`?code=` or `?error=`). */
 export const isReturn = ({ searchParams }: URL) => !!(searchParams.get("code") || searchParams.get("error"));
@@ -73,6 +92,8 @@ export type WebAuthOptions = {
   linkStorage?: Pick<Storage, "getItem" | "setItem" | "removeItem">;
   /** The browser's locks between tabs (default: `navigator.locks`). */
   locks?: Pick<LockManager, "request">;
+  /** To the other tabs of this browser (a `BroadcastChannel`). Without it each tab gets its own tokens. */
+  tabs?: Pick<BroadcastChannel, "postMessage" | "onmessage">;
   navigate?: (url: string) => void;
   /** The browser's session is another account's now. This page gets no token any more and has to go. */
   onAccountChange?: () => void;
@@ -90,11 +111,21 @@ export class WebAuth {
   /** The last check said clearly whether there is a session: a token or a 401. */
   private clear = false;
   private signOuts = 0;
+  /** `access` belongs to the refresh cookie's session, as far as this tab knows: another tab may use it. */
+  private sharing = false;
+  /** Tokens Suneiro Cloud refused: no other tab's answer brings one back. */
+  private refused = new Set<string>();
+  /** The question to the other tabs that is open now. */
+  private asked: { id: string; end: () => void } | null = null;
+  /** Another tab's token, for this tab's next step towards one. */
+  private offered: Access | null = null;
   /** A sign-out without a confirmation. No session is opened until there is one. */
   private signingOut: "waiting" | "failed" | null = null;
   /** The account this page works for, also after its session expired. It never takes a token of another one. */
   private opened: { subject: string | null } | null = null;
   private left = false;
+  /** Whom `signingOut` is about, for the other tabs: "Try again" has no token any more. */
+  private signingOutOf: string | null = null;
   private listeners = new Set<() => void>();
   readonly endpoint: string;
   private readonly fetch: typeof fetch;
@@ -111,8 +142,11 @@ export class WebAuth {
       }
     };
     this.now = options.now ?? Date.now;
+    if (options.tabs) options.tabs.onmessage = ({ data }: MessageEvent<TabMessage>) => this.hear(data);
     try {
-      if (options.storage?.getItem(SIGN_OUT_KEY)) this.signingOut = "failed";
+      const kept = options.storage?.getItem(SIGN_OUT_KEY);
+      if (kept) this.signingOut = "failed";
+      this.signingOutOf = JSON.parse(kept ?? "null")?.subject ?? null;
     } catch {}
     useSignOut.setState({ state: this.signingOut });
   }
@@ -123,6 +157,18 @@ export class WebAuth {
   }
   private changed() {
     for (const l of this.listeners) l();
+  }
+  /** Until something changes, or for as long as another tab has to answer. */
+  private change() {
+    return new Promise<void>((resolve) => {
+      const end = () => {
+        clearTimeout(timer);
+        off();
+        resolve();
+      };
+      const timer = setTimeout(end, TABS_ANSWER_MS);
+      const off = this.onChange(end);
+    });
   }
 
   account(): CloudAccount {
@@ -285,9 +331,88 @@ export class WebAuth {
     return true;
   }
 
+  private hear(message: TabMessage) {
+    if (this.left || this.key) return;
+    switch (message.type) {
+      case "ask":
+        if (this.sharing && this.usable()) this.tell({ type: "answer", id: message.id, access: this.access! });
+        return;
+      case "answer":
+        if (message.id === this.asked?.id) this.offer(message.access);
+        return;
+      case "signedOut":
+        if (!this.access || this.access.subject !== message.subject) return;
+        this.sharing = false;
+        // Suneiro Cloud decides: it refuses this tab, too, once the session has ended.
+        if (message.ended) void this.unauthorized().catch(() => {});
+        return;
+      case "renewed":
+        // A tab without an account takes it only if it is looking for one.
+        if (!this.access) return this.offer(message.access);
+        if (this.refused.has(message.access.token)) return;
+        try {
+          this.adopt(message.access);
+        } catch {
+          // Another account's: this page has been left.
+        }
+        this.asked?.end();
+    }
+  }
+  private tell(message: TabMessage) {
+    this.options.tabs?.postMessage(message);
+  }
+
+  /** Asks the other tabs for their token, which is then `offered`. */
+  private askTabs(): Promise<void> {
+    const id = random(9);
+    return new Promise((resolve) => {
+      const end = () => {
+        clearTimeout(timer);
+        this.asked = null;
+        resolve();
+      };
+      const timer = setTimeout(end, TABS_ANSWER_MS);
+      this.asked = { id, end };
+      this.tell({ type: "ask", id });
+    });
+  }
+  private offer(access: Access) {
+    if (this.refused.has(access.token)) return;
+    this.offered = access;
+    this.asked?.end();
+  }
+
+  private locks() {
+    return this.options.tabs ? (this.options.locks ?? globalThis.navigator?.locks) : undefined;
+  }
+  /** `step`, unless another tab is getting a token: then null. */
+  private async ifFree(step: () => Promise<boolean>): Promise<boolean | null> {
+    const locks = this.locks();
+    if (!locks) return step();
+    let begun = false;
+    try {
+      return await locks.request(REFRESH_LOCK, { ifAvailable: true }, async (lock) => {
+        begun = !!lock;
+        return lock ? step() : null;
+      });
+    } catch (e) {
+      if (begun) throw e;
+      return step();
+    }
+  }
+  /** Until the tab that is getting a token has ended, or `limit`. */
+  private async otherTab(limit = AbortSignal.timeout(REFRESH_WAIT_MS)) {
+    await this.locks()?.request(REFRESH_LOCK, { signal: limit }, () => {}).catch(() => {});
+  }
+
+  private usable() {
+    return !!this.access && this.access.expiresAt - 60_000 > this.now();
+  }
+
   /**
-   * Silent sign-in from the refresh cookie; false when there is no valid session. Throws when
-   * Suneiro Cloud doesn't answer or can't say right now (429, 5xx): the user stays signed in.
+   * Silent sign-in from another tab's token or the refresh cookie; false when there is no valid
+   * session. Throws when Suneiro Cloud doesn't answer or can't say right now (429, 5xx): the user
+   * stays signed in.
    * Throws too when the session is another account's than this page's.
    */
   resume(limit?: AbortSignal): Promise<boolean> {
@@ -296,30 +421,28 @@ export class WebAuth {
     this.refreshing ??= (async () => {
       const { signOuts } = this;
       try {
-        const meta = await this.discover(limit);
-        const response = await this.fetch(new URL(meta.refreshPath, this.endpoint), {
-          method: "POST",
-          credentials: "include",
-          headers: { [WEB_AUTH_HEADER]: "1" },
-          ...until(limit),
-        });
-        if (response.status === 429 || response.status >= 500) {
-          noteCloudError(`cloud_http_${response.status}`);
-          throw authError("cloud_unavailable", `Suneiro Cloud is unavailable (HTTP ${response.status})`);
+        const metadata = this.discover(limit);
+        metadata.catch(() => {});
+        /** Null while this tab has to get a token itself. */
+        const ready = () => {
+          if (this.left) throw accountChanged();
+          if (signOuts !== this.signOuts) return false;
+          const other = this.offered;
+          this.offered = null;
+          if (other && !this.usable()) this.adopt(other);
+          return this.options.tabs && this.usable() ? true : null;
+        };
+        const renew = async () => ready() ?? this.refresh(await metadata, signOuts, limit);
+        this.offered = null;
+        // Nothing here waits for a timer while it holds the lock: a hidden tab's run once a minute.
+        for (let wait: AbortSignal | undefined; ; ) {
+          if (this.options.tabs && ready() === null) await this.askTabs();
+          const done = ready() ?? (await this.ifFree(renew));
+          if (done !== null) return done;
+          if (wait?.aborted) return await renew();
+          // Then it asks again: the tab that was first has the new token.
+          await this.otherTab((wait ??= AbortSignal.timeout(REFRESH_WAIT_MS)));
         }
-        const value = response.ok ? await this.body(response) : null;
-        // Signed out meanwhile: this answer signs nobody in again.
-        if (signOuts !== this.signOuts) return false;
-        if (response.ok) {
-          this.accept(value);
-          return true;
-        }
-        if (this.access) this.error = "Cloud sign-in expired; sign in again.";
-        this.access = null;
-        this.unanswered = null;
-        this.clear = response.status === 401;
-        this.changed();
-        return false;
       } catch (e) {
         if (signOuts === this.signOuts) this.clear = false;
         if (!this.access && signOuts === this.signOuts) this.unanswered = isUnanswered(e) ? e : null;
@@ -331,15 +454,49 @@ export class WebAuth {
     return this.refreshing;
   }
 
+  private async refresh(meta: WebAuthMetadata, signOuts: number, limit?: AbortSignal): Promise<boolean> {
+    const response = await this.fetch(new URL(meta.refreshPath, this.endpoint), {
+      method: "POST",
+      credentials: "include",
+      headers: { [WEB_AUTH_HEADER]: "1" },
+      ...until(limit),
+    });
+    if (response.status === 429 || response.status >= 500) {
+      noteCloudError(`cloud_http_${response.status}`);
+      throw authError("cloud_unavailable", `Suneiro Cloud is unavailable (HTTP ${response.status})`);
+    }
+    const value = response.ok ? await this.body(response) : null;
+    // Signed out meanwhile: this answer signs nobody in again.
+    if (signOuts !== this.signOuts) return false;
+    if (response.ok) {
+      this.accept(value);
+      return true;
+    }
+    if (this.access) this.error = "Cloud sign-in expired; sign in again.";
+    this.access = null;
+    this.unanswered = null;
+    this.clear = response.status === 401;
+    this.changed();
+    return false;
+  }
+
   private accept(value: any) {
     const token = value?.accessToken;
     const expiresAt = value?.expiresAt;
     if (typeof token !== "string" || !token || typeof expiresAt !== "number") throw new Error("Sign-in response omitted the access token");
-    const subject = typeof value.subject === "string" ? value.subject : null;
-    if (this.opened && this.opened.subject !== subject) this.leave();
-    this.opened = { subject };
+    const access: Access = { token, expiresAt, subject: typeof value.subject === "string" ? value.subject : null, email: typeof value.email === "string" && value.email.length <= 320 && value.email.includes("@") ? value.email : null };
+    // Also when this page has to go: another tab must not hand its old account's token to the reloaded one.
+    if (!this.left) this.tell({ type: "renewed", access });
+    this.adopt(access);
+  }
+
+  /** Every token comes through here, this tab's own and another tab's. */
+  private adopt(access: Access) {
+    if (this.left || (this.opened && this.opened.subject !== access.subject)) this.leave();
+    this.opened = { subject: access.subject };
     if (this.signingOut) this.setSigningOut(null);
-    this.access = { token, expiresAt, subject, email: typeof value.email === "string" && value.email.length <= 320 && value.email.includes("@") ? value.email : null };
+    this.access = access;
+    this.sharing = true;
     this.error = null;
     this.unanswered = null;
     this.clear = true;
@@ -348,6 +505,7 @@ export class WebAuth {
 
   /** Whatever still waits for a token began as the last account, so it gets none. */
   private leave(): never {
+    if (this.left) throw accountChanged();
     this.left = true;
     this.access = null;
     this.clear = false;
@@ -356,11 +514,12 @@ export class WebAuth {
     throw accountChanged();
   }
 
-  private setSigningOut(state: "waiting" | "failed" | null) {
+  private setSigningOut(state: "waiting" | "failed" | null, subject: string | null = null) {
     this.signingOut = state;
+    this.signingOutOf = subject;
     useSignOut.setState({ state });
     try {
-      if (state) this.options.storage?.setItem(SIGN_OUT_KEY, "1");
+      if (state) this.options.storage?.setItem(SIGN_OUT_KEY, JSON.stringify({ subject }));
       else this.options.storage?.removeItem(SIGN_OUT_KEY);
     } catch {}
   }
@@ -376,17 +535,29 @@ export class WebAuth {
   /** A current bearer token, refreshing a minute before expiry. */
   async token(limit?: AbortSignal): Promise<string> {
     if (this.key) return this.key.token;
-    if (this.access && this.access.expiresAt - 60_000 > this.now()) return this.access.token;
+    if (this.usable()) return this.access!.token;
     if (!(await this.resume(limit)) || !this.access) throw new Error("Sign in to Suneiro Cloud first");
     return this.access.token;
   }
 
-  /** After a 401: one refresh attempt. */
-  async unauthorized(limit?: AbortSignal): Promise<boolean> {
+  /** After a 401: one refresh attempt, unless there is a newer token than the refused one (`used`) already. */
+  async unauthorized(limit?: AbortSignal, used?: string): Promise<boolean> {
     if (this.key) return false;
+    if (used && this.usable() && this.access!.token !== used) return true;
+    if (this.access) this.refused.add(this.access.token);
     // Not used again, but the user is signed out only when Suneiro Cloud refuses a new one.
     if (this.access) this.access = { ...this.access, expiresAt: 0 };
     return this.resume(limit);
+  }
+
+  /** Whether there is a newer token than `used`, this tab's or another one's: that ends the streams of the old one. */
+  async replaced(used: string): Promise<boolean> {
+    // Another tab may be getting it right now. The lock can be free a moment before its message is here.
+    if (this.access?.token === used && (await this.ifFree(async () => true)) === null) {
+      await this.otherTab();
+      if (this.access?.token === used) await this.change();
+    }
+    return this.usable() && this.access!.token !== used;
   }
 
   /**
@@ -395,6 +566,7 @@ export class WebAuth {
    */
   async signOut(limit = startLimit()) {
     const keyOnly = !!this.key && !this.access;
+    const subject = this.access?.subject ?? this.signingOutOf ?? this.opened?.subject ?? null;
     this.access = null;
     this.key = null;
     this.error = null;
@@ -402,16 +574,19 @@ export class WebAuth {
     const id = ++this.signOuts;
     if (!keyOnly) {
       this.clear = false;
-      this.setSigningOut("waiting");
+      this.setSigningOut("waiting", subject);
     }
     this.changed();
     this.options.storage?.removeItem(PENDING_KEY);
     await this.oneTabAtATime(() => this.writeWaiting([]));
     if (keyOnly) return;
+    // From now on no new tab gets this session's token from another one.
+    this.tell({ type: "signedOut", subject, ended: false });
     const ended = await this.endSession(limit).catch(() => false);
+    if (ended) this.tell({ type: "signedOut", subject, ended: true });
     if (id !== this.signOuts) return;
     this.clear = ended;
-    this.setSigningOut(ended ? null : "failed");
+    this.setSigningOut(ended ? null : "failed", ended ? null : subject);
     this.changed();
   }
 
