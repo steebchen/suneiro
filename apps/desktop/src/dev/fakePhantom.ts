@@ -12,6 +12,31 @@ type Event = { schemaVersion: 1; id: string; taskId: string; seq: number; turnId
 type Task = Record<string, any> & { id: string; events: Event[] };
 export type Recorded = { method: string; path: string; headers: Record<string, string>; body: any };
 
+/** Phantom's limits for images (packages/protocol/src/index.ts, service.ts): bytes in one message, images in one message and in one task. */
+const IMAGE_BYTES = 1_048_576;
+const IMAGE_BASE64 = 1_398_104;
+const MESSAGE_IMAGES = 8;
+const TASK_IMAGES = 32;
+/** The longest request bodies. */
+const CREATE_BODY = 2_030_872;
+const MESSAGE_BODY = 604_096;
+const ATTACHMENT_BODY = 1_402_200;
+const SIGNATURES: Record<string, (raw: string) => boolean> = {
+  "image/png": (raw) => raw.startsWith("\x89PNG\r\n\x1a\n"),
+  "image/jpeg": (raw) => raw.startsWith("\xff\xd8\xff"),
+  "image/gif": (raw) => /^GIF8[79]a/.test(raw),
+  "image/webp": (raw) => raw.startsWith("RIFF") && raw.slice(8, 12) === "WEBP",
+};
+/** An image as Phantom's `attachmentSchema` and `validateAttachment` take it: its size, or the refusal. */
+function checkedImage(image: any): { size: number } | { status: number; code: string } {
+  const { name, mimeType, data } = image ?? {};
+  if (typeof name !== "string" || !name || name.length > 200 || !Object.hasOwn(SIGNATURES, mimeType) || typeof data !== "string" || data.length < 4 || data.length > IMAGE_BASE64) return { status: 400, code: "validation_error" };
+  const raw = Buffer.from(data, "base64").toString("latin1");
+  if (Buffer.from(raw, "latin1").toString("base64") !== data) return { status: 400, code: "validation_error" };
+  if (!raw.length || raw.length > IMAGE_BYTES) return { status: 413, code: "attachment_too_large" };
+  return SIGNATURES[mimeType](raw) ? { size: raw.length } : { status: 400, code: "invalid_image" };
+}
+
 export const FAKE_KEY = "phantom-test-key";
 export const FAKE_REPO = { id: "github_42", url: "https://github.com/octo/hello.git", label: "octo/hello", visibility: "public" };
 export const REVISION = "b".repeat(40);
@@ -342,8 +367,13 @@ export function fakePhantom(options: { legacy?: boolean; /** Reads without the r
         return json({ tasks: page.map((e) => publicTask(e.task)), ...(sorted.length > page.length ? { nextCursor: Buffer.from(JSON.stringify([page.at(-1)!.at, page.at(-1)!.id])).toString("base64url") } : {}) });
       }
       if (method === "POST") {
+        if (Buffer.byteLength(String(init.body)) > CREATE_BODY) return error(413, "body_too_large", "Request exceeds byte limit");
         const again = repeated(headers["idempotency-key"], asked);
         if (again) return again;
+        const images = (body.attachments ?? []).map(checkedImage);
+        const unfit = images.length > MESSAGE_IMAGES ? { status: 400, code: "validation_error" } : images.find((i: any) => i.code);
+        if (unfit) return error(unfit.status, unfit.code, "internal");
+        if (images.reduce((sum: number, i: any) => sum + i.size, 0) > IMAGE_BYTES) return error(413, "attachment_too_large", "internal");
         const refused = planRefusal();
         if (refused) return refused;
         if (!repositories.some((r) => r.id === body?.source?.repositoryId)) return error(403, "repository_forbidden", "Repository not authorized");
@@ -352,9 +382,10 @@ export function fakePhantom(options: { legacy?: boolean; /** Reads without the r
         const task: Task = { id: uuid(), ...(body.parentTaskId ? { parentTaskId: body.parentTaskId } : {}), source: body.source, agent: body.agent, status: "queued", lastSeq: 0, createdAt: now(), updatedAt: now(), retentionUntil: 0, title: chatTitle(body.prompt, body.attachments), artifacts: [], turns: [], pendingRequests: [], configOptions: [], runtimeCapabilities: { images: true, steering: false }, events: [] };
         task.retentionUntil = options.retentionDays === null ? Date.UTC(9999, 11, 31) : Date.parse(task.createdAt) + (options.retentionDays ?? 7) * DAY;
         tasks.set(task.id, task);
+        if (images.length) task.attachments = images.map(({ size }: any, i: number) => ({ id: `0b6e4a52-3f7c-4f0e-9a52-${String(i).padStart(12, "0")}`, name: body.attachments[i].name, mimeType: body.attachments[i].mimeType, size }));
         const commandId = startTurn(task, body.prompt);
         operations.set(headers["idempotency-key"], { task, commandId });
-        push(task, "user_message", { text: body.prompt, attachments: (body.attachments ?? []).map((a: any, i: number) => ({ id: `0b6e4a52-3f7c-4f0e-9a51-${String(i).padStart(12, "0")}`, name: a.name, mimeType: a.mimeType })) }, "t");
+        push(task, "user_message", { text: body.prompt, attachments: task.attachments ?? [] }, "t");
         // Launch paths of Phantom's reconciler, with the events it actually sends:
         // `interrupt()` while the first turn is open is an `interrupted` event on that turn
         // (no status event); once no turn is open it is `error` `resume_unavailable`.
@@ -464,8 +495,13 @@ export function fakePhantom(options: { legacy?: boolean; /** Reads without the r
       return json({ events: page, lastSeq, hasMore: task.lastSeq > lastSeq });
     }
     if (action === "messages" && method === "POST") {
+      if (Buffer.byteLength(String(init.body)) > MESSAGE_BODY) return error(413, "body_too_large", "Request exceeds byte limit");
       const again = repeated(headers["idempotency-key"], asked);
       if (again) return again;
+      const images = (body.attachmentIds ?? []).map((id: string) => task.attachments?.find((a: any) => a.id === id));
+      if (images.length > MESSAGE_IMAGES || new Set(images).size !== images.length) return error(400, "invalid_attachments", "At most eight unique images are supported");
+      if (images.includes(undefined)) return error(403, "attachment_forbidden", "Attachment does not belong to task");
+      if (images.reduce((sum: number, a: any) => sum + a.size, 0) > IMAGE_BYTES) return error(413, "attachment_too_large", "Combined prompt images exceed limit");
       const refused = planRefusal();
       if (refused) return refused;
       if (capacity.refuse) return json({ error: capacity.refuse }, capacity.refuse.status);
@@ -481,7 +517,15 @@ export function fakePhantom(options: { legacy?: boolean; /** Reads without the r
       } else respond(task, `Reply: ${body.prompt}`);
       return accepted(headers["idempotency-key"], asked, task, commandId);
     }
-    if (action === "attachments" && method === "POST") return json({ attachment: { id: `0b6e4a52-3f7c-4f0e-9a51-${String(++ids).padStart(12, "0")}`, mimeType: body.mimeType } }, 201);
+    if (action === "attachments" && method === "POST") {
+      if (Buffer.byteLength(String(init.body)) > ATTACHMENT_BODY) return error(413, "body_too_large", "Request exceeds byte limit");
+      if ((task.attachments?.length ?? 0) >= TASK_IMAGES) return error(429, "attachment_limit", "Task attachment limit reached");
+      const image = checkedImage(body);
+      if ("code" in image) return error(image.status, image.code, "internal");
+      const attachment = { id: `0b6e4a52-3f7c-4f0e-9a51-${String(++ids).padStart(12, "0")}`, name: body.name, mimeType: body.mimeType, size: image.size };
+      task.attachments = [...(task.attachments ?? []), attachment];
+      return json({ attachment }, 201);
+    }
     if (action === "cancel" && method === "POST") {
       push(task, "cancelled", { stopReason: "cancelled" }, task.turns.at(-1).id);
       task.status = "cancelled";

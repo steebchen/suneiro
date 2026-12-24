@@ -627,7 +627,7 @@ const enter = async () => {
 };
 const attach = async () => {
   await until("images allowed", () => s().views[sessionId()]?.capabilities?.images);
-  const path = await api.saveAttachment("image/png", "AAAA");
+  const path = await api.saveAttachment("image/png", "iVBORw0KGgo=");
   await act(async () => actions.setAttachments(sessionId(), [path]));
   return path;
 };

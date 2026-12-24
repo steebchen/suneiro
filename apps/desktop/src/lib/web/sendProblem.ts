@@ -1,8 +1,9 @@
+import { NO_ROOM, OVER_COUNT, TASK_FULL } from "../cloudImages";
 import { errorText } from "./errorText";
 import { accountLimitText, CLOUD_FULL } from "../plans";
 
-/** What helps besides sending the message again. `plans`: the plan page. `start`: another branch or repository. `new-task`: this task takes nothing any more. */
-export type SendAction = "plans" | "start" | "new-task";
+/** What helps besides sending the message again. `plans`: the plan page. `start`: another branch or repository. `new-task`: this task takes nothing any more. `edit`: only another message can go out. */
+export type SendAction = "plans" | "start" | "new-task" | "edit";
 export type SendProblem = { reason: string; action?: SendAction };
 
 const NO_SOURCE: SendProblem = { reason: "Suneiro Cloud can't read this repository. Choose another branch or repository.", action: "start" };
@@ -10,6 +11,7 @@ const NO_START: SendProblem = { reason: "Suneiro Cloud can't find this task's st
 const BUSY: SendProblem = { reason: "This task is still working on something. Try again in a moment." };
 const NOT_NOW: SendProblem = { reason: "Suneiro Cloud isn't taking new messages right now. Try again later." };
 const ENDED: SendProblem = { reason: "This task has ended. Start a new task to go on.", action: "new-task" };
+const IMAGE_TOO_LARGE: SendProblem = { reason: "An image is too large. Remove it, or attach a smaller one.", action: "edit" };
 const OTHER: SendProblem = { reason: "Suneiro Cloud didn't take this message. Try again." };
 
 /** Phantom's codes for a message it refused (docs/API.md and apps/api/src in steebchen/phantom). Its own texts are never shown. */
@@ -31,8 +33,12 @@ const REFUSALS: Record<string, SendProblem> = {
   provider_unavailable: { reason: "This model isn't available in Suneiro Cloud right now. Choose another one." },
   unsupported_model: { reason: "This model isn't available in Suneiro Cloud right now. Choose another one." },
   images_unavailable: { reason: "This model can't read images. Remove them, or choose another model." },
-  attachment_too_large: { reason: "An image is too large. Remove it, or attach a smaller one." },
-  attachment_limit: { reason: "This task can't take more images. Remove them, or start a new task." },
+  attachment_too_large: IMAGE_TOO_LARGE,
+  // The app's own checks, before anything goes up (`prepareImages` in phantomTransport.ts).
+  images_too_large: { reason: NO_ROOM, action: "edit" },
+  images_too_many: { reason: OVER_COUNT, action: "edit" },
+  images_task_full: { reason: TASK_FULL, action: "new-task" },
+  attachment_limit: { reason: "This task can't take more images. Remove them, or start a new task.", action: "new-task" },
   body_too_large: { reason: "This message is too long. Shorten it, then send it." },
   admission_paused: NOT_NOW,
   private_execution_unavailable: NOT_NOW,

@@ -113,6 +113,13 @@ browser shows the same.
   afterwards the message is read again. Changes to it are lost, and a message that is gone leaves the composer empty; a line
   above the composer says so. What the user wrote is kept until it is sent, also over an ordinary
   reload (`pagehide` in `lib/web/billing.ts`) and in chats that aren't open; attached images are not.
+- **Images** are checked when they are attached (`whyNotAttached` in `lib/cloudImages.ts`), against the cloud's own
+  limits: 1 MiB together and 8 in one message, 32 in one task as far as this page knows, and only files that are
+  a PNG, JPEG, GIF or WebP by their first bytes, as their type says. One that doesn't fit is not attached; a
+  toast says why, and the text and the other images stay. Images that come back into the text box with a
+  message can be more than fit together: the composer marks those (`imagesOver`), and the message can't be sent
+  until enough are removed. The transport checks once more before the first upload (`prepareImages`), so
+  nothing goes up for a message that would be refused. Nothing is made smaller. The desktop checks at Send, in the core.
 - **A sent message** is in the chat from the click on Send (`outgoing` in `lib/store.ts`), in a new
   task, a follow-up and in Root. The app chooses its Idempotency-Key and keeps it for every further
   try. Its event takes its place, matched by that key (its turn's `commandId`), never by its words.
@@ -719,6 +726,8 @@ Each deploy is a fast-forward of the Ploy repository's `main` from the new
   web transport against an in-memory Phantom (`src/dev/fakePhantom.ts`): drafts,
   task creation, replay + SSE, answers with versions, uncertain sends, images,
   public repositories, PKCE sign-in.
+- `src/dev/web-image-size.test.mjs`: the limits for images, at the text box and in the transport, against the
+  fake's own ones, which are Phantom's.
 - `src/dev/web-gaps.test.mjs`: review, per-file diffs and the mention index;
   revision-bound commands; push/PR on the task branch only with a bound PR URL;
   private-repository consent (owner only, no ticket kept, no GitHub lookups) and
