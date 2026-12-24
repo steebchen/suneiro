@@ -29,6 +29,7 @@ import { CommandPermission } from "./CommandPermission";
 import { EditPermission } from "./EditPermission";
 import { editPermission } from "../lib/editPermission";
 import { commandPermission } from "../lib/permission";
+import { changesMissing } from "../lib/taskFailure";
 import { CloudTaskFailure } from "./CloudTaskFailure";
 import { CloudAccessPendingNotice, PlanLimitNotice, PlanRequiredNotice } from "./Paywall";
 import { PlanGate } from "./WebBilling";
@@ -393,12 +394,15 @@ const Row = memo(function Row({ item, sessionId }: { item: Item; sessionId: stri
     }
     case "unanswered":
       return <p className="py-2 text-xs text-muted">{UNANSWERED[item.asked]}</p>;
-    case "error":
+    case "error": {
+      // Read anew: its time gets a date once it isn't from today.
+      const text = item.unsaved ? changesMissing(item.unsaved) : item.text;
       return item.failure ? (
-        <CloudTaskFailure sessionId={sessionId} failure={item.failure} />
+        <CloudTaskFailure sessionId={sessionId} failure={{ ...item.failure, message: text }} />
       ) : (
-        <SessionError sessionId={sessionId} text={item.text} />
+        <SessionError sessionId={sessionId} text={text} />
       );
+    }
   }
 });
 

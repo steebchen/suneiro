@@ -311,12 +311,12 @@ test("the cause that a later try finds replaces the sentence, once, also after a
     assert.ok(once(), main());
 
     // The app stays open over night, and the person comes back to this chat.
-    const other = await app.newChat();
+    await app.newChat();
     try {
       days = 1;
       await app.openChat("Fix it");
       await until("with its date", () => main().includes(told.replace("3:35 PM", "Dec 1, 3:35 PM")));
-      assert.ok(once() && other, main());
+      assert.ok(once(), main());
     } finally {
       days = 0;
     }

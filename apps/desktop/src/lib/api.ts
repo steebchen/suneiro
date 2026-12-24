@@ -1,6 +1,6 @@
 import type { RecoveryMetadata, RecoveryPreview, RecoveryNativeConfirmation } from "./cloudRecovery";
 import { transport } from "./transport";
-import type { TaskFailure } from "./taskFailure";
+import type { TaskFailure, Unsaved } from "./taskFailure";
 import type { Phase } from "./cloudStatus";
 import type { Asked } from "./transcript";
 
@@ -266,8 +266,8 @@ export type CoreEvent = (| { type: "cloudRecoveryState"; sessionId: string; stat
       expiresAt?: number;
     }
   | { type: "questionResolved"; sessionId: string; requestId: string }
-  /** Cloud chats: the changes made after `since` could not be saved (null: the cloud names no time); a later save worked, so none are missing. `failure`: web, with the task ID for support. */
-  | { type: "changesMissing"; sessionId: string; since: string | null; failure?: TaskFailure }
+  /** Cloud chats: the changes made after `since` could not be saved (null: the cloud names no time), and why; a later save worked, so none are missing. `failure`: web, with the task ID for support. */
+  | ({ type: "changesMissing"; sessionId: string; failure?: TaskFailure } & Unsaved)
   | { type: "changesSaved"; sessionId: string }
   | { type: "verificationChanged"; workspaceId: string; run: CheckRun }
   | { type: "workspaceStatus"; workspaceId: string; status: string }

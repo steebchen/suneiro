@@ -776,7 +776,7 @@ fn normalize(session: &str, event: &RemoteEvent, ts: i64) -> Value {
             json!({"type":"sessionState","sessionId":session,"state":"error","error":SOURCE_REVISION_UNAVAILABLE})
         }
         "error" if p["code"] == "diff_unavailable" => {
-            json!({"type":"changesMissing","sessionId":session,"since":p["since"].as_str()})
+            json!({"type":"changesMissing","sessionId":session,"since":p["since"].as_str(),"reason":p["reason"].as_str()})
         }
         "error" => {
             json!({"type":"sessionState","sessionId":session,"state":"error","error":"Cloud execution reported an error; reconnect to reconcile server state"})

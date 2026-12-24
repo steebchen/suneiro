@@ -47,7 +47,7 @@ test("auth error preserves details and opens settings only on explicit click", (
 test("transcript error rows connect recovery to existing Settings without resending", () => {
   const chat = readFileSync(new URL("../components/Chat.tsx", import.meta.url), "utf8");
   const row = chat.slice(chat.indexOf('case "error":', chat.indexOf("const Row =")), chat.indexOf("/** After an agent error"));
-  assert.match(row, /<SessionError sessionId=\{sessionId\} text=\{item.text\}/);
+  assert.match(row, /<SessionError sessionId=\{sessionId\} text=\{text\}/);
   assert.match(chat, /onOpenSettings=\{\(\) => actions.openSettings\(true\)\}/);
   const recovery = chat.slice(chat.indexOf("function SessionError("));
   assert.doesNotMatch(recovery, /actions\.(?:send|connectSession|reconnectCloud)\(/);

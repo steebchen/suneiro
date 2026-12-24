@@ -19,7 +19,7 @@ import { editPermission } from "./editPermission";
 import { commandPermission } from "./permission";
 import type { Retention } from "./retention";
 import type { Asked } from "./transcript";
-import { afterFinish, allocationMessage, changesMissing, endedWell, endedByTimeLimit, eventCause, hasEnded, hasExpired, settledStatus, snapshotFailure, type TaskFailure, withTimeLimit } from "./taskFailure";
+import { afterFinish, allocationMessage, endedWell, endedByTimeLimit, eventCause, hasEnded, hasExpired, settledStatus, snapshotFailure, type TaskFailure, withTimeLimit } from "./taskFailure";
 export { allocationMessage, SOURCE_REVISION_UNAVAILABLE } from "./taskFailure";
 
 /** Envelope of `GET /v1/tasks/{id}/events` (schema version 1). */
@@ -101,7 +101,7 @@ const isModelNotice = (agent: string | undefined, update: any) =>
 const CHANGES_SAVED = "changes_saved";
 
 /** One Phantom event as the core event the transcript reducer understands. */
-export function normalizeEvent(session: string, event: RemoteEvent, ts: number, context: { root?: boolean; agent?: string; model?: string | null; workspaceId?: string; repoId?: string; retention?: Retention; timeLimit?: string; availabilityReason?: unknown; executionExpiresAt?: unknown } = {}): CoreEvent {
+export function normalizeEvent(session: string, event: RemoteEvent, ts: number, context: { root?: boolean; agent?: string; model?: string | null; workspaceId?: string; repoId?: string; retention?: Retention; timeLimit?: string; /** the largest diff the cloud saves */ maxDiffBytes?: number; availabilityReason?: unknown; executionExpiresAt?: unknown } = {}): CoreEvent {
   const p = event.payload ?? {};
   const allocation = allocationMessage(str(p.availabilityReason) ?? str(p.reason));
   const failure = eventCause(event, undefined, context.retention)?.failure;
@@ -187,8 +187,7 @@ export function normalizeEvent(session: string, event: RemoteEvent, ts: number, 
       }
       if (p.code === "diff_unavailable") {
         // Only about the changes: the turn goes on, or had ended before.
-        const since = str(p.since);
-        value = { type: "changesMissing", sessionId: session, since, failure: { ...failure!, message: changesMissing(since) } };
+        value = { type: "changesMissing", sessionId: session, since: str(p.since), reason: str(p.reason), maxBytes: context.maxDiffBytes, failure };
         break;
       }
       // EventLog refines this with the projected task and the cause named earlier.
