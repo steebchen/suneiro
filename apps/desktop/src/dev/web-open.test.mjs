@@ -102,10 +102,11 @@ test("accounts: create account and reset password open the hosted pages and lead
   now += 86_400_001;
   await assert.rejects(newTab().complete(new URL(`https://app.test/?code=c&state=${state}`)), /Sign in again/, "a day-old link is refused");
 
-  // A plain sign-in stays in its tab.
+  // A plain sign-in is shared between tabs too: it can turn into an account flow on the hosted page (web-signin-tabs.test.mjs).
+  assert.equal(shared.map.size, 0, "the day-old one is gone");
   await newTab().begin();
   assert.equal(new URL(navigated).pathname, "/v1/web-auth/authorize");
-  assert.equal(shared.map.size, 0);
+  assert.deepEqual(JSON.parse(shared.map.get("suneiro.webAuth.pendingLink")).map((started) => started.state), [new URL(navigated).searchParams.get("state")]);
   assert.ok(!requests.some((p) => p.startsWith("/_ploy/")), "the app itself never calls the account endpoints");
 
   const without = new WebAuth({ endpoint: phantom.endpoint, redirectUri: "https://app.test/", fetch: async () => Response.json({ schemaVersion: 1, authentication: { mode: "bearer", web: { clientId: "c", authorizePath: "/a", tokenPath: "/t", refreshPath: "/r", signOutPath: "/s" } } }) });
