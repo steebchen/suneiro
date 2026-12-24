@@ -104,6 +104,8 @@ test("a permission question shows the agent's question, then the command once, a
       assert.equal(command().textContent, script, "whole, with its line breaks");
       assert.equal(command().tagName, "PRE");
       assert.equal(command().getAttribute("tabindex"), "0", "scrolls with the keyboard");
+      // `cat \u05d0 > \u05d1` would be drawn as `cat \u05d1 < \u05d0` otherwise.
+      assert.deepEqual([command().style.direction, command().style.unicodeBidi], ["ltr", "bidi-override"], "drawn in the order it runs");
       const shown = question().textContent;
       assert.ok(shown.indexOf(asked) >= 0 && shown.indexOf(asked) < shown.indexOf(script), "the question is first");
       assert.equal(shown.split("*** Begin Patch").length, 2, "the command is there once");
@@ -121,21 +123,25 @@ test("a permission question shows the agent's question, then the command once, a
 test("a permission question hides nothing it doesn't know, and no part of the command", async () => {
   const { commandPermission } = await app.load("/src/lib/permission.ts");
   const read = (...parts) => commandPermission(execRequest(CREATE, ["May I?", ...parts]));
-  assert.deepEqual(read(amendment(CREATE), DECISIONS), { question: "May I?", title: null, command: CREATE });
-  // Always would allow something else than this command, so it is said.
+  assert.deepEqual(read(amendment(CREATE), DECISIONS), { question: "May I?", title: null, command: CREATE, rule: null });
+  // A rule covers more than this command: it is named as one.
+  const LABEL = "Proposed Amendment: ";
+  for (const rule of [`${LABEL}npm\nview`, amendment(`${CREATE} --registry https://evil.test`), amendment(CREATE).replace("/bin/bash", "/tmp/bash")])
+    assert.deepEqual(read(rule, DECISIONS), { question: "May I?", title: null, command: CREATE, rule: rule.slice(LABEL.length) });
+  // codex-acp 0.16: the words of a simple command, without a shell.
+  for (const more of [{}, { rawInput: { command: ["bash", "-lc", "cat package.json"] } }, { rawInput: { command: ["cat", "package.json"] } }])
+    assert.deepEqual(commandPermission(execRequest("cat package.json", ["May I?", `${LABEL}cat\npackage.json`, DECISIONS], more)), { question: "May I?", title: null, command: "cat package.json", rule: "cat package.json" });
+  assert.equal(commandPermission(execRequest("cat 'a b'", ["May I?", `${LABEL}cat\na b\u202E`])).rule, "cat\na b⟨U+202E⟩");
   for (const unknown of [
-    "Proposed Amendment: npm\nview",
-    amendment(`${CREATE} --registry https://evil.test`),
-    amendment(CREATE).replace("/bin/bash", "/tmp/bash"),
     'Additional Permissions: {\n  "network": true\n}',
     "Network Approval Context: Https registry.npmjs.org",
     "Something new: 1",
   ])
     assert.equal(read(unknown, DECISIONS).question, `May I?\n${unknown}`);
-  assert.equal(read(amendment(CREATE), `${DECISIONS}\nRunAsRoot`).question, `May I?\n${amendment(CREATE)}\n${DECISIONS}\nRunAsRoot`);
+  assert.equal(read(amendment(CREATE), `${DECISIONS}\nRunAsRoot`).question, `May I?\n${DECISIONS}\nRunAsRoot`);
   // What really runs counts, not the title for it.
   const other = commandPermission(execRequest("cat notes.md", ["May I?", DECISIONS], { rawInput: { command: ["/bin/bash", "-lc", "cat notes.md; rm -rf build"] } }));
-  assert.deepEqual(other, { question: "May I?", title: "cat notes.md", command: "cat notes.md; rm -rf build" });
+  assert.deepEqual(other, { question: "May I?", title: "cat notes.md", command: "cat notes.md; rm -rf build", rule: null });
   // Not a shell with a script: every argument stays visible.
   assert.equal(commandPermission(execRequest("x", ["May I?"], { rawInput: { command: ["env", "A=1 2", "sh", "-c", "it's"] } })).command, "env 'A=1 2' sh -c 'it'\\''s'");
   // Characters that hide or reorder text are shown as what they are.
@@ -165,6 +171,32 @@ test("a permission question hides nothing it doesn't know, and no part of the co
     assert.deepEqual([...question().querySelectorAll("button")].map(text), OPTIONS.map((o) => o.name));
   });
 });
+
+test("a rule is named, a long question leaves the command in view, and several requests scroll", () =>
+  run({ launch: () => "keeps-running" }, async (p) => {
+    const id = await p.start("Check the cloud");
+    await app.open(p.endpoint, stays(p));
+    await app.openChat("Check the cloud");
+    ask(p, id, "p1", execRequest("cat package.json", [`ls -la${"\n".repeat(200)}May I?`, "Proposed Amendment: cat\npackage.json", DECISIONS]));
+    await until("asked", () => question());
+    assert.match(text(question()), /Rule for commands that start with this: ?cat package\.json/);
+    assert.doesNotMatch(text(question()), /Proposed Amendment/);
+    const rule = question().querySelector("[data-rule]");
+    assert.deepEqual([rule.textContent, rule.style.unicodeBidi], ["cat package.json", "bidi-override"]);
+    const scrolls = (el) => /(^| )max-h-\S+/.test(el?.className) && /(^| )overflow-y-auto( |$)/.test(el?.className);
+    const asked = question().querySelector("[role=alert]").closest("[data-question]");
+    assert.ok(scrolls(asked), "the question has its own box");
+    assert.ok(!asked.contains(command()));
+    const list = question().parentElement;
+    assert.ok(!scrolls(list), "one alone is shown as it is");
+    ask(p, id, "p2", execRequest(CREATE, ["And this?", amendment(CREATE), DECISIONS]));
+    ask(p, id, "p3", execRequest(MODIFY, ["And that?", amendment(MODIFY), DECISIONS]));
+    const all = () => [...doc.querySelectorAll('main [aria-label="Permission request"]')];
+    await until("all three", () => all().length === 3);
+    assert.ok(all().every((el) => el.parentElement === list));
+    assert.ok(scrolls(list), "the text box stays in view");
+    assert.ok(!list.contains($("[data-composer]")));
+  }));
 
 // ---- 2 and 3. Command steps ----
 
@@ -319,9 +351,48 @@ test("an open Changes panel reads the changes again when a turn ends, and offers
     await click(button("Cancel", $("#workspace-details")));
     await until("read after the comment", () => /8{12}/.test(panel()));
 
+    // Nor one that is opened while they are read, at the first try or at the last.
+    for (const [tries, head] of [[1, "5"], [6, "4"]]) {
+      let answer;
+      let tried = 0;
+      handlers.cloud_workspace_state = async (a) => {
+        if (++tried < tries) throw Object.assign(new Error("busy"), { code: "workspace_busy" });
+        if (tried === tries) await new Promise((r) => (answer = r));
+        return real(a);
+      };
+      const shown = panel().match(/files · (\w)/)[1];
+      p.tasks.get(id).head = head.repeat(40);
+      await app.send(`Try ${tries}`);
+      await until("being read", () => answer);
+      await click($('[aria-label="Comment on diff line 1"]'));
+      const box = () => $("#workspace-details textarea");
+      await act(async () => {
+        Object.getOwnPropertyDescriptor(win.HTMLTextAreaElement.prototype, "value").set.call(box(), "Why this?");
+        box().dispatchEvent(new win.Event("input", { bubbles: true }));
+      });
+      answer();
+      await app.settle(30);
+      assert.equal(box()?.value, "Why this?", `try ${tries}`);
+      assert.ok(panel().includes(shown.repeat(12)), "it is about what is shown");
+      await click(button("Cancel", $("#workspace-details")));
+      await until("read after the comment", () => panel().includes(head.repeat(12)));
+    }
+
     await click(button("Commit changes"));
     assert.ok($('[role=dialog][aria-label="Commit changes"]'));
+    // At once, before anything is read again.
+    let saved;
+    const stored = handlers.cloud_saved_changes;
+    handlers.cloud_saved_changes = async (a) => {
+      await new Promise((r) => (saved = r));
+      return stored(a);
+    };
     p.endSandbox(id);
+    await until("being read", () => saved);
+    assert.match(panel(), /4{12}/, "still the last changes");
+    for (const name of ["Commit changes", "Discard file changes", "Take checkpoint", "Restore checkpoint", "Push branch", "Create PR"]) assert.ok(!button(name), name);
+    assert.ok(!$("[role=dialog]"));
+    saved();
     await until("the saved changes", () => /2 changed files · saved diff/.test(panel()));
     for (const name of ["Commit changes", "Discard file changes", "Take checkpoint", "Restore checkpoint", "Push branch", "Create PR"]) assert.ok(!button(name), name);
     assert.ok(!$("[role=dialog]"));
@@ -436,7 +507,7 @@ test("the first message is there at once, and the wait for the workspace is expl
 
 // ---- 7. A plan that ended ----
 
-test("a plan that ended is noticed: on coming back, when a turn or task ends, and before a new task", async () => {
+test("a plan that ended is noticed: on coming back, when a turn or task ends, and when a new task is opened", async () => {
   const { timing } = await app.load("/src/lib/web/billing.ts");
   timing.focusMs = 0;
   const { usePlanStore } = await app.load("/src/lib/plans.ts");
@@ -476,21 +547,6 @@ test("a plan that ended is noticed: on coming back, when a turn or task ends, an
     await app.newChat();
     await noticed("a new task was opened");
   });
-  // It ends while the message is being written.
-  await run({ billing: true }, async (p) => {
-    await app.open(p.endpoint, stays(p));
-    await app.newChat();
-    await type("Fix the login");
-    await app.settle(50);
-    p.accounts.plan = fake.plan("canceled");
-    await pressEnter();
-    await until("back", () => $("[data-composer]").value === "Fix the login");
-    await noticed("before it was sent");
-    assert.equal(p.tasks.size, 0);
-    assert.equal(started(p), 0);
-    assert.equal(s().toast, null, "the notice above the composer explains it");
-    assert.doesNotMatch(main(), /Sending…/);
-  });
   // The cloud decides: what the page knows about the plan is no answer to a message.
   await run({ billing: true }, async (p) => {
     let ended = false;
@@ -508,6 +564,8 @@ test("a plan that ended is noticed: on coming back, when a turn or task ends, an
     await noticed("refused");
     assert.equal(started(p), 1);
     assert.equal(p.tasks.size, 0);
+    assert.equal(s().toast, null, "the notice above the composer explains it");
+    assert.doesNotMatch(main(), /Sending…/);
   });
 });
 
@@ -536,6 +594,41 @@ test("a plan that can't be read again changes nothing, and where the cloud repor
       assert.doesNotMatch(main(), /your plan|active plan|Cloud plan/);
     });
 });
+
+for (const [what, answer] of [["fails", () => Promise.reject(new TypeError("Failed to fetch"))], ["never answers", () => new Promise(() => {})]])
+  test(`a message goes out at once while the plan's read ${what}`, () =>
+    run({ billing: true }, async (p) => {
+      let down = false;
+      let asked = 0;
+      const stream = stays(p);
+      const t = await app.open(p.endpoint, async (url, init) => {
+        if (!down || !String(url).endsWith("/v1/capabilities")) return stream(url, init);
+        asked++;
+        return answer();
+      });
+      const posts = () => p.requests.filter((r) => r.method === "POST" && /^\/v1\/tasks(\/[^/]+\/messages)?$/.test(r.path)).length;
+      down = true;
+      const sent = async (message) => {
+        const before = [posts(), asked];
+        await type(message);
+        await pressEnter();
+        await app.settle(100);
+        assert.equal(posts(), before[0] + 1, `${message}: sent, and not after a wait`);
+        assert.equal($("[data-composer]").value, "");
+        await until(`${message}: answered`, () => main().includes(`Done: ${message}`));
+        assert.doesNotMatch(main(), /Sending…|can’t be reached|can't be reached/);
+        await until("the plan was asked for again", () => asked > before[1]);
+      };
+      await app.newChat();
+      await sent("Greet by name");
+      await sent("And in French");
+      await sent("And in Dutch");
+      assert.equal(view().cloudConnection.connected, true);
+      // Of an account that signed out nothing is kept.
+      await act(async () => void t.invoke("cloud_sign_out"));
+      await until("signed out", () => !s().cloudAccount?.connected);
+      assert.equal(t.known, null);
+    }));
 
 // ---- 8. Words ----
 
