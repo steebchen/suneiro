@@ -138,7 +138,7 @@ test("a permission question hides nothing it doesn't know, and no part of the co
     "Something new: 1",
   ])
     assert.equal(read(unknown, DECISIONS).question, `May I?\n${unknown}`);
-  assert.equal(read(amendment(CREATE), `${DECISIONS}\nRunAsRoot`).question, `May I?\n${DECISIONS}\nRunAsRoot`);
+  assert.equal(read(amendment(CREATE), `${DECISIONS}\nRunAsRoot`).question, `May I?\n${amendment(CREATE)}\n${DECISIONS}\nRunAsRoot`);
   // What really runs counts, not the title for it.
   const other = commandPermission(execRequest("cat notes.md", ["May I?", DECISIONS], { rawInput: { command: ["/bin/bash", "-lc", "cat notes.md; rm -rf build"] } }));
   assert.deepEqual(other, { question: "May I?", title: "cat notes.md", command: "cat notes.md; rm -rf build", rule: null });
@@ -615,7 +615,7 @@ for (const [what, answer] of [["fails", () => Promise.reject(new TypeError("Fail
         await app.settle(100);
         assert.equal(posts(), before[0] + 1, `${message}: sent, and not after a wait`);
         assert.equal($("[data-composer]").value, "");
-        await until(`${message}: answered`, () => main().includes(`Done: ${message}`));
+        await until(`${message}: answered`, () => view().state === "idle" && view().transcript.items.some((it) => it.kind === "user" && it.text === message));
         assert.doesNotMatch(main(), /Sending…|can’t be reached|can't be reached/);
         await until("the plan was asked for again", () => asked > before[1]);
       };

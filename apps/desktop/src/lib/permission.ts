@@ -1,7 +1,8 @@
 /**
  * A permission request about a command, for Cloud chats: the agent's own question and the command that will run,
  * once. Codex's adapter in the cloud adds internal parts to its question. They are left out only when they match
- * exactly and say nothing more than the command shown; everything else stays part of the question.
+ * exactly and say nothing more than the command shown. A proposed rule that covers more is named as one, and
+ * everything else stays part of the question.
  */
 export type CommandPermission = {
   question: string;
@@ -9,6 +10,8 @@ export type CommandPermission = {
   title: string | null;
   /** All of it. */
   command: string;
+  /** Proposed with it: allows every command that starts with this. */
+  rule: string | null;
 };
 
 const SHELL = /^(?:\/(?:usr\/)?(?:local\/)?bin\/)?(?:ba|z|da)?sh$/;
@@ -52,14 +55,17 @@ export function commandPermission(toolCall: any): CommandPermission | null {
   if (!command.trim()) return null;
 
   const decisions = split(text, DECISIONS_LABEL);
-  if (decisions && decisions[1].trim().split(/\s+/).every((d) => DECISIONS.has(d))) text = decisions[0];
-  if (argv) {
-    // "Always" is for exactly this command.
+  const unknown = !!decisions && !decisions[1].trim().split(/\s+/).every((d) => DECISIONS.has(d));
+  if (decisions && !unknown) text = decisions[0];
+  // The first label: the command itself could contain one.
+  const at = text.search(/(?:^|(?<=\s))Proposed Amendment: /);
+  let exact = false;
+  if (argv && command === argv[2]) {
+    // The rule is for exactly this script.
     const same = ["\n", " "].map((joint) => `${AMENDMENT_LABEL}${argv.join(joint)}`.trimEnd()).find((part) => text.endsWith(part) && (text.length === part.length || /\s/.test(text[text.length - part.length - 1])));
     if (same) text = text.slice(0, -same.length).trimEnd();
-  } else {
-    // The first label: the command itself could contain one.
-    const at = text.search(/(?:^|(?<=\s))Proposed Amendment: /);
+    exact = !!same;
+  } else if (!argv) {
     const [, shell, script] = at >= 0 ? (/^(\S+)\s-l?c\s([\s\S]+)$/.exec(text.slice(at + AMENDMENT_LABEL.length)) ?? []) : [];
     if (shell && SHELL.test(shell)) {
       const shown = command.trimEnd();
@@ -68,8 +74,16 @@ export function commandPermission(toolCall: any): CommandPermission | null {
       if (script.trimEnd() === shown || unbroken) {
         if (unbroken) command = script;
         text = text.slice(0, at).trimEnd();
+        exact = true;
       }
     }
+  }
+  let rule: string | null = null;
+  if (at >= 0 && !exact && !unknown) {
+    const words = text.slice(at + AMENDMENT_LABEL.length).trimEnd();
+    // Codex puts each word on its own line. The same words as the command are shown as it is.
+    rule = words.replaceAll("\n", " ") === command ? command : words;
+    text = text.slice(0, at).trimEnd();
   }
 
   const named = title.trim().replace(/^`([\s\S]*)`$/, "$1");
@@ -78,5 +92,6 @@ export function commandPermission(toolCall: any): CommandPermission | null {
     question: visibleText(text || str(input?.reason).trim() || "The agent asks to run this command."),
     title: same ? null : visibleText(title.trim()),
     command: visible(command),
+    rule: rule && visible(rule),
   };
 }

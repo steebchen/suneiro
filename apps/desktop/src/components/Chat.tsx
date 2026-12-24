@@ -45,6 +45,7 @@ export function Chat({ sessionId, workspaceId }: { sessionId: string; workspaceI
   // The first message of a Cloud task waits for its workspace, until the agent shows up or something went wrong.
   const waiting = cloud && connected && (state === "connecting" ? items.length > 0 || !!outgoing?.accepted : state !== "running" && state !== "error" && !!outgoing?.accepted);
   const starting = waiting && permissions.length === 0 && questions.length === 0 && items.every((it) => it.kind === "user");
+  const asks = permissions.map((p) => <PermissionPrompt key={p.requestId} sessionId={sessionId} permission={p} />);
   const scrollRef = useRef<HTMLDivElement>(null);
   const stick = useRef(true);
   const [atBottom, setAtBottom] = useState(true);
@@ -204,9 +205,12 @@ export function Chat({ sessionId, workspaceId }: { sessionId: string; workspaceI
           ) : (
             <QuestionCard key={questions[0].requestId} sessionId={sessionId} question={questions[0]} />
           ))}
-        {permissions.map((p) => (
-          <PermissionPrompt key={p.requestId} sessionId={sessionId} permission={p} />
-        ))}
+        {cloud ? (
+          // Several at once must not push the text box off a small screen.
+          <div className={permissions.length > 1 ? "max-h-[60dvh] overflow-y-auto" : undefined}>{asks}</div>
+        ) : (
+          asks
+        )}
         {questions.length === 0 && permissions.length === 0 && <DelegationPanel key={sessionId} sessionId={sessionId} />}
         <Composer sessionId={sessionId} workspaceId={workspaceId} />
       </div>}

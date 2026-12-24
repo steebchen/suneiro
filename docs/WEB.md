@@ -304,7 +304,8 @@ store) plus about 1,260 web-only lines (`lib/web/*`, `WebSignIn`,
 - **Commands** (also in the desktop's Cloud chats, never in local ones): a permission question
   shows the agent's question and then the command once (`lib/permission.ts`). Codex's
   "Proposed Amendment" and "Available Decisions" are left out only when they are exactly the
-  command shown and decisions the app knows; a command that is cut on screen says so. A step shows its
+  command shown and decisions the app knows. An amendment that covers more is shown as "Rule for commands that
+  start with this". A command that is cut on screen says so, and its characters are drawn in the order they run. A step shows its
   recorded output (`lib/commandResult.ts`: `rawOutput.formatted_output` when there is no
   `content`), and raw data, named so, only without one. A command that ran and ended by itself with another exit code than 0
   is not marked as failed. "The start of this output may be missing." appears when `source` is
@@ -431,8 +432,9 @@ sidebar, Settings → Cloud and the command palette. State and wording live in
   3 s; only an entitled plan from Phantom counts as active. While a finished
   checkout is unconfirmed, *Subscribe* is not offered again. The plan is
   also read again when the page is looked at (at most every 10 s), when a turn or a task ends and
-  before a new task starts, because it can be bought or end elsewhere. Without an answer
-  within 3 s the message goes out: Phantom decides.
+  when a new task is opened, because it can be bought or end elsewhere. A message never waits for
+  that read, nor for any other of capabilities: until there is a new answer the last good one counts
+  (`knownCaps` in `phantomTransport.ts`, dropped on sign-out), and Phantom decides about the message.
 - **Drafts**: before leaving, the unsent drafts, their text and the open task are
   kept in this tab's sessionStorage (at most an hour, for the same account,
   removed once the plan is active or on sign-out). Images are not kept; the page
