@@ -379,12 +379,13 @@ const Row = memo(function Row({ item, sessionId }: { item: Item; sessionId: stri
         </div>
       );
     case "turnEnd": {
-      const took = item.startedAt ? duration(item.ts - item.startedAt) : null;
+      const { ts, startedAt, waited = 0 } = item;
+      const took = startedAt ? duration(ts - startedAt) : null;
       return (
         <div className="flex items-center gap-2 py-2 text-[11px] text-faint">
           <span className="h-px flex-1 bg-border" />
           {item.stopReason === "end_turn"
-            ? took && `Worked for ${took}`
+            ? startedAt && `Worked for ${duration(ts - startedAt - waited)}`
             : `Stopped (${item.stopReason.replace(/_/g, " ")})${took ? ` after ${took}` : ""}`}
           <span className="h-px flex-1 bg-border" />
         </div>

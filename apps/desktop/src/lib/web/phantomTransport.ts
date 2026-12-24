@@ -1304,7 +1304,7 @@ export class PhantomWebTransport implements Transport {
     const previous = link.snapshot;
     link.snapshot = snapshot;
     const status = snapshot.task?.status === ARCHIVED ? ARCHIVED : "ready";
-    const events = snapshotEvents(link.session.id, snapshot, previous, caps.features ?? {}, link.log?.failure ?? null, this.retention, timeLimit(snapshot.task, this.maxSeconds), link.log?.late);
+    const events = snapshotEvents(link.session.id, snapshot, previous, caps.features ?? {}, link.log?.failure ?? null, this.retention, timeLimit(snapshot.task, this.maxSeconds), link.log?.start(snapshot.lastSeq ?? 0));
     if (!link.root && this.adopt(link, snapshot.task, askedAt) && link.workspace.status !== status) {
       link.workspace = { ...link.workspace, status, archivedAt: status === ARCHIVED ? Date.now() : null };
       events.unshift({ type: "workspaceStatus", workspaceId: link.workspace.id, status });

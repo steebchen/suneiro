@@ -950,7 +950,7 @@ test("a turn that ended waits for nothing, also before the task says that it is 
     assert.equal(status(), null);
     p.emit(id, "status", { status: "idle" });
     await until("idle", () => view().state === "idle");
-    assert.deepEqual(seen(), ["Working…"]);
+    assert.deepEqual(seen(), []);
   }));
 
 test("a workspace that wakes up in an idle chat starts nothing, and a message goes out as ever", () =>

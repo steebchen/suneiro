@@ -32,7 +32,7 @@ export type Item =
   | { kind: "thought"; key: string; messageId?: string; text: string }
   | { kind: "tool"; key: string; call: ToolCall }
   | { kind: "plan"; key: string; entries: PlanEntry[] }
-  | { kind: "turnEnd"; key: string; stopReason: string; ts: number; startedAt: number | null }
+  | { kind: "turnEnd"; key: string; stopReason: string; ts: number; startedAt: number | null; /** how much of it the turn waited for the user */ waited?: number }
   /** Web: a question that ended without an answer. */
   | { kind: "unanswered"; key: string; asked: Asked }
   | { kind: "error"; key: string; text: string; failure?: TaskFailure };
@@ -113,7 +113,7 @@ export function applyEvents(t: Transcript, events: CoreEvent[]): Transcript {
             if (it.kind === "user") startedAt = it.ts;
           }
           unanswered(e.unanswered);
-          items.push({ kind: "turnEnd", key: key(), stopReason: e.stopReason, ts: e.ts, startedAt });
+          items.push({ kind: "turnEnd", key: key(), stopReason: e.stopReason, ts: e.ts, startedAt, ...(e.waited ? { waited: e.waited } : {}) });
           if (e.failure) fail(e.failure);
         }
         break;

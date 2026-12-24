@@ -473,6 +473,14 @@ store) plus about 1,260 web-only lines (`lib/web/*`, `WebSignIn`,
   working. The time beside it counts from the message's own time in the cloud, so a reload doesn't
   reset it; a screen reader hears the text once per change, not the counter. While the connection is
   lost the line is gone and the notice above the composer says so. The sidebar's dot has the same words.
+  Without a running turn there is no line: not between the end of a turn and the task's `idle`, not while the chat is
+  read after a reload, and not when the workspace only wakes up for the Changes panel (`EventLog` leaves such a start out, so
+  a message typed meanwhile goes out and doesn't wait for a turn). Phantom's `ready` is only an event; the task itself stays
+  `provisioning` until the first message runs, so a read of the task doesn't take "The agent is ready…" back (`EventLog.start`).
+- **"Worked for"** at the end of a turn leaves out the time in which a question waited for the user (`waited`, from the
+  times of the questions' own events). The desktop and Root's chat count all of it.
+- **A lost connection**: when the browser is back online the open chat asks at once, instead of waiting for the end of its
+  pause (up to 30 seconds). A stream that the cloud refused keeps its pause.
   The desktop core forwards neither the status nor the step, so there all of a start is "Starting the
   cloud workspace…", and a follow-up is "Sending…" until the agent runs.
 - **The note of a finished task** is the last thing in the chat: when the status says that the task has
