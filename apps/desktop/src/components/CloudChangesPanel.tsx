@@ -77,8 +77,12 @@ export function CloudChangesPanel({
   /** An action ended without a clear answer: that stays on screen until the user refreshes. */
   const [unclear, setUnclear] = useState(false);
   const hash = useRef<string | null>(null);
+  /** An open action or comment is about what is shown. */
+  const inUse = ended ? !!comment.trim() && commentLine !== null : !!operation || commentLine !== null;
+  const inUseNow = useRef(inUse);
+  inUseNow.current = inUse;
   const refresh = useCallback(
-    async (reconnect = false, byItself = false) => {
+    async (reconnect = false, byItself = false, tried = 0) => {
       const current = ++epoch.current;
       const upTo = progressNow.current;
       setBusy(true);
@@ -98,7 +102,8 @@ export function CloudChangesPanel({
             gone = true;
             return null;
           });
-          if (current !== epoch.current) return;
+          // Opened since: this is read again afterwards.
+          if (current !== epoch.current || (byItself && inUseNow.current)) return;
           setSaved(changes);
           setExpired(gone);
           setReview(null);
@@ -111,7 +116,7 @@ export function CloudChangesPanel({
           return;
         }
         const snapshot = parseCloudReview(live);
-        if (current !== epoch.current) return;
+        if (current !== epoch.current || (byItself && inUseNow.current)) return;
         setSaved(undefined);
         setReview(snapshot);
         setBlocked(false);
@@ -125,7 +130,7 @@ export function CloudChangesPanel({
         hash.current = snapshot.contentHash;
       } catch (e) {
         if (current === epoch.current) {
-          if (byItself && isBusy(e)) {
+          if (byItself && isBusy(e) && tried < BUSY_RETRIES) {
             setRetries((n) => n + 1);
             return;
           }
@@ -146,14 +151,13 @@ export function CloudChangesPanel({
       epoch.current++;
     };
   }, [refresh]);
-  // Read again when a turn or the task ends, but not under the user's hands: an open action or comment is about what is shown.
-  const inUse = ended ? !!comment.trim() && commentLine !== null : !!operation || commentLine !== null;
+  // Read again when a turn or the task ends, but not under the user's hands.
   useEffect(() => {
     if (read === progress || busy || working || inUse || unclear || readOnly) return;
     // Nothing is left to read there; what is shown stays.
     if (ended && !readsSaved()) return;
     if (!retries) return void refresh(false, true);
-    const timer = setTimeout(() => void refresh(false, retries < BUSY_RETRIES), timing.busyMs);
+    const timer = setTimeout(() => void refresh(false, true, retries), timing.busyMs);
     return () => clearTimeout(timer);
   }, [read, progress, busy, working, inUse, unclear, readOnly, ended, retries, refresh]);
   useEffect(() => {
