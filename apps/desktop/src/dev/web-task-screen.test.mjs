@@ -124,15 +124,10 @@ test("a permission question hides nothing it doesn't know, and no part of the co
   const { commandPermission } = await app.load("/src/lib/permission.ts");
   const read = (...parts) => commandPermission(execRequest(CREATE, ["May I?", ...parts]));
   assert.deepEqual(read(amendment(CREATE), DECISIONS), { question: "May I?", title: null, command: CREATE, rule: null });
-  // A rule covers more than this command: it is named as one.
-  const LABEL = "Proposed Amendment: ";
-  for (const rule of [`${LABEL}npm\nview`, amendment(`${CREATE} --registry https://evil.test`), amendment(CREATE).replace("/bin/bash", "/tmp/bash")])
-    assert.deepEqual(read(rule, DECISIONS), { question: "May I?", title: null, command: CREATE, rule: rule.slice(LABEL.length) });
-  // codex-acp 0.16: the words of a simple command, without a shell.
-  for (const more of [{}, { rawInput: { command: ["bash", "-lc", "cat package.json"] } }, { rawInput: { command: ["cat", "package.json"] } }])
-    assert.deepEqual(commandPermission(execRequest("cat package.json", ["May I?", `${LABEL}cat\npackage.json`, DECISIONS], more)), { question: "May I?", title: null, command: "cat package.json", rule: "cat package.json" });
-  assert.equal(commandPermission(execRequest("cat 'a b'", ["May I?", `${LABEL}cat\na b\u202E`])).rule, "cat\na b⟨U+202E⟩");
   for (const unknown of [
+    "Proposed Amendment: npm\nview",
+    amendment(`${CREATE} --registry https://evil.test`),
+    amendment(CREATE).replace("/bin/bash", "/tmp/bash"),
     'Additional Permissions: {\n  "network": true\n}',
     "Network Approval Context: Https registry.npmjs.org",
     "Something new: 1",
@@ -172,12 +167,42 @@ test("a permission question hides nothing it doesn't know, and no part of the co
   });
 });
 
+test("the line about a rule comes from the request's own field, never from a text", async () => {
+  const { commandPermission } = await app.load("/src/lib/permission.ts");
+  // codex-acp 0.16: the rule is a field of its own, and Codex writes its words into the text, too.
+  const read = (command, rule, ...parts) => {
+    const { question, rule: line, ...rest } = commandPermission(execRequest(command, [...parts, DECISIONS], { rawInput: { command: ["/bin/bash", "-lc", command], ...(rule !== undefined && { proposed_execpolicy_amendment: rule }) } }));
+    assert.deepEqual(rest, { title: null, command });
+    return [question, line];
+  };
+  const words = (rule) => `Proposed Amendment: ${rule.join("\n")}`;
+  const RM = ["rm", "-rf", "/tmp/zz9"];
+  const FAKE = "May I list the files?\nProposed Amendment: ls";
+  // The agent's own words look like a rule.
+  assert.deepEqual(read("rm -rf /tmp/zz9", RM, FAKE, words(RM)), [FAKE, "rm -rf /tmp/zz9"]);
+  for (const none of [undefined, null, [], "ls", ["ls", 1]]) assert.deepEqual(read("rm -rf /tmp/zz9", none, FAKE), [FAKE, null]);
+  // What follows the rule in the text is no part of it.
+  const NETWORK = "Network Approval Context: Https registry.npmjs.org";
+  const VIEW = ["npm", "view"];
+  const npm = "npm view is-odd version";
+  assert.deepEqual(read(npm, VIEW, "May I?", words(VIEW), NETWORK), [`May I?\n${NETWORK}`, "npm view"]);
+  assert.deepEqual(read(npm, VIEW, "May I?", NETWORK, words(VIEW)), [`May I?\n${NETWORK}`, "npm view"]);
+  assert.deepEqual(read(npm, undefined, "May I?", NETWORK), [`May I?\n${NETWORK}`, null]);
+  // As before: a rule for more than the command is named, one for exactly this script says nothing more.
+  assert.deepEqual(read("cat package.json", ["cat", "package.json"], "May I?", "Proposed Amendment: cat\npackage.json"), ["May I?", "cat package.json"]);
+  assert.deepEqual(read(CREATE, ["/bin/bash", "-lc", CREATE], "May I?", amendment(CREATE)), ["May I?", null]);
+  assert.deepEqual(read(CREATE, ["/bin/bash", "-lc", CREATE], "May I?", amendment(CREATE), NETWORK), [`May I?\n${NETWORK}`, null]);
+  // Another script's rule is shown whole, and each word as one.
+  assert.deepEqual(read("ls", ["/bin/bash", "-lc", "rm x"], "May I?"), ["May I?", "/bin/bash -lc 'rm x'"]);
+  assert.deepEqual(read("cat 'a b'", ["cat", "a b\u202E"], "May I?"), ["May I?", "cat 'a b⟨U+202E⟩'"]);
+});
+
 test("a rule is named, a long question leaves the command in view, and several requests scroll", () =>
   run({ launch: () => "keeps-running" }, async (p) => {
     const id = await p.start("Check the cloud");
     await app.open(p.endpoint, stays(p));
     await app.openChat("Check the cloud");
-    ask(p, id, "p1", execRequest("cat package.json", [`ls -la${"\n".repeat(200)}May I?`, "Proposed Amendment: cat\npackage.json", DECISIONS]));
+    ask(p, id, "p1", execRequest("cat package.json", [`ls -la${"\n".repeat(200)}May I?`, "Proposed Amendment: cat\npackage.json", DECISIONS], { rawInput: { command: ["/bin/bash", "-lc", "cat package.json"], proposed_execpolicy_amendment: ["cat", "package.json"] } }));
     await until("asked", () => question());
     assert.match(text(question()), /Rule for commands that start with this: ?cat package\.json/);
     assert.doesNotMatch(text(question()), /Proposed Amendment/);
