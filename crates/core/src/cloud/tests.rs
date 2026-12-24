@@ -1,6 +1,8 @@
 use super::*;
 #[path = "account_changes_tests.rs"]
 mod account_changes_tests;
+#[path = "send_tests.rs"]
+mod send_tests;
 #[path = "endpoint_tests.rs"]
 mod endpoint_tests;
 include!("recovery_tests.rs");
@@ -278,10 +280,13 @@ async fn uncertain_create_reconciles_without_prompt_replay_and_survives_restart(
     let remote = id.clone();
     let created = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let observed = created.clone();
+    let asked = AtomicUsize::new(0);
     let fixture=server(move|r| {
         if r.path=="/v1/capabilities" {return Reply::ok(capabilities());}
         if r.path=="/v1/tasks?limit=100" {return Reply::ok(json!({"tasks":if observed.load(Ordering::SeqCst) {vec![fixture_task(&remote,"idle",3)]} else {vec![]}}));}
         if r.method=="POST" && r.path=="/v1/tasks" {observed.store(true,Ordering::SeqCst);return Reply{status:200,body:Value::Null,drop:true};}
+        // The cloud can't say at once whether it has the prompt.
+        if r.path.starts_with("/v1/operations/") && asked.fetch_add(1,Ordering::SeqCst)==0 {return Reply::error(503);}
         if r.path.starts_with("/v1/operations/") {return Reply::ok(json!({"result":{"task":fixture_task(&remote,"idle",3),"commandId":"command"}}));}
         if r.path==format!("/v1/tasks/{remote}/events?after=0") {
             let events=vec![

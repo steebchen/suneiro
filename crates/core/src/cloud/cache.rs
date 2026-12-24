@@ -46,6 +46,40 @@ pub struct Link {
     pub projection: Value,
 }
 
+/// What the cloud says about a task's way to an answer, in the words of its `status` events.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct Phase {
+    pub status: String,
+    /// Where the start of its workspace is. The UI decides what to say of one it doesn't know.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub step: Option<String>,
+    /// The cloud couldn't confirm the start yet and looks again by itself (`launch_uncertain`).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub late: bool,
+}
+impl Phase {
+    /// From a task or a `status` event. Older clouds name no step.
+    pub(super) fn of(value: &Value) -> Self {
+        let status = value["status"].as_str().unwrap_or("interrupted");
+        Self {
+            status: status.into(),
+            step: value["step"]
+                .as_str()
+                .filter(|_| status == "provisioning")
+                .map(str::to_owned),
+            late: false,
+        }
+    }
+}
+/// A message to a task (`create` or `message`) as it was sent under its key.
+pub(super) struct Prompt {
+    pub workspace_id: String,
+    pub kind: String,
+    /// Without the bytes of its images.
+    pub request: Value,
+    pub state: String,
+}
+
 pub(super) struct RelatedBinding<'a> {
     pub source_session_id: &'a str,
     pub relation: &'a str,
@@ -269,16 +303,124 @@ impl Store {
         kind: &str,
         request: &Value,
     ) -> Result<String> {
+        let id = uuid::Uuid::new_v4().to_string();
+        self.cloud_command_as(&id, workspace_id, kind, request)?;
+        Ok(id)
+    }
+    /// Records a command under this key before it is sent. A key whose command was rejected can be used again.
+    pub(super) fn cloud_command_as(
+        &self,
+        id: &str,
+        workspace_id: &str,
+        kind: &str,
+        request: &Value,
+    ) -> Result<()> {
         let mut conn = self.conn.lock();
         let tx = conn.transaction()?;
         let unresolved: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM cloud_commands WHERE workspace_id=?1 AND state IN ('pending','uncertain') AND kind IN ('create','message'))", [workspace_id], |r| r.get(0))?;
         if unresolved && matches!(kind, "create" | "message") {
             bail!("Previous cloud prompt acknowledgement is uncertain. Reconnect and reconcile before submitting again; nothing was replayed.");
         }
-        let id = uuid::Uuid::new_v4().to_string();
-        tx.execute("INSERT INTO cloud_commands(id,workspace_id,kind,request,state,created_at) VALUES(?1,?2,?3,?4,'pending',?5)", params![id,workspace_id,kind,request.to_string(),crate::store::now()])?;
+        let count = tx.execute("INSERT INTO cloud_commands(id,workspace_id,kind,request,state,created_at) VALUES(?1,?2,?3,?4,'pending',?5) ON CONFLICT(id) DO UPDATE SET kind=excluded.kind,request=excluded.request,state='pending',response=NULL,created_at=excluded.created_at WHERE state='rejected' AND workspace_id=excluded.workspace_id", params![id,workspace_id,kind,request.to_string(),crate::store::now()])?;
+        anyhow::ensure!(count == 1, "This cloud command was sent already");
         tx.commit()?;
-        Ok(id)
+        Ok(())
+    }
+    /// At the start of the app no answer is under way any more: whatever still waits for one is uncertain.
+    pub(super) fn cloud_forget_answers(&self) -> Result<()> {
+        self.conn.lock().execute("UPDATE cloud_commands SET state='uncertain' WHERE state='pending' AND kind IN ('create','message')", [])?;
+        Ok(())
+    }
+    pub(super) fn cloud_prompt(&self, id: &str) -> Result<Option<Prompt>> {
+        let row = self.conn.lock().query_row("SELECT workspace_id,kind,request,state FROM cloud_commands WHERE id=?1 AND kind IN ('create','message')", [id], |r| Ok((r.get(0)?,r.get(1)?,r.get::<_, String>(2)?,r.get(3)?))).optional()?;
+        row.map(|(workspace_id, kind, request, state)| {
+            Ok(Prompt {
+                workspace_id,
+                kind,
+                request: serde_json::from_str(&request)?,
+                state,
+            })
+        })
+        .transpose()
+    }
+    /// The one message of this task without a clear answer (`cloud_command_as` allows no second), and its key.
+    pub(super) fn cloud_unclear_prompt(
+        &self,
+        workspace_id: &str,
+    ) -> Result<Option<(String, Value)>> {
+        let row: Option<(String, String)> = self.conn.lock().query_row("SELECT id,request FROM cloud_commands WHERE workspace_id=?1 AND state='uncertain' AND kind IN ('create','message') ORDER BY created_at LIMIT 1", [workspace_id], |r| Ok((r.get(0)?, r.get(1)?))).optional()?;
+        row.map(|(id, request)| Ok((id, serde_json::from_str(&request)?)))
+            .transpose()
+    }
+    /// The file names of a message's images: a new task's are in its request, a follow-up's were uploaded before it.
+    pub(super) fn cloud_image_names(
+        &self,
+        workspace_id: &str,
+        request: &Value,
+    ) -> Result<Vec<String>> {
+        if let Some(images) = request["attachments"].as_array() {
+            return Ok(images
+                .iter()
+                .filter_map(|i| i["name"].as_str())
+                .map(str::to_owned)
+                .collect());
+        }
+        let conn = self.conn.lock();
+        let mut stmt = conn.prepare("SELECT json_extract(request,'$.name') FROM cloud_commands WHERE workspace_id=?1 AND kind='attachment' AND json_extract(response,'$.attachment.id')=?2")?;
+        let mut names = Vec::new();
+        for id in request["attachmentIds"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+        {
+            names.push(stmt.query_row([workspace_id, id], |r| r.get(0))?);
+        }
+        Ok(names)
+    }
+    /// The last cached event before the message that began `turn`; all of them while it isn't there.
+    pub(super) fn cloud_seen_before(&self, workspace_id: &str, turn: Option<&str>) -> Result<u64> {
+        let conn = self.conn.lock();
+        let own: Option<u64> = conn.query_row("SELECT seq FROM cloud_events WHERE workspace_id=?1 AND json_extract(raw,'$.turnId')=?2 AND json_extract(normalized,'$.type')='userMessage' ORDER BY seq LIMIT 1", params![workspace_id, turn], |r| r.get(0)).optional()?;
+        match own {
+            Some(seq) => Ok(seq - 1),
+            None => Ok(conn.query_row(
+                "SELECT cursor FROM cloud_links WHERE workspace_id=?1",
+                [workspace_id],
+                |r| r.get(0),
+            )?),
+        }
+    }
+    /// What the events say of the start of a task and the task itself doesn't: it stays `provisioning` while the
+    /// cloud checks the start (`late`, until its next word), and from `ready` until its first message runs.
+    pub(super) fn cloud_start(&self, workspace_id: &str, task: &Value) -> Result<Phase> {
+        let mut phase = Phase::of(task);
+        if phase.status != "provisioning" {
+            return Ok(phase);
+        }
+        let conn = self.conn.lock();
+        let mut stmt = conn.prepare("SELECT json_extract(raw,'$.type'),raw FROM cloud_events WHERE workspace_id=?1 ORDER BY seq DESC")?;
+        let mut rows = stmt.query([workspace_id])?;
+        let mut newest = true;
+        while let Some(row) = rows.next()? {
+            let kind: String = row.get(0)?;
+            if kind == "error" && newest {
+                let raw: Value = serde_json::from_str(&row.get::<_, String>(1)?)?;
+                phase.late = raw["payload"]["code"] == LAUNCH_UNCERTAIN;
+                if phase.late {
+                    break;
+                }
+            } else if kind == "status" {
+                let raw: Value = serde_json::from_str(&row.get::<_, String>(1)?)?;
+                if raw["payload"]["status"] == "ready" {
+                    phase = Phase::of(&raw["payload"]);
+                }
+                break;
+            } else {
+                newest = false;
+            }
+        }
+        Ok(phase)
     }
     pub(super) fn cloud_unconfirmed(&self, workspace_id: &str) -> Result<bool> {
         Ok(self.conn.lock().query_row("SELECT EXISTS(SELECT 1 FROM cloud_commands WHERE workspace_id=?1 AND state IN ('pending','uncertain') AND kind IN ('create','message'))",[workspace_id],|r|r.get(0))?)
@@ -289,8 +431,9 @@ impl Store {
         response: Option<&Value>,
         definite_rejection: bool,
     ) -> Result<()> {
+        // What was accepted stays so, also when another try or its own late answer failed.
         self.conn.lock().execute(
-            "UPDATE cloud_commands SET state=?2,response=?3 WHERE id=?1",
+            "UPDATE cloud_commands SET state=?2,response=?3 WHERE id=?1 AND (state!='accepted' OR ?2='accepted')",
             params![
                 id,
                 if response.is_some() {
@@ -440,12 +583,23 @@ impl Store {
     }
     pub(super) fn cloud_history(&self, session_id: &str) -> Result<Vec<Value>> {
         let conn = self.conn.lock();
-        let mut stmt = conn.prepare("SELECT e.normalized FROM cloud_events e JOIN cloud_links l ON e.workspace_id=l.workspace_id WHERE l.session_id=?1 ORDER BY e.seq")?;
+        let mut stmt = conn.prepare("SELECT e.normalized,CASE WHEN instr(e.raw,?2)>0 THEN e.raw END FROM cloud_events e JOIN cloud_links l ON e.workspace_id=l.workspace_id WHERE l.session_id=?1 ORDER BY e.seq")?;
         let rows = stmt
-            .query_map([session_id], |r| r.get::<_, String>(0))?
+            .query_map([session_id, LAUNCH_UNCERTAIN], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?))
+            })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         rows.into_iter()
-            .map(|s| Ok(serde_json::from_str(&s)?))
+            .map(|(normalized, raw)| {
+                // Older versions saved an uncertain start as an error.
+                if let Some(raw) = raw {
+                    let event: RemoteEvent = serde_json::from_str(&raw)?;
+                    if event.kind == "error" && event.payload["code"] == LAUNCH_UNCERTAIN {
+                        return Ok(normalize(session_id, &event, 0));
+                    }
+                }
+                Ok(serde_json::from_str(&normalized)?)
+            })
             .collect()
     }
     pub(super) fn cloud_cached_config(
@@ -579,7 +733,7 @@ fn normalize(session: &str, event: &RemoteEvent, ts: i64) -> Value {
             json!({"type":"changesSaved","sessionId":session})
         }
         "status" => {
-            json!({"type":"sessionState","sessionId":session,"state":state(p["status"].as_str().unwrap_or("interrupted")),"error":if matches!(p["status"].as_str(),Some("failed"|"interrupted"|"expired")) {allocation.or(Some("Cloud execution stopped; reconnect for server state"))} else {None}})
+            json!({"type":"sessionState","sessionId":session,"state":state(p["status"].as_str().unwrap_or("interrupted")),"error":if matches!(p["status"].as_str(),Some("failed"|"interrupted"|"expired")) {allocation.or(Some("Cloud execution stopped; reconnect for server state"))} else {None},"phase":Phase::of(p)})
         }
         "config" => {
             json!({"type":"sessionConfig","sessionId":session,"configOptions":p["configOptions"]})
@@ -614,6 +768,10 @@ fn normalize(session: &str, event: &RemoteEvent, ts: i64) -> Value {
         {
             json!({"type":"checkpointRestored","sessionId":session,"commit":p["checkpoint"],"undo":p["undoCheckpoint"]["sha"],"ts":ts})
         }
+        // No failure: the cloud looks again by itself, and the next event says more.
+        "error" if p["code"] == LAUNCH_UNCERTAIN => {
+            json!({"type":"sessionState","sessionId":session,"state":"connecting","error":null,"phase":{"status":"provisioning","late":true}})
+        }
         "error" if p["code"] == "source_revision_unavailable" => {
             json!({"type":"sessionState","sessionId":session,"state":"error","error":SOURCE_REVISION_UNAVAILABLE})
         }
@@ -628,6 +786,8 @@ fn normalize(session: &str, event: &RemoteEvent, ts: i64) -> Value {
     value["cloudSeq"] = json!(event.seq);
     value
 }
+/// Phantom's code for a start that it couldn't confirm in time.
+const LAUNCH_UNCERTAIN: &str = "launch_uncertain";
 /// Phantom's `source_revision_unavailable`: the launch found the task's start commit
 /// missing from the repository before anything ran. Mirrored in `phantomEvents.ts`.
 pub(crate) const SOURCE_REVISION_UNAVAILABLE: &str = "Suneiro Cloud could not start this task: its start commit is not in the repository. Nothing was started; start a new task from a branch or another commit.";
@@ -653,6 +813,11 @@ fn project(snapshot: &mut Value, event: &RemoteEvent) {
     match event.kind.as_str() {
         "status" => {
             snapshot["task"]["status"] = event.payload["status"].clone();
+            let task = snapshot["task"].as_object_mut().unwrap();
+            match event.payload.get("step") {
+                Some(step) => task.insert("step".into(), step.clone()),
+                None => task.remove("step"),
+            };
             project_allocation(snapshot, &event.payload);
         }
         "interrupted"
@@ -747,10 +912,79 @@ mod tests {
         );
         assert_eq!(missing["error"], SOURCE_REVISION_UNAVAILABLE);
         assert_eq!(missing["state"], "error");
-        let other = normalize("s", &event(json!({"code":"launch_uncertain"})), 0);
+        let other = normalize("s", &event(json!({"code":"execution_failed"})), 0);
         assert_eq!(
             other["error"],
             "Cloud execution reported an error; reconnect to reconcile server state"
+        );
+    }
+    #[test]
+    fn each_status_reads_as_its_state_and_phase() {
+        let read = |kind: &str, payload: Value| {
+            let event = RemoteEvent {
+                schema_version: 1,
+                id: "e1".into(),
+                task_id: "t".into(),
+                seq: 1,
+                turn_id: None,
+                ts: "2026-10-30T12:00:00.123Z".into(),
+                kind: kind.into(),
+                payload,
+            };
+            let value = normalize("s", &event, 0);
+            (
+                value["state"].clone(),
+                value["phase"].clone(),
+                !value["error"].is_null(),
+            )
+        };
+        for (status, state, error) in [
+            ("queued", "connecting", false),
+            ("provisioning", "connecting", false),
+            ("ready", "connecting", false),
+            ("running", "running", false),
+            ("cancelling", "running", false),
+            ("waiting_for_input", "running", false),
+            ("idle", "idle", false),
+            ("cancelled", "idle", false),
+            ("archived", "idle", false),
+            ("failed", "error", true),
+            ("interrupted", "error", true),
+            ("expired", "error", true),
+            // A status of a newer cloud.
+            ("hibernating", "idle", false),
+        ] {
+            assert_eq!(
+                read("status", json!({"status":status})),
+                (json!(state), json!({"status":status}), error),
+                "{status}"
+            );
+        }
+        // A step belongs to the start, and only as text.
+        for (payload, phase) in [
+            (
+                json!({"status":"provisioning","step":"sandbox"}),
+                json!({"status":"provisioning","step":"sandbox"}),
+            ),
+            (
+                json!({"status":"provisioning","step":7}),
+                json!({"status":"provisioning"}),
+            ),
+            (
+                json!({"status":"running","step":"agent"}),
+                json!({"status":"running"}),
+            ),
+            (json!({}), json!({"status":"interrupted"})),
+        ] {
+            assert_eq!(read("status", payload).1, phase);
+        }
+        assert_eq!(
+            read("error", json!({"code":"launch_uncertain","message":"raw"})),
+            (
+                json!("connecting"),
+                json!({"status":"provisioning","late":true}),
+                false
+            )
         );
     }
     #[test]
