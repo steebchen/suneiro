@@ -12,7 +12,10 @@ const button = "flex items-center gap-1.5 rounded-md border border-border bg-ele
 export function CloudStatus({ sessionId }: { sessionId: string }) {
   const status = useStore((s) => {
     const view = s.views[sessionId];
-    return view ? chatStatus(view, shownOutgoing(view)) : null;
+    if (!view) return null;
+    const outgoing = shownOutgoing(view);
+    // Before the chat is read, nobody knows what the agent is at.
+    return view.loaded || view.historyError || outgoing ? chatStatus(view, outgoing) : null;
   });
   const since = useStore((s) => {
     const view = s.views[sessionId];
@@ -59,9 +62,9 @@ export function SendProblem({ sessionId, message, readOnly }: { sessionId: strin
         {images}
       </p>
       {!readOnly && <div className="flex flex-wrap justify-end gap-2">
-        {action === "plans" && planNeeded && billing && (
+        {action === "plans" && planNeeded && (
           <button type="button" onClick={() => actions.openBilling()} className={button}>
-            <CreditCard size={12} /> See plans
+            <CreditCard size={12} /> {billing ? "See plans" : "Billing"}
           </button>
         )}
         {action === "start" && (

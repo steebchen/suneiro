@@ -126,6 +126,32 @@ test("the desktop's Cloud chat: the message shows at once, then the start, then 
   assert.doesNotMatch(screen(), /Starting the cloud workspace/);
 });
 
+test("the desktop's Cloud chat: a follow-up the cloud took stays in a long chat until its event is there, also without a connection", async () => {
+  await open("phantom://task");
+  const cloud = (seq, event) => ({ type: "cloudEvent", seq, event: { sessionId: "chat", ...event } });
+  // The cloud's numbers run far ahead of the entries in the chat.
+  await events(cloud(300, { type: "userMessage", text: "Fix the login", images: [], ts: 1 }), cloud(301, { type: "sessionUpdate", update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Done." } } }), cloud(302, { type: "turnEnd", stopReason: "end_turn", ts: 2 }), cloud(303, { type: "sessionState", state: "idle", error: null }));
+  // The transcript's rows need a layout to be drawn.
+  const copies = () => screen().split("And the docs").length - 1 + said().filter((it) => it === "user: And the docs").length;
+  await actions.send("chat", "And the docs", []);
+  assert.deepEqual([core.sent.length, copies()], [1, 1]);
+  await events({ type: "cloudConnection", connected: false, error: "offline" });
+  assert.equal(copies(), 1, "the cloud has it, and nothing else shows it yet");
+  await events({ type: "cloudConnection", connected: true, error: null }, cloud(304, { type: "userMessage", text: "And the docs", images: [], ts: 3 }));
+  assert.deepEqual([copies(), view().outgoing], [1, null]);
+});
+
+test("the desktop's Cloud chat: a turn that ended waits for nothing, also before the task says that it is idle", async () => {
+  await open("phantom://task");
+  const cloud = (seq, event) => ({ type: "cloudEvent", seq, event: { sessionId: "chat", ...event } });
+  await events(cloud(401, { type: "userMessage", text: "Fix the login", images: [], ts: 1 }), cloud(402, { type: "sessionState", state: "running", error: null }));
+  assert.match(screen(), /Waiting for the model…/);
+  await events(cloud(403, { type: "turnEnd", stopReason: "end_turn", ts: 2 }));
+  assert.doesNotMatch(screen(), /Waiting for the model…|Working…/);
+  await events(cloud(404, { type: "sessionState", state: "connecting", error: null }));
+  assert.doesNotMatch(screen(), /Starting the cloud workspace|Sending…/, "a workspace that wakes up for something else");
+});
+
 test("the desktop's Cloud chat: a refused message is back in the text box, as before", async () => {
   await open("phantom://task");
   core.answer = async () => Promise.reject("Suneiro Cloud is full right now. Try again later.");

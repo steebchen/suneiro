@@ -4,7 +4,7 @@ import { onForgetChat, onMoved, onSent } from "../forgetChat";
 import { type CurrentPlan, type PlanId, planKnown, usePlanStore } from "../plans";
 import { type Retention, withChatsKept } from "../retention";
 import { ROOT_ID } from "../root";
-import { afterConfirmed, NEW_TASK, storable, type StoredSentDraft, withQueued } from "../sentDraft";
+import { afterConfirmed, NEW_TASK, openUntil, storable, type StoredSentDraft, withQueued } from "../sentDraft";
 import { actions, idAfterReload, type SessionView, useStore } from "../store";
 import { goBackTo } from "./address";
 import { consentPending } from "./consentReturn";
@@ -134,7 +134,7 @@ function snapshot(page: HostedPage | null, before: string): Leave {
   const s = useStore.getState();
   const each = <T,>(of: (view: SessionView) => T) => Object.fromEntries(Object.entries(s.views).map(([id, view]) => [id, of(view)]));
   // One that came from a sent message is stored as a queued one is: only the place of what it came from.
-  const queued = each(({ queued, outgoing }) => (outgoing?.sent && outgoing.state !== "accepted" ? [outgoing] : queued));
+  const queued = each(({ queued, outgoing }) => (outgoing?.sent && outgoing.state !== "accepted" ? [{ ...outgoing, at: openUntil(outgoing) }] : queued));
   const unsent = withQueued({ ...s.drafts, ...(s.newTaskDraft ? { [NEW_TASK]: s.newTaskDraft } : {}) }, s.sentDrafts, queued);
   const kept = storable(unsent.drafts, unsent.sent, each((view) => view.outgoing));
   const reloaded = <T>(all: Record<string, T>) => Object.fromEntries(Object.entries(all).map(([id, value]) => [idAfterReload(s, id), value]));
@@ -164,7 +164,7 @@ onSent((sessionId, confirmed) => {
   // A chat started in this tab is stored under its task's ID.
   const ids = [sessionId, confirmed?.taskId ?? sessionId];
   const next = without(saved, ids);
-  const key = confirmed && ids.find((id) => [saved.sent?.[id]?.pending?.operation, saved.sent?.[id]?.message?.operation].includes(confirmed.operation));
+  const key = confirmed && ids.find((id) => [saved.sent?.[id]?.pending, saved.sent?.[id]?.message, saved.sent?.[id]?.message?.edits].map((one) => one?.operation).includes(confirmed.operation));
   if (key) {
     const { text, sent } = afterConfirmed(saved.drafts[key], saved.sent![key], confirmed);
     const id = idAfterReload(useStore.getState(), sessionId);

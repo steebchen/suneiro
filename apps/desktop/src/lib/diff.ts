@@ -3,9 +3,19 @@ export type DiffLine = { type: "add" | "del" | "ctx" | "gap"; text: string; oldN
 const CONTEXT = 3;
 
 /** Line diff for agent edit previews (old/new text pairs). */
-export function lineDiff(oldText: string, newText: string): DiffLine[] {
-  const a = oldText ? oldText.split("\n") : [];
-  const b = newText.split("\n");
+export const lineDiff = (oldText: string, newText: string) => diffLines(oldText ? oldText.split("\n") : [], newText.split("\n"));
+
+/**
+ * The same for the texts of a step, counted as git does: a newline ends its line and begins no other one, and an empty
+ * text has none. If only one of the texts ends with a newline, that is a change, and shows as an empty line.
+ */
+export function fileDiff(oldText: string, newText: string): DiffLine[] {
+  const ended = [oldText, newText].every((text) => !text || text.endsWith("\n"));
+  const lines = (text: string) => (text ? (ended ? text.slice(0, -1) : text).split("\n") : []);
+  return diffLines(lines(oldText), lines(newText));
+}
+
+function diffLines(a: string[], b: string[]): DiffLine[] {
   let pre = 0;
   while (pre < a.length && pre < b.length && a[pre] === b[pre]) pre++;
   let suf = 0;
