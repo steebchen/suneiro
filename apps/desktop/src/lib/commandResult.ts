@@ -34,12 +34,12 @@ export function commandResult(raw: any): CommandResult {
 }
 
 /**
- * The command ran and ended by itself, so its exit code is a result and not a failure of the step. Not so for the codes
+ * The command ran and ended by itself with another code than 0: a result, not a failure of the step. Not so for the codes
  * that shells and Codex keep for a command that ran out of time (124), could not run (126, 127) or was killed by a signal.
  */
 export function endedByItself(result: CommandResult | undefined): boolean {
   const code = result?.exitCode;
-  return code !== undefined && !result!.refused && code >= 0 && code <= 255 && ![124, 126, 127].includes(code) && !(code > 128 && code <= 192);
+  return code !== undefined && !result!.refused && code > 0 && code <= 255 && ![124, 126, 127].includes(code) && !(code > 128 && code <= 192);
 }
 
 /** Codex's adapter wraps an output in one code block; the text inside is the output. */

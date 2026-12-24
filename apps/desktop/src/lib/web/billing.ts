@@ -1,7 +1,7 @@
 import { create } from "zustand";
 import { api } from "../api";
 import { onForgetChat, onMoved, onSent } from "../forgetChat";
-import { type CurrentPlan, type PlanId, usePlanStore } from "../plans";
+import { type CurrentPlan, type PlanId, planKnown, usePlanStore } from "../plans";
 import { type Retention, withChatsKept } from "../retention";
 import { ROOT_ID } from "../root";
 import { afterConfirmed, NEW_TASK, storable, type StoredSentDraft, withQueued } from "../sentDraft";
@@ -329,6 +329,7 @@ function watch() {
   // A plan bought or ended in another tab, on another device or with its last paid day.
   const back = () => {
     if (document.hidden || !useStore.getState().cloudAccount?.connected || useBilling.getState().wait || Date.now() - lastRead < timing.focusMs) return;
+    if (useStore.getState().page !== "billing" && !planKnown(usePlanStore.getState())) return;
     lastRead = Date.now();
     void actions.readPlan();
   };

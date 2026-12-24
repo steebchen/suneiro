@@ -240,6 +240,7 @@ test("a command that ran and ended with another code than 0 is not a failure; on
       ["killed", { exit_code: 137, status: "failed", formatted_output: "" }, true],
       ["refused", { exit_code: -1, status: "declined", formatted_output: "" }, true],
       ["declined", { exit_code: 1, status: "declined", formatted_output: "" }, true],
+      ["ended well, but reported", { exit_code: 0, status: "failed", formatted_output: "" }, true],
       ["reported by the agent", undefined, true],
     ];
     steps.forEach(([title, rawOutput], i) => {
@@ -508,6 +509,32 @@ test("a plan that ended is noticed: on coming back, when a turn or task ends, an
     assert.equal(started(p), 1);
     assert.equal(p.tasks.size, 0);
   });
+});
+
+test("a plan that can't be read again changes nothing, and where the cloud reports none it isn't read", async () => {
+  const { timing } = await app.load("/src/lib/web/billing.ts");
+  timing.focusMs = 0;
+  const { usePlanStore } = await app.load("/src/lib/plans.ts");
+  for (const plan of [undefined, fake.plan("active")])
+    await run({ plan }, async (p) => {
+      const id = await p.start("Greet by name");
+      let down = false;
+      const stream = stays(p);
+      await app.open(p.endpoint, async (url, init) => {
+        if (down && String(url).endsWith("/v1/capabilities")) throw new TypeError("Failed to fetch");
+        return stream(url, init);
+      });
+      await app.openChat("Greet by name");
+      await app.settle(50);
+      down = true;
+      emit(p, id, "turn_completed", { stopReason: "end_turn" });
+      await until("the turn ended", () => view().turnEnds === 1);
+      await app.settle(50);
+      assert.equal(usePlanStore.getState().load, plan ? "failed" : "loaded");
+      assert.equal(view().cloudConnection.connected, true, "the task is not lost with it");
+      await app.look();
+      assert.doesNotMatch(main(), /your plan|active plan|Cloud plan/);
+    });
 });
 
 // ---- 8. Words ----

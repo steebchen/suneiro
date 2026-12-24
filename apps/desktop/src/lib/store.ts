@@ -10,7 +10,7 @@ import { isCloudWorkspace, cloudCatalogs, mergeCloudHistory, cloudFeatures, CLOU
 import { noRepositoryPolicy, repositoryPolicy, RepositoryPolicy } from "./repositoryConsent";
 import { acknowledgeRecoverySend, foldRecoveryMetadata, parseRecoveryMetadata, parseRecoveryPreview, recoveryBlocksSend, recoveryIdentityMatches, recoveryPausesQueue, recoveryResourcesMatch, RecoveryConfirmation, RecoveryIdentity, RecoveryMetadata } from "./cloudRecovery";
 import { IS_WEB, platform } from "./platform";
-import { CLOUD_FULL, isAccountLimit, isCloudFull, isPlanLimitReached, isPlanRequired, planLimitReason, usePlanStore } from "./plans";
+import { CLOUD_FULL, isAccountLimit, isCloudFull, isPlanLimitReached, isPlanRequired, planKnown, planLimitReason, usePlanStore } from "./plans";
 import { type Retention, chatRetention } from "./retention";
 import { useRepoAccess } from "./taskLocation";
 import { ROOT_ID } from "./root";
@@ -608,12 +608,14 @@ function handleEvents(events: CoreEvent[]) {
   for (const a of attention) notifyAttention(a);
 }
 
+/** Web: a read that nobody asked for. */
+const readPlanAgain = () => void (planKnown(usePlanStore.getState()) && actions.readPlan());
 let planReading: ReturnType<typeof setTimeout> | undefined;
 /** Web: one read for all that ends at the same time. */
 function planReadSoon() {
   planReading ??= setTimeout(() => {
     planReading = undefined;
-    if (get().cloudAccount?.connected) void actions.readPlan();
+    if (get().cloudAccount?.connected) readPlanAgain();
   }, 0);
 }
 
@@ -1041,7 +1043,7 @@ export const actions = {
     if (repositoryLost(get(), repoId)) { toast(NO_REPOSITORY_START, "info"); return; }
     // The web app only runs cloud tasks, so there is no location to choose. A private
     // repository asks for its start commit (the browser cannot read private branches).
-    if (IS_WEB && get().repos.find((r) => r.id === repoId)?.visibility === "private") { set({ newTaskRepo: repoId }); void actions.readPlan(); return; }
+    if (IS_WEB && get().repos.find((r) => r.id === repoId)?.visibility === "private") { set({ newTaskRepo: repoId }); readPlanAgain(); return; }
     if (!location && IS_WEB) location = "cloud";
     if (!location) { set({ newTaskRepo: repoId }); return; }
     const ws = await guard(location === "cloud" ? api.createCloudWorkspace(repoId) : api.createWorkspace(repoId));
@@ -1104,7 +1106,7 @@ export const actions = {
       if (list[0]) markSent(list[0].id, sent);
       if (list[0] && draft) actions.setDraft(list[0].id, draft);
       if (list[0]) { actions.selectSession(ws.id, list[0].id); void actions.reconnectCloud(list[0].id); }
-      if (IS_WEB) void actions.readPlan();
+      if (IS_WEB) readPlanAgain();
       return;
     }
     await actions.newChat(ws.id);
@@ -1470,7 +1472,7 @@ export const actions = {
       if (recoveryHeld && before) set({ views: { ...get().views, [sessionId]: { ...get().views[sessionId], ...acknowledgeRecoverySend(before) } } });
       setOutgoing(sessionId, { text, images, after: before?.transcript?.items.length ?? 0 });
       // One without a clear answer may have started the task already: it goes out under its key.
-      const starts = IS_WEB && isCloudSession(sessionId) && !!before && !before.cloudConnection?.taskId && !before.transcript?.items.length && !get().sentDrafts[sessionId]?.pending;
+      const starts = IS_WEB && isCloudSession(sessionId) && !!before && !before.cloudConnection?.taskId && !before.transcript?.items.length && !get().sentDrafts[sessionId]?.pending && planKnown(usePlanStore.getState());
       if (starts) {
         // A new task needs a plan. Only a clear answer stops it here; without one the cloud decides, as it always does.
         const read = await Promise.race([actions.readPlan(), new Promise<false>((r) => setTimeout(() => r(false), PLAN_WAIT_MS))]);
