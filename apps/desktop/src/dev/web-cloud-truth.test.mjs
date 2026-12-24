@@ -64,6 +64,9 @@ const stays = (p) => async (url, init) => {
 const sendButton = () => $("main [data-composer]").parentElement.querySelector('button[title*="Send"], button[title*="plan"], button[title*="ended"]');
 
 const OVER = "This task is finished, and its cloud workspace has ended. To go on, start a new task.";
+const TIME_UP = "This task reached its time limit, and its cloud workspace has ended. To go on, start a new task.";
+/** What a finished task says when its workspace ended for this reason. */
+const overFor = (reason) => (reason === "execution_allocation_expired" ? TIME_UP : OVER);
 
 test("a finished task stays finished when its cloud workspace ends, live and after a reload", () =>
   run({}, async (p) => {
@@ -71,14 +74,14 @@ test("a finished task stays finished when its cloud workspace ends, live and aft
     await app.open(p.endpoint, p.fetch);
     await app.openChat("Greet by name");
     p.endSandbox(id);
-    await until("told", () => main().includes(OVER));
+    await until("told", () => main().includes(TIME_UP));
     for (const when of ["live", "after a reload"]) {
-      await until(`${when}: shown`, () => main().includes(OVER));
+      await until(`${when}: shown`, () => main().includes(TIME_UP));
       assert.deepEqual(alerts(), [], when);
       assert.equal(view().state, "idle", when);
       assert.equal(view().error, null, when);
       assert.equal(app.api && s().workspaces[0].id, id);
-      assert.equal(main().split(OVER).length, 2, `${when}: said once`);
+      assert.equal(main().split(TIME_UP).length, 2, `${when}: said once`);
       assert.doesNotMatch(main(), /allocation|interrupted|Stopped|failed|Reconnect/i, when);
       if (when === "live") {
         await app.open(p.endpoint, p.fetch);
@@ -115,11 +118,11 @@ test("a finished task takes a message only until its workspace has ended", async
       await type("And in French");
       assert.equal(sendButton().disabled, false, "it can still go on");
       p.endSandbox(id, { ...end, released: false });
-      await until(what, () => main().includes(OVER));
+      await until(what, () => main().includes(overFor(end.reason)));
       const before = sent(p);
       const over = async (when) => {
         assert.deepEqual([view().state, view().error, alerts()], ["idle", null, []], `${what} ${when}`);
-        assert.equal(main().split(OVER).length, 2, `${what} ${when}: said once`);
+        assert.equal(main().split(overFor(end.reason)).length, 2, `${what} ${when}: said once`);
         assert.equal(sendButton().disabled, true, `${what} ${when}`);
         assert.match(sendButton().title, /^This task has ended/);
         await pressEnter();
@@ -133,7 +136,7 @@ test("a finished task takes a message only until its workspace has ended", async
       await over("once it is deleted");
       await app.open(p.endpoint, p.fetch);
       await app.openChat("Greet by name");
-      await until("told again", () => main().includes(OVER));
+      await until("told again", () => main().includes(overFor(end.reason)));
       await type("And in French");
       await over("after a reload");
       // The text goes along to the new task.
@@ -156,7 +159,7 @@ test("a turn that finishes just before the end is finished, and a message that w
       await pressEnter();
       assert.deepEqual(view().queued.map((q) => q.text), ["And docs"]);
       p.endSandbox(id, { last: true, keeps, released: false });
-      await until(`keeps: ${keeps}`, () => main().includes(OVER));
+      await until(`keeps: ${keeps}`, () => main().includes(TIME_UP));
       await app.settle(30);
       assert.deepEqual([view().state, view().error, alerts()], ["idle", null, []]);
       assert.equal(p.tasks.get(id).turns.length, 1);
@@ -184,7 +187,7 @@ test("a message sent before the app knows that the task has ended comes back, an
       const what = JSON.stringify(end);
       assert.equal(s().toast?.text, "This task has ended, so your message was not sent. Start a new task to go on.", what);
       assert.equal(s().drafts[app.sessionOf(id)], "And in French", what);
-      assert.ok(main().includes(OVER), what);
+      assert.ok(main().includes(overFor(end.reason)), what);
       assert.equal(sendButton().disabled, true, what);
     });
 });
@@ -200,7 +203,7 @@ test("a failed or stopped task keeps its own words when its workspace ends", asy
       for (const when of ["live", "after a reload"]) {
         assert.equal(alerts().length, 1, when);
         assert.match(alerts()[0], /The agent stopped with an error: .*overloaded/, when);
-        assert.doesNotMatch(main(), /allocation|is finished/, when);
+        assert.doesNotMatch(main(), /allocation|is finished|time limit/, when);
         assert.equal(view().state, "error", when);
         assert.equal(sendButton().disabled, true, when);
         if (when === "live") {
@@ -217,9 +220,9 @@ test("a failed or stopped task keeps its own words when its workspace ends", asy
       await until("running", () => view().state === "running");
       await act(() => api.cancelPrompt(app.sessionOf(id)));
       await until("stopped", () => view().state === "idle");
-      assert.ok(!main().includes(OVER));
+      assert.ok(!main().includes(TIME_UP));
       p.endSandbox(id, { keeps });
-      await until("told", () => main().includes(OVER));
+      await until("told", () => main().includes(TIME_UP));
       assert.deepEqual([view().state, view().error, alerts()], ["idle", null, []]);
       assert.equal(sendButton().disabled, true);
     });
@@ -273,9 +276,9 @@ test("a task that was cut off in the middle of a turn is still an error", () =>
     await app.openChat("Long job");
     p.endSandbox(id);
     await until("told", () => alerts().length > 0);
-    assert.match(alerts()[0], /allocation has expired/);
+    assert.match(alerts()[0], /reached its time limit before/);
     assert.equal(view().state, "error");
-    assert.ok(!main().includes(OVER));
+    assert.ok(!main().includes(TIME_UP));
     assert.ok(button("Start a new task with this message", $("main")));
   }));
 

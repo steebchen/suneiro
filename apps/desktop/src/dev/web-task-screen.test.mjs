@@ -154,7 +154,7 @@ test("a permission question hides nothing it doesn't know, and no part of the co
     ask(p, id, "p1", execRequest(script, ["May I? <b>now</b>", amendment(script), DECISIONS]));
     await until("asked", () => question());
     assert.equal(command().textContent, script);
-    assert.equal(question().querySelector("img, b"), null, "text, never HTML");
+    assert.ok(!question().querySelector("img, b"), "text, never HTML");
     // More than the box shows: that is said, with the way to all of it.
     assert.match(text(question()), /Not all of the command is visible here\./);
     box.visible = 900;
@@ -304,7 +304,7 @@ test("an open Changes panel reads the changes again when a turn ends, and offers
     p.tasks.get(id).head = "7".repeat(40);
     await app.send("And in Dutch");
     await until("read when it is free", () => /7{12}/.test(panel()) || $("#workspace-details [role=alert]"));
-    assert.equal($("#workspace-details [role=alert]"), null);
+    assert.ok(!$("#workspace-details [role=alert]"));
     p.tasks.get(id).head = "9".repeat(40);
     await app.send("And in Danish");
     await until("read again", () => /9{12}/.test(panel()));
@@ -322,9 +322,9 @@ test("an open Changes panel reads the changes again when a turn ends, and offers
     assert.ok($('[role=dialog][aria-label="Commit changes"]'));
     p.endSandbox(id);
     await until("the saved changes", () => /2 changed files · saved diff/.test(panel()));
-    for (const name of ["Commit changes", "Discard file changes", "Take checkpoint", "Restore checkpoint", "Push branch", "Create PR"]) assert.equal(button(name), undefined, name);
-    assert.equal($("[role=dialog]"), null);
-    assert.equal($("#workspace-details [role=alert]"), null);
+    for (const name of ["Commit changes", "Discard file changes", "Take checkpoint", "Restore checkpoint", "Push branch", "Create PR"]) assert.ok(!button(name), name);
+    assert.ok(!$("[role=dialog]"));
+    assert.ok(!$("#workspace-details [role=alert]"));
   }));
 
 // ---- 5. Why the task ended ----
@@ -352,7 +352,7 @@ test("a task that reached its time limit says so, with the limit only as the clo
         await until(`${what}, ${when}`, () => main().includes(expected));
         await app.settle(20);
         assert.equal(main().split("start a new task.").length, 2, `${what}, ${when}: said once`);
-        assert.equal($("main [role=alert]"), null);
+        assert.ok(!$("main [role=alert]"));
         await app.open(p.endpoint, stays(p));
         await app.openChat("Greet by name");
       }
@@ -542,7 +542,7 @@ test("one changed file is one, and an ended chat without a plan offers only what
           assert.doesNotMatch(main(), /Cloud plan|active plan/, what);
           return;
         }
-        assert.equal(button("Start a new task", $("main")), undefined, what);
+        assert.ok(!button("Start a new task", $("main")), what);
         assert.doesNotMatch(main(), /start a new task|New messages need/i, what);
         assert.match(main(), billing ? /Starting a Cloud task needs an active plan\./ : /Running tasks needs a Cloud plan\./, what);
         assert.doesNotMatch($("[data-composer]").placeholder, /Start a new task/, what);

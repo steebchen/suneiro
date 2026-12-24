@@ -1,6 +1,6 @@
 import type { CoreEvent } from "./api";
 import { type CommandResult, recordedStep } from "./commandResult";
-import type { TaskFailure } from "./taskFailure";
+import { saysMore, type TaskFailure } from "./taskFailure";
 
 export type ToolContent =
   | { type: "content"; content: { type: string; text?: string } }
@@ -61,7 +61,7 @@ export function applyEvents(t: Transcript, events: CoreEvent[]): Transcript {
       if (it.kind !== "error" || !it.failure) continue;
       if (it.text === failure.message) return;
       // First expired, then its history was deleted: only the latter is still true.
-      if (it.failure.code === "expired" && failure.code === "expired") {
+      if ((it.failure.code === "expired" && failure.code === "expired") || saysMore(it.failure, failure)) {
         items[i] = { ...it, text: failure.message, failure };
         return;
       }

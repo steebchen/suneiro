@@ -150,7 +150,7 @@ test("failed cloud tasks show the cause once, with the task ID and a step that f
   try {
     for (const [scenario, code, message] of [
       ["revision-missing", "source_revision_unavailable", /start commit is not in the repository/],
-      ["allocation-expired", "execution_allocation_expired", /allocation has expired/],
+      ["allocation-expired", "execution_allocation_expired", /reached its time limit before/],
       ["turn-fails", "turn_failed", /^The agent stopped with an error: Internal error: model gpt-cheap is overloaded/],
       ["turn-leaks", "turn_failed", /^The agent stopped with an error: Internal error: can't read \[path\], connect ECONNREFUSED \[address\] \(\[address\]\), key \[key\]$/],
       ["connection-revoked", "connection_revoked", /provider connection this task used was removed/],

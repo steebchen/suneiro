@@ -9,7 +9,8 @@ const fixture = JSON.parse(readFileSync(new URL("./fixtures/phantom-task-events.
 const events = fixture.pages.flatMap((p) => p.events);
 const session = "chat";
 const FINISHED = "This task is finished, and its cloud workspace has ended. To go on, start a new task.";
-const EXPIRED = "Cloud execution allocation has expired. Saved history and recorded artifacts remain available; no prompt was replayed.";
+const TIME_UP = "This task reached its time limit, and its cloud workspace has ended. To go on, start a new task.";
+const EXPIRED = "This task reached its time limit before the agent was done, so it was stopped. Your message was not sent again.";
 
 function replay() {
   const log = new EventLog(fixture.taskId, session, () => ({ agent: "claude", model: "claude-sonnet", workspaceId: "ws", repoId: "github_123" }));
@@ -56,7 +57,7 @@ test("every Phantom event type maps to the core event the desktop emits", () => 
     state: "idle",
     error: null,
     ended: true,
-    failure: { taskId: fixture.taskId, code: "execution_allocation_expired", at: Date.parse(events[14].ts), message: FINISHED, next: "new-task", finished: true },
+    failure: { taskId: fixture.taskId, code: "execution_allocation_expired", at: Date.parse(events[14].ts), message: TIME_UP, next: "new-task", finished: true },
     cloudSeq: 15,
   });
   // resume_unavailable takes the allocation message from the projected task.
@@ -72,7 +73,7 @@ test("only a turn that ended well makes the end of the workspace a calm one", ()
     return { out, snapshot };
   };
   const done = ended([["turn_completed", { stopReason: "end_turn" }]]);
-  assert.deepEqual([done.out.state, done.out.error, done.out.failure.message], ["idle", null, FINISHED]);
+  assert.deepEqual([done.out.state, done.out.error, done.out.failure.message], ["idle", null, TIME_UP]);
   assert.deepEqual(["completed", "cancelled", undefined].map((outcome) => done.snapshot(outcome).state), ["idle", "idle", "idle"]);
   assert.equal(done.snapshot("interrupted").state, "error", "the task's own word about its last turn counts");
   assert.equal(ended([["cancelled", {}]]).out.state, "idle");
@@ -133,9 +134,10 @@ test("an idle or stopped task says by its reason that it takes no more messages"
   for (const status of ["idle", "cancelled"])
     for (const reason of ["execution_allocation_expired", "runner_lease_expired", "runner_stopped", "sandbox_released"]) {
       const { last, snapshot } = told(...done, ["status", { status, reason }]);
-      assert.deepEqual(brief(last), ["idle", null, true, reason, FINISHED], `${status} ${reason}`);
+      const message = reason === "execution_allocation_expired" ? TIME_UP : FINISHED;
+      assert.deepEqual(brief(last), ["idle", null, true, reason, message], `${status} ${reason}`);
       // The task itself, with and without the reason; its own later word doesn't open it again.
-      assert.deepEqual(brief(snapshot({ status, availabilityReason: reason })), ["idle", null, true, reason, FINISHED]);
+      assert.deepEqual(brief(snapshot({ status, availabilityReason: reason })), ["idle", null, true, reason, message]);
       assert.equal(snapshot({ status }).ended, true);
     }
   // No reason, or one that isn't an end: the task goes on.
