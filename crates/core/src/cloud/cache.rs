@@ -391,20 +391,36 @@ impl Store {
             )?),
         }
     }
-    /// The cloud couldn't confirm the start (`launch_uncertain`), and has said nothing newer.
-    pub(super) fn cloud_start_is_late(&self, workspace_id: &str) -> Result<bool> {
+    /// What the events say of the start of a task and the task itself doesn't: it stays `provisioning` while the
+    /// cloud checks the start (`late`, until its next word), and from `ready` until its first message runs.
+    pub(super) fn cloud_start(&self, workspace_id: &str, task: &Value) -> Result<Phase> {
+        let mut phase = Phase::of(task);
+        if phase.status != "provisioning" {
+            return Ok(phase);
+        }
         let conn = self.conn.lock();
-        let mut stmt = conn.prepare("SELECT json_extract(raw,'$.type'),json_extract(raw,'$.payload.code') FROM cloud_events WHERE workspace_id=?1 ORDER BY seq DESC")?;
+        let mut stmt = conn.prepare("SELECT json_extract(raw,'$.type'),raw FROM cloud_events WHERE workspace_id=?1 ORDER BY seq DESC")?;
         let mut rows = stmt.query([workspace_id])?;
+        let mut newest = true;
         while let Some(row) = rows.next()? {
-            if row.get::<_, String>(0)? != "error" {
-                return Ok(false);
-            }
-            if row.get::<_, rusqlite::types::Value>(1)? == LAUNCH_UNCERTAIN.to_owned().into() {
-                return Ok(true);
+            let kind: String = row.get(0)?;
+            if kind == "error" && newest {
+                let raw: Value = serde_json::from_str(&row.get::<_, String>(1)?)?;
+                phase.late = raw["payload"]["code"] == LAUNCH_UNCERTAIN;
+                if phase.late {
+                    break;
+                }
+            } else if kind == "status" {
+                let raw: Value = serde_json::from_str(&row.get::<_, String>(1)?)?;
+                if raw["payload"]["status"] == "ready" {
+                    phase = Phase::of(&raw["payload"]);
+                }
+                break;
+            } else {
+                newest = false;
             }
         }
-        Ok(false)
+        Ok(phase)
     }
     pub(super) fn cloud_unconfirmed(&self, workspace_id: &str) -> Result<bool> {
         Ok(self.conn.lock().query_row("SELECT EXISTS(SELECT 1 FROM cloud_commands WHERE workspace_id=?1 AND state IN ('pending','uncertain') AND kind IN ('create','message'))",[workspace_id],|r|r.get(0))?)

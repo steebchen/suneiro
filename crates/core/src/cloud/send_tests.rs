@@ -289,6 +289,37 @@ async fn an_uncertain_start_is_late_and_no_error_until_the_next_word() -> Result
     Ok(())
 }
 
+/// Phantom's `ready` is only an event: the task itself stays `provisioning` until its first message runs.
+#[tokio::test]
+async fn a_read_of_the_task_does_not_take_ready_back() -> Result<()> {
+    let (server, script) = fake_cloud().await;
+    let (_dir, store, cloud, _, events) = setup(&server.endpoint);
+    cloud.connect_key("tenant-secret").await?;
+    let id = script.lock().id.clone();
+    attach(&store, &cloud, Some(&id));
+    script
+        .lock()
+        .status(json!({"status":"provisioning","step":"agent"}));
+    script
+        .lock()
+        .emit("status", None, json!({"status":"ready"}));
+    cloud
+        .sync_once(&cloud.session_link("session")?, true)
+        .await?;
+    let ready = json!(["connecting", null, {"status":"ready"}]);
+    assert_eq!(states(&events.lock())[1..], [ready.clone(), ready]);
+    // It runs now, whatever the events said before.
+    script.lock().status(json!({"status":"running"}));
+    cloud
+        .sync_once(&cloud.session_link("session")?, true)
+        .await?;
+    assert_eq!(
+        states(&events.lock()).last(),
+        Some(&json!(["running", null, {"status":"running"}]))
+    );
+    Ok(())
+}
+
 #[tokio::test]
 async fn a_history_saved_as_an_error_by_an_older_app_reads_as_late() -> Result<()> {
     let (server, script) = fake_cloud().await;

@@ -1134,13 +1134,7 @@ impl Cloud {
             } else {
                 None
             },
-            phase: Some(Phase {
-                late: status == "provisioning"
-                    && self
-                        .store
-                        .cloud_start_is_late(&local_session.workspace_id)?,
-                ..Phase::of(task)
-            }),
+            phase: Some(self.store.cloud_start(&local_session.workspace_id, task)?),
         });
         self.emitter.emit_remote(Event::SessionCapabilities {
             session_id: session.into(),
