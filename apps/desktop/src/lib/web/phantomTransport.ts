@@ -5,8 +5,9 @@ import { UnsupportedCommand, type Transport } from "../transport";
 import { byActivity, isSafeCloudBrowserUrl, NO_REPOSITORY, NOT_RESTORABLE, TASKS_CLOSED, tasksClosed } from "../cloud";
 import { forgetSent, moveUnsent } from "../forgetChat";
 import { checkWorkspaceRequest, filePatch, FORK_PR_REFUSED, reviewFiles, safeRelativePath, stripInvisible, validBranch, validContentHash, validPrUrl, validSha, validUuid, checkConsentUrl, consentPermissions, trustedBrokerOrigin } from "./cloudOps";
-import { canonicalUrl, githubResolver, parseGitHubRepo, type RevisionResolver } from "./github";
-import { accountLimitText } from "../plans";
+import { canPlan } from "./agentMode";
+import { canonicalUrl, githubDefaultBranch, githubResolver, parseGitHubRepo, type RevisionResolver } from "./github";
+import { accountChangesLimit, accountLimitText } from "../plans";
 import { DRAFTS_KEY, LEAVE_KEY } from "./keys";
 import { type Retention, chatRetention, isDeletedTask } from "../retention";
 import { forgetUnsent } from "./consentReturn";
@@ -137,6 +138,8 @@ const MAX_INDEX_DIRECTORIES = 60;
 const MAX_INDEX_FILES = 5000;
 const SKIPPED_DIRECTORIES = new Set([".git", "node_modules", ".next", "dist", "build", "target", "vendor", ".venv", "__pycache__"]);
 const ARCHIVED = "archived";
+/** Phantom's refusals of a message to a task that can't go on. */
+const TASK_OVER = new Set(["execution_allocation_ending", "execution_allocation_expired", "resume_unavailable", "task_unavailable"]);
 /** Longer than a GitHub consent takes (its ticket lasts 30 minutes); older drafts are dropped. */
 const DRAFTS_TTL_MS = 3_600_000;
 type SavedDraft = Pick<Link, "workspace" | "session" | "repositoryId" | "revision" | "plan" | "parentTaskId" | "sourceSnapshotId"> & { /** Its first prompt was sent under this key, without a clear answer. */ operation?: string };
@@ -204,6 +207,8 @@ export class PhantomWebTransport implements Transport {
   /** The account's repositories, as the cloud last listed them; null until it did. A chat of any other one can only be read. */
   private authorized: Set<string> | null = null;
   private announcedRepos = "";
+  /** Repositories whose default branch was asked for. */
+  private branchLookups = new Set<string>();
   /** Orders what was asked and what was written. */
   private clock = 0;
   /** First prompts on their way: a list that has the new task would show it a second time. */
@@ -496,6 +501,7 @@ export class PhantomWebTransport implements Transport {
     this.authorized = null;
     this.announcedRepos = "";
     this.refLookups.clear();
+    this.branchLookups.clear();
   }
 
   // ---- HTTP ----
@@ -665,9 +671,51 @@ export class PhantomWebTransport implements Transport {
     const permissions = Array.isArray(value.permissions) ? value.permissions.filter((p: unknown): p is string => p === "read" || p === "publish") : [];
     const visibility = value.visibility === "private" ? "private" : value.visibility === "public" ? "public" : undefined;
     const known = this.repos.get(value.id);
-    const repo: CloudRepo = { id: value.id, name: value.label ?? `${parsed.owner}/${parsed.name}`, path: canonicalUrl(parsed), defaultBranch: known?.defaultBranch ?? "main", url: canonicalUrl(parsed), permissions, ...(visibility ? { visibility } : {}) };
+    const repo: CloudRepo = { id: value.id, name: value.label ?? `${parsed.owner}/${parsed.name}`, path: canonicalUrl(parsed), defaultBranch: known?.defaultBranch ?? "", url: canonicalUrl(parsed), permissions, ...(visibility ? { visibility } : {}) };
     this.repos.set(repo.id, repo);
     return repo;
+  }
+
+  /** Now it is known, also for the chats that are open already. */
+  private setDefaultBranch(repo: CloudRepo, branch: string) {
+    if (repo.defaultBranch !== branch) {
+      repo.defaultBranch = branch;
+      // Capabilities read meanwhile put a copy in its place.
+      const listed = this.repos.get(repo.id);
+      if (listed) listed.defaultBranch = branch;
+      this.announceRepos();
+    }
+    for (const link of this.links.values()) {
+      if (link.repositoryId !== repo.id || link.workspace.baseBranch) continue;
+      link.workspace = { ...link.workspace, baseBranch: branch };
+      this.emit({ type: "workspaceBranch", workspaceId: link.workspace.id, branch: link.workspace.branch, baseBranch: branch });
+    }
+  }
+
+  /**
+   * The cloud doesn't say which branch is a repository's default. Asked once per repository and page, when a chat of
+   * it is opened; until then, and when nobody answers, the chat names none.
+   */
+  private learnDefaultBranch(link: Link) {
+    const repo = this.repos.get(link.repositoryId);
+    if (link.root || link.workspace.baseBranch || !repo || !this.reachable(repo.id)) return;
+    if (repo.defaultBranch) return this.setDefaultBranch(repo, repo.defaultBranch);
+    if (this.branchLookups.has(repo.id)) return;
+    this.branchLookups.add(repo.id);
+    const { accounts } = this;
+    void this.defaultBranch(repo)
+      .then((branch) => {
+        if (branch && accounts === this.accounts) this.setDefaultBranch(repo, branch);
+      })
+      .catch(() => {});
+  }
+
+  private async defaultBranch(repo: CloudRepo): Promise<string | null> {
+    if (repo.visibility !== "private") return githubDefaultBranch(parseGitHubRepo(repo.url)!, this.fetch).then((branch) => (branch && validBranch(branch) ? branch : null));
+    if ((await this.capabilities()).repositoryAccess?.refs !== true) return null;
+    // Its own read: a lookup of one page must not stand in for the lists that a new task is started from.
+    const result = await this.read(`/v1/repositories/${encodeURIComponent(repo.id)}/refs?kind=branches&page=1`);
+    return result?.repositoryId === repo.id && validBranch(result.defaultBranch) ? result.defaultBranch : null;
   }
 
   private async registerPublic(url: string) {
@@ -983,7 +1031,7 @@ export class PhantomWebTransport implements Transport {
       if (revision !== null || expectedRevision !== null) throw new Error("Public repository tasks start from the branch head GitHub reports");
       source = await this.resolveRevision(parseGitHubRepo(repo.url)!, branch, pr);
       // A branch task's base is the repository's default branch; a PR's base is not.
-      if (pr === null) repo.defaultBranch = source.baseBranch;
+      if (pr === null) this.setDefaultBranch(repo, source.baseBranch);
     }
     const id = this.uuid();
     const workspace: Workspace = { id, repoId, name: `Cloud · ${id.slice(0, 8)}`, branch: source.branch, baseBranch: source.baseBranch, path: `phantom://${id}`, status: "ready", createdAt: Date.now(), title: "", archivedAt: null, unread: false };
@@ -1080,6 +1128,7 @@ export class PhantomWebTransport implements Transport {
     const link = this.bySession(sessionId);
     if (link.uncertain) await this.settle(link).catch(() => {});
     if (!link.taskId) return this.emitDraftState(link);
+    this.learnDefaultBranch(link);
     await this.syncOnce(link);
     if (!link.purged) this.startStream(link);
   }
@@ -1178,6 +1227,14 @@ export class PhantomWebTransport implements Transport {
             const fresh = this.ensureLog(link).append([event]);
             this.publish(link, fresh);
             changed ||= fresh.length > 0;
+            // The time can be up with the turn, and then only the task says so.
+            if (fresh.some((e) => e.type === "turnEnd")) await this.syncOnce(link);
+            // The agent refused a change of its controls: the task says what still holds, for example whether it plans.
+            if (fresh.length && event.type === "config" && event.payload.rejected === true) {
+              await this.syncOnce(link);
+              link.plan = link.snapshot?.task?.agent?.plan === true;
+              this.emit({ type: "sessionMode", sessionId: link.session.id, plan: link.plan });
+            }
           }
           // The server closes streams after ~25s; reconcile pending requests and status, then reopen.
           if (changed && !controller.signal.aborted) await this.syncOnce(link);
@@ -1237,6 +1294,11 @@ export class PhantomWebTransport implements Transport {
     link.sending = true;
     try {
       await this.submit(sessionId, text, images);
+    } catch (e) {
+      if (!(link.taskId && !link.root && e instanceof PhantomError && TASK_OVER.has(e.code))) throw e;
+      // The task ended before this page heard of it: now the chat says so, too.
+      await this.syncOnce(link).catch(() => {});
+      throw new PhantomError(e.status, e.code, "This task has ended, so your message was not sent. Start a new task to go on.", e.details);
     } finally {
       link.sending = false;
     }
@@ -1282,7 +1344,7 @@ export class PhantomWebTransport implements Transport {
         }
         await this.deliver(link, text, images, again, (key) => this.mutate(link, "POST", "messages", body, key));
       } else {
-        const agentConfig: Record<string, unknown> = { family: link.session.agentId, plan: link.plan };
+        const agentConfig: Record<string, unknown> = { family: link.session.agentId, plan: link.plan && canPlan(link.session.agentId) };
         if (link.session.model) agentConfig.model = link.session.model;
         if (link.session.effort) agentConfig.effort = link.session.effort;
         const body: Record<string, unknown> = { source: { repositoryId: link.repositoryId, revision: link.revision }, agent: agentConfig, prompt: text };
@@ -1642,8 +1704,14 @@ export class PhantomWebTransport implements Transport {
         if (selected.length === 2 && !(caps.features?.gitPublish === true && scopes.includes("git:publish")))
           throw new Error("Publishing consent is unavailable; read-only connection does not authorize publishing");
         const origin = trustedBrokerOrigin(caps.repositoryAccess.connect.origin);
+        const earlier = this.consent;
         this.consent = { status: "unconfirmed", permissions: selected, requestedGrantTtlSeconds: ttlSeconds, createdAt: Date.now() };
         const response = await this.write("POST", "/v1/repositories/connect", { permissions: selected, ...(ttlSeconds !== null ? { ttlSeconds } : {}) }).catch((e) => {
+          // Refused before anything began, so an earlier consent is still the one to check.
+          if (accountChangesLimit(e)) {
+            this.consent = earlier;
+            throw e;
+          }
           throw new Error(`Repository consent acknowledgement is unconfirmed. No consent request was replayed; refresh status or explicitly start a new browser consent. (${e instanceof Error ? e.message : e})`);
         });
         const consentId = response?.consentId;
@@ -1780,7 +1848,7 @@ export class PhantomWebTransport implements Transport {
           lookup.more = result.nextPage === page + 1;
           if (!lookup.more) break;
         }
-        if (lookup.defaultBranch) repo.defaultBranch = lookup.defaultBranch;
+        if (lookup.defaultBranch) this.setDefaultBranch(repo, lookup.defaultBranch);
         this.refLookups.set(`${repo.id}:${kind}`, lookup);
         return lookup;
       }

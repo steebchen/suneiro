@@ -1,18 +1,19 @@
 import { useState } from "react";
 import { ExternalLink, Loader2, Plus, RotateCw } from "lucide-react";
-import { actions, repositoryLost, useStore } from "../lib/store";
+import { actions, repositoryLost, unsentText, useStore } from "../lib/store";
 import type { TaskFailure } from "../lib/taskFailure";
 import { DISCORD_URL } from "../lib/web/support";
 import { CopySupportDetails } from "./WebSupport";
 
 const button = "flex items-center gap-1.5 rounded-md border border-border bg-elevated px-2.5 py-1.5 text-fg hover:bg-hover disabled:opacity-50";
 
-/** Web: why a cloud task stopped, which task it was, and the step that fits. Nothing here resends a message. */
+/** Web: why a cloud task stopped, which task it was, and the step that fits; only a note when its last turn had finished. Nothing here resends a message. */
 export function CloudTaskFailure({ sessionId, failure }: { sessionId: string; failure: TaskFailure }) {
   const [busy, setBusy] = useState(false);
   // An expired task's messages may be gone.
   const message = useStore((s) => s.views[sessionId]?.transcript.items.some((it) => it.kind === "user") ?? false);
   const startable = useStore((s) => !repositoryLost(s, s.workspaces.find((w) => s.sessions[w.id]?.some((x) => x.id === sessionId))?.repoId));
+  const unsent = useStore((s) => !!unsentText(s, sessionId));
   const run = async (action: () => Promise<unknown>) => {
     setBusy(true);
     try {
@@ -21,6 +22,19 @@ export function CloudTaskFailure({ sessionId, failure }: { sessionId: string; fa
       setBusy(false);
     }
   };
+  const startNew = failure.next === "new-task" && startable;
+  // Nothing went wrong: the answer is there, and only the next task needs a new one.
+  if (failure.finished)
+    return (
+      <div role="note" className="my-2 flex flex-wrap items-center gap-x-3 gap-y-2 rounded-md border border-border bg-elevated px-3 py-2.5 text-xs">
+        <p className="selectable min-w-0 flex-1 basis-56 leading-relaxed text-muted">{failure.message}</p>
+        {startNew && (
+          <button type="button" disabled={busy} onClick={() => void run(() => actions.startOver(sessionId, false))} title={`Opens a new task on the same repository${unsent ? " with your unsent text in the composer" : ""}. Nothing is sent.`} className={button}>
+            {busy ? <Loader2 size={12} className="animate-spin" /> : <Plus size={12} />} Start a new task
+          </button>
+        )}
+      </div>
+    );
   return (
     <div role="alert" className="my-2 space-y-2 rounded-md border border-del-fg/30 bg-del-bg px-3 py-2.5 text-xs">
       <p className="selectable text-[13px] leading-relaxed wrap-anywhere text-del-fg">{failure.message}</p>
@@ -29,7 +43,7 @@ export function CloudTaskFailure({ sessionId, failure }: { sessionId: string; fa
         {failure.at !== null && <> · {new Date(failure.at).toLocaleString()}</>}
       </p>
       <div className="flex flex-wrap items-center gap-2">
-        {failure.next === "new-task" && startable && (
+        {startNew && (
           <button type="button" disabled={busy} onClick={() => void run(() => actions.startOver(sessionId))} title={`Opens a new task on the same repository${message ? " with your message in the composer" : ""}. Nothing is sent.`} className={button}>
             {busy ? <Loader2 size={12} className="animate-spin" /> : <Plus size={12} />} {message ? "Start a new task with this message" : "Start a new task"}
           </button>

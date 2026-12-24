@@ -4,11 +4,14 @@
  * part of `cloud.rs` (`emit_snapshot`), so the web app renders cloud tasks with
  * the same transcript reducer as the desktop. Keep both in sync, except for why a
  * task stopped: the web attaches a `TaskFailure` (taskFailure.ts) with the cause,
- * the task ID and the next step, where the desktop shows its generic messages.
+ * the task ID and the next step, where the desktop shows its generic messages. Two more
+ * differences: a workspace that ends after a finished turn leaves the chat idle, not in an
+ * error, and Codex's notice about missing model metadata is left out. The web also says when a
+ * task takes no more messages (`ended`).
  */
 import type { CoreEvent, Usage } from "./api";
 import type { Retention } from "./retention";
-import { allocationMessage, eventCause, hasExpired, snapshotFailure, type TaskFailure } from "./taskFailure";
+import { afterFinish, allocationMessage, endedWell, eventCause, hasEnded, hasExpired, settledStatus, snapshotFailure, type TaskFailure } from "./taskFailure";
 export { allocationMessage, SOURCE_REVISION_UNAVAILABLE } from "./taskFailure";
 
 /** Envelope of `GET /v1/tasks/{id}/events` (schema version 1). */
@@ -75,6 +78,14 @@ export function checkEnvelope(event: RemoteEvent, taskId: string) {
     throw new Error("Invalid Phantom event envelope");
 }
 
+/**
+ * Codex's technical notice that it knows no metadata for the model, which it sends as text of its answer, in a piece of
+ * its own. Only a piece that is exactly this sentence matches; with anything before or after it, all of it stays.
+ */
+const MODEL_METADATA_NOTICE = /^Model metadata for `[^`\n]{1,200}` not found\. Defaulting to fallback metadata; this can degrade performance and cause issues\.$/;
+const isModelNotice = (agent: string | undefined, update: any) =>
+  agent === "codex" && update?.sessionUpdate === "agent_message_chunk" && update.content?.type === "text" && typeof update.content.text === "string" && MODEL_METADATA_NOTICE.test(update.content.text);
+
 /** One Phantom event as the core event the transcript reducer understands. */
 export function normalizeEvent(session: string, event: RemoteEvent, ts: number, context: { agent?: string; model?: string | null; workspaceId?: string; repoId?: string; retention?: Retention } = {}): CoreEvent {
   const p = event.payload ?? {};
@@ -85,9 +96,11 @@ export function normalizeEvent(session: string, event: RemoteEvent, ts: number, 
   const id = str(request.id) ?? str(request.requestId) ?? "";
   let value: any;
   switch (event.type) {
-    case "acp":
-      value = { type: "sessionUpdate", sessionId: session, update: p.update ?? p };
+    case "acp": {
+      const update = p.update ?? p;
+      value = isModelNotice(context.agent, update) ? { type: "cloudIgnored", sessionId: session } : { type: "sessionUpdate", sessionId: session, update };
       break;
+    }
     case "user_message":
     case "message":
     case "prompt":
@@ -248,12 +261,14 @@ export function snapshotEvents(session: string, snapshot: TaskSnapshot, previous
   const task = snapshot.task ?? {};
   const status = str(task.status) ?? "interrupted";
   const failure = snapshotFailure({ ...task, status }, known, retention);
+  const finished = failure?.finished === true;
   const out: CoreEvent[] = [
     {
       type: "sessionState",
       sessionId: session,
-      state: cloudState(status),
-      error: failure?.message ?? null,
+      state: cloudState(settledStatus(task, known)),
+      error: finished ? null : (failure?.message ?? null),
+      ended: hasEnded(task, known),
       ...(failure ? { failure } : {}),
     },
     {
@@ -298,6 +313,8 @@ export class EventLog {
   /** Why the latest turn ended the task: a cause the cloud named wins over a later plain "interrupted". */
   failure: TaskFailure | null = null;
   private causeNamed = false;
+  /** The last turn ended well, and no other began. */
+  private finished = false;
   private raw = new Map<number, string>();
   /** The event of each turn's prompt. */
   readonly prompts = new Map<string, number>();
@@ -331,15 +348,20 @@ export class EventLog {
     if (event.type === "user_message" && event.payload?.steering !== true) {
       this.failure = null;
       this.causeNamed = false;
-    }
+      this.finished = false;
+    } else if (event.turnId && ["turn_completed", "turn_failed", "cancelled", "interrupted"].includes(event.type)) this.finished = endedWell(event.type.replace("turn_", ""));
     const cause = eventCause(event, this.snapshot.task?.availabilityReason, this.context()?.retention);
     if (!cause || (normalized.type !== "sessionState" && normalized.type !== "turnEnd")) return;
     const expired = hasExpired(cause.failure);
     if (cause.ends && (!this.failure || (cause.named && !this.causeNamed) || (expired && this.failure.code !== "retention_expired"))) {
-      this.failure = cause.failure;
+      this.failure = this.finished ? afterFinish(cause.failure) : cause.failure;
       this.causeNamed = cause.named || expired;
     }
     normalized.failure = cause.ends ? this.failure! : cause.failure;
-    if (normalized.type === "sessionState") normalized.error = normalized.failure.message;
+    if (normalized.type !== "sessionState") return;
+    const calm = normalized.failure.finished === true;
+    normalized.error = calm ? null : normalized.failure.message;
+    if (calm) normalized.state = "idle";
+    if (cause.ends) normalized.ended = true;
   }
 }

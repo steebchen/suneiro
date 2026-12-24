@@ -49,6 +49,8 @@ export function CloudChangesPanel({
   const [review, setReview] = useState<CloudReview | null>(null);
   /** Web: the task's sandbox is gone. What the cloud saved of its changes, or null when it saved nothing. */
   const [saved, setSaved] = useState<SavedChanges | null | undefined>();
+  /** Web: they were saved, but the cloud doesn't have them any more. */
+  const [expired, setExpired] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [blocked, setBlocked] = useState(false);
@@ -72,9 +74,15 @@ export function CloudChangesPanel({
               if (!readsSaved() || !WORKSPACE_GONE.has(e?.code)) throw e;
             });
         if (live === undefined) {
-          const changes = await api.cloudSavedChanges(workspaceId);
+          let gone = false;
+          const changes = await api.cloudSavedChanges(workspaceId).catch((e) => {
+            if (e?.code !== "artifact_expired") throw e;
+            gone = true;
+            return null;
+          });
           if (current !== epoch.current) return;
           setSaved(changes);
+          setExpired(gone);
           setReview(null);
           setOperation(null);
           setCommentLine(null);
@@ -225,9 +233,9 @@ export function CloudChangesPanel({
           </p>
         </div>
       )}
-      {saved === null && (
+      {saved === null && !error && (
         <p className="p-4 text-xs text-muted">
-          {why}, and Suneiro Cloud saved no diff of its changes. Pushed branches are on GitHub.
+          {expired ? "The changes of this task are no longer stored." : `${why}, and Suneiro Cloud saved no diff of its changes. Pushed branches are on GitHub.`}
         </p>
       )}
       {!review && saved === undefined && (

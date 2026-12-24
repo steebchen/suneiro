@@ -13,6 +13,7 @@ import { ToolCallCard } from "./ToolCallCard";
 import { ChromeBar, ChromeButton } from "./ChromeUse";
 import { ModelPicker, cycleEffort, toggleFast } from "./ModelPicker";
 import { effortOption, fastOption, modelOption } from "../lib/models";
+import { canPlan, cloudMode } from "../lib/web/agentMode";
 import { mentionAt, rankFiles, workspaceFiles } from "../lib/mentions";
 import { DelegationPanel } from "./DelegationPanel";
 import { isCloudWorkspace, CLOUD_IMAGE_REASON, TASKS_CLOSED } from "../lib/cloud";
@@ -396,6 +397,8 @@ function QueuedMessage({ sessionId, index, item }: { sessionId: string; index: n
   const recoveryHeld = useStore((state) => state.views[sessionId]?.cloudRecoveryHold ?? false);
   const recoveryBlocked = useStore((state) => recoveryBlocksSend(state.views[sessionId] ?? {}));
   const cloud = useStore((s) => isCloudWorkspace(s.workspaces.find((w) => s.sessions[w.id]?.some((session) => session.id === sessionId))));
+  // One without a clear answer may still be sent again: it could have arrived while there was a plan.
+  const planNeeded = usePlanStore((s) => IS_WEB && s.required) && cloud && !item.returned;
   const [editing, setEditing] = useState(false);
   const [value, setValue] = useState(text);
   const ref = useRef<HTMLTextAreaElement>(null);
@@ -471,7 +474,7 @@ function QueuedMessage({ sessionId, index, item }: { sessionId: string; index: n
       </span>
       {(running || recoveryHeld || item.returned) && (
         <button
-          disabled={recoveryBlocked || cloud && running && canSteer !== true}
+          disabled={recoveryBlocked || planNeeded || cloud && running && canSteer !== true}
           onClick={() => { if (recoveryHeld && !running) void actions.sendHeldCloudQueued(sessionId, index); else if (item.returned && !running) void actions.sendCloudQueued(sessionId, index); else void actions.steerQueued(sessionId, index); }}
           className="flex shrink-0 items-center gap-1 rounded px-1 py-0.5 text-[11px] text-faint hover:bg-hover hover:text-fg"
           title={
@@ -621,11 +624,15 @@ function Composer({ sessionId, workspaceId }: { sessionId: string; workspaceId: 
   const images = useStore((s) => s.attachments[sessionId]) ?? EMPTY_IMAGES;
   const imageInput = useStore((s) => s.views[sessionId]?.capabilities?.images);
   const recoveryBlocked = useStore((state) => recoveryBlocksSend(state.views[sessionId] ?? {}));
-  // Web: a task can't start without a plan. The message stays here instead of being sent and refused.
+  // Web: without a plan neither a task starts nor a message goes to one that ran. It stays here instead of being sent and refused.
   const started = useStore((s) => !!s.views[sessionId]?.cloudConnection?.taskId || (s.views[sessionId]?.transcript.items.length ?? 0) > 0);
   const planNeeded = usePlanStore((s) => IS_WEB && s.required) && cloud;
+  const mode = IS_WEB && cloud ? cloudMode(agentId, plan, config) : null;
+  const planOffered = !(IS_WEB && cloud) || canPlan(agentId);
   const closed = useStore((s) => IS_WEB && s.cloudTasksClosed) && cloud;
-  const canSend = !((planNeeded || closed) && !started) && !recoveryBlocked && (!cloud || imageInput === true || images.length === 0) && (!!draft.trim() || images.length > 0);
+  // The task says so before any message is refused; the text stays, and "Start a new task" takes it along.
+  const ended = useStore((s) => IS_WEB && (s.views[sessionId]?.ended ?? false)) && cloud;
+  const canSend = !ended && !planNeeded && !(closed && !started) && !recoveryBlocked && (!cloud || imageInput === true || images.length === 0) && (!!draft.trim() || images.length > 0);
   const send = () => {
     const text = draft.trim();
     if (!canSend) return;
@@ -816,7 +823,7 @@ function Composer({ sessionId, workspaceId }: { sessionId: string; workspaceId: 
           } else if (e.metaKey && e.shiftKey && e.key.toLowerCase() === "e") {
             e.preventDefault();
             toggleFast(sessionId, config);
-          } else if (e.key === "Tab" && e.shiftKey) {
+          } else if (e.key === "Tab" && e.shiftKey && (root || planOffered)) {
             e.preventDefault();
             if (!root) void actions.togglePlan(sessionId);
           } else if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
@@ -827,14 +834,17 @@ function Composer({ sessionId, workspaceId }: { sessionId: string; workspaceId: 
           }
         }}
         rows={1}
-        placeholder={running ? "Queue a follow-up… (Esc to stop)" : root ? "Ask about your chats, or say what to start" : `Ask the agent to do something · @ to mention a file${commands.length ? " · / for commands" : ""}`}
+        placeholder={ended ? "This task has ended. Start a new task to go on." : running ? "Queue a follow-up… (Esc to stop)" : root ? "Ask about your chats, or say what to start" : `Ask the agent to do something · @ to mention a file${commands.length ? " · / for commands" : ""}`}
         className="selectable block max-h-72 w-full resize-none bg-transparent px-3.5 pt-3 pb-1 text-[13.5px] leading-relaxed outline-none placeholder:text-faint"
       />
       <div className="flex flex-wrap items-center gap-1 px-2 pb-2 whitespace-nowrap">
-        {!root && <button
+        {!root && !planOffered && mode && <span title={mode.title} className="flex shrink-0 items-center gap-1 px-1.5 py-1 text-xs font-medium text-muted"><ChevronsRight size={12} />{mode.label}</span>}
+        {!root && planOffered && <button
           onClick={() => actions.togglePlan(sessionId)}
           title={
-            plan
+            mode
+              ? mode.title
+              : plan
               ? "Plan: the agent plans first and asks before making changes. Shift+Tab to switch."
               : "Auto: the agent edits files and runs commands without asking. Shift+Tab to switch."
           }
@@ -844,10 +854,10 @@ function Composer({ sessionId, workspaceId }: { sessionId: string; workspaceId: 
           )}
         >
           {plan ? <ListChecks size={12} /> : <ChevronsRight size={12} />}
-          {plan ? "Plan" : "Auto"}
+          {mode ? mode.label : plan ? "Plan" : "Auto"}
           <kbd className="ml-0.5 font-sans font-normal text-faint">⇧⇥</kbd>
         </button>}
-        {!root && <span className="mx-0.5 h-3.5 w-px bg-border" />}
+        {!root && (planOffered || mode) && <span className="mx-0.5 h-3.5 w-px bg-border" />}
         {/* In Suneiro Cloud the service picks Root's model, and it reads no images. */}
         {!(root && IS_WEB) && <ModelPicker sessionId={sessionId} workspaceId={workspaceId} agentId={agentId} config={config} />}
         {!root && visibleConfig.map((c) => (
@@ -869,7 +879,7 @@ function Composer({ sessionId, workspaceId }: { sessionId: string; workspaceId: 
           <button
             onClick={send}
             disabled={!canSend}
-            title={started ? "Send (Enter)" : planNeeded ? "Starting a Cloud task needs an active plan" : closed ? TASKS_CLOSED : "Send (Enter)"}
+            title={ended ? "This task has ended. Start a new task to go on" : planNeeded ? (started ? "New messages need an active Cloud plan" : "Starting a Cloud task needs an active plan") : closed && !started ? TASKS_CLOSED : "Send (Enter)"}
             className="rounded-md bg-accent p-1.5 text-accent-fg disabled:opacity-40"
           >
             <ArrowUp size={14} />
