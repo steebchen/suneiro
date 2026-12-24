@@ -2,7 +2,7 @@ import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useStat
 import { useVirtualizer } from "@tanstack/react-virtual";
 import clsx from "clsx";
 import { ArrowDown, ArrowUp, Brain, Check, ChevronDown, ChevronRight, ChevronUp, ChevronsRight, Circle, CircleCheck, CircleDot, Clock, Copy, CornerDownLeft, History, Image as ImageIcon, ListChecks, Paperclip, RotateCw, Search, Pencil, ShieldQuestion, Square, X, Zap } from "lucide-react";
-import { actions, formatCost, formatTokens, totals, readOnlyReason, useStore, type PendingQuestion, type Permission, type Queued, type SlashCommand, toast } from "../lib/store";
+import { actions, formatCost, formatTokens, isCloudSession, totals, readOnlyReason, useStore, type PendingQuestion, type Permission, type Queued, type SlashCommand, toast } from "../lib/store";
 import { ImageThumb } from "./ImageThumb";
 import { useShallow } from "zustand/react/shallow";
 import { QuestionCard } from "./QuestionCard";
@@ -21,6 +21,8 @@ import { CloudRecoveryNotice } from "./CloudRecoveryNotice";
 import { recoveryBlocksSend } from "../lib/cloudRecovery";
 import { AgentError } from "./AgentError";
 import { HistoryNotice, ReadOnlyNotice, SentDraftNote } from "./CloudChatNotices";
+import { CommandPermission } from "./CommandPermission";
+import { commandPermission } from "../lib/permission";
 import { CloudTaskFailure } from "./CloudTaskFailure";
 import { CloudAccessPendingNotice, PlanLimitNotice, PlanRequiredNotice } from "./Paywall";
 import { PlanGate } from "./WebBilling";
@@ -37,6 +39,13 @@ export function Chat({ sessionId, workspaceId }: { sessionId: string; workspaceI
   const permissions = useStore((s) => s.views[sessionId]?.permissions) ?? EMPTY_PERMS;
   const questions = useStore((s) => s.views[sessionId]?.questions) ?? EMPTY_QUESTIONS;
   const readOnly = useStore((s) => readOnlyReason(s, workspaceId));
+  const outgoing = useStore((s) => s.views[sessionId]?.outgoing ?? null);
+  const connected = useStore((s) => s.views[sessionId]?.cloudConnection?.connected !== false);
+  const cloud = useStore(() => isCloudSession(sessionId));
+  // The first message of a Cloud task waits for its workspace, until the agent shows up or something went wrong.
+  const waiting = cloud && connected && (state === "connecting" ? items.length > 0 || !!outgoing?.accepted : state !== "running" && state !== "error" && !!outgoing?.accepted);
+  const starting = waiting && permissions.length === 0 && questions.length === 0 && items.every((it) => it.kind === "user");
+  const asks = permissions.map((p) => <PermissionPrompt key={p.requestId} sessionId={sessionId} permission={p} />);
   const scrollRef = useRef<HTMLDivElement>(null);
   const stick = useRef(true);
   const [atBottom, setAtBottom] = useState(true);
@@ -53,7 +62,7 @@ export function Chat({ sessionId, workspaceId }: { sessionId: string; workspaceI
   useLayoutEffect(() => {
     const el = scrollRef.current;
     if (el && stick.current) el.scrollTop = el.scrollHeight;
-  }, [items, virtualizer.getTotalSize(), permissions.length, questions.length]);
+  }, [items, virtualizer.getTotalSize(), permissions.length, questions.length, outgoing, starting]);
 
   const onScroll = () => {
     const el = scrollRef.current;
@@ -136,7 +145,8 @@ export function Chat({ sessionId, workspaceId }: { sessionId: string; workspaceI
           </button>
         </div>
       )}
-      {!atBottom && items.length > 0 && (
+      {/* It would cover a part of the question. */}
+      {!atBottom && items.length > 0 && !(cloud && permissions.length > 0) && (
         <button
           onClick={jumpToLatest}
           className="absolute bottom-40 left-1/2 z-20 flex -translate-x-1/2 items-center gap-1 rounded-full border border-border bg-elevated px-3 py-1 text-xs text-muted shadow-md hover:text-fg"
@@ -151,7 +161,7 @@ export function Chat({ sessionId, workspaceId }: { sessionId: string; workspaceI
           if (search) requestAnimationFrame(highlight);
         }}
         className="min-h-0 flex-1 overflow-x-hidden overflow-y-auto">
-        {loaded && items.length === 0 && (sessionId === ROOT_ID ? <RootEmpty /> : <EmptyChat state={state} />)}
+        {loaded && items.length === 0 && !outgoing && (sessionId === ROOT_ID ? <RootEmpty /> : <EmptyChat state={state} />)}
         {IS_WEB && !loaded && items.length === 0 && <HistoryNotice sessionId={sessionId} />}
         <div className="relative mx-auto w-full max-w-3xl" style={{ height: virtualizer.getTotalSize() }}>
           {virtualizer.getVirtualItems().map((row) => (
@@ -166,6 +176,19 @@ export function Chat({ sessionId, workspaceId }: { sessionId: string; workspaceI
             </div>
           ))}
         </div>
+        {outgoing && (
+          <div className="mx-auto w-full max-w-3xl px-5">
+            <div className="flex justify-end pt-5 pb-1">
+              <UserMessage text={outgoing.text} images={outgoing.images} />
+            </div>
+          </div>
+        )}
+        {(starting || (outgoing && !outgoing.accepted)) && (
+          <div role="status" className="mx-auto flex w-full max-w-3xl items-center gap-2 px-5 pt-2 pb-4 text-xs text-muted">
+            <span className="pulse h-1.5 w-1.5 shrink-0 rounded-full bg-accent" />
+            {starting ? "Starting the cloud workspace. This usually takes about a minute." : "Sending…"}
+          </div>
+        )}
         <CloudConnectionNotice sessionId={sessionId} />
         <CloudRecoveryNotice sessionId={sessionId} workspaceId={workspaceId} />
         {state === "error" && <RetryBar sessionId={sessionId} items={items} />}
@@ -182,9 +205,12 @@ export function Chat({ sessionId, workspaceId }: { sessionId: string; workspaceI
           ) : (
             <QuestionCard key={questions[0].requestId} sessionId={sessionId} question={questions[0]} />
           ))}
-        {permissions.map((p) => (
-          <PermissionPrompt key={p.requestId} sessionId={sessionId} permission={p} />
-        ))}
+        {cloud ? (
+          // Several at once must not push the text box off a small screen.
+          <div className={permissions.length > 1 ? "max-h-[60dvh] overflow-y-auto" : undefined}>{asks}</div>
+        ) : (
+          asks
+        )}
         {questions.length === 0 && permissions.length === 0 && <DelegationPanel key={sessionId} sessionId={sessionId} />}
         <Composer sessionId={sessionId} workspaceId={workspaceId} />
       </div>}
@@ -242,6 +268,21 @@ function EmptyChat({ state }: { state: string }) {
   );
 }
 
+function UserMessage({ text, images }: { text: string; images?: string[] }) {
+  return (
+    <div className="flex max-w-[85%] flex-col items-end gap-1.5">
+      {!!images?.length && (
+        <div className="flex flex-wrap justify-end gap-1.5">
+          {images.map((p) => (
+            <ImageThumb key={p} path={p} size={96} />
+          ))}
+        </div>
+      )}
+      {text && <div className="selectable rounded-xl bg-hover px-3.5 py-2 text-[13.5px] leading-relaxed whitespace-pre-wrap">{text}</div>}
+    </div>
+  );
+}
+
 const Row = memo(function Row({ item, sessionId }: { item: Item; sessionId: string }) {
   switch (item.kind) {
     case "user": {
@@ -252,18 +293,7 @@ const Row = memo(function Row({ item, sessionId }: { item: Item; sessionId: stri
       return (
         <div className="group flex items-start justify-end gap-1.5 pt-5 pb-1">
           {item.checkpoint && <RestoreButton sessionId={sessionId} commit={item.checkpoint} />}
-          <div className="flex max-w-[85%] flex-col items-end gap-1.5">
-            {item.images && (
-              <div className="flex flex-wrap justify-end gap-1.5">
-                {item.images.map((p) => (
-                  <ImageThumb key={p} path={p} size={96} />
-                ))}
-              </div>
-            )}
-            {item.text && (
-              <div className="selectable rounded-xl bg-hover px-3.5 py-2 text-[13.5px] leading-relaxed whitespace-pre-wrap">{item.text}</div>
-            )}
-          </div>
+          <UserMessage text={item.text} images={item.images} />
         </div>
       );
     }
@@ -553,6 +583,22 @@ function planText(toolCall: any): string | null {
 }
 
 function PermissionPrompt({ sessionId, permission }: { sessionId: string; permission: Permission }) {
+  const cloud = useStore(() => isCloudSession(sessionId));
+  const command = useMemo(() => (cloud ? commandPermission(permission.toolCall) : null), [cloud, permission.toolCall]);
+  const answers = permission.options.map((o) => (
+    <button
+      key={o.optionId}
+      type="button"
+      onClick={() => actions.respondPermission(sessionId, permission.requestId, o.optionId)}
+      className={clsx(
+        "rounded-md px-2.5 py-1 text-xs font-medium",
+        o.kind.startsWith("allow") ? "bg-accent text-accent-fg" : "border border-border hover:bg-hover",
+      )}
+    >
+      {o.name}
+    </button>
+  ));
+  if (command) return <CommandPermission request={command}>{answers}</CommandPermission>;
   const title = permission.toolCall?.title ?? "The agent wants to run a tool";
   const plan = planText(permission.toolCall);
   return (
@@ -566,20 +612,7 @@ function PermissionPrompt({ sessionId, permission }: { sessionId: string; permis
           <Markdown text={plan} />
         </div>
       )}
-      <div className="flex flex-wrap gap-1.5">
-        {permission.options.map((o) => (
-          <button
-            key={o.optionId}
-            onClick={() => actions.respondPermission(sessionId, permission.requestId, o.optionId)}
-            className={clsx(
-              "rounded-md px-2.5 py-1 text-xs font-medium",
-              o.kind.startsWith("allow") ? "bg-accent text-accent-fg" : "border border-border hover:bg-hover",
-            )}
-          >
-            {o.name}
-          </button>
-        ))}
-      </div>
+      <div className="flex flex-wrap gap-1.5">{answers}</div>
     </div>
   );
 }
@@ -742,7 +775,7 @@ function Composer({ sessionId, workspaceId }: { sessionId: string; workspaceId: 
   return (
     <>
     {IS_WEB && <SentDraftNote sessionId={sessionId} />}
-    {IS_WEB && cloud && <PlanGate where={started ? "task" : "draft"} className="mb-2" />}
+    {IS_WEB && cloud && <PlanGate where={ended ? "ended" : started ? "task" : "draft"} className="mb-2" />}
     <div
       onDragOver={(e) => { if (cloud && imageInput !== true && e.dataTransfer.types.includes("Files")) e.preventDefault(); }}
       onDrop={(e) => { if (cloud && imageInput !== true && e.dataTransfer.files.length) { e.preventDefault(); toast(CLOUD_IMAGE_REASON, "info"); } }}
@@ -834,7 +867,7 @@ function Composer({ sessionId, workspaceId }: { sessionId: string; workspaceId: 
           }
         }}
         rows={1}
-        placeholder={ended ? "This task has ended. Start a new task to go on." : running ? "Queue a follow-up… (Esc to stop)" : root ? "Ask about your chats, or say what to start" : `Ask the agent to do something · @ to mention a file${commands.length ? " · / for commands" : ""}`}
+        placeholder={ended ? `This task has ended.${planNeeded ? "" : " Start a new task to go on."}` : running ? "Queue a follow-up… (Esc to stop)" : root ? "Ask about your chats, or say what to start" : `Ask the agent to do something · @ to mention a file${commands.length ? " · / for commands" : ""}`}
         className="selectable block max-h-72 w-full resize-none bg-transparent px-3.5 pt-3 pb-1 text-[13.5px] leading-relaxed outline-none placeholder:text-faint"
       />
       <div className="flex flex-wrap items-center gap-1 px-2 pb-2 whitespace-nowrap">
@@ -879,7 +912,7 @@ function Composer({ sessionId, workspaceId }: { sessionId: string; workspaceId: 
           <button
             onClick={send}
             disabled={!canSend}
-            title={ended ? "This task has ended. Start a new task to go on" : planNeeded ? (started ? "New messages need an active Cloud plan" : "Starting a Cloud task needs an active plan") : closed && !started ? TASKS_CLOSED : "Send (Enter)"}
+            title={ended ? `This task has ended${planNeeded ? "" : ". Start a new task to go on"}` : planNeeded ? (started ? "New messages need an active Cloud plan" : "Starting a Cloud task needs an active plan") : closed && !started ? TASKS_CLOSED : "Send (Enter)"}
             className="rounded-md bg-accent p-1.5 text-accent-fg disabled:opacity-40"
           >
             <ArrowUp size={14} />

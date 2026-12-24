@@ -10,7 +10,7 @@ import { isCloudWorkspace, cloudCatalogs, mergeCloudHistory, cloudFeatures, CLOU
 import { noRepositoryPolicy, repositoryPolicy, RepositoryPolicy } from "./repositoryConsent";
 import { acknowledgeRecoverySend, foldRecoveryMetadata, parseRecoveryMetadata, parseRecoveryPreview, recoveryBlocksSend, recoveryIdentityMatches, recoveryPausesQueue, recoveryResourcesMatch, RecoveryConfirmation, RecoveryIdentity, RecoveryMetadata } from "./cloudRecovery";
 import { IS_WEB, platform } from "./platform";
-import { CLOUD_FULL, isAccountLimit, isCloudFull, isPlanLimitReached, isPlanRequired, planLimitReason, usePlanStore } from "./plans";
+import { CLOUD_FULL, isAccountLimit, isCloudFull, isPlanLimitReached, isPlanRequired, planKnown, planLimitReason, usePlanStore } from "./plans";
 import { type Retention, chatRetention } from "./retention";
 import { useRepoAccess } from "./taskLocation";
 import { ROOT_ID } from "./root";
@@ -24,7 +24,7 @@ let cloudCatalogGeneration = 0;
 let cloudFailures = 0;
 let cloudRetry: ReturnType<typeof setTimeout> | undefined;
 
-function isCloudSession(sessionId: string) {
+export function isCloudSession(sessionId: string) {
   const s = useStore.getState();
   return isCloudWorkspace(s.workspaces.find((w) => s.sessions[w.id]?.some((session) => session.id === sessionId)));
 }
@@ -91,6 +91,8 @@ export type SessionView = {
   error: string | null;
   /** web: the cloud task takes no more messages; the way on is a new task */
   ended: boolean;
+  /** turns that ended while the app was looking */
+  turnEnds: number;
   config: ConfigOption[];
   capabilities: SessionCapabilities | null;
   cloudConnection: { connected: boolean; error: string | null; taskId?: string } | null;
@@ -104,6 +106,8 @@ export type SessionView = {
   loaded: boolean;
   /** web: why the history isn't there: the cloud can't read it right now (tried again by itself), or reading it failed */
   historyError: "unavailable" | "failed" | null;
+  /** Cloud: the message that was just sent, shown until its event is here */
+  outgoing: { text: string; images: string[]; /** items in the chat before it */ after: number; /** the cloud took it */ accepted?: boolean } | null;
   /** finished a turn while not being looked at */
   unread: boolean;
   /** plan mode (agent asks before acting); otherwise everything is auto-accepted */
@@ -121,6 +125,7 @@ const newView = (loaded: boolean): SessionView => ({
   state: "disconnected",
   error: null,
   ended: false,
+  turnEnds: 0,
   config: [],
   capabilities: null,
   cloudConnection: null,
@@ -132,6 +137,7 @@ const newView = (loaded: boolean): SessionView => ({
   questions: [],
   loaded,
   historyError: null,
+  outgoing: null,
   unread: false,
   plan: false,
   queued: [],
@@ -568,6 +574,11 @@ function handleEvents(events: CoreEvent[]) {
     // Transcript events, including the ones handled above that also render.
     v.transcript = applyEvents(v.transcript, list);
     const finished = list.find((e) => e.type === "turnEnd");
+    if (finished) v.turnEnds++;
+    // Any other message may be one from before; an answer or an end means that this one has arrived.
+    if (v.outgoing && list.some((e) => (e.type === "userMessage" && (e.text === v.outgoing!.text || v.outgoing!.accepted)) || (v.outgoing!.accepted && (e.type === "sessionUpdate" || e.type === "turnEnd" || (e.type === "sessionState" && (e.state === "error" || e.ended)))))) v.outgoing = null;
+    // The plan can end with the turn, or be why the task did.
+    if (IS_WEB && v.loaded && (finished || (v.ended && !views[sessionId]?.ended)) && isCloudSession(sessionId)) planReadSoon();
     const asks = list.find((e) => e.type === "question" || e.type === "permissionRequest");
     if ((finished || asks) && !isVisible(sessionId)) {
       if (finished) v.unread = true;
@@ -594,6 +605,17 @@ function handleEvents(events: CoreEvent[]) {
     for (const id of Object.keys(changesTick)) if (changesTick[id] !== s.changesTick[id]) scheduleDiffStats(id);
   }
   for (const a of attention) notifyAttention(a);
+}
+
+/** Web: a read that nobody asked for. */
+const readPlanAgain = () => void (planKnown(usePlanStore.getState()) && actions.readPlan());
+let planReading: ReturnType<typeof setTimeout> | undefined;
+/** Web: one read for all that ends at the same time. */
+function planReadSoon() {
+  planReading ??= setTimeout(() => {
+    planReading = undefined;
+    if (get().cloudAccount?.connected) readPlanAgain();
+  }, 0);
 }
 
 /** `record` without `keys`. */
@@ -691,7 +713,7 @@ export const actions = {
   /** Web, signing out: nothing the user wrote and didn't send stays, and a send that fails after this puts nothing back. */
   eraseUnsent() {
     erased++;
-    const views = Object.fromEntries(Object.entries(get().views).map(([id, v]) => [id, v.queued.length ? { ...v, queued: [] } : v]));
+    const views = Object.fromEntries(Object.entries(get().views).map(([id, v]) => [id, v.queued.length || v.outgoing ? { ...v, queued: [], outgoing: null } : v]));
     set({ views, drafts: {}, sentDrafts: {}, attachments: {}, newTaskDraft: null, newTaskRepo: null });
   },
 
@@ -1020,7 +1042,7 @@ export const actions = {
     if (repositoryLost(get(), repoId)) { toast(NO_REPOSITORY_START, "info"); return; }
     // The web app only runs cloud tasks, so there is no location to choose. A private
     // repository asks for its start commit (the browser cannot read private branches).
-    if (IS_WEB && get().repos.find((r) => r.id === repoId)?.visibility === "private") { set({ newTaskRepo: repoId }); return; }
+    if (IS_WEB && get().repos.find((r) => r.id === repoId)?.visibility === "private") { set({ newTaskRepo: repoId }); readPlanAgain(); return; }
     if (!location && IS_WEB) location = "cloud";
     if (!location) { set({ newTaskRepo: repoId }); return; }
     const ws = await guard(location === "cloud" ? api.createCloudWorkspace(repoId) : api.createWorkspace(repoId));
@@ -1083,6 +1105,7 @@ export const actions = {
       if (list[0]) markSent(list[0].id, sent);
       if (list[0] && draft) actions.setDraft(list[0].id, draft);
       if (list[0]) { actions.selectSession(ws.id, list[0].id); void actions.reconnectCloud(list[0].id); }
+      if (IS_WEB) readPlanAgain();
       return;
     }
     await actions.newChat(ws.id);
@@ -1309,7 +1332,9 @@ export const actions = {
       const highwater = merged.reduce((max, event) => Math.max(max, event.cloudSeq ?? -1), cloudHighwater.get(sessionId) ?? -1);
       if (highwater >= 0) cloudHighwater.set(sessionId, highwater);
       historyLive.delete(sessionId);
-      set({ views: { ...get().views, [sessionId]: { ...v, transcript, loaded: true, historyError: null } } });
+      const last = [...transcript.items].reverse().find((it) => it.kind === "user");
+      const arrived = v.outgoing && last?.kind === "user" && last.text === v.outgoing.text;
+      set({ views: { ...get().views, [sessionId]: { ...v, transcript, loaded: true, historyError: null, ...(arrived ? { outgoing: null } : {}) } } });
       if (retried) void actions.reconnectCloud(sessionId);
     })();
     historyLoads.set(sessionId, load);
@@ -1444,11 +1469,14 @@ export const actions = {
       if (!sessionImagesAllowed(sessionId) && images.length) throw new Error(CLOUD_IMAGE_REASON);
       if (get().views[sessionId]?.cloudConnection?.connected === false) throw new Error("Reconnect the cloud task before sending a message.");
       if (recoveryHeld && before) set({ views: { ...get().views, [sessionId]: { ...get().views[sessionId], ...acknowledgeRecoverySend(before) } } });
+      setOutgoing(sessionId, { text, images, after: before?.transcript?.items.length ?? 0 });
       await api.sendPrompt(sessionId, text, images);
       const chat = chatNow(sessionId);
+      accepted(sessionId, chat);
       if (get().sentDrafts[chat]?.state === "sending") markSent(chat, undefined);
     } catch (e) {
       if (erased !== then) return;
+      setOutgoing(sessionId, null);
       sessionId = chatNow(sessionId);
       const current = get().views[sessionId];
       if (recoveryHeld && current) set({ views: { ...get().views, [sessionId]: { ...current, cloudRecoveryHold: true } } });
@@ -1649,6 +1677,19 @@ onSent((sessionId, confirmed) => {
 /** Web: drafts whose task turned out to have its chat in the list already, and that chat. */
 const movedTo = new Map<string, string>();
 const chatNow = (sessionId: string) => movedTo.get(sessionId) ?? sessionId;
+
+/** Cloud: shows a message while it is on its way. Local chats have it at once. */
+function setOutgoing(sessionId: string, outgoing: SessionView["outgoing"]) {
+  const view = get().views[sessionId];
+  if (view && view.outgoing !== outgoing && isCloudSession(sessionId)) set({ views: { ...get().views, [sessionId]: { ...view, outgoing } } });
+}
+/** The cloud took the message. Its event can still be on its way, unless the message went to another chat. */
+function accepted(sessionId: string, chat: string) {
+  const { outgoing, transcript } = get().views[sessionId] ?? {};
+  if (!outgoing) return;
+  const here = chat !== sessionId || transcript?.items.slice(outgoing.after).some((it) => it.kind === "user");
+  setOutgoing(sessionId, here ? null : { ...outgoing, accepted: true });
+}
 
 // Web: the draft's message had started a task that is in the list already. Its composer goes there, and `onSent` above takes the message out.
 onMoved(({ workspaceId, sessionId }, taskId) => {

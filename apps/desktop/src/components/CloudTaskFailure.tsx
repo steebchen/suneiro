@@ -1,7 +1,8 @@
 import { useState } from "react";
 import { ExternalLink, Loader2, Plus, RotateCw } from "lucide-react";
 import { actions, repositoryLost, unsentText, useStore } from "../lib/store";
-import type { TaskFailure } from "../lib/taskFailure";
+import { usePlanStore } from "../lib/plans";
+import { type TaskFailure, withoutWayOn } from "../lib/taskFailure";
 import { DISCORD_URL } from "../lib/web/support";
 import { CopySupportDetails } from "./WebSupport";
 
@@ -22,12 +23,14 @@ export function CloudTaskFailure({ sessionId, failure }: { sessionId: string; fa
       setBusy(false);
     }
   };
-  const startNew = failure.next === "new-task" && startable;
+  // Without a plan no task starts; the notice above the composer says what is needed.
+  const planNeeded = usePlanStore((s) => s.required);
+  const startNew = failure.next === "new-task" && startable && !planNeeded;
   // Nothing went wrong: the answer is there, and only the next task needs a new one.
   if (failure.finished)
     return (
       <div role="note" className="my-2 flex flex-wrap items-center gap-x-3 gap-y-2 rounded-md border border-border bg-elevated px-3 py-2.5 text-xs">
-        <p className="selectable min-w-0 flex-1 basis-56 leading-relaxed text-muted">{failure.message}</p>
+        <p className="selectable min-w-0 flex-1 basis-56 leading-relaxed text-muted">{planNeeded ? withoutWayOn(failure.message) : failure.message}</p>
         {startNew && (
           <button type="button" disabled={busy} onClick={() => void run(() => actions.startOver(sessionId, false))} title={`Opens a new task on the same repository${unsent ? " with your unsent text in the composer" : ""}. Nothing is sent.`} className={button}>
             {busy ? <Loader2 size={12} className="animate-spin" /> : <Plus size={12} />} Start a new task

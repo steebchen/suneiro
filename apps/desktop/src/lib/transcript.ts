@@ -1,5 +1,6 @@
 import type { CoreEvent } from "./api";
-import type { TaskFailure } from "./taskFailure";
+import { type CommandResult, recordedStep } from "./commandResult";
+import { saysMore, type TaskFailure } from "./taskFailure";
 
 export type ToolContent =
   | { type: "content"; content: { type: string; text?: string } }
@@ -14,6 +15,8 @@ export type ToolCall = {
   content?: ToolContent[];
   locations?: { path: string; line?: number | null }[];
   rawInput?: any;
+  /** Cloud chats only: what the cloud recorded of its result. */
+  recorded?: CommandResult;
 };
 
 export type PlanEntry = { content: string; priority: string; status: "pending" | "in_progress" | "completed" };
@@ -58,7 +61,7 @@ export function applyEvents(t: Transcript, events: CoreEvent[]): Transcript {
       if (it.kind !== "error" || !it.failure) continue;
       if (it.text === failure.message) return;
       // First expired, then its history was deleted: only the latter is still true.
-      if (it.failure.code === "expired" && failure.code === "expired") {
+      if ((it.failure.code === "expired" && failure.code === "expired") || saysMore(it.failure, failure)) {
         items[i] = { ...it, text: failure.message, failure };
         return;
       }
@@ -122,8 +125,9 @@ export function applyEvents(t: Transcript, events: CoreEvent[]): Transcript {
             break;
           }
           case "tool_call": {
-            const { sessionUpdate: _, ...call } = u;
             const idx = toolIndex[u.toolCallId];
+            const { sessionUpdate: _, ...call } = u;
+            if (e.cloudSeq !== undefined) Object.assign(call, recordedStep(u.content, u.rawOutput, idx === undefined ? undefined : (items[idx] as Extract<Item, { kind: "tool" }>).call.recorded));
             if (idx !== undefined) {
               const prev = items[idx] as Extract<Item, { kind: "tool" }>;
               items[idx] = { ...prev, call: { ...prev.call, ...call } as ToolCall };
@@ -142,6 +146,7 @@ export function applyEvents(t: Transcript, events: CoreEvent[]): Transcript {
             for (const k of ["title", "kind", "status", "content", "locations", "rawInput"] as const) {
               if (u[k] !== undefined && u[k] !== null) (patch as any)[k] = u[k];
             }
+            if (e.cloudSeq !== undefined) Object.assign(patch, recordedStep(u.content, u.rawOutput, prev.call.recorded));
             items[idx] = { ...prev, call: { ...prev.call, ...patch } };
             break;
           }

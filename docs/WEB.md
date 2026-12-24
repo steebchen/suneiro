@@ -124,7 +124,9 @@ These are served by Phantom exactly as for the desktop (`cloud/workspace.rs`,
   and unified diff; `changed_files`/`file_diff` answer from that review.
   Commit, discard file, checkpoints and restore use the reviewed revision and
   content hash and an explicit confirmation; nothing is resubmitted after an
-  uncertain acknowledgement.
+  uncertain acknowledgement. An open panel reads the review again when a turn ends (after
+  the open action or comment, and a little later while the cloud answers `workspace_busy`).
+  Once the task has ended it offers no actions and shows what the cloud saved.
 - **File mentions** (`@`): the files from the task's review, plus a recorded
   `list` result, plus live directory listings (`GET /v1/tasks/:id/files`) only
   where the cloud advertises them (`features.files`). Whether such a listing
@@ -316,11 +318,28 @@ store) plus about 1,260 web-only lines (`lib/web/*`, `WebSignIn`,
   still a failed task. A saved diff that the cloud
   doesn't have any more (410 `artifact_expired`) reads "The changes of this task are no
   longer stored."
+- **Time limit**: `execution_allocation_expired` reads "This task reached its time limit". The
+  limit itself is named only when capabilities `limits.maxExecutionSeconds` fits the task's own
+  `createdAt` and `executionExpiresAt` (`timeLimit` in `lib/web/phantomTransport.ts`), because the
+  limit can change after a task began. The desktop keeps its message.
 - **Ended tasks** take no message: Send is off as soon as the task's state, the reason it names
   (`availabilityReason`) or its events say that it can't go on (`hasEnded` in
   `lib/taskFailure.ts`); `idle` alone doesn't mean that it can. The text and the queue stay. A
   message that is refused because the task ended meanwhile comes back, and the chat says so. A
-  failed turn keeps its own reason, whatever happens to its workspace later.
+  failed turn keeps its own reason, whatever happens to its workspace later. Without a plan the
+  chat offers no new task, and says that starting one needs a plan.
+- **Commands** (also in the desktop's Cloud chats, never in local ones): a permission question
+  shows the agent's question and then the command once (`lib/permission.ts`). Codex's
+  "Proposed Amendment" and "Available Decisions" are left out only when they are exactly the
+  command shown and decisions the app knows. An amendment that covers more is shown as "Rule for commands that
+  start with this". A command that is cut on screen says so, and its characters are drawn in the order they run. A step shows its
+  recorded output (`lib/commandResult.ts`: `rawOutput.formatted_output` when there is no
+  `content`), and raw data, named so, only without one. A command that ran and ended by itself with another exit code than 0
+  is not marked as failed. "The start of this output may be missing." appears when `source` is
+  `unified_exec_startup` and it ran for 100 ms or longer: Codex can miss what a command prints first.
+- **The first minute** (also in the desktop's Cloud chats): a sent message is shown until its
+  event arrives (`outgoing` in `lib/store.ts`), and while the task has no sign of the agent yet the chat says that the cloud
+  workspace is starting.
 - **Mode**: the composer says *Plan* when the task plans, *Auto* while the agent reports a mode
   that never asks, and *May ask* while it reports one in which it may (`lib/web/agentMode.ts`).
   Without a reported mode, before the task exists, or in a mode the app doesn't know, it says
@@ -438,8 +457,11 @@ sidebar, Settings → Cloud and the command palette. State and wording live in
   tab that left. The result only decides what the page says and how long it waits:
   up to 60 s after a finished checkout (15 s otherwise) it reads the plan every
   3 s; only an entitled plan from Phantom counts as active. While a finished
-  checkout is unconfirmed, *Subscribe* is not offered again. Focusing the window
-  re-reads the plan too, for one bought elsewhere.
+  checkout is unconfirmed, *Subscribe* is not offered again. The plan is
+  also read again when the page is looked at (at most every 10 s), when a turn or a task ends and
+  when a new task is opened, because it can be bought or end elsewhere. A message never waits for
+  that read, nor for any other of capabilities: until there is a new answer the last good one counts
+  (`knownCaps` in `phantomTransport.ts`, dropped on sign-out), and Phantom decides about the message.
 - **Drafts**: before leaving, the unsent drafts, their text and the open task are
   kept in this tab's sessionStorage (at most an hour, for the same account,
   removed once the plan is active or on sign-out). Images are not kept; the page
@@ -553,6 +575,9 @@ Each deploy is a fast-forward of the Ploy repository's `main` from the new
 - `src/dev/web-cloud-truth.test.mjs`: what the app says is what the cloud reports: finished tasks
   whose workspace ended, expired changes, the mode, sending without a plan, the default branch,
   the model notice, limits, and too many account changes; and the desktop's own mode words.
+- `src/dev/web-task-screen.test.mjs`: the chat while a task runs: the permission question, command
+  steps (with recorded events, `src/dev/fixtures/command-results.json`), the Changes panel after a
+  turn, the time limit, the first minute, a plan that ended, and an ended chat without a plan.
 - `src/dev/web-two-browsers.test.mjs`: one account in two browsers (a process each, over HTTP).
 - `src/dev/web-start.test.mjs`: the whole app when the start is refused or gets no answer (try
   again, sign out, also during a try), and what it says where a task is started: no plan, a plan

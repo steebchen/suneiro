@@ -43,6 +43,20 @@ export function allocationMessage(reason: unknown): string | null {
  */
 export const SOURCE_REVISION_UNAVAILABLE = "Suneiro Cloud could not start this task: its start commit is not in the repository. Nothing was started; start a new task from a branch or another commit.";
 
+const GO_ON = " To go on, start a new task.";
+/** The same without the way on, for someone who can't start a task. */
+export const withoutWayOn = (message: string) => (message.endsWith(GO_ON) ? message.slice(0, -GO_ON.length) : message);
+const TIME_UP = "execution_allocation_expired";
+/** Only that the workspace is gone: the task itself can say why. */
+const RELEASED = "sandbox_released";
+/** The desktop still says `allocationMessage`. `limit` ("30 minutes") only as the cloud reports it. */
+const timeUp = (finished: boolean, limit?: string) =>
+  `This task reached its time limit${limit ? ` of ${limit}` : ""}${finished ? `, and its cloud workspace has ended.${GO_ON}` : " before the agent was done, so it was stopped. Your message was not sent again."}`;
+/** The same end of a task, now known better: which reason it had, or how long the task could run. */
+export const saysMore = (before: TaskFailure, now: TaskFailure) => now.code === TIME_UP && (before.code === TIME_UP || (before.code === RELEASED && now.finished === true));
+/** Names the limit, for a task that reached it. */
+export const withTimeLimit = (failure: TaskFailure, limit: string | undefined): TaskFailure => (failure.code === TIME_UP ? { ...failure, message: timeUp(failure.finished === true, limit) } : failure);
+
 type Known = { message: string; next: TaskFailure["next"]; ends: boolean };
 const over = (message: string): Known => ({ message, next: "new-task", ends: true });
 const notice = (message: string): Known => ({ message, next: null, ends: false });
@@ -51,7 +65,7 @@ const notice = (message: string): Known => ({ message, next: null, ends: false }
 const CAUSES: Record<string, Known> = {
   source_revision_unavailable: over(SOURCE_REVISION_UNAVAILABLE),
   execution_allocation_ending: over(allocationMessage("execution_allocation_ending")!),
-  execution_allocation_expired: over(allocationMessage("execution_allocation_expired")!),
+  execution_allocation_expired: over(timeUp(false)),
   resume_unavailable: over("This task's cloud workspace stopped and can't be resumed."),
   connection_revoked: over("The provider connection this task used was removed, so the task was stopped."),
   private_execution_unavailable: over("Suneiro Cloud can't run this task right now. Nothing was sent again."),
@@ -104,12 +118,12 @@ function named(...values: unknown[]): string | null {
 }
 
 /** What a finished task says once its cloud workspace is gone, whichever way it went. */
-export const FINISHED = "This task is finished, and its cloud workspace has ended. To go on, start a new task.";
+export const FINISHED = `This task is finished, and its cloud workspace has ended.${GO_ON}`;
 /** The user or the account ended the task; the reason is worth reading also after a finished turn. */
 const KEEPS_REASON = new Set(["connection_revoked", "private_execution_unavailable"]);
 /** `failure` of a task whose last turn had ended before. The end of its storage period is another matter: the chat goes too. */
 export const afterFinish = (failure: TaskFailure): TaskFailure =>
-  hasExpired(failure) ? failure : { ...failure, message: KEEPS_REASON.has(failure.code) ? failure.message : FINISHED, finished: true };
+  hasExpired(failure) ? failure : { ...failure, message: KEEPS_REASON.has(failure.code) ? failure.message : failure.code === TIME_UP ? timeUp(true) : FINISHED, finished: true };
 
 /** Turn outcomes after which nothing was left to do: it completed, or the user stopped it. */
 export const endedWell = (outcome: unknown) => outcome === "completed" || outcome === "cancelled";
@@ -139,7 +153,7 @@ export function eventCause(event: FailedEvent, availabilityReason?: unknown, ret
   const status = event.type === "status" ? text(p.status) : "";
   if (status === "idle" || status === "cancelled") {
     // Nothing failed, but the reason says that the task can't go on.
-    const reason = named(p.availabilityReason, p.reason) ?? (p.reason === "sandbox_released" ? p.reason : null);
+    const reason = named(p.availabilityReason, p.reason) ?? (p.reason === RELEASED ? (named(availabilityReason) === TIME_UP ? TIME_UP : RELEASED) : null);
     if (!reason || CAUSES[reason]?.ends === false) return null;
     const at = Date.parse(event.ts);
     return { failure: afterFinish({ taskId: event.taskId, code: reason, at: Number.isFinite(at) ? at : null, message: CAUSES[reason]?.message ?? FINISHED, next: "new-task" }), named: true, ends: true };
@@ -173,8 +187,8 @@ export function snapshotFailure(task: Record<string, any>, known: TaskFailure | 
   const base = { taskId: text(task.id) || known?.taskId || "", at: known?.at ?? (Number.isFinite(at) ? at : null), next: "new-task" as const };
   if (task.status === "expired") return known?.code === "retention_expired" ? known : { ...base, code: "expired", message: expiredMessage(retention, !!task.purgedAt) };
   const reason = named(task.availabilityReason);
-  if (!over) return afterFinish(known ?? { ...base, code: reason ?? errorCode(task.availabilityReason) ?? "interrupted", message: reason ? CAUSES[reason].message : FINISHED });
-  const allocation = allocationMessage(task.availabilityReason);
+  if (!over) return afterFinish((known?.code === RELEASED && reason === TIME_UP ? null : known) ?? { ...base, code: reason ?? errorCode(task.availabilityReason) ?? "interrupted", message: reason ? CAUSES[reason].message : FINISHED });
+  const allocation = allocationMessage(task.availabilityReason) && CAUSES[task.availabilityReason].message;
   // What failed is the turn; that its workspace ended later is not why.
   if (allocation && !(status === "failed" && known)) return { ...base, code: task.availabilityReason, message: allocation };
   return known ?? { ...base, code: status, message: STATUS[status] };

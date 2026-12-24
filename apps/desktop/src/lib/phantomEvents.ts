@@ -4,14 +4,14 @@
  * part of `cloud.rs` (`emit_snapshot`), so the web app renders cloud tasks with
  * the same transcript reducer as the desktop. Keep both in sync, except for why a
  * task stopped: the web attaches a `TaskFailure` (taskFailure.ts) with the cause,
- * the task ID and the next step, where the desktop shows its generic messages. Two more
- * differences: a workspace that ends after a finished turn leaves the chat idle, not in an
+ * the task ID and the next step, where the desktop shows its generic messages (a task that ran out of
+ * time says so, with the limit if the cloud reports it). Two more differences: a workspace that ends after a finished turn leaves the chat idle, not in an
  * error, and Codex's notice about missing model metadata is left out. The web also says when a
  * task takes no more messages (`ended`).
  */
 import type { CoreEvent, Usage } from "./api";
 import type { Retention } from "./retention";
-import { afterFinish, allocationMessage, endedWell, eventCause, hasEnded, hasExpired, settledStatus, snapshotFailure, type TaskFailure } from "./taskFailure";
+import { afterFinish, allocationMessage, endedWell, eventCause, hasEnded, hasExpired, settledStatus, snapshotFailure, type TaskFailure, withTimeLimit } from "./taskFailure";
 export { allocationMessage, SOURCE_REVISION_UNAVAILABLE } from "./taskFailure";
 
 /** Envelope of `GET /v1/tasks/{id}/events` (schema version 1). */
@@ -87,7 +87,7 @@ const isModelNotice = (agent: string | undefined, update: any) =>
   agent === "codex" && update?.sessionUpdate === "agent_message_chunk" && update.content?.type === "text" && typeof update.content.text === "string" && MODEL_METADATA_NOTICE.test(update.content.text);
 
 /** One Phantom event as the core event the transcript reducer understands. */
-export function normalizeEvent(session: string, event: RemoteEvent, ts: number, context: { agent?: string; model?: string | null; workspaceId?: string; repoId?: string; retention?: Retention } = {}): CoreEvent {
+export function normalizeEvent(session: string, event: RemoteEvent, ts: number, context: { agent?: string; model?: string | null; workspaceId?: string; repoId?: string; retention?: Retention; timeLimit?: string; availabilityReason?: unknown } = {}): CoreEvent {
   const p = event.payload ?? {};
   const allocation = allocationMessage(str(p.availabilityReason) ?? str(p.reason));
   const failure = eventCause(event, undefined, context.retention)?.failure;
@@ -140,7 +140,7 @@ export function normalizeEvent(session: string, event: RemoteEvent, ts: number, 
       break;
     case "interrupted":
       if (event.turnId == null && allocation) {
-        value = { type: "sessionState", sessionId: session, state: "error", error: allocation, ...failed };
+        value = { type: "sessionState", sessionId: session, state: "error", error: failure?.message ?? allocation, ...failed };
         break;
       }
       value = { type: "turnEnd", sessionId: session, stopReason: str(p.stopReason) ?? event.type, ts, ...failed };
@@ -255,12 +255,13 @@ export function projectEvent(snapshot: TaskSnapshot, event: RemoteEvent): TaskSn
  * Events derived from a task snapshot (state, capabilities, config, mode and
  * open questions), as the core emits after every sync. `previous` resolves
  * questions that are no longer pending; `known` is the cause the task's events named and
- * `retention` how long the cloud keeps chats.
+ * `retention` how long the cloud keeps chats; `timeLimit` how long the task could run, if the cloud says so.
  */
-export function snapshotEvents(session: string, snapshot: TaskSnapshot, previous: TaskSnapshot | null, features: Record<string, unknown>, known: TaskFailure | null = null, retention?: Retention): CoreEvent[] {
+export function snapshotEvents(session: string, snapshot: TaskSnapshot, previous: TaskSnapshot | null, features: Record<string, unknown>, known: TaskFailure | null = null, retention?: Retention, timeLimit?: string): CoreEvent[] {
   const task = snapshot.task ?? {};
   const status = str(task.status) ?? "interrupted";
-  const failure = snapshotFailure({ ...task, status }, known, retention);
+  const cause = snapshotFailure({ ...task, status }, known, retention);
+  const failure = cause && withTimeLimit(cause, timeLimit);
   const finished = failure?.finished === true;
   const out: CoreEvent[] = [
     {
@@ -350,14 +351,16 @@ export class EventLog {
       this.causeNamed = false;
       this.finished = false;
     } else if (event.turnId && ["turn_completed", "turn_failed", "cancelled", "interrupted"].includes(event.type)) this.finished = endedWell(event.type.replace("turn_", ""));
-    const cause = eventCause(event, this.snapshot.task?.availabilityReason, this.context()?.retention);
+    // The task's own reason, read apart from its events, is only about its end.
+    const reason = this.snapshot.task?.availabilityReason ?? (event.payload?.reason === "sandbox_released" ? this.context()?.availabilityReason : undefined);
+    const cause = eventCause(event, reason, this.context()?.retention);
     if (!cause || (normalized.type !== "sessionState" && normalized.type !== "turnEnd")) return;
     const expired = hasExpired(cause.failure);
     if (cause.ends && (!this.failure || (cause.named && !this.causeNamed) || (expired && this.failure.code !== "retention_expired"))) {
       this.failure = this.finished ? afterFinish(cause.failure) : cause.failure;
       this.causeNamed = cause.named || expired;
     }
-    normalized.failure = cause.ends ? this.failure! : cause.failure;
+    normalized.failure = withTimeLimit(cause.ends ? this.failure! : cause.failure, this.context()?.timeLimit);
     if (normalized.type !== "sessionState") return;
     const calm = normalized.failure.finished === true;
     normalized.error = calm ? null : normalized.failure.message;

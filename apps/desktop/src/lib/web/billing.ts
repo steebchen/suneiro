@@ -1,7 +1,7 @@
 import { create } from "zustand";
 import { api } from "../api";
 import { onForgetChat, onMoved, onSent } from "../forgetChat";
-import { type CurrentPlan, type PlanId, usePlanStore } from "../plans";
+import { type CurrentPlan, type PlanId, planKnown, usePlanStore } from "../plans";
 import { type Retention, withChatsKept } from "../retention";
 import { ROOT_ID } from "../root";
 import { afterConfirmed, NEW_TASK, storable, type StoredSentDraft, withQueued } from "../sentDraft";
@@ -38,8 +38,7 @@ type Leave = {
 const RESULT_KEY = "suneiro.web.billingResult";
 /** As long as the transport keeps the drafts themselves. */
 const LEAVE_TTL_MS = 3_600_000;
-const FOCUS_READ_MS = 10_000;
-export const timing = { pollMs: 3_000, successMs: 60_000, settleMs: 15_000 };
+export const timing = { pollMs: 3_000, successMs: 60_000, settleMs: 15_000, /** between two reads because the user came back */ focusMs: 10_000 };
 /** Replaced in tests. */
 export const browser = { assign: (url: string) => location.assign(url) };
 
@@ -327,12 +326,13 @@ function watch() {
     if (leaving === "account") useBilling.setState({ leaving: null });
     else void waitForPlan(leaving === "portal" ? "portal" : "maybe", read()?.before);
   });
-  // A plan bought in another tab or on another device.
-  window.addEventListener("focus", () => {
-    const s = useStore.getState();
-    if (!s.cloudAccount?.connected || useBilling.getState().wait || Date.now() - lastRead < FOCUS_READ_MS) return;
-    if (s.page !== "billing" && !usePlanStore.getState().required) return;
+  // A plan bought or ended in another tab, on another device or with its last paid day.
+  const back = () => {
+    if (document.hidden || !useStore.getState().cloudAccount?.connected || useBilling.getState().wait || Date.now() - lastRead < timing.focusMs) return;
+    if (useStore.getState().page !== "billing" && !planKnown(usePlanStore.getState())) return;
     lastRead = Date.now();
     void actions.readPlan();
-  });
+  };
+  window.addEventListener("focus", back);
+  document.addEventListener("visibilitychange", back);
 }

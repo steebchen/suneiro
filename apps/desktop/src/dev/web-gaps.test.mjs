@@ -297,7 +297,7 @@ test("launch errors: the cloud's own messages, never a guess; a missing start co
     assert.deepEqual(await run("uncertain-then-runs", PRIVATE_REPO.id, "b".repeat(40)), [UNCONFIRMED]);
     assert.deepEqual(await run("runs-then-stops", PRIVATE_REPO.id, "c".repeat(40)), [], "its turn was finished, so the stop is no error");
     const expired = await run("allocation-expired", PRIVATE_REPO.id, "d".repeat(40));
-    assert.ok(expired.length > 0 && expired.every((e) => /allocation has expired/.test(e)), "a cause the cloud names is shown as such");
+    assert.ok(expired.length > 0 && expired.every((e) => /reached its time limit/.test(e)), "a cause the cloud names is shown as such");
   } finally {
     env.t.close();
   }

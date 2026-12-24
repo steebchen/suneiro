@@ -396,6 +396,9 @@ export const usePlanStore = create<PlanState>((set, get) => ({
 export const planUnread = ({ current, load }: Pick<PlanState, "current" | "load">) =>
   current?.status === "unknown" || (load === "failed" && !current?.entitled);
 
+/** There is a plan to read again: a cloud that reports none has none that could end. */
+export const planKnown = ({ current, required, load }: Pick<PlanState, "current" | "required" | "load">) => current !== null || required || load === "failed";
+
 /**
  * Whether fresh capabilities still show the limit behind a plan_limit_reached
  * `reason` (the core's text, see `plan_limit_message` in crates/core/src/cloud/http.rs).
