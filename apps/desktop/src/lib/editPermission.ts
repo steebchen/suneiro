@@ -9,7 +9,8 @@ export type FileChange = {
   path: string;
   /** Where the file goes with this change. */
   to: string | null;
-  kind: "new" | "edit" | "delete" | "unknown";
+  /** "whole": all of its content is written. Whether the file exists already isn't known. */
+  kind: "whole" | "edit" | "delete" | "unknown";
   /** Null: the request doesn't say what will be written. */
   lines: DiffLine[] | null;
 };
@@ -55,7 +56,7 @@ function patch(diff: string): DiffLine[] {
 /** One entry of Codex's own list of changes. */
 function listed(path: string, change: any): FileChange {
   const to = str(change?.move_path) || null;
-  if (change?.type === "add" && typeof change.content === "string") return { path, to, kind: "new", lines: whole(change.content, "add") };
+  if (change?.type === "add" && typeof change.content === "string") return { path, to, kind: "whole", lines: whole(change.content, "add") };
   if (change?.type === "delete") return { path, to, kind: "delete", lines: whole(str(change.content), "del") };
   if (change?.type === "update" && typeof change.unified_diff === "string") return { path, to, kind: "edit", lines: change.unified_diff || to ? patch(change.unified_diff) : null };
   return { path, to, kind: "unknown", lines: (JSON.stringify(change, null, 2) ?? "").split("\n").map((text) => ({ type: "gap", text })) };
@@ -65,14 +66,14 @@ function listed(path: string, change: any): FileChange {
 function compared({ path, oldText, newText }: Fields): FileChange {
   const file = { path: str(path), to: null };
   if (typeof newText !== "string") return { ...file, kind: "unknown", lines: null };
-  if (typeof oldText !== "string") return { ...file, kind: "new", lines: whole(newText, "add") };
+  if (typeof oldText !== "string") return { ...file, kind: "whole", lines: whole(newText, "add") };
   const both = oldText.endsWith("\n") && newText.endsWith("\n");
   return { ...file, kind: "edit", lines: both ? lineDiff(oldText.slice(0, -1), newText.slice(0, -1)) : lineDiff(oldText, newText) };
 }
 
 function asks(files: FileChange[]): string {
   if (files.length !== 1) return `May the agent change these ${files.length} files?`;
-  return { new: "May the agent create this file?", delete: "May the agent delete this file?", edit: "May the agent change this file?", unknown: "May the agent change this file?" }[files[0].kind];
+  return { whole: "May the agent write this file?", delete: "May the agent delete this file?", edit: "May the agent change this file?", unknown: "May the agent change this file?" }[files[0].kind];
 }
 
 /** Null for a request that isn't about files. */
@@ -86,7 +87,10 @@ export function editPermission(toolCall: any): EditPermission | null {
   if (!about && !diffs.length) return null;
   if (input.command !== undefined && !(about && (diffs.length || paths.length))) return null;
 
-  let files = [...paths.map((path) => listed(path, changes[path])), ...diffs.filter((d) => !paths.includes(d.path)).map(compared)];
+  let files = paths.map((path) => listed(path, changes[path]));
+  // The adapter names a moved file by its new path.
+  const named = files.flatMap((f) => [f.path, f.to]);
+  files.push(...diffs.filter((d) => !named.includes(d.path)).map(compared));
   if (!files.length)
     files = (Array.isArray(toolCall.locations) ? toolCall.locations : []).filter((l: any) => str(l?.path)).map((l: any) => ({ path: l.path, to: null, kind: "unknown", lines: null }));
 

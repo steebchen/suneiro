@@ -177,6 +177,8 @@ export class PhantomError extends Error {
   }
 }
 
+const answerUnconfirmed = () => new PhantomError(0, "answer_unconfirmed", "Suneiro Cloud didn't confirm the answer");
+
 export const WEB_SETTINGS: Settings = {
   loadout: [],
   opencodeModels: [],
@@ -539,8 +541,10 @@ export class PhantomWebTransport implements Transport {
 
   private async request(method: string, path: string, body?: unknown, idempotencyKey?: string, limit?: AbortSignal): Promise<Response> {
     let token = "";
+    // After the start a session refresh is never cut off: without its reply the session can be lost.
+    const authLimit = this.started ? undefined : limit;
     const send = async () => {
-      token = await this.options.auth.token(limit);
+      token = await this.options.auth.token(authLimit);
       return this.fetch(`${this.endpoint}${path}`, {
         method,
         credentials: "omit",
@@ -556,7 +560,7 @@ export class PhantomWebTransport implements Transport {
     };
     let response = await send();
     // A 401 means the token was rejected before any work: one refresh, same idempotency key.
-    if (response.status === 401 && (await this.options.auth.unauthorized(limit, token))) response = await send();
+    if (response.status === 401 && (await this.options.auth.unauthorized(authLimit, token))) response = await send();
     if (!response.ok) {
       let code = "http_error";
       let details: Record<string, unknown> = {};
@@ -589,7 +593,7 @@ export class PhantomWebTransport implements Transport {
   };
 
   /** A write with a fresh Idempotency-Key, or the caller's. */
-  private write = (method: string, path: string, body: unknown, key = this.uuid()) => this.json(method, path, body, key);
+  private write = (method: string, path: string, body: unknown, key = this.uuid(), limit?: AbortSignal) => this.json(method, path, body, key, limit);
 
   private async hostedPage(page: "checkout" | "portal", body: Record<string, string>): Promise<string> {
     const url = (await this.json("POST", `/v1/billing/${page}`, body))?.url;
@@ -597,9 +601,9 @@ export class PhantomWebTransport implements Transport {
     return url;
   }
 
-  private async mutate(link: Link, method: string, suffix: string, body: unknown, key?: string) {
+  private async mutate(link: Link, method: string, suffix: string, body: unknown, key?: string, limit?: AbortSignal) {
     if (!link.taskId) throw new Error("The cloud task has not started yet.");
-    return this.write(method, `${linkPath(link)}${suffix && `/${suffix}`}`, body, key).catch((e) => this.explainRefusal(link, e));
+    return this.write(method, `${linkPath(link)}${suffix && `/${suffix}`}`, body, key, limit).catch((e) => this.explainRefusal(link, e));
   }
 
   /** Phantom answers 404 to every write in a chat whose repository the account no longer has. */
@@ -1615,10 +1619,17 @@ export class PhantomWebTransport implements Transport {
     }
   }
 
-  private async answer(sessionId: string, requestId: string, kind: "question" | "permission", response: Record<string, unknown>) {
+  /** Ends after `startLimit`, because the question is locked meanwhile. Nothing is sent after that, and what was sent counts once. */
+  private answer(...asked: [sessionId: string, requestId: string, kind: "question" | "permission", response: Record<string, unknown>]) {
+    const limit = startLimit();
+    const late = new Promise<never>((_, reject) => limit.addEventListener("abort", () => reject(answerUnconfirmed())));
+    return Promise.race([late, this.sendAnswer(limit, ...asked)]);
+  }
+
+  private async sendAnswer(limit: AbortSignal, sessionId: string, requestId: string, kind: "question" | "permission", response: Record<string, unknown>) {
     const link = this.bySession(sessionId);
     if (!link.taskId) throw new Error("Cloud task not started");
-    const snapshot = await this.read(linkPath(link));
+    const snapshot = await this.json("GET", linkPath(link), undefined, undefined, limit);
     const pending = (snapshot?.pendingRequests ?? []).find((r: any) => r.id === requestId && r.kind === kind && r.resolvedAt == null);
     if (!pending) {
       this.emit({ type: kind === "permission" ? "permissionResolved" : "questionResolved", sessionId: link.session.id, requestId });
@@ -1627,8 +1638,8 @@ export class PhantomWebTransport implements Transport {
     if (!Number.isInteger(pending.version) || pending.version <= 0) throw new Error("Invalid cloud pending-request version");
     const optionId = (response.outcome as { optionId?: string } | undefined)?.optionId;
     if (kind === "permission" && optionId && !pending.options?.some((o: any) => o.optionId === optionId)) throw new Error("Permission option is not offered by the pending cloud request");
-    await this.mutate(link, "POST", `${kind === "question" ? "questions" : "permissions"}/${encodeURIComponent(requestId)}/answer`, { expectedVersion: pending.version, response }).catch((e) => {
-      throw e instanceof PhantomError && e.definite ? e : new PhantomError(0, "answer_unconfirmed", "Suneiro Cloud didn't confirm the answer");
+    await this.mutate(link, "POST", `${kind === "question" ? "questions" : "permissions"}/${encodeURIComponent(requestId)}/answer`, { expectedVersion: pending.version, response }, undefined, limit).catch((e) => {
+      throw e instanceof PhantomError && e.definite ? e : answerUnconfirmed();
     });
   }
 

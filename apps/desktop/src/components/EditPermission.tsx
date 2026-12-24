@@ -5,7 +5,7 @@ import { asStored, PermissionBox } from "./PermissionBox";
 
 /** Lines drawn before the user asks for all of them. */
 const FIRST_LINES = 400;
-const KIND: Record<FileChange["kind"], string> = { new: "New file", edit: "Change", delete: "Delete", unknown: "Change" };
+const KIND: Record<FileChange["kind"], string> = { whole: "Whole file", edit: "Change", delete: "Delete", unknown: "Change" };
 const SIGN: Record<DiffLine["type"], string> = { add: "+", del: "−", ctx: "", gap: "" };
 const count = (file: FileChange, type: DiffLine["type"]) => file.lines?.filter((line) => line.type === type).length ?? 0;
 
@@ -77,7 +77,8 @@ function File({ file, lines }: { file: FileChange; lines: DiffLine[] | null }) {
         </span>
       </p>
       {file.lines === null && <p className="px-3 py-2 text-warn">This request doesn't say what will be written.</p>}
-      {file.lines?.length === 0 && file.kind === "new" && <p className="px-3 py-2 text-muted">The file is empty.</p>}
+      {file.kind === "whole" && <p className="px-3 pt-2 text-muted">If this file already exists, its content is replaced.</p>}
+      {file.lines?.length === 0 && file.kind === "whole" && <p className="px-3 py-2 text-muted">The file is empty.</p>}
       {file.lines?.length === 0 && file.kind === "edit" && <p className="px-3 py-2 text-muted">The text stays as it is.</p>}
       {!!lines?.length && (
         <div className="py-1 font-mono leading-relaxed">
