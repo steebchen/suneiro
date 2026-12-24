@@ -1524,9 +1524,6 @@ export class PhantomWebTransport implements Transport {
     link.taskId = task.id;
     link.since = ++this.clock;
     this.adopt(link, task, ++this.clock);
-    // It works on its own branch from now on; the draft showed where it starts.
-    link.workspace = { ...link.workspace, branch: taskBranch(task.id) };
-    this.emit({ type: "workspaceBranch", workspaceId: link.workspace.id, branch: link.workspace.branch });
     // Renamed before its first message.
     if (named) await this.rename(link, named).catch(() => {});
     return link;

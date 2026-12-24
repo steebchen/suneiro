@@ -496,7 +496,7 @@ store) plus about 1,260 web-only lines (`lib/web/*`, `WebSignIn`,
   agent reports it.
 - **Default branch**: capabilities don't name it. The app asks once per repository when a chat
   of it is opened (GitHub for a public one, the ref lookup for a private one); until it knows,
-  the header names no target branch. A draft shows the branch it starts at, a task its own one (`phantom/…`), from its first message on.
+  the header names no target branch. It also names none that is the branch shown before it.
 - **Codex's notice** that it has no metadata for a model is left out of the chat
   (`lib/phantomEvents.ts`): only a piece of a Codex answer that is exactly that sentence. Every
   other warning is shown.

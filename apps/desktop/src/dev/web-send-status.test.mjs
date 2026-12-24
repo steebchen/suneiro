@@ -1046,17 +1046,16 @@ test("\"Worked for\" leaves out the time a question waited for the person", () =
   });
 });
 
-test("the header names the task's own branch from its first message on, as after a reload, and never one branch twice", () =>
+test("the header never names one branch twice, and the first message brings no name that nobody chose", () =>
   run({}, async (p) => {
     await app.newChat();
     assert.match(header(), /\bmain\b/);
     assert.doesNotMatch(header(), /→/, "a draft that starts at the default branch goes nowhere yet");
     await say("Greet by name");
     await until("queued", () => status() === "Waiting to start…");
-    const own = `phantom/${last(p).slice(0, 8)} → main`;
-    assert.ok(header().includes(own), header());
-    await reload(p);
-    await until("the same after a reload", () => header().includes(own));
+    assert.match(header(), /\bmain\b/);
+    assert.doesNotMatch(header(), /→/, "nor does its task");
+    assert.doesNotMatch(text(doc.body), /phantom/i, "neither in the header nor in the task list");
   }));
 
 test("refused without a plan while nothing is on sale: the way to Billing instead of plans, beside Edit", () =>
