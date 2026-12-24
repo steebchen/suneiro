@@ -187,6 +187,11 @@ test("an opened command step shows the output the cloud recorded, as text", () =
       emit(p, id, "acp", { update: { ...START, toolCallId: update.toolCallId, title: name, rawInput: { command: update.rawOutput.command } } });
       emit(p, id, "acp", { update });
     }
+    // Slow and without a word: it could have said something at first.
+    emit(p, id, "acp", { update: { ...START, toolCallId: "quiet", title: "quiet", status: "completed", rawInput: {}, rawOutput: { ...recorded.empty.payload.update.rawOutput, duration: { secs: 1, nanos: 0 } } } });
+    // What it had printed so far, then all of it.
+    emit(p, id, "acp", { update: { ...START, toolCallId: "partly", title: "partly", content: [{ type: "content", content: { type: "text", text: "```sh\none\n```" } }] } });
+    emit(p, id, "acp", { update: { sessionUpdate: "tool_call_update", toolCallId: "partly", status: "completed", rawOutput: { exit_code: 0, formatted_output: "one\ntwo\n" } } });
     emit(p, id, "acp", { update: { ...START, toolCallId: "odd", title: "odd", status: "completed", rawInput: { pattern: "x" }, rawOutput: { hits: 3 } } });
     await app.open(p.endpoint, stays(p));
     await app.openChat("Check the cloud");
@@ -199,6 +204,8 @@ test("an opened command step shows the output the cloud recorded, as text", () =
       assert.equal(fast.textContent.trim(), "Success. Updated the following files:\nM cloud-check.md");
       const empty = await step("empty");
       assert.equal(empty.textContent, "No output was recorded.");
+      assert.equal((await step("quiet")).textContent, `No output was recorded.${MISSING}`);
+      assert.equal((await step("partly")).textContent, "one\ntwo\n");
       // Nothing to read in it: then the data, named as such.
       const odd = await step("odd");
       assert.match(odd.textContent, /^Raw data/);
@@ -245,7 +252,7 @@ test("a command that ran and ended with another code than 0 is not a failure; on
       const row = () => [...doc.querySelectorAll("main button")].find((b) => b.textContent.startsWith(title));
       await until(title, row);
       assert.equal(!!row().querySelector(".text-del-fg"), red, title);
-      assert.equal(row().textContent, `${title}${rawOutput && rawOutput.exit_code > 0 ? `exit code ${rawOutput.exit_code}` : ""}`);
+      assert.equal(row().textContent, `${title}${rawOutput?.exit_code > 0 && rawOutput.status !== "declined" ? `exit code ${rawOutput.exit_code}` : ""}`);
     }
   }));
 
