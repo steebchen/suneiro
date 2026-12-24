@@ -80,6 +80,18 @@ export function Chat({ sessionId, workspaceId }: { sessionId: string; workspaceI
     stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 40;
     if (stick.current !== atBottom) setAtBottom(stick.current);
   };
+  // What is below the chat grows and shrinks, like the plan notice: the end stays in view, or there is a way to it.
+  const resized = useRef(onScroll);
+  resized.current = () => {
+    const el = scrollRef.current;
+    if (el && stick.current) el.scrollTop = el.scrollHeight;
+    else onScroll();
+  };
+  useLayoutEffect(() => {
+    const observer = new ResizeObserver(() => resized.current());
+    observer.observe(scrollRef.current!);
+    return () => observer.disconnect();
+  }, []);
   // ⌘F: find in this chat.
   const [search, setSearch] = useState<string | null>(null);
   const [matchIndex, setMatchIndex] = useState(0);
@@ -155,15 +167,6 @@ export function Chat({ sessionId, workspaceId }: { sessionId: string; workspaceI
           </button>
         </div>
       )}
-      {/* It would cover a part of the question. */}
-      {!atBottom && items.length > 0 && !(cloud && permissions.length > 0) && (
-        <button
-          onClick={jumpToLatest}
-          className="absolute bottom-40 left-1/2 z-20 flex -translate-x-1/2 items-center gap-1 rounded-full border border-border bg-elevated px-3 py-1 text-xs text-muted shadow-md hover:text-fg"
-        >
-          <ArrowDown size={12} /> Jump to latest
-        </button>
-      )}
       <div
         ref={scrollRef}
         onScroll={() => {
@@ -205,6 +208,17 @@ export function Chat({ sessionId, workspaceId }: { sessionId: string; workspaceI
           </div>
         )}
       </div>
+      {/* Above whatever is below the chat, however tall. It would cover a part of the question. */}
+      {!atBottom && items.length > 0 && !(cloud && permissions.length > 0) && (
+        <div className="relative z-20">
+          <button
+            onClick={jumpToLatest}
+            className="absolute bottom-4 left-1/2 flex -translate-x-1/2 items-center gap-1 rounded-full border border-border bg-elevated px-3 py-1 text-xs whitespace-nowrap text-muted shadow-md hover:text-fg"
+          >
+            <ArrowDown size={12} /> Jump to latest
+          </button>
+        </div>
+      )}
       {readOnly ? <div className="mx-auto w-full max-w-3xl px-5 pb-4"><ReadOnlyNotice sessionId={sessionId} workspaceId={workspaceId} reason={readOnly} /></div> : <div className="mx-auto w-full max-w-3xl px-5 pb-4 max-md:flex max-md:min-h-0 max-md:flex-col">
         {/* On a phone a question gets the room that the text box and Stop leave. Alone, it scrolls inside, above its answers. */}
         <div className={clsx("max-md:min-h-0 max-md:overflow-y-auto", questions.length + permissions.length === 1 && "max-md:flex max-md:flex-col")}>
@@ -365,12 +379,13 @@ const Row = memo(function Row({ item, sessionId }: { item: Item; sessionId: stri
         </div>
       );
     case "turnEnd": {
-      const took = item.startedAt ? duration(item.ts - item.startedAt) : null;
+      const { ts, startedAt, waited = 0 } = item;
+      const took = startedAt ? duration(ts - startedAt) : null;
       return (
         <div className="flex items-center gap-2 py-2 text-[11px] text-faint">
           <span className="h-px flex-1 bg-border" />
           {item.stopReason === "end_turn"
-            ? took && `Worked for ${took}`
+            ? startedAt && `Worked for ${duration(ts - startedAt - waited)}`
             : `Stopped (${item.stopReason.replace(/_/g, " ")})${took ? ` after ${took}` : ""}`}
           <span className="h-px flex-1 bg-border" />
         </div>

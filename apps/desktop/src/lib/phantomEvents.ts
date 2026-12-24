@@ -6,13 +6,15 @@
  * task stopped: the web attaches a `TaskFailure` (taskFailure.ts) with the cause,
  * the task ID and the next step, where the desktop shows its generic messages (a task that ran out of
  * time says so, with the limit if the cloud reports it). Two more differences: a workspace that ends after a finished turn leaves the chat idle, not in an
- * error, and Codex's notice about missing model metadata is left out. The web also says when a
+ * error, and Codex's notice about missing model metadata is left out. A workspace that starts without a prompt, for example
+ * for the Changes panel, starts nothing in the chat, and a turn says how long it waited for the user (`waited`). The web also says when a
  * task takes no more messages (`ended`), and a question is over once the cloud has its answer (`request_answered`),
  * where the desktop waits until the runner took it (`resolved`). It also says how long a question waits and which
- * ones ended without an answer.
+ * ones ended without an answer. Which questions are open is `EventLog`'s to say (`isOpen`): also a turn's end closes them,
+ * where the desktop goes only by the task's own copy.
  */
 import type { CoreEvent, Usage } from "./api";
-import { phaseOf } from "./cloudStatus";
+import { phaseOf, type Phase } from "./cloudStatus";
 import { editPermission } from "./editPermission";
 import { commandPermission } from "./permission";
 import type { Retention } from "./retention";
@@ -56,6 +58,9 @@ export function cloudState(status: unknown): "connecting" | "running" | "error" 
       return "idle";
   }
 }
+
+/** Its workspace is on the way, before the agent works. */
+const isStart = (status: unknown) => cloudState(status) === "connecting";
 
 const str = (value: unknown): string | null => (typeof value === "string" ? value : null);
 const nonNegative = (value: unknown) => (typeof value === "number" && Number.isInteger(value) && value >= 0 ? value : 0);
@@ -203,6 +208,11 @@ export function normalizeEvent(session: string, event: RemoteEvent, ts: number, 
   return value as CoreEvent;
 }
 
+/** The cloud closed this request itself, whether somebody answered or not. */
+export const isClosed = (request: Record<string, any>) => request.resolvedAt != null || request.response != null;
+/** A request's end, for the app. */
+const resolved = (sessionId: string, kind: unknown, requestId: string): CoreEvent => ({ type: kind === "permission" ? "permissionResolved" : "questionResolved", sessionId, requestId });
+
 const askedFor = (toolCall: any): Asked => (editPermission(toolCall) ? "file" : toolCall?.kind === "execute" || commandPermission(toolCall) ? "command" : "permission");
 
 /**
@@ -281,22 +291,25 @@ export function projectEvent(snapshot: TaskSnapshot, event: RemoteEvent): TaskSn
  * Events derived from a task snapshot (state, capabilities, config, mode and
  * open questions), as the core emits after every sync. `previous` resolves
  * questions that are no longer pending; `known` is the cause the task's events named and
- * `retention` how long the cloud keeps chats; `timeLimit` how long the task could run, if the cloud says so; `late`: its start is being checked.
+ * `retention` how long the cloud keeps chats; `timeLimit` how long the task could run, if the cloud says so; `start`: what its
+ * events say of its start (`EventLog.start`).
  */
-export function snapshotEvents(session: string, snapshot: TaskSnapshot, previous: TaskSnapshot | null, features: Record<string, unknown>, known: TaskFailure | null = null, retention?: Retention, timeLimit?: string, late = false): CoreEvent[] {
+export function snapshotEvents(session: string, snapshot: TaskSnapshot, previous: TaskSnapshot | null, features: Record<string, unknown>, known: TaskFailure | null = null, retention?: Retention, timeLimit?: string, start: Phase | null = null): CoreEvent[] {
   const task = snapshot.task ?? {};
   const status = str(task.status) ?? "interrupted";
   const cause = snapshotFailure({ ...task, status }, known, retention);
   const failure = cause && withTimeLimit(cause, timeLimit);
   const finished = failure?.finished === true;
+  // The task knows less of a start than its events.
+  const phase = start && isStart(status) && (start.status === "idle" || status === "provisioning") ? start : phaseOf(task);
   const out: CoreEvent[] = [
     {
       type: "sessionState",
       sessionId: session,
-      state: cloudState(settledStatus(task, known)),
+      state: cloudState(phase === start ? start.status : settledStatus(task, known)),
       error: finished ? null : (failure?.message ?? null),
       ended: hasEnded(task, known),
-      phase: { ...phaseOf(task), ...(late && status === "provisioning" ? { late } : {}) },
+      phase,
       ...(failure ? { failure } : {}),
     },
     {
@@ -314,12 +327,9 @@ export function snapshotEvents(session: string, snapshot: TaskSnapshot, previous
   if (typeof task.agent?.plan === "boolean") out.push({ type: "sessionMode", sessionId: session, plan: task.agent.plan });
   const pending = snapshot.pendingRequests ?? [];
   for (const request of previous?.pendingRequests ?? []) {
-    if (!pending.some((r) => r.id === request.id && r.resolvedAt == null)) {
-      const requestId = str(request.id) ?? "";
-      out.push(request.kind === "permission" ? { type: "permissionResolved", sessionId: session, requestId } : { type: "questionResolved", sessionId: session, requestId });
-    }
+    if (!pending.some((r) => r.id === request.id && !isClosed(r))) out.push(resolved(session, request.kind, str(request.id) ?? ""));
   }
-  for (const request of pending.filter((r) => r.resolvedAt == null)) {
+  for (const request of pending.filter((r) => !isClosed(r))) {
     const requestId = str(request.id);
     if (!requestId) throw new Error("Cloud pending request omitted ID");
     if (request.kind === "permission")
@@ -329,6 +339,9 @@ export function snapshotEvents(session: string, snapshot: TaskSnapshot, previous
   }
   return out;
 }
+
+type Asks = Extract<CoreEvent, { type: "question" | "permissionRequest" }>;
+export const isAsk = (event: CoreEvent): event is Asks => event.type === "question" || event.type === "permissionRequest";
 
 /**
  * Ordered, gap-free replay of one task's events (the core's `cloud_cache_page`
@@ -345,13 +358,26 @@ export class EventLog {
   late = false;
   /** The last turn ended well, and no other began. */
   private finished = false;
+  /** The last turn is over, however it ended, and no other began. */
+  private turnOver = false;
+  /** How long the turn has waited for the user, and since when it does now. */
+  private waited = 0;
+  private waitsSince: number | null = null;
   private raw = new Map<number, string>();
   /** The event of each turn's prompt. */
   readonly prompts = new Map<string, number>();
-  /** Questions that are over: a read of the task that began before their answer still lists them. */
-  readonly answered = new Set<string>();
-  /** Those that are open. Every answer is an event (`request_answered`); a turn that ends without one closes them silently. */
-  readonly asked = new Map<string, { at: number; about: Asked }>();
+  /**
+   * What the agent asked and nobody answered, as far as the events say. Every answer is an event (`request_answered`); a
+   * turn that ends without one says nothing about its questions.
+   */
+  readonly asked = new Map<string, { at: number; seq: number; turn: string | null; about: Asked; event: Asks }>();
+  /** Requests that are over, for good: an ID is never used again. The task can say so before its events do. */
+  private readonly closed = new Set<string>();
+  /** Those the app may still show. */
+  private readonly news: CoreEvent[] = [];
+  /** Turns that have ended, and whether the task has. */
+  private readonly ended = new Set<string>();
+  private over = false;
 
   constructor(readonly taskId: string, readonly session: string, private context: () => Parameters<typeof normalizeEvent>[3] = () => ({})) {}
 
@@ -371,22 +397,65 @@ export class EventLog {
       this.explain(event, normalized);
       this.raw.set(event.seq, raw);
       if (event.type === "user_message" && event.turnId && event.payload.steering !== true) this.prompts.set(event.turnId, event.seq);
-      if (normalized.type === "permissionResolved" || normalized.type === "questionResolved") this.answered.add(normalized.requestId);
-      this.follow(normalized, eventTime(event.ts));
+      this.follow(event, normalized);
       this.cursor = event.seq;
-      out.push(normalized);
+      this.wait(normalized, eventTime(event.ts));
+      if (normalized.type === "turnEnd") this.turnOver = true;
+      else if (normalized.type === "userMessage") this.turnOver = false;
+      // A start without a prompt is the workspace's, not the chat's.
+      const starts = this.turnOver && event.type === "status" && isStart(event.payload.status);
+      out.push(starts ? ({ type: "cloudIgnored", sessionId: this.session, cloudSeq: event.seq } as unknown as CoreEvent) : normalized);
     }
     return out;
   }
 
-  private follow(event: CoreEvent, at: number) {
-    if (event.type === "question") this.asked.set(event.requestId, { at, about: "question" });
-    else if (event.type === "permissionRequest") this.asked.set(event.requestId, { at, about: askedFor(event.toolCall) });
-    else if (event.type === "questionResolved" || event.type === "permissionResolved") this.asked.delete(event.requestId);
-    // A card of Root's can stay open after its turn.
-    else if (this.asked.size && !this.context()?.root && (event.type === "turnEnd" || (event.type === "sessionState" && event.ended))) {
-      event.unanswered = [...this.asked.values()].map((a) => a.about);
-      this.asked.clear();
+  /** The one rule for the stream, a replay, the task's own copy and the list: a request is open while its turn runs and nothing has closed it. */
+  isOpen = (requestId: string) => this.asked.has(requestId) && !this.closed.has(requestId);
+  /** The open ones, as they were asked. */
+  open = () => [...this.asked].flatMap(([id, a]) => (this.isOpen(id) ? [{ ...a.event, askedAt: a.at, cloudSeq: undefined }] : []));
+  private close(requestId: string) {
+    const known = this.asked.get(requestId);
+    if (known && !this.closed.has(requestId)) this.news.push(resolved(this.session, known.event.type === "question" ? "question" : "permission", requestId));
+    this.closed.add(requestId);
+  }
+  /** The ends since the last call, for the app. */
+  closings = () => this.news.splice(0);
+
+  /**
+   * The same rule with the task's own copy, which can know better: what it calls closed, or doesn't list although it is
+   * newer than the question, is over. Returns it with its open requests only.
+   */
+  settle(snapshot: TaskSnapshot): TaskSnapshot {
+    if (!snapshot.pendingRequests) return snapshot;
+    // No turn runs in a task that is idle or has ended. A card of Root's can stay open after its turn.
+    const runs = this.context()?.root || ["running", "connecting"].includes(cloudState(snapshot.task?.status));
+    const pendingRequests = runs ? snapshot.pendingRequests.filter((r) => !isClosed(r) && !this.closed.has(r.id)) : [];
+    for (const [id, { seq }] of this.asked) if (seq <= (snapshot.lastSeq ?? 0) && !pendingRequests.some((r) => r.id === id)) this.close(id);
+    return { ...snapshot, pendingRequests };
+  }
+
+  private follow({ type, seq, turnId, ts, payload }: RemoteEvent, event: CoreEvent) {
+    const root = this.context()?.root;
+    const turn = turnId ?? null;
+    if (type === "user_message" && payload.steering !== true) this.over = false;
+    if (isAsk(event)) {
+      const { requestId } = event;
+      // It came after the end: nobody can answer any more.
+      if (!root && (this.over || (turn && this.ended.has(turn)))) this.closed.add(requestId);
+      if (!this.closed.has(requestId) && !this.asked.has(requestId)) this.asked.set(requestId, { at: eventTime(ts), seq, turn, about: event.type === "question" ? "question" : askedFor(event.toolCall), event });
+    } else if (event.type === "questionResolved" || event.type === "permissionResolved") {
+      this.closed.add(event.requestId);
+      this.asked.delete(event.requestId);
+    } else if (!root && (event.type === "turnEnd" || (event.type === "sessionState" && event.ended))) {
+      // The end of the task is that of every turn. The end of a turn says nothing about the questions of the next one.
+      if (turn) this.ended.add(turn);
+      else if (event.type === "sessionState") this.over = true;
+      const left = [...this.asked].filter(([, a]) => this.over || !turn || !a.turn || a.turn === turn);
+      if (left.length) event.unanswered = left.map(([, a]) => a.about);
+      for (const [id] of left) {
+        this.close(id);
+        this.asked.delete(id);
+      }
     }
   }
 
@@ -420,5 +489,29 @@ export class EventLog {
     normalized.error = calm ? null : normalized.failure.message;
     if (calm) normalized.state = "idle";
     if (cause.ends) normalized.ended = true;
+  }
+
+  /**
+   * What the events say of the task's start and the task itself doesn't: it stays `provisioning` while the cloud checks the start, and from
+   * `ready` until its first message runs; and it can start without a prompt, which is none of the chat's (`idle`), unless there are
+   * newer events (`lastSeq`): a prompt can be among them.
+   */
+  start(lastSeq: number): Phase | null {
+    if (this.turnOver) return lastSeq <= this.cursor ? { status: "idle" } : null;
+    if (this.late) return { status: "provisioning", late: true };
+    return this.snapshot.task?.status === "ready" ? { status: "ready" } : null;
+  }
+
+  /** Several open questions wait together. A card of Root's keeps nobody from working. */
+  private wait(event: CoreEvent, at: number) {
+    if (this.context()?.root) return;
+    if (this.asked.size) this.waitsSince ??= at;
+    else if (this.waitsSince !== null) {
+      this.waited += Math.max(0, at - this.waitsSince);
+      this.waitsSince = null;
+    }
+    if (event.type !== "turnEnd") return;
+    if (this.waited) event.waited = this.waited;
+    this.waited = 0;
   }
 }

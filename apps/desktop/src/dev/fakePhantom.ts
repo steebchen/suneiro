@@ -188,9 +188,10 @@ export function fakePhantom(options: { legacy?: boolean; /** Reads without the r
   };
   /** Simulates the runner finishing a turn. */
   const respond = (task: Task, text: string) => {
-    push(task, "status", { status: "running" }, "t");
-    push(task, "acp", { update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text } } }, "t");
-    push(task, "turn_completed", { stopReason: "end_turn" }, "t");
+    const { id } = task.turns.at(-1);
+    push(task, "status", { status: "running" }, id);
+    push(task, "acp", { update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text } } }, id);
+    push(task, "turn_completed", { stopReason: "end_turn" }, id);
     push(task, "status", { status: "idle" });
     task.status = "idle";
     saveChanges(task);
@@ -482,7 +483,7 @@ export function fakePhantom(options: { legacy?: boolean; /** Reads without the r
     }
     if (action === "attachments" && method === "POST") return json({ attachment: { id: `0b6e4a52-3f7c-4f0e-9a51-${String(++ids).padStart(12, "0")}`, mimeType: body.mimeType } }, 201);
     if (action === "cancel" && method === "POST") {
-      push(task, "cancelled", { stopReason: "cancelled" }, "t");
+      push(task, "cancelled", { stopReason: "cancelled" }, task.turns.at(-1).id);
       task.status = "cancelled";
       return json({ task: publicTask(task), commandId: uuid() });
     }
@@ -497,8 +498,8 @@ export function fakePhantom(options: { legacy?: boolean; /** Reads without the r
       task.pendingRequests = task.pendingRequests.filter((r: any) => r.id !== sub);
       // service.ts `answer` says that it is answered; the runner says that it took the answer, about a second later.
       const kind = action === "questions" ? "question" : "permission";
-      push(task, "request_answered", { requestId: sub, kind }, "t");
-      if (answers.runner) push(task, "resolved", { requestId: sub, kind }, "t");
+      push(task, "request_answered", { requestId: sub, kind }, task.turns.at(-1).id);
+      if (answers.runner) push(task, "resolved", { requestId: sub, kind }, task.turns.at(-1).id);
       if (lose) throw new TypeError("Failed to fetch");
       return json({ task: publicTask(task), commandId: uuid() });
     }
@@ -619,11 +620,11 @@ export function fakePhantom(options: { legacy?: boolean; /** Reads without the r
   /** What the agent itself writes in an open task. */
   const say = (taskId: string, text: string) => push(tasks.get(taskId)!, "acp", { update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text } } }, "t");
 
-  /** One event of the task's last turn, as Phantom writes it: a status and a turn's end are the task's status, too. */
+  /** One event of the task's last turn, as Phantom writes it: a status and a turn's end are the task's status, too. Only `ready` isn't: until a message runs, the task keeps the status it had. */
   const emit = (taskId: string, type: string, payload: Record<string, any> = {}) => {
     const task = tasks.get(taskId)!;
     push(task, type, payload, task.turns.at(-1).id);
-    if (type === "status") Object.assign(task, { status: payload.status, step: payload.step });
+    if (type === "status" && payload.status !== "ready") Object.assign(task, { status: payload.status, step: payload.step });
     else if (type === "interrupted") task.status = "interrupted";
     else if (type === "turn_failed") task.status = "failed";
   };
@@ -635,16 +636,17 @@ export function fakePhantom(options: { legacy?: boolean; /** Reads without the r
     push(task, "config", { configOptions });
   };
 
-  /** Puts a question (or permission) in front of the user, as the runner would. */
+  /** Puts a question (or permission) in front of the user, as the runner would: in the running turn, or in a new one. */
   const ask = (taskId: string, kind: "question" | "permission", requestId: string) => {
     const task = tasks.get(taskId)!;
     const request =
       kind === "question"
         ? { id: requestId, kind, version: 3, message: "Pick one", schema: { type: "object", properties: { choice: { type: "string" } } }, acpRequest: { toolCallId: "tc" } }
         : { id: requestId, kind, version: 2, options: [{ optionId: "allow", name: "Allow", kind: "allow_once" }], acpRequest: { toolCall: { toolCallId: "tc", title: "Run tests" } } };
+    if (TERMINAL.includes(task.turns.at(-1).outcome)) startTurn(task, "");
     task.pendingRequests.push(request);
     task.status = "waiting_for_input";
-    push(task, kind, { request }, "t");
+    push(task, kind, { request }, task.turns.at(-1).id);
   };
 
   return { endpoint, changes, controls, answers, github, saved, say, emit, configure, network, capacity, archive, endSandbox, saveChanges, deletion, fetch: fetch as typeof globalThis.fetch, accounts, requests, tasks, ask, expire, repositories, approve, consents, branches, pulls };

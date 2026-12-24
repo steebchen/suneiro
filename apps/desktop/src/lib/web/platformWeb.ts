@@ -1,5 +1,5 @@
 import type { Platform } from "../platform";
-import { permission } from "./notifications";
+import { permission, show } from "./notifications";
 
 const none = () => () => {};
 
@@ -26,7 +26,7 @@ export const webPlatform: Platform = {
   confirm: async (message, options) => window.confirm(options?.title ? `${options.title}\n\n${message}` : message),
   async notify(title, body, claim) {
     // Never the browser's own prompt here: that needs a click (`NotifyOffer`).
-    if (document.hidden && permission() === "granted" && (await claim())) new Notification(title, { body });
+    if (document.hidden && permission() === "granted" && (await claim())) show(title, { body });
   },
   hasBadge: () => typeof navigator !== "undefined" && "setAppBadge" in navigator,
   async setBadgeCount(count) {

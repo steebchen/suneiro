@@ -91,7 +91,7 @@ export function WorkspaceView({ workspaceId }: { workspaceId: string }) {
             <span className="max-w-64 truncate font-medium" title={title}>{title}</span>
           )}
           <span className={clsx("flex items-center gap-1 truncate text-xs text-muted", renaming && "max-md:hidden")} data-tauri-drag-region>
-            <LocationTag workspace={ws} chip /><GitBranch size={11} /> {ws.branch}{ws.baseBranch && ` → ${ws.baseBranch}`}
+            <LocationTag workspace={ws} chip /><GitBranch size={11} /> {ws.branch}{ws.baseBranch && ws.baseBranch !== ws.branch && ` → ${ws.baseBranch}`}
           </span>
           {!cloud && ws.status !== "creating" && ws.status !== "failed" && <SyncBadge workspace={ws} sessionId={chatId} />}
         </div>
