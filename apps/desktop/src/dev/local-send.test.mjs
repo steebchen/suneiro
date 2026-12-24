@@ -164,6 +164,6 @@ test("a local chat: a question about a file edit shows the change", async () => 
   await events({ type: "permissionRequest", requestId: "p1", toolCall: { title: "Edit a.ts", kind: "edit", rawInput: input, content: [{ type: "diff", path: input.file_path, oldText: "one", newText: "two" }] }, options: [{ optionId: "allow", name: "Allow once", kind: "allow_once" }] });
   assert.match(screen(), /Edit a\.ts[\s\S]*\/Users\/dev\/oslo\/a\.ts[\s\S]*one[\s\S]*two[\s\S]*Allow once/);
   assert.doesNotMatch(screen(), /old_string|file_path/);
-  await events({ type: "permissionRequest", requestId: "p1", toolCall: { title: "Ready to code?", kind: "switch_mode", rawInput: { plan: "1. Do it" } }, options: [{ optionId: "allow", name: "Go", kind: "allow_once" }] });
-  assert.match(screen(), /Ready to code\?[\s\S]*Do it[\s\S]*Go/);
+  await events({ type: "permissionRequest", requestId: "p1", toolCall: { title: "Fetch example.com", kind: "fetch", rawInput: { url: "https://example.com" } }, options: [{ optionId: "allow", name: "Go", kind: "allow_once" }] });
+  assert.match(screen(), /Fetch example\.com\s+Go/, "another request stays as it was");
 });

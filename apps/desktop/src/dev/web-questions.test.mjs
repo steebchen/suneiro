@@ -202,11 +202,36 @@ test("a reload in between invents no answer and asks no answered question again"
     p.answers.runner = false;
     await click(button("Yes, proceed", question()));
     await until("answered", () => !question());
-    p.tasks.get(id).status = "running";
+    assert.equal(p.tasks.get(id).status, "waiting_for_input");
     await reload(p, "Check the cloud");
     await app.settle(30);
     assert.ok(!question(), "the cloud has the answer");
     assert.match(main(), /Working…/);
+    assert.deepEqual(given(p), ["approved"]);
+  }));
+
+test("a read of the task from before the answer doesn't bring the question back", () =>
+  run({ launch: () => "keeps-running" }, async (p) => {
+    const stream = stays(p);
+    const slow = later();
+    let id;
+    let hold = false;
+    id = await asked(p, async (url, init) => {
+      const response = await stream(url, init);
+      if (!hold || (init?.method ?? "GET") !== "GET" || new URL(url).pathname !== `/v1/tasks/${id}`) return response;
+      hold = false;
+      await slow;
+      return response;
+    });
+    hold = true;
+    const reading = api.connectSession(app.sessionOf(s().selectedWorkspace));
+    await until("on its way", () => !hold);
+    await click(button("Yes, proceed", question()));
+    await until("answered", () => !question());
+    slow.done();
+    await act(() => reading);
+    await app.settle(30);
+    assert.ok(!question());
     assert.deepEqual(given(p), ["approved"]);
   }));
 
