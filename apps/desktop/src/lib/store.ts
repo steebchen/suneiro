@@ -203,8 +203,10 @@ type State = {
   attachments: Record<string, string[]>;
   settings: Settings | null;
   agentStatus: AgentStatus[] | null;
-  /** "account" and "billing" exist on the web only. */
-  page: "workspace" | "settings" | "home" | "insights" | "root" | "account" | "billing";
+  /** "account", "billing" and "task" exist on the web only. */
+  page: "workspace" | "settings" | "home" | "insights" | "root" | "account" | "billing" | "task";
+  /** Web, page "task": the task of the address, which isn't open (lib/web/address.ts). `taskId` null: not an ID. */
+  wantedTask: { taskId: string | null; state: "looking" | "missing" | "unanswered" } | null;
   /** notes to Root waiting until the user writes to it */
   rootHeld: number;
   /** latest PR per workspace; missing = not fetched yet, null = no PR */
@@ -257,6 +259,7 @@ export const useStore = create<State>(() => ({
   settings: null,
   agentStatus: null,
   page: "workspace",
+  wantedTask: null,
   rootHeld: 0,
   prs: {},
   catalogs: {},
@@ -553,7 +556,8 @@ function handleEvents(events: CoreEvent[]) {
     for (const e of list) {
       switch (e.type) {
         case "cloudConnection":
-          v.cloudConnection = { connected: e.connected, error: e.error, ...(e.taskId ? { taskId: e.taskId } : {}) };
+          // A chat never becomes another task's, whether or not the event names it.
+          v.cloudConnection = { connected: e.connected, error: e.error, ...((e.taskId ?? v.cloudConnection?.taskId) ? { taskId: e.taskId ?? v.cloudConnection?.taskId } : {}) };
           break;
         case "sessionState":
           v.state = e.state as SessionView["state"];
@@ -692,6 +696,15 @@ function isVisible(sessionId: string) {
   if (sessionId === ROOT_ID || s.page === "root") return sessionId === ROOT_ID && s.page === "root" && document.hasFocus();
   const ws = s.selectedWorkspace;
   return !!ws && s.selectedSession[ws] === sessionId && document.hasFocus();
+}
+
+/** Web: how many chats the user asked for that had to be looked up first. */
+let asks = 0;
+/** Whether the user still waits for the chat asked for now: they opened nothing else, and asked for no other one. */
+function asksFor() {
+  const mine = ++asks;
+  const { page, selectedWorkspace, wantedTask } = get();
+  return () => mine === asks && page === get().page && selectedWorkspace === get().selectedWorkspace && wantedTask === get().wantedTask;
 }
 
 export const actions = {
@@ -889,8 +902,11 @@ export const actions = {
     return account;
   },
 
-  /** Web: false when nothing could be read (`startProblem` says why), or the user signed out meanwhile. */
-  async init(): Promise<boolean> {
+  /**
+   * Web: false when nothing could be read (`startProblem` says why), or the user signed out meanwhile.
+   * `opening`: what is open first, instead of the first workspace (web, the address).
+   */
+  async init(opening?: (lists: Pick<State, "workspaces" | "sessions" | "views">) => Partial<State> | undefined): Promise<boolean> {
     const then = erased;
     await api.subscribe(handleEvents);
     const started = await Promise.all([
@@ -935,7 +951,7 @@ export const actions = {
       sessions[ROOT_ID] = [root.session];
       views[ROOT_ID] = newView(false);
     }
-    set({ ready: true, startProblem: null, rootHeld: root?.held ?? 0, prs: prs ?? {}, catalogs: catalogs ?? {}, settings, agents, repos, workspaces, sessions, selectedSession, views, selectedWorkspace: workspaces[0]?.id ?? null });
+    set({ ready: true, startProblem: null, rootHeld: root?.held ?? 0, prs: prs ?? {}, catalogs: catalogs ?? {}, settings, agents, repos, workspaces, sessions, selectedSession, views, selectedWorkspace: workspaces[0]?.id ?? null, ...opening?.({ workspaces, sessions, views }) });
     handleEvents(startupEvents.splice(0));
     void actions.refreshCloudAccount().then((account) => { if (account?.connected) void guard(api.cloudRefresh()); });
     return true;
@@ -950,8 +966,9 @@ export const actions = {
   /** Open one chat of a workspace (from Root's links). */
   async openChat(workspaceId: string, sessionId: string) {
     if (IS_WEB) {
+      const wanted = asksFor();
       const found = await guard(api.findTask(workspaceId));
-      if (found === undefined) return;
+      if (found === undefined || !wanted()) return;
       if (found) ({ workspaceId, sessionId } = found);
     }
     const known = get().workspaces.some((w) => w.id === workspaceId);
@@ -1262,11 +1279,17 @@ export const actions = {
 
   /** Web: opens an archived chat to read it. False when there is no such chat (any more). */
   async openArchived(workspaceId: string) {
-    const ws = (await guard(api.listAllWorkspaces()))?.find((w) => w.id === workspaceId);
-    if (!ws) return false;
-    await showWorkspace(ws);
-    actions.selectWorkspace(ws.id);
+    const wanted = asksFor();
+    if (!(await guard(actions.showArchived(workspaceId)))) return false;
+    if (wanted()) actions.selectWorkspace(workspaceId);
     return true;
+  },
+
+  /** Web: puts a chat that isn't in the list into the store, without opening it. False when there is none. */
+  async showArchived(workspaceId: string) {
+    const ws = (await api.listAllWorkspaces()).find((w) => w.id === workspaceId);
+    if (ws) await showWorkspace(ws);
+    return !!ws;
   },
 
   async markUnread(workspaceId: string, unread = true) {
@@ -1856,13 +1879,13 @@ onSent((sessionId, confirmed) => {
   markSent(sessionId, rest === null ? { taskId, seq, text, state: "draft" } : undefined);
 });
 
-/** Web: drafts whose task turned out to have its chat in the list already, and that chat. */
+/** Web: drafts (chats and their workspaces) whose task turned out to have its chat in the list already, and that chat. */
 const movedTo = new Map<string, string>();
-const chatNow = (sessionId: string) => movedTo.get(sessionId) ?? sessionId;
+export const chatNow = (sessionId: string) => movedTo.get(sessionId) ?? sessionId;
 
 // Web: the draft's message had started a task that is in the list already. Its composer goes there, and `onSent` above takes the message out.
 onMoved(({ workspaceId, sessionId }, taskId) => {
-  movedTo.set(sessionId, taskId);
+  movedTo.set(sessionId, taskId).set(workspaceId, taskId);
   const { views, drafts, sentDrafts, attachments, selectedWorkspace, page, workspaces } = get();
   const sent = sentDrafts[sessionId];
   const { outgoing = null, queued = [] } = views[sessionId] ?? {};

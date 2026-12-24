@@ -34,10 +34,12 @@ type Access = { token: string; expiresAt: number; subject: string | null; email:
  * signs that account out, and, once Suneiro Cloud has confirmed it, `ended`.
  */
 type TabMessage = { type: "ask"; id: string } | { type: "answer"; id: string; access: Access } | { type: "renewed"; access: Access } | { type: "signedOut"; subject: string | null; ended: boolean };
+/** The task to open after a sign-in. `owner`: only for this account, which was open when its session ended. */
+export type Destination = { task: string; owner?: { subject: string | null } };
 /** `shared`: also in the list for other tabs, which then decides whether it was used. */
-type Pending = { verifier: string; state: string; redirectUri: string; shared?: boolean };
-/** A started flow in the list for other tabs. */
-type Waiting = { verifier: string; state: string; redirectUri: string; expiresAt: number };
+type Pending = { verifier: string; state: string; redirectUri: string; shared?: boolean; destination?: Destination };
+/** A started flow in the list for other tabs. A destination of one account isn't in it. */
+type Waiting = { verifier: string; state: string; redirectUri: string; expiresAt: number; destination?: Destination };
 
 const PENDING_KEY = "suneiro.webAuth.pending";
 const LINK_KEY = "suneiro.webAuth.pendingLink";
@@ -97,6 +99,8 @@ export type WebAuthOptions = {
   navigate?: (url: string) => void;
   /** The browser's session is another account's now. This page gets no token any more and has to go. */
   onAccountChange?: () => void;
+  /** Where a sign-in that starts now leads. It stays in this browser, beside the verifier. */
+  destination?: () => Destination | null;
   now?: () => number;
 };
 
@@ -127,6 +131,8 @@ export class WebAuth {
   /** Whom `signingOut` is about, for the other tabs: "Try again" has no token any more. */
   private signingOutOf: string | null = null;
   private listeners = new Set<() => void>();
+  /** Where the sign-in leads that came back to this page (`complete`), whether or not it signed somebody in. Not checked. */
+  destination: Destination | null = null;
   readonly endpoint: string;
   private readonly fetch: typeof fetch;
   private readonly now: () => number;
@@ -234,8 +240,10 @@ export class WebAuth {
     if (page !== "signIn" && !meta.accounts) throw authError("accounts_unavailable", "This cloud deployment does not offer accounts on the web");
     if (page === "signUp" && !meta.accounts!.signup) throw authError("sign_up_unavailable", "Creating an account is not available on this cloud deployment");
     const pending: Pending = { verifier: random(48), state: random(24), redirectUri: this.options.redirectUri };
-    const shared = await this.oneTabAtATime(() => this.writeWaiting([...this.readWaiting().waiting, { ...pending, expiresAt: this.now() + LINK_TTL_MS }].slice(-MAX_WAITING)));
-    this.options.storage?.setItem(PENDING_KEY, JSON.stringify({ ...pending, shared }));
+    const destination = this.options.destination?.() ?? undefined;
+    const waiting: Waiting = { ...pending, expiresAt: this.now() + LINK_TTL_MS, ...(destination && !destination.owner ? { destination } : {}) };
+    const shared = await this.oneTabAtATime(() => this.writeWaiting([...this.readWaiting().waiting, waiting].slice(-MAX_WAITING)));
+    this.options.storage?.setItem(PENDING_KEY, JSON.stringify({ ...pending, shared, destination }));
     const url = new URL(meta.authorizePath, this.endpoint);
     url.search = new URLSearchParams({
       response_type: "code",
@@ -302,6 +310,7 @@ export class WebAuth {
       // What can't be removed isn't handed out: another tab could take it as well.
       return { link: (written && waiting.find(matches)) || null, decides: readable && written };
     });
+    this.destination = (matches(here) ? here : link)?.destination ?? null;
     // This tab's own copy counts only when the list can't say whether another tab used it.
     return matches(here) && !(here!.shared && decides) ? here : link;
   }

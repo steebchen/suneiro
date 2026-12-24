@@ -6,6 +6,7 @@ import { type Retention, withChatsKept } from "../retention";
 import { ROOT_ID } from "../root";
 import { afterConfirmed, NEW_TASK, storable, type StoredSentDraft, withQueued } from "../sentDraft";
 import { actions, idAfterReload, type SessionView, useStore } from "../store";
+import { goBackTo } from "./address";
 import { consentPending } from "./consentReturn";
 import { LEAVE_KEY, RESULT_KEY } from "./keys";
 
@@ -246,7 +247,7 @@ function restore(saved: Leave, archived: Set<string>) {
   // One that may have been sent is not an unsent draft until the cloud was asked.
   for (const [sessionId, text] of Object.entries(drafts)) if (open(sessionId) && !sent[sessionId]?.pending) actions.setDraft(sessionId, text);
   for (const [sessionId, one] of Object.entries(sent)) if (open(sessionId)) void actions.bringBackSent(sessionId, one, drafts[sessionId]);
-  if (saved.workspaceId && s.workspaces.some((w) => w.id === saved.workspaceId)) actions.selectWorkspace(saved.workspaceId);
+  if (saved.workspaceId && s.workspaces.some((w) => w.id === saved.workspaceId)) goBackTo(() => actions.selectWorkspace(saved.workspaceId!));
   if (saved.newTaskRepo && s.repos.some((r) => r.id === saved.newTaskRepo)) {
     useStore.setState({ newTaskRepo: saved.newTaskRepo });
     if (saved.sent?.[NEW_TASK]) void actions.bringBackSent(NEW_TASK, saved.sent[NEW_TASK]);
@@ -272,7 +273,8 @@ export async function resumeBilling() {
   } else await forget();
   const page = result ? "billing" : mine?.page === "checkout" || mine?.page === "portal" ? "billing" : mine?.page;
   if (!page) return;
-  useStore.setState({ page });
+  // The browser's Back button from the hosted page leads to a task's address again: that stays open, and the plan is read all the same.
+  goBackTo(() => useStore.setState({ page }));
   if (page === "account") return;
   if (result === "canceled") {
     useBilling.setState({ outcome: "canceled" });

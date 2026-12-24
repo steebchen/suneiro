@@ -26,6 +26,7 @@ import { IS_WEB, platform } from "./lib/platform";
 import { DesktopNudge } from "./components/DesktopNudge";
 import { SignInNotice } from "./components/SignInNotice";
 import { WebSignIn } from "./components/WebSignIn";
+import { TaskAddress } from "./components/TaskAddress";
 import { WebSignOut } from "./components/WebSignOut";
 import { Connecting } from "./components/Connecting";
 import { WebStartProblem } from "./components/WebStartProblem";
@@ -33,6 +34,7 @@ import { PrivateTaskDialog } from "./components/PrivateTaskDialog";
 import { AccountPage } from "./components/WebAccountPage";
 import { BillingPage, PlanGate } from "./components/WebBilling";
 import { DeleteChatDialog } from "./components/DeleteChat";
+import { openingAtStart } from "./lib/web/address";
 import { resumeBilling } from "./lib/web/billing";
 import { startChatSync } from "./lib/web/chatSync";
 import { useDeleteChat } from "./lib/web/deleteChat";
@@ -109,7 +111,7 @@ function cycleChat(dir: number) {
 
 /** Reads everything; on the web then goes on where the user was. After a failed try that waits for the next one. */
 async function start() {
-  if ((await actions.init()) && IS_WEB) await resumeConsentReturn().then(resumeBilling);
+  if ((await actions.init(IS_WEB ? openingAtStart : undefined)) && IS_WEB) await resumeConsentReturn().then(resumeBilling);
 }
 
 /** Web, Try again: first the session, if Suneiro Cloud hasn't said yet whether there is one. */
@@ -222,6 +224,8 @@ export function App() {
           <Settings />
         ) : page === "home" ? (
           <Home />
+        ) : IS_WEB && page === "task" ? (
+          <TaskAddress />
         ) : IS_WEB && page === "billing" ? (
           <BillingPage />
         ) : IS_WEB && page === "account" ? (
