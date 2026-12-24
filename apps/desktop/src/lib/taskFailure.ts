@@ -52,8 +52,24 @@ const RELEASED = "sandbox_released";
 /** The desktop still says `allocationMessage`. `limit` ("30 minutes") only as the cloud reports it. */
 const timeUp = (finished: boolean, limit?: string) =>
   `This task reached its time limit${limit ? ` of ${limit}` : ""}${finished ? `, and its cloud workspace has ended.${GO_ON}` : " before the agent was done, so it was stopped. Your message was not sent again."}`;
-/** The same end of a task, now known better: which reason it had, or how long the task could run. */
-export const saysMore = (before: TaskFailure, now: TaskFailure) => now.code === TIME_UP && (before.code === TIME_UP || (before.code === RELEASED && now.finished === true));
+const STOPPED = "runner_stopped";
+/** The runner ends itself this long before the task's time is up (Phantom's `EXECUTION_RESERVE_MS`). */
+const STOPS_BEFORE_MS = 15_000;
+/** How far its clock can be ahead: it counts from when it asked how much time is left. */
+const AHEAD_MS = 10_000;
+/**
+ * The workspace of this task was gone because its time was up, which the cloud says itself a little later. One that was
+ * gone before has another reason, and so has a task the user stopped: its workspace is taken down for that.
+ * Without the task's `executionExpiresAt` only the plain word that the workspace is gone gives way.
+ */
+export function endedByTimeLimit(failure: Pick<TaskFailure, "code" | "at">, task: { executionExpiresAt?: unknown; status?: unknown }): boolean {
+  if (failure.code !== RELEASED && failure.code !== STOPPED) return false;
+  if (typeof task.executionExpiresAt !== "number" || failure.at === null) return failure.code === RELEASED;
+  return task.status !== "cancelled" && failure.at >= task.executionExpiresAt - STOPS_BEFORE_MS - AHEAD_MS;
+}
+/** The same end of a task, now known better: which reason it had, or how long the task could run. Whether the time limit was the reason is decided before (`endedByTimeLimit`). */
+export const saysMore = (before: TaskFailure, now: TaskFailure) =>
+  now.code === TIME_UP && (before.code === TIME_UP || ((before.code === RELEASED || before.code === STOPPED) && !before.finished === !now.finished));
 /** Names the limit, for a task that reached it. */
 export const withTimeLimit = (failure: TaskFailure, limit: string | undefined): TaskFailure => (failure.code === TIME_UP ? { ...failure, message: timeUp(failure.finished === true, limit) } : failure);
 
@@ -189,9 +205,11 @@ export function snapshotFailure(task: Record<string, any>, known: TaskFailure | 
   const base = { taskId: text(task.id) || known?.taskId || "", at: known?.at ?? (Number.isFinite(at) ? at : null), next: "new-task" as const };
   if (task.status === "expired") return known?.code === "retention_expired" ? known : { ...base, code: "expired", message: expiredMessage(retention, !!task.purgedAt) };
   const reason = named(task.availabilityReason);
-  if (!over) return afterFinish((known?.code === RELEASED && reason === TIME_UP ? null : known) ?? { ...base, code: reason ?? errorCode(task.availabilityReason) ?? "interrupted", message: reason ? CAUSES[reason].message : FINISHED });
+  const own = known && reason === TIME_UP && endedByTimeLimit(known, { ...task, status }) ? null : known;
+  if (!over) return afterFinish(own ?? { ...base, code: reason ?? errorCode(task.availabilityReason) ?? "interrupted", message: reason ? CAUSES[reason].message : FINISHED });
   const allocation = allocationMessage(task.availabilityReason) && CAUSES[task.availabilityReason].message;
-  // What failed is the turn; that its workspace ended later is not why.
-  if (allocation && !(status === "failed" && known)) return { ...base, code: task.availabilityReason, message: allocation };
+  // What failed is the turn, or the workspace was gone for another reason: that the time was up later is not why.
+  const before = !!own && !own.finished && !allocationMessage(own.code) && own.code !== "resume_unavailable" && CAUSES[own.code]?.ends === true;
+  if (allocation && !before && !(status === "failed" && known)) return { ...base, code: task.availabilityReason, message: allocation };
   return known ?? { ...base, code: status, message: STATUS[status] };
 }

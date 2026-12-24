@@ -1,0 +1,75 @@
+{
+  "_comment": "Two questions about a file edit as codex-acp 0.16 asked them in a real Cloud task on 24 December 2026 (`payload.acpRequest.toolCall` of its `permission` events), with made-up call and turn IDs.",
+  "create": {
+    "content": [
+      {
+        "newText": "Cloud check\nCreated on 2026-12-24\nWorkspace verification\n",
+        "path": "/workspace/repo/cloud-check.md",
+        "type": "diff"
+      }
+    ],
+    "kind": "edit",
+    "locations": [
+      {
+        "path": "/workspace/repo/cloud-check.md"
+      }
+    ],
+    "rawInput": {
+      "call_id": "call_1",
+      "turn_id": "turn_1",
+      "started_at_ms": 1798098068976,
+      "changes": {
+        "/workspace/repo/cloud-check.md": {
+          "type": "add",
+          "content": "Cloud check\nCreated on 2026-12-24\nWorkspace verification\n"
+        }
+      }
+    },
+    "status": "pending",
+    "title": "Edit /workspace/repo/cloud-check.md",
+    "toolCallId": "call_1"
+  },
+  "change": {
+    "content": [
+      {
+        "newText": "Cloud check\nsecond message works\nWorkspace verification\n",
+        "oldText": "Cloud check\nCreated on 2026-12-24\nWorkspace verification\n",
+        "path": "/workspace/repo/cloud-check.md",
+        "type": "diff"
+      }
+    ],
+    "kind": "edit",
+    "locations": [
+      {
+        "path": "/workspace/repo/cloud-check.md"
+      }
+    ],
+    "rawInput": {
+      "call_id": "call_2",
+      "turn_id": "turn_2",
+      "started_at_ms": 1798098412534,
+      "changes": {
+        "/workspace/repo/cloud-check.md": {
+          "type": "update",
+          "unified_diff": "@@ -1,3 +1,3 @@\n Cloud check\n-Created on 2026-12-24\n+second message works\n Workspace verification\n",
+          "move_path": null
+        }
+      }
+    },
+    "status": "pending",
+    "title": "Edit /workspace/repo/cloud-check.md",
+    "toolCallId": "call_2"
+  },
+  "options": [
+    {
+      "kind": "allow_once",
+      "name": "Yes",
+      "optionId": "approved"
+    },
+    {
+      "kind": "reject_once",
+      "name": "No, provide feedback",
+      "optionId": "abort"
+    }
+  ]
+}

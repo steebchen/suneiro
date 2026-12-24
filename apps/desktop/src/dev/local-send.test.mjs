@@ -21,7 +21,7 @@ globalThis.dispatchEvent ??= () => true;
 const server = await createServer({ root: fileURLToPath(new URL("../..", import.meta.url)), logLevel: "silent", appType: "custom", server: { middlewareMode: true, hmr: false, watch: null } });
 test.after(() => server.close());
 const { setTransport } = await server.ssrLoadModule("/src/lib/transport.ts");
-const core = { sent: [], answer: async () => null, path: "", emit: null };
+const core = { sent: [], answered: [], answer: async () => null, path: "", emit: null };
 const LISTS = {
   list_agents: () => [{ id: "claude", name: "Claude Code", installed: true, signedIn: true }],
   list_repos: () => [{ id: "repo", name: "octo/hello", path: "/Users/dev/hello", defaultBranch: "main" }],
@@ -37,6 +37,10 @@ setTransport({
   stream: async () => {},
   invoke: async (command, args) => {
     if (LISTS[command]) return LISTS[command]();
+    if (command === "respond_permission") {
+      core.answered.push([args.requestId, args.optionId]);
+      return core.answer();
+    }
     if (command !== "send_prompt") throw new Error(`unscripted command ${command}`);
     core.sent.push([args.text, args.images]);
     return core.answer();
@@ -47,14 +51,15 @@ const { Chat } = await server.ssrLoadModule("/src/components/Chat.tsx");
 
 const first = useStore.getState();
 const open = async (path) => {
-  Object.assign(core, { sent: [], answer: async () => null, path });
+  Object.assign(core, { sent: [], answered: [], answer: async () => null, path });
   useStore.setState(first, true);
   await actions.init();
   await actions.loadHistory("chat");
   await events({ type: "sessionState", state: "idle", error: null });
 };
 const view = () => useStore.getState().views.chat;
-const screen = () => renderToStaticMarkup(createElement(Chat, { sessionId: "chat", workspaceId: "ws" })).replace(/<[^>]+>/g, " ");
+const markup = () => renderToStaticMarkup(createElement(Chat, { sessionId: "chat", workspaceId: "ws" }));
+const screen = () => markup().replace(/<[^>]+>/g, " ");
 const events = async (...list) => {
   core.emit(list.map((e) => ({ sessionId: "chat", ...e })));
   await new Promise((r) => setTimeout(r, 0));
@@ -127,4 +132,38 @@ test("the desktop's Cloud chat: a refused message is back in the text box, as be
   await actions.send("chat", "Fix the login", []);
   assert.deepEqual([useStore.getState().drafts.chat, view().outgoing], ["Fix the login", null]);
   assert.match(useStore.getState().toast.text, /Suneiro Cloud is full/);
+});
+
+test("a local chat: an answer to a permission question counts once, and one that failed gives the buttons back", async () => {
+  await open("/Users/dev/oslo");
+  const options = [{ optionId: "allow", name: "Allow once", kind: "allow_once" }, { optionId: "reject", name: "Reject", kind: "reject_once" }];
+  await events({ type: "permissionRequest", requestId: "p1", toolCall: { title: "Run npm test", kind: "execute", rawInput: { command: "npm test" } }, options });
+  // A command is asked for as before.
+  assert.match(screen(), /Run npm test\s+Allow once\s+Reject/);
+  assert.doesNotMatch(markup(), /aria-label="Permission request"|disabled=""[^>]*>Allow once/);
+  let answer;
+  core.answer = () => new Promise((resolve, reject) => (answer = { resolve, reject }));
+  const answering = [actions.respondPermission("chat", "p1", "allow"), actions.respondPermission("chat", "p1", "reject")];
+  assert.match(screen(), /You answered: Allow once\. Working…/);
+  assert.equal(markup().match(/<button[^>]*disabled=""[^>]*>(?:<svg.*?<\/svg>)?\s*(?:Allow once|Reject)/g)?.length, 2);
+  answer.reject("agent not connected");
+  await Promise.all(answering);
+  assert.deepEqual(core.answered, [["p1", "allow"]]);
+  assert.match(screen(), /Sending your answer failed\. agent not connected/);
+  assert.doesNotMatch(screen(), /You answered/);
+  core.answer = async () => null;
+  await actions.respondPermission("chat", "p1", "reject");
+  await events({ type: "permissionResolved", requestId: "p1" });
+  assert.deepEqual(core.answered, [["p1", "allow"], ["p1", "reject"]]);
+  assert.doesNotMatch(screen(), /npm test/);
+});
+
+test("a local chat: a question about a file edit shows the change", async () => {
+  await open("/Users/dev/oslo");
+  const input = { file_path: "/Users/dev/oslo/a.ts", old_string: "one", new_string: "two" };
+  await events({ type: "permissionRequest", requestId: "p1", toolCall: { title: "Edit a.ts", kind: "edit", rawInput: input, content: [{ type: "diff", path: input.file_path, oldText: "one", newText: "two" }] }, options: [{ optionId: "allow", name: "Allow once", kind: "allow_once" }] });
+  assert.match(screen(), /Edit a\.ts[\s\S]*\/Users\/dev\/oslo\/a\.ts[\s\S]*one[\s\S]*two[\s\S]*Allow once/);
+  assert.doesNotMatch(screen(), /old_string|file_path/);
+  await events({ type: "permissionRequest", requestId: "p1", toolCall: { title: "Fetch example.com", kind: "fetch", rawInput: { url: "https://example.com" } }, options: [{ optionId: "allow", name: "Go", kind: "allow_once" }] });
+  assert.match(screen(), /Fetch example\.com\s+Go/, "another request stays as it was");
 });

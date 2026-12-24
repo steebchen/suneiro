@@ -14,7 +14,7 @@ import { CLOUD_FULL, isAccountLimit, isCloudFull, isPlanLimitReached, isPlanRequ
 import { type Retention, chatRetention } from "./retention";
 import { useRepoAccess } from "./taskLocation";
 import { ROOT_ID } from "./root";
-import { errorText, isUnanswered, startProblem } from "./web/errorText";
+import { errorText, isAnswerUnconfirmed, isUnanswered, startProblem } from "./web/errorText";
 import { forgetCaches, onMoved, onSent } from "./forgetChat";
 import { cloudPause } from "./cloudPause";
 import { afterEdit, inComposer, NEW_TASK, withoutSent, type Outgoing, type SentDraft, type SentRef, type StoredMessage, type StoredSentDraft } from "./sentDraft";
@@ -73,7 +73,15 @@ export function readOnlyReason(s: Pick<State, "repos" | "workspaces">, workspace
 export const canRename = (s: Pick<State, "cloudFeatures">, workspace: Workspace) => !IS_WEB || !isCloudWorkspace(workspace) || s.cloudFeatures.rename === true;
 
 
-export type Permission = { requestId: string; toolCall: any; options: PermissionOption[] };
+export type Permission = {
+  requestId: string;
+  toolCall: any;
+  options: PermissionOption[];
+  /** Chosen in this window and on its way; it is over when the core says that the question is resolved. Never stored. */
+  answer?: { optionId: string | null };
+  /** Why the last answer didn't go out. */
+  problem?: string;
+};
 export type PendingQuestion = {
   requestId: string;
   message: string;
@@ -569,7 +577,8 @@ function handleEvents(events: CoreEvent[]) {
           );
           break;
         case "permissionRequest":
-          v.permissions = [...v.permissions.filter((p) => p.requestId !== e.requestId), { requestId: e.requestId, toolCall: e.toolCall, options: e.options }];
+          // Every read of a Cloud task names its open questions again, also one whose answer is on its way.
+          v.permissions = [...v.permissions.filter((p) => p.requestId !== e.requestId), { ...v.permissions.find((p) => p.requestId === e.requestId), requestId: e.requestId, toolCall: e.toolCall, options: e.options }];
           break;
         case "permissionResolved":
           v.permissions = v.permissions.filter((p) => p.requestId !== e.requestId);
@@ -1593,7 +1602,25 @@ export const actions = {
   },
 
   async respondPermission(sessionId: string, requestId: string, optionId: string | null) {
-    await guard(api.respondPermission(sessionId, requestId, optionId));
+    const asked = () => get().views[sessionId]?.permissions.find((p) => p.requestId === requestId);
+    const note = (change: Pick<Permission, "answer" | "problem">) => {
+      const v = get().views[sessionId];
+      if (v) set({ views: { ...get().views, [sessionId]: { ...v, permissions: v.permissions.map((p) => (p.requestId === requestId ? { ...p, answer: undefined, problem: undefined, ...change } : p)) } } });
+    };
+    // One answer per question: a second click finds the first.
+    if (!asked() || asked()!.answer) return;
+    note({ answer: { optionId } });
+    const { epoch } = usePlanStore.getState();
+    try {
+      await api.respondPermission(sessionId, requestId, optionId);
+    } catch (e) {
+      usePlanStore.getState().noteError(e, epoch);
+      const reason = IS_WEB ? errorText(e) : String(e);
+      const unconfirmed = isAnswerUnconfirmed(e);
+      if (asked()) note({ problem: unconfirmed ? reason : `Sending your answer failed. ${reason}` });
+      // Gone meanwhile: without a clear reply it is this answer that the cloud has.
+      else if (!unconfirmed) toast(reason);
+    }
   },
 
   async togglePlan(sessionId: string) {
@@ -1630,7 +1657,7 @@ export function workspaceActivity(s: Pick<State, "sessions" | "views" | "workspa
   for (const x of list) {
     const v = s.views[x.id];
     if (!v) continue;
-    if (v.permissions.length || v.questions.length) return "needs-input";
+    if (v.permissions.some((p) => !p.answer) || v.questions.length) return "needs-input";
     if (v.state === "running" || workspaceStatus(s, workspaceId)?.busy) result = "running";
     else if (v.outgoing?.state === "refused" || v.outgoing?.state === "unsure") result = "error";
     else if (v.state === "error" && result === "idle") result = "error";

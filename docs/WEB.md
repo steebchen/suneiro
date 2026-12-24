@@ -333,7 +333,7 @@ store) plus about 1,260 web-only lines (`lib/web/*`, `WebSignIn`,
 - **When the start fails**: until the first reads are answered, the page says
   "Connecting to Suneiro Cloud…". Checking the session has 15 seconds, and so has each
   read until the lists were read once (`startLimit` in `webAuth.ts`); nothing later has a
-  limit except signing out, and no stream or other write ever has. If the reads are refused or get no answer, `init()` sets `startProblem` and `WebStartProblem.tsx` takes the app's place, with
+  limit except signing out and the answer to a question (below), and no stream or other write ever has. If the reads are refused or get no answer, `init()` sets `startProblem` and `WebStartProblem.tsx` takes the app's place, with
   *Try again*, *Sign out* and *Help and support*, and nothing of any account. Drafts and
   the way back from a hosted page wait for a try that works. A session refresh without an
   answer, or with 429 or 5xx, is not signed out: at the start it is this page too, and later
@@ -371,7 +371,11 @@ store) plus about 1,260 web-only lines (`lib/web/*`, `WebSignIn`,
 - **Time limit**: `execution_allocation_expired` reads "This task reached its time limit". The
   limit itself is named only when capabilities `limits.maxExecutionSeconds` fits the task's own
   `createdAt` and `executionExpiresAt` (`timeLimit` in `lib/web/phantomTransport.ts`), because the
-  limit can change after a task began. The desktop keeps its message.
+  limit can change after a task began. The desktop keeps its message. The cloud can say
+  `runner_stopped` or `sandbox_released` first and name the limit up to a minute later: the limit
+  wins when the workspace was gone no more than 25 seconds before `executionExpiresAt`
+  (`endedByTimeLimit` in `lib/taskFailure.ts`; a runner ends itself 15 seconds before it). An earlier
+  reason, and that of a task the user stopped, stays.
 - **Ended tasks** take no message: Send is off as soon as the task's state, the reason it names
   (`availabilityReason`) or its events say that it can't go on (`hasEnded` in
   `lib/taskFailure.ts`); `idle` alone doesn't mean that it can. The text and the queue stay. A
@@ -387,6 +391,17 @@ store) plus about 1,260 web-only lines (`lib/web/*`, `WebSignIn`,
   `content`), and raw data, named so, only without one. A command that ran and ended by itself with another exit code than 0
   is not marked as failed. "The start of this output may be missing." appears when `source` is
   `unified_exec_startup` and it ran for 100 ms or longer: Codex can miss what a command prints first.
+- **File edits** (in every chat): a permission question about files shows each file with its change, from Codex's own list
+  (`rawInput.changes`) or else the diffs of the request (`lib/editPermission.ts`, `EditPermission.tsx`). A
+  change that isn't all in view says so and opens with one click, one that the request doesn't
+  describe says that it is missing, and whatever else the request carries is named below it. No request
+  says whether a file exists: one that is written whole is never called new, and the box says that
+  its content is replaced if it does.
+- **Answers** (permission questions in every chat): the chosen one is marked and all are locked at the click, in
+  the window's memory only (`Permission.answer` in `lib/store.ts`), so a reload shows what the cloud
+  has: an open question, or none once it reported `request_answered`. An answer that failed gives the buttons back with the reason.
+  On the web so does one without a reply 15 seconds after the click (`answer` in `lib/web/phantomTransport.ts`),
+  and nothing is sent after that. A session refresh it waits for is not cut off.
 - **Status** (`lib/cloudStatus.ts`; also in the desktop's Cloud chats): one line below the last message
   says what is happening until the answer, from what Phantom reports and never from a timer: sending,
   waiting to start, the start with its `step` (`sandbox`, `repository`, `agent`; without one, or with one
@@ -636,6 +651,8 @@ Each deploy is a fast-forward of the Ploy repository's `main` from the new
 - `src/dev/web-task-screen.test.mjs`: the chat while a task runs: the permission question, command
   steps (with recorded events, `src/dev/fixtures/command-results.json`), the Changes panel after a
   turn, the time limit, the first minute, a plan that ended, and an ended chat without a plan.
+- `src/dev/web-questions.test.mjs`: an answer from the click to the cloud's word, a question
+  about a file, and which reason the end of a task names.
 - `src/dev/web-two-browsers.test.mjs`: one account in two browsers (a process each, over HTTP).
 - `src/dev/web-start.test.mjs`: the whole app when the start is refused or gets no answer (try
   again, sign out, also during a try), and what it says where a task is started: no plan, a plan

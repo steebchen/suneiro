@@ -109,6 +109,8 @@ export function fakePhantom(options: { legacy?: boolean; /** Reads without the r
   const github: { defaultBranch: string; down: string[]; asked: string[] } = { defaultBranch: "main", down: [], asked: [] };
   /** A change of the agent's controls is refused at once, or accepted and then rejected by the agent. */
   const controls = { refuse: false, reject: false };
+  /** The next answers to a question: `hold` lets them wait on the way, `refuse` refuses one, `lose` accepts one and loses the reply. `runner: false`: the runner doesn't take them yet. */
+  const answers: { hold?: Promise<void>; refuse?: { status: number; code: string }; lose?: boolean; runner: boolean } = { runner: true };
   /** `gone`: the saved diffs are listed, but not stored any more. */
   const saved = { gone: false };
   /** The installed codex-acp has no `collaboration_mode`: a Codex task with Plan doesn't start, and a later switch is rejected. */
@@ -485,11 +487,19 @@ export function fakePhantom(options: { legacy?: boolean; /** Reads without the r
       return json({ task: publicTask(task), commandId: uuid() });
     }
     if ((action === "questions" || action === "permissions") && subAction === "answer" && method === "POST") {
+      await answers.hold;
+      const { refuse, lose } = answers;
+      Object.assign(answers, { refuse: undefined, lose: undefined });
+      if (refuse) return error(refuse.status, refuse.code, "internal answer detail");
       const pending = task.pendingRequests.find((r: any) => r.id === sub);
       if (!pending) return error(404, "not_found", "Request not pending");
       if (pending.version !== body.expectedVersion) return error(409, "version_conflict", "Request changed");
       task.pendingRequests = task.pendingRequests.filter((r: any) => r.id !== sub);
-      push(task, "resolved", { id: sub, kind: action === "questions" ? "question" : "permission" }, "t");
+      // service.ts `answer` says that it is answered; the runner says that it took the answer, about a second later.
+      const kind = action === "questions" ? "question" : "permission";
+      push(task, "request_answered", { requestId: sub, kind }, "t");
+      if (answers.runner) push(task, "resolved", { requestId: sub, kind }, "t");
+      if (lose) throw new TypeError("Failed to fetch");
       return json({ task: publicTask(task), commandId: uuid() });
     }
     if ((action === "archive" || action === "restore") && method === "POST") {
@@ -637,7 +647,7 @@ export function fakePhantom(options: { legacy?: boolean; /** Reads without the r
     push(task, kind, { request }, "t");
   };
 
-  return { endpoint, changes, controls, github, saved, say, emit, configure, network, capacity, archive, endSandbox, saveChanges, deletion, fetch: fetch as typeof globalThis.fetch, accounts, requests, tasks, ask, expire, repositories, approve, consents, branches, pulls };
+  return { endpoint, changes, controls, answers, github, saved, say, emit, configure, network, capacity, archive, endSandbox, saveChanges, deletion, fetch: fetch as typeof globalThis.fetch, accounts, requests, tasks, ask, expire, repositories, approve, consents, branches, pulls };
 }
 
 /** GitHub stand-in: every ref resolves to `REVISION`. */

@@ -25,9 +25,9 @@ const strings = (value: unknown): string[] | null => (Array.isArray(value) && va
 const collapsed = (text: string) => text.replace(/\s+/g, " ").trim();
 const code = (c: string) => `⟨U+${c.codePointAt(0)!.toString(16).toUpperCase().padStart(4, "0")}⟩`;
 /** Characters that hide, reorder or overwrite text, as what they are. Tabs and line breaks stay. */
-const visible = (text: string) => text.replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u00ad\u061c\u115f\u1160\u180e\u200b-\u200f\u2028-\u202e\u2060-\u206f\u3164\ufeff\uffa0]|[\u{e0000}-\u{e0fff}]/gu, code);
+export const visible = (text: string) => text.replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u00ad\u061c\u115f\u1160\u180e\u200b-\u200f\u2028-\u202e\u2060-\u206f\u3164\ufeff\uffa0]|[\u{e0000}-\u{e0fff}]/gu, code);
 /** As above, but joiners belong to words and emoji. */
-const visibleText = (text: string) => text.split(/([\u200c\u200d])/).map((part, i) => (i % 2 ? part : visible(part))).join("");
+export const visibleText = (text: string) => text.split(/([\u200c\u200d])/).map((part, i) => (i % 2 ? part : visible(part))).join("");
 
 const quoted = (arg: string) => (/^[\w@%+=:,./-]+$/.test(arg) ? arg : `'${arg.replaceAll("'", "'\\''")}'`);
 /** `bash -lc <script>` is the script; any other program is shown with all its arguments. */
