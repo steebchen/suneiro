@@ -333,6 +333,22 @@ test("an archived chat opens read-only straight from the cloud, and goes on once
     assert.equal(app.messages().at(-1), "assistant: Reply: Go on");
   }));
 
+test("an archived chat still says that one turn had too much output, and keeps what was stored", () =>
+  run({ retentionDays: null, launch: () => "keeps-running" }, async (p) => {
+    const id = await p.start("Long work");
+    p.say(id, "The first part");
+    p.emit(id, "interrupted", { code: "turn_log_limit", message: "raw" });
+    p.tasks.get(id).availabilityReason = "turn_log_limit";
+    p.emit(id, "status", { status: "interrupted", reason: "sandbox_released" });
+    p.tasks.get(id).sandboxDeleted = true;
+    await p.call("POST", `/tasks/${id}/archive`, {});
+    await app.open(p.endpoint, p.fetch);
+    await readArchived("Long work");
+    assert.deepEqual(app.messages().slice(0, 2), ["user: Long work", "assistant: The first part"]);
+    assert.equal(main().split("This task stopped because one turn produced more output than Suneiro Cloud can store.").length, 2, "said once");
+    assert.doesNotMatch(main(), /no further reason|\braw\b/);
+  }));
+
 test("restore is offered only where the cloud allows it; reading and deleting stay", () =>
   run({ retentionDays: null, launch: (body) => (body.prompt === "Failed" ? "turn-fails" : undefined) }, async (p) => {
     const ids = {};

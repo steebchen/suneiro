@@ -95,6 +95,28 @@ test("only a turn that ended well makes the end of the workspace a calm one", ()
   assert.match(revoked.failure.message, /provider connection this task used was removed/);
 });
 
+test("one turn with too much output has its own sentence; the desktop's events carry none of it", () => {
+  const TOO_MUCH = "This task stopped because one turn produced more output than Suneiro Cloud can store. Its work up to then may be incomplete. Start a new task, and ask for shorter output or smaller steps.";
+  const at = (seq, type, payload, turnId = "t1") => ({ ...events[0], id: `x${seq}`, seq, type, payload, turnId });
+  const ended = (code) => {
+    const log = new EventLog(fixture.taskId, session);
+    const out = log.append([at(1, "user_message", { text: "Go" }), at(2, "interrupted", { code, message: "The turn produced more output than can be stored; it was stopped" }), at(3, "status", { status: "interrupted", reason: "sandbox_released" }, null)]);
+    const task = { id: fixture.taskId, status: "interrupted", availabilityReason: code, turns: [{ outcome: "interrupted" }] };
+    return { out, snapshot: snapshotEvents(session, { task }, null, {}, log.failure)[0] };
+  };
+  const { out, snapshot } = ended("turn_log_limit");
+  assert.deepEqual([out[1].failure.code, out[1].failure.message, out[1].failure.next, out[1].failure.finished], ["turn_log_limit", TOO_MUCH, "new-task", undefined]);
+  assert.deepEqual([snapshot.state, snapshot.error, snapshot.ended], ["error", TOO_MUCH, true]);
+  // A reason without a sentence keeps the plain one, with its code for support.
+  for (const code of ["storage_pressure", "storage_limit", "something_new"]) {
+    const { failure } = ended(code).out[1];
+    assert.deepEqual([failure.code, failure.message], [code, "This task was interrupted, and Suneiro Cloud gave no further reason. Your message was not sent again."]);
+  }
+  // Desktop: the core sends a turn's end without a failure, whatever the reason was, and local chats know no such reason.
+  const local = applyEvents(emptyTranscript(), [{ type: "userMessage", sessionId: session, text: "Go", ts: 1, images: [] }, { type: "turnEnd", sessionId: session, stopReason: "interrupted", ts: 2 }]);
+  assert.deepEqual(local.items.map((it) => it.kind), ["user", "turnEnd"]);
+});
+
 test("replay projects status, session capabilities, config, checkpoints and pending requests", () => {
   const { log } = replay();
   const task = log.snapshot.task;
