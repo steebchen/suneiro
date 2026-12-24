@@ -333,6 +333,8 @@ export class EventLog {
   private raw = new Map<number, string>();
   /** The event of each turn's prompt. */
   readonly prompts = new Map<string, number>();
+  /** Questions that are over: a read of the task that began before their answer still lists them. */
+  readonly answered = new Set<string>();
 
   constructor(readonly taskId: string, readonly session: string, private context: () => Parameters<typeof normalizeEvent>[3] = () => ({})) {}
 
@@ -352,6 +354,7 @@ export class EventLog {
       this.explain(event, normalized);
       this.raw.set(event.seq, raw);
       if (event.type === "user_message" && event.turnId && event.payload.steering !== true) this.prompts.set(event.turnId, event.seq);
+      if (normalized.type === "permissionResolved" || normalized.type === "questionResolved") this.answered.add(normalized.requestId);
       this.cursor = event.seq;
       out.push(normalized);
     }

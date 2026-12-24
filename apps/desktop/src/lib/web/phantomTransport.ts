@@ -1258,6 +1258,7 @@ export class PhantomWebTransport implements Transport {
     // The task ended after its events were read: its last words come before the note that it is finished. Without an answer the note comes first, and moves (transcript.ts).
     if (snapshot.task!.status !== "expired" && hasEnded(snapshot.task!, link.log?.failure ?? null) && snapshot.lastSeq !== link.log?.cursor) await this.readEvents(link).catch(() => {});
     if (this.removed.has(link.session.id)) return;
+    if (snapshot.pendingRequests) snapshot.pendingRequests = snapshot.pendingRequests.filter((r) => !link.log?.answered.has(r.id));
     const previous = link.snapshot;
     link.snapshot = snapshot;
     const status = snapshot.task?.status === ARCHIVED ? ARCHIVED : "ready";
