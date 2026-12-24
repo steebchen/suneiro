@@ -574,6 +574,10 @@ fn normalize(session: &str, event: &RemoteEvent, ts: i64) -> Value {
         "user_message" | "message" | "prompt" => {
             json!({"type":"userMessage","sessionId":session,"text":p["prompt"].as_str().or_else(||p["text"].as_str()).unwrap_or(""),"ts":ts,"images":p["attachments"].as_array().into_iter().flatten().filter_map(|a|a["id"].as_str()).filter(|id|uuid::Uuid::parse_str(id).is_ok()).map(|id|format!("phantom-attachment://{session}/{id}")).collect::<Vec<_>>()})
         }
+        // Only about the saved changes of the task, never about the task itself.
+        "status" if p["reason"] == "changes_saved" => {
+            json!({"type":"changesSaved","sessionId":session})
+        }
         "status" => {
             json!({"type":"sessionState","sessionId":session,"state":state(p["status"].as_str().unwrap_or("interrupted")),"error":if matches!(p["status"].as_str(),Some("failed"|"interrupted"|"expired")) {allocation.or(Some("Cloud execution stopped; reconnect for server state"))} else {None}})
         }
@@ -612,6 +616,9 @@ fn normalize(session: &str, event: &RemoteEvent, ts: i64) -> Value {
         }
         "error" if p["code"] == "source_revision_unavailable" => {
             json!({"type":"sessionState","sessionId":session,"state":"error","error":SOURCE_REVISION_UNAVAILABLE})
+        }
+        "error" if p["code"] == "diff_unavailable" => {
+            json!({"type":"changesMissing","sessionId":session,"since":p["since"].as_str()})
         }
         "error" => {
             json!({"type":"sessionState","sessionId":session,"state":"error","error":"Cloud execution reported an error; reconnect to reconcile server state"})

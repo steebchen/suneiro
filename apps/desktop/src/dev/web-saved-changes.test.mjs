@@ -80,6 +80,8 @@ test("a save of a later turn has all changes, so it takes back what an earlier t
   assert.match(lost(first)[0], NOT_SAVED);
   const back = [...first, ["status", saved("running"), "t2"]];
   assert.deepEqual(lost(back), []);
+  // The workspace can be starting then, for the Changes panel: that start is none of the chat's, but the save is.
+  assert.deepEqual(lost([...first.slice(0, 5), ["status", saved("provisioning"), null]]), []);
   const again = lost([...back, ["error", missing(LATER), "t2"]]);
   assert.equal(again.length, 1);
   assert.match(again[0], /made after 0?3:50\sPM\./);
@@ -237,7 +239,10 @@ test("the Changes panel says whether the diff is from the middle of a turn, and 
       return panel;
     };
     const time = (id) => new Date(p.tasks.get(id).artifacts.at(-1).createdAt).toLocaleString();
-    const refresh = () => click($('[aria-label="Refresh cloud review"]'));
+    const refresh = async () => {
+      await click($('[aria-label="Refresh cloud review"]'));
+      await until("read again", () => !$('[aria-label="Refresh cloud review"]').disabled);
+    };
 
     // Cut off by the end of its time: the last save is from before.
     const long = await p.start("Long work");
@@ -257,7 +262,7 @@ test("the Changes panel says whether the diff is from the middle of a turn, and 
     for (const end of [p.tasks.get(long).artifacts.at(-1).createdAt, "2026-12-01T10:00:00.000Z"]) {
       turn.completedAt = end;
       await refresh();
-      await until(end, () => panel().includes(`Saved after the last turn, ${time(long)}. The task's`));
+      await until(end, () => panel().includes(`Saved after the last turn, ${time(long)}.The task's`));
     }
     turn.completedAt = completedAt;
 

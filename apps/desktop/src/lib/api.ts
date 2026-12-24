@@ -157,8 +157,11 @@ export type AgentStatus = {
   logoutCommand: string;
 };
 
-/** Web: the whole task's diff that Suneiro Cloud saved after a turn. `afterLastTurn`: no later turn is missing from it. */
-export type SavedChanges = { diff: string; savedAt: number; afterLastTurn: boolean };
+/**
+ * Web: the whole task's diff that Suneiro Cloud saved during or after a turn. `afterLastTurn`: it is the last turn's, so no later turn is
+ * missing from it. `duringTurn`: its turn was not over yet.
+ */
+export type SavedChanges = { diff: string; savedAt: number; afterLastTurn: boolean; duringTurn: boolean };
 
 export type ChangedFile = { path: string; status: string; additions: number | null; deletions: number | null };
 
@@ -258,6 +261,9 @@ export type CoreEvent = (| { type: "cloudRecoveryState"; sessionId: string; stat
       expiresAt?: number;
     }
   | { type: "questionResolved"; sessionId: string; requestId: string }
+  /** Cloud chats: the changes made after `since` could not be saved (null: the cloud names no time); a later save worked, so none are missing. `failure`: web, with the task ID for support. */
+  | { type: "changesMissing"; sessionId: string; since: string | null; failure?: TaskFailure }
+  | { type: "changesSaved"; sessionId: string }
   | { type: "verificationChanged"; workspaceId: string; run: CheckRun }
   | { type: "workspaceStatus"; workspaceId: string; status: string }
   /** Web: the chat no longer exists in Suneiro Cloud. `elsewhere`: this tab didn't ask for it. */

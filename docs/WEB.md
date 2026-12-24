@@ -76,8 +76,15 @@ browser shows the same.
   an empty chat; neither does one that failed to load for another reason.
 - **Saved diff**: once the sandbox is gone (410 `workspace_unavailable` and the like), Changes shows
   the newest `<commandId>.changes.diff` artifact, checked against its SHA-256, with its time and
-  whether a later turn is missing from it. No action and no line comment is offered there. Needs
-  `features.savedChanges`; the runner's own `<commandId>.diff` lacks new files and is never used.
+  whether a later turn is missing from it. The cloud also saves while a turn runs (steebchen/phantom#76):
+  when the artifact's `createdAt` is before its turn's `completedAt`, or there is none yet, Changes says that
+  it was saved during the turn and that later changes may be missing. No action and no line comment is offered
+  there. Needs `features.savedChanges`; the runner's own `<commandId>.diff` lacks new files and is never used.
+- **Changes that could not be saved**: `diff_unavailable` says so in the chat, with the event's `since` in
+  the person's own time (`changesMissing` in `lib/taskFailure.ts`), or without a time when the cloud names none. It says
+  nothing about the task: a turn goes on, with *Stop*. A `status` event with the reason `changes_saved`
+  takes the sentence back, live and in the history, because every save has the changes of the whole task.
+  The desktop's Cloud chats do the same (`cloud/cache.rs`), as plain text without the task's details.
 - **Repository lost**: a signed-in owner keeps reading such a chat. Its repository is listed as
   *Repository not connected* (`Repo.unavailable`; the task carries only an id), the composer is
   replaced by the reason (`ReadOnlyNotice`), and every action except *Delete chat* is off without
