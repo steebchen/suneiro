@@ -133,7 +133,7 @@ const MAX_REF_PAGES = 3;
 const MAX_REF_PAGES_LIMIT = 10;
 const REF_CACHE_MS = 60_000;
 type CloudRepo = Repo & { url: string; permissions: string[] };
-/** The whole diff Phantom saved after a turn (`<commandId>.changes.diff`). */
+/** The whole diff Phantom saved during or after a turn (`<commandId>.changes.diff`). */
 const SAVED_DIFF = /^([0-9a-f-]{36})\.changes\.diff$/i;
 const NO_REPOSITORY_NAME = "Repository not connected";
 const MAX_TITLE = 200;
@@ -1734,7 +1734,7 @@ export class PhantomWebTransport implements Transport {
     return `data:${mime};base64,${btoa(binary)}`;
   }
 
-  /** The newest diff of the whole task that Phantom saved after a turn, or null: for a workspace that can't be read any more. */
+  /** The newest diff of the whole task that Phantom saved, or null: for a workspace that can't be read any more. */
   private async savedChanges(link: Link): Promise<SavedChanges | null> {
     if (!link.taskId || (await this.capabilities()).features.savedChanges !== true) return null;
     const task = (await this.read(linkPath(link)))?.task;
@@ -1745,7 +1745,12 @@ export class PhantomWebTransport implements Transport {
     const response = await this.request("GET", `${linkPath(link)}/artifacts/${newest.id}`);
     const bytes = new Uint8Array(await response.arrayBuffer());
     if (!(await matches(bytes, newest.sha256))) throw new Error("The saved diff failed verification");
-    return { diff: new TextDecoder().decode(bytes), savedAt: Date.parse(newest.createdAt), afterLastTurn: task.turns?.at(-1)?.commandId === SAVED_DIFF.exec(newest.name)![1] };
+    const savedAt = Date.parse(newest.createdAt);
+    const commandId = SAVED_DIFF.exec(newest.name)![1];
+    const turn = task.turns?.find((t: any) => t.commandId === commandId);
+    // A turn that still runs has no `completedAt`.
+    const duringTurn = !!turn && !(savedAt >= Date.parse(turn.completedAt));
+    return { diff: new TextDecoder().decode(bytes), savedAt, afterLastTurn: task.turns?.at(-1)?.commandId === commandId, duringTurn };
   }
 
       /** Stops every live event stream (page unload, tests). */

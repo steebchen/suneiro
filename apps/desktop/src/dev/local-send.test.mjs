@@ -21,7 +21,7 @@ globalThis.dispatchEvent ??= () => true;
 const server = await createServer({ root: fileURLToPath(new URL("../..", import.meta.url)), logLevel: "silent", appType: "custom", server: { middlewareMode: true, hmr: false, watch: null } });
 test.after(() => server.close());
 const { setTransport } = await server.ssrLoadModule("/src/lib/transport.ts");
-const core = { sent: [], answered: [], answer: async () => null, path: "", emit: null };
+const core = { sent: [], keys: [], answered: [], answer: async () => null, path: "", emit: null };
 const LISTS = {
   list_agents: () => [{ id: "claude", name: "Claude Code", installed: true, signedIn: true }],
   list_repos: () => [{ id: "repo", name: "octo/hello", path: "/Users/dev/hello", defaultBranch: "main" }],
@@ -43,6 +43,7 @@ setTransport({
     }
     if (command !== "send_prompt") throw new Error(`unscripted command ${command}`);
     core.sent.push([args.text, args.images]);
+    core.keys.push(args.operation);
     return core.answer();
   },
 });
@@ -51,7 +52,7 @@ const { Chat } = await server.ssrLoadModule("/src/components/Chat.tsx");
 
 const first = useStore.getState();
 const open = async (path) => {
-  Object.assign(core, { sent: [], answered: [], answer: async () => null, path });
+  Object.assign(core, { sent: [], keys: [], answered: [], answer: async () => null, path });
   useStore.setState(first, true);
   await actions.init();
   await actions.loadHistory("chat");
@@ -59,7 +60,7 @@ const open = async (path) => {
 };
 const view = () => useStore.getState().views.chat;
 const markup = () => renderToStaticMarkup(createElement(Chat, { sessionId: "chat", workspaceId: "ws" }));
-const screen = () => markup().replace(/<[^>]+>/g, " ");
+const screen = () => markup().replace(/<[^>]+>/g, " ").replaceAll("&#x27;", "'");
 const events = async (...list) => {
   core.emit(list.map((e) => ({ sessionId: "chat", ...e })));
   await new Promise((r) => setTimeout(r, 0));
@@ -77,6 +78,7 @@ test("a local chat: the core's event shows the message, a turn is Working…, an
   answer(null);
   await sending;
   assert.deepEqual([core.sent, said()], [[["Fix the login", []]], ["user: Fix the login"]]);
+  assert.deepEqual(core.keys, [undefined], "a key is the cloud's business");
   assert.match(screen(), /Working…/);
   assert.doesNotMatch(screen(), /Sending…|Waiting|cloud/i);
   await events({ type: "turnEnd", stopReason: "end_turn", ts: 2 }, { type: "sessionState", state: "idle", error: null });
@@ -227,4 +229,162 @@ test("a local chat: a question about a file edit shows the change", async () => 
   assert.doesNotMatch(screen(), /old_string|file_path/);
   await events({ type: "permissionRequest", requestId: "p1", toolCall: { title: "Fetch example.com", kind: "fetch", rawInput: { url: "https://example.com" } }, options: [{ optionId: "allow", name: "Go", kind: "allow_once" }] });
   assert.match(screen(), /Fetch example\.com\s+Go/, "another request stays as it was");
+});
+
+// ---- The desktop's Cloud chat: the same states and the same words as on the web ----
+
+// The store remembers how far it read a chat's events, and every test here opens the same chat: each counts from further on.
+let base = 1000;
+const cloud = (seq, event) => ({ type: "cloudEvent", seq: base + seq, event: { sessionId: "chat", ...event } });
+const at = (status, more) => ({ type: "sessionState", state: { queued: "connecting", provisioning: "connecting", ready: "connecting", idle: "idle" }[status] ?? "running", error: null, phase: { status, ...more } });
+const theirs = (seq, text) => cloud(seq, { type: "userMessage", text, images: [], ts: Date.now() });
+const openCloud = async () => {
+  base += 100;
+  await open("phantom://task");
+};
+/** The chat of a task that has had a message. */
+const openTask = async () => {
+  await openCloud();
+  await events({ type: "sessionCapabilities", capabilities: { steering: false, images: true, resume: false, load: false } });
+  await events(theirs(1, "Set it up"), cloud(2, { type: "turnEnd", stopReason: "end_turn", ts: 1 }), cloud(3, at("idle")));
+};
+/** How the core's `send_prompt` ends without a clear answer. */
+const unclear = (missing) => async () => Promise.reject({ outcome: "unclear", message: "Phantom mutation acknowledgement is uncertain", operation: core.keys.at(-1), missing });
+const refused = async () => Promise.reject({ outcome: "refused", message: "Suneiro Cloud is full right now. Try again later." });
+const lookup = (state, seen = 0) => ({ type: "messageLookup", operation: core.keys.at(-1), state, seen: base + seen });
+const users = () => view().transcript.items.filter((it) => it.kind === "user").map((it) => it.text);
+const count = (text) => screen().split(text).length - 1;
+const UNSURE = /Not confirmed\.\s+Suneiro Cloud can't say right now whether it has this message\. Trying again is safe: it is never sent twice\./;
+const MISSING = /Not confirmed\.\s+Suneiro Cloud didn't confirm this message and doesn't have it yet\. Trying again is safe: it is never sent twice\./;
+
+for (const [name, phase, text] of [
+  ["queued", ["queued"], /Waiting to start…/],
+  ["the sandbox", ["provisioning", { step: "sandbox" }], /Starting the sandbox…/],
+  ["the repository", ["provisioning", { step: "repository" }], /Getting the repository…/],
+  ["the agent", ["provisioning", { step: "agent" }], /Starting the agent…/],
+  ["a step it doesn't know", ["provisioning", { step: "warp" }], /Starting the cloud workspace… This usually takes about a minute\./],
+  ["a cloud without steps", ["provisioning"], /Starting the cloud workspace… This usually takes about a minute\./],
+  ["a start that is late", ["provisioning", { late: true }], /The start is taking longer than usual\. Suneiro Cloud is checking it…/],
+  ["a late start whose step is known", ["provisioning", { step: "agent", late: true }], /The start is taking longer than usual\. Suneiro Cloud is checking it…/],
+  ["ready", ["ready"], /The agent is ready…/],
+])
+  test(`the desktop's Cloud chat says how the start is going: ${name}`, async () => {
+    await openCloud();
+    // From the event, and from the task itself after it.
+    for (const event of [cloud(2, at(...phase)), at(...phase)]) {
+      await events(theirs(1, "Fix the login"), event);
+      assert.match(screen(), text);
+      assert.doesNotMatch(markup(), /role="alert"/);
+      assert.doesNotMatch(screen(), /warp|Reconnect cloud task/);
+    }
+  });
+
+test("the desktop's Cloud chat: a message without a clear answer stays, and Try again sends it under the same key", async () => {
+  await openTask();
+  let answer;
+  core.answer = () => new Promise((resolve, reject) => (answer = { resolve, reject }));
+  const sending = actions.send("chat", "Fix the login", ["/Users/dev/a.png"]);
+  assert.match(core.keys[0], /^[0-9a-f-]{36}$/);
+  await events(lookup("checking"));
+  assert.match(screen(), /Fix the login.*No clear answer\. Checking whether Suneiro Cloud has your message…/s);
+  assert.doesNotMatch(screen(), /Try again/);
+  answer.reject({ outcome: "unclear", message: "raw", operation: core.keys[0], missing: false });
+  await sending;
+  assert.match(screen(), UNSURE);
+  assert.match(markup(), /<button[^>]*>(?:<svg.*?<\/svg>)?\s*Try again<\/button>/);
+  assert.doesNotMatch(screen(), /raw|Not sent/);
+  const s = useStore.getState();
+  assert.deepEqual([s.drafts.chat ?? "", s.attachments.chat ?? []], ["", []], "it is at the message, nowhere else");
+  assert.doesNotMatch(s.toast?.text ?? "", /raw|uncertain|confirm/);
+  // The core's events come in batches, so one can be later than the answer.
+  await events(lookup("checking"));
+  assert.match(screen(), UNSURE);
+  // Time and the cloud's other events send nothing.
+  await events(lookup("missing", 3), at("idle"));
+  assert.match(screen(), MISSING);
+  assert.equal(core.sent.length, 1);
+  core.answer = unclear(true);
+  await actions.sendAgain("chat");
+  assert.match(screen(), MISSING);
+  core.answer = async () => null;
+  await actions.sendAgain("chat");
+  assert.deepEqual(core.sent, Array(3).fill(["Fix the login", ["/Users/dev/a.png"]]));
+  assert.equal(new Set(core.keys).size, 1);
+  await events(theirs(4, "Fix the login"), cloud(5, at("running")));
+  assert.deepEqual([view().outgoing, users(), count("Fix the login")], [null, ["Set it up", "Fix the login"], 0], "the transcript has it now");
+  await actions.sendAgain("chat");
+  assert.equal(core.sent.length, 3, "there is nothing left to send");
+});
+
+test("the desktop's Cloud chat: only the cloud's own no puts an unclear message back in the text box", async () => {
+  await openTask();
+  core.answer = unclear(false);
+  await actions.send("chat", "Fix the login", []);
+  // Its own trouble isn't an answer.
+  await events({ type: "cloudConnection", connected: false, error: "offline" });
+  await actions.sendAgain("chat");
+  assert.deepEqual([view().outgoing.state, core.sent.length], ["unsure", 1]);
+  await events({ type: "cloudConnection", connected: true, error: null });
+  core.answer = refused;
+  await actions.sendAgain("chat");
+  assert.deepEqual([useStore.getState().drafts.chat, view().outgoing, new Set(core.keys).size], ["Fix the login", null, 1]);
+  assert.equal(useStore.getState().toast.text, "Suneiro Cloud is full right now. Try again later.");
+});
+
+test("the desktop's Cloud chat: a message the cloud turns out to have is not sent again, and what waited goes on", async () => {
+  await openTask();
+  core.answer = unclear(true);
+  await actions.send("chat", "Fix the login", []);
+  await actions.send("chat", "And docs", []);
+  assert.deepEqual([core.sent.length, view().queued.map((q) => q.text)], [1, ["And docs"]], "nothing goes past it");
+  // A message from another device isn't this one.
+  await events(theirs(4, "From the phone"), cloud(5, { type: "turnEnd", stopReason: "end_turn", ts: 2 }), cloud(6, at("idle")), lookup("missing", 6));
+  assert.match(screen(), MISSING);
+  assert.deepEqual([core.sent.length, count("Fix the login")], [1, 1]);
+  core.answer = async () => null;
+  await events(theirs(7, "Fix the login"), cloud(8, { type: "turnEnd", stopReason: "end_turn", ts: 3 }), cloud(9, at("idle")), lookup("found", 6));
+  assert.equal(count("Fix the login"), 0, "only the transcript has it");
+  assert.equal(users().filter((text) => text === "Fix the login").length, 1);
+  assert.deepEqual(core.sent, [["Fix the login", []], ["And docs", []]]);
+  assert.notEqual(core.keys[0], core.keys[1]);
+});
+
+test("the desktop's Cloud chat: a queued message without a clear answer is shown like any other, and the next one waits", async () => {
+  await openTask();
+  await events(cloud(4, at("running")));
+  actions.queue("chat", "One", []);
+  actions.queue("chat", "Two", []);
+  core.answer = unclear(false);
+  await events(cloud(5, { type: "turnEnd", stopReason: "end_turn", ts: 2 }), cloud(6, at("idle")));
+  assert.match(screen(), UNSURE);
+  assert.deepEqual([core.sent, view().queued.map((q) => q.text)], [[["One", []]], ["Two"]]);
+  actions.flushQueue("chat");
+  assert.equal(core.sent.length, 1);
+  core.answer = async () => null;
+  await actions.sendAgain("chat");
+  assert.equal(core.keys[0], core.keys[1]);
+  await events(theirs(7, "One"), cloud(8, at("running")), cloud(9, { type: "turnEnd", stopReason: "end_turn", ts: 3 }), cloud(10, at("idle")));
+  assert.deepEqual(core.sent.slice(1), [["One", []], ["Two", []]]);
+});
+
+test("the desktop's Cloud chat: after a restart an unclear message is there again with Try again, and nothing was sent", async () => {
+  await openTask();
+  const operation = "0b6f5c1e-6d0f-4f5a-9b57-0a4f3f0f3c11";
+  const shown = { type: "messageLookup", operation, state: "unsure", seen: base + 3, text: "Fix the login", images: ["/Users/dev/a.png"] };
+  await events(shown);
+  assert.match(screen(), UNSURE);
+  assert.deepEqual([core.sent, count("Fix the login")], [[], 1]);
+  core.answer = async () => null;
+  await actions.sendAgain("chat");
+  assert.deepEqual([core.sent, core.keys], [[["Fix the login", ["/Users/dev/a.png"]]], [operation]]);
+  // Said again by the core, it doesn't undo what came of it.
+  await events(shown);
+  assert.equal(view().outgoing.state, "accepted");
+});
+
+test("a local chat has no message without a clear answer", async () => {
+  await open("/Users/dev/oslo");
+  await events({ type: "messageLookup", operation: "0b6f5c1e-6d0f-4f5a-9b57-0a4f3f0f3c11", state: "unsure", seen: 0, text: "Fix the login", images: [] });
+  assert.equal(view().outgoing, null);
+  assert.doesNotMatch(screen(), /Fix the login|Not confirmed|Try again/);
 });

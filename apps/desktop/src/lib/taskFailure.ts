@@ -73,6 +73,16 @@ export const saysMore = (before: TaskFailure, now: TaskFailure) =>
 /** Names the limit, for a task that reached it. */
 export const withTimeLimit = (failure: TaskFailure, limit: string | undefined): TaskFailure => (failure.code === TIME_UP ? { ...failure, message: timeUp(failure.finished === true, limit) } : failure);
 
+/**
+ * The cloud could not save the changes (`diff_unavailable`). `since`: the time after which they are missing, shown in the
+ * person's own time. An older cloud, and the runner about its own diff, name none. A later save takes it back (`changes_saved`).
+ */
+export function changesMissing(since: unknown): string {
+  const at = typeof since === "string" ? Date.parse(since) : NaN;
+  if (!Number.isFinite(at)) return "Suneiro Cloud could not collect the changes of this turn.";
+  return `Suneiro Cloud could not save the changes made after ${new Date(at).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" })}.`;
+}
+
 type Known = { message: string; next: TaskFailure["next"]; ends: boolean };
 const over = (message: string): Known => ({ message, next: "new-task", ends: true });
 const notice = (message: string): Known => ({ message, next: null, ends: false });
@@ -94,7 +104,7 @@ const CAUSES: Record<string, Known> = {
   // The web chat shows this one as a status (lib/cloudStatus.ts), never as a failure.
   launch_uncertain: notice("Suneiro Cloud could not confirm yet that this task started. It keeps checking and does not send your message twice."),
   config_rejected: notice("The agent did not accept this setting. The task keeps the previous one."),
-  diff_unavailable: notice("Suneiro Cloud could not collect the changes of this turn."),
+  diff_unavailable: notice(changesMissing(null)),
   container_user_unmapped: notice("A container this task started uses a user ID that cloud workspaces don't support."),
 };
 

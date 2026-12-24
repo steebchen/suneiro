@@ -1,6 +1,6 @@
 import type { CoreEvent } from "./api";
 import { type CommandResult, recordedStep } from "./commandResult";
-import { saysMore, type TaskFailure } from "./taskFailure";
+import { changesMissing, saysMore, type TaskFailure } from "./taskFailure";
 
 export type ToolContent =
   | { type: "content"; content: { type: string; text?: string } }
@@ -35,7 +35,7 @@ export type Item =
   | { kind: "turnEnd"; key: string; stopReason: string; ts: number; startedAt: number | null; /** how much of it the turn waited for the user */ waited?: number }
   /** Web: a question that ended without an answer. */
   | { kind: "unanswered"; key: string; asked: Asked }
-  | { kind: "error"; key: string; text: string; failure?: TaskFailure };
+  | { kind: "error"; key: string; text: string; failure?: TaskFailure; /** Only about changes that were not saved: a later save takes it back. */ unsaved?: true };
 
 export type Transcript = {
   items: Item[];
@@ -48,6 +48,8 @@ export type Transcript = {
 };
 
 export const emptyTranscript = (): Transcript => ({ items: [], toolIndex: {}, planIndex: null, usage: null, seq: 0 });
+
+const isUnsaved = (item: Item | undefined) => item?.kind === "error" && item.unsaved === true;
 
 /**
  * Fold a batch of events into a transcript. Copies the items array once per
@@ -128,6 +130,18 @@ export function applyEvents(t: Transcript, events: CoreEvent[]): Transcript {
           if (e.failure) fail(e.failure);
         }
         break;
+      case "changesMissing":
+        items.push({ kind: "error", key: key(), text: e.failure?.message ?? changesMissing(e.since), unsaved: true, ...(e.failure ? { failure: e.failure } : {}) });
+        break;
+      case "changesSaved":
+        // Every save has the changes of the whole task, so nothing said before it is true any more.
+        for (let i = items.length - 1; i >= 0; i--) {
+          if (!isUnsaved(items[i])) continue;
+          items.splice(i, 1);
+          toolIndex = Object.fromEntries(Object.entries(toolIndex).map(([id, at]) => [id, at > i ? at - 1 : at]));
+          if (planIndex !== null && planIndex > i) planIndex--;
+        }
+        break;
       case "sessionState":
         if (e.ended && e.state !== "running") stop();
         unanswered(e.unanswered);
@@ -141,9 +155,12 @@ export function applyEvents(t: Transcript, events: CoreEvent[]): Transcript {
           case "agent_thought_chunk": {
             if (u.content?.type !== "text") break;
             const kind = u.sessionUpdate === "agent_message_chunk" ? "assistant" : "thought";
-            const last = items[items.length - 1];
+            // That changes were not saved can come in the middle of a text, and doesn't split it.
+            let at = items.length - 1;
+            while (isUnsaved(items[at])) at--;
+            const last = items[at];
             if (last && last.kind === kind && (!u.messageId || !last.messageId || last.messageId === u.messageId)) {
-              items[items.length - 1] = { ...last, text: last.text + u.content.text };
+              items[at] = { ...last, text: last.text + u.content.text };
             } else {
               items.push({ kind, key: key(), messageId: u.messageId ?? undefined, text: u.content.text });
             }

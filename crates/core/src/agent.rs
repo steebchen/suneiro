@@ -234,7 +234,7 @@ impl Agents {
                 core.delegation_failure(&s.id, error.as_deref().unwrap_or("unknown agent error"));
             }
         }
-        self.emitter.emit(Event::SessionState { session_id: s.id.clone(), state: state.into(), error });
+        self.emitter.emit(Event::SessionState { session_id: s.id.clone(), state: state.into(), error, phase: None });
     }
 
     /// Start the agent in the background so config options (model, mode) are

@@ -127,6 +127,25 @@ impl Cloud {
         }
         self.selected_images(paths).await
     }
+    /// The stored request of a message with its images' bytes, which only the app's folder has.
+    pub(super) async fn restore_images(&self, mut request: Value) -> Result<Value> {
+        let Some(stored) = request["attachments"].as_array().cloned() else {
+            return Ok(request);
+        };
+        let dir = self.attachment_dir.lock().clone().unwrap_or_default();
+        let paths: Vec<String> = stored
+            .iter()
+            .filter_map(|image| image["name"].as_str())
+            .map(|name| dir.join(name).to_string_lossy().into_owned())
+            .collect();
+        let images = self.selected_images(&paths).await?;
+        request["attachments"] = json!(images);
+        ensure!(
+            durable_prompt(&request)?["attachments"] == json!(stored),
+            "An image of this message has changed since it was sent; nothing was sent"
+        );
+        Ok(request)
+    }
     pub(super) async fn upload_images(&self, link: &Link, images: &[Value]) -> Result<Vec<String>> {
         let task = link
             .task_id

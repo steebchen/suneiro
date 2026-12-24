@@ -104,7 +104,7 @@ test("cloud images are enabled only by actual per-session negotiation and are no
     await actions.attachFiles(session.id, ["/tmp/explicit.png"]);
     assert.deepEqual(imported, ["/tmp/explicit.png"]);
     await actions.sendCloudQueued(session.id);
-    assert.deepEqual(prompts, [
+    assert.deepEqual(prompts.map((args) => args.slice(0, 3)), [
       [session.id, "Inspect this image", ["/tmp/explicit.png"]],
     ]);
   } finally {

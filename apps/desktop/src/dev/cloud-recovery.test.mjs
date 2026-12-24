@@ -133,8 +133,9 @@ async function clientFixture(options = {}) {
     connectSession: async (...args) => {
       connects.push(args);
     },
+    // The key is another each time.
     sendPrompt: async (...args) => {
-      prompts.push(args);
+      prompts.push(args.slice(0, 3));
       mock.acknowledgeSend(workspace.id);
     },
     steer: async (...args) => {
@@ -979,7 +980,7 @@ test("actual Core acknowledgement is delivered before an accepted explicit send 
       const before = useStore.getState();
       const order = [];
       api.sendPrompt = async (...args) => {
-        fixture.prompts.push(args);
+        fixture.prompts.push(args.slice(0, 3));
         order.push("accepted");
         fixture.deliver([
           { type: "cloudRecoveryState", sessionId: session.id, state: dto },
@@ -1032,7 +1033,7 @@ test("accepted held follow-up is not restored or poisoned by the real false ackn
       },
     ]);
     api.sendPrompt = async (...args) => {
-      fixture.prompts.push(args);
+      fixture.prompts.push(args.slice(0, 3));
       fixture.deliver([
         { type: "cloudRecoveryState", sessionId: session.id, state: dto },
       ]);

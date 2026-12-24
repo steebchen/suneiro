@@ -507,11 +507,10 @@ test("so does one that was held and sent by hand", () =>
     p.network.noLookup = true;
     await act(async () => actions.queue(sessionId(), SENT));
     await act(() => actions.sendHeldCloudQueued(sessionId(), 0));
-    const queued = () => s().views[sessionId()].queued.map((q) => q.text);
-    assert.deepEqual(queued(), [SENT]);
+    assert.deepEqual([failed().text, queued()], [SENT, []], "it has its place in the chat");
     p.network.noLookup = false;
     await act(() => actions.reconnectCloud(sessionId()));
-    await until("taken out", () => queued().length === 0);
+    await until("taken out", () => !s().views[sessionId()].outgoing);
   }));
 
 test("a message called back and sent again without a clear answer is stored neither way", () =>

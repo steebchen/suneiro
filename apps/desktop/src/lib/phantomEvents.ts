@@ -19,7 +19,7 @@ import { editPermission } from "./editPermission";
 import { commandPermission } from "./permission";
 import type { Retention } from "./retention";
 import type { Asked } from "./transcript";
-import { afterFinish, allocationMessage, endedWell, endedByTimeLimit, eventCause, hasEnded, hasExpired, settledStatus, snapshotFailure, type TaskFailure, withTimeLimit } from "./taskFailure";
+import { afterFinish, allocationMessage, changesMissing, endedWell, endedByTimeLimit, eventCause, hasEnded, hasExpired, settledStatus, snapshotFailure, type TaskFailure, withTimeLimit } from "./taskFailure";
 export { allocationMessage, SOURCE_REVISION_UNAVAILABLE } from "./taskFailure";
 
 /** Envelope of `GET /v1/tasks/{id}/events` (schema version 1). */
@@ -97,6 +97,9 @@ const MODEL_METADATA_NOTICE = /^Model metadata for `[^`\n]{1,200}` not found\. D
 const isModelNotice = (agent: string | undefined, update: any) =>
   agent === "codex" && update?.sessionUpdate === "agent_message_chunk" && update.content?.type === "text" && typeof update.content.text === "string" && MODEL_METADATA_NOTICE.test(update.content.text);
 
+/** Reason of a `status` event that only takes back `diff_unavailable`: a later save of the changes worked. Its status is the one the task has anyway. */
+const CHANGES_SAVED = "changes_saved";
+
 /** One Phantom event as the core event the transcript reducer understands. */
 export function normalizeEvent(session: string, event: RemoteEvent, ts: number, context: { root?: boolean; agent?: string; model?: string | null; workspaceId?: string; repoId?: string; retention?: Retention; timeLimit?: string; availabilityReason?: unknown; executionExpiresAt?: unknown } = {}): CoreEvent {
   const p = event.payload ?? {};
@@ -127,6 +130,10 @@ export function normalizeEvent(session: string, event: RemoteEvent, ts: number, 
       };
       break;
     case "status": {
+      if (p.reason === CHANGES_SAVED) {
+        value = { type: "changesSaved", sessionId: session };
+        break;
+      }
       const status = str(p.status) ?? "interrupted";
       value = {
         type: "sessionState",
@@ -176,6 +183,12 @@ export function normalizeEvent(session: string, event: RemoteEvent, ts: number, 
       if (p.code === "launch_uncertain") {
         // Not a failure: the task may be starting, and the cloud looks again by itself.
         value = { type: "sessionState", sessionId: session, state: "connecting", error: null, phase: { status: "provisioning", late: true } };
+        break;
+      }
+      if (p.code === "diff_unavailable") {
+        // Only about the changes: the turn goes on, or had ended before.
+        const since = str(p.since);
+        value = { type: "changesMissing", sessionId: session, since, failure: { ...failure!, message: changesMissing(since) } };
         break;
       }
       // EventLog refines this with the projected task and the cause named earlier.
@@ -236,6 +249,7 @@ export function projectEvent(snapshot: TaskSnapshot, event: RemoteEvent): TaskSn
   };
   switch (event.type) {
     case "status":
+      if (p.reason === CHANGES_SAVED) break;
       task.status = p.status;
       task.step = p.step;
       allocation();
@@ -403,7 +417,7 @@ export class EventLog {
       if (normalized.type === "turnEnd") this.turnOver = true;
       else if (normalized.type === "userMessage") this.turnOver = false;
       // A start without a prompt is the workspace's, not the chat's.
-      const starts = this.turnOver && event.type === "status" && isStart(event.payload.status);
+      const starts = this.turnOver && normalized.type === "sessionState" && event.type === "status" && isStart(event.payload.status);
       out.push(starts ? ({ type: "cloudIgnored", sessionId: this.session, cloudSeq: event.seq } as unknown as CoreEvent) : normalized);
     }
     return out;

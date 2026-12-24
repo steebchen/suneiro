@@ -3,6 +3,7 @@ import clsx from "clsx";
 import { CreditCard, GitBranch, Pencil, Plus, RotateCw } from "lucide-react";
 import { chatStatus, elapsed, lastTurn } from "../lib/cloudStatus";
 import { usePlanStore } from "../lib/plans";
+import { IS_WEB } from "../lib/platform";
 import type { Outgoing } from "../lib/sentDraft";
 import { actions, shownOutgoing, useStore } from "../lib/store";
 
@@ -48,7 +49,7 @@ function Elapsed({ since }: { since: number }) {
   );
 }
 
-/** Web: below a message that was not sent, or isn't confirmed: why, and what the user can do. */
+/** Below a message that was not sent (web), or isn't confirmed: why, and what the user can do. */
 export function SendProblem({ sessionId, message, readOnly }: { sessionId: string; message: Outgoing; readOnly: boolean }) {
   const billing = useStore((s) => s.cloudFeatures.billing === true);
   const planNeeded = usePlanStore((s) => s.required);
@@ -82,9 +83,10 @@ export function SendProblem({ sessionId, message, readOnly }: { sessionId: strin
             <RotateCw size={12} /> Try again
           </button>
         )}
-        <button type="button" onClick={() => actions.editFailed(sessionId)} title="Moves the message back to the text box" className={button}>
+        {/* The desktop core takes no other message before the cloud has an answer to this one. */}
+        {IS_WEB && <button type="button" onClick={() => actions.editFailed(sessionId)} title="Moves the message back to the text box" className={button}>
           <Pencil size={12} /> Edit
-        </button>
+        </button>}
       </div>}
     </div>
   );
