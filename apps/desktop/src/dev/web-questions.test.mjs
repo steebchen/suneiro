@@ -90,6 +90,16 @@ const later = () => {
   const promise = new Promise((r) => (done = r));
   return Object.assign(promise, { done });
 };
+/** The time limits set from now on; the test ends them itself. */
+const limited = (t) => {
+  const limits = [];
+  t.mock.method(AbortSignal, "timeout", (ms) => {
+    const limit = new AbortController();
+    limits.push({ ms, end: () => limit.abort(new DOMException("It took too long", "TimeoutError")) });
+    return limit.signal;
+  });
+  return limits;
+};
 
 // ---- An answer ----
 
@@ -184,6 +194,81 @@ test("a question that was answered elsewhere goes away and says why", () =>
     assert.match(s().toast.text, /no longer pending/);
   }));
 
+test("an answer without a reply ends after 15 seconds and gives the buttons back", (t) =>
+  run({ launch: () => "keeps-running" }, async (p) => {
+    const stream = stays(p);
+    const hung = [];
+    let hangs = null;
+    let arrives = false;
+    const id = await asked(p, (url, init) => {
+      if (new URL(url).pathname !== hangs) return stream(url, init);
+      hung.push(init);
+      if (arrives) void stream(url, init);
+      return new Promise(() => {});
+    });
+    const limits = limited(t);
+    const problem = () => text(question()?.querySelector("[data-answer-problem]"));
+    const read = `/v1/tasks/${id}`;
+    for (hangs of [read, `${read}/permissions/p1/answer`]) {
+      await click(button("Yes, proceed", question()));
+      await until("on its way", () => hung.length);
+      assert.match(text(question()), /You answered: Yes, proceed\. Working…/);
+      assert.deepEqual(limits.map((l) => l.ms), [15_000], "one limit from the click on");
+      await act(async () => limits.pop().end());
+      await until("given up", () => problem());
+      assert.match(problem(), /^Suneiro Cloud didn't confirm your answer\..* only one answer counts\.$/);
+      assert.deepEqual(answers().map((b) => b.disabled), [false, false, false]);
+      assert.ok(hung.pop().signal.aborted, "nothing is sent later");
+    }
+    assert.deepEqual(given(p), []);
+
+    // It arrives, only its reply doesn't: the cloud says that the question is answered.
+    arrives = true;
+    await click(button("Yes, proceed", question()));
+    await until("answered", () => !question());
+    await act(async () => limits.pop().end());
+    await app.settle(30);
+    assert.ok(!question());
+    assert.deepEqual(given(p), ["approved"]);
+    assert.equal(s().toast, null);
+  }));
+
+test("an answer that waits for a new sign-in token ends too, isn't sent later, and leaves the refresh alone", (t) =>
+  run({ launch: () => "keeps-running" }, async (p) => {
+    const stream = stays(p);
+    const slow = later();
+    let expired = null;
+    let refresh = null;
+    let holds = false;
+    const id = await asked(p, async (url, init) => {
+      const { pathname } = new URL(url);
+      if (init?.signal?.aborted) throw init.signal.reason;
+      if (pathname === expired) {
+        expired = null;
+        return Response.json({ error: { code: "unauthorized" } }, { status: 401 });
+      }
+      if (holds && pathname.endsWith("/web-auth/refresh")) {
+        refresh = init;
+        await slow;
+      }
+      return stream(url, init);
+    });
+    const limits = limited(t);
+    holds = true;
+    expired = `/v1/tasks/${id}`;
+    await click(button("Yes, proceed", question()));
+    await until("on its way", () => refresh);
+    await act(async () => limits.pop()?.end());
+    await until("given up", () => /didn't confirm/.test(text(question()) ?? ""));
+    assert.ok(!refresh.signal, "a refresh that is cut off can end the session");
+    slow.done();
+    await app.settle(30);
+    assert.deepEqual(given(p), []);
+    await click(button("No, provide feedback", question()));
+    await until("answered", () => !question());
+    assert.deepEqual(given(p), ["abort"]);
+  }));
+
 test("a reload in between invents no answer and asks no answered question again", () =>
   run({ launch: () => "keeps-running" }, async (p) => {
     const stream = stays(p);
@@ -246,9 +331,9 @@ test("a question about a file edit shows what will be written", () =>
     await reload(p, "Check the cloud");
     ask(p, id, "p1", real.create, real.options);
     await until("asked", () => change());
-    assert.equal(text(question().querySelector("[role=alert]")), "May the agent create this file?");
+    assert.equal(text(question().querySelector("[role=alert]")), "May the agent write this file?");
     assert.ok(text(change()).includes(FILE), "the whole path");
-    assert.match(text(change()), /New file.*\+3/);
+    assert.match(text(change()), /Whole file.*\+3/);
     assert.deepEqual(lines(), ["+Cloud check", "+Created on 2026-12-24", "+Workspace verification"]);
     // Nothing runs off the side of a phone, and the keyboard can scroll it.
     for (const el of change().querySelectorAll("[data-text]")) assert.match(el.className, /whitespace-pre-wrap.*wrap-anywhere/);
@@ -261,9 +346,37 @@ test("a question about a file edit shows what will be written", () =>
     await until("asked", () => change());
     assert.equal(text(question().querySelector("[role=alert]")), "May the agent change this file?");
     assert.match(text(change()), /\+1 ?−1/);
+    assert.doesNotMatch(text(change()), /already exists/);
     assert.deepEqual(lines(), ["~@@ -1,3 +1,3 @@", " Cloud check", "-Created on 2026-12-24", "+second message works", " Workspace verification"]);
     assert.deepEqual([...question().querySelectorAll("button")].map(text), ["Yes", "No, provide feedback"]);
   }));
+
+for (const [form, toolCall] of [
+  ["Claude's write without the old text", { toolCallId: "tc", kind: "edit", title: `Write ${FILE}`, rawInput: { file_path: FILE, content: "one\ntwo\n" }, content: [{ type: "diff", path: FILE, oldText: null, newText: "one\ntwo\n" }], locations: [{ path: FILE }] }],
+  ["Codex's add", { toolCallId: "tc", kind: "edit", title: `Edit ${FILE}`, rawInput: { changes: { [FILE]: { type: "add", content: "one\ntwo\n" } } } }],
+])
+  test(`a file that is written whole isn't called new, because it may exist: ${form}`, () =>
+    run({ launch: () => "keeps-running" }, async (p) => {
+      const id = await p.start("Check the cloud");
+      await reload(p, "Check the cloud");
+      ask(p, id, "p1", toolCall);
+      await until("asked", () => change());
+      assert.equal(text(question().querySelector("[role=alert]")), "May the agent write this file?");
+      assert.match(text(change()), /^Whole file.*If this file already exists, its content is replaced\./);
+      assert.doesNotMatch(text(question()), /\bnew\b|\bcreate/i);
+      assert.deepEqual(lines(), ["+one", "+two"]);
+    }));
+
+test("a file that is renamed and changed is shown once", async () => {
+  const { editPermission } = await app.load("/src/lib/editPermission.ts");
+  const changes = { "/repo/a.txt": { type: "update", unified_diff: "@@ -1 +1 @@\n-x\n+y\n", move_path: "/repo/b.txt" } };
+  const moved = { type: "diff", path: "/repo/b.txt", oldText: "x\n", newText: "y\n" };
+  const read = (...content) => editPermission({ toolCallId: "tc", kind: "edit", title: "Edit", rawInput: { changes }, content });
+  const files = (request) => request.files.map((f) => [f.path, f.to]);
+  assert.deepEqual(files(read(moved)), [["/repo/a.txt", "/repo/b.txt"]]);
+  assert.equal(read(moved).question, "May the agent change this file?");
+  assert.deepEqual(files(read(moved, { ...moved, path: "/repo/c.txt" })), [["/repo/a.txt", "/repo/b.txt"], ["/repo/c.txt", null]], "another file stays");
+});
 
 test("a change that isn't all in view says so, and one click shows the whole", () =>
   run({ launch: () => "keeps-running" }, async (p) => {
