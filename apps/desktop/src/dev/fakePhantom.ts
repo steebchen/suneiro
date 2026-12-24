@@ -101,8 +101,8 @@ export function fakePhantom(options: { legacy?: boolean; /** Reads without the r
   const accounts: { plan?: Record<string, unknown>; billing: boolean; refuse?: { status: number; code: string; details?: Record<string, unknown> } } = { plan: options.plan, billing: options.billing === true };
   /** `refuse` answers the next deletions with an error; `drop` deletes, but the answer is lost. */
   const deletion: { refuse?: { status: number; code: string }; drop?: boolean; hold?: Promise<void> } = { refuse: options.deleteChat };
-  /** `full`: every sandbox of the deployment is taken (or its requests for the day are), so nobody gets a new task. `refuse`: one of this account's limits. */
-  const capacity: { full: boolean; refuse?: { status: number; code: string; message: string; details?: Record<string, unknown> } } = { full: false };
+  /** `full`: every sandbox of the deployment is taken (or its requests for the day are), so nobody gets a new task. `why`: the `details` that Phantom will send with it. `refuse`: one of this account's limits. */
+  const capacity: { full: boolean; why?: Record<string, unknown>; refuse?: { status: number; code: string; message: string; details?: Record<string, unknown> } } = { full: false };
   /** `refuse`: too many repositories added or connections changed. `full`: no more public repositories, in the cloud's words. */
   const changes: { refuse?: { retryAfterSeconds?: unknown }; full?: string } = {};
   /** What GitHub says about every repository, publicly and to the cloud's own lookup. `down`: the repositories it answers an error for. */
@@ -347,7 +347,7 @@ export function fakePhantom(options: { legacy?: boolean; /** Reads without the r
         if (refused) return refused;
         if (!repositories.some((r) => r.id === body?.source?.repositoryId)) return error(403, "repository_forbidden", "Repository not authorized");
         if (capacity.refuse) return json({ error: capacity.refuse }, capacity.refuse.status);
-        if (capacity.full) return error(429, "project_budget_exhausted", "Project-wide beta capacity or request budget exhausted");
+        if (capacity.full) return error(429, "project_budget_exhausted", "Project-wide beta capacity or request budget exhausted", capacity.why);
         const task: Task = { id: uuid(), ...(body.parentTaskId ? { parentTaskId: body.parentTaskId } : {}), source: body.source, agent: body.agent, status: "queued", lastSeq: 0, createdAt: now(), updatedAt: now(), retentionUntil: 0, title: chatTitle(body.prompt, body.attachments), artifacts: [], turns: [], pendingRequests: [], configOptions: [], runtimeCapabilities: { images: true, steering: false }, events: [] };
         task.retentionUntil = options.retentionDays === null ? Date.UTC(9999, 11, 31) : Date.parse(task.createdAt) + (options.retentionDays ?? 7) * DAY;
         tasks.set(task.id, task);

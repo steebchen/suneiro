@@ -8,7 +8,7 @@ import { forgetSent, moveUnsent } from "../forgetChat";
 import { checkWorkspaceRequest, filePatch, FORK_PR_REFUSED, reviewFiles, safeRelativePath, stripInvisible, validBranch, validContentHash, validPrUrl, validSha, validUuid, checkConsentUrl, consentPermissions, trustedBrokerOrigin } from "./cloudOps";
 import { canPlan } from "./agentMode";
 import { canonicalUrl, githubDefaultBranch, githubResolver, parseGitHubRepo, type RevisionResolver } from "./github";
-import { accountChangesLimit, accountLimitText, taskTime } from "../plans";
+import { accountChangesLimit, accountLimitText, type OwnPlace, taskTime } from "../plans";
 import { DRAFTS_KEY, LEAVE_KEY } from "./keys";
 import { type Retention, chatRetention, isDeletedTask } from "../retention";
 import { hasEnded } from "../taskFailure";
@@ -142,12 +142,28 @@ function restorableUntil(task: any): number {
   return Math.min(...[task?.executionExpiresAt, task?.retentionUntil].filter((at) => typeof at === "number"), Infinity);
 }
 
-/** Slack between a task's creation and the start of its time, which the cloud doesn't publish. */
-const STARTS_WITHIN_S = 90;
+/**
+ * How much later than its limit a task may end, counted from its creation: Phantom adds 120 seconds for the start of a task
+ * above 600 seconds (its `sandboxLifetimeSeconds`), and reads the clock for the end a moment after the one for the creation.
+ */
+const STARTS_WITHIN_S = 121;
 /** How long a task could run, only if the limit the cloud reports now is the one this task got. */
 function timeLimit(times: Link["times"], seconds: number | undefined): string | undefined {
   const ran = typeof times?.executionExpiresAt === "number" ? (times.executionExpiresAt - Date.parse(String(times.createdAt))) / 1000 : NaN;
   return seconds !== undefined && ran >= seconds - 1 && ran <= seconds + STARTS_WITHIN_S ? taskTime(seconds) : undefined;
+}
+
+/** How long the refusal of a new task waits for the user's own places. */
+const PLACES_WITHIN_MS = 5_000;
+/** The places in Suneiro Cloud that these tasks hold: a finished one keeps its place until its end, archived or not. */
+function heldPlaces(tasks: unknown, now = Date.now()): OwnPlace[] {
+  if (!Array.isArray(tasks)) return [];
+  return tasks.flatMap((task) => {
+    const until = task?.executionExpiresAt;
+    const status = task?.status === ARCHIVED ? (task.archivedStatus ?? "idle") : task?.status;
+    if (typeof until !== "number" || !(until > now) || typeof status !== "string" || typeof task.availabilityReason === "string") return [];
+    return ["cancelled", "failed", "interrupted", "expired"].includes(status) ? [] : [{ until, running: status !== "idle" }];
+  });
 }
 
 const AGENT_NAMES: Record<string, string> = { claude: "Claude Code", codex: "Codex", opencode: "OpenCode" };
@@ -1485,12 +1501,19 @@ export class PhantomWebTransport implements Transport {
         if (link.sourceSnapshotId) body.sourceSnapshotId = link.sourceSnapshotId;
         if (prepared.length) body.attachments = prepared;
         this.creating++;
+        const { accounts } = this;
         await this.deliver(link, text, images, again, async (key) => {
           const accepted = await this.write("POST", "/v1/tasks", body, key);
           if (typeof accepted?.task?.id !== "string") throw new Error("Cloud acceptance omitted task ID; reload to reconcile");
           chat = await this.begin(link, accepted.task);
           return accepted;
-        }).finally(() => this.creating--);
+        })
+          .finally(() => this.creating--)
+          .catch(async (e) => {
+            // The day's limit has nothing to do with places.
+            if (!(e instanceof PhantomError && e.code === "project_budget_exhausted" && e.details.limit !== "dailyTurns")) throw e;
+            throw Object.assign(e, { places: await this.ownPlaces(accounts) });
+          });
       }
     } finally {
       this.saveDrafts(false);
@@ -1499,6 +1522,16 @@ export class PhantomWebTransport implements Transport {
     for (const path of images) this.attachments.delete(path);
     // Acceptance is final even if the reader fails; reporting an error here would invite a duplicate send.
     await this.connect(chat.session.id).catch((e) => this.emit({ type: "cloudConnection", sessionId: chat.session.id, connected: false, error: String(e), ...(chat.taskId ? { taskId: chat.taskId } : {}) }));
+  }
+
+  /** The places the user's tasks hold, asked once; none when the cloud doesn't say in time, or when the account is another one by now. */
+  private async ownPlaces(accounts: number): Promise<OwnPlace[]> {
+    if (accounts !== this.accounts) return [];
+    const limit = AbortSignal.timeout(PLACES_WITHIN_MS);
+    // A session refresh on the way is never cut off (`request`), so its wait ends here.
+    const late = new Promise<null>((done) => limit.addEventListener("abort", () => done(null), { once: true }));
+    const page = await Promise.race([this.json("GET", "/v1/tasks?limit=100", undefined, undefined, limit).catch(() => null), late]);
+    return accounts === this.accounts ? heldPlaces(page?.tasks) : [];
   }
 
   /** The draft is this task now. If the list was first and the task has its chat already, the draft goes into that one. Returns the task's chat. */

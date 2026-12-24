@@ -6,12 +6,11 @@ import { webApp } from "./webApp.mjs";
 // Suneiro Cloud is full (429 `project_budget_exhausted`): what a customer reads, and what they can do. First the
 // sentences, then the real store, transport and screens on the in-memory Phantom.
 process.env.TZ = "Europe/Berlin";
-// A browser that writes 14:20; the app leaves the way to write it to the browser.
+// A browser that writes 14:20 and 1:00; how to write a time is the browser's choice, not the app's.
 const { toLocaleString } = Date.prototype;
 Date.prototype.toLocaleString = function (locale, options) {
   return toLocaleString.call(this, locale ?? "en-GB", options);
 };
-test.after(() => void (Date.prototype.toLocaleString = toLocaleString));
 
 const NOW = Date.UTC(2026, 11, 24, 12, 40);
 const at = (hours, minutes, seconds = 0) => Date.UTC(2026, 11, 24, hours, minutes, seconds);
@@ -29,13 +28,13 @@ const P = "All places in Suneiro Cloud are taken right now. A task holds its pla
 const D = (renews) => `Suneiro Cloud has reached its daily limit for all customers. It renews at ${renews}. Try again after that.`;
 
 test("each of the seven sentences, word for word", () => {
-  assert.equal(full(), "Suneiro Cloud is full right now. Try again in a few minutes. If it stays full for more than an hour, try again after 01:00.");
+  assert.equal(full(), "Suneiro Cloud is full right now. Try again in a few minutes. If it stays full for more than an hour, try again after 1:00.");
   assert.equal(full({}, [finished(at(13, 20))]), "Suneiro Cloud is full right now. Your finished task still holds a place until about 14:20. Wait until then, or delete its chat to free the place, then try again. Deleting removes the chat for good, and all work that wasn't pushed is lost.");
   assert.equal(full({}, [finished(at(13, 35)), finished(at(13, 20)), finished(at(13, 30))]), "Suneiro Cloud is full right now. Your 3 finished tasks still hold places, the first until about 14:20. Wait until then, or delete a chat you don't need to free its place, then try again. Deleting removes the chat for good, and all work that wasn't pushed is lost.");
   assert.equal(full({}, [running(at(13, 20))]), "Suneiro Cloud is full right now. Your running task holds a place until about 14:20, even if it finishes sooner. Wait until then, or stop it to free the place, then try again. Stopping ends the task, and all work that wasn't pushed is lost.");
   assert.equal(full({}, [running(at(13, 35)), running(at(13, 20))]), "Suneiro Cloud is full right now. Your 2 running tasks hold places, the first until about 14:20, even if they finish sooner. Wait until then, or stop one to free its place, then try again. Stopping ends that task, and all work that wasn't pushed is lost.");
   assert.equal(full({ limit: "sandboxes" }), "All places in Suneiro Cloud are taken right now. A task holds its place for up to an hour. Try again in a few minutes.");
-  assert.equal(full({ limit: "dailyTurns", resetsAt: "2026-12-25T00:00:00.000Z" }), "Suneiro Cloud has reached its daily limit for all customers. It renews at 01:00. Try again after that.");
+  assert.equal(full({ limit: "dailyTurns", resetsAt: "2026-12-25T00:00:00.000Z" }), "Suneiro Cloud has reached its daily limit for all customers. It renews at 1:00. Try again after that.");
 });
 
 test("finished and running tasks together: only the finished ones are named and counted", () => {
@@ -46,7 +45,7 @@ test("finished and running tasks together: only the finished ones are named and 
 test("a time is rounded up to the minute, so nobody is sent back too early", () => {
   assert.equal(full({}, [finished(at(13, 19, 1))]), F1("14:20"));
   assert.equal(full({}, [finished(at(13, 20) + 1)]), F1("14:21"));
-  assert.equal(full({ limit: "dailyTurns", resetsAt: "2026-12-24T23:59:30Z" }), D("01:00"));
+  assert.equal(full({ limit: "dailyTurns", resetsAt: "2026-12-24T23:59:30Z" }), D("1:00"));
 });
 
 test("the server's reason is read strictly", () => {
@@ -56,9 +55,9 @@ test("the server's reason is read strictly", () => {
   // Not this customer's place, so it is not named.
   assert.equal(full({ limit: "dailyTurns", resetsAt: "2026-12-24T17:30:00.000Z" }, own), D("18:30"));
   for (const resetsAt of [undefined, null, "", "tomorrow", "2026-12-25", "2026-13-45T00:00:00Z", "2026-12-24T17:30:00+02:00", "2026-12-24T12:00:00Z", "2026-12-26T05:00:00Z", 1782000000000, {}])
-    assert.equal(full({ limit: "dailyTurns", resetsAt }), D("01:00"), String(resetsAt));
+    assert.equal(full({ limit: "dailyTurns", resetsAt }), D("1:00"), String(resetsAt));
   for (const details of [{ limit: "activeTurns" }, { limit: "activeTurns", resetsAt: "2026-12-24T17:30:00Z" }, { limit: "somethingNew" }, { limit: ["sandboxes"] }, { limit: null }, { reason: "sandboxes" }]) {
-    assert.equal(full(details), G("01:00"), JSON.stringify(details));
+    assert.equal(full(details), G("1:00"), JSON.stringify(details));
     assert.equal(full(details, own), F1("14:20"), JSON.stringify(details));
   }
 });
@@ -66,12 +65,12 @@ test("the server's reason is read strictly", () => {
 test("the day ends at midnight UTC, said in the browser's own time", () => {
   try {
     for (const [zone, now, renews] of [
-      ["Europe/Berlin", NOW, "01:00"],
-      ["Europe/Berlin", Date.UTC(2026, 6, 1, 12), "02:00"],
-      ["Europe/Berlin", Date.UTC(2026, 11, 24, 23, 59, 59), "01:00"],
+      ["Europe/Berlin", NOW, "1:00"],
+      ["Europe/Berlin", Date.UTC(2026, 6, 1, 12), "2:00"],
+      ["Europe/Berlin", Date.UTC(2026, 11, 24, 23, 59, 59), "1:00"],
       ["America/Los_Angeles", NOW, "16:00"],
       ["America/Los_Angeles", Date.UTC(2026, 11, 25), "16:00"],
-      ["Asia/Kolkata", NOW, "05:30"],
+      ["Asia/Kolkata", NOW, "5:30"],
     ]) {
       process.env.TZ = zone;
       assert.equal(full(undefined, undefined, now), G(renews), zone);

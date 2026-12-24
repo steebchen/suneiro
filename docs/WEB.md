@@ -610,14 +610,21 @@ sidebar, Settings → Cloud and the command palette. State and wording live in
   says that.
 - **Suneiro Cloud full** (429 `project_budget_exhausted`, web and desktop): the message stays in the
   chat with its images (on the desktop it goes back to the composer), and the app says that Suneiro Cloud is full right now
-  and to try again later. No paywall, since no plan helps, and nothing is resent
-  by itself. Phantom sends the same code when the requests of all customers for the day are
-  used up; the app can't tell the two apart, so it names no time.
+  and what helps. No paywall, since no plan helps, and nothing is resent
+  by itself. Phantom sends this code when all places are taken, when too many turns run at once and when the turns
+  of all customers for the day are used up (they renew at midnight UTC). All sentences are in `cloudFullText` (`lib/plans.ts`):
+  - A refused **new task** on the web: the app reads the task list once, for 5 seconds at most, and says which places the
+    user's own tasks hold, until when, and that deleting a finished task's chat or stopping a running task frees one. A task holds a place
+    until its `executionExpiresAt`, finished or archived too, unless it was stopped, failed or lost its sandbox.
+    Neither the tasks' titles nor other customers' tasks are ever named.
+  - Everything else (a follow-up, which needs no new place, the desktop, no own task, no answer from the list): try again in a few minutes, or after midnight UTC, in the browser's time.
+  - `details.limit`, which Phantom doesn't send yet, is read strictly: `sandboxes` means the places, `dailyTurns` the day's turns
+    (`details.resetsAt`, else midnight UTC). Anything else counts as not said.
 - **Account limits** (429, the same on every plan, so no paywall): `daily_limit` counts the turns
   of the last 24 hours, not of a UTC day; 402 `plan_limit_reached` with `dailyTurns` reads the
   same, because the 24 hours still apply after its reset at 00:00 UTC. `concurrency_limit` means
   too many running turns, or with `details.limit: "sandboxes"` too many held tasks: a finished
-  one counts until its time is over. `account_changes_rate_limited` means too many added
+  one counts until its time is over, up to an hour after it was created. `account_changes_rate_limited` means too many added
   repositories or changed connections; it says when to try again. The words are in `accountLimitText` (`lib/plans.ts`) and,
   for the desktop, in `cloud/http.rs`.
 

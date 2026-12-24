@@ -1,5 +1,5 @@
 import { errorText } from "./errorText";
-import { accountLimitText, CLOUD_FULL } from "../plans";
+import { accountLimitText, cloudFullText, type OwnPlace } from "../plans";
 
 /** What helps besides sending the message again. `plans`: the plan page. `start`: another branch or repository. `new-task`: this task takes nothing any more. */
 export type SendAction = "plans" | "start" | "new-task";
@@ -15,7 +15,6 @@ const OTHER: SendProblem = { reason: "Suneiro Cloud didn't take this message. Tr
 /** Phantom's codes for a message it refused (docs/API.md and apps/api/src in steebchen/phantom). Its own texts are never shown. */
 const REFUSALS: Record<string, SendProblem> = {
   plan_required: { reason: "Suneiro Cloud needs an active plan.", action: "plans" },
-  project_budget_exhausted: { reason: CLOUD_FULL },
   email_verification_required: { reason: "Confirm your email address first, then try again." },
   repository_forbidden: NO_SOURCE,
   repository_scope_mismatch: NO_SOURCE,
@@ -49,9 +48,10 @@ const REFUSALS: Record<string, SendProblem> = {
 
 /** Web: why the cloud refused a message, as one sentence, and the step that helps. */
 export function sendProblem(error: unknown): SendProblem {
-  const { code, name, details } = (error ?? {}) as { code?: unknown; name?: unknown; details?: Record<string, unknown> };
+  const { code, name, details, places } = (error ?? {}) as { code?: unknown; name?: unknown; details?: Record<string, unknown>; places?: OwnPlace[] };
   // The app's own sentence, for a message that never left it.
   if (name !== "PhantomError" || typeof code !== "string") return { reason: errorText(error) };
+  if (code === "project_budget_exhausted") return { reason: cloudFullText(details, places) };
   if (Object.hasOwn(REFUSALS, code)) return REFUSALS[code];
   const limit = accountLimitText(code, details ?? {});
   if (limit) return { reason: `${limit}.` };

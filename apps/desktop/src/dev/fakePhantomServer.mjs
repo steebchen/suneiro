@@ -26,7 +26,8 @@
  * FAKE_PRIVATE=off is a service that can't connect private repositories (as production),
  * FAKE_RETENTION=7 or `forever` what it says about keeping chats (default: nothing), and
  * `POST /__expire` ends every task's storage period and deletes its events.
- * `POST /__full` makes Suneiro Cloud full (429 for every new task), `POST /__full?on=0` ends that.
+ * `POST /__full` makes Suneiro Cloud full (429 for every new task), `POST /__full?on=0` ends that. `minutes=25` lets every
+ * task there is hold its place that long, `limit=dailyTurns` (or `sandboxes`) is the reason that Phantom will send.
  *
  * Chats: FAKE_LEGACY=1 is the build before server titles (100ba1e). `POST /__archive?unavailable=1`
  * makes stored histories unreadable (0 ends it), `POST /__sandbox?task=<id>&keeps=1&reason=runner_stopped` ends a task's sandbox (both optional) and
@@ -80,7 +81,10 @@ createServer(async (req, res) => {
     return res.writeHead(204, cors).end();
   }
   if (req.url?.startsWith("/__full") && req.method === "POST") {
-    phantom.capacity.full = new URL(req.url, endpoint).searchParams.get("on") !== "0";
+    const query = new URL(req.url, endpoint).searchParams;
+    phantom.capacity.full = query.get("on") !== "0";
+    phantom.capacity.why = query.has("limit") ? { limit: query.get("limit") } : undefined;
+    if (query.has("minutes")) for (const task of phantom.tasks.values()) task.executionExpiresAt = Date.now() + Number(query.get("minutes")) * 60_000;
     return res.writeHead(204, cors).end();
   }
   if (req.url === "/__expire" && req.method === "POST") {
