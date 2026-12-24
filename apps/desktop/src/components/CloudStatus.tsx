@@ -53,7 +53,7 @@ export function SendProblem({ sessionId, message, readOnly }: { sessionId: strin
   if (state !== "refused" && state !== "unsure") return null;
   const images = lost ? ` Its ${lost === 1 ? "image was" : "images were"} lost with the reload. Choose Edit and attach ${lost === 1 ? "it" : "them"} again.` : "";
   return (
-    <div role="alert" data-send-problem className="flex max-w-[85%] flex-col items-end gap-2 pb-2 text-right text-xs">
+    <div role="alert" data-send-problem className="flex max-w-[85%] flex-col items-end gap-2 pt-1.5 pb-2 text-right text-xs">
       <p className="wrap-anywhere text-muted">
         <span className="font-medium text-del-fg">{state === "refused" ? "Not sent." : "Not confirmed."}</span> {reason}
         {images}
