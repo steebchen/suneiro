@@ -19,6 +19,7 @@ import { forgetCaches, onMoved, onSent } from "./forgetChat";
 import { cloudPause } from "./cloudPause";
 import { afterEdit, inComposer, NEW_TASK, withoutSent, type Outgoing, type SentDraft, type SentRef, type StoredMessage, type StoredSentDraft } from "./sentDraft";
 import { chatStatus, lastTurn, type Phase, shortStatus } from "./cloudStatus";
+import { whyNotAttached } from "./cloudImages";
 import { CANT_SAY, NOT_THERE, NOT_THERE_YET, sendProblem } from "./web/sendProblem";
 
 let cloudCatalogGeneration = 0;
@@ -1583,14 +1584,14 @@ export const actions = {
   /** Attach pasted image data. */
   async attachBlob(sessionId: string, blob: Blob) {
     if (!sessionImagesAllowed(sessionId)) { toast(CLOUD_IMAGE_REASON, "info"); return; }
-    const data = await new Promise<string>((resolve, reject) => {
-      const r = new FileReader();
-      r.onload = () => resolve(String(r.result).split(",", 2)[1] ?? "");
-      r.onerror = () => reject(r.error);
-      r.readAsDataURL(blob);
+    if (!IS_WEB) return readBlob(sessionId, blob);
+    // One after the other: images pasted at once are counted together.
+    const attached = attaching.then(async () => {
+      const problem = await whyNotAttached(blob, get().attachments[sessionId] ?? []);
+      return problem ? toast(problem) : readBlob(sessionId, blob);
     });
-    const stored = await guard(api.saveAttachment(blob.type, data));
-    if (stored) actions.setAttachments(sessionId, [...(get().attachments[sessionId] ?? []), stored]);
+    attaching = attached.catch(() => {});
+    return attached;
   },
 
   setAttachments(sessionId: string, images: string[]) {
@@ -1994,6 +1995,20 @@ function upsertSession(sessions: Record<string, Session[]>, session: Session): R
     return { ...sessions, [session.workspaceId]: list.map((entry) => entry.id === session.id ? session : entry) };
   }
   return { ...sessions, [session.workspaceId]: [...list, session] };
+}
+
+/** Web: the images on their way into a composer. */
+let attaching: Promise<unknown> = Promise.resolve();
+
+async function readBlob(sessionId: string, blob: Blob) {
+  const data = await new Promise<string>((resolve, reject) => {
+    const r = new FileReader();
+    r.onload = () => resolve(String(r.result).split(",", 2)[1] ?? "");
+    r.onerror = () => reject(r.error);
+    r.readAsDataURL(blob);
+  });
+  const stored = await guard(IS_WEB ? api.saveCloudImage(sessionId, get().attachments[sessionId]?.length ?? 0, blob.type, data) : api.saveAttachment(blob.type, data));
+  if (stored) actions.setAttachments(sessionId, [...(get().attachments[sessionId] ?? []), stored]);
 }
 
 function sessionImagesAllowed(sessionId: string) {

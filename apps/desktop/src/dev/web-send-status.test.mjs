@@ -239,7 +239,7 @@ test("the same words twice are two messages; Enter twice, and a double click, ar
 test("a message with an image, in a new task and as a follow-up", () =>
   run({}, async (p) => {
     const image = async () => {
-      const path = await app.api.saveAttachment("image/png", "AQID");
+      const path = await app.api.saveAttachment("image/png", "iVBORw0KGgo=");
       await act(async () => actions.setAttachments(app.sessionOf(s().selectedWorkspace), [path]));
     };
     await app.newChat();

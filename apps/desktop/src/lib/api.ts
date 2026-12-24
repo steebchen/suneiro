@@ -461,6 +461,8 @@ export const api = {
   saveAttachment: (mimeType: string, data: string) => invoke<string>("save_attachment", { mimeType, data }),
   importAttachment: (path: string) => invoke<string>("import_attachment", { path }),
   attachmentDataUrl: (path: string) => invoke<string>("attachment_data_url", { path }),
+  /** Web: an image for a message of this chat that has `beside` images already. */
+  saveCloudImage: (sessionId: string, beside: number, mimeType: string, data: string) => invoke<string>("save_attachment", { mimeType, data, sessionId, beside }),
   cancelPrompt: (sessionId: string) => invoke<void>("cancel_prompt", { sessionId }),
   respondPermission: (sessionId: string, requestId: string, optionId: string | null) =>
     invoke<void>("respond_permission", { sessionId, requestId, optionId }),

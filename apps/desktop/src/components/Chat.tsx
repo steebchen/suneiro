@@ -17,6 +17,7 @@ import { canPlan, cloudMode } from "../lib/web/agentMode";
 import { mentionAt, rankFiles, workspaceFiles } from "../lib/mentions";
 import { DelegationPanel } from "./DelegationPanel";
 import { isCloudWorkspace, CLOUD_IMAGE_REASON, TASKS_CLOSED } from "../lib/cloud";
+import { imagesOver } from "../lib/cloudImages";
 import { CloudRecoveryNotice } from "./CloudRecoveryNotice";
 import { recoveryBlocksSend } from "../lib/cloudRecovery";
 import { AgentError } from "./AgentError";
@@ -728,7 +729,9 @@ function Composer({ sessionId, workspaceId }: { sessionId: string; workspaceId: 
   const closed = useStore((s) => IS_WEB && s.cloudTasksClosed) && cloud;
   // The task says so before any message is refused; the text stays, and "Start a new task" takes it along.
   const ended = useStore((s) => IS_WEB && (s.views[sessionId]?.ended ?? false)) && cloud;
-  const canSend = !ended && !planNeeded && !(closed && !started) && !recoveryBlocked && (!cloud || imageInput === true || images.length === 0) && (!!draft.trim() || images.length > 0);
+  // A message that was put back can have more images than fit: they stay, and it goes out once enough are removed.
+  const { over, reason: noRoom } = useMemo(() => (IS_WEB && cloud ? imagesOver(images) : imagesOver([])), [images, cloud]);
+  const canSend = !ended && !planNeeded && !(closed && !started) && !recoveryBlocked && (!cloud || imageInput === true || images.length === 0) && !over.length && (!!draft.trim() || images.length > 0);
   const send = () => {
     const text = draft.trim();
     // Sent already: a second click can come before the empty text box is drawn.
@@ -882,10 +885,11 @@ function Composer({ sessionId, workspaceId }: { sessionId: string; workspaceId: 
         </div>
       )}
       {cloud && imageInput !== true && images.length > 0 && <p className="px-3 pt-2 text-xs text-warn">{CLOUD_IMAGE_REASON} Remove attached images to send.</p>}
+      {noRoom && <p role="alert" data-image-problem className="px-3 pt-2 text-xs text-warn">{noRoom}</p>}
       {images.length > 0 && (
         <div className="flex flex-wrap gap-2 px-3 pt-3">
           {images.map((p) => (
-            <ImageThumb key={p} path={p} size={56} onRemove={() => actions.setAttachments(sessionId, images.filter((x) => x !== p))} />
+            <ImageThumb key={p} path={p} size={56} over={over.includes(p)} onRemove={() => actions.setAttachments(sessionId, images.filter((x) => x !== p))} />
           ))}
         </div>
       )}
