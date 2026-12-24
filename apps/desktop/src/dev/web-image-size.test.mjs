@@ -1,0 +1,323 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { webApp } from "./webApp.mjs";
+
+// Web: the cloud takes 1 MiB of images in one message, 8 of them, and 32 in one task, and only what is a PNG, JPEG,
+// GIF or WebP image. The app says so when an image is attached, not with a message that can never be sent. The fake
+// cloud has the real limits.
+const app = await webApp({ width: 390, height: 844 });
+const { s, act, actions, api, fake, load, settle, until, text, $, button, click, doc, win } = app;
+test.after(() => app.stop());
+// Without a size the virtual transcript has no rows.
+for (const [name, large, small] of [["offsetHeight", 5000, 40], ["offsetWidth", 390, 390]])
+  Object.defineProperty(win.HTMLElement.prototype, name, { configurable: true, get() { return /overflow/.test(this.className) ? large : small; } });
+
+globalThis.FileReader = class {
+  async readAsDataURL(blob) {
+    this.result = `data:${blob.type};base64,${Buffer.from(await blob.arrayBuffer()).toString("base64")}`;
+    this.onload();
+  }
+};
+
+const TOO_LARGE = "Images can be 1 MB together in one message, so this one wasn't attached. Attach a smaller one.";
+const TOO_MANY = "A message can have at most 8 images, so this one wasn't attached.";
+const NO_IMAGE = "This file isn't a PNG, JPEG, GIF or WebP image, so it wasn't attached.";
+const TASK_FULL = "This task can take at most 32 images. Start a new task to send more.";
+/** About images that are in the message already. */
+const NO_ROOM = "Images can be 1 MB together in one message. Remove images until they fit.";
+const OVER_COUNT = "A message can have at most 8 images. Remove images until they fit.";
+
+const MIB = 1_048_576;
+const HEADS = {
+  "image/png": [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a],
+  "image/jpeg": [0xff, 0xd8, 0xff, 0xe0],
+  "image/gif": [...Buffer.from("GIF89a")],
+  "image/webp": [...Buffer.from("RIFF\0\0\0\0WEBP")],
+};
+const bytes = (size, head = HEADS["image/png"]) => {
+  const all = Buffer.alloc(size, 7);
+  all.set(head.slice(0, size));
+  return all;
+};
+const file = (size, { type = "image/png", head = HEADS[type], name = "screen.png" } = {}) => new File([bytes(size, head)], name, { type });
+
+const sessionId = () => app.sessionOf(s().selectedWorkspace);
+const view = () => s().views[sessionId()];
+const attached = () => s().attachments[sessionId()] ?? [];
+const composer = () => $("[data-composer]");
+const thumbs = () => [...composer().parentElement.querySelectorAll('[title="Open image"]')];
+const toast = () => s().toast?.text ?? null;
+const problem = () => text($("main [data-send-problem]"));
+const chat = () => $("main section") ?? $("main");
+const type = (value) =>
+  act(async () => {
+    Object.getOwnPropertyDescriptor(win.HTMLTextAreaElement.prototype, "value").set.call(composer(), value);
+    composer().dispatchEvent(new win.Event("input", { bubbles: true }));
+  });
+const enter = () => act(async () => void composer().dispatchEvent(new win.KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true })));
+const paste = async (...files) => {
+  const event = new win.Event("paste", { bubbles: true, cancelable: true });
+  event.clipboardData = { files };
+  await act(async () => void composer().dispatchEvent(event));
+  await settle(60);
+};
+/** The file button, with these files picked in the browser's own dialog. */
+const pick = async (...files) => {
+  const open = win.HTMLInputElement.prototype.click;
+  win.HTMLInputElement.prototype.click = function () {
+    Object.defineProperty(this, "files", { value: files });
+    this.dispatchEvent(new win.Event("change"));
+  };
+  try {
+    await click($('[title^="Attach images"]'));
+    await settle(60);
+  } finally {
+    win.HTMLInputElement.prototype.click = open;
+  }
+};
+/** What the cloud got since: every request that writes. */
+const writes = (p) => p.requests.filter((r) => r.method === "POST" && r.path.startsWith("/v1/tasks")).map((r) => r.path.replace(/^\/v1\/tasks(\/[^/]+)?/, (_, id) => (id ? "" : "/tasks")).slice(1));
+const last = (p) => [...p.tasks.values()].at(-1);
+let runs = 1200;
+const run = async (options, body) => {
+  app.clearStorage();
+  const p = fake.fakePhantom({ ids: ++runs, session: { subject: "user_1" }, ...options });
+  try {
+    await app.open(p.endpoint, p.fetch);
+    await body(p);
+  } finally {
+    await app.close();
+  }
+};
+const images = () => until("images", () => view()?.capabilities?.images && $('[title^="Attach images"]:not(:disabled)'));
+/** A chat that takes images: a new one, or one whose first turn is over. */
+const chatIn = async (p, started) => {
+  await app.newChat(started ? "Start" : undefined);
+  if (started) await until("idle", () => view().state === "idle" && !view().outgoing);
+  await images();
+  p.requests.length = 0;
+};
+const sent = (p, count = 1) => until("sent", () => p.requests.filter((r) => r.method === "POST" && /^\/v1\/tasks(\/[^/]+\/messages)?$/.test(r.path)).length === count && !view().outgoing);
+
+// ---- When it is attached ----
+
+const UNFIT = [
+  ["1 MiB and 1 byte", [file(MIB + 1)], 0, TOO_LARGE],
+  ["2 MB", [file(2_000_000)], 0, TOO_LARGE],
+  ["two of 0.6 MB", [file(600_000), file(600_000)], 1, TOO_LARGE],
+  ["a ninth image", Array.from({ length: 9 }, () => file(1000)), 8, TOO_MANY],
+  ["a JPEG that says it is a PNG", [file(1000, { head: HEADS["image/jpeg"] })], 0, NO_IMAGE],
+  ["text in a .png", [file(1000, { head: [...Buffer.from("Hello")] })], 0, NO_IMAGE],
+  ["an empty .png", [file(0)], 0, NO_IMAGE],
+];
+for (const started of [false, true])
+  for (const [how, attach] of [["pasted", paste], ["picked", pick]])
+    for (const [what, files, fit, sentence] of UNFIT)
+      test(`${what}, ${how} in a ${started ? "started" : "new"} task: not attached, said at once, and nothing is sent`, () =>
+        run({}, async (p) => {
+          await chatIn(p, started);
+          await type("Look at this");
+          await attach(...files);
+          assert.equal(toast(), sentence);
+          assert.equal(attached().length, fit);
+          assert.equal(thumbs().length, fit);
+          assert.equal(composer().value, "Look at this");
+          assert.deepEqual(writes(p), []);
+          // What fits goes out with the text.
+          await enter();
+          await sent(p);
+          assert.equal(problem(), null);
+          assert.deepEqual(writes(p), started ? [...Array(fit).fill("attachments"), "messages"] : ["tasks"]);
+          assert.equal(last(p).attachments?.length ?? 0, fit);
+        }));
+
+test("a file that is no image by its type, chosen in the file dialog all the same", () =>
+  run({}, async (p) => {
+    await chatIn(p, false);
+    await pick(new File([bytes(2_000_000, [1])], "notes.txt", { type: "text/plain" }), file(1000));
+    assert.equal(toast(), NO_IMAGE);
+    assert.equal(attached().length, 1, "the image beside it is attached");
+  }));
+
+for (const started of [false, true])
+  test(`exactly 1 MiB, alone and in 8 images, in a ${started ? "started" : "new"} task: the cloud takes it`, () =>
+    run({}, async (p) => {
+      await chatIn(p, started);
+      await paste(file(MIB));
+      await enter();
+      await sent(p);
+      assert.deepEqual([toast(), problem()], [null, null]);
+      assert.deepEqual(last(p).attachments.map((a) => a.size), [MIB]);
+      await until("idle", () => view().state === "idle");
+      await images();
+      await paste(...Array.from({ length: 8 }, () => file(MIB / 8)));
+      await enter();
+      await sent(p, 2);
+      assert.deepEqual([toast(), problem()], [null, null]);
+      assert.equal(last(p).attachments.length, 9);
+    }));
+
+test("all four kinds of images, and the room of one that is removed again", () =>
+  run({}, async (p) => {
+    await chatIn(p, false);
+    await paste(...Object.keys(HEADS).map((type) => file(250_000, { type })));
+    assert.deepEqual([toast(), attached().length], [null, 4]);
+    await paste(file(100_000));
+    assert.deepEqual([toast(), attached().length], [TOO_LARGE, 4]);
+    await click(composer().parentElement.querySelector('[title="Remove"]'));
+    await paste(file(100_000));
+    assert.equal(attached().length, 4);
+    await enter();
+    await sent(p);
+    assert.equal(last(p).attachments.length, 4);
+  }));
+
+test("by keyboard: the sentence is announced, and the focus is in the text box", () =>
+  run({}, async (p) => {
+    await chatIn(p, false);
+    $('[title^="Attach images"]').focus();
+    await pick(file(2_000_000));
+    assert.equal(text($('[role="alert"]')), TOO_LARGE);
+    assert.equal(doc.activeElement, composer());
+  }));
+
+// ---- 32 in one task ----
+
+test("a task that has 32 images takes no more, and says so before anything is sent", () =>
+  run({}, async (p) => {
+    await chatIn(p, true);
+    last(p).attachments = Array.from({ length: 31 }, (_, i) => ({ id: `old-${i}`, size: 1 }));
+    // A turn later the app has the task's new state.
+    await app.send("Go on");
+    await until("idle", () => view().state === "idle" && !view().outgoing);
+    p.requests.length = 0;
+    await type("And these");
+    await paste(file(1000), file(1000));
+    assert.deepEqual([toast(), attached().length], [TASK_FULL, 1]);
+    await enter();
+    await sent(p);
+    assert.equal(last(p).attachments.length, 32);
+    await until("idle", () => view().state === "idle" && !view().outgoing);
+    await act(async () => app.useStore.setState({ toast: null }));
+    await paste(file(1000));
+    assert.deepEqual([toast(), attached().length], [TASK_FULL, 0], "its own uploads count, too");
+  }));
+
+test("a task whose images the app doesn't know of: the cloud's refusal stays what it was, with a new task as the way out", () =>
+  run({}, async (p) => {
+    await chatIn(p, true);
+    last(p).attachments = Array.from({ length: 32 }, (_, i) => ({ id: `old-${i}`, size: 1 }));
+    await type("And this");
+    await paste(file(1000));
+    assert.equal(attached().length, 1);
+    await enter();
+    await until("refused", problem);
+    assert.match(problem(), /^Not sent\. This task can't take more images\. Remove them, or start a new task\./);
+    assert.ok(button("Start a new task", chat()));
+    assert.equal(button("Try again", chat()), undefined);
+  }));
+
+// ---- Images that are in a message already ----
+
+test("a refused message put back beside another image: marked, not sent, and it goes out once one is removed", () =>
+  run({}, async (p) => {
+    await chatIn(p, true);
+    p.capacity.refuse = { status: 429, code: "concurrency_limit", message: "internal", details: {} };
+    await type("First");
+    await paste(file(600_000));
+    await enter();
+    await until("refused", problem);
+    await type("Second");
+    await paste(file(600_000));
+    assert.equal(attached().length, 1, "each of them fits alone");
+    p.capacity.refuse = undefined;
+    await click(button("Edit", chat()));
+    p.requests.length = 0;
+    assert.equal(composer().value, "First\n\nSecond");
+    assert.equal(attached().length, 2, "nothing is dropped");
+    assert.equal(text($("[data-image-problem]")), NO_ROOM);
+    assert.equal($("[data-image-problem]").getAttribute("role"), "alert");
+    // Which one, and how to be rid of it, without a mouse.
+    const marked = doc.querySelectorAll("[data-over]");
+    assert.equal(marked.length, 1);
+    const remove = marked[0].querySelector('[title="Remove"]');
+    assert.doesNotMatch(remove.className, /(^| )hidden( |$)/);
+    assert.equal($('[title="Send (Enter)"]').disabled, true);
+    await enter();
+    await settle(30);
+    assert.deepEqual(writes(p), []);
+    assert.equal(composer().value, "First\n\nSecond");
+    await click(remove);
+    assert.equal($("[data-image-problem]"), null);
+    await enter();
+    await sent(p);
+    assert.deepEqual(writes(p), ["attachments", "messages"]);
+  }));
+
+test("more than 8 images after a message was put back", () =>
+  run({}, async (p) => {
+    await chatIn(p, true);
+    await paste(...Array.from({ length: 6 }, () => file(1000)));
+    const six = attached();
+    await act(async () => actions.setAttachments(sessionId(), []));
+    await paste(...Array.from({ length: 4 }, () => file(1000)));
+    await act(async () => actions.setAttachments(sessionId(), [...six, ...attached()]));
+    assert.equal(text($("[data-image-problem]")), OVER_COUNT);
+    assert.equal(doc.querySelectorAll("[data-over]").length, 2);
+    assert.equal($('[title="Send (Enter)"]').disabled, true);
+  }));
+
+for (const started of [false, true])
+  test(`a message with too much in it that is sent all the same, in a ${started ? "started" : "new"} task: refused before the first upload, with text and images`, () =>
+    run({}, async (p) => {
+      await chatIn(p, started);
+      const stored = [];
+      for (let i = 0; i < 2; i++) stored.push(await api.saveAttachment("image/png", bytes(600_000).toString("base64")));
+      await act(() => actions.send(sessionId(), "Both", stored));
+      assert.match(problem(), new RegExp(`^Not sent\\. ${NO_ROOM}`));
+      assert.equal(button("Try again", chat()), undefined, "it could never be sent like this");
+      assert.deepEqual(writes(p), []);
+      await click(button("Edit", chat()));
+      assert.equal(composer().value, "Both");
+      assert.deepEqual(attached(), stored);
+      assert.equal(text($("[data-image-problem]")), NO_ROOM);
+    }));
+
+// ---- What the cloud says ----
+
+test("a refusal because of the images is never said as one that another try can change", async () => {
+  const { imageSendProblem, sendProblem } = await load("/src/lib/web/sendProblem.ts");
+  const refusal = (code) => Object.assign(new Error("internal"), { name: "PhantomError", code, details: {} });
+  const image = "An image is too large. Remove it, or attach a smaller one.";
+  for (const code of ["validation_error", "body_too_large", "attachment_too_large"]) {
+    assert.deepEqual(imageSendProblem(refusal(code)), { reason: image, action: "edit" }, code);
+  }
+  // Without images they are about the text, as before.
+  assert.deepEqual(sendProblem(refusal("validation_error")), { reason: "Suneiro Cloud didn't take this message. Try again." });
+  assert.deepEqual(sendProblem(refusal("body_too_large")), { reason: "This message is too long. Shorten it, then send it." });
+});
+
+test("the fake cloud refuses what the real one does", async () => {
+  const p = fake.fakePhantom({});
+  const post = async (path, body) => {
+    const response = await p.fetch(`${p.endpoint}/v1/tasks${path}`, { method: "POST", headers: { Authorization: `Bearer ${fake.FAKE_KEY}`, "Content-Type": "application/json", "Idempotency-Key": crypto.randomUUID() }, body: JSON.stringify(body) });
+    const answer = await response.json();
+    return response.ok ? answer : `${response.status} ${answer.error.code}`;
+  };
+  const image = (size, head) => ({ name: "image-1.png", mimeType: "image/png", data: bytes(size, head).toString("base64") });
+  const create = (...attachments) => post("", { source: { repositoryId: fake.FAKE_REPO.id, revision: fake.REVISION }, agent: { family: "claude" }, prompt: "Look", attachments });
+  assert.equal(await create(image(MIB + 3)), "400 validation_error");
+  assert.equal(await create(image(2_000_000)), "413 body_too_large");
+  assert.equal(await create(image(600_000), image(600_000)), "413 attachment_too_large");
+  assert.equal(await create(image(100, HEADS["image/jpeg"])), "400 invalid_image");
+  const { task } = await create(image(MIB));
+  const upload = (...args) => post(`/${task.id}/attachments`, image(...args));
+  assert.equal(await upload(MIB + 1_000), "400 validation_error");
+  assert.equal(await upload(2_000_000), "413 body_too_large");
+  const ids = [];
+  for (let i = 0; i < 31; i++) ids.push((await upload(600_000)).attachment.id);
+  assert.equal(await upload(100), "429 attachment_limit");
+  const message = (attachmentIds) => post(`/${task.id}/messages`, { prompt: "Look", attachmentIds });
+  assert.equal(await message(ids.slice(0, 9)), "400 invalid_attachments");
+  assert.equal(await message(ids.slice(0, 2)), "413 attachment_too_large");
+});
