@@ -17,6 +17,10 @@ import { actions, toast, useStore } from "../lib/store";
 
 /** Phantom's answers when a task has no workspace to read any more. */
 const WORKSPACE_GONE = new Set(["workspace_unavailable", "resume_unavailable", "execution_allocation_expired", "execution_allocation_ending", "repository_unavailable"]);
+/** A turn's end is told before everything of it is done; then the changes are read again a little later. */
+const isBusy = (e: any) => e?.code === "workspace_busy" || String(e).includes("(Phantom workspace_busy, ");
+const BUSY_RETRIES = 5;
+export const timing = { busyMs: 2_000 };
 const readsSaved = () => IS_WEB && useStore.getState().cloudFeatures.savedChanges === true;
 
 const labels: Record<CloudWorkspaceOperation, string> = {
@@ -61,11 +65,25 @@ export function CloudChangesPanel({
   const [comment, setComment] = useState("");
   const scroll = useRef<HTMLDivElement>(null);
   const epoch = useRef(0);
+  // Web: over as soon as the cloud says so, before its files are gone.
+  const ended = useStore((s) => (sessionId ? (s.views[sessionId]?.ended ?? false) : false));
+  const working = useStore((s) => !!sessionId && ["running", "connecting"].includes(s.views[sessionId]?.state ?? ""));
+  /** What the shown changes could miss: turns that ended, and the task's end. */
+  const progress = useStore((s) => (sessionId ? `${s.views[sessionId]?.turnEnds ?? 0}${s.views[sessionId]?.ended ? " ended" : ""}` : ""));
+  const progressNow = useRef(progress);
+  progressNow.current = progress;
+  const [read, setRead] = useState(progress);
+  const [retries, setRetries] = useState(0);
+  /** An action ended without a clear answer: that stays on screen until the user refreshes. */
+  const [unclear, setUnclear] = useState(false);
+  const hash = useRef<string | null>(null);
   const refresh = useCallback(
-    async (reconnect = false) => {
+    async (reconnect = false, byItself = false) => {
       const current = ++epoch.current;
+      const upTo = progressNow.current;
       setBusy(true);
       setError(null);
+      setUnclear(false);
       try {
         if (reconnect && sessionId) await actions.reconnectCloud(sessionId);
         const live = readOnly
@@ -87,6 +105,8 @@ export function CloudChangesPanel({
           setOperation(null);
           setCommentLine(null);
           setBlocked(false);
+          hash.current = null;
+          setRead(upTo);
           actions.setDiffStats(workspaceId, changes ? filesInDiff(changes.diff) : []);
           return;
         }
@@ -97,10 +117,20 @@ export function CloudChangesPanel({
         setBlocked(false);
         setCommentLine(null);
         setComment("");
+        setRead(upTo);
+        setRetries(0);
         actions.setDiffStats(workspaceId, snapshot.files);
-        if (scroll.current) scroll.current.scrollTop = 0;
+        // Nobody asked for this read: the same changes stay where they are.
+        if (scroll.current && !(byItself && hash.current === snapshot.contentHash)) scroll.current.scrollTop = 0;
+        hash.current = snapshot.contentHash;
       } catch (e) {
         if (current === epoch.current) {
+          if (byItself && isBusy(e)) {
+            setRetries((n) => n + 1);
+            return;
+          }
+          setRead(upTo);
+          setRetries(0);
           setError(String(e));
           setBlocked(true);
         }
@@ -116,6 +146,19 @@ export function CloudChangesPanel({
       epoch.current++;
     };
   }, [refresh]);
+  // Read again when a turn or the task ends, but not under the user's hands: an open action or comment is about what is shown.
+  const inUse = ended ? !!comment.trim() && commentLine !== null : !!operation || commentLine !== null;
+  useEffect(() => {
+    if (read === progress || busy || working || inUse || unclear || readOnly) return;
+    // Nothing is left to read there; what is shown stays.
+    if (ended && !readsSaved()) return;
+    if (!retries) return void refresh(false, true);
+    const timer = setTimeout(() => void refresh(false, retries < BUSY_RETRIES), timing.busyMs);
+    return () => clearTimeout(timer);
+  }, [read, progress, busy, working, inUse, unclear, readOnly, ended, retries, refresh]);
+  useEffect(() => {
+    if (ended) setOperation(null);
+  }, [ended]);
   const lines = useMemo(
     () => {
       const diff = review?.diff ?? saved?.diff;
@@ -129,7 +172,7 @@ export function CloudChangesPanel({
   );
   const why = readOnly === "repository" ? NO_REPOSITORY_HINT : readOnly ? ARCHIVED_HINT : "The task's sandbox has ended";
   // The task can't take a comment on what is only a record.
-  const commentable = !!sessionId && !saved;
+  const commentable = !!sessionId && !saved && !ended;
   const virtual = useVirtualizer({
     count: lines.length,
     getScrollElement: () => scroll.current,
@@ -157,11 +200,12 @@ export function CloudChangesPanel({
     } catch (e) {
       setError(String(e));
       setBlocked(true);
+      setUnclear(true);
     } finally {
       setBusy(false);
     }
   };
-  const operations: CloudWorkspaceOperation[] = canWrite && saved === undefined && !readOnly
+  const operations: CloudWorkspaceOperation[] = canWrite && saved === undefined && !readOnly && !ended
     ? [
         "commit",
         "revert_file",
@@ -176,7 +220,7 @@ export function CloudChangesPanel({
         <span className="text-muted">
           {review
             ? review.files.length +
-              " changed files · " +
+              (review.files.length === 1 ? " changed file · " : " changed files · ") +
               review.revision.slice(0, 12)
             : saved
               ? savedFiles + (savedFiles === 1 ? " changed file" : " changed files") + " · saved diff"
@@ -344,7 +388,7 @@ export function CloudChangesPanel({
           </div>
         </form>
       )}
-      {operation && review && (
+      {operation && review && !ended && (
         <CloudOperationDialog
           operation={operation}
           workspaceId={workspaceId}

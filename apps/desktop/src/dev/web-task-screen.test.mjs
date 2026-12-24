@@ -280,8 +280,9 @@ test("a local chat's steps stay as they were", async () => {
 
 test("an open Changes panel reads the changes again when a turn ends, and offers no action after the task's end", () =>
   run({}, async (p) => {
+    (await app.load("/src/components/CloudChangesPanel.tsx")).timing.busyMs = 5;
     const id = await p.start("Greet by name");
-    await app.open(p.endpoint, stays(p));
+    const { handlers } = await app.open(p.endpoint, stays(p));
     await app.openChat("Greet by name");
     await click($('[aria-label="Show changes and terminal"]'));
     await until("the changes", () => /2 changed files · b{12}/.test(panel()));
@@ -293,6 +294,20 @@ test("an open Changes panel reads the changes again when a turn ends, and offers
     await until("read again by itself", () => /changed files · 9{12}/.test(panel()));
     await app.settle(30);
     assert.equal(reads(), before + 1, "once per turn");
+    // The turn's end is told before the workspace is free: that is no problem to report.
+    const real = handlers.cloud_workspace_state;
+    let busy = 2;
+    handlers.cloud_workspace_state = async (a) => {
+      if (busy-- > 0) throw Object.assign(new Error("busy"), { code: "workspace_busy" });
+      return real(a);
+    };
+    p.tasks.get(id).head = "7".repeat(40);
+    await app.send("And in Dutch");
+    await until("read when it is free", () => /7{12}/.test(panel()) || $("#workspace-details [role=alert]"));
+    assert.equal($("#workspace-details [role=alert]"), null);
+    p.tasks.get(id).head = "9".repeat(40);
+    await app.send("And in Danish");
+    await until("read again", () => /9{12}/.test(panel()));
     // Not under the user's hands: a comment that is being written stays, and the changes come after it.
     await click($('[aria-label="Comment on diff line 1"]'));
     p.tasks.get(id).head = "8".repeat(40);

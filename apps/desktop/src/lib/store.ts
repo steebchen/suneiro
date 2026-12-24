@@ -91,6 +91,8 @@ export type SessionView = {
   error: string | null;
   /** web: the cloud task takes no more messages; the way on is a new task */
   ended: boolean;
+  /** turns that ended while the app was looking */
+  turnEnds: number;
   config: ConfigOption[];
   capabilities: SessionCapabilities | null;
   cloudConnection: { connected: boolean; error: string | null; taskId?: string } | null;
@@ -121,6 +123,7 @@ const newView = (loaded: boolean): SessionView => ({
   state: "disconnected",
   error: null,
   ended: false,
+  turnEnds: 0,
   config: [],
   capabilities: null,
   cloudConnection: null,
@@ -568,6 +571,7 @@ function handleEvents(events: CoreEvent[]) {
     // Transcript events, including the ones handled above that also render.
     v.transcript = applyEvents(v.transcript, list);
     const finished = list.find((e) => e.type === "turnEnd");
+    if (finished) v.turnEnds++;
     const asks = list.find((e) => e.type === "question" || e.type === "permissionRequest");
     if ((finished || asks) && !isVisible(sessionId)) {
       if (finished) v.unread = true;
