@@ -162,6 +162,13 @@ test("an idle or stopped task says by its reason that it takes no more messages"
   assert.match(failed.last.error, /The agent stopped with an error: overloaded/);
   assert.match(failed.snapshot({ status: "failed", availabilityReason: "execution_allocation_expired", turns: [{ outcome: "failed" }] }).error, /overloaded/);
   assert.equal(told().snapshot({ status: "archived", availabilityReason: "runner_stopped" }).ended, false, "an archived chat has its own notice");
+  // The task names its end in an event of its own right after the failure: the agent's error stays, and only a failure without one takes the reason.
+  for (const [reason, message] of [["execution_allocation_expired", EXPIRED], ["private_execution_unavailable", "Suneiro Cloud can't run this task right now. Nothing was sent again."]])
+    for (const [payload, code, error] of [[{ message: "overloaded" }, "turn_failed", "The agent stopped with an error: overloaded"], [{}, reason, message]]) {
+      const { last, snapshot } = told(["user_message", { text: "Go" }, "t1"], ["turn_failed", payload, "t1"], ["status", { status: "failed", reason }]);
+      for (const shown of [last, snapshot({ status: "failed", availabilityReason: reason, turns: [{ outcome: "failed" }] })])
+        assert.deepEqual(brief(shown), ["error", error, true, code, error], `${reason} ${JSON.stringify(payload)}`);
+    }
 });
 
 test("snapshot events match emit_snapshot: state, negotiated capabilities, mode and open requests", () => {

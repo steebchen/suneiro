@@ -96,7 +96,7 @@ export function chatTitle(prompt: string, attachments: { name: string }[] = []):
   return `${(word > 40 ? cut.slice(0, word) : cut).trimEnd()}…`;
 }
 
-export function fakePhantom(options: { legacy?: boolean; /** Reads without the repository, but doesn't delete without it: a build between `legacy` and the fixed steebchen/phantom#38. */ deleteNeedsRepository?: boolean; /** Keeps the task ids of several clouds in one test file apart. */ ids?: number; /** Events per page. */ eventPage?: number; /** The server's clock; a counter by default. */ clock?: () => number; endpoint?: string; agents?: any[]; features?: Record<string, boolean>; nativeOwner?: boolean; scopes?: string[]; plan?: Record<string, unknown>; listFiles?: string[]; launch?: (body: any) => "bad-commit" | "revision-missing" | "uncertain-then-runs" | "runs-then-stops" | "allocation-expired" | "turn-fails" | "turn-leaks" | "connection-revoked" | "unnamed" | "keeps-running" | undefined; refs?: boolean; privateAvailable?: boolean; retentionDays?: number | null; /** More of capabilities `limits`. */ limits?: Record<string, unknown>; billing?: boolean; deleteChat?: { status: number; code: string }; session?: { subject: string; email?: string } } = {}) {
+export function fakePhantom(options: { legacy?: boolean; /** Reads without the repository, but doesn't delete without it: a build between `legacy` and the fixed steebchen/phantom#38. */ deleteNeedsRepository?: boolean; /** Keeps the task ids of several clouds in one test file apart. */ ids?: number; /** Events per page. */ eventPage?: number; /** The server's clock; a counter by default. */ clock?: () => number; endpoint?: string; agents?: any[]; features?: Record<string, boolean>; nativeOwner?: boolean; scopes?: string[]; plan?: Record<string, unknown>; listFiles?: string[]; launch?: (body: any) => "bad-commit" | "revision-missing" | "uncertain-then-runs" | "runs-then-stops" | "allocation-expired" | "turn-fails" | "turn-fails-silently" | "turn-leaks" | "connection-revoked" | "unnamed" | "keeps-running" | undefined; refs?: boolean; privateAvailable?: boolean; retentionDays?: number | null; /** More of capabilities `limits`. */ limits?: Record<string, unknown>; billing?: boolean; deleteChat?: { status: number; code: string }; session?: { subject: string; email?: string } } = {}) {
   /** What the accounts service answers; change it as a payment, a webhook or an outage would. `refuse` answers the next billing calls. */
   const accounts: { plan?: Record<string, unknown>; billing: boolean; refuse?: { status: number; code: string; details?: Record<string, unknown> } } = { plan: options.plan, billing: options.billing === true };
   /** `refuse` answers the next deletions with an error; `drop` deletes, but the answer is lost. */
@@ -361,7 +361,8 @@ export function fakePhantom(options: { legacy?: boolean; /** Reads without the r
         // - runs-then-stops: the task ran a turn, then its runner stopped
         // - allocation-expired: the execution allocation ended before the agent ran
         // - turn-fails: the agent's turn failed with the message it reported
-        // - turn-leaks: the same, and the message names a path, a local address and a key
+        // - turn-fails-silently: the agent's turn failed and nothing says why
+        // - turn-leaks: the same as turn-fails, and the message names a path, a local address and a key
         // - connection-revoked: the task's provider connection was removed (a `status` with a reason)
         // - unnamed: the task is interrupted and nothing says why
         // - keeps-running: the first turn doesn't end
@@ -386,6 +387,10 @@ export function fakePhantom(options: { legacy?: boolean; /** Reads without the r
         } else if (launch === "turn-fails") {
           push(task, "status", { status: "running" }, "t");
           push(task, "turn_failed", { message: "Internal error: model gpt-cheap is overloaded, try again later" }, "t");
+          task.status = "failed";
+        } else if (launch === "turn-fails-silently") {
+          push(task, "status", { status: "running" }, "t");
+          push(task, "turn_failed", {}, "t");
           task.status = "failed";
         } else if (launch === "turn-leaks") {
           push(task, "status", { status: "running" }, "t");
@@ -567,13 +572,15 @@ export function fakePhantom(options: { legacy?: boolean; /** Reads without the r
   /**
    * sandbox-release.ts: the task's execution time is over, or its runner is gone (`reason`). Its chat and what was
    * saved stay, and an archived one stays archived. `keeps`: a finished task keeps its status and names the reason,
-   * where it otherwise becomes `interrupted`. `last`: a turn that still ran completes just before, and only the task
+   * where it otherwise becomes `interrupted`; one that had failed or was stopped, or is archived, then says once that
+   * its time is over. `last`: a turn that still ran completes just before, and only the task
    * says that it is over. `released: false`: the sandbox isn't deleted yet.
    */
   const endSandbox = (taskId: string, { reason = "execution_allocation_expired", keeps = false, last = false, released = true }: { reason?: string; keeps?: boolean; last?: boolean; released?: boolean } = {}) => {
     const task = tasks.get(taskId)!;
     const turn = task.turns.at(-1);
     const message = ENDED[reason];
+    const told = task.availabilityReason === reason;
     if (last) push(task, "turn_completed", { stopReason: "end_turn" }, turn.id);
     if (reason === "execution_allocation_expired" || keeps) task.availabilityReason = reason;
     if (!TERMINAL.includes(turn.outcome)) {
@@ -584,7 +591,7 @@ export function fakePhantom(options: { legacy?: boolean; /** Reads without the r
       task.status = keeps ? "idle" : "interrupted";
       if (keeps) push(task, "status", { status: task.status, reason });
       else push(task, "error", { code: "resume_unavailable", message });
-    }
+    } else if (keeps && !told && reason === "execution_allocation_expired") push(task, "status", { status: task.status, reason });
     if (!released) return;
     task.sandboxDeleted = true;
     push(task, "status", { status: task.status, reason: "sandbox_released" });

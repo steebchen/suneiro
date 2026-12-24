@@ -229,6 +229,53 @@ test("a failed or stopped task keeps its own words when its workspace ends", asy
   }
 });
 
+test("a failed task that then says its time is over keeps the agent's error, and names that reason only without one", async () => {
+  const AGENT = "The agent stopped with an error: Internal error: model gpt-cheap is overloaded, try again later";
+  const EXPIRED = "This task reached its time limit before the agent was done, so it was stopped. Your message was not sent again.";
+  const errors = () => view().transcript.items.filter((it) => it.kind === "error").map((it) => it.text);
+  for (const launch of ["turn-fails", "turn-fails-silently"])
+    await run({ launch: () => launch }, async (p) => {
+      const id = await p.start("Break it");
+      await app.open(p.endpoint, stays(p));
+      await app.openChat("Break it");
+      await until("failed", () => alerts().length === 1);
+      assert.doesNotMatch(main(), /allocation|time limit/, launch);
+      const says = (when) => {
+        const what = `${launch} ${when}`;
+        assert.equal(view().state, "error", what);
+        if (launch === "turn-fails") {
+          assert.deepEqual(errors(), [AGENT], what);
+          assert.equal(view().error, AGENT, what);
+          assert.equal(alerts().length, 1, what);
+          assert.doesNotMatch(main(), /allocation|time limit/, what);
+        } else {
+          assert.equal(errors().filter((error) => error === EXPIRED).length, 1, `${what}: ${JSON.stringify(errors())}`);
+          assert.equal(view().error, EXPIRED, what);
+          assert.ok(alerts().at(-1).startsWith(EXPIRED), what);
+        }
+        assert.ok(!main().includes(OVER), what);
+        assert.equal(sendButton().disabled, true, what);
+      };
+      // The control that is reported next shows that the app has read the events before it.
+      const heard = async (value) => {
+        p.configure(id, mode(value));
+        await until(value, () => view().config?.find((c) => c.id === "mode")?.currentValue === value);
+      };
+      p.endSandbox(id, { keeps: true, released: false });
+      const { type: kind, payload } = p.tasks.get(id).events.at(-1);
+      assert.deepEqual([kind, payload], ["status", { status: "failed", reason: "execution_allocation_expired" }]);
+      await heard("default");
+      says("live");
+      p.endSandbox(id, { keeps: true });
+      await heard("acceptEdits");
+      says("once its workspace is deleted");
+      await app.open(p.endpoint, p.fetch);
+      await app.openChat("Break it");
+      await until("read again", () => alerts().length > 0);
+      says("after a reload");
+    });
+});
+
 test("a finished task doesn't look busy while its workspace is taken down", () =>
   run({}, async (p) => {
     const id = await p.start("Greet by name");
