@@ -1,13 +1,19 @@
 // The person's time zone, not the cloud's.
 process.env.TZ = "Asia/Kolkata";
+// It is the afternoon of these tests' events, and stays so on every day they run; `days` later when a test says so.
+const clock = Date.now;
+const shift = Date.UTC(2026, 11, 1, 10, 30) - clock();
+let days = 0;
+Date.now = () => clock() + shift + days * 86_400_000;
 import assert from "node:assert/strict";
 import test from "node:test";
 import { EventLog } from "../lib/phantomEvents.ts";
+import { changesMissing } from "../lib/taskFailure.ts";
 import { applyEvents, emptyTranscript } from "../lib/transcript.ts";
 import { webApp } from "./webApp.mjs";
 
 // Web: the cloud saves the changes of a running turn every few minutes (steebchen/phantom#76). What the app says when
-// that failed (`error` with `diff_unavailable` and `since`), when a later save worked (`status` with `changes_saved`),
+// that failed (`error` with `diff_unavailable`, `since` and, from steebchen/phantom#77 on, `reason`), when a later save worked (`status` with `changes_saved`),
 // and of a diff saved in the middle of a turn.
 const app = await webApp({ width: 390, height: 844 });
 const { s, act, fake, until, text, $, click, win } = app;
@@ -18,12 +24,22 @@ for (const [name, large, small] of [["offsetHeight", 5000, 40], ["offsetWidth", 
 
 const SINCE = "2026-12-01T10:05:40.000Z";
 const LATER = "2026-12-01T10:20:00.000Z";
-const missing = (since) => ({ code: "diff_unavailable", message: `Suneiro Cloud could not save the changes made after ${since.slice(11, 16)} UTC.`, since });
+const missing = (since, reason) => ({ code: "diff_unavailable", message: `Suneiro Cloud could not save the changes made after ${since.slice(11, 16)} UTC${reason ? ": Commit and push them." : "."}`, since, ...(reason === undefined ? {} : { reason }) });
 /** An older cloud, and the runner about its own diff: git's words, and no time. */
 const OLDER = { code: "diff_unavailable", message: "stdout maxBuffer length exceeded" };
 const saved = (status) => ({ status, reason: "changes_saved" });
 /** 10:05 UTC is 3:35 PM there. */
 const NOT_SAVED = /Suneiro Cloud could not save the changes made after 0?3:35\sPM\./;
+const PLAIN = "Suneiro Cloud could not save the changes made after 3:35 PM.";
+/** What follows the time, by the cloud's `reason`. */
+const WHY = {
+  too_large: ": the changes of this task are larger than 1 MB. Add uncommitted folders that don't belong in the repository to .gitignore, remove large new files, or split the work into smaller tasks.",
+  too_many_files: ": this task changed more than 1,000 files. Add uncommitted folders that don't belong in the repository to .gitignore, remove new files that aren't needed, or split the work into smaller tasks.",
+  symbolic_link: ": one of the new or changed files is a symbolic link. Remove the link, or add it to .gitignore if it isn't committed.",
+};
+const because = (reason, sentence = PLAIN) => sentence.slice(0, -1) + WHY[reason];
+/** The locale's own spaces are other ones. */
+const spaced = (words) => words.replace(/\s/g, " ");
 const NO_TIME = "Suneiro Cloud could not collect the changes of this turn.";
 
 // ---- What the events become ----
@@ -33,8 +49,8 @@ const says = (words, messageId) => ["acp", { update: { sessionUpdate: "agent_mes
 const tool = (status, sessionUpdate = "tool_call_update") => ["acp", { update: { sessionUpdate, toolCallId: "tc", title: "Run tests", status } }];
 const plan = (status) => ["acp", { update: { sessionUpdate: "plan", entries: [{ content: "Fix it", priority: "high", status }] } }];
 /** The chat after these events, read `size` at a time. */
-const chat = (list, size = 1) => {
-  const log = new EventLog("task", "chat");
+const chat = (list, size = 1, context = { maxDiffBytes: 1_000_000 }) => {
+  const log = new EventLog("task", "chat", () => context);
   const events = log.append(list.map(([type, payload, turnId], i) => at(i + 1, type, payload, turnId)));
   let transcript = emptyTranscript();
   for (let i = 0; i < events.length; i += size) transcript = applyEvents(transcript, events.slice(i, i + size));
@@ -42,6 +58,8 @@ const chat = (list, size = 1) => {
 };
 /** Without the keys, which say only in which order the items came. */
 const items = (transcript) => transcript.items.map(({ key: _key, ts: _ts, startedAt: _startedAt, ...item }) => item);
+/** What the chat says of lost changes. */
+const lost = (transcript) => transcript.items.filter((it) => it.unsaved).map((it) => spaced(it.text));
 const start = [["user_message", { text: "Go" }], ["status", { status: "running" }]];
 
 test("a failed save says nothing about the task, and neither does the one that takes it back", () => {
@@ -74,17 +92,85 @@ test("a chat whose failed save was made up for is the one it would have been wit
 });
 
 test("a save of a later turn has all changes, so it takes back what an earlier turn said; a new loss is told with its own time", () => {
-  const lost = (list) => chat(list).transcript.items.filter((it) => it.kind === "error").map((it) => it.text);
   const first = [...start, ["error", missing(SINCE)], ["turn_completed", { stopReason: "end_turn" }], ["status", { status: "idle" }], ["user_message", { text: "More" }, "t2"], ["status", { status: "running" }, "t2"]];
-  assert.equal(lost(first).length, 1);
-  assert.match(lost(first)[0], NOT_SAVED);
+  const said = (list) => lost(chat(list).transcript);
+  assert.deepEqual(said(first), [PLAIN]);
   const back = [...first, ["status", saved("running"), "t2"]];
-  assert.deepEqual(lost(back), []);
+  assert.deepEqual(said(back), []);
   // The workspace can be starting then, for the Changes panel: that start is none of the chat's, but the save is.
-  assert.deepEqual(lost([...first.slice(0, 5), ["status", saved("provisioning"), null]]), []);
-  const again = lost([...back, ["error", missing(LATER), "t2"]]);
-  assert.equal(again.length, 1);
-  assert.match(again[0], /made after 0?3:50\sPM\./);
+  assert.deepEqual(said([...first.slice(0, 5), ["status", saved("provisioning"), null]]), []);
+  assert.deepEqual(said([...back, ["error", missing(LATER), "t2"]]), [PLAIN.replace("3:35", "3:50")]);
+});
+
+test("each reason the cloud names says why and what helps, in the app's words; an unknown one or none says neither", () => {
+  for (const reason of Object.keys(WHY)) {
+    const { events, transcript } = chat([...start, ["error", missing(SINCE, reason)]]);
+    assert.deepEqual(lost(transcript), [because(reason)]);
+    assert.equal(spaced(transcript.items.at(-1).failure.message), because(reason), "the web shows the same");
+    assert.equal(events.at(-1).reason, reason);
+    // A task can't always push, and the saved diff has what is committed and pushed, too.
+    assert.doesNotMatch(lost(transcript)[0], /push|publish|Commit |Phantom|UTC/);
+  }
+  for (const reason of [undefined, null, "", "sandbox_gone", "constructor", 5, {}]) assert.deepEqual(lost(chat([...start, ["error", missing(SINCE, reason)]]).transcript), [PLAIN], String(reason));
+});
+
+test("the size is the limit the cloud reports, and none when it reports none", () => {
+  const large = (maxDiffBytes) => lost(chat([...start, ["error", missing(SINCE, "too_large")]], 1, { maxDiffBytes }).transcript)[0];
+  assert.equal(large(500_000), because("too_large").replace("1 MB", "0.5 MB"));
+  for (const none of [undefined, null, "1000000", 0, NaN]) assert.equal(large(none), because("too_large").replace("larger than 1 MB", "too large"), String(none));
+});
+
+test("a second event of the same loss names its cause in the sentence that is there", () => {
+  const list = [...start, tool("in_progress", "tool_call"), says("The fi"), ["error", missing(SINCE)], says("le is "), ["error", missing(SINCE, "too_many_files")], says("ready."), tool("completed")];
+  for (const size of [1, 2, 100]) {
+    const { transcript } = chat(list, size);
+    assert.deepEqual(transcript.items.map((it) => it.kind), ["user", "tool", "assistant", "error"]);
+    assert.deepEqual(lost(transcript), [because("too_many_files")]);
+    assert.equal(transcript.items[2].text, "The file is ready.");
+    assert.equal(transcript.items[1].call.status, "completed");
+  }
+  // Also when the cause is found in the next turn, and the save that works takes back all of it.
+  const next = [...start, ["error", missing(SINCE)], ["turn_completed", { stopReason: "end_turn" }], ["user_message", { text: "More" }, "t2"], ["error", missing(SINCE, "symbolic_link"), "t2"]];
+  assert.deepEqual(chat(next).transcript.items.map((it) => it.kind), ["user", "error", "turnEnd", "user"]);
+  assert.deepEqual(lost(chat(next).transcript), [because("symbolic_link")]);
+  assert.deepEqual(chat([...next, ["status", saved("running"), "t2"]]).transcript.items.map((it) => it.kind), ["user", "turnEnd", "user"]);
+});
+
+test("of several losses only the newest is told, at its own place; one without a time says less than one with it", () => {
+  const more = [["error", missing(SINCE, "too_large")], tool("in_progress", "tool_call"), plan("pending"), says("One."), ["error", missing(LATER)], tool("completed"), plan("completed")];
+  const { transcript } = chat([...start, ...more]);
+  assert.deepEqual(transcript.items.map((it) => it.kind), ["user", "tool", "plan", "assistant", "error"]);
+  assert.deepEqual(lost(transcript), [PLAIN.replace("3:35", "3:50")]);
+  assert.equal(transcript.items[1].call.status, "completed");
+  assert.equal(transcript.items[2].entries[0].status, "completed");
+  // The runner's word about its own diff, at the end of each turn.
+  assert.deepEqual(lost(chat([...start, ["error", missing(SINCE, "too_large")], ["error", OLDER]]).transcript), [because("too_large")]);
+  assert.deepEqual(lost(chat([...start, ["error", OLDER], ["error", missing(SINCE)]]).transcript), [PLAIN]);
+  const twice = chat([...start, ["error", OLDER], ["turn_completed", { stopReason: "end_turn" }], ["user_message", { text: "More" }, "t2"], ["error", OLDER, "t2"]]).transcript;
+  assert.deepEqual(twice.items.map((it) => it.kind), ["user", "turnEnd", "user", "error"], "about this turn");
+});
+
+test("a time that is not from today has its date, in the person's own time zone", () => {
+  const says = (zone, since, now, reason) => {
+    process.env.TZ = zone;
+    try {
+      return spaced(changesMissing({ since, reason }, Date.parse(now))).replace("Suneiro Cloud could not save the changes ", "");
+    } finally {
+      process.env.TZ = "Asia/Kolkata";
+    }
+  };
+  // The same moments: today in one zone, yesterday in the other.
+  const [evening, night] = ["2026-12-23T19:00:00.000Z", "2026-12-24T05:00:00.000Z"];
+  assert.equal(says("Asia/Kolkata", evening, night), "made after 12:30 AM.");
+  assert.equal(says("America/New_York", evening, night), "made after Dec 23, 2:00 PM.");
+  assert.equal(says("America/New_York", evening, "2026-12-23T20:00:00.000Z"), "made after 2:00 PM.");
+  assert.equal(says("Asia/Kolkata", evening, "2026-12-25T05:00:00.000Z"), "made after Dec 24, 12:30 AM.");
+  // Another year.
+  const [last, first] = ["2025-12-31T20:00:00.000Z", "2026-01-01T06:00:00.000Z"];
+  assert.equal(says("Asia/Kolkata", last, first), "made after 1:30 AM.");
+  assert.equal(says("America/New_York", last, first), "made after Dec 31, 2025, 3:00 PM.");
+  assert.equal(says("Asia/Kolkata", last, "2027-01-01T06:00:00.000Z"), "made after Jan 1, 2026, 1:30 AM.");
+  assert.equal(says("America/New_York", evening, night, "symbolic_link"), `made after Dec 23, 2:00 PM${WHY.symbolic_link}`);
 });
 
 test("a time that can't be read isn't shown, and nothing the cloud wrote is", () => {
@@ -113,6 +199,10 @@ test("the desktop's cloud chats show the same sentence as plain text; a local ch
   const desktop = applyEvents(local, [{ type: "changesMissing", ...session, since: SINCE, cloudSeq: 3 }]);
   assert.match(desktop.items.at(-1).text, NOT_SAVED);
   assert.equal(desktop.items.at(-1).failure, undefined);
+  // It passes on the reason, and knows no limit.
+  const named = applyEvents(desktop, [{ type: "changesMissing", ...session, since: SINCE, reason: "too_large", cloudSeq: 4 }]);
+  assert.deepEqual(lost(named), [because("too_large").replace("larger than 1 MB", "too large")]);
+  assert.deepEqual(items(applyEvents(named, [{ type: "changesSaved", ...session, cloudSeq: 5 }])), items(local));
   assert.deepEqual(items(applyEvents(desktop, [{ type: "changesSaved", ...session, cloudSeq: 4 }])), items(local));
 });
 
@@ -199,6 +289,39 @@ test("while a turn runs, a failed save is told with its time and the task goes o
     await until("read", () => /Still at it/.test(main()));
     await app.settle(20);
     assert.doesNotMatch(main(), /could not (save|collect)/, "nor in the history");
+    assert.ok(stop());
+  }));
+
+test("the cause that a later try finds replaces the sentence, once, also after a reload and on another day; a later save takes it back", () =>
+  run({ launch: () => "keeps-running", eventPage: 2, limits: { maxArtifactBytes: 750_000 } }, async (p) => {
+    const id = await p.start("Fix it");
+    await app.open(p.endpoint, stays(p));
+    await app.openChat("Fix it");
+    p.emit(id, "error", missing(SINCE));
+    await until("told", () => NOT_SAVED.test(main()));
+    p.emit(id, "error", missing(SINCE, "too_large"));
+    const told = because("too_large").replace("1 MB", "0.75 MB");
+    const once = () => main().split("could not save").length === 2;
+    await until("the cause", () => main().includes(told));
+    assert.ok(once(), main());
+    assert.doesNotMatch(main(), /push|Phantom/);
+    await app.open(p.endpoint, stays(p));
+    await app.openChat("Fix it");
+    await until("after a reload", () => main().includes(told));
+    assert.ok(once(), main());
+
+    // The app stays open over night, and the person comes back to this chat.
+    const other = await app.newChat();
+    try {
+      days = 1;
+      await app.openChat("Fix it");
+      await until("with its date", () => main().includes(told.replace("3:35 PM", "Dec 1, 3:35 PM")));
+      assert.ok(once() && other, main());
+    } finally {
+      days = 0;
+    }
+    p.emit(id, "status", saved("running"));
+    await until("taken back", () => !/could not save/.test(main()));
     assert.ok(stop());
   }));
 
