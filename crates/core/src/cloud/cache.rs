@@ -728,6 +728,10 @@ fn normalize(session: &str, event: &RemoteEvent, ts: i64) -> Value {
         "user_message" | "message" | "prompt" => {
             json!({"type":"userMessage","sessionId":session,"text":p["prompt"].as_str().or_else(||p["text"].as_str()).unwrap_or(""),"ts":ts,"images":p["attachments"].as_array().into_iter().flatten().filter_map(|a|a["id"].as_str()).filter(|id|uuid::Uuid::parse_str(id).is_ok()).map(|id|format!("phantom-attachment://{session}/{id}")).collect::<Vec<_>>()})
         }
+        // Only about the saved changes of the task, never about the task itself.
+        "status" if p["reason"] == "changes_saved" => {
+            json!({"type":"changesSaved","sessionId":session})
+        }
         "status" => {
             json!({"type":"sessionState","sessionId":session,"state":state(p["status"].as_str().unwrap_or("interrupted")),"error":if matches!(p["status"].as_str(),Some("failed"|"interrupted"|"expired")) {allocation.or(Some("Cloud execution stopped; reconnect for server state"))} else {None},"phase":Phase::of(p)})
         }
@@ -770,6 +774,9 @@ fn normalize(session: &str, event: &RemoteEvent, ts: i64) -> Value {
         }
         "error" if p["code"] == "source_revision_unavailable" => {
             json!({"type":"sessionState","sessionId":session,"state":"error","error":SOURCE_REVISION_UNAVAILABLE})
+        }
+        "error" if p["code"] == "diff_unavailable" => {
+            json!({"type":"changesMissing","sessionId":session,"since":p["since"].as_str()})
         }
         "error" => {
             json!({"type":"sessionState","sessionId":session,"state":"error","error":"Cloud execution reported an error; reconnect to reconcile server state"})
@@ -1048,5 +1055,41 @@ mod tests {
         assert_eq!(reopened.cloud_link("w")?.cursor, 2);
         assert_eq!(reopened.cloud_history("s")?.len(), 2);
         Ok(())
+    }
+    #[test]
+    fn a_save_of_the_changes_that_failed_or_worked_says_nothing_about_the_task() {
+        let read = |kind: &str, payload: Value| {
+            let event = RemoteEvent {
+                schema_version: 1,
+                id: "e1".into(),
+                task_id: "t".into(),
+                seq: 1,
+                turn_id: Some("turn".into()),
+                ts: "2026-12-01T10:10:00.000Z".into(),
+                kind: kind.into(),
+                payload,
+            };
+            normalize("s", &event, 0)
+        };
+        let since = "2026-12-01T10:05:40.000Z";
+        assert_eq!(
+            read(
+                "error",
+                json!({"code":"diff_unavailable","message":"raw","since":since})
+            ),
+            json!({"type":"changesMissing","sessionId":"s","since":since,"cloudSeq":1})
+        );
+        // An older cloud names no time.
+        assert_eq!(
+            read("error", json!({"code":"diff_unavailable","message":"raw"})),
+            json!({"type":"changesMissing","sessionId":"s","since":null,"cloudSeq":1})
+        );
+        assert_eq!(
+            read(
+                "status",
+                json!({"status":"running","reason":"changes_saved"})
+            ),
+            json!({"type":"changesSaved","sessionId":"s","cloudSeq":1})
+        );
     }
 }
