@@ -93,3 +93,7 @@ Real agents, 23 December 2026, through the app core, on a small task app with a 
 ### The macOS helper
 
 `native/computer-use/main.swift` drives one Mac app through Accessibility. It is not in the app: the driver is only compiled with `--features native-helper`, and it has never been run on real apps. macOS gives the Accessibility right to the app that starts the helper, so granting it to Suneiro or a terminal would let any agent's shell drive every app. It needs its own signed app first.
+
+### Freefall
+
+We looked at Freefall, a separate app that works on the whole Mac, as an alternative engine. It isn't one yet: [COMPUTER_USE_FREEFALL.md](COMPUTER_USE_FREEFALL.md) says why and what it would take.
