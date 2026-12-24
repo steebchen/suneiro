@@ -620,7 +620,8 @@ function handleEvents(events: CoreEvent[]) {
     // The plan can end with the turn, or be why the task did.
     if (IS_WEB && v.loaded && (finished || (v.ended && !views[sessionId]?.ended)) && isCloudSession(sessionId)) planReadSoon();
     const asks = list.find((e) => e.type === "question" || e.type === "permissionRequest");
-    if ((finished || asks) && !isVisible(sessionId)) {
+    // Web: a history that is being read is no news, for example after a reload in the background.
+    if ((finished || asks) && !isVisible(sessionId) && !(IS_WEB && !v.loaded && historyLoads.has(sessionId))) {
       if (finished) v.unread = true;
       attention.push({ sessionId, kind: finished?.type === "turnEnd" && finished.unanswered?.length ? "unanswered" : asks ? "input" : "done", notificationId: finished?.type === "turnEnd" ? `turn:${sessionId}:${finished.ts}` : "" });
     }

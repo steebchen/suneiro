@@ -1,5 +1,5 @@
 import type { AgentDef, CloudAccount, CoreEvent, Repo, SavedChanges, Session, Settings, Workspace, Branch, OpenPr, PrivateRefs } from "../api";
-import { checkEnvelope, EventLog, eventTime, normalizeEvent, snapshotEvents, type RemoteEvent, type TaskSnapshot } from "../phantomEvents";
+import { checkEnvelope, EventLog, eventTime, isAsk, isClosed, normalizeEvent, snapshotEvents, type RemoteEvent, type TaskSnapshot } from "../phantomEvents";
 import { fromRoot, ROOT_ID } from "../root";
 import { UnsupportedCommand, type Transport } from "../transport";
 import { byActivity, isSafeCloudBrowserUrl, NO_REPOSITORY, NOT_RESTORABLE, TASKS_CLOSED, tasksClosed } from "../cloud";
@@ -845,6 +845,8 @@ export class PhantomWebTransport implements Transport {
 
   /** An agent waits in a chat that isn't open here: its question, and whatever ends it, comes from the task's own events. */
   private followQuestion(link: Link) {
+    // The list can know of an end that the chat's stream didn't bring.
+    if (link.status !== "waiting_for_input" && !link.sync && link.log?.open().length) return void this.syncOnce(link).catch(() => {});
     if (link.status !== "waiting_for_input" || !link.taskId || link.sync || link.stream || link.workspace.status === ARCHIVED) return;
     // What was said before is read with the chat, once it is opened.
     link.quiet = !link.log;
@@ -1226,7 +1228,8 @@ export class PhantomWebTransport implements Transport {
     return link.log;
   }
 
-  private publish(link: Link, events: CoreEvent[]) {
+  /** `replay`: read page by page. Which questions are open is known after the last one, and from the task itself (`syncOnce`). */
+  private publish(link: Link, events: CoreEvent[], replay = false) {
     if (!events.length) return;
     link.history.push(...events);
     // Phantom before titles, and chats Root started: the first message names the chat.
@@ -1238,7 +1241,9 @@ export class PhantomWebTransport implements Transport {
     if (link.uncertain && events.some((e) => e.type === "userMessage" || e.type === "turnEnd")) void this.settle(link).catch(() => {});
     if (link.quiet) return;
     if (link.root && events.some(changesTasks)) void this.handlers.cloud_refresh().catch(() => {});
-    this.emit(...events.map((event) => ({ type: "cloudEvent", sessionId: link.session.id, seq: event.cloudSeq!, event }) as CoreEvent));
+    const sessionId = link.session.id;
+    const shown = events.map((e) => (isAsk(e) && (replay || !link.log!.isOpen(e.requestId)) ? ({ type: "cloudIgnored", sessionId, cloudSeq: e.cloudSeq } as unknown as CoreEvent) : e));
+    this.emit(...shown.map((event) => ({ type: "cloudEvent", sessionId, seq: event.cloudSeq!, event }) as CoreEvent), ...link.log!.closings());
     this.arrived(link);
   }
 
@@ -1256,7 +1261,11 @@ export class PhantomWebTransport implements Transport {
   private syncOnce(link: Link): Promise<void> {
     link.sync ??= (async () => {
       const gone = await this.readEvents(link);
-      await this.reconcile(link);
+      await this.reconcile(link).catch((e) => {
+        // Without the task's own word the events count.
+        if (!link.quiet) this.emit(...this.ensureLog(link).open());
+        throw e;
+      });
       // Without its events only the snapshot can tell what happened, and an expired task's does.
       if (gone && link.snapshot?.task?.status !== "expired") throw gone;
       link.purged = !!gone;
@@ -1279,7 +1288,7 @@ export class PhantomWebTransport implements Transport {
       }
       if (!Array.isArray(page?.events) || typeof page.hasMore !== "boolean" || typeof page.lastSeq !== "number") throw new Error("Invalid cloud event page");
       const before = log.cursor;
-      this.publish(link, log.append(page.events as RemoteEvent[]));
+      this.publish(link, log.append(page.events as RemoteEvent[]), true);
       if (page.lastSeq < log.cursor) throw new Error("Cloud server returned an invalid highwater cursor");
       if (!page.hasMore) return null;
       if (log.cursor <= before) throw new Error("Cloud replay made no progress");
@@ -1288,7 +1297,7 @@ export class PhantomWebTransport implements Transport {
 
   private async reconcile(link: Link) {
     const askedAt = ++this.clock;
-    const snapshot: TaskSnapshot = await this.read(linkPath(link));
+    let snapshot: TaskSnapshot = await this.read(linkPath(link));
     if (snapshot?.task?.id !== link.taskId) throw new Error("Cloud snapshot task mismatch");
     if (this.removed.has(link.session.id)) return;
     if (!link.root && isDeletedTask(snapshot.task)) {
@@ -1300,7 +1309,7 @@ export class PhantomWebTransport implements Transport {
     // The task ended after its events were read: its last words come before the note that it is finished. Without an answer the note comes first, and moves (transcript.ts).
     if (snapshot.task!.status !== "expired" && hasEnded(snapshot.task!, link.log?.failure ?? null) && snapshot.lastSeq !== link.log?.cursor) await this.readEvents(link).catch(() => {});
     if (this.removed.has(link.session.id)) return;
-    if (snapshot.pendingRequests) snapshot.pendingRequests = snapshot.pendingRequests.filter((r) => !link.log?.answered.has(r.id));
+    snapshot = this.ensureLog(link).settle(snapshot);
     const previous = link.snapshot;
     link.snapshot = snapshot;
     const status = snapshot.task?.status === ARCHIVED ? ARCHIVED : "ready";
@@ -1309,9 +1318,11 @@ export class PhantomWebTransport implements Transport {
       link.workspace = { ...link.workspace, status, archivedAt: status === ARCHIVED ? Date.now() : null };
       events.unshift({ type: "workspaceStatus", workspaceId: link.workspace.id, status });
     }
+    // Read after this copy of the task, and withheld until now.
+    events.push(...link.log!.open().filter((e) => !snapshot.pendingRequests?.some((r) => r.id === e.requestId)));
     for (const e of events) if (e.type === "question" || e.type === "permissionRequest") e.askedAt = link.log?.asked.get(e.requestId)?.at;
     if (typeof snapshot.task?.agent?.model === "string") link.session = { ...link.session, model: snapshot.task.agent.model, effort: snapshot.task.agent.effort ?? null };
-    this.emit(...events, { type: "cloudConnection", sessionId: link.session.id, connected: true, error: null, taskId: link.taskId! });
+    this.emit(...events, ...link.log!.closings(), { type: "cloudConnection", sessionId: link.session.id, connected: true, error: null, taskId: link.taskId! });
     if (!link.root && link.workspace.status === ARCHIVED) this.announceRestorable(link);
   }
 
@@ -1677,7 +1688,7 @@ export class PhantomWebTransport implements Transport {
     const link = this.bySession(sessionId);
     if (!link.taskId) throw new Error("Cloud task not started");
     const snapshot = await this.json("GET", linkPath(link), undefined, undefined, limit);
-    const pending = (snapshot?.pendingRequests ?? []).find((r: any) => r.id === requestId && r.kind === kind && r.resolvedAt == null);
+    const pending = (snapshot?.pendingRequests ?? []).find((r: any) => r.id === requestId && r.kind === kind && !isClosed(r));
     if (!pending) {
       this.emit({ type: kind === "permission" ? "permissionResolved" : "questionResolved", sessionId: link.session.id, requestId });
       throw new PhantomError(409, "request_resolved", "This question is no longer pending");

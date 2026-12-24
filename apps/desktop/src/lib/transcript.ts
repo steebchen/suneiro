@@ -74,6 +74,16 @@ export function applyEvents(t: Transcript, events: CoreEvent[]): Transcript {
     items.push({ kind: "error", key: key(), text: failure.message, failure });
   };
 
+  // A step of a turn that has ended doesn't run any more, and nobody knows how it went: like one that names no status. In local chats the agent says it.
+  const unfinished = (call: ToolCall) => call.status === "in_progress" || call.status === "pending";
+  const stop = () => {
+    for (let i = items.length - 1; i >= 0 && items[i].kind !== "turnEnd"; i--) {
+      const it = items[i];
+      if (it.kind === "tool" && unfinished(it.call)) items[i] = { ...it, call: { ...it.call, status: undefined } };
+    }
+  };
+  /** News of a step after its turn ended: only its result counts. */
+  const late = (at: number, call: ToolCall, { cloudSeq }: CoreEvent) => (cloudSeq !== undefined && unfinished(call) && items.slice(at).some((it) => it.kind === "turnEnd") ? { ...call, status: undefined } : call);
   const unanswered = (asked: Asked[] = []) => items.push(...asked.map((a) => ({ kind: "unanswered" as const, key: key(), asked: a })));
 
   for (const e of events) {
@@ -112,12 +122,14 @@ export function applyEvents(t: Transcript, events: CoreEvent[]): Transcript {
             // Earliest prompt of the turn (steered messages come later).
             if (it.kind === "user") startedAt = it.ts;
           }
+          if (e.cloudSeq !== undefined) stop();
           unanswered(e.unanswered);
           items.push({ kind: "turnEnd", key: key(), stopReason: e.stopReason, ts: e.ts, startedAt, ...(e.waited ? { waited: e.waited } : {}) });
           if (e.failure) fail(e.failure);
         }
         break;
       case "sessionState":
+        if (e.ended && e.state !== "running") stop();
         unanswered(e.unanswered);
         if (e.failure && (e.state === "error" || e.failure.finished)) fail(e.failure);
         else if (e.state === "error" && e.error) items.push({ kind: "error", key: key(), text: e.error });
@@ -143,7 +155,7 @@ export function applyEvents(t: Transcript, events: CoreEvent[]): Transcript {
             if (e.cloudSeq !== undefined) Object.assign(call, recordedStep(u.content, u.rawOutput, idx === undefined ? undefined : (items[idx] as Extract<Item, { kind: "tool" }>).call.recorded));
             if (idx !== undefined) {
               const prev = items[idx] as Extract<Item, { kind: "tool" }>;
-              items[idx] = { ...prev, call: { ...prev.call, ...call } as ToolCall };
+              items[idx] = { ...prev, call: late(idx, { ...prev.call, ...call } as ToolCall, e) };
             } else {
               if (toolIndex === t.toolIndex) toolIndex = { ...toolIndex };
               toolIndex[u.toolCallId] = items.length;
@@ -160,7 +172,7 @@ export function applyEvents(t: Transcript, events: CoreEvent[]): Transcript {
               if (u[k] !== undefined && u[k] !== null) (patch as any)[k] = u[k];
             }
             if (e.cloudSeq !== undefined) Object.assign(patch, recordedStep(u.content, u.rawOutput, prev.call.recorded));
-            items[idx] = { ...prev, call: { ...prev.call, ...patch } };
+            items[idx] = { ...prev, call: late(idx, { ...prev.call, ...patch }, e) };
             break;
           }
           case "plan": {

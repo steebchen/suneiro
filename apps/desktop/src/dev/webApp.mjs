@@ -79,6 +79,8 @@ export async function webApp({ width = 1280, height = 800 } = {}) {
         close = async () => {};
         await act(async () => ui.unmount());
         container.remove();
+        // The store's module stays, where a real reload starts it anew: it must not remember which events it had, or the next page's replay is dropped.
+        t.emit(...Object.values(s().sessions).flat().map(({ id, workspaceId }) => ({ type: "sessionRemoved", sessionId: id, workspaceId })));
         t.close();
       };
       await until("the page", shown);

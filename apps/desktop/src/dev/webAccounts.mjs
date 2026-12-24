@@ -103,6 +103,15 @@ function browser(emails = {}) {
       await auth.complete(new URL(b.signsIn(await auth.pageUrl("signIn"), account)));
       assert.equal(auth.account().subject, account);
     },
+    /** The user signs out in another tab with the same account. */
+    async signsOutBeside() {
+      const tabs = new BroadcastChannel("suneiro.webAuth");
+      lines.push(tabs);
+      const auth = new WebAuth({ endpoint, redirectUri: APP, storage: b.tab(), linkStorage: local, fetch: b.fetch, tabs });
+      tabs.unref();
+      assert.equal(await auth.resume(), true);
+      await auth.signOut();
+    },
     closeOthers: () => lines.splice(0).forEach((line) => line.close()),
     /** *Sign in* in a tab: the hosted page it goes to. */
     async starts(tab) {
