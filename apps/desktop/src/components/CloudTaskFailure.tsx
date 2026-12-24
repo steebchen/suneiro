@@ -47,7 +47,7 @@ export function CloudTaskFailure({ sessionId, failure }: { sessionId: string; fa
       </p>
       <div className="flex flex-wrap items-center gap-2">
         {startNew && (
-          <button type="button" disabled={busy} onClick={() => void run(() => actions.startOver(sessionId))} title={`Opens a new task on the same repository${message ? " with your message in the composer" : ""}. Nothing is sent.`} className={button}>
+          <button type="button" disabled={busy} onClick={() => void run(() => actions.startOver(sessionId, true, failure.code === "source_revision_unavailable"))} title={`Opens a new task on the same repository${message ? " with your message in the composer" : ""}. Nothing is sent.`} className={button}>
             {busy ? <Loader2 size={12} className="animate-spin" /> : <Plus size={12} />} {message ? "Start a new task with this message" : "Start a new task"}
           </button>
         )}

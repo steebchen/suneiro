@@ -1,8 +1,8 @@
 /**
  * A permission request about a command, for Cloud chats: the agent's own question and the command that will run,
  * once. Codex's adapter in the cloud adds internal parts to its question. They are left out only when they match
- * exactly and say nothing more than the command shown. A proposed rule that covers more is named as one, and
- * everything else stays part of the question.
+ * exactly and say nothing more than what is shown; everything else stays part of the question. A proposed rule is
+ * taken from the request's own field alone: the agent can write anything into its question.
  */
 export type CommandPermission = {
   question: string;
@@ -10,7 +10,7 @@ export type CommandPermission = {
   title: string | null;
   /** All of it. */
   command: string;
-  /** Proposed with it: allows every command that starts with this. */
+  /** Proposed with it, if it covers more than this command: allows every command that starts with these words. */
   rule: string | null;
 };
 
@@ -21,6 +21,7 @@ const DECISIONS_LABEL = "Available Decisions: ";
 const AMENDMENT_LABEL = "Proposed Amendment: ";
 
 const str = (value: unknown) => (typeof value === "string" ? value : "");
+const strings = (value: unknown): string[] | null => (Array.isArray(value) && value.length > 0 && value.every((v) => typeof v === "string") ? value : null);
 const collapsed = (text: string) => text.replace(/\s+/g, " ").trim();
 const code = (c: string) => `⟨U+${c.codePointAt(0)!.toString(16).toUpperCase().padStart(4, "0")}⟩`;
 /** Characters that hide, reorder or overwrite text, as what they are. Tabs and line breaks stay. */
@@ -41,7 +42,7 @@ function split(text: string, label: string): [string, string] | null {
 /** Null for a request that isn't about a command. */
 export function commandPermission(toolCall: any): CommandPermission | null {
   const input = toolCall?.rawInput;
-  const argv: string[] | null = Array.isArray(input?.command) && input.command.length > 0 && input.command.every((a: unknown) => typeof a === "string") ? input.command : null;
+  const argv = strings(input?.command);
   const title = str(toolCall?.title);
   let text = (Array.isArray(toolCall?.content) ? toolCall.content : [])
     .filter((c: any) => c?.type === "content" && c.content?.type === "text" && typeof c.content.text === "string")
@@ -55,8 +56,7 @@ export function commandPermission(toolCall: any): CommandPermission | null {
   if (!command.trim()) return null;
 
   const decisions = split(text, DECISIONS_LABEL);
-  const unknown = !!decisions && !decisions[1].trim().split(/\s+/).every((d) => DECISIONS.has(d));
-  if (decisions && !unknown) text = decisions[0];
+  if (decisions && decisions[1].trim().split(/\s+/).every((d) => DECISIONS.has(d))) text = decisions[0];
   // The first label: the command itself could contain one.
   const at = text.search(/(?:^|(?<=\s))Proposed Amendment: /);
   let exact = false;
@@ -78,13 +78,17 @@ export function commandPermission(toolCall: any): CommandPermission | null {
       }
     }
   }
-  let rule: string | null = null;
-  if (at >= 0 && !exact && !unknown) {
-    const words = text.slice(at + AMENDMENT_LABEL.length).trimEnd();
-    // Codex puts each word on its own line. The same words as the command are shown as it is.
-    rule = words.replaceAll("\n", " ") === command ? command : words;
-    text = text.slice(0, at).trimEnd();
+  const proposed = strings(input?.proposed_execpolicy_amendment);
+  if (proposed && !exact) {
+    // Codex's own copy of it is the last one, on lines of its own.
+    const copy = `${AMENDMENT_LABEL}${proposed.join("\n")}`.trimEnd();
+    const from = text.lastIndexOf(copy);
+    const rest = text.slice(from + copy.length);
+    if (from >= 0 && (from === 0 || /\s/.test(text[from - 1])) && /^(\n|$)/.test(rest)) text = (text.slice(0, from).trimEnd() + rest).trim();
   }
+  // One for exactly this script says nothing more than the command.
+  const onlyThis = proposed && commandLine(proposed) === proposed[2] && proposed[2] === command && (!argv || String(argv) === String(proposed));
+  const rule = proposed && !onlyThis ? proposed.map(quoted).join(" ") : null;
 
   const named = title.trim().replace(/^`([\s\S]*)`$/, "$1");
   const same = !named || collapsed(named) === collapsed(command) || (!!argv && [argv.join(" "), argv.map(quoted).join(" ")].some((whole) => collapsed(whole) === collapsed(named)));

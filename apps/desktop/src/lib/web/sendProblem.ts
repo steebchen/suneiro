@@ -1,0 +1,65 @@
+import { errorText } from "./errorText";
+import { accountLimitText, CLOUD_FULL } from "../plans";
+
+/** What helps besides sending the message again. `plans`: the plan page. `start`: another branch or repository. `new-task`: this task takes nothing any more. */
+export type SendAction = "plans" | "start" | "new-task";
+export type SendProblem = { reason: string; action?: SendAction };
+
+const NO_SOURCE: SendProblem = { reason: "Suneiro Cloud can't read this repository. Choose another branch or repository.", action: "start" };
+const NO_START: SendProblem = { reason: "Suneiro Cloud can't find this task's start commit in the repository. Choose another branch or repository.", action: "start" };
+const BUSY: SendProblem = { reason: "This task is still working on something. Try again in a moment." };
+const NOT_NOW: SendProblem = { reason: "Suneiro Cloud isn't taking new messages right now. Try again later." };
+const ENDED: SendProblem = { reason: "This task has ended. Start a new task to go on.", action: "new-task" };
+const OTHER: SendProblem = { reason: "Suneiro Cloud didn't take this message. Try again." };
+
+/** Phantom's codes for a message it refused (docs/API.md and apps/api/src in steebchen/phantom). Its own texts are never shown. */
+const REFUSALS: Record<string, SendProblem> = {
+  plan_required: { reason: "Suneiro Cloud needs an active plan.", action: "plans" },
+  project_budget_exhausted: { reason: CLOUD_FULL },
+  email_verification_required: { reason: "Confirm your email address first, then try again." },
+  repository_forbidden: NO_SOURCE,
+  repository_scope_mismatch: NO_SOURCE,
+  repository_unavailable: { reason: "Your account no longer has access to this repository. Connect it again, then try again." },
+  repository_authorization_ended: NO_SOURCE,
+  repository_broker_unavailable: NO_SOURCE,
+  private_repository_unavailable: NO_SOURCE,
+  source_unavailable: NO_SOURCE,
+  source_snapshot_unavailable: NO_SOURCE,
+  invalid_source: NO_SOURCE,
+  revision_unavailable: NO_START,
+  source_revision_unavailable: NO_START,
+  provider_unavailable: { reason: "This model isn't available in Suneiro Cloud right now. Choose another one." },
+  unsupported_model: { reason: "This model isn't available in Suneiro Cloud right now. Choose another one." },
+  images_unavailable: { reason: "This model can't read images. Remove them, or choose another model." },
+  attachment_too_large: { reason: "An image is too large. Remove it, or attach a smaller one." },
+  attachment_limit: { reason: "This task can't take more images. Remove them, or start a new task." },
+  body_too_large: { reason: "This message is too long. Shorten it, then send it." },
+  admission_paused: NOT_NOW,
+  private_execution_unavailable: NOT_NOW,
+  turn_active: BUSY,
+  workspace_busy: BUSY,
+  recovery_busy: BUSY,
+  root_busy: { reason: "Root is still working on your last message. Try again in a moment." },
+  root_limit_reached: { reason: "You've sent Root as many messages as it can take for now. Try again later." },
+  execution_allocation_ending: ENDED,
+  execution_allocation_expired: ENDED,
+  resume_unavailable: ENDED,
+  task_unavailable: ENDED,
+};
+
+/** Web: why the cloud refused a message, as one sentence, and the step that helps. */
+export function sendProblem(error: unknown): SendProblem {
+  const { code, name, details } = (error ?? {}) as { code?: unknown; name?: unknown; details?: Record<string, unknown> };
+  // The app's own sentence, for a message that never left it.
+  if (name !== "PhantomError" || typeof code !== "string") return { reason: errorText(error) };
+  if (Object.hasOwn(REFUSALS, code)) return REFUSALS[code];
+  const limit = accountLimitText(code, details ?? {});
+  if (limit) return { reason: `${limit}.` };
+  const said = errorText(Object.assign(new Error(), { code, details }));
+  return said === errorText(null) ? OTHER : { reason: said };
+}
+
+/** After asking the cloud for the message by its key. */
+export const NOT_THERE = "Suneiro Cloud doesn't have this message.";
+export const NOT_THERE_YET = "Suneiro Cloud didn't confirm this message and doesn't have it yet. Trying again is safe: it is never sent twice.";
+export const CANT_SAY = "Suneiro Cloud can't say right now whether it has this message. Trying again is safe: it is never sent twice.";

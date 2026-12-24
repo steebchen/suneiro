@@ -2,7 +2,7 @@ import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useStat
 import { useVirtualizer } from "@tanstack/react-virtual";
 import clsx from "clsx";
 import { ArrowDown, ArrowUp, Brain, Check, ChevronDown, ChevronRight, ChevronUp, ChevronsRight, Circle, CircleCheck, CircleDot, Clock, Copy, CornerDownLeft, History, Image as ImageIcon, ListChecks, Paperclip, RotateCw, Search, Pencil, ShieldQuestion, Square, X, Zap } from "lucide-react";
-import { actions, formatCost, formatTokens, isCloudSession, totals, readOnlyReason, useStore, type PendingQuestion, type Permission, type Queued, type SlashCommand, toast } from "../lib/store";
+import { actions, formatCost, formatTokens, isCloudSession, isLive, shownOutgoing, totals, readOnlyReason, useStore, type PendingQuestion, type Permission, type Queued, type SlashCommand, toast } from "../lib/store";
 import { ImageThumb } from "./ImageThumb";
 import { useShallow } from "zustand/react/shallow";
 import { QuestionCard } from "./QuestionCard";
@@ -21,6 +21,7 @@ import { CloudRecoveryNotice } from "./CloudRecoveryNotice";
 import { recoveryBlocksSend } from "../lib/cloudRecovery";
 import { AgentError } from "./AgentError";
 import { HistoryNotice, ReadOnlyNotice, SentDraftNote } from "./CloudChatNotices";
+import { CloudStatus, SendProblem } from "./CloudStatus";
 import { CommandPermission } from "./CommandPermission";
 import { commandPermission } from "../lib/permission";
 import { CloudTaskFailure } from "./CloudTaskFailure";
@@ -39,12 +40,9 @@ export function Chat({ sessionId, workspaceId }: { sessionId: string; workspaceI
   const permissions = useStore((s) => s.views[sessionId]?.permissions) ?? EMPTY_PERMS;
   const questions = useStore((s) => s.views[sessionId]?.questions) ?? EMPTY_QUESTIONS;
   const readOnly = useStore((s) => readOnlyReason(s, workspaceId));
-  const outgoing = useStore((s) => s.views[sessionId]?.outgoing ?? null);
-  const connected = useStore((s) => s.views[sessionId]?.cloudConnection?.connected !== false);
+  const outgoing = useStore((s) => (s.views[sessionId] ? shownOutgoing(s.views[sessionId]) : null));
+  const live = useStore(() => isLive(sessionId));
   const cloud = useStore(() => isCloudSession(sessionId));
-  // The first message of a Cloud task waits for its workspace, until the agent shows up or something went wrong.
-  const waiting = cloud && connected && (state === "connecting" ? items.length > 0 || !!outgoing?.accepted : state !== "running" && state !== "error" && !!outgoing?.accepted);
-  const starting = waiting && permissions.length === 0 && questions.length === 0 && items.every((it) => it.kind === "user");
   const asks = permissions.map((p) => <PermissionPrompt key={p.requestId} sessionId={sessionId} permission={p} />);
   const scrollRef = useRef<HTMLDivElement>(null);
   const stick = useRef(true);
@@ -58,11 +56,18 @@ export function Chat({ sessionId, workspaceId }: { sessionId: string; workspaceI
     getItemKey: (i) => items[i].key,
   });
 
+  // A message the user sends is always shown.
+  const sending = outgoing?.state === "sending" ? outgoing : null;
+  useLayoutEffect(() => {
+    if (!sending) return;
+    stick.current = true;
+    setAtBottom(true);
+  }, [sending]);
   // Keep pinned to the bottom while streaming unless the user scrolled up.
   useLayoutEffect(() => {
     const el = scrollRef.current;
     if (el && stick.current) el.scrollTop = el.scrollHeight;
-  }, [items, virtualizer.getTotalSize(), permissions.length, questions.length, outgoing, starting]);
+  }, [items, virtualizer.getTotalSize(), permissions.length, questions.length, outgoing, state]);
 
   const onScroll = () => {
     const el = scrollRef.current;
@@ -178,21 +183,18 @@ export function Chat({ sessionId, workspaceId }: { sessionId: string; workspaceI
         </div>
         {outgoing && (
           <div className="mx-auto w-full max-w-3xl px-5">
-            <div className="flex justify-end pt-5 pb-1">
+            <div data-outgoing={outgoing.state === "accepted" ? undefined : ""} className="flex flex-col items-end pt-5 pb-1">
               <UserMessage text={outgoing.text} images={outgoing.images} />
+              {(outgoing.state === "sending" || outgoing.state === "checking") && <span className="sr-only">This message is being sent.</span>}
+              <SendProblem sessionId={sessionId} message={outgoing} readOnly={!!readOnly} />
             </div>
           </div>
         )}
-        {(starting || (outgoing && !outgoing.accepted)) && (
-          <div role="status" className="mx-auto flex w-full max-w-3xl items-center gap-2 px-5 pt-2 pb-4 text-xs text-muted">
-            <span className="pulse h-1.5 w-1.5 shrink-0 rounded-full bg-accent" />
-            {starting ? "Starting the cloud workspace. This usually takes about a minute." : "Sending…"}
-          </div>
-        )}
+        {live && <CloudStatus sessionId={sessionId} />}
         <CloudConnectionNotice sessionId={sessionId} />
         <CloudRecoveryNotice sessionId={sessionId} workspaceId={workspaceId} />
         {state === "error" && <RetryBar sessionId={sessionId} items={items} />}
-        {state === "running" && permissions.length === 0 && questions.length === 0 && (
+        {!live && state === "running" && permissions.length === 0 && questions.length === 0 && (
           <div className="mx-auto flex w-full max-w-3xl items-center gap-2 px-5 pb-4 text-xs text-muted">
             <span className="pulse h-1.5 w-1.5 rounded-full bg-accent" /> Working…
           </div>
@@ -668,7 +670,9 @@ function Composer({ sessionId, workspaceId }: { sessionId: string; workspaceId: 
   const canSend = !ended && !planNeeded && !(closed && !started) && !recoveryBlocked && (!cloud || imageInput === true || images.length === 0) && (!!draft.trim() || images.length > 0);
   const send = () => {
     const text = draft.trim();
-    if (!canSend) return;
+    // Sent already: a second click can come before the empty text box is drawn.
+    const now = useStore.getState();
+    if (!canSend || !(now.drafts[sessionId]?.trim() || now.attachments[sessionId]?.length)) return;
     actions.takeDraft(sessionId);
     actions.setAttachments(sessionId, []);
     // While the agent works, follow-ups wait and go out when the turn ends.
@@ -1034,9 +1038,10 @@ function ConfigControl({ sessionId, option }: { sessionId: string; option: Confi
 
 function CloudConnectionNotice({ sessionId }: { sessionId: string }) {
   const connection = useStore((s) => s.views[sessionId]?.cloudConnection);
+  const working = useStore((s) => ["running", "connecting"].includes(s.views[sessionId]?.state ?? ""));
   const [busy, setBusy] = useState(false);
   if (!connection || connection.connected) return null;
-  return <div role="status" className="mx-auto flex w-full max-w-3xl flex-wrap items-center gap-2 px-5 pb-3 text-xs text-warn"><span title={connection.error ?? undefined}>Cloud connection interrupted; task may still be running.</span><button disabled={busy} onClick={async () => { setBusy(true); try { await actions.reconnectCloud(sessionId); } finally { setBusy(false); } }} className="flex items-center gap-1 rounded border border-border px-2 py-1 text-muted hover:bg-hover hover:text-fg disabled:opacity-50"><RotateCw size={11} />Reconnect cloud task</button></div>;
+  return <div role="status" className="mx-auto flex w-full max-w-3xl flex-wrap items-center gap-2 px-5 pb-3 text-xs text-warn"><span title={connection.error ?? undefined}>{IS_WEB ? `The connection to Suneiro Cloud is lost.${working ? " Your task goes on in the cloud." : ""} Reconnecting…` : "Cloud connection interrupted; task may still be running."}</span><button disabled={busy} onClick={async () => { setBusy(true); try { await actions.reconnectCloud(sessionId); } finally { setBusy(false); } }} className="flex items-center gap-1 rounded border border-border px-2 py-1 text-muted hover:bg-hover hover:text-fg disabled:opacity-50"><RotateCw size={11} />Reconnect cloud task</button></div>;
 }
 function SessionError({ sessionId, text }: { sessionId: string; text: string }) {
   const agentId = useStore((s) => Object.values(s.sessions).flat().find((session) => session.id === sessionId)?.agentId);

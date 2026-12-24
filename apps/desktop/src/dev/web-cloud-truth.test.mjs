@@ -185,8 +185,8 @@ test("a message sent before the app knows that the task has ended comes back, an
       p.tasks.get(id).events = events;
       await act(() => actions.send(app.sessionOf(id), "And in French"));
       const what = JSON.stringify(end);
-      assert.equal(s().toast?.text, "This task has ended, so your message was not sent. Start a new task to go on.", what);
-      assert.equal(s().drafts[app.sessionOf(id)], "And in French", what);
+      const { outgoing } = s().views[app.sessionOf(id)];
+      assert.deepEqual([outgoing.state, outgoing.text, outgoing.reason, outgoing.action], ["refused", "And in French", "This task has ended. Start a new task to go on.", "new-task"], what);
       assert.ok(main().includes(overFor(end.reason)), what);
       assert.equal(sendButton().disabled, true, what);
     });

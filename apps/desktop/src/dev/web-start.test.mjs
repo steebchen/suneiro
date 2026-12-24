@@ -387,7 +387,7 @@ test("GitHub's limit while a public repository is added: said as that, and nothi
     await app.open(p.endpoint, net.fetch);
     const before = s().repos;
     await act(() => actions.cloneRepo("octo/other"));
-    assert.equal(s().toast.text, "GitHub is limiting requests right now. Try again in a few minutes.");
+    assert.equal(s().toast.text, "GitHub is limiting requests right now. Try again in 30 minutes.");
     assert.deepEqual(s().repos, before);
   }));
 
@@ -401,7 +401,7 @@ test("one agent of several is unavailable: named in plain words, and the message
     agents[1].available = true;
     await app.look();
     await act(() => actions.send(sessionId, "Fix it"));
-    assert.equal(s().toast.text, "Claude Code isn't available in Suneiro Cloud right now. Choose another model.");
-    assert.equal(s().drafts[sessionId], "Fix it");
+    const { outgoing } = s().views[sessionId];
+    assert.deepEqual([outgoing.state, outgoing.text, outgoing.reason], ["refused", "Fix it", "Claude Code isn't available in Suneiro Cloud right now. Choose another model."]);
   });
 });

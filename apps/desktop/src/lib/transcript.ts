@@ -70,6 +70,10 @@ export function applyEvents(t: Transcript, events: CoreEvent[]): Transcript {
   };
 
   for (const e of events) {
+    // The note that the task is finished stays the last thing, also when the last events come after it. Taken out first, it doesn't split a text.
+    const end = items[items.length - 1];
+    const note = end?.kind === "error" && end.failure?.finished && e.cloudSeq !== undefined && e.type !== "sessionState" ? end : null;
+    if (note) items.pop();
     switch (e.type) {
       case "userMessage":
         items.push({ kind: "user", key: key(), text: e.text, ts: e.ts, images: e.images?.length ? e.images : undefined, ...(e.cloudSeq === undefined ? {} : { seq: e.cloudSeq }) });
@@ -167,6 +171,9 @@ export function applyEvents(t: Transcript, events: CoreEvent[]): Transcript {
         break;
       }
     }
+    // A turn's end can bring a better reason.
+    if (note && e.type === "turnEnd" && e.failure) fail(note.failure!);
+    else if (note) items.push(note);
   }
   return { items, toolIndex, planIndex, usage, seq };
 }

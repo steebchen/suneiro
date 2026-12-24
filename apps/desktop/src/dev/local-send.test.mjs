@@ -1,0 +1,130 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import React, { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { fileURLToPath } from "node:url";
+import { createServer } from "vite";
+
+// Desktop: what Send and the status line do in a chat on this Mac, which the Cloud chats' changes must leave
+// alone, and in a Cloud chat. Driven through the real store and screens over a scripted core.
+
+const useSyncExternalStore = React.useSyncExternalStore;
+React.useSyncExternalStore = (subscribe, getSnapshot) => useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
+const memory = new Map();
+globalThis.window ??= globalThis;
+globalThis.localStorage = { getItem: (k) => memory.get(k) ?? null, setItem: (k, v) => memory.set(k, String(v)), removeItem: (k) => memory.delete(k) };
+globalThis.document ??= { documentElement: { dataset: {} }, hidden: false, title: "", hasFocus: () => true };
+globalThis.addEventListener ??= () => {};
+globalThis.removeEventListener ??= () => {};
+globalThis.dispatchEvent ??= () => true;
+
+const server = await createServer({ root: fileURLToPath(new URL("../..", import.meta.url)), logLevel: "silent", appType: "custom", server: { middlewareMode: true, hmr: false, watch: null } });
+test.after(() => server.close());
+const { setTransport } = await server.ssrLoadModule("/src/lib/transport.ts");
+const core = { sent: [], answer: async () => null, path: "", emit: null };
+const LISTS = {
+  list_agents: () => [{ id: "claude", name: "Claude Code", installed: true, signedIn: true }],
+  list_repos: () => [{ id: "repo", name: "octo/hello", path: "/Users/dev/hello", defaultBranch: "main" }],
+  list_workspaces: () => [{ id: "ws", repoId: "repo", name: "Oslo", branch: "oslo", baseBranch: "main", path: core.path, status: "ready", title: "" }],
+  list_sessions: () => [{ id: "chat", workspaceId: "ws", agentId: "claude", title: null, parentSessionId: null }],
+  get_settings: () => ({ theme: "system", loadout: [] }),
+  session_events: () => [],
+  chrome_info: () => ({ available: false, extensionUrl: null, status: null }),
+};
+setTransport({
+  kind: "tauri",
+  subscribe: async (onEvents) => void (core.emit = onEvents),
+  stream: async () => {},
+  invoke: async (command, args) => {
+    if (LISTS[command]) return LISTS[command]();
+    if (command !== "send_prompt") throw new Error(`unscripted command ${command}`);
+    core.sent.push([args.text, args.images]);
+    return core.answer();
+  },
+});
+const { actions, useStore } = await server.ssrLoadModule("/src/lib/store.ts");
+const { Chat } = await server.ssrLoadModule("/src/components/Chat.tsx");
+
+const first = useStore.getState();
+const open = async (path) => {
+  Object.assign(core, { sent: [], answer: async () => null, path });
+  useStore.setState(first, true);
+  await actions.init();
+  await actions.loadHistory("chat");
+  await events({ type: "sessionState", state: "idle", error: null });
+};
+const view = () => useStore.getState().views.chat;
+const screen = () => renderToStaticMarkup(createElement(Chat, { sessionId: "chat", workspaceId: "ws" })).replace(/<[^>]+>/g, " ");
+const events = async (...list) => {
+  core.emit(list.map((e) => ({ sessionId: "chat", ...e })));
+  await new Promise((r) => setTimeout(r, 0));
+};
+const said = () => view().transcript.items.map((it) => `${it.kind}: ${it.text}`);
+
+test("a local chat: the core's event shows the message, a turn is Working…, and nothing speaks of the cloud", async () => {
+  await open("/Users/dev/oslo");
+  let answer;
+  core.answer = () => new Promise((r) => (answer = r));
+  const sending = actions.send("chat", "Fix the login", []);
+  assert.equal(view().outgoing, null, "the core shows it, not the app");
+  assert.doesNotMatch(screen(), /Sending…|Waiting|cloud/i);
+  await events({ type: "userMessage", text: "Fix the login", ts: 1 }, { type: "sessionState", state: "running", error: null });
+  answer(null);
+  await sending;
+  assert.deepEqual([core.sent, said()], [[["Fix the login", []]], ["user: Fix the login"]]);
+  assert.match(screen(), /Working…/);
+  assert.doesNotMatch(screen(), /Sending…|Waiting|cloud/i);
+  await events({ type: "turnEnd", stopReason: "end_turn", ts: 2 }, { type: "sessionState", state: "idle", error: null });
+  assert.doesNotMatch(screen(), /Working…/);
+});
+
+test("a local chat: a message that can't be sent is back in the text box, with its image and a toast", async () => {
+  await open("/Users/dev/oslo");
+  core.answer = async () => Promise.reject("The agent did not start");
+  await actions.send("chat", "Fix the login", ["/Users/dev/a.png"]);
+  const s = useStore.getState();
+  assert.deepEqual([s.drafts.chat, s.attachments.chat, view().outgoing, view().transcript.items.length], ["Fix the login", ["/Users/dev/a.png"], null, 0]);
+  assert.match(s.toast.text, /The agent did not start/);
+  assert.doesNotMatch(screen(), /Not sent|Try again/);
+});
+
+test("a local chat: while the agent works, messages wait and go out one after the other", async () => {
+  await open("/Users/dev/oslo");
+  await events({ type: "sessionState", state: "running", error: null });
+  actions.queue("chat", "One", []);
+  actions.queue("chat", "Two", []);
+  assert.deepEqual(core.sent, []);
+  await events({ type: "turnEnd", stopReason: "end_turn", ts: 2 }, { type: "sessionState", state: "idle", error: null });
+  assert.deepEqual([core.sent, view().queued.map((q) => q.text)], [[["One", []]], ["Two"]]);
+});
+
+test("the desktop's Cloud chat: the message shows at once, then the start, then the model, from what the core reports", async () => {
+  await open("phantom://task");
+  let answer;
+  core.answer = () => new Promise((r) => (answer = r));
+  const sending = actions.send("chat", "Fix the login", []);
+  assert.match(screen(), /Fix the login.*Sending…/s);
+  answer(null);
+  await sending;
+  const cloud = (seq, event) => ({ type: "cloudEvent", seq, event: { sessionId: "chat", ...event } });
+  await events(cloud(1, { type: "userMessage", text: "Fix the login", images: [], ts: Date.now() }), cloud(2, { type: "sessionState", state: "connecting", error: null }));
+  assert.equal(view().outgoing, null);
+  assert.match(screen(), /Starting the cloud workspace… This usually takes about a minute\./);
+  await events(cloud(3, { type: "sessionState", state: "running", error: null }));
+  assert.match(screen(), /Waiting for the model…/);
+  await events(cloud(4, { type: "sessionUpdate", update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Hello" } } }));
+  assert.match(screen(), /Working…/);
+  // A follow-up in a workspace that runs.
+  await events(cloud(5, { type: "turnEnd", stopReason: "end_turn", ts: Date.now() }), cloud(6, { type: "sessionState", state: "idle", error: null }));
+  await events(cloud(7, { type: "userMessage", text: "And docs", images: [], ts: Date.now() }), cloud(8, { type: "sessionState", state: "connecting", error: null }));
+  assert.match(screen(), /Sending…/);
+  assert.doesNotMatch(screen(), /Starting the cloud workspace/);
+});
+
+test("the desktop's Cloud chat: a refused message is back in the text box, as before", async () => {
+  await open("phantom://task");
+  core.answer = async () => Promise.reject("Suneiro Cloud is full right now. Try again later.");
+  await actions.send("chat", "Fix the login", []);
+  assert.deepEqual([useStore.getState().drafts.chat, view().outgoing], ["Fix the login", null]);
+  assert.match(useStore.getState().toast.text, /Suneiro Cloud is full/);
+});

@@ -1,4 +1,5 @@
 import type { ConfirmedSend } from "./forgetChat";
+import type { SendAction } from "./web/sendProblem";
 
 /**
  * Web: composer text that came from a message already sent ("Start a new task with this message", or ↑
@@ -41,8 +42,38 @@ export type SentDraft = SentRef & {
   /** The composer's text while the cloud is asked for `pending` after coming back. */
   held?: string;
 };
-/** All that sessionStorage gets of it. */
-export type StoredSentDraft = SentRef & { edited: boolean; pending?: PendingSend };
+/** All that sessionStorage gets of it. `message`: the chat's message that was not sent, or isn't confirmed (the composer's text is another matter). */
+export type StoredSentDraft = SentRef & { edited: boolean; pending?: PendingSend; message?: StoredMessage };
+
+/** Web: a message in the chat from Send until its event is there (`SessionView.outgoing`). */
+export type Outgoing = {
+  text: string;
+  images: string[];
+  /** Its Idempotency-Key, the same each time it is sent. */
+  operation: string;
+  /**
+   * `checking`: no clear answer, and the cloud is asked for it. `accepted`: its event is on its way.
+   * `unsure`: nobody can say whether the cloud has it. `refused`: the cloud doesn't have it.
+   */
+  state: "sending" | "checking" | "accepted" | "unsure" | "refused";
+  /** The last event before it: a user's message after that can be this one. */
+  seen: number;
+  /** Its own event, once that is known. */
+  seq?: number;
+  reason?: string;
+  action?: SendAction;
+  /** Images that a reload lost. */
+  lost?: number;
+  /** The message already sent that it came from. */
+  sent?: SentDraft;
+  /** It is an edited version of this one, of which nobody can say yet whether the cloud has it. */
+  edits?: PendingSend;
+};
+export type StoredMessage = Pick<Outgoing, "text" | "operation" | "seen" | "reason" | "action"> & { refused: boolean; /** how many: they were only in the page */ images: number };
+
+/** A message the cloud doesn't have for certain. One it has taken is the cloud's, and one that came from a sent message is stored like a queued one (`withQueued`). */
+export const storedMessage = (out: Outgoing | null | undefined): StoredMessage | undefined =>
+  out && out.state !== "accepted" && !out.sent ? { text: out.text, operation: out.operation, seen: out.seen, reason: out.reason, action: out.action, refused: out.state === "refused", images: out.images.length || (out.lost ?? 0) } : undefined;
 
 /** Its place while the next task's start point is being chosen (`newTaskDraft`). */
 export const NEW_TASK = "new-task";
@@ -58,6 +89,11 @@ export function withoutSent(composer: string, message: string): string | null {
 
 /** What stays stored of a composer once the cloud has its message: only what the user added, or that they had changed it. */
 export function afterConfirmed(text = "", sent: StoredSentDraft | undefined, { operation, taskId, seq }: ConfirmedSend): { text: string; sent?: StoredSentDraft } {
+  // Out of the chat's own message the composer has nothing.
+  if (sent?.message?.operation === operation) {
+    const { message: _, ...rest } = sent;
+    return { text, ...(rest.seq || rest.pending ? { sent: rest } : {}) };
+  }
   // Stored before the message was sent.
   if (sent?.pending?.operation !== operation) return { text: "" };
   const message = sent.pending.text;
@@ -109,7 +145,7 @@ export function withQueued(drafts: Record<string, string>, sent: Record<string, 
 }
 
 /** What the browser may store of these drafts: the user's own words, and of a sent message only where it is. */
-export function storable(drafts: Record<string, string>, sent: Record<string, SentDraft>): { drafts: Record<string, string>; sent: Record<string, StoredSentDraft> } {
+export function storable(drafts: Record<string, string>, sent: Record<string, SentDraft>, outgoing: Record<string, Outgoing | null | undefined> = {}): { drafts: Record<string, string>; sent: Record<string, StoredSentDraft> } {
   const kept: Record<string, StoredSentDraft> = {};
   const words = { ...drafts };
   for (const [key, one] of Object.entries(sent)) {
@@ -121,6 +157,10 @@ export function storable(drafts: Record<string, string>, sent: Record<string, Se
       kept[key] = { taskId, seq, edited: editsLost === true, ...pending };
       if (held) words[key] = [held, drafts[key]].filter((t) => t?.trim()).join("\n\n");
     } else if ((state === "draft" || state === "unconfirmed") && drafts[key]?.trim()) kept[key] = { taskId, seq, edited: !own && drafts[key].trim() !== text!.trim(), ...pending };
+  }
+  for (const [key, out] of Object.entries(outgoing)) {
+    const message = storedMessage(out);
+    if (message) kept[key] = { ...(kept[key] ?? { taskId: "", seq: 0, edited: false }), message };
   }
   return { drafts: Object.fromEntries(Object.entries(words).filter(([key, text]) => text.trim() && sent[key]?.state !== "draft")), sent: kept };
 }

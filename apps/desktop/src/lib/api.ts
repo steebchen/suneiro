@@ -1,6 +1,7 @@
 import type { RecoveryMetadata, RecoveryPreview, RecoveryNativeConfirmation } from "./cloudRecovery";
 import { transport } from "./transport";
 import type { TaskFailure } from "./taskFailure";
+import type { Phase } from "./cloudStatus";
 
 /** Every command goes through the current transport (Tauri on desktop, Phantom on web). */
 const invoke = <T,>(command: string, args?: Record<string, unknown>) => transport().invoke<T>(command, args);
@@ -228,7 +229,10 @@ export type CoreEvent = (| { type: "cloudRecoveryState"; sessionId: string; stat
   /** `failure`: why a cloud task stopped (web only; the desktop core sends plain text). */
   | { type: "turnEnd"; sessionId: string; stopReason: string; ts: number; failure?: TaskFailure }
   /** `ended`: web, whether the cloud task takes no more messages; left out when this event doesn't say. */
-  | { type: "sessionState"; sessionId: string; state: string; error: string | null; failure?: TaskFailure; ended?: boolean }
+  /** `phase`: web, what the cloud says about the task, for the line below the last message (lib/cloudStatus.ts). */
+  | { type: "sessionState"; sessionId: string; state: string; error: string | null; failure?: TaskFailure; ended?: boolean; phase?: Phase }
+  /** Web: a message without a clear answer. `checking`: the cloud is asked for it by its key. `missing`: the cloud doesn't have it (yet). */
+  | { type: "messageLookup"; sessionId: string; operation: string; state: "checking" | "missing" }
   | { type: "sessionConfig"; sessionId: string; configOptions: ConfigOption[] }
   | { type: "sessionCapabilities"; sessionId: string; capabilities: SessionCapabilities }
   | { type: "sessionTitle"; sessionId: string; title: string }
@@ -412,7 +416,8 @@ export const api = {
   detachSession: (sessionId: string) => invoke<Session>("detach_session", { sessionId }),
   deleteSession: (sessionId: string) => invoke<void>("delete_session", { sessionId }),
   sessionEvents: (sessionId: string) => invoke<CoreEvent[]>("session_events", { sessionId }),
-  sendPrompt: (sessionId: string, text: string, images: string[] = []) => invoke<void>("send_prompt", { sessionId, text, images }),
+  /** `operation`: web, the message's Idempotency-Key. */
+  sendPrompt: (sessionId: string, text: string, images: string[] = [], operation?: string) => invoke<void>("send_prompt", { sessionId, text, images, ...(operation ? { operation } : {}) }),
   steer: (sessionId: string, text: string, images: string[] = []) =>
     invoke<"injected" | "interrupted" | "sent">("steer", { sessionId, text, images }),
   saveAttachment: (mimeType: string, data: string) => invoke<string>("save_attachment", { mimeType, data }),
