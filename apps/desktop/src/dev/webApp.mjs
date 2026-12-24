@@ -43,6 +43,7 @@ export async function webApp({ width = 1280, height = 800 } = {}) {
     assert.fail(`timed out: ${what}`);
   };
   let close = async () => {};
+  let transport;
   const text = (el) => el?.textContent.replace(/\s+/g, " ").trim() ?? null;
 
   const app = {
@@ -57,6 +58,7 @@ export async function webApp({ width = 1280, height = 800 } = {}) {
       const auth = new WebAuth({ endpoint, redirectUri: "https://app.test/", fetch, storage: sessionStorage, linkStorage: localStorage });
       const t = new PhantomWebTransport({ endpoint, auth, fetch: (...args) => fetch(...args), resolveRevision: fake.fakeResolver, reconnectMs: 5, storage: localStorage, draftStorage: sessionStorage });
       setTransport(t);
+      transport = t;
       // As in boot.ts: no answer is the app's to say.
       await auth.resume().catch(() => {});
       const container = doc.createElement("div");
@@ -73,9 +75,12 @@ export async function webApp({ width = 1280, height = 800 } = {}) {
       return t;
     },
     close: () => close(),
-    /** The user comes back to this tab. */
+    /** The user comes back to this tab, and the chat list was read again. */
     async look() {
-      await act(async () => void win.dispatchEvent(new win.Event("focus")));
+      await act(async () => {
+        win.dispatchEvent(new win.Event("focus"));
+        await transport.syncing.catch(() => {});
+      });
       await settle(20);
     },
     sessionOf: (workspaceId) => s().selectedSession[workspaceId],
