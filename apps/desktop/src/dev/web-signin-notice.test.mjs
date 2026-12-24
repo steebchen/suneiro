@@ -1,119 +1,15 @@
 import assert from "node:assert/strict";
-import test from "node:test";
-import { Window } from "happy-dom";
-import { pkceChallenge } from "../lib/web/webAuth.ts";
-import { FAKE_KEY, fakePhantom, plan } from "./fakePhantom.ts";
-import { page } from "./webPage.mjs";
+import { APP, browserTest, inApp, REFRESH, refusal, settled, signInPage, TOKEN } from "./webAccounts.mjs";
 
 // Web: a return from the hosted sign-in page that signs nobody in, while this browser has a session.
 // The app opens that session and never does so silently. Through boot.ts and main.tsx, in tabs of one browser.
-const APP = "https://app.test/";
 const LINK_KEY = "suneiro.webAuth.pendingLink";
-const [TOKEN, REFRESH, SIGN_OUT] = ["token", "refresh", "signout"].map((name) => `/v1/web-auth/${name}`);
 const TO_SWITCH = "To use another account, sign out first.";
 const NOT_USED = `This browser was already signed in, so this sign-in was not used. ${TO_SWITCH}`;
 const AGAIN = "Sign in once more to continue in this browser.";
 const UNREACHABLE = "Suneiro Cloud can't be reached right now.";
-const refusal = (status, code) => Response.json({ error: { code, message: code } }, { status });
-// A page that is still there after its test never reaches a real server.
-globalThis.fetch = async () => {
-  throw new TypeError("Failed to fetch");
-};
-
-/** One browser and its cloud. As at Phantom, one cookie holds the session (`b.session`), and a code works once, with its verifier. */
-function browser(emails = {}) {
-  const local = new Window({ url: APP }).localStorage;
-  let cloud;
-  let open = null;
-  const signedIn = (account) => Response.json({ accessToken: `access-${account}`, expiresAt: Date.now() + 3_600_000, subject: account, ...(emails[account] ? { email: emails[account] } : {}) });
-  const b = {
-    local,
-    session: null,
-    /** Codes nobody has redeemed. */
-    codes: new Map(),
-    /** Codes the app sent. */
-    sent: [],
-    /** Whose token each request had. */
-    asked: [],
-    /** Answers a path instead of the cloud. */
-    answer: () => undefined,
-    async fetch(input, init = {}) {
-      const { pathname } = new URL(String(input));
-      if (pathname === TOKEN) b.sent.push(JSON.parse(init.body).code);
-      const other = b.answer(pathname);
-      if (other) return other;
-      if (pathname === TOKEN) {
-        const { code, code_verifier } = JSON.parse(init.body);
-        const started = b.codes.get(code);
-        b.codes.delete(code);
-        if (!started || started.challenge !== (await pkceChallenge(code_verifier))) return refusal(400, "invalid_grant");
-        b.session = started.account;
-        return signedIn(b.session);
-      }
-      if (pathname === REFRESH) return b.session ? signedIn(b.session) : refusal(401, "unauthorized");
-      if (pathname === SIGN_OUT) {
-        b.session = null;
-        return Response.json({});
-      }
-      const account = /^Bearer access-(.+)$/.exec(init.headers?.Authorization ?? "")?.[1];
-      if (!account) return cloud.fetch(input, init);
-      b.asked.push(account);
-      return cloud.fetch(input, { ...init, headers: { ...init.headers, Authorization: `Bearer ${FAKE_KEY}` } });
-    },
-    tab: () => new Window({ url: APP }).sessionStorage,
-    /** Loads `url` in a tab. `app`: the whole page (main.tsx), otherwise only its start (boot.ts). */
-    async visit(tab, url, app = true) {
-      await b.leave();
-      open = await page(url, { local, session: tab, size: { width: 390, height: 844 } });
-      const boot = await open.server.ssrLoadModule("/src/lib/web/boot.ts");
-      cloud ??= fakePhantom({ endpoint: boot.WEB_CLOUD_ENDPOINT, plan: plan("active") });
-      if (app) await open.server.ssrLoadModule("/src/main.tsx");
-      else await boot.bootWeb();
-      return Object.assign(open, { auth: () => boot.webAuth.account() });
-    },
-    async leave() {
-      await open?.server.close();
-      open = null;
-    },
-    /** *Sign in* in a tab: the hosted page it goes to. */
-    async starts(tab) {
-      const { session } = b;
-      b.session = null;
-      const p = await b.visit(tab, APP, false);
-      const { webAuth } = await p.server.ssrLoadModule("/src/lib/web/boot.ts");
-      await webAuth.begin();
-      b.session = session;
-      return p.went();
-    },
-    /** Somebody signs in on that page: where it sends the browser. */
-    signsIn(hosted, account) {
-      const asked = new URL(hosted).searchParams;
-      const code = `code-${b.codes.size + b.sent.length}-of-${account}`;
-      b.codes.set(code, { account, challenge: asked.get("code_challenge") });
-      return `${asked.get("redirect_uri")}?${new URLSearchParams({ code, state: asked.get("state") })}`;
-    },
-  };
-  return b;
-}
-
-const run = async (emails, body) => {
-  const { fetch } = globalThis;
-  const b = browser(emails);
-  globalThis.fetch = b.fetch;
-  try {
-    await body(b);
-  } finally {
-    await b.leave();
-    globalThis.fetch = fetch;
-  }
-};
-const browserTest = (name, body, emails) => test(name, { timeout: 180_000 }, () => run(emails, body));
-
 /** The message's text, and what it stands in. */
 const said = (p) => [...p.doc.querySelectorAll('[role="status"]')].find((el) => el.textContent.includes("sign out first"));
-const settled = () => new Promise((r) => setTimeout(r, 100));
-const inApp = (p) => p.until("the app", () => p.doc.querySelector("main"));
-const signInPage = (p) => p.until("the sign-in page", () => p.button("Sign in to Suneiro Cloud"));
 async function says(p, text) {
   await p.until("the message", () => said(p)?.textContent);
   assert.equal(said(p).textContent, text);
