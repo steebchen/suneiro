@@ -9,9 +9,24 @@ const { setInterval: every, setTimeout: after } = globalThis;
 // Nothing unmounts the page here, so its timers and later tries must not keep the process.
 globalThis.setInterval = (...args) => every(...args).unref();
 globalThis.setTimeout = (...args) => (args[1] >= 1000 ? after(...args).unref() : after(...args));
+// Its line to the other tabs ends with the next page: that is another test's browser, or the same tab.
+const { BroadcastChannel: Channel } = globalThis;
+const lines = new Set();
+globalThis.BroadcastChannel = class extends Channel {
+  constructor(name) {
+    super(name);
+    lines.add(this);
+  }
+  set onmessage(listener) {
+    super.onmessage = listener;
+    this.unref();
+  }
+};
 
 /** `local` and `session`: the storage of a page before, for another tab or a reload. `broken`: a script doesn't load. */
 export async function page(url, { broken = false, local, session, size = {} } = {}) {
+  for (const line of lines) line.close();
+  lines.clear();
   const win = new Window({ url, ...size });
   for (const name of ["document", "localStorage", "sessionStorage", "HTMLElement", "Element", "Node", "Event", "KeyboardEvent", "MouseEvent", "MutationObserver", "ResizeObserver", "getComputedStyle", "requestAnimationFrame", "cancelAnimationFrame", "innerWidth", "innerHeight"])
     Object.defineProperty(globalThis, name, { value: typeof win[name] === "function" && /^[a-z]/.test(name) ? win[name].bind(win) : win[name], configurable: true, writable: true });
