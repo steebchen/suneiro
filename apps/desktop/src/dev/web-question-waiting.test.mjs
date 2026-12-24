@@ -581,6 +581,78 @@ test("a question without choices shows its text, says so, and leaves the page al
     }
   }));
 
+// ---- From the live box ----
+
+test("on a phone a long question scrolls inside, so its answers and Stop stay on the screen", () =>
+  run(async (p) => {
+    const id = await one(p);
+    const long = Array.from({ length: 80 }, (_, i) => `line ${i}`).join("\n");
+    const choices = Array.from({ length: 9 }, (_, i) => ({ const: `o${i}`, title: `Option ${i}`, description: "What it means." }));
+    for (const [requestId, asked, answer, content] of [
+      ["p1", { toolCall: { ...FILE, rawInput: { changes: { "a.txt": { type: "add", content: long } } } } }, "Yes, proceed", "[data-change]"],
+      ["p2", { toolCall: { ...COMMAND, rawInput: { command: ["/bin/bash", "-lc", long] } } }, "Yes, proceed", "[data-command]"],
+      ["q1", { schema: { type: "object", properties: { a: { type: "string", oneOf: choices } } }, message: "Which?" }, "Submit", "main button[class*=items-start]"],
+    ]) {
+      ask(p, id, requestId, asked);
+      await until(requestId, () => $(content) && button(answer));
+      const has = (el, ...names) => names.every((name) => el.classList.contains(`max-md:${name}`));
+      const ancestors = (el) => (el ? [el, ...ancestors(el.parentElement)] : []);
+      const stop = $('main button[title^="Stop"]');
+      assert.ok(stop, requestId);
+      // What is below the chat may not be higher than the screen, and of it only the question gets smaller.
+      const below = ancestors(stop).find((el) => el.contains(button(answer)));
+      assert.ok(has(below, "flex", "flex-col", "min-h-0"), `${requestId}: ${below.className}`);
+      const question = [...below.children].find((el) => el.contains(button(answer)));
+      assert.ok(has(question, "min-h-0", "overflow-y-auto") && !question.contains(stop), `${requestId}: ${question.className}`);
+      // And of the question what the agent wrote, not the answers.
+      const scrolls = ancestors($(content)).find((el) => has(el, "overflow-y-auto") && el !== question && question.contains(el) && !el.contains(button(answer)));
+      assert.ok(scrolls && has(scrolls, "min-h-24"), `${requestId}: its content scrolls`);
+      p.tasks.get(id).pendingRequests = [];
+      tell(p, id, "request_answered", { requestId: uuid(requestId), kind: asked.schema ? "question" : "permission" }, "t");
+      await over();
+    }
+  }));
+
+test("the task list says in words which task needs an answer", () =>
+  run(async (p) => {
+    const [, second] = await two(p);
+    const row = (title) => [...doc.querySelectorAll('aside [role="button"], nav [role="button"], [role="button"]')].find((el) => text(el).includes(title));
+    assert.doesNotMatch(text(row("Add docs")), /Needs your answer/);
+    ask(p, second, "q1");
+    await waits();
+    assert.match(text(row("Add docs")), /Needs your answer/);
+    const dot = row("Add docs").querySelector("[data-workspace-status]");
+    assert.deepEqual([dot.getAttribute("title"), dot.getAttribute("aria-label")], ["Needs your answer", "Needs your answer"]);
+    assert.doesNotMatch(text(row("Fix the login")), /Needs your answer/);
+    await answeredElsewhere(p, second, "q1");
+    await over();
+    assert.doesNotMatch(row("Add docs").outerHTML, /Needs your answer/);
+  }));
+
+test("a task that ended while its question waited isn't told as finished", () =>
+  run(async (p) => {
+    const [first, second] = await two(p);
+    await goes("hidden");
+    ask(p, second, "q1");
+    await until("told", () => os.shown.length === 1);
+    timesOut(p, second);
+    await until("its end", () => os.shown.length === 2);
+    // One that was answered did finish.
+    ask(p, first, "q2");
+    await until("told", () => os.shown.length === 3);
+    await answeredElsewhere(p, first, "q2");
+    await over();
+    p.tasks.get(first).status = "ready";
+    tell(p, first, "turn_completed", { stopReason: "end_turn" }, "t");
+    await until("its end", () => os.shown.length === 4);
+    assert.deepEqual(said(), [
+      ["The agent needs your answer", "Add docs"],
+      ["Add docs", "A question got no answer"],
+      ["The agent needs your answer", "Fix the login"],
+      ["Fix the login", "Finished"],
+    ]);
+  }));
+
 // ---- Another account ----
 
 test("signing out leaves nothing of the question", () =>
