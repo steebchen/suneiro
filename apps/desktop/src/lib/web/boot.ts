@@ -15,7 +15,7 @@ export let webSignInError: unknown = null;
 
 /** Installs the web platform and Phantom transport, then finishes a sign-in redirect or resumes a session. */
 export async function bootWeb() {
-  const auth = new WebAuth({ endpoint: WEB_CLOUD_ENDPOINT, redirectUri: `${location.origin}/`, storage: sessionStorage, linkStorage: localStorage });
+  const auth = new WebAuth({ endpoint: WEB_CLOUD_ENDPOINT, redirectUri: `${location.origin}/`, storage: sessionStorage, linkStorage: localStorage, tabs: typeof BroadcastChannel === "undefined" ? undefined : new BroadcastChannel("suneiro.webAuth") });
   webAuth = auth;
   setPlatform(webPlatform);
   setTransport(new PhantomWebTransport({ endpoint: WEB_CLOUD_ENDPOINT, auth, storage: localStorage, draftStorage: sessionStorage }));

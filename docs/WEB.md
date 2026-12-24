@@ -215,9 +215,24 @@ credential check still goes through Ploy Auth (Phantom `docs/WEB-CLIENTS.md`).
    `HttpOnly; Secure; SameSite=Strict` cookie. `app.suneiro.com` and
    `api.cloud.suneiro.com` are the same site, so the cookie is sent to Phantom and
    never readable by script.
-4. Reloads and expiring tokens call `refreshPath`, and sign-out calls
+4. Reloads and expiring tokens call `refreshPath` (*Several tabs* below), and sign-out calls
    `signOutPath`, both with an `X-Phantom-Web: 1` header that forces a CORS
    preflight (CSRF guard).
+
+**Several tabs** of a browser share the refresh cookie, so they are one Ploy Auth session, and in it
+every new access token ends the one before it, also in the middle of an event stream. So they share
+the token, too (`webAuth.ts`), over a `BroadcastChannel`, in memory only:
+
+- A tab that needs a token asks the others first, for 250 ms. Only without an answer does it call
+  `refreshPath`, one tab at a time (`navigator.locks`), and the others take the new token over. A tab
+  that hangs holds the others up for at most 10 s.
+- A stream that ends because there is a newer token goes on with it at once and shows no message
+  (`replaced`). A 401 for a token that has been replaced meanwhile costs no new one.
+- Only tokens of the same account are taken over. After a sign-in to another account the older tabs
+  keep their token, but no longer hand it out.
+- Sign-out tells the others when Suneiro Cloud has ended the session. They ask it at once and are
+  refused. A token that was refused is never taken from another tab again.
+- Without `BroadcastChannel` each tab gets tokens of its own, as before.
 
 Tokens are never written to `localStorage`. The only `localStorage` keys are
 per-device conveniences (the theme, the dismissed desktop banner, panel widths,
@@ -586,6 +601,8 @@ Each deploy is a fast-forward of the Ploy repository's `main` from the new
   back to another browser, and when checking the session gets no answer at the first start.
 - `src/dev/web-signin-tabs.test.mjs`: a sign-in that finishes in another tab: once, for a day,
   several at a time, tabs at the same moment, broken storage, foreign links and sign-out.
+- `src/dev/web-tabs-token.test.mjs`: one to five tabs with one account, on a fake clock: new tokens
+  and streams in ten minutes, renewal, sign-out, a revoked session, another account, a tab that hangs.
 - `src/dev/web-signin-notice.test.mjs`: `boot.ts` and `main.tsx` when a return signs nobody in but
   the browser has a session: two accounts and one, the message, its buttons, and what ends it.
 - `src/dev/web-errors.test.mjs`: the sentence for every error code.
