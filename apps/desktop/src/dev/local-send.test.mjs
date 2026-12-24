@@ -93,6 +93,41 @@ test("a local chat: a message that can't be sent is back in the text box, with i
   assert.doesNotMatch(screen(), /Not sent|Try again/);
 });
 
+test("on the desktop an image is attached as before, whatever its size: 2 MB in a local chat, and in a Cloud chat", async () => {
+  const { api } = await server.ssrLoadModule("/src/lib/api.ts");
+  const { saveAttachment } = api;
+  const readAs = globalThis.FileReader;
+  globalThis.FileReader = class {
+    async readAsDataURL(blob) {
+      this.result = `data:${blob.type};base64,${Buffer.from(await blob.arrayBuffer()).toString("base64")}`;
+      this.onload();
+    }
+  };
+  const saved = [];
+  api.saveAttachment = async (...args) => `/data/attachments/${saved.push(args)}.png`;
+  try {
+    for (const path of ["/Users/dev/oslo", "phantom://task"]) {
+      await open(path);
+      saved.length = 0;
+      await events({ type: "sessionCapabilities", capabilities: { images: true } });
+      // This core has no account to tell of.
+      useStore.setState({ toast: null });
+      const picture = Buffer.alloc(2_000_000, 7);
+      for (let i = 0; i < 9; i++) await actions.attachBlob("chat", new Blob([picture], { type: "image/png" }));
+      assert.equal(useStore.getState().toast, null, path);
+      assert.deepEqual(useStore.getState().attachments.chat, saved.map((_, i) => `/data/attachments/${i + 1}.png`), path);
+      assert.deepEqual(saved, Array(9).fill(["image/png", picture.toString("base64")]), path);
+      assert.doesNotMatch(screen(), /Remove images until they fit/);
+      core.answer = async () => null;
+      await actions.send("chat", "Look", useStore.getState().attachments.chat);
+      assert.equal(core.sent[0][1].length, 9, path);
+    }
+  } finally {
+    api.saveAttachment = saveAttachment;
+    globalThis.FileReader = readAs;
+  }
+});
+
 test("a local chat: while the agent works, messages wait and go out one after the other", async () => {
   await open("/Users/dev/oslo");
   await events({ type: "sessionState", state: "running", error: null });
@@ -192,39 +227,4 @@ test("a local chat: a question about a file edit shows the change", async () => 
   assert.doesNotMatch(screen(), /old_string|file_path/);
   await events({ type: "permissionRequest", requestId: "p1", toolCall: { title: "Fetch example.com", kind: "fetch", rawInput: { url: "https://example.com" } }, options: [{ optionId: "allow", name: "Go", kind: "allow_once" }] });
   assert.match(screen(), /Fetch example\.com\s+Go/, "another request stays as it was");
-});
-
-test("on the desktop an image is attached as before, whatever its size: 2 MB in a local chat, and in a Cloud chat", async () => {
-  const { api } = await server.ssrLoadModule("/src/lib/api.ts");
-  const { saveAttachment } = api;
-  const readAs = globalThis.FileReader;
-  globalThis.FileReader = class {
-    async readAsDataURL(blob) {
-      this.result = `data:${blob.type};base64,${Buffer.from(await blob.arrayBuffer()).toString("base64")}`;
-      this.onload();
-    }
-  };
-  const saved = [];
-  api.saveAttachment = async (...args) => `/data/attachments/${saved.push(args)}.png`;
-  try {
-    for (const path of ["/Users/dev/oslo", "phantom://task"]) {
-      await open(path);
-      saved.length = 0;
-      await events({ type: "sessionCapabilities", capabilities: { images: true } });
-      // This core has no account to tell of.
-      useStore.setState({ toast: null });
-      const picture = Buffer.alloc(2_000_000, 7);
-      for (let i = 0; i < 9; i++) await actions.attachBlob("chat", new Blob([picture], { type: "image/png" }));
-      assert.equal(useStore.getState().toast, null, path);
-      assert.deepEqual(useStore.getState().attachments.chat, saved.map((_, i) => `/data/attachments/${i + 1}.png`), path);
-      assert.deepEqual(saved, Array(9).fill(["image/png", picture.toString("base64")]), path);
-      assert.doesNotMatch(screen(), /Remove images until they fit/);
-      core.answer = async () => null;
-      await actions.send("chat", "Look", useStore.getState().attachments.chat);
-      assert.equal(core.sent[0][1].length, 9, path);
-    }
-  } finally {
-    api.saveAttachment = saveAttachment;
-    globalThis.FileReader = readAs;
-  }
 });

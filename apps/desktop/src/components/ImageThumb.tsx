@@ -21,8 +21,8 @@ function dataUrl(path: string) {
   return hit;
 }
 
-/** An attached image: a thumbnail that opens full size on click. */
-export function ImageThumb({ path, size = 64, onRemove }: { path: string; size?: number; onRemove?: () => void }) {
+/** An attached image: a thumbnail that opens full size on click. `over`: it doesn't fit in the message, and can be removed without a mouse. */
+export function ImageThumb({ path, size = 64, over = false, onRemove }: { path: string; size?: number; over?: boolean; onRemove?: () => void }) {
   const [src, setSrc] = useState<string | null>(null);
   const [open, setOpen] = useState(false);
   useEffect(() => {
@@ -43,10 +43,10 @@ export function ImageThumb({ path, size = 64, onRemove }: { path: string; size?:
   }, [open]);
 
   return (
-    <div className="group relative shrink-0" style={{ width: size, height: size }}>
+    <div data-over={over || undefined} className="group relative shrink-0" style={{ width: size, height: size }}>
       <button
         onClick={() => src && setOpen(true)}
-        className={clsx("h-full w-full overflow-hidden rounded-md border border-border bg-bg", !src && "animate-pulse")}
+        className={clsx("h-full w-full overflow-hidden rounded-md border bg-bg", over ? "border-warn" : "border-border", !src && "animate-pulse")}
         title="Open image"
       >
         {src && <img src={src} alt="" className="h-full w-full object-cover" draggable={false} />}
@@ -55,7 +55,7 @@ export function ImageThumb({ path, size = 64, onRemove }: { path: string; size?:
         <button
           onClick={onRemove}
           title="Remove"
-          className="absolute -top-1.5 -right-1.5 hidden rounded-full border border-border bg-elevated p-0.5 text-muted shadow-sm group-hover:block hover:text-fg"
+          className={clsx("absolute -top-1.5 -right-1.5 rounded-full border border-border bg-elevated p-0.5 text-muted shadow-sm hover:text-fg", !over && "hidden group-hover:block")}
         >
           <X size={10} />
         </button>

@@ -6,7 +6,7 @@ import { webApp } from "./webApp.mjs";
 // GIF or WebP image. The app says so when an image is attached, not with a message that can never be sent. The fake
 // cloud has the real limits.
 const app = await webApp({ width: 390, height: 844 });
-const { s, act, actions, api, fake, load, settle, until, text, $, button, click, doc, win } = app;
+const { s, act, actions, api, fake, settle, until, text, $, button, click, doc, win } = app;
 test.after(() => app.stop());
 // Without a size the virtual transcript has no rows.
 for (const [name, large, small] of [["offsetHeight", 5000, 40], ["offsetWidth", 390, 390]])
@@ -55,14 +55,25 @@ const type = (value) =>
     composer().dispatchEvent(new win.Event("input", { bubbles: true }));
   });
 const enter = () => act(async () => void composer().dispatchEvent(new win.KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true })));
+const calls = [];
+const { attachBlob } = actions;
+actions.attachBlob = (...args) => (calls.push(attachBlob(...args)), calls.at(-1));
+/** Every one of them is attached or refused. */
+const looked = async (files) => {
+  await until("every file looked at", () => calls.length === files.length);
+  await act(() => Promise.all(calls));
+  await settle();
+};
 const paste = async (...files) => {
+  calls.length = 0;
   const event = new win.Event("paste", { bubbles: true, cancelable: true });
   event.clipboardData = { files };
   await act(async () => void composer().dispatchEvent(event));
-  await settle(60);
+  await looked(files);
 };
 /** The file button, with these files picked in the browser's own dialog. */
 const pick = async (...files) => {
+  calls.length = 0;
   const open = win.HTMLInputElement.prototype.click;
   win.HTMLInputElement.prototype.click = function () {
     Object.defineProperty(this, "files", { value: files });
@@ -70,7 +81,7 @@ const pick = async (...files) => {
   };
   try {
     await click($('[title^="Attach images"]'));
-    await settle(60);
+    await looked(files);
   } finally {
     win.HTMLInputElement.prototype.click = open;
   }
@@ -83,7 +94,11 @@ const run = async (options, body) => {
   app.clearStorage();
   const p = fake.fakePhantom({ ids: ++runs, session: { subject: "user_1" }, ...options });
   try {
-    await app.open(p.endpoint, p.fetch);
+    // `cut`: the line breaks before a message gets through.
+    await app.open(p.endpoint, async (url, init) => {
+      if (p.cut && init?.method === "POST" && /\/messages$/.test(new URL(String(url)).pathname)) throw new TypeError("Failed to fetch");
+      return p.fetch(url, init);
+    });
     await body(p);
   } finally {
     await app.close();
@@ -203,6 +218,25 @@ test("a task that has 32 images takes no more, and says so before anything is se
     assert.deepEqual([toast(), attached().length], [TASK_FULL, 0], "its own uploads count, too");
   }));
 
+test("a message without a clear answer stays one when the task has no room for its image a second time", () =>
+  run({}, async (p) => {
+    await chatIn(p, true);
+    last(p).attachments = Array.from({ length: 31 }, (_, i) => ({ id: `old-${i}`, size: 1 }));
+    await app.send("Go on");
+    await until("idle", () => view().state === "idle" && !view().outgoing);
+    p.cut = true;
+    await type("And this");
+    await paste(file(1000));
+    await enter();
+    await until("unconfirmed", problem);
+    assert.match(problem(), /^Not confirmed\./);
+    // The app counts its first upload. It can't say from that whether the cloud has the message.
+    await click(button("Try again", chat()));
+    await until("answered", () => problem());
+    assert.match(problem(), /^Not confirmed\./);
+    assert.equal(last(p).attachments.length, 32, "nothing went up again");
+  }));
+
 test("a task whose images the app doesn't know of: the cloud's refusal stays what it was, with a new task as the way out", () =>
   run({}, async (p) => {
     await chatIn(p, true);
@@ -285,17 +319,26 @@ for (const started of [false, true])
 
 // ---- What the cloud says ----
 
-test("a refusal because of the images is never said as one that another try can change", async () => {
-  const { imageSendProblem, sendProblem } = await load("/src/lib/web/sendProblem.ts");
-  const refusal = (code) => Object.assign(new Error("internal"), { name: "PhantomError", code, details: {} });
-  const image = "An image is too large. Remove it, or attach a smaller one.";
-  for (const code of ["validation_error", "body_too_large", "attachment_too_large"]) {
-    assert.deepEqual(imageSendProblem(refusal(code)), { reason: image, action: "edit" }, code);
-  }
-  // Without images they are about the text, as before.
-  assert.deepEqual(sendProblem(refusal("validation_error")), { reason: "Suneiro Cloud didn't take this message. Try again." });
-  assert.deepEqual(sendProblem(refusal("body_too_large")), { reason: "This message is too long. Shorten it, then send it." });
-});
+for (const started of [false, true])
+  test(`a refusal because of the images is never said as one that another try can change, in a ${started ? "started" : "new"} task`, () =>
+    run({}, async (p) => {
+      await chatIn(p, started);
+      // Without images they are about the text, as before.
+      const TEXT = { validation_error: "Suneiro Cloud didn't take this message. Try again.", body_too_large: "This message is too long. Shorten it, then send it." };
+      for (const code of ["validation_error", "body_too_large", "attachment_too_large"])
+        for (const image of code in TEXT ? [true, false] : [true]) {
+          p.capacity.refuse = { status: 400, code, message: "internal" };
+          await type("Look");
+          if (image) await paste(file(1000));
+          await enter();
+          await until("refused", problem);
+          assert.ok(problem().startsWith(`Not sent. ${image ? "An image is too large. Remove it, or attach a smaller one." : TEXT[code]}`), `${code}: ${problem()}`);
+          assert.equal(!button("Try again", chat()), image, code);
+          await click(button("Edit", chat()));
+          assert.deepEqual([composer().value, attached().length], ["Look", image ? 1 : 0]);
+          await act(async () => actions.setAttachments(sessionId(), []));
+        }
+    }));
 
 test("the fake cloud refuses what the real one does", async () => {
   const p = fake.fakePhantom({});

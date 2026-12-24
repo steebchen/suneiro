@@ -8,6 +8,7 @@ import { forgetSent, moveUnsent } from "../forgetChat";
 import { arrivesFor } from "../sentDraft";
 import { checkWorkspaceRequest, filePatch, FORK_PR_REFUSED, reviewFiles, safeRelativePath, stripInvisible, validBranch, validContentHash, validPrUrl, validSha, validUuid, checkConsentUrl, consentPermissions, trustedBrokerOrigin } from "./cloudOps";
 import { canPlan } from "./agentMode";
+import { base64Bytes, imagesOver, isImage, MAX_TASK_IMAGES, NO_IMAGE, NO_ROOM, TASK_FULL, webImagePath } from "../cloudImages";
 import { canonicalUrl, githubDefaultBranch, githubResolver, parseGitHubRepo, type RevisionResolver } from "./github";
 import { accountChangesLimit, accountLimitText, taskTime } from "../plans";
 import { DRAFTS_KEY, LEAVE_KEY } from "./keys";
@@ -111,6 +112,10 @@ const taskBranch = (taskId: string) => `phantom/${taskId.slice(0, 8)}`;
 const unsure = (link: Link) => !!link.uncertain && !link.uncertain.missing;
 
 type Attachment = { mimeType: string; data: string };
+/** The images the task has, as far as this page knows, and these: the cloud takes no more. Without a status, because the app says it: it is no answer about an earlier try (`definite`). */
+function checkTaskImages(link: Link, more: number) {
+  if ((link.snapshot?.task?.attachments?.length ?? 0) + more > MAX_TASK_IMAGES) throw new PhantomError(0, "images_task_full", TASK_FULL);
+}
 /** A private repository's branches or open pull requests from the cloud's ref lookup (names and SHAs only). */
 type RefLookup = {
   at: number;
@@ -468,9 +473,10 @@ export class PhantomWebTransport implements Transport {
     discard_attachments: ({ paths }: { paths: string[] }) => {
       for (const path of paths) this.attachments.delete(path);
     },
-    save_attachment: ({ mimeType, data }: { mimeType: string; data: string }) => {
-      if (!["image/png", "image/jpeg", "image/webp", "image/gif"].includes(mimeType)) throw new Error("Only PNG, JPEG, WebP and GIF images can be attached");
-      const path = `web-attachment://${this.uuid()}`;
+    save_attachment: ({ mimeType, data, sessionId, beside = 0 }: { mimeType: string; data: string; sessionId?: string; /** how many the message has already */ beside?: number }) => {
+      if (!isImage(mimeType, Uint8Array.from(atob(data.slice(0, 16)), (c) => c.charCodeAt(0)))) throw new Error(NO_IMAGE);
+      if (sessionId) checkTaskImages(this.bySession(sessionId), beside + 1);
+      const path = webImagePath(this.uuid(), base64Bytes(data));
       this.attachments.set(path, { mimeType, data });
       return path;
     },
@@ -1434,6 +1440,10 @@ export class PhantomWebTransport implements Transport {
     const agent = await this.agent(link.session.agentId);
     if (caps.features?.imageUploads !== true || agent?.images !== true) throw new Error("Images are not supported by this cloud task.");
     if (link.snapshot && link.snapshot.task?.runtimeCapabilities?.images !== true) throw new Error("Images are not supported by this cloud task.");
+    // Before the first upload: nothing goes up for a message that the cloud will refuse.
+    const { reason } = imagesOver(images);
+    if (reason) throw new PhantomError(0, reason === NO_ROOM ? "images_too_large" : "images_too_many", reason);
+    checkTaskImages(link, images.length);
     return images.map((path, i) => {
       const image = this.attachments.get(path);
       if (!image) throw new Error("Attach the image again; it is no longer in this tab");
@@ -1449,6 +1459,8 @@ export class PhantomWebTransport implements Transport {
     try {
       await this.submit(sessionId, text, images, operation);
     } catch (e) {
+      // An image larger than the cloud reads gets one of these. It isn't the text, which was measured before (`submit`).
+      if (images.length && e instanceof PhantomError && ["validation_error", "body_too_large"].includes(e.code)) throw new PhantomError(e.status, "attachment_too_large", e.message);
       if (!(link.taskId && !link.root && e instanceof PhantomError && TASK_OVER.has(e.code))) throw e;
       // The task ended before this page heard of it: now the chat says so, too.
       await this.syncOnce(link).catch(() => {});
@@ -1494,6 +1506,9 @@ export class PhantomWebTransport implements Transport {
             const response = await this.mutate(link, "POST", "attachments", image);
             if (typeof response?.attachment?.id !== "string") throw new Error("Cloud image acknowledgement omitted attachment ID");
             ids.push(response.attachment.id);
+            // It counts in the task, whatever becomes of the message.
+            const task = link.snapshot?.task;
+            if (task) task.attachments = [...(task.attachments ?? []), response.attachment];
           }
           body.attachmentIds = ids;
         }
