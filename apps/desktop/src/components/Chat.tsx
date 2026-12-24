@@ -144,7 +144,8 @@ export function Chat({ sessionId, workspaceId }: { sessionId: string; workspaceI
           </button>
         </div>
       )}
-      {!atBottom && items.length > 0 && (
+      {/* It would cover a part of the question. */}
+      {!atBottom && items.length > 0 && !(cloud && permissions.length > 0) && (
         <button
           onClick={jumpToLatest}
           className="absolute bottom-40 left-1/2 z-20 flex -translate-x-1/2 items-center gap-1 rounded-full border border-border bg-elevated px-3 py-1 text-xs text-muted shadow-md hover:text-fg"
