@@ -252,8 +252,8 @@ credential check still goes through Ploy Auth (Phantom `docs/WEB-CLIENTS.md`).
    or failed sign-in. The ID is checked again then. If the session of an account
    ended in this page, its task opens only for that account, and is not in the
    shared list; for another account it is dropped without a word. A link opened
-   while signed out opens for whoever signs in. Signing out sets the address to `/`,
-   and so does a tab before it loads again as another account.
+   while signed out opens for whoever signs in. Signing out sets the address to `/`
+   in every tab of the browser once Suneiro Cloud has confirmed it, in this one at once, and so does a tab before it loads again as another account.
 2. Phantom's hosted page signs in with Ploy Auth and redirects back with a
    short-lived code bound to the challenge, client and redirect URI. The code
    expires after 60 s and is strictly single-use: Phantom records each redeemed
@@ -445,11 +445,17 @@ store) plus about 1,260 web-only lines (`lib/web/*`, `WebSignIn`,
   drives everything below, so an answer in any browser, the end of the task, a sign-out or another account ends it all.
   - The tab's title is "Question waiting · Suneiro", never with the task's title (it would stay in the
     browser's history), and its icon has a mark.
+  - One rule says which questions are open, for the stream, the replay after a reload, the task's own copy and the list
+    (`EventLog.isOpen`, `settle`): one is open while its turn runs and nothing has closed it. It is closed by an answer, by `response` or
+    `resolvedAt` in `pendingRequests` (or when a newer copy doesn't list it), by the end of its own turn and by the end of the task. A
+    replay shows no question until all events and the task were read, so one that is over doesn't flash and isn't told again.
+    When the list says that a task no longer waits while a question of it is shown here, the task is read once more.
   - A notification (`lib/web/notifications.ts`) while the tab is hidden or another window is in front, once per
     question in this browser. None comes while the user looks at Suneiro in another tab (Web Locks, where the
     browser has them). The browser's own prompt opens only at *Turn on*, offered once after the first Send and in Settings;
     Settings also says when the browser blocks them. Chrome on Android shows none, because a page there
-    needs a service worker for it, and Safari on iOS has them only for apps on the home screen.
+    needs a service worker for it, and Safari on iOS has them only for apps on the home screen. Any other browser that allows them
+    and then can't show one is known after the first try: Settings then says so. A notification goes with its page.
   - `WaitingLine` (`components/TaskLine.tsx`) is a line above every page while the question isn't on the screen; on a phone also
     when the Changes panel covers it.
   - The question's box says how long it waits, from the `deadline` of the task's own copy (`pendingRequests`) or the end of the
@@ -473,6 +479,8 @@ store) plus about 1,260 web-only lines (`lib/web/*`, `WebSignIn`,
   lost the line is gone and the notice above the composer says so. The sidebar's dot has the same words.
   The desktop core forwards neither the status nor the step, so there all of a start is "Starting the
   cloud workspace…", and a follow-up is "Sending…" until the agent runs.
+- **A step that never got its end** (also in the desktop's Cloud chats): once its turn has ended it has the plain circle of a step
+  without a status, neither a spinner nor a result. A result that comes later still counts.
 - **The note of a finished task** is the last thing in the chat: when the status says that the task has
   ended, the events are read once more first, and events that still come later stand before the note.
 - **Mode**: the composer says *Plan* when the task plans, *Auto* while the agent reports a mode
@@ -725,6 +733,8 @@ Each deploy is a fast-forward of the Ploy repository's `main` from the new
   reload, permission granted, denied, never asked), the line on every page, the time left, the line
   after an end without an answer, questions without choices, a long question on a phone, the task list,
   sign-out and another account.
+- `src/dev/web-ended-question.test.mjs`: a question or a step whose turn or task has ended: live, after a reload, in
+  parts, late or twice, in the archive and by its address; and an open question that comes back.
 - `src/dev/web-two-browsers.test.mjs`: one account in two browsers (a process each, over HTTP).
 - `src/dev/web-start.test.mjs`: the whole app when the start is refused or gets no answer (try
   again, sign out, also during a try), and what it says where a task is started: no plan, a plan

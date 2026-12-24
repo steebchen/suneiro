@@ -249,6 +249,39 @@ test("a read of the task that began before the question doesn't close it", () =>
     assert.equal(doc.title, WAITING);
   }));
 
+test("the task can't be read after a reload: what its events say counts, and the open question is there", () =>
+  run(async (p) => {
+    const id = await start(p);
+    ask(p, id, "q1");
+    const net = stays(p);
+    await app.open(p.endpoint, (url, init) => (new URL(url).pathname === `/v1/tasks/${id}` ? Promise.reject(new TypeError("Failed to fetch")) : net(url, init)));
+    await waits();
+  }));
+
+test("a task whose time is about to end still runs: its question is open everywhere and its step spins", () =>
+  run(async (p) => {
+    const id = await start(p);
+    step(p, id, "s1", { ...COMMAND, status: "in_progress" });
+    ask(p, id, "q1");
+    p.tasks.get(id).availabilityReason = "execution_allocation_ending";
+    await open(p);
+    await waits();
+    assert.match(row().outerHTML, /Needs your answer/);
+    assert.match(cards()[0], SPINS);
+    // One that comes while the end of the task is looked for.
+    const net = stays(p, { cut: true });
+    let late = true;
+    await reload(p, async (url, init) => {
+      const answer = await net(url, init);
+      if (late && new URL(url).pathname === `/v1/tasks/${id}`) {
+        late = false;
+        ask(p, id, "q2");
+      }
+      return answer;
+    });
+    assert.deepEqual(s().views[id].permissions.map((x) => x.requestId).sort(), [uuid("q1"), uuid("q2")]);
+  }));
+
 test("answered in another browser: no box after a reload, and no line that nobody answered", () =>
   run(async (p) => {
     const id = await start(p);

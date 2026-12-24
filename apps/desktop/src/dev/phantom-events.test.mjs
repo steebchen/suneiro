@@ -71,6 +71,33 @@ test("a card of Root's that outlives its turn isn't called unanswered", () => {
   assert.ok(log.asked.has("p1"));
 });
 
+test("a question is open while its turn runs and nothing has closed it, whatever order the events come in", () => {
+  let seq = 0;
+  const at = (type, turnId, payload = {}) => ({ ...events[0], id: `o${++seq}`, seq, type, payload, turnId });
+  const ask = (id, turnId) => at("permission", turnId, { request: { id, options: [] } });
+  const expired = { status: "cancelled", reason: "execution_allocation_expired" };
+  for (const [what, build, open, lines] of [
+    ["asked", () => [ask("a", "t1")], ["a"], 0],
+    ["its turn ended", () => [ask("a", "t1"), at("cancelled", "t1")], [], 1],
+    ["ended without naming the turn", () => [ask("a", "t1"), at("cancelled", null)], [], 1],
+    ["the end of the turn before", () => [ask("a", "t1"), at("user_message", "t2"), ask("b", "t2"), at("cancelled", "t1")], ["b"], 1],
+    ["a status of the turn before", () => [ask("a", "t1"), at("cancelled", "t1"), at("user_message", "t2"), ask("b", "t2"), at("status", "t1", { status: "failed" })], ["b"], 1],
+    ["asked before its turn's message", () => [at("cancelled", "t1"), ask("b", "t2"), at("user_message", "t2")], ["b"], 0],
+    ["late, after its turn", () => [at("cancelled", "t1"), at("user_message", "t2"), ask("a", "t1")], [], 0],
+    ["late, after the task", () => [at("cancelled", "t1"), at("status", null, expired), ask("b", "t2")], [], 0],
+    ["the task ended first", () => [ask("a", "t1"), at("status", null, expired), at("cancelled", "t1")], [], 1],
+    ["twice", () => [ask("a", "t1"), ask("a", "t1"), at("cancelled", "t1"), ask("a", "t1"), at("cancelled", "t1")], [], 1],
+    ["answered, then asked again", () => [ask("a", "t1"), at("request_answered", "t1", { requestId: "a", kind: "permission" }), ask("a", "t1")], [], 0],
+    ["two, one answered", () => [ask("a", "t1"), ask("b", "t1"), at("request_answered", "t1", { requestId: "a", kind: "permission" })], ["b"], 0],
+  ]) {
+    seq = 0;
+    const log = new EventLog(fixture.taskId, session);
+    const out = log.append(build());
+    assert.deepEqual(log.open().map((e) => e.requestId), open, what);
+    assert.equal(out.flatMap((e) => e.unanswered ?? []).length, lines, `${what}: a line for each without an answer, once`);
+  }
+});
+
 test("only a turn that ended well makes the end of the workspace a calm one", () => {
   const at = (seq, type, payload, turnId = "t1") => ({ ...events[0], id: `x${seq}`, seq, type, payload, turnId });
   const ended = (before, error = { code: "resume_unavailable", message: "Execution allocation expired" }) => {
