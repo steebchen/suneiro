@@ -388,7 +388,7 @@ test("Suneiro Cloud is full: said in plain words, the message and image stay, no
   }
 });
 
-test("a failed payment or an ended plan blocks starting only: tasks and their messages stay open", async () => {
+test("a failed payment or an ended plan blocks new messages too; the chat and what was typed stay", async () => {
   const p = phantom({ plan: fake.plan("active") });
   const t = await tab(p);
   try {
@@ -408,8 +408,8 @@ test("a failed payment or an ended plan blocks starting only: tasks and their me
       assert.match(html, /New messages need an active Cloud plan\./);
       assert.ok(button(html, status === "past_due" ? "Manage billing" : "Subscribe"));
       if (status === "past_due") assert.match(html, /Your last payment failed\./);
-      // Phantom decides about messages to a running task, so sending is not blocked here.
-      assert.doesNotMatch(html.match(/<button[^>]*title="Send \(Enter\)"[^>]*>/)[0], /disabled=""/);
+      assert.match(html.match(/<button[^>]*title="New messages need an active Cloud plan"[^>]*>/)[0], /disabled=""/);
+      // The plan can end before the app knows: a refused message comes back.
       await actions.send(sessionId, "And docs");
       assert.match(useStore.getState().drafts[sessionId], /^And docs/);
     }

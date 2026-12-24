@@ -258,7 +258,7 @@ test("private repositories: browser consent through the cloud broker, explicit s
     const active = await env.t.invoke("cloud_repository_connection", { consentId: started.consentId });
     assert.equal(active.selection.repository.id, PRIVATE_REPO.id);
     const repos = await env.t.invoke("list_repos");
-    assert.deepEqual(repos.find((r) => r.id === PRIVATE_REPO.id), { id: PRIVATE_REPO.id, name: "octo/secret", path: "https://github.com/octo/secret", defaultBranch: "main", visibility: "private" });
+    assert.deepEqual(repos.find((r) => r.id === PRIVATE_REPO.id), { id: PRIVATE_REPO.id, name: "octo/secret", path: "https://github.com/octo/secret", defaultBranch: "", visibility: "private" }, "nobody said yet which branch is the default");
     await assert.rejects(env.t.invoke("create_cloud_workspace", { repoId: PRIVATE_REPO.id, branch: null, pr: 3, revision: "a".repeat(40) }), /not both/);
     await assert.rejects(env.t.invoke("create_cloud_workspace", { repoId: PRIVATE_REPO.id, branch: null, pr: null, revision: "nope" }), /commit SHA/);
     const sha = "a".repeat(40);
@@ -295,7 +295,7 @@ test("launch errors: the cloud's own messages, never a guess; a missing start co
     const missing = await run("revision-missing", PRIVATE_REPO.id, "f".repeat(40));
     assert.ok(missing.includes(SOURCE_REVISION_UNAVAILABLE), "the named cause is shown");
     assert.deepEqual(await run("uncertain-then-runs", PRIVATE_REPO.id, "b".repeat(40)), [UNCONFIRMED]);
-    assert.match((await run("runs-then-stops", PRIVATE_REPO.id, "c".repeat(40)))[0], /stopped responding/, "the stop reaches the chat with its cause");
+    assert.deepEqual(await run("runs-then-stops", PRIVATE_REPO.id, "c".repeat(40)), [], "its turn was finished, so the stop is no error");
     const expired = await run("allocation-expired", PRIVATE_REPO.id, "d".repeat(40));
     assert.ok(expired.length > 0 && expired.every((e) => /allocation has expired/.test(e)), "a cause the cloud names is shown as such");
   } finally {

@@ -3,10 +3,12 @@ import { checkEnvelope, EventLog, eventTime, normalizeEvent, snapshotEvents, typ
 import { fromRoot, ROOT_ID } from "../root";
 import { UnsupportedCommand, type Transport } from "../transport";
 import { byActivity, isSafeCloudBrowserUrl, NO_REPOSITORY, NOT_RESTORABLE, TASKS_CLOSED, tasksClosed } from "../cloud";
+import { cloudPause } from "../cloudPause";
 import { forgetSent, moveUnsent } from "../forgetChat";
 import { checkWorkspaceRequest, filePatch, FORK_PR_REFUSED, reviewFiles, safeRelativePath, stripInvisible, validBranch, validContentHash, validPrUrl, validSha, validUuid, checkConsentUrl, consentPermissions, trustedBrokerOrigin } from "./cloudOps";
-import { canonicalUrl, githubResolver, parseGitHubRepo, type RevisionResolver } from "./github";
-import { accountLimitText } from "../plans";
+import { canPlan } from "./agentMode";
+import { canonicalUrl, githubDefaultBranch, githubResolver, parseGitHubRepo, type RevisionResolver } from "./github";
+import { accountChangesLimit, accountLimitText } from "../plans";
 import { DRAFTS_KEY, LEAVE_KEY } from "./keys";
 import { type Retention, chatRetention, isDeletedTask } from "../retention";
 import { forgetUnsent } from "./consentReturn";
@@ -51,6 +53,10 @@ type Link = {
   history: CoreEvent[];
   snapshot: TaskSnapshot | null;
   stream: AbortController | null;
+  /** The `stream` that waits before it asks again. */
+  waiting?: AbortController | null;
+  /** How often in a row the stream was refused even with a new token; a stream that delivers resets it. */
+  refusals?: number;
   sync: Promise<void> | null;
   /** A prompt whose acknowledgement was lost: never resent by itself. `settle` asks the cloud for it; sent again by the user, it keeps its key. */
   uncertain: Unanswered | null;
@@ -137,6 +143,8 @@ const MAX_INDEX_DIRECTORIES = 60;
 const MAX_INDEX_FILES = 5000;
 const SKIPPED_DIRECTORIES = new Set([".git", "node_modules", ".next", "dist", "build", "target", "vendor", ".venv", "__pycache__"]);
 const ARCHIVED = "archived";
+/** Phantom's refusals of a message to a task that can't go on. */
+const TASK_OVER = new Set(["execution_allocation_ending", "execution_allocation_expired", "resume_unavailable", "task_unavailable"]);
 /** Longer than a GitHub consent takes (its ticket lasts 30 minutes); older drafts are dropped. */
 const DRAFTS_TTL_MS = 3_600_000;
 type SavedDraft = Pick<Link, "workspace" | "session" | "repositoryId" | "revision" | "plan" | "parentTaskId" | "sourceSnapshotId"> & { /** Its first prompt was sent under this key, without a clear answer. */ operation?: string };
@@ -167,6 +175,9 @@ export const WEB_SETTINGS: Settings = {
   maxTabDepth: 4,
   chatTabLayout: "horizontal",
 };
+
+const streamFailed = (status: number) => new PhantomError(status, "http_error", `Event stream failed (HTTP ${status})`);
+const isRefused = (e: unknown) => e instanceof PhantomError && e.status === 401;
 
 const matches = async (bytes: Uint8Array<ArrayBuffer>, sha256: unknown) =>
   !crypto.subtle || [...new Uint8Array(await crypto.subtle.digest("SHA-256", bytes))].map((b) => b.toString(16).padStart(2, "0")).join("") === sha256;
@@ -204,6 +215,8 @@ export class PhantomWebTransport implements Transport {
   /** The account's repositories, as the cloud last listed them; null until it did. A chat of any other one can only be read. */
   private authorized: Set<string> | null = null;
   private announcedRepos = "";
+  /** Repositories whose default branch was asked for. */
+  private branchLookups = new Set<string>();
   /** Orders what was asked and what was written. */
   private clock = 0;
   /** First prompts on their way: a list that has the new task would show it a second time. */
@@ -496,6 +509,7 @@ export class PhantomWebTransport implements Transport {
     this.authorized = null;
     this.announcedRepos = "";
     this.refLookups.clear();
+    this.branchLookups.clear();
   }
 
   // ---- HTTP ----
@@ -665,9 +679,51 @@ export class PhantomWebTransport implements Transport {
     const permissions = Array.isArray(value.permissions) ? value.permissions.filter((p: unknown): p is string => p === "read" || p === "publish") : [];
     const visibility = value.visibility === "private" ? "private" : value.visibility === "public" ? "public" : undefined;
     const known = this.repos.get(value.id);
-    const repo: CloudRepo = { id: value.id, name: value.label ?? `${parsed.owner}/${parsed.name}`, path: canonicalUrl(parsed), defaultBranch: known?.defaultBranch ?? "main", url: canonicalUrl(parsed), permissions, ...(visibility ? { visibility } : {}) };
+    const repo: CloudRepo = { id: value.id, name: value.label ?? `${parsed.owner}/${parsed.name}`, path: canonicalUrl(parsed), defaultBranch: known?.defaultBranch ?? "", url: canonicalUrl(parsed), permissions, ...(visibility ? { visibility } : {}) };
     this.repos.set(repo.id, repo);
     return repo;
+  }
+
+  /** Now it is known, also for the chats that are open already. */
+  private setDefaultBranch(repo: CloudRepo, branch: string) {
+    if (repo.defaultBranch !== branch) {
+      repo.defaultBranch = branch;
+      // Capabilities read meanwhile put a copy in its place.
+      const listed = this.repos.get(repo.id);
+      if (listed) listed.defaultBranch = branch;
+      this.announceRepos();
+    }
+    for (const link of this.links.values()) {
+      if (link.repositoryId !== repo.id || link.workspace.baseBranch) continue;
+      link.workspace = { ...link.workspace, baseBranch: branch };
+      this.emit({ type: "workspaceBranch", workspaceId: link.workspace.id, branch: link.workspace.branch, baseBranch: branch });
+    }
+  }
+
+  /**
+   * The cloud doesn't say which branch is a repository's default. Asked once per repository and page, when a chat of
+   * it is opened; until then, and when nobody answers, the chat names none.
+   */
+  private learnDefaultBranch(link: Link) {
+    const repo = this.repos.get(link.repositoryId);
+    if (link.root || link.workspace.baseBranch || !repo || !this.reachable(repo.id)) return;
+    if (repo.defaultBranch) return this.setDefaultBranch(repo, repo.defaultBranch);
+    if (this.branchLookups.has(repo.id)) return;
+    this.branchLookups.add(repo.id);
+    const { accounts } = this;
+    void this.defaultBranch(repo)
+      .then((branch) => {
+        if (branch && accounts === this.accounts) this.setDefaultBranch(repo, branch);
+      })
+      .catch(() => {});
+  }
+
+  private async defaultBranch(repo: CloudRepo): Promise<string | null> {
+    if (repo.visibility !== "private") return githubDefaultBranch(parseGitHubRepo(repo.url)!, this.fetch).then((branch) => (branch && validBranch(branch) ? branch : null));
+    if ((await this.capabilities()).repositoryAccess?.refs !== true) return null;
+    // Its own read: a lookup of one page must not stand in for the lists that a new task is started from.
+    const result = await this.read(`/v1/repositories/${encodeURIComponent(repo.id)}/refs?kind=branches&page=1`);
+    return result?.repositoryId === repo.id && validBranch(result.defaultBranch) ? result.defaultBranch : null;
   }
 
   private async registerPublic(url: string) {
@@ -983,7 +1039,7 @@ export class PhantomWebTransport implements Transport {
       if (revision !== null || expectedRevision !== null) throw new Error("Public repository tasks start from the branch head GitHub reports");
       source = await this.resolveRevision(parseGitHubRepo(repo.url)!, branch, pr);
       // A branch task's base is the repository's default branch; a PR's base is not.
-      if (pr === null) repo.defaultBranch = source.baseBranch;
+      if (pr === null) this.setDefaultBranch(repo, source.baseBranch);
     }
     const id = this.uuid();
     const workspace: Workspace = { id, repoId, name: `Cloud · ${id.slice(0, 8)}`, branch: source.branch, baseBranch: source.baseBranch, path: `phantom://${id}`, status: "ready", createdAt: Date.now(), title: "", archivedAt: null, unread: false };
@@ -1080,6 +1136,7 @@ export class PhantomWebTransport implements Transport {
     const link = this.bySession(sessionId);
     if (link.uncertain) await this.settle(link).catch(() => {});
     if (!link.taskId) return this.emitDraftState(link);
+    this.learnDefaultBranch(link);
     await this.syncOnce(link);
     if (!link.purged) this.startStream(link);
   }
@@ -1156,40 +1213,73 @@ export class PhantomWebTransport implements Transport {
     if (!link.root && link.workspace.status === ARCHIVED) this.announceRestorable(link);
   }
 
-  /** Live events over SSE (`Accept: text/event-stream`), reopened from the cursor until aborted. */
+  /**
+   * Live events over SSE (`Accept: text/event-stream`), reopened from the cursor until aborted.
+   * Refused (401), it asks once more at once with a new token, then after a growing pause.
+   * Called while it waits, it asks at once.
+   */
   private startStream(link: Link) {
-    if (link.stream || link.workspace.status === ARCHIVED || this.removed.has(link.session.id)) return;
+    if ((link.stream && link.waiting !== link.stream) || link.workspace.status === ARCHIVED || this.removed.has(link.session.id)) return;
+    link.stream?.abort();
     const controller = new AbortController();
     link.stream = controller;
     void (async () => {
       let failures = 0;
+      let renewed = false;
+      let paused = false;
       while (!controller.signal.aborted) {
         try {
+          if (paused) {
+            paused = false;
+            const error = await this.syncOnce(link).then(() => null, (e) => e);
+            if (link.purged) controller.abort();
+            if (controller.signal.aborted) break;
+            // The read has just tried a new token.
+            if (isRefused(error)) throw streamFailed(401);
+          }
           const response = await this.fetch(`${this.endpoint}${linkPath(link)}/events?after=${this.ensureLog(link).cursor}`, {
             headers: { Authorization: `Bearer ${await this.options.auth.token()}`, Accept: "text/event-stream" },
             credentials: "omit",
             signal: controller.signal,
           });
-          if (response.status === 401 && (await this.options.auth.unauthorized())) continue;
-          if (!response.ok || !response.body) throw new Error(`Event stream failed (HTTP ${response.status})`);
+          if (response.status === 401 && !renewed && (await this.options.auth.unauthorized())) {
+            renewed = true;
+            continue;
+          }
+          if (!response.ok || !response.body) throw streamFailed(response.status);
           failures = 0;
+          renewed = false;
           let changed = false;
           for await (const event of readSse(response.body)) {
             const fresh = this.ensureLog(link).append([event]);
             this.publish(link, fresh);
-            changed ||= fresh.length > 0;
+            if (!fresh.length) continue;
+            changed = true;
+            link.refusals = 0;
+            // The time can be up with the turn, and then only the task says so.
+            if (fresh.some((e) => e.type === "turnEnd")) await this.syncOnce(link);
+            // The agent refused a change of its controls: the task says what still holds, for example whether it plans.
+            if (fresh.length && event.type === "config" && event.payload.rejected === true) {
+              await this.syncOnce(link);
+              link.plan = link.snapshot?.task?.agent?.plan === true;
+              this.emit({ type: "sessionMode", sessionId: link.session.id, plan: link.plan });
+            }
           }
           // The server closes streams after ~25s; reconcile pending requests and status, then reopen.
           if (changed && !controller.signal.aborted) await this.syncOnce(link);
         } catch (error) {
           if (controller.signal.aborted) break;
-          failures++;
+          renewed = false;
+          paused = true;
           this.emit({ type: "cloudConnection", sessionId: link.session.id, connected: false, error: String(error instanceof Error ? error.message : error), taskId: link.taskId! });
-          try {
-            await sleep(Math.min(30_000, (this.options.reconnectMs ?? 1000) * 2 ** Math.min(failures, 5)), controller.signal);
-            await this.syncOnce(link);
-            if (link.purged) controller.abort();
-          } catch {}
+          let pause: number;
+          if (isRefused(error)) {
+            pause = cloudPause(link.refusals ?? 0);
+            link.refusals = (link.refusals ?? 0) + 1;
+          } else pause = Math.min(30_000, (this.options.reconnectMs ?? 1000) * 2 ** Math.min(++failures, 5));
+          link.waiting = controller;
+          await sleep(pause, controller.signal).catch(() => {});
+          if (link.waiting === controller) link.waiting = null;
           continue;
         }
         await sleep(this.options.reconnectMs ?? 250, controller.signal).catch(() => {});
@@ -1237,6 +1327,11 @@ export class PhantomWebTransport implements Transport {
     link.sending = true;
     try {
       await this.submit(sessionId, text, images);
+    } catch (e) {
+      if (!(link.taskId && !link.root && e instanceof PhantomError && TASK_OVER.has(e.code))) throw e;
+      // The task ended before this page heard of it: now the chat says so, too.
+      await this.syncOnce(link).catch(() => {});
+      throw new PhantomError(e.status, e.code, "This task has ended, so your message was not sent. Start a new task to go on.", e.details);
     } finally {
       link.sending = false;
     }
@@ -1282,7 +1377,7 @@ export class PhantomWebTransport implements Transport {
         }
         await this.deliver(link, text, images, again, (key) => this.mutate(link, "POST", "messages", body, key));
       } else {
-        const agentConfig: Record<string, unknown> = { family: link.session.agentId, plan: link.plan };
+        const agentConfig: Record<string, unknown> = { family: link.session.agentId, plan: link.plan && canPlan(link.session.agentId) };
         if (link.session.model) agentConfig.model = link.session.model;
         if (link.session.effort) agentConfig.effort = link.session.effort;
         const body: Record<string, unknown> = { source: { repositoryId: link.repositoryId, revision: link.revision }, agent: agentConfig, prompt: text };
@@ -1642,8 +1737,14 @@ export class PhantomWebTransport implements Transport {
         if (selected.length === 2 && !(caps.features?.gitPublish === true && scopes.includes("git:publish")))
           throw new Error("Publishing consent is unavailable; read-only connection does not authorize publishing");
         const origin = trustedBrokerOrigin(caps.repositoryAccess.connect.origin);
+        const earlier = this.consent;
         this.consent = { status: "unconfirmed", permissions: selected, requestedGrantTtlSeconds: ttlSeconds, createdAt: Date.now() };
         const response = await this.write("POST", "/v1/repositories/connect", { permissions: selected, ...(ttlSeconds !== null ? { ttlSeconds } : {}) }).catch((e) => {
+          // Refused before anything began, so an earlier consent is still the one to check.
+          if (accountChangesLimit(e)) {
+            this.consent = earlier;
+            throw e;
+          }
           throw new Error(`Repository consent acknowledgement is unconfirmed. No consent request was replayed; refresh status or explicitly start a new browser consent. (${e instanceof Error ? e.message : e})`);
         });
         const consentId = response?.consentId;
@@ -1780,7 +1881,7 @@ export class PhantomWebTransport implements Transport {
           lookup.more = result.nextPage === page + 1;
           if (!lookup.more) break;
         }
-        if (lookup.defaultBranch) repo.defaultBranch = lookup.defaultBranch;
+        if (lookup.defaultBranch) this.setDefaultBranch(repo, lookup.defaultBranch);
         this.refLookups.set(`${repo.id}:${kind}`, lookup);
         return lookup;
       }

@@ -78,6 +78,11 @@ export const FAKE_PULLS = [
 /** What an agent could report with everything in it that must not be shown (the key is made up). */
 export const LEAKY_ERROR = "Internal error: can't read /home/agent/.config/claude/settings.json, connect ECONNREFUSED 127.0.0.1:8790 (http://localhost:8790/v1/messages), key sk-ant-api03-FAKEfake0123456789abcdef";
 
+const ENDED: Record<string, string> = {
+  execution_allocation_expired: "Execution allocation expired",
+  runner_lease_expired: "Runner lease expired",
+  runner_stopped: "Runner stopped or launch could not be established; no prompt replay",
+};
 const TERMINAL = ["completed", "failed", "cancelled", "interrupted"];
 const oneLine = (text: string) => text.replace(/[\p{Cc}\p{Zl}\p{Zp}\s]+/gu, " ").trim();
 /** chat-list.ts `chatTitle`. */
@@ -91,13 +96,23 @@ export function chatTitle(prompt: string, attachments: { name: string }[] = []):
   return `${(word > 40 ? cut.slice(0, word) : cut).trimEnd()}…`;
 }
 
-export function fakePhantom(options: { legacy?: boolean; /** Reads without the repository, but doesn't delete without it: a build between `legacy` and the fixed steebchen/phantom#38. */ deleteNeedsRepository?: boolean; /** Keeps the task ids of several clouds in one test file apart. */ ids?: number; /** Events per page. */ eventPage?: number; /** The server's clock; a counter by default. */ clock?: () => number; endpoint?: string; agents?: any[]; features?: Record<string, boolean>; nativeOwner?: boolean; scopes?: string[]; plan?: Record<string, unknown>; listFiles?: string[]; launch?: (body: any) => "bad-commit" | "revision-missing" | "uncertain-then-runs" | "runs-then-stops" | "allocation-expired" | "turn-fails" | "turn-leaks" | "connection-revoked" | "unnamed" | "keeps-running" | undefined; refs?: boolean; privateAvailable?: boolean; retentionDays?: number | null; billing?: boolean; deleteChat?: { status: number; code: string }; session?: { subject: string; email?: string } } = {}) {
+export function fakePhantom(options: { legacy?: boolean; /** Reads without the repository, but doesn't delete without it: a build between `legacy` and the fixed steebchen/phantom#38. */ deleteNeedsRepository?: boolean; /** Keeps the task ids of several clouds in one test file apart. */ ids?: number; /** Events per page. */ eventPage?: number; /** The server's clock; a counter by default. */ clock?: () => number; endpoint?: string; agents?: any[]; features?: Record<string, boolean>; nativeOwner?: boolean; scopes?: string[]; plan?: Record<string, unknown>; listFiles?: string[]; launch?: (body: any) => "bad-commit" | "revision-missing" | "uncertain-then-runs" | "runs-then-stops" | "allocation-expired" | "turn-fails" | "turn-leaks" | "connection-revoked" | "unnamed" | "keeps-running" | undefined; refs?: boolean; privateAvailable?: boolean; retentionDays?: number | null; /** More of capabilities `limits`. */ limits?: Record<string, unknown>; billing?: boolean; deleteChat?: { status: number; code: string }; session?: { subject: string; email?: string } } = {}) {
   /** What the accounts service answers; change it as a payment, a webhook or an outage would. `refuse` answers the next billing calls. */
   const accounts: { plan?: Record<string, unknown>; billing: boolean; refuse?: { status: number; code: string; details?: Record<string, unknown> } } = { plan: options.plan, billing: options.billing === true };
   /** `refuse` answers the next deletions with an error; `drop` deletes, but the answer is lost. */
   const deletion: { refuse?: { status: number; code: string }; drop?: boolean; hold?: Promise<void> } = { refuse: options.deleteChat };
   /** `full`: every sandbox of the deployment is taken (or its requests for the day are), so nobody gets a new task. `refuse`: one of this account's limits. */
   const capacity: { full: boolean; refuse?: { status: number; code: string; message: string; details?: Record<string, unknown> } } = { full: false };
+  /** `refuse`: too many repositories added or connections changed. `full`: no more public repositories, in the cloud's words. */
+  const changes: { refuse?: { retryAfterSeconds?: unknown }; full?: string } = {};
+  /** What GitHub says about every repository, publicly and to the cloud's own lookup. `down`: the repositories it answers an error for. */
+  const github: { defaultBranch: string; down: string[]; asked: string[] } = { defaultBranch: "main", down: [], asked: [] };
+  /** A change of the agent's controls is refused at once, or accepted and then rejected by the agent. */
+  const controls = { refuse: false, reject: false };
+  /** `gone`: the saved diffs are listed, but not stored any more. */
+  const saved = { gone: false };
+  /** The installed codex-acp has no `collaboration_mode`: a Codex task with Plan doesn't start, and a later switch is rejected. */
+  const planned = (agent: { family?: string }, change: { plan?: boolean }) => agent?.family === "codex" && change?.plan === true;
   const DAY = 86_400_000;
   const refLookups = new Map<number, number>();
   // Per instance, so a test can move a branch head between the list and the start.
@@ -214,6 +229,10 @@ export function fakePhantom(options: { legacy?: boolean; /** Reads without the r
     const body = typeof init.body === "string" ? JSON.parse(init.body) : undefined;
     const path = url.pathname + url.search;
     const asked = `${path} ${String(init.body)}`;
+    if (url.origin === "https://api.github.com") {
+      github.asked.push(url.pathname);
+      return github.down.some((name) => url.pathname === `/repos/${name}`) ? json({ message: "Server Error" }, 500) : /^\/repos\/[^/]+\/[^/]+$/.test(url.pathname) ? json({ private: false, default_branch: github.defaultBranch }) : json({ message: "Not Found" }, 404);
+    }
     requests.push({ method, path, headers, body });
     if (!url.href.startsWith(endpoint)) return error(404, "not_found", "unknown host");
     if (url.pathname === "/.well-known/phantom")
@@ -245,7 +264,7 @@ export function fakePhantom(options: { legacy?: boolean; /** Reads without the r
         repositories,
         repositoryAccess: { publicRegistration: true, privateRepositories: true, connect: options.privateAvailable === false ? { available: false } : { available: true, origin: BROKER_ORIGIN }, refs: options.refs !== false && (options.nativeOwner ?? true) },
         features: features(),
-        limits: { maxWorkspaceResultBytes: 1_000_000, ...("retentionDays" in options ? { retentionDays: options.retentionDays } : {}) },
+        limits: { maxWorkspaceResultBytes: 1_000_000, ...options.limits, ...("retentionDays" in options ? { retentionDays: options.retentionDays } : {}) },
         auth: { mode: "bearer", tenantId: "tenant-1", keyId: "key-1", capabilities: scopes, nativeOwner: options.nativeOwner ?? true },
         ...(accounts.plan ? { plan: accounts.plan } : {}),
       });
@@ -265,8 +284,10 @@ export function fakePhantom(options: { legacy?: boolean; /** Reads without the r
       const per = kind === "branches" ? 100 : 50;
       const slice = list.slice((page - 1) * per, page * per);
       const more = page * per < list.length && page < 10;
-      return json({ repositoryId: id, kind, page, nextPage: more ? page + 1 : null, defaultBranch: "main", ...(kind === "branches" ? { refs: slice } : { pulls: slice }) });
+      return json({ repositoryId: id, kind, page, nextPage: more ? page + 1 : null, defaultBranch: github.defaultBranch, ...(kind === "branches" ? { refs: slice } : { pulls: slice }) });
     }
+    if (resource === "repositories" && ["connect", "public"].includes(id) && method === "POST" && changes.refuse)
+      return error(429, "account_changes_rate_limited", "Too many account changes; internal detail", changes.refuse);
     if (resource === "repositories" && id === "connect") {
       if (method === "POST") {
         const consentId = uuid();
@@ -278,6 +299,7 @@ export function fakePhantom(options: { legacy?: boolean; /** Reads without the r
       return json({ status: consent.status, ...(consent.status === "active" ? { selection: { repository: { ...PRIVATE_REPO, permissions: consent.permissions } } } : {}) });
     }
     if (resource === "repositories" && id === "public" && method === "POST") {
+      if (changes.full) return error(429, "public_repository_limit", changes.full);
       const name = String(body?.url ?? "").replace("https://github.com/", "");
       const repo = { id: `github_${100 + repositories.length}`, url: `https://github.com/${name}`, label: name, visibility: "public" };
       repositories.push(repo);
@@ -343,7 +365,7 @@ export function fakePhantom(options: { legacy?: boolean; /** Reads without the r
         // - connection-revoked: the task's provider connection was removed (a `status` with a reason)
         // - unnamed: the task is interrupted and nothing says why
         // - keeps-running: the first turn doesn't end
-        const launch = options.launch?.(body);
+        const launch = options.launch?.(body) ?? (planned(body.agent, body.agent) ? "bad-commit" : undefined);
         const interruptTurn = (message: string) => {
           push(task, "interrupted", { message }, "t");
           task.status = "interrupted";
@@ -400,7 +422,7 @@ export function fakePhantom(options: { legacy?: boolean; /** Reads without the r
     if (action === "artifacts" && method === "GET") {
       if (!sub) return json({ artifacts: task.artifacts });
       if (!task.artifacts.some((a: any) => a.id === sub)) return error(404, "not_found", "Artifact not found");
-      if (task.purgedAt || task.status === "expired") return error(410, "artifact_expired", "Artifact content is no longer available");
+      if (saved.gone || task.purgedAt || task.status === "expired") return error(410, "artifact_expired", "Artifact content is no longer available");
       return new Response(artifacts.get(sub), { headers: { "Content-Type": "application/octet-stream" } });
     }
     if (!action && method === "DELETE") {
@@ -433,7 +455,9 @@ export function fakePhantom(options: { legacy?: boolean; /** Reads without the r
       if (again) return again;
       const refused = planRefusal();
       if (refused) return refused;
+      if (task.availabilityReason === "execution_allocation_expired") return error(410, task.availabilityReason, "internal allocation detail");
       if (task.sandboxDeleted) return error(409, "task_unavailable", "Task unavailable");
+      if (task.availabilityReason || task.status === "interrupted") return error(409, "resume_unavailable", "internal lease detail");
       const commandId = startTurn(task, body.prompt);
       operations.set(headers["idempotency-key"], { task, commandId });
       push(task, "user_message", { text: body.prompt, attachments: (body.attachmentIds ?? []).map((a: string) => ({ id: a })) }, task.turns.at(-1).id);
@@ -443,6 +467,7 @@ export function fakePhantom(options: { legacy?: boolean; /** Reads without the r
     if (action === "attachments" && method === "POST") return json({ attachment: { id: `0b6e4a52-3f7c-4f0e-9a51-${String(++ids).padStart(12, "0")}`, mimeType: body.mimeType } }, 201);
     if (action === "cancel" && method === "POST") {
       push(task, "cancelled", { stopReason: "cancelled" }, "t");
+      task.status = "cancelled";
       return json({ task: publicTask(task), commandId: uuid() });
     }
     if ((action === "questions" || action === "permissions") && subAction === "answer" && method === "POST") {
@@ -464,9 +489,19 @@ export function fakePhantom(options: { legacy?: boolean; /** Reads without the r
       push(task, "status", { status: task.status });
       return json({ task: publicTask(task), commandId: uuid() });
     }
+    if (action === "config" && method === "PATCH" && controls.refuse) return error(409, "turn_active", "Configure only at safe idle boundary");
+    if (action === "config" && method === "PATCH" && (controls.reject || planned(task.agent, body))) {
+      push(task, "error", { code: "config_rejected", message: "Unsupported control" });
+      push(task, "config", { rejected: true, message: "Unsupported control", configOptions: task.configOptions });
+    } else if (action === "config" && method === "PATCH") {
+      task.agent = { ...task.agent, ...body };
+      push(task, "config", { ...body, configOptions: task.configOptions });
+    }
     if (action === "config" && method === "PATCH") return json({ task: publicTask(task), commandId: uuid() });
     if (action === "workspace" && method === "POST") {
       if (task.sandboxDeleted) return error(410, "workspace_unavailable", "Workspace filesystem is no longer available");
+      if (task.availabilityReason === "execution_allocation_expired") return error(410, task.availabilityReason, "internal allocation detail");
+      if (task.availabilityReason || ["interrupted", "failed"].includes(task.status)) return error(409, "resume_unavailable", "internal lease detail");
       if (task.status !== "idle") return error(409, "workspace_busy", "Workspace operation requires an idle task with no pending controls");
       const command = { id: uuid(), taskId: task.id, kind: "workspace", status: "completed", payload: body, result: { result: workspace(task, body) } };
       commands.set(command.id, command);
@@ -529,16 +564,40 @@ export function fakePhantom(options: { legacy?: boolean; /** Reads without the r
     push(task, "status", { status: "expired", purged: true });
   };
 
-  /** sandbox-release.ts: the task's execution time is over. Its chat and what was saved stay, and an archived one stays archived. */
-  const endSandbox = (taskId: string) => {
+  /**
+   * sandbox-release.ts: the task's execution time is over, or its runner is gone (`reason`). Its chat and what was
+   * saved stay, and an archived one stays archived. `keeps`: a finished task keeps its status and names the reason,
+   * where it otherwise becomes `interrupted`. `last`: a turn that still ran completes just before, and only the task
+   * says that it is over. `released: false`: the sandbox isn't deleted yet.
+   */
+  const endSandbox = (taskId: string, { reason = "execution_allocation_expired", keeps = false, last = false, released = true }: { reason?: string; keeps?: boolean; last?: boolean; released?: boolean } = {}) => {
     const task = tasks.get(taskId)!;
-    task.availabilityReason = "execution_allocation_expired";
-    if (task.status !== "archived") {
+    const turn = task.turns.at(-1);
+    const message = ENDED[reason];
+    if (last) push(task, "turn_completed", { stopReason: "end_turn" }, turn.id);
+    if (reason === "execution_allocation_expired" || keeps) task.availabilityReason = reason;
+    if (!TERMINAL.includes(turn.outcome)) {
       task.status = "interrupted";
-      push(task, "error", { code: "resume_unavailable", message: "Execution allocation expired" });
+      push(task, "interrupted", { code: reason, message }, turn.id);
+    } else if (last) task.status = keeps ? "idle" : "interrupted";
+    else if (!["archived", "failed", "cancelled"].includes(task.status)) {
+      task.status = keeps ? "idle" : "interrupted";
+      if (keeps) push(task, "status", { status: task.status, reason });
+      else push(task, "error", { code: "resume_unavailable", message });
     }
+    if (!released) return;
     task.sandboxDeleted = true;
     push(task, "status", { status: task.status, reason: "sandbox_released" });
+  };
+
+  /** What the agent itself writes in an open task. */
+  const say = (taskId: string, text: string) => push(tasks.get(taskId)!, "acp", { update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text } } }, "t");
+
+  /** The agent's own controls, as the runner reports them. */
+  const configure = (taskId: string, configOptions: Record<string, unknown>[]) => {
+    const task = tasks.get(taskId)!;
+    task.configOptions = configOptions;
+    push(task, "config", { configOptions });
   };
 
   /** Puts a question (or permission) in front of the user, as the runner would. */
@@ -553,7 +612,7 @@ export function fakePhantom(options: { legacy?: boolean; /** Reads without the r
     push(task, kind, { request }, "t");
   };
 
-  return { endpoint, network, capacity, archive, endSandbox, saveChanges, deletion, fetch: fetch as typeof globalThis.fetch, accounts, requests, tasks, ask, expire, repositories, approve, consents, branches, pulls };
+  return { endpoint, changes, controls, github, saved, say, configure, network, capacity, archive, endSandbox, saveChanges, deletion, fetch: fetch as typeof globalThis.fetch, accounts, requests, tasks, ask, expire, repositories, approve, consents, branches, pulls };
 }
 
 /** GitHub stand-in: every ref resolves to `REVISION`. */

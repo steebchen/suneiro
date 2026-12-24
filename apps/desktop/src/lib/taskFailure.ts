@@ -16,6 +16,8 @@ export type TaskFailure = {
   message: string;
   /** `new-task`: this task can't continue. `check-status`: the cloud is still working it out. */
   next: "new-task" | "check-status" | null;
+  /** The last turn had already ended well: the task only can't go on, and nothing failed. */
+  finished?: true;
 };
 
 /** A failure as read from one event. */
@@ -101,12 +103,47 @@ function named(...values: unknown[]): string | null {
   return null;
 }
 
+/** What a finished task says once its cloud workspace is gone, whichever way it went. */
+export const FINISHED = "This task is finished, and its cloud workspace has ended. To go on, start a new task.";
+/** The user or the account ended the task; the reason is worth reading also after a finished turn. */
+const KEEPS_REASON = new Set(["connection_revoked", "private_execution_unavailable"]);
+/** `failure` of a task whose last turn had ended before. The end of its storage period is another matter: the chat goes too. */
+export const afterFinish = (failure: TaskFailure): TaskFailure =>
+  hasExpired(failure) ? failure : { ...failure, message: KEEPS_REASON.has(failure.code) ? failure.message : FINISHED, finished: true };
+
+/** Turn outcomes after which nothing was left to do: it completed, or the user stopped it. */
+export const endedWell = (outcome: unknown) => outcome === "completed" || outcome === "cancelled";
+
+/** The status a task keeps after a turn that ended this way. */
+const AFTER: Record<string, string> = { completed: "idle", cancelled: "cancelled", failed: "failed" };
+/** A task's status by its last turn: one that had ended stays so, also while and after its workspace is taken down. */
+export function settledStatus(task: Record<string, any>, known: TaskFailure | null): string {
+  const status = text(task.status) || "interrupted";
+  if (status !== "interrupted" && status !== "cancelling") return status;
+  const turn = Array.isArray(task.turns) ? task.turns.at(-1) : undefined;
+  if (turn?.outcome === undefined) return known?.finished ? "idle" : status;
+  return Object.hasOwn(AFTER, turn.outcome) ? AFTER[turn.outcome] : status;
+}
+/** The task takes no more messages. One that is idle or cancelled says so only with its reason, or by the event that its workspace was deleted. */
+export function hasEnded(task: Record<string, any>, known: TaskFailure | null): boolean {
+  if (task.status === "archived") return false;
+  const status = text(task.status) || "interrupted";
+  return Object.hasOwn(STATUS, status) || !!text(task.availabilityReason) || known?.finished === true || settledStatus(task, known) !== status;
+}
+
 type FailedEvent = { type: string; taskId: string; ts: string; payload: Record<string, any> };
 
 /** Why this event stopped (or disturbed) the task; null for every other event. */
 export function eventCause(event: FailedEvent, availabilityReason?: unknown, retention?: Retention): Cause | null {
   const p = event.payload ?? {};
   const status = event.type === "status" ? text(p.status) : "";
+  if (status === "idle" || status === "cancelled") {
+    // Nothing failed, but the reason says that the task can't go on.
+    const reason = named(p.availabilityReason, p.reason) ?? (p.reason === "sandbox_released" ? p.reason : null);
+    if (!reason || CAUSES[reason]?.ends === false) return null;
+    const at = Date.parse(event.ts);
+    return { failure: afterFinish({ taskId: event.taskId, code: reason, at: Number.isFinite(at) ? at : null, message: CAUSES[reason]?.message ?? FINISHED, next: "new-task" }), named: true, ends: true };
+  }
   if (event.type === "status" ? !Object.hasOwn(STATUS, status) : !["error", "interrupted", "turn_failed"].includes(event.type)) return null;
   const at = Date.parse(event.ts);
   const base = { taskId: event.taskId, at: Number.isFinite(at) ? at : null };
@@ -129,11 +166,16 @@ export function eventCause(event: FailedEvent, availabilityReason?: unknown, ret
 
 /** Why a task that is over stopped: the cause its events named, else what the snapshot says. */
 export function snapshotFailure(task: Record<string, any>, known: TaskFailure | null, retention?: Retention): TaskFailure | null {
-  if (!Object.hasOwn(STATUS, text(task.status))) return null;
+  const status = settledStatus(task, known);
+  const over = Object.hasOwn(STATUS, status);
+  if (!over && !(["idle", "cancelled"].includes(status) && hasEnded(task, known))) return null;
   const at = Date.parse(text(task.updatedAt));
   const base = { taskId: text(task.id) || known?.taskId || "", at: known?.at ?? (Number.isFinite(at) ? at : null), next: "new-task" as const };
   if (task.status === "expired") return known?.code === "retention_expired" ? known : { ...base, code: "expired", message: expiredMessage(retention, !!task.purgedAt) };
+  const reason = named(task.availabilityReason);
+  if (!over) return afterFinish(known ?? { ...base, code: reason ?? errorCode(task.availabilityReason) ?? "interrupted", message: reason ? CAUSES[reason].message : FINISHED });
   const allocation = allocationMessage(task.availabilityReason);
-  if (allocation) return { ...base, code: task.availabilityReason, message: allocation };
-  return known ?? { ...base, code: task.status, message: STATUS[task.status] };
+  // What failed is the turn; that its workspace ended later is not why.
+  if (allocation && !(status === "failed" && known)) return { ...base, code: task.availabilityReason, message: allocation };
+  return known ?? { ...base, code: status, message: STATUS[status] };
 }

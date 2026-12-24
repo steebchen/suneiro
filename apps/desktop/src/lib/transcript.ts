@@ -103,7 +103,7 @@ export function applyEvents(t: Transcript, events: CoreEvent[]): Transcript {
         }
         break;
       case "sessionState":
-        if (e.state === "error" && e.failure) fail(e.failure);
+        if (e.failure && (e.state === "error" || e.failure.finished)) fail(e.failure);
         else if (e.state === "error" && e.error) items.push({ kind: "error", key: key(), text: e.error });
         break;
       case "sessionUpdate": {

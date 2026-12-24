@@ -2,7 +2,7 @@ import { type ReactNode, useEffect } from "react";
 import clsx from "clsx";
 import { ArrowLeft, CreditCard, Loader2, RotateCw, X } from "lucide-react";
 import { TASKS_CLOSED } from "../lib/cloud";
-import { planName, PLANS_ON_SALE, planUnread, statusLabel, usageLabel, usePlanStore } from "../lib/plans";
+import { planName, PLANS_ON_SALE, planUnread, statusLabel, taskLimitsLabel, taskTime, usageLabel, usePlanStore } from "../lib/plans";
 import { chatsKept } from "../lib/retention";
 import { actions, useStore } from "../lib/store";
 import { day, openCheckout, openPortal, planWords, useBilling, waitForPlan } from "../lib/web/billing";
@@ -98,6 +98,7 @@ export function BillingPage() {
   const words = planWords(current, required, retention);
   const plan = current && current.status !== "unknown" ? current : null;
   const usage = plan?.usage ? usageLabel(plan.usage) : "";
+  const tasks = plan?.entitled ? plan.tasks : undefined;
   const again = (
     <button type="button" disabled={load === "loading"} onClick={() => void actions.readPlan()} className={webButton}>
       <RotateCw size={12} className={clsx(load === "loading" && "animate-spin")} /> Check again
@@ -132,6 +133,8 @@ export function BillingPage() {
                 </WebRow>
                 {plan.currentPeriodEnd && <WebRow label={plan.status === "trialing" ? "Trial until" : "Paid until"}>{day(plan.currentPeriodEnd)}</WebRow>}
                 {usage && <WebRow label="Used">{usage}</WebRow>}
+                {tasks?.atOnce !== undefined && <WebRow label="Tasks at once">{tasks.atOnce}</WebRow>}
+                {tasks?.secondsPerTask !== undefined && <WebRow label="Time per task">{taskTime(tasks.secondsPerTask)}</WebRow>}
               </dl>
             )}
           </>
@@ -299,9 +302,11 @@ export function WebPlanRow() {
   useEffect(() => {
     if (!useBilling.getState().wait) void actions.readPlan();
   }, []);
+  const tasks = current && current.status !== "unknown" && current.entitled ? current.tasks : undefined;
   return (
     <div className="flex flex-wrap items-center gap-2 border-t border-border pt-3">
       <PlanStatus current={current} required={required} load={load} />
+      {tasks && <span className="text-muted">{taskLimitsLabel(tasks)}</span>}
       <button type="button" onClick={() => actions.openBilling()} className={clsx(webButton, "ml-auto")}>
         <CreditCard size={12} /> Billing
       </button>

@@ -155,7 +155,6 @@ test("failed cloud tasks show the cause once, with the task ID and a step that f
       ["turn-fails", "turn_failed", /^The agent stopped with an error: Internal error: model gpt-cheap is overloaded/],
       ["turn-leaks", "turn_failed", /^The agent stopped with an error: Internal error: can't read \[path\], connect ECONNREFUSED \[address\] \(\[address\]\), key \[key\]$/],
       ["connection-revoked", "connection_revoked", /provider connection this task used was removed/],
-      ["runs-then-stops", "runner_lease_expired", /stopped responding/],
       ["unnamed", "interrupted", /gave no further reason/],
     ]) {
       const { sessionId, taskId, shown } = await fail(scenario);
@@ -170,6 +169,12 @@ test("failed cloud tasks show the cause once, with the task ID and a step that f
       assert.match(html, /Start a new task with this message/);
       assert.doesNotMatch(html, /reconnect|internal detail/i);
     }
+    // The turn was finished before its workspace stopped: a note without an alarm, and nothing to send again.
+    const finished = await fail("runs-then-stops");
+    assert.deepEqual(finished.shown.map((f) => [f.code, f.finished]), [["runner_lease_expired", true]]);
+    const note = renderToStaticMarkup(createElement(CloudTaskFailure, { sessionId: finished.sessionId, failure: finished.shown[0] }));
+    assert.match(note, /^<div role="note".*This task is finished.*Start a new task<\/button>/s);
+    assert.doesNotMatch(note, /role="alert"|runner_lease_expired|with this message/);
     const uncertain = await fail("uncertain-then-runs");
     assert.deepEqual(uncertain.shown.map((f) => [f.code, f.next]), [["launch_uncertain", "check-status"]]);
     assert.match(renderToStaticMarkup(createElement(CloudTaskFailure, { sessionId: uncertain.sessionId, failure: uncertain.shown[0] })), /Check status/);
