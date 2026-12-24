@@ -432,10 +432,12 @@ test("another account signs in while tabs wait for a token: each leaves once, an
   const waiting = [first, second].map((tab) => tab.auth.unauthorized().then(() => "a token", (e) => e.code));
   await b.pass(1000);
   assert.equal(b.refreshes, 2, "one asks, the other one waits for it");
-  await b.tab().signIn("user_2");
+  const other = b.tab();
+  await other.signIn("user_2");
   assert.deepEqual(await b.during(Promise.all(waiting)), ["account_changed", "account_changed"]);
   await b.pass(5000);
   assert.deepEqual([first.left, second.left], [1, 1]);
+  assert.deepEqual([other.left, other.subject()], [0, "user_2"], "the late answer to the first tab moves nobody back");
   assert.equal(b.refreshes, 2);
   b.stop();
 });
