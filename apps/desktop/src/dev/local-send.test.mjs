@@ -131,7 +131,8 @@ test("the desktop's Cloud chat: a follow-up the cloud took stays in a long chat 
   const cloud = (seq, event) => ({ type: "cloudEvent", seq, event: { sessionId: "chat", ...event } });
   // The cloud's numbers run far ahead of the entries in the chat.
   await events(cloud(300, { type: "userMessage", text: "Fix the login", images: [], ts: 1 }), cloud(301, { type: "sessionUpdate", update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Done." } } }), cloud(302, { type: "turnEnd", stopReason: "end_turn", ts: 2 }), cloud(303, { type: "sessionState", state: "idle", error: null }));
-  const copies = () => screen().split("And the docs").length - 1;
+  // The transcript's rows need a layout to be drawn.
+  const copies = () => screen().split("And the docs").length - 1 + said().filter((it) => it === "user: And the docs").length;
   await actions.send("chat", "And the docs", []);
   assert.deepEqual([core.sent.length, copies()], [1, 1]);
   await events({ type: "cloudConnection", connected: false, error: "offline" });

@@ -1789,7 +1789,8 @@ function arrived(view: Pick<SessionView, "transcript" | "outgoing">) {
 /** The message on its way, as long as the chat has no event that can be it: it is never shown twice. */
 export function shownOutgoing(view: Pick<SessionView, "transcript" | "outgoing">): Outgoing | null {
   const out = view.outgoing;
-  return !out || arrived(view) || (IS_WEB && !out.seq && out.state !== "refused" && later(view, out.seen)) ? null : out;
+  // The desktop's event numbers are the core's to compare: it takes the message out itself (`handleEvents`).
+  return !out || (IS_WEB && (arrived(view) || (!out.seq && out.state !== "refused" && later(view, out.seen)))) ? null : out;
 }
 /** Nothing else goes out by itself before the cloud has this one. */
 const unsettled = (view: SessionView) => IS_WEB && !!view.outgoing && view.outgoing.state !== "accepted";
