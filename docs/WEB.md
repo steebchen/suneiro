@@ -52,11 +52,11 @@ browser shows the same.
 | `suneiro.web.drafts`, `suneiro.web.leave`, `suneiro.web.consentReturn` | sessionStorage, over a reload and while the user is on GitHub or a hosted page, at most an hour and for the same account | Text and start point of what was **not sent** yet, in every chat; of a sent message that is back in the composer only its task and event ID, and a message that was refused or got **no clear answer** only until the cloud is known to have it (below) |
 | Attached images, queued follow-ups (`lib/store.ts`) | memory | **Not sent** yet; a reload loses them, except the text of the one message that was refused or got no clear answer, which is kept as above. Dropped on sign-out |
 | Unread marks, open chat, selected tab | memory | View |
-| `suneiro.web.notified`, `suneiro.web.notifyOffer` | localStorage | IDs of the last 200 questions a notification was shown for, so that no other tab or reload shows it again; whether notifications were offered. No chat |
 | Theme, panel widths, collapsed groups and chats (by id), dismissed desktop hint, last task location | localStorage | View |
 | Sign-in: PKCE verifier and state | sessionStorage, and for other tabs localStorage (24 h, at most 10; below) | No chat |
 | Message about a sign-in that was not used | sessionStorage, until it is closed or its session ends (below) | Account ID, no chat |
 | Chat list, titles, history, questions, diffs, file names | memory | Copy of what the cloud last said; read again on every load |
+| `suneiro.web.notified`, `suneiro.web.notifyOffer` | localStorage | IDs of the last 200 questions a notification was shown for, so that no other tab or reload shows it again; whether notifications were offered. No chat |
 
 `src/dev/web-two-browsers.test.mjs` holds this up with two separate browsers on one account.
 
