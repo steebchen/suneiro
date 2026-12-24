@@ -606,10 +606,11 @@ Each deploy is a fast-forward of the Ploy repository's `main` from the new
   several at a time, tabs at the same moment, broken storage, foreign links and sign-out.
 - `src/dev/web-signin-notice.test.mjs`: `boot.ts` and `main.tsx` when a return signs nobody in but
   the browser has a session: two accounts and one, the message, its buttons, and what ends it.
-- `src/dev/web-account-follow-up.test.mjs`: `boot.ts` and `main.tsx` with a cloud for each account
-  (`webAccounts.mjs`): a sign-out that fails, hangs or is reloaded, and a tab whose session becomes
-  another account's while a chat is open, text is typed, and messages are on their way, queued or
-  unconfirmed.
+- `src/dev/web-sign-out.test.mjs`: a sign-out that fails, hangs or is reloaded, and the message about
+  an unused sign-in while the session check gives no clear answer.
+- `src/dev/web-account-change.test.mjs`: a tab whose session becomes another account's, with a cloud for
+  each account (`webAccounts.mjs`): while a chat is open, text is typed, and messages are on their
+  way, queued or unconfirmed.
 - `src/dev/web-errors.test.mjs`: the sentence for every error code.
 - `src/dev/web-render.test.mjs`: loads the app through Vite in `web` mode,
   backs it with the fake Phantom and renders the sign-in screen, the cloud-only

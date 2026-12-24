@@ -1,7 +1,8 @@
+import assert from "node:assert/strict";
 import test from "node:test";
 import { Window } from "happy-dom";
 import { pkceChallenge } from "../lib/web/webAuth.ts";
-import { FAKE_KEY, fakePhantom, plan } from "./fakePhantom.ts";
+import { FAKE_KEY, FAKE_REPO, fakePhantom, plan, REVISION } from "./fakePhantom.ts";
 import { page } from "./webPage.mjs";
 
 /** One browser with several accounts and tabs, through boot.ts and main.tsx, for tests. */
@@ -79,7 +80,7 @@ function browser(emails = {}) {
       return Object.assign(open, { auth: () => boot.webAuth.account() });
     },
     async leave() {
-      await open?.server.close();
+      await open?.close();
       open = null;
     },
     /** *Sign in* in a tab: the hosted page it goes to. */
@@ -119,3 +120,29 @@ export const browserTest = (name, body, emails) => test(name, { timeout: 180_000
 export const settled = (ms = 100) => new Promise((r) => setTimeout(r, ms));
 export const inApp = (p) => p.until("the app", () => p.doc.querySelector("main"));
 export const signInPage = (p) => p.until("the sign-in page", () => p.button("Sign in to Suneiro Cloud"));
+/** Above the app: which account this browser is on, and why. */
+export const notice = (p) => [...p.doc.querySelectorAll('[role="status"]')].find((el) => el.textContent.includes("sign out first"));
+
+/** The app of account A with one chat, opened. */
+export async function openChat(b, first = "Ada's first request") {
+  const tab = b.tab();
+  b.session = "user_a";
+  let p = await b.visit(tab, APP);
+  await inApp(p);
+  const cloud = b.cloudOf("user_a");
+  const made = await cloud.fetch(`${cloud.endpoint}/v1/tasks`, {
+    method: "POST",
+    headers: { Authorization: `Bearer ${FAKE_KEY}`, "Idempotency-Key": crypto.randomUUID() },
+    body: JSON.stringify({ source: { repositoryId: FAKE_REPO.id, revision: REVISION }, agent: { family: "claude" }, prompt: first }),
+  });
+  assert.ok(made.ok);
+  p = await b.visit(tab, APP);
+  const { actions, useStore } = await p.server.ssrLoadModule("/src/lib/store.ts");
+  const { api } = await p.server.ssrLoadModule("/src/lib/api.ts");
+  const s = () => useStore.getState();
+  await p.until("the chat", () => s().workspaces.length === 1);
+  actions.selectWorkspace(s().workspaces[0].id);
+  const sessionId = s().selectedSession[s().workspaces[0].id];
+  await p.until("its history", () => s().views[sessionId]?.loaded && p.text().includes(first));
+  return { tab, p, s, actions, api, sessionId, cloud };
+}

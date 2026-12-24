@@ -7,8 +7,10 @@ import { createServer } from "vite";
 const root = fileURLToPath(new URL("../..", import.meta.url));
 const { setInterval: every, setTimeout: after } = globalThis;
 // Nothing unmounts the page here, so its timers and later tries must not keep the process.
-globalThis.setInterval = (...args) => every(...args).unref();
-globalThis.setTimeout = (...args) => (args[1] >= 1000 ? after(...args).unref() : after(...args));
+const timers = new Set();
+const noted = (timer) => (timers.add(timer), timer);
+globalThis.setInterval = (...args) => noted(every(...args).unref());
+globalThis.setTimeout = (...args) => noted(args[1] >= 1000 ? after(...args).unref() : after(...args));
 
 /** `local` and `session`: the storage of a page before, for another tab or a reload. `broken`: a script doesn't load. */
 export async function page(url, { broken = false, local, session, size = {} } = {}) {
@@ -39,6 +41,12 @@ export async function page(url, { broken = false, local, session, size = {} } = 
   const doc = win.document;
   return {
     server,
+    /** The browser leaves the page: nothing of it runs on, in the globals of the next one. */
+    async close() {
+      await server.close();
+      for (const timer of timers) clearTimeout(timer);
+      timers.clear();
+    },
     text: () => doc.body.textContent.replace(/\s+/g, " ").trim(),
     doc,
     reloads: () => reloads,
