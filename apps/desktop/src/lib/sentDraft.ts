@@ -45,7 +45,7 @@ export type SentDraft = SentRef & {
 /** All that sessionStorage gets of it. `message`: the chat's message that was not sent, or isn't confirmed (the composer's text is another matter). */
 export type StoredSentDraft = SentRef & { edited: boolean; pending?: PendingSend; message?: StoredMessage };
 
-/** Web: a message in the chat from Send until its event is there (`SessionView.outgoing`). */
+/** Cloud chats: a message in the chat from Send until its event is there (`SessionView.outgoing`). */
 export type Outgoing = {
   text: string;
   images: string[];

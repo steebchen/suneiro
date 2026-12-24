@@ -398,8 +398,8 @@ store) plus about 1,260 web-only lines (`lib/web/*`, `WebSignIn`,
   follow-ups to such a task, so the step is *Start a new task with this message*
   (a new draft with the message in the composer, nothing is sent); for a missing start commit it is
   another start. An unconfirmed start (`launch_uncertain`) is no failure: Phantom looks again by
-  itself, so the status line says that it takes longer, without a button. The desktop keeps its messages
-  (`cloud/cache.rs`).
+  itself, so the status line says that it takes longer, without a button (the same on the desktop, which
+  otherwise keeps its messages, `cloud/cache.rs`).
 - **Finished tasks**: when the last turn had completed (or the user stopped it) before the
   task's workspace ended, nothing failed (`afterFinish` in `lib/taskFailure.ts`): the chat
   stays idle and a note says that the task can't go on, with *Start a new task* (an empty
@@ -471,8 +471,8 @@ store) plus about 1,260 web-only lines (`lib/web/*`, `WebSignIn`,
   working. The time beside it counts from the message's own time in the cloud, so a reload doesn't
   reset it; a screen reader hears the text once per change, not the counter. While the connection is
   lost the line is gone and the notice above the composer says so. The sidebar's dot has the same words.
-  The desktop core forwards neither the status nor the step, so there all of a start is "Starting the
-  cloud workspace…", and a follow-up is "Sending…" until the agent runs.
+  The desktop core passes on the same `phase` (status, step, late) with `SessionState`. History that an older app saved has
+  none until the task is read again: then all of a start is "Starting the cloud workspace…", and a follow-up is "Sending…".
 - **The note of a finished task** is the last thing in the chat: when the status says that the task has
   ended, the events are read once more first, and events that still come later stand before the note.
 - **Mode**: the composer says *Plan* when the task plans, *Auto* while the agent reports a mode
