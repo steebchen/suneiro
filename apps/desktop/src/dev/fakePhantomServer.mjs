@@ -29,7 +29,7 @@
  * `POST /__full` makes Suneiro Cloud full (429 for every new task), `POST /__full?on=0` ends that.
  *
  * Chats: FAKE_LEGACY=1 is the build before server titles (100ba1e). `POST /__archive?unavailable=1`
- * makes stored histories unreadable (0 ends it), `POST /__sandbox?task=<id>` ends a task's sandbox and
+ * makes stored histories unreadable (0 ends it), `POST /__sandbox?task=<id>&keeps=1&reason=runner_stopped` ends a task's sandbox (both optional) and
  * `POST /__forget?repo=<id>` takes a repository away from the account (all of them without `repo`).
  */
 import { createServer } from "node:http";
@@ -89,7 +89,7 @@ createServer(async (req, res) => {
   if (req.method === "POST" && ["/__archive", "/__sandbox", "/__forget"].includes(control.pathname)) {
     const query = control.searchParams;
     if (control.pathname === "/__archive") phantom.archive.unavailable = query.get("unavailable") === "1";
-    else if (control.pathname === "/__sandbox") phantom.endSandbox(query.get("task"));
+    else if (control.pathname === "/__sandbox") phantom.endSandbox(query.get("task"), { keeps: query.get("keeps") === "1", ...(query.get("reason") ? { reason: query.get("reason") } : {}) });
     else phantom.repositories.splice(0, Infinity, ...phantom.repositories.filter((r) => query.has("repo") && r.id !== query.get("repo")));
     return res.writeHead(204, cors).end();
   }

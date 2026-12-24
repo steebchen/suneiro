@@ -69,6 +69,7 @@ pub(super) const ADMISSION_REJECTIONS: &[&str] = &[
     "email_verification_required",
     "plan_required",
     "plan_limit_reached",
+    "repository_refs_rate_limited",
     ACCOUNT_CHANGES_LIMITED,
 ];
 
@@ -202,6 +203,7 @@ fn admission_message(code: &str, details: Option<&Value>) -> Option<String> {
         }
         // The UI matches "(Phantom plan_required, " to show the plan paywall.
         "plan_required" => "Suneiro Cloud needs an active plan; choose one to run cloud tasks",
+        "repository_refs_rate_limited" => "Too many repository checks. Try again in a minute.",
         _ => return None,
     };
     Some(text.to_owned())

@@ -3016,6 +3016,73 @@ async fn allocation_admission_errors_are_explicit_without_retry_timeout_or_task_
 }
 
 #[tokio::test]
+async fn a_finished_task_that_keeps_its_state_after_its_end_is_not_an_error() -> Result<()> {
+    let fixture = server(|r| {
+        if r.path == "/v1/capabilities" {
+            Reply::ok(capabilities())
+        } else if r.path == "/v1/tasks?limit=100" {
+            Reply::ok(json!({"tasks":[]}))
+        } else {
+            Reply::error(409)
+        }
+    })
+    .await;
+    for reason in [
+        "execution_allocation_expired",
+        "runner_lease_expired",
+        "runner_stopped",
+    ] {
+        let (_dir, store, cloud, _, _) = setup(&fixture.endpoint);
+        cloud.connect_key("tenant-key").await?;
+        let task = uuid::Uuid::new_v4().to_string();
+        let (workspace, session) = attach(&store, &cloud, Some(&task));
+        let link = store.cloud_link(&workspace.id)?;
+        let event = |seq, kind: &str, turn: Option<String>, payload: Value| RemoteEvent {
+            schema_version: 1,
+            id: format!("{reason}-{seq}"),
+            task_id: task.clone(),
+            seq,
+            turn_id: turn,
+            ts: "2026-10-31T00:00:00Z".into(),
+            kind: kind.into(),
+            payload,
+        };
+        store.cloud_cache_page(
+            &link,
+            &[
+                event(
+                    1,
+                    "turn_completed",
+                    Some("completed-turn".into()),
+                    json!({"stopReason":"end_turn"}),
+                ),
+                event(2, "status", None, json!({"status":"idle","reason":reason})),
+                event(
+                    3,
+                    "status",
+                    None,
+                    json!({"status":"idle","reason":"sandbox_released"}),
+                ),
+            ],
+        )?;
+        let history = cloud.events(&session.id)?;
+        assert_eq!(
+            history.iter().filter(|e| e["type"] == "turnEnd").count(),
+            1,
+            "{reason}"
+        );
+        for state in history.iter().filter(|e| e["type"] == "sessionState") {
+            assert_eq!(state["state"], "idle", "{reason}");
+            assert!(state["error"].is_null(), "{reason}");
+        }
+        let cached = store.cloud_link(&workspace.id)?;
+        assert_eq!(cached.projection["task"]["status"], "idle", "{reason}");
+        cloud.detach();
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn allocation_only_expiry_preserves_completed_turn_and_cached_availability_reason(
 ) -> Result<()> {
     let fixture = server(|r| {
@@ -3205,6 +3272,11 @@ async fn admission_refusals_are_definite_and_free_the_chat() -> Result<()> {
             "plan_limit_reached",
             "A limit of your Suneiro Cloud plan is reached (Phantom plan_limit_reached, HTTP 402)",
         ),
+        (
+            429,
+            "repository_refs_rate_limited",
+            "Too many repository checks. Try again in a minute.",
+        ),
     ] {
         // Only the refusal for held sandboxes has details (Phantom principals.ts).
         let details = if text.starts_with("You hold") {
@@ -3261,5 +3333,74 @@ async fn admission_refusals_are_definite_and_free_the_chat() -> Result<()> {
             .count();
         assert_eq!(posts, 2);
     }
+    Ok(())
+}
+
+#[tokio::test]
+async fn first_message_refused_by_the_repository_check_limit_leaves_the_chat_usable() -> Result<()>
+{
+    let id = uuid::Uuid::new_v4().to_string();
+    let remote = id.clone();
+    let refused = std::sync::atomic::AtomicBool::new(false);
+    let fixture = server(move |r| {
+        if r.path == "/v1/capabilities" {
+            return Reply::ok(capabilities());
+        }
+        if r.path == "/v1/tasks?limit=100" {
+            return Reply::ok(json!({"tasks":[]}));
+        }
+        if r.method == "POST" && r.path == "/v1/tasks" {
+            if !refused.swap(true, Ordering::SeqCst) {
+                return Reply {
+                    status: 429,
+                    body: json!({"error":{"code":"repository_refs_rate_limited","message":"server text is not shown","details":{"retryAfterSeconds":60}}}),
+                    drop: false,
+                };
+            }
+            return Reply::ok(
+                json!({"task":fixture_task(&remote,"queued",0),"commandId":"command"}),
+            );
+        }
+        // Nothing was stored for the refused message, so asking for it finds nothing.
+        Reply::error(404)
+    })
+    .await;
+    let (_dir, store, cloud, _, _) = setup(&fixture.endpoint);
+    cloud.connect_key("tenant-secret").await?;
+    let (_, session) = attach(&store, &cloud, None);
+    let states = || -> Result<Vec<String>> {
+        let conn = store.conn.lock();
+        let mut stmt = conn.prepare("SELECT state FROM cloud_commands ORDER BY rowid")?;
+        let rows = stmt.query_map([], |r| r.get(0))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    };
+
+    let error = cloud
+        .prompt(&session.id, "first".into(), vec![])
+        .await
+        .unwrap_err()
+        .to_string();
+    assert_eq!(states()?, ["rejected"], "{error}");
+    assert!(!cloud.is_running(&session.id));
+    assert_eq!(
+        error,
+        "Too many repository checks. Try again in a minute. (Phantom repository_refs_rate_limited, HTTP 429); the command was not accepted."
+    );
+
+    cloud.prompt(&session.id, "second".into(), vec![]).await?;
+    assert_eq!(states()?, ["rejected", "accepted"]);
+    assert_eq!(
+        store.cloud_link("workspace")?.task_id.as_deref(),
+        Some(id.as_str())
+    );
+    let prompts: Vec<_> = fixture
+        .requests
+        .lock()
+        .iter()
+        .filter(|r| r.method == "POST" && r.path == "/v1/tasks")
+        .map(|r| r.body["prompt"].clone())
+        .collect();
+    assert_eq!(prompts, ["first", "second"], "nothing is sent again");
+    cloud.detach();
     Ok(())
 }
