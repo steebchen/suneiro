@@ -3,6 +3,7 @@ import { checkEnvelope, EventLog, eventTime, normalizeEvent, snapshotEvents, typ
 import { fromRoot, ROOT_ID } from "../root";
 import { UnsupportedCommand, type Transport } from "../transport";
 import { byActivity, isSafeCloudBrowserUrl, NO_REPOSITORY, NOT_RESTORABLE, TASKS_CLOSED, tasksClosed } from "../cloud";
+import { cloudPause } from "../cloudPause";
 import { forgetSent, moveUnsent } from "../forgetChat";
 import { checkWorkspaceRequest, filePatch, FORK_PR_REFUSED, reviewFiles, safeRelativePath, stripInvisible, validBranch, validContentHash, validPrUrl, validSha, validUuid, checkConsentUrl, consentPermissions, trustedBrokerOrigin } from "./cloudOps";
 import { canPlan } from "./agentMode";
@@ -52,6 +53,10 @@ type Link = {
   history: CoreEvent[];
   snapshot: TaskSnapshot | null;
   stream: AbortController | null;
+  /** The `stream` that waits before it asks again. */
+  waiting?: AbortController | null;
+  /** How often in a row the stream was refused even with a new token; a stream that delivers resets it. */
+  refusals?: number;
   sync: Promise<void> | null;
   /** A prompt whose acknowledgement was lost: never resent by itself. `settle` asks the cloud for it; sent again by the user, it keeps its key. */
   uncertain: Unanswered | null;
@@ -170,6 +175,9 @@ export const WEB_SETTINGS: Settings = {
   maxTabDepth: 4,
   chatTabLayout: "horizontal",
 };
+
+const streamFailed = (status: number) => new PhantomError(status, "http_error", `Event stream failed (HTTP ${status})`);
+const isRefused = (e: unknown) => e instanceof PhantomError && e.status === 401;
 
 const matches = async (bytes: Uint8Array<ArrayBuffer>, sha256: unknown) =>
   !crypto.subtle || [...new Uint8Array(await crypto.subtle.digest("SHA-256", bytes))].map((b) => b.toString(16).padStart(2, "0")).join("") === sha256;
@@ -1205,28 +1213,49 @@ export class PhantomWebTransport implements Transport {
     if (!link.root && link.workspace.status === ARCHIVED) this.announceRestorable(link);
   }
 
-  /** Live events over SSE (`Accept: text/event-stream`), reopened from the cursor until aborted. */
+  /**
+   * Live events over SSE (`Accept: text/event-stream`), reopened from the cursor until aborted.
+   * Refused (401), it asks once more at once with a new token, then after a growing pause.
+   * Called while it waits, it asks at once.
+   */
   private startStream(link: Link) {
-    if (link.stream || link.workspace.status === ARCHIVED || this.removed.has(link.session.id)) return;
+    if ((link.stream && link.waiting !== link.stream) || link.workspace.status === ARCHIVED || this.removed.has(link.session.id)) return;
+    link.stream?.abort();
     const controller = new AbortController();
     link.stream = controller;
     void (async () => {
       let failures = 0;
+      let renewed = false;
+      let paused = false;
       while (!controller.signal.aborted) {
         try {
+          if (paused) {
+            paused = false;
+            const error = await this.syncOnce(link).then(() => null, (e) => e);
+            if (link.purged) controller.abort();
+            if (controller.signal.aborted) break;
+            // The read has just tried a new token.
+            if (isRefused(error)) throw streamFailed(401);
+          }
           const response = await this.fetch(`${this.endpoint}${linkPath(link)}/events?after=${this.ensureLog(link).cursor}`, {
             headers: { Authorization: `Bearer ${await this.options.auth.token()}`, Accept: "text/event-stream" },
             credentials: "omit",
             signal: controller.signal,
           });
-          if (response.status === 401 && (await this.options.auth.unauthorized())) continue;
-          if (!response.ok || !response.body) throw new Error(`Event stream failed (HTTP ${response.status})`);
+          if (response.status === 401 && !renewed && (await this.options.auth.unauthorized())) {
+            renewed = true;
+            continue;
+          }
+          if (!response.ok || !response.body) throw streamFailed(response.status);
           failures = 0;
+          renewed = false;
           let changed = false;
           for await (const event of readSse(response.body)) {
             const fresh = this.ensureLog(link).append([event]);
             this.publish(link, fresh);
-            changed ||= fresh.length > 0;
+            if (!fresh.length) continue;
+            changed = true;
+            link.refusals = 0;
             // The time can be up with the turn, and then only the task says so.
             if (fresh.some((e) => e.type === "turnEnd")) await this.syncOnce(link);
             // The agent refused a change of its controls: the task says what still holds, for example whether it plans.
@@ -1240,13 +1269,17 @@ export class PhantomWebTransport implements Transport {
           if (changed && !controller.signal.aborted) await this.syncOnce(link);
         } catch (error) {
           if (controller.signal.aborted) break;
-          failures++;
+          renewed = false;
+          paused = true;
           this.emit({ type: "cloudConnection", sessionId: link.session.id, connected: false, error: String(error instanceof Error ? error.message : error), taskId: link.taskId! });
-          try {
-            await sleep(Math.min(30_000, (this.options.reconnectMs ?? 1000) * 2 ** Math.min(failures, 5)), controller.signal);
-            await this.syncOnce(link);
-            if (link.purged) controller.abort();
-          } catch {}
+          let pause: number;
+          if (isRefused(error)) {
+            pause = cloudPause(link.refusals ?? 0);
+            link.refusals = (link.refusals ?? 0) + 1;
+          } else pause = Math.min(30_000, (this.options.reconnectMs ?? 1000) * 2 ** Math.min(++failures, 5));
+          link.waiting = controller;
+          await sleep(pause, controller.signal).catch(() => {});
+          if (link.waiting === controller) link.waiting = null;
           continue;
         }
         await sleep(this.options.reconnectMs ?? 250, controller.signal).catch(() => {});
