@@ -10,6 +10,7 @@
  * task takes no more messages (`ended`).
  */
 import type { CoreEvent, Usage } from "./api";
+import { phaseOf } from "./cloudStatus";
 import type { Retention } from "./retention";
 import { afterFinish, allocationMessage, endedWell, eventCause, hasEnded, hasExpired, settledStatus, snapshotFailure, type TaskFailure, withTimeLimit } from "./taskFailure";
 export { allocationMessage, SOURCE_REVISION_UNAVAILABLE } from "./taskFailure";
@@ -123,6 +124,7 @@ export function normalizeEvent(session: string, event: RemoteEvent, ts: number, 
         state: cloudState(status),
         error: failure?.message ?? null,
         ...failed,
+        phase: phaseOf(p),
       };
       break;
     }
@@ -160,6 +162,11 @@ export function normalizeEvent(session: string, event: RemoteEvent, ts: number, 
           : { type: "cloudIgnored", sessionId: session };
       break;
     case "error":
+      if (p.code === "launch_uncertain") {
+        // Not a failure: the task may be starting, and the cloud looks again by itself.
+        value = { type: "sessionState", sessionId: session, state: "connecting", error: null, phase: { status: "provisioning", late: true } };
+        break;
+      }
       // EventLog refines this with the projected task and the cause named earlier.
       value = { type: "sessionState", sessionId: session, state: "error", error: failure!.message, failure };
       break;
@@ -203,6 +210,7 @@ export function projectEvent(snapshot: TaskSnapshot, event: RemoteEvent): TaskSn
   switch (event.type) {
     case "status":
       task.status = p.status;
+      task.step = p.step;
       allocation();
       break;
     case "interrupted":
@@ -255,9 +263,9 @@ export function projectEvent(snapshot: TaskSnapshot, event: RemoteEvent): TaskSn
  * Events derived from a task snapshot (state, capabilities, config, mode and
  * open questions), as the core emits after every sync. `previous` resolves
  * questions that are no longer pending; `known` is the cause the task's events named and
- * `retention` how long the cloud keeps chats; `timeLimit` how long the task could run, if the cloud says so.
+ * `retention` how long the cloud keeps chats; `timeLimit` how long the task could run, if the cloud says so; `late`: its start is being checked.
  */
-export function snapshotEvents(session: string, snapshot: TaskSnapshot, previous: TaskSnapshot | null, features: Record<string, unknown>, known: TaskFailure | null = null, retention?: Retention, timeLimit?: string): CoreEvent[] {
+export function snapshotEvents(session: string, snapshot: TaskSnapshot, previous: TaskSnapshot | null, features: Record<string, unknown>, known: TaskFailure | null = null, retention?: Retention, timeLimit?: string, late = false): CoreEvent[] {
   const task = snapshot.task ?? {};
   const status = str(task.status) ?? "interrupted";
   const cause = snapshotFailure({ ...task, status }, known, retention);
@@ -270,6 +278,7 @@ export function snapshotEvents(session: string, snapshot: TaskSnapshot, previous
       state: cloudState(settledStatus(task, known)),
       error: finished ? null : (failure?.message ?? null),
       ended: hasEnded(task, known),
+      phase: { ...phaseOf(task), ...(late && status === "provisioning" ? { late } : {}) },
       ...(failure ? { failure } : {}),
     },
     {
@@ -314,6 +323,8 @@ export class EventLog {
   /** Why the latest turn ended the task: a cause the cloud named wins over a later plain "interrupted". */
   failure: TaskFailure | null = null;
   private causeNamed = false;
+  /** The cloud couldn't confirm the start yet (`launch_uncertain`), and has said nothing newer. */
+  late = false;
   /** The last turn ended well, and no other began. */
   private finished = false;
   private raw = new Map<number, string>();
@@ -351,6 +362,11 @@ export class EventLog {
       this.causeNamed = false;
       this.finished = false;
     } else if (event.turnId && ["turn_completed", "turn_failed", "cancelled", "interrupted"].includes(event.type)) this.finished = endedWell(event.type.replace("turn_", ""));
+    if (event.type === "error" && event.payload?.code === "launch_uncertain") {
+      this.late = true;
+      return;
+    }
+    if (event.type !== "error") this.late = false;
     // The task's own reason, read apart from its events, is only about its end.
     const reason = this.snapshot.task?.availabilityReason ?? (event.payload?.reason === "sandbox_released" ? this.context()?.availabilityReason : undefined);
     const cause = eventCause(event, reason, this.context()?.retention);

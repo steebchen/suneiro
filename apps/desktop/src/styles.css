@@ -216,6 +216,9 @@ button {
   50% { opacity: 0.35; }
 }
 .pulse { animation: pulse-dot 1.4s ease-in-out infinite; }
+@media (prefers-reduced-motion: reduce) {
+  .pulse { animation: none; }
+}
 
 .xterm { height: 100%; }
 .xterm,

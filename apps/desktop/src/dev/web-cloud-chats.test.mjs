@@ -410,7 +410,8 @@ test("the repository is lost while the chat is open: the refusal says why, and t
     p.repositories.length = 0;
     await act(() => actions.send(app.sessionOf(id), "One more thing"));
     await until("told", () => /no longer has access/.test(main()));
-    assert.match(main(), /Not sent:One more thing/);
+    assert.match(main(), /One more thing ?Not sent\. Your account no longer has access to this repository\./);
+    assert.ok(!app.button("Try again", $("main")) && !app.button("Edit", $("main")), "it can only be read");
     assert.equal(app.messages().length, 2);
     assert.deepEqual(app.titles(), ["Start"]);
     assert.match(text($("aside")), /octo\/hello/, "the name it had is still known in this tab");

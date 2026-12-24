@@ -175,6 +175,18 @@ export function planLimitReason(error: unknown): string {
   return /[.!?]$/.test(text) ? text : `${text}.`;
 }
 
+/** The web app's words for a limit of the plan, the same as the core's (`plan_limit_message`). */
+function planLimitText({ limit, used, allowed, resetsAt }: Record<string, unknown>): string {
+  if (limit === "monthlySandboxMinutes") {
+    const of = !count(allowed) ? "" : count(used) ? ` (${used} of ${allowed} minutes)` : ` (${allowed} minutes)`;
+    const at = typeof resetsAt === "string" && /^\d{4}-\d\d-\d\dT\d\d:\d\d(:\d\d(\.\d+)?)?Z$/.test(resetsAt) && !Number.isNaN(Date.parse(resetsAt)) ? `; they reset at ${resetsAt.slice(0, 16).replace("T", " ")} UTC` : "";
+    return `Sandbox minutes of your plan used up for this billing period${of}${at}`;
+  }
+  if (limit !== "maxConcurrentTasks") return "A limit of your Suneiro Cloud plan is reached";
+  if (allowed === 1) return "Your plan runs 1 cloud task at a time; wait for it to finish";
+  return count(allowed) && allowed > 0 ? `Your plan runs ${allowed} cloud tasks at a time; wait for one to finish` : "Your plan's concurrent cloud task limit is reached; wait for a task to finish";
+}
+
 /**
  * The web app's words for Phantom's account limits, the same as the core's (`turn_limit_message`,
  * `concurrency_message` and `account_changes_message` in crates/core/src/cloud/http.rs). Null for other refusals.
@@ -184,6 +196,7 @@ export function accountLimitText(code: string, details: Record<string, unknown>)
   const allowed = Number.isSafeInteger(details.allowed) && (details.allowed as number) > 1 ? (details.allowed as number) : null;
   if (code === "daily_limit" || (code === "plan_limit_reached" && details.limit === "dailyTurns"))
     return `You've used all ${allowed ?? "your"} cloud turns of the last 24 hours. Each turn comes back 24 hours after you used it. No plan has more turns`;
+  if (code === "plan_limit_reached") return planLimitText(details);
   if (code !== "concurrency_limit") return null;
   if (details.limit !== "sandboxes") return "You already run as many cloud tasks as you can at once. Wait for one to finish, or stop one";
   return `You hold the most cloud tasks you can${allowed ? ` (${allowed})` : ""}, running and finished together. A finished task counts until its time is over, up to 30 minutes after you created it. Continue in one of them, or try again later`;

@@ -32,7 +32,7 @@ test("every Phantom event type maps to the core event the desktop emits", () => 
     images: [`phantom-attachment://${session}/0b6e4a52-3f7c-4f0e-9a51-6c2f1d8e9b10`],
     cloudSeq: 1,
   });
-  assert.deepEqual(bySeq[2], { type: "sessionState", sessionId: session, state: "connecting", error: null, cloudSeq: 2 });
+  assert.deepEqual(bySeq[2], { type: "sessionState", sessionId: session, state: "connecting", error: null, phase: { status: "provisioning" }, cloudSeq: 2 }, "the web adds which part of the start it is");
   assert.equal(bySeq[3].type, "cloudIgnored", "session events only update the projection");
   assert.equal(bySeq[4].type, "sessionConfig");
   assert.equal(bySeq[4].configOptions[0].id, "model");
@@ -174,7 +174,8 @@ test("an idle or stopped task says by its reason that it takes no more messages"
 test("snapshot events match emit_snapshot: state, negotiated capabilities, mode and open requests", () => {
   const features = { imageUploads: true, steering: true };
   const out = snapshotEvents(session, fixture.snapshot, { pendingRequests: [{ id: "q-old", kind: "question" }] }, features);
-  const { failure, ...state } = out[0];
+  const { failure, phase, ...state } = out[0];
+  assert.deepEqual(phase, { status: "interrupted" });
   assert.deepEqual(state, { type: "sessionState", sessionId: session, state: "error", error: EXPIRED, ended: true });
   assert.deepEqual([failure.taskId, failure.code, failure.next], [fixture.taskId, "execution_allocation_expired", "new-task"]);
   assert.deepEqual(out[1].capabilities, { images: true, steering: true, resume: false, load: false });

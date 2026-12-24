@@ -49,8 +49,8 @@ browser shows the same.
 
 | In the browser | Kept where | What it is |
 | --- | --- | --- |
-| `suneiro.web.drafts`, `suneiro.web.leave`, `suneiro.web.consentReturn` | sessionStorage, over a reload and while the user is on GitHub or a hosted page, at most an hour and for the same account | Text and start point of what was **not sent** yet, in every chat; of a sent message that is back in the composer only its task and event ID, and a message sent **without a clear answer** only until the cloud is known to have it (below) |
-| Attached images, queued follow-ups (`lib/store.ts`) | memory | **Not sent** yet; a reload loses them, except a queued message without a clear answer, whose text is kept as above. Dropped on sign-out |
+| `suneiro.web.drafts`, `suneiro.web.leave`, `suneiro.web.consentReturn` | sessionStorage, over a reload and while the user is on GitHub or a hosted page, at most an hour and for the same account | Text and start point of what was **not sent** yet, in every chat; of a sent message that is back in the composer only its task and event ID, and a message that was refused or got **no clear answer** only until the cloud is known to have it (below) |
+| Attached images, queued follow-ups (`lib/store.ts`) | memory | **Not sent** yet; a reload loses them, except the text of the one message that was refused or got no clear answer, which is kept as above. Dropped on sign-out |
 | Unread marks, open chat, selected tab | memory | View |
 | Theme, panel widths, collapsed groups and chats (by id), dismissed desktop hint, last task location | localStorage | View |
 | Sign-in: PKCE verifier and state | sessionStorage, and for other tabs localStorage (24 h, at most 10; below) | No chat |
@@ -99,19 +99,30 @@ browser shows the same.
   afterwards the message is read again. Changes to it are lost, and a message that is gone leaves the composer empty; a line
   above the composer says so. What the user wrote is kept until it is sent, also over an ordinary
   reload (`pagehide` in `lib/web/billing.ts`) and in chats that aren't open; attached images are not.
-- **A message sent without a clear answer** (the connection broke, so Suneiro Cloud may have it) goes
-  back into the composer with a line that says so, and its text is kept like a draft's: it may be the
-  only copy. `settle` (`phantomTransport.ts`) asks for its Idempotency-Key
+- **A sent message** is in the chat from the click on Send (`outgoing` in `lib/store.ts`), in a new
+  task, a follow-up and in Root. The app chooses its Idempotency-Key and keeps it for every further
+  try. Its event takes its place, matched by that key (its turn's `commandId`), never by its words.
+  - **Refused** (a definite 4xx, or a 503 before anything was started): "Not sent", the reason and one
+    action (`lib/web/sendProblem.ts` has the table; a raw code or server text is never shown). *Try again*
+    sends it under the same key, because Phantom stores nothing under a refused one.
+  - **No clear answer**: the app says that it is asking the cloud for the key. *Try again* asks first,
+    and sends only what the cloud doesn't have, under the same key.
+  - *Edit* moves text and images back to the text box; it is a new message then. The text is never in
+    both places. What was sent later waits behind such a message until the user has settled it.
+  - After a reload it is still there (`message` in `lib/sentDraft.ts`, the same sessionStorage entries as
+    drafts). Its images are lost, and the chat says so. Signing out removes it.
+- **A message without a clear answer** (the connection broke, so Suneiro Cloud may have it) keeps its
+  text like a draft's, in the chat or, after *Edit*, in the composer: it may be the only copy. `settle` (`phantomTransport.ts`) asks for its Idempotency-Key
   (`GET /v1/operations/{key}`), never for the same words: right after the failure, when the chat's
   stream shows a message, on every refresh or reconnect, and before anything else is sent there. Once
   the cloud has it, the text leaves the composer, the queue and sessionStorage; only what the user
   changed or added stays. If the task a first message started is in the list already, that goes to
-  the task's composer (`moveUnsent`), and the task's chat opens if the draft was the open one. After a reload the cloud is asked first, and the message is a draft again
-  only if it isn't there; a queued one comes back in the composer. Sent again unchanged by the user it
+  the task's composer (`moveUnsent`), and the task's chat opens if the draft was the open one. After a reload the cloud is asked first, and the message is called not sent
+  only if it isn't there. Sent again unchanged by the user it
   goes out under the same key, also after a reload, so the cloud has it once even if the first request
   arrives later. A 409 `idempotency_conflict` means that it did (uploaded images get new IDs) and is
   looked up like a lost answer. A changed message is not sent while the first one is open. Signing out
-  drops all of it, and a send that fails after that puts nothing back. A refused message (a definite 4xx) is an ordinary draft right away.
+  drops all of it, and a send that fails after that puts nothing back.
 
 ### Same as the desktop's cloud features
 
@@ -308,8 +319,9 @@ store) plus about 1,260 web-only lines (`lib/web/*`, `WebSignIn`,
   quoted with absolute paths, local addresses, hosts with ports and key-like
   strings hidden (`lib/redact.ts`); everything else says that the cloud gave no reason. Phantom refuses
   follow-ups to such a task, so the step is *Start a new task with this message*
-  (a new draft with the message in the composer, nothing is sent), and *Check
-  status* only while the start is unconfirmed. The desktop keeps its messages
+  (a new draft with the message in the composer, nothing is sent); for a missing start commit it is
+  another start. An unconfirmed start (`launch_uncertain`) is no failure: Phantom looks again by
+  itself, so the status line says that it takes longer, without a button. The desktop keeps its messages
   (`cloud/cache.rs`).
 - **Finished tasks**: when the last turn had completed (or the user stopped it) before the
   task's workspace ended, nothing failed (`afterFinish` in `lib/taskFailure.ts`): the chat
@@ -325,21 +337,29 @@ store) plus about 1,260 web-only lines (`lib/web/*`, `WebSignIn`,
 - **Ended tasks** take no message: Send is off as soon as the task's state, the reason it names
   (`availabilityReason`) or its events say that it can't go on (`hasEnded` in
   `lib/taskFailure.ts`); `idle` alone doesn't mean that it can. The text and the queue stay. A
-  message that is refused because the task ended meanwhile comes back, and the chat says so. A
+  message that is refused because the task ended meanwhile stays in the chat, with *Start a new task*. A
   failed turn keeps its own reason, whatever happens to its workspace later. Without a plan the
   chat offers no new task, and says that starting one needs a plan.
 - **Commands** (also in the desktop's Cloud chats, never in local ones): a permission question
   shows the agent's question and then the command once (`lib/permission.ts`). Codex's
   "Proposed Amendment" and "Available Decisions" are left out only when they are exactly the
-  command shown and decisions the app knows. An amendment that covers more is shown as "Rule for commands that
-  start with this". A command that is cut on screen says so, and its characters are drawn in the order they run. A step shows its
+  command shown and decisions the app knows. "Rule for commands that start with this" shows only the
+  request's own field (`rawInput.proposed_execpolicy_amendment`), never a text, because the agent writes the question. A command that is cut on screen says so, and its characters are drawn in the order they run. A step shows its
   recorded output (`lib/commandResult.ts`: `rawOutput.formatted_output` when there is no
   `content`), and raw data, named so, only without one. A command that ran and ended by itself with another exit code than 0
   is not marked as failed. "The start of this output may be missing." appears when `source` is
   `unified_exec_startup` and it ran for 100 ms or longer: Codex can miss what a command prints first.
-- **The first minute** (also in the desktop's Cloud chats): a sent message is shown until its
-  event arrives (`outgoing` in `lib/store.ts`), and while the task has no sign of the agent yet the chat says that the cloud
-  workspace is starting.
+- **Status** (`lib/cloudStatus.ts`; also in the desktop's Cloud chats): one line below the last message
+  says what is happening until the answer, from what Phantom reports and never from a timer: sending,
+  waiting to start, the start with its `step` (`sandbox`, `repository`, `agent`; without one, or with one
+  the app doesn't know, "Starting the cloud workspace…"), the agent is ready, waiting for the model,
+  working. The time beside it counts from the message's own time in the cloud, so a reload doesn't
+  reset it; a screen reader hears the text once per change, not the counter. While the connection is
+  lost the line is gone and the notice above the composer says so. The sidebar's dot has the same words.
+  The desktop core forwards neither the status nor the step, so there all of a start is "Starting the
+  cloud workspace…", and a follow-up is "Sending…" until the agent runs.
+- **The note of a finished task** is the last thing in the chat: when the status says that the task has
+  ended, the events are read once more first, and events that still come later stand before the note.
 - **Mode**: the composer says *Plan* when the task plans, *Auto* while the agent reports a mode
   that never asks, and *May ask* while it reports one in which it may (`lib/web/agentMode.ts`).
   Without a reported mode, before the task exists, or in a mode the app doesn't know, it says
@@ -469,11 +489,11 @@ sidebar, Settings → Cloud and the command palette. State and wording live in
 - **Without an active plan** nothing is started: `PlanGate` above a new task's
   composer, in the private-repository dialog and on the empty start screen says so
   and leads to Billing; the send button is off, in a new draft and in a chat that already ran, and a refusal
-  (402 `plan_required`) puts the message back. What happens to existing chats is
+  (402 `plan_required`) leaves the message in the chat with *See plans*. What happens to existing chats is
   said only as `lib/retention.ts` knows it. Phantom refuses new messages to existing tasks as well, so their composer
   says that.
-- **Suneiro Cloud full** (429 `project_budget_exhausted`, web and desktop): the message goes
-  back to the composer with its images, and the app says that Suneiro Cloud is full right now
+- **Suneiro Cloud full** (429 `project_budget_exhausted`, web and desktop): the message stays in the
+  chat with its images (on the desktop it goes back to the composer), and the app says that Suneiro Cloud is full right now
   and to try again later. No paywall, since no plan helps, and nothing is resent
   by itself. Phantom sends the same code when the requests of all customers for the day are
   used up; the app can't tell the two apart, so it names no time.
@@ -588,6 +608,9 @@ Each deploy is a fast-forward of the Ploy repository's `main` from the new
   several at a time, tabs at the same moment, broken storage, foreign links and sign-out.
 - `src/dev/web-signin-notice.test.mjs`: `boot.ts` and `main.tsx` when a return signs nobody in but
   the browser has a session: two accounts and one, the message, its buttons, and what ends it.
+- `src/dev/web-send-status.test.mjs`: a sent message from the click to the answer: at once, refused,
+  without a clear answer, over reloads, every status and error, and the note of a finished task.
+- `src/dev/local-send.test.mjs`: the desktop's local chats, which none of this may change, and its Cloud chats.
 - `src/dev/web-errors.test.mjs`: the sentence for every error code.
 - `src/dev/web-render.test.mjs`: loads the app through Vite in `web` mode,
   backs it with the fake Phantom and renders the sign-in screen, the cloud-only
@@ -606,5 +629,7 @@ curl -X POST 127.0.0.1:8787/__approve                                  # approve
 curl -X POST '127.0.0.1:8787/__plan?status=active'                     # what a payment's webhook would do; also past_due, canceled, cancel=1, billing=0
 curl -X POST '127.0.0.1:8787/__archive?unavailable=1'                  # histories can't be read; also /__sandbox?task=<id> (keeps=1: it keeps its state; reason=runner_stopped) and /__forget (repositories)
 # FAKE_LEGACY=1 (before the first command) is the Phantom without server titles
+# a message starting with "fail:waits" stays queued; then:
+curl -X POST '127.0.0.1:8787/__status?status=provisioning&step=sandbox' # repository, agent; status=ready, running; /__say?text=Hello
 # a message starting with "fail:turn-fails" (or another launch of fakePhantom.ts) makes the task fail that way
 ```

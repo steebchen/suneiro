@@ -17,7 +17,9 @@ import { ROOT_ID } from "./root";
 import { errorText, isUnanswered, startProblem } from "./web/errorText";
 import { forgetCaches, onMoved, onSent } from "./forgetChat";
 import { cloudPause } from "./cloudPause";
-import { afterEdit, inComposer, NEW_TASK, withoutSent, type SentDraft, type SentRef, type StoredSentDraft } from "./sentDraft";
+import { afterEdit, inComposer, NEW_TASK, withoutSent, type Outgoing, type SentDraft, type SentRef, type StoredMessage, type StoredSentDraft } from "./sentDraft";
+import { chatStatus, lastTurn, type Phase, shortStatus } from "./cloudStatus";
+import { CANT_SAY, NOT_THERE, NOT_THERE_YET, sendProblem } from "./web/sendProblem";
 
 let cloudCatalogGeneration = 0;
 /** Failed catalog reads in a row, and the automatic read waiting for its pause to end. */
@@ -28,6 +30,9 @@ export function isCloudSession(sessionId: string) {
   const s = useStore.getState();
   return isCloudWorkspace(s.workspaces.find((w) => s.sessions[w.id]?.some((session) => session.id === sessionId)));
 }
+
+/** The chats that say between Send and the answer what is happening: those of the cloud, and on the web Root's, too. */
+export const isLive = (sessionId: string) => isCloudSession(sessionId) || (IS_WEB && sessionId === ROOT_ID);
 
 /** Web: how often the user signed out. A send that began before must put nothing back. */
 let erased = 0;
@@ -89,6 +94,8 @@ export type SessionView = {
   transcript: Transcript;
   state: "disconnected" | "connecting" | "idle" | "running" | "error";
   error: string | null;
+  /** web: what the cloud last said about the task (lib/cloudStatus.ts) */
+  phase: Phase | null;
   /** web: the cloud task takes no more messages; the way on is a new task */
   ended: boolean;
   /** turns that ended while the app was looking */
@@ -106,8 +113,8 @@ export type SessionView = {
   loaded: boolean;
   /** web: why the history isn't there: the cloud can't read it right now (tried again by itself), or reading it failed */
   historyError: "unavailable" | "failed" | null;
-  /** Cloud: the message that was just sent, shown until its event is here */
-  outgoing: { text: string; images: string[]; /** items in the chat before it */ after: number; /** the cloud took it */ accepted?: boolean } | null;
+  /** Cloud: the message that was just sent, shown until its event is here. On the web it stays when it wasn't sent. */
+  outgoing: Outgoing | null;
   /** finished a turn while not being looked at */
   unread: boolean;
   /** plan mode (agent asks before acting); otherwise everything is auto-accepted */
@@ -124,6 +131,7 @@ const newView = (loaded: boolean): SessionView => ({
   transcript: emptyTranscript(),
   state: "disconnected",
   error: null,
+  phase: null,
   ended: false,
   turnEnds: 0,
   config: [],
@@ -161,6 +169,8 @@ type State = {
   newTaskRepo: string | null;
   /** Web: a failed task's message, put into the composer of the next task the user starts (never sent). */
   newTaskDraft: string | null;
+  /** Web: the chat whose message, which was not sent, that is. It leaves the chat once the new task exists. */
+  newTaskFrom: string | null;
   delegationRevision: Record<string, number>;
   agents: AgentDef[];
   repos: Repo[];
@@ -219,6 +229,7 @@ export const useStore = create<State>(() => ({
   cloudRepositoryPolicy: { ...noRepositoryPolicy },
   newTaskRepo: null,
   newTaskDraft: null,
+  newTaskFrom: null,
   delegationRevision: {},
   agents: [],
   repos: [],
@@ -291,7 +302,7 @@ function reportUnsent(e: unknown) {
 
 /** Web: what waits in a chat and never went out. A message that may have arrived isn't part of it. */
 export const unsentText = (s: Pick<State, "views" | "drafts" | "sentDrafts">, sessionId: string): string =>
-  [...(s.views[sessionId]?.queued ?? []).filter((q) => !q.returned && !q.sent && !q.operation).map((q) => q.text), s.sentDrafts[sessionId] ? "" : (s.drafts[sessionId] ?? "")].filter((text) => text.trim()).join("\n\n");
+  [s.views[sessionId]?.outgoing?.state === "refused" ? s.views[sessionId].outgoing!.text : "", ...(s.views[sessionId]?.queued ?? []).filter((q) => !q.returned && !q.sent && !q.operation).map((q) => q.text), s.sentDrafts[sessionId] ? "" : (s.drafts[sessionId] ?? "")].filter((text) => text.trim()).join("\n\n");
 
 /** Web: the app has nothing to show, of no account. What was sent to a hosted page and back stays for the next try. */
 async function startFailed(e: unknown) {
@@ -362,6 +373,15 @@ function handleEvents(events: CoreEvent[]) {
       if (!view) continue;
       try { views[e.sessionId] = { ...view, ...foldRecoveryMetadata(view, parseRecoveryMetadata(e.state)) }; }
       catch { views[e.sessionId] = { ...view, cloudRecoveryHold: true, cloudRecoveryPending: "unconfirmed" }; }
+      viewsChanged = true;
+      continue;
+    }
+    if (e.type === "messageLookup") {
+      const view = views[e.sessionId];
+      if (view?.outgoing?.operation !== e.operation) continue;
+      // The cloud doesn't have it: what arrived since is another message.
+      const seen = Math.max(view.outgoing.seen, cloudHighwater.get(e.sessionId) ?? 0);
+      views[e.sessionId] = { ...view, outgoing: { ...view.outgoing, ...(e.state === "checking" ? { state: e.state } : { seen }) } };
       viewsChanged = true;
       continue;
     }
@@ -478,7 +498,7 @@ function handleEvents(events: CoreEvent[]) {
       const id = e.workspaceId;
       const chats = new Set([...e.sessionIds, ...(sessions[id] ?? []).map((x) => x.id)]);
       const cur = get();
-      const images = [...chats].flatMap((c) => [...(cur.attachments[c] ?? []), ...(views[c]?.queued ?? []).flatMap((q) => q.images)]);
+      const images = [...chats].flatMap((c) => [...(cur.attachments[c] ?? []), ...(views[c]?.queued ?? []).flatMap((q) => q.images), ...(views[c]?.outgoing?.images ?? [])]);
       // Chats started from it stay, now without a parent.
       sessions = Object.fromEntries(
         Object.entries(sessions).flatMap(([ws, l]) => (ws === id ? [] : [[ws, l.some((x) => chats.has(x.parentSessionId ?? "")) ? l.map((x) => (chats.has(x.parentSessionId ?? "") ? { ...x, parentSessionId: null } : x)) : l]])),
@@ -530,6 +550,7 @@ function handleEvents(events: CoreEvent[]) {
         case "sessionState":
           v.state = e.state as SessionView["state"];
           v.error = e.error;
+          v.phase = e.phase ?? null;
           if (e.ended !== undefined) v.ended = e.ended;
           if (e.error) usePlanStore.getState().noteError(e.error);
           break;
@@ -575,8 +596,9 @@ function handleEvents(events: CoreEvent[]) {
     v.transcript = applyEvents(v.transcript, list);
     const finished = list.find((e) => e.type === "turnEnd");
     if (finished) v.turnEnds++;
-    // Any other message may be one from before; an answer or an end means that this one has arrived.
-    if (v.outgoing && list.some((e) => (e.type === "userMessage" && (e.text === v.outgoing!.text || v.outgoing!.accepted)) || (v.outgoing!.accepted && (e.type === "sessionUpdate" || e.type === "turnEnd" || (e.type === "sessionState" && (e.state === "error" || e.ended)))))) v.outgoing = null;
+    if (v.outgoing && (IS_WEB ? arrived(v) : list.some((e) => e.type === "userMessage" && (e.text === v.outgoing!.text || v.outgoing!.state === "accepted")))) v.outgoing = null;
+    // The desktop core doesn't say which event is this message; an answer or an end means that it was there.
+    if (!IS_WEB && v.outgoing?.state === "accepted" && list.some((e) => e.type === "sessionUpdate" || e.type === "turnEnd" || (e.type === "sessionState" && e.state === "error"))) v.outgoing = null;
     // The plan can end with the turn, or be why the task did.
     if (IS_WEB && v.loaded && (finished || (v.ended && !views[sessionId]?.ended)) && isCloudSession(sessionId)) planReadSoon();
     const asks = list.find((e) => e.type === "question" || e.type === "permissionRequest");
@@ -585,8 +607,8 @@ function handleEvents(events: CoreEvent[]) {
       attention.push({ sessionId, kind: asks ? "input" : "done", notificationId: finished?.type === "turnEnd" ? `turn:${sessionId}:${finished.ts}` : "" });
     }
     // Send the next queued follow-up once a turn ends normally.
-    if (finished && finished.type === "turnEnd" && finished.stopReason === "end_turn" && v.queued.length && !v.queueHeld && v.cloudConnection?.connected !== false && !recoveryPausesQueue(v)) {
-      if (isCloudSession(sessionId)) {
+    if (finished && finished.type === "turnEnd" && finished.stopReason === "end_turn" && v.queued.length && !v.queueHeld && !unsettled(v) && v.cloudConnection?.connected !== false && !recoveryPausesQueue(v)) {
+      if (isLive(sessionId)) {
         setTimeout(() => void actions.sendCloudQueued(sessionId), 0);
       } else {
         const [next, ...rest] = v.queued;
@@ -686,8 +708,9 @@ export const actions = {
    * Web, back from GitHub or a hosted page: reads the sent message that was in a composer again, for which only its place was kept.
    * One whose send had no clear answer (`held`: the composer's text) comes back only if the cloud isn't known to have it.
    */
-  async bringBackSent(key: string, { taskId, seq, edited, pending }: StoredSentDraft, held = "") {
-    if (get().sentDrafts[key]) return;
+  async bringBackSent(key: string, { taskId, seq, edited, pending, message }: StoredSentDraft, held = "") {
+    if (message) void bringBackMessage(key, message);
+    if ((message && !seq && !pending) || get().sentDrafts[key]) return;
     const reading: SentDraft = { taskId, seq, text: null, state: "reading", editsLost: edited, ...(pending ? { pending: { ...pending }, held } : {}) };
     markSent(key, reading);
     const own = inComposer(reading) === "unconfirmed";
@@ -714,12 +737,12 @@ export const actions = {
   eraseUnsent() {
     erased++;
     const views = Object.fromEntries(Object.entries(get().views).map(([id, v]) => [id, v.queued.length || v.outgoing ? { ...v, queued: [], outgoing: null } : v]));
-    set({ views, drafts: {}, sentDrafts: {}, attachments: {}, newTaskDraft: null, newTaskRepo: null });
+    set({ views, drafts: {}, sentDrafts: {}, attachments: {}, newTaskDraft: null, newTaskFrom: null, newTaskRepo: null });
   },
 
   /** The start of a new task was left without one. */
   closeNewTask() {
-    set({ newTaskRepo: null, newTaskDraft: null });
+    set({ newTaskRepo: null, newTaskDraft: null, newTaskFrom: null });
     markSent(NEW_TASK, undefined);
   },
 
@@ -952,6 +975,8 @@ export const actions = {
 
   openNewFrom(repoId: string | null) {
     set({ newFromRepo: repoId });
+    // Closed without a new task: the message stays where it was.
+    if (!repoId && get().newTaskDraft !== null) actions.closeNewTask();
   },
 
   openInsights() {
@@ -1073,16 +1098,19 @@ export const actions = {
   /**
    * Web, a cloud task that can't continue: a new task on the same repository with the last
    * message in its composer, or (`withMessage` false: that one was answered) what wasn't sent yet.
-   * Nothing is sent until the user sends it.
+   * Nothing is sent until the user sends it. `choose`: from another branch or pull request, because this start can't be used.
    */
-  async startOver(sessionId: string, withMessage = true) {
+  async startOver(sessionId: string, withMessage = true, choose = false) {
     const s = get();
     const ws = s.workspaces.find((w) => s.sessions[w.id]?.some((x) => x.id === sessionId));
     if (!ws) return;
-    const last = withMessage ? [...(s.views[sessionId]?.transcript.items ?? [])].reverse().find((it) => it.kind === "user") : undefined;
-    const text = last?.kind === "user" ? last.text : withMessage ? "" : unsentText(s, sessionId);
-    set({ newTaskDraft: text || null });
-    markSent(NEW_TASK, last?.kind === "user" && text.trim() ? { ...sentRef(sessionId, last.seq), text, state: "draft" } : undefined);
+    const out = s.views[sessionId]?.outgoing;
+    const failed = out && (out.state === "refused" || out.state === "unsure") ? out : null;
+    const last = withMessage && !failed ? [...(s.views[sessionId]?.transcript.items ?? [])].reverse().find((it) => it.kind === "user") : undefined;
+    const text = last?.kind === "user" ? last.text : withMessage ? (failed?.text ?? "") : unsentText(s, sessionId);
+    set({ newTaskDraft: text || null, newTaskFrom: failed && sessionId });
+    markSent(NEW_TASK, last?.kind === "user" && text.trim() ? { ...sentRef(sessionId, last.seq), text, state: "draft" } : failed?.sent && { ...failed.sent, state: "draft", pending: undefined });
+    if (choose && !repositoryLost(s, ws.repoId) && s.repos.find((r) => r.id === ws.repoId)?.visibility !== "private") return actions.openNewFrom(ws.repoId);
     await actions.createWorkspace(ws.repoId);
     // A private repository asks for its start point first and keeps the draft until then.
     if (!get().newTaskRepo) actions.closeNewTask();
@@ -1100,7 +1128,13 @@ export const actions = {
       set({ sessions: { ...s.sessions, [ws.id]: list }, views });
       const draft = get().newTaskDraft;
       const sent = get().sentDrafts[NEW_TASK];
-      if (draft !== null) set({ newTaskDraft: null });
+      const from = get().newTaskFrom;
+      const failed = from ? get().views[from]?.outgoing : null;
+      if (draft !== null) set({ newTaskDraft: null, newTaskFrom: null });
+      if (list[0] && draft !== null && failed && (failed.state === "refused" || failed.state === "unsure")) {
+        showOutgoing(from!, null);
+        actions.setAttachments(list[0].id, failed.images);
+      }
       markSent(NEW_TASK, undefined);
       if (list[0]) markSent(list[0].id, sent);
       if (list[0] && draft) actions.setDraft(list[0].id, draft);
@@ -1328,13 +1362,15 @@ export const actions = {
       if (!v) return;
       const pending = historyLive.get(sessionId) ?? [];
       const merged = mergeCloudHistory(events, pending);
-      const transcript = applyEvents(emptyTranscript(), merged);
+      // Why the task ended can be known only from the task itself, whose answer may have come first.
+      const ended = pending.filter((e) => e.type === "sessionState" && e.cloudSeq === undefined && !!e.failure).slice(-1);
+      const transcript = applyEvents(emptyTranscript(), [...merged, ...ended]);
       const highwater = merged.reduce((max, event) => Math.max(max, event.cloudSeq ?? -1), cloudHighwater.get(sessionId) ?? -1);
       if (highwater >= 0) cloudHighwater.set(sessionId, highwater);
       historyLive.delete(sessionId);
       const last = [...transcript.items].reverse().find((it) => it.kind === "user");
-      const arrived = v.outgoing && last?.kind === "user" && last.text === v.outgoing.text;
-      set({ views: { ...get().views, [sessionId]: { ...v, transcript, loaded: true, historyError: null, ...(arrived ? { outgoing: null } : {}) } } });
+      const here = v.outgoing && (IS_WEB ? arrived({ ...v, transcript }) : last?.kind === "user" && last.text === v.outgoing.text);
+      set({ views: { ...get().views, [sessionId]: { ...v, transcript, loaded: true, historyError: null, ...(here ? { outgoing: null } : {}) } } });
       if (retried) void actions.reconnectCloud(sessionId);
     })();
     historyLoads.set(sessionId, load);
@@ -1374,6 +1410,7 @@ export const actions = {
     if (recoveryBlocksSend(v)) { toast("Resource recovery is still pending or uncertain. Check status before sending.", "info"); return; }
     if (v.cloudConnection?.connected === false) { toast("Reconnect the cloud task before sending follow-ups.", "info"); return; }
     if (isCloudSession(sessionId) && v.capabilities?.steering !== true) { toast("Live steering is unavailable. This follow-up will wait for the current turn to finish.", "info"); return; }
+    if (behindFailed(v)) return;
     const recoveryHeld = v.cloudRecoveryHold === true;
     const before = erased;
     if (recoveryHeld) set({ views: { ...get().views, [sessionId]: { ...v, ...acknowledgeRecoverySend(v) } } });
@@ -1436,9 +1473,11 @@ export const actions = {
     const v = get().views[sessionId];
     const at = index ?? 0;
     const next = v?.queued[at];
-    if (!v || !next || recoveryPausesQueue(v) || v.cloudConnection?.connected === false || (index === undefined && (v.queueHeld || v.ended || next.returned))) return;
+    if (!v || !next || recoveryPausesQueue(v) || v.cloudConnection?.connected === false || (index === undefined && (unsettled(v) || v.queueHeld || v.ended || next.returned))) return;
+    if (behindFailed(v)) return;
     const before = erased;
     set({ views: { ...get().views, [sessionId]: { ...v, queued: v.queued.filter((q) => q !== next), queueHeld: false } } });
+    if (IS_WEB) return post(sessionId, next);
     try {
       if (next.images.length && !sessionImagesAllowed(sessionId)) throw new Error(CLOUD_IMAGE_REASON);
       await api.sendPrompt(sessionId, next.text, next.images);
@@ -1453,8 +1492,8 @@ export const actions = {
   /** Send the next queued message if the agent is idle (e.g. it finished while the queue was held). */
   flushQueue(sessionId: string) {
     const v = get().views[sessionId];
-    if (!v || recoveryPausesQueue(v) || v.cloudConnection?.connected === false || v.queueHeld || !v.queued.length || v.state === "running" || v.state === "connecting") return;
-    if (isCloudSession(sessionId)) { void actions.sendCloudQueued(sessionId); return; }
+    if (!v || unsettled(v) || recoveryPausesQueue(v) || v.cloudConnection?.connected === false || v.queueHeld || !v.queued.length || v.state === "running" || v.state === "connecting") return;
+    if (isLive(sessionId)) { void actions.sendCloudQueued(sessionId); return; }
     const [next, ...rest] = v.queued;
     set({ views: { ...get().views, [sessionId]: { ...v, queued: rest } } });
     void actions.send(sessionId, next.text, next.images);
@@ -1463,35 +1502,57 @@ export const actions = {
   async send(sessionId: string, text: string, images: string[] = []) {
     const then = erased;
     const before = get().views[sessionId];
+    if (IS_WEB && before && isLive(sessionId)) {
+      // One at a time, and none past a message that failed.
+      if (before.outgoing || before.state === "running" || before.state === "connecting") return actions.queue(sessionId, text, images);
+      const from = get().sentDrafts[sessionId]?.state === "sending" ? get().sentDrafts[sessionId] : undefined;
+      if (from) markSent(sessionId, undefined);
+      const same = from?.pending?.text === text && String(from.pending.images ?? []) === String(images);
+      return post(sessionId, { text, images, operation: same ? from!.pending!.operation : undefined, sent: from && inComposer(from) === "draft" ? from : undefined, edits: same ? undefined : from?.pending });
+    }
     const recoveryHeld = before?.cloudRecoveryHold === true;
     try {
       if (before && recoveryBlocksSend(before)) throw new Error("Resource recovery is not confirmed ready. Check recovery status before sending.");
       if (!sessionImagesAllowed(sessionId) && images.length) throw new Error(CLOUD_IMAGE_REASON);
       if (get().views[sessionId]?.cloudConnection?.connected === false) throw new Error("Reconnect the cloud task before sending a message.");
       if (recoveryHeld && before) set({ views: { ...get().views, [sessionId]: { ...get().views[sessionId], ...acknowledgeRecoverySend(before) } } });
-      setOutgoing(sessionId, { text, images, after: before?.transcript?.items.length ?? 0 });
+      if (isCloudSession(sessionId)) showOutgoing(sessionId, { text, images, operation: "", state: "sending", seen: before?.transcript?.items.length ?? 0 });
       await api.sendPrompt(sessionId, text, images);
-      const chat = chatNow(sessionId);
-      accepted(sessionId, chat);
-      if (get().sentDrafts[chat]?.state === "sending") markSent(chat, undefined);
+      // Its event can still be on its way.
+      const { outgoing, transcript } = get().views[sessionId] ?? {};
+      if (outgoing) showOutgoing(sessionId, transcript?.items.slice(outgoing.seen).some((it) => it.kind === "user") ? null : { ...outgoing, state: "accepted" });
     } catch (e) {
       if (erased !== then) return;
-      setOutgoing(sessionId, null);
-      sessionId = chatNow(sessionId);
+      showOutgoing(sessionId, null);
       const current = get().views[sessionId];
       if (recoveryHeld && current) set({ views: { ...get().views, [sessionId]: { ...current, cloudRecoveryHold: true } } });
       const draft = get().drafts[sessionId] ?? "";
       actions.setDraft(sessionId, draft ? `${text}\n\n${draft}` : text);
-      const sent = get().sentDrafts[sessionId];
-      const operation = unanswered(e);
-      // Refused, it is an ordinary draft again. Without a clear answer the cloud may have it.
-      if (operation) {
-        const before = sent?.state === "sending" && inComposer(sent) === "draft" ? sent : null;
-        markSent(sessionId, { ...(before ?? { taskId: "", seq: 0, text }), state: before ? "draft" : "unconfirmed", pending: { operation, text, images } });
-      } else if (sent?.state === "sending") markSent(sessionId, { ...sent, state: inComposer(sent) });
       actions.setAttachments(sessionId, [...new Set([...images, ...(get().attachments[sessionId] ?? [])])]);
       reportUnsent(e);
     }
+  },
+
+  /** Web: a message that wasn't sent, or isn't confirmed, goes out once more, under its own key: the cloud takes it only once. */
+  async sendAgain(sessionId: string) {
+    const out = get().views[sessionId]?.outgoing;
+    if ((out?.state !== "refused" && out?.state !== "unsure") || out.lost) return;
+    await post(sessionId, out, out.state === "unsure" ? { seen: out.seen, doubt: true } : {});
+  },
+
+  /** Web: such a message goes back to the text box, and what waits behind it stays until the user sends it. */
+  editFailed(sessionId: string) {
+    const view = get().views[sessionId];
+    const out = view?.outgoing;
+    if (out?.state !== "refused" && out?.state !== "unsure") return;
+    set({ views: { ...get().views, [sessionId]: { ...view, outgoing: null, ...(view.queued.length ? { queueHeld: true } : {}) } } });
+    const draft = get().drafts[sessionId] ?? "";
+    set({ drafts: { ...get().drafts, [sessionId]: draft.trim() ? `${out.text}\n\n${draft}` : out.text } });
+    // Refused, it is an ordinary draft. Without a clear answer the cloud may have it.
+    const pending = out.state === "unsure" ? { operation: out.operation, text: out.text, images: out.images } : out.edits;
+    if (out.sent) markSent(sessionId, { ...out.sent, pending, state: "draft" });
+    else if (pending) markSent(sessionId, { taskId: "", seq: 0, text: pending.text ?? "", state: "unconfirmed", pending });
+    if (out.images.length) actions.setAttachments(sessionId, [...new Set([...out.images, ...(get().attachments[sessionId] ?? [])])]);
   },
 
   /** Attach image files (copied into the app's data folder). */
@@ -1563,18 +1624,30 @@ export const actions = {
 };
 
 /** Aggregate status for sidebar dots. */
-export function workspaceActivity(s: State, workspaceId: string): "needs-input" | "running" | "error" | "unread" | "idle" {
+export function workspaceActivity(s: Pick<State, "sessions" | "views" | "workspaces">, workspaceId: string): "needs-input" | "running" | "error" | "unread" | "idle" {
   const list = s.sessions[workspaceId] ?? [];
   let result: ReturnType<typeof workspaceActivity> = "idle";
   for (const x of list) {
     const v = s.views[x.id];
     if (!v) continue;
     if (v.permissions.length || v.questions.length) return "needs-input";
-    if (v.state === "running") result = "running";
+    if (v.state === "running" || workspaceStatus(s, workspaceId)?.busy) result = "running";
+    else if (v.outgoing?.state === "refused" || v.outgoing?.state === "unsure") result = "error";
     else if (v.state === "error" && result === "idle") result = "error";
     else if (v.unread && result === "idle") result = "unread";
   }
   return result;
+}
+
+/** What a Cloud task is doing between Send and the answer, for the list. */
+export function workspaceStatus(s: Pick<State, "sessions" | "views" | "workspaces">, workspaceId: string): { text: string; busy: boolean } | null {
+  if (!isCloudWorkspace(s.workspaces.find((w) => w.id === workspaceId))) return null;
+  const view = s.views[s.sessions[workspaceId]?.[0]?.id];
+  const out = view && shownOutgoing(view);
+  if (!view) return null;
+  if (out?.state === "refused" || out?.state === "unsure") return { text: out.state === "refused" ? "Not sent" : "Not confirmed", busy: false };
+  const status = chatStatus(view, out);
+  return status ? { text: shortStatus(status), busy: true } : null;
 }
 
 export function applyTheme(theme: Settings["theme"]) {
@@ -1649,6 +1722,79 @@ function markSent(key: string, sent: SentDraft | undefined) {
 
 /** Web: the key of a send that ended without a clear answer (phantomTransport.ts), or undefined when nothing was accepted. */
 const unanswered = (e: unknown) => (e as { operation?: string } | null)?.operation;
+
+// ---- Web: a message from Send until its event is in the chat ----
+
+/** The first message after it: this one, unless the cloud says otherwise. */
+const later = ({ transcript }: Pick<SessionView, "transcript">, seen: number) => transcript.items.some((it) => it.kind === "user" && (it.seq ?? 0) > seen);
+/** Its event is in the chat, which takes its place. */
+function arrived(view: Pick<SessionView, "transcript" | "outgoing">) {
+  const out = view.outgoing;
+  if (out?.seq) return view.transcript.items.some((it) => it.kind === "user" && it.seq === out.seq);
+  return out?.state === "accepted" && later(view, out.seen);
+}
+/** The message on its way, as long as the chat has no event that can be it: it is never shown twice. */
+export function shownOutgoing(view: Pick<SessionView, "transcript" | "outgoing">): Outgoing | null {
+  const out = view.outgoing;
+  return !out || arrived(view) || (IS_WEB && !out.seq && out.state !== "refused" && later(view, out.seen)) ? null : out;
+}
+/** Nothing else goes out by itself before the cloud has this one. */
+const unsettled = (view: SessionView) => IS_WEB && !!view.outgoing && view.outgoing.state !== "accepted";
+function behindFailed(view: SessionView) {
+  if (unsettled(view)) toast(view.outgoing!.state === "refused" || view.outgoing!.state === "unsure" ? "First send the message above that was not sent, or edit it." : "Your last message is still being sent.", "info");
+  return unsettled(view);
+}
+function showOutgoing(sessionId: string, outgoing: Outgoing | null) {
+  const view = get().views[sessionId];
+  if (view && view.outgoing !== outgoing) set({ views: { ...get().views, [sessionId]: { ...view, outgoing } } });
+}
+
+/** Shows the message at once, sends it, and says at the message what came of it. */
+async function post(sessionId: string, { text, images, sent, edits, lost, operation = crypto.randomUUID() }: Queued & Partial<Outgoing>, { seen = cloudHighwater.get(sessionId) ?? 0, doubt = false }: { seen?: number; /** an earlier try may have reached the cloud */ doubt?: boolean } = {}) {
+  const then = erased;
+  const view = get().views[sessionId];
+  if (!view) return;
+  const mine: Outgoing = { text, images, operation, sent, edits, lost, seen, state: "sending" };
+  showOutgoing(sessionId, mine);
+  // The user may have left the chat, signed out or gone on, and the message can have moved to the task's own chat.
+  const now = () => (erased === then ? get().views[chatNow(sessionId)]?.outgoing : undefined);
+  try {
+    if (images.length && !sessionImagesAllowed(sessionId)) throw new Error(CLOUD_IMAGE_REASON);
+    if (view.cloudConnection?.connected === false) throw new Error("The connection to Suneiro Cloud is lost. Try again once it is back.");
+    await api.sendPrompt(sessionId, text, images, operation);
+    const out = now();
+    if (out?.operation !== operation) return;
+    const chat = chatNow(sessionId);
+    const next = { ...get().views[chat], outgoing: { ...out, state: "accepted" as const } };
+    showOutgoing(chat, arrived(next) ? null : next.outgoing);
+  } catch (e) {
+    const out = now();
+    if (out?.operation !== operation) return;
+    usePlanStore.getState().noteError(e);
+    if (isPlanRequired(e)) void actions.explainPlanRefusal();
+    const asked = unanswered(e) === operation;
+    // Only the cloud can say that it doesn't have a message it may have got before.
+    const unsure = asked || (doubt && (e as { definite?: boolean } | null)?.definite !== true);
+    showOutgoing(chatNow(sessionId), { ...out, state: unsure ? "unsure" : "refused", ...(asked ? { reason: (e as { missing?: boolean }).missing ? NOT_THERE_YET : CANT_SAY, action: undefined } : unsure ? { reason: CANT_SAY, action: undefined } : { action: undefined, ...sendProblem(e) }) });
+  }
+}
+
+/** After a reload: the message is in the chat again. Unless it was refused, the cloud is asked whether it has it. */
+async function bringBackMessage(sessionId: string, { refused, images, ...message }: StoredMessage) {
+  if (!get().views[sessionId] && sessionId === ROOT_ID) await actions.loadCloudRoot();
+  const view = get().views[sessionId];
+  if (!view || view.outgoing) return;
+  const { operation } = message;
+  showOutgoing(sessionId, { ...message, images: [], lost: images || undefined, state: refused ? "refused" : "checking" });
+  if (refused) return;
+  const found = await api.cloudMessageSent(sessionId, operation, message.text).catch(() => null);
+  const chat = chatNow(sessionId);
+  const out = get().views[chat]?.outgoing;
+  // `onSent` below took it out, or the user is sending it again.
+  if (out?.operation !== operation || out.state !== "checking") return;
+  if (found) return showOutgoing(chat, { ...out, state: "accepted" });
+  showOutgoing(chat, { ...out, action: undefined, ...(found === null ? { state: "unsure", reason: CANT_SAY } : { state: "refused", reason: NOT_THERE }) });
+}
 const putBack = (item: Queued, e: unknown): Queued => {
   const operation = unanswered(e) ?? item.operation;
   return operation ? { ...item, operation, returned: true } : item;
@@ -1658,6 +1804,15 @@ const putBack = (item: Queued, e: unknown): Queued => {
 onSent((sessionId, confirmed) => {
   if (!confirmed) return;
   const { operation, taskId, seq } = confirmed;
+  const out = get().views[sessionId]?.outgoing;
+  // The message that this one is an edited version of: from now on it is stored like that.
+  if (out?.edits?.operation === operation) showOutgoing(sessionId, { ...out, edits: undefined, sent: { taskId, seq, text: out.edits.text ?? "", state: "draft" } });
+  if (out?.operation === operation) {
+    const next: Outgoing = { ...out, state: "accepted", ...(seq ? { seq } : {}) };
+    showOutgoing(sessionId, arrived({ ...get().views[sessionId], outgoing: next }) ? null : next);
+    // Known only after its turn had ended: what waited behind it goes on.
+    if (lastTurn(get().views[sessionId].transcript).since === null) setTimeout(() => actions.flushQueue(sessionId), 0);
+  }
   const view = get().views[sessionId];
   if (view?.queued.some((q) => q.operation === operation)) set({ views: { ...get().views, [sessionId]: { ...view, queued: view.queued.filter((q) => q.operation !== operation) } } });
   const sent = get().sentDrafts[sessionId];
@@ -1678,28 +1833,20 @@ onSent((sessionId, confirmed) => {
 const movedTo = new Map<string, string>();
 const chatNow = (sessionId: string) => movedTo.get(sessionId) ?? sessionId;
 
-/** Cloud: shows a message while it is on its way. Local chats have it at once. */
-function setOutgoing(sessionId: string, outgoing: SessionView["outgoing"]) {
-  const view = get().views[sessionId];
-  if (view && view.outgoing !== outgoing && isCloudSession(sessionId)) set({ views: { ...get().views, [sessionId]: { ...view, outgoing } } });
-}
-/** The cloud took the message. Its event can still be on its way, unless the message went to another chat. */
-function accepted(sessionId: string, chat: string) {
-  const { outgoing, transcript } = get().views[sessionId] ?? {};
-  if (!outgoing) return;
-  const here = chat !== sessionId || transcript?.items.slice(outgoing.after).some((it) => it.kind === "user");
-  setOutgoing(sessionId, here ? null : { ...outgoing, accepted: true });
-}
-
 // Web: the draft's message had started a task that is in the list already. Its composer goes there, and `onSent` above takes the message out.
 onMoved(({ workspaceId, sessionId }, taskId) => {
   movedTo.set(sessionId, taskId);
-  const { drafts, sentDrafts, attachments, selectedWorkspace, page, workspaces } = get();
+  const { views, drafts, sentDrafts, attachments, selectedWorkspace, page, workspaces } = get();
   const sent = sentDrafts[sessionId];
-  if (sent?.pending && !sentDrafts[taskId])
+  const { outgoing = null, queued = [] } = views[sessionId] ?? {};
+  if (outgoing || queued.length) {
+    const chat = views[taskId] ?? newView(false);
+    set({ views: { ...views, ...(views[sessionId] ? { [sessionId]: { ...views[sessionId], outgoing: null, queued: [] } } : {}), [taskId]: { ...chat, outgoing: chat.outgoing ?? outgoing, queued: [...queued, ...chat.queued] } } });
+  }
+  if (!sentDrafts[taskId])
     set({
       drafts: { ...without(drafts, [sessionId]), [taskId]: [drafts[sessionId], drafts[taskId]].filter((t) => t?.trim()).join("\n\n") },
-      sentDrafts: { ...without(sentDrafts, [sessionId]), [taskId]: sent },
+      sentDrafts: { ...without(sentDrafts, [sessionId]), ...(sent ? { [taskId]: sent } : {}) },
       attachments: { ...without(attachments, [sessionId]), [taskId]: [...(attachments[sessionId] ?? []), ...(attachments[taskId] ?? [])] },
     });
   // The user goes on in that chat, instead of losing the open one.
