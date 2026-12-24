@@ -51,9 +51,10 @@ browser shows the same.
 | --- | --- | --- |
 | `suneiro.web.drafts`, `suneiro.web.leave`, `suneiro.web.consentReturn` | sessionStorage, over a reload and while the user is on GitHub or a hosted page, at most an hour and for the same account | Text and start point of what was **not sent** yet, in every chat; of a sent message that is back in the composer only its task and event ID, and a message that was refused or got **no clear answer** only until the cloud is known to have it (below) |
 | Attached images, queued follow-ups (`lib/store.ts`) | memory | **Not sent** yet; a reload loses them, except the text of the one message that was refused or got no clear answer, which is kept as above. Dropped on sign-out |
-| Unread marks, open chat, selected tab | memory | View |
+| Which task is open: its ID | the address, and so the browser's own history (next section) | View. Never a title, a message or an account |
+| Unread marks, selected tab | memory | View |
 | Theme, panel widths, collapsed groups and chats (by id), dismissed desktop hint, last task location | localStorage | View |
-| Sign-in: PKCE verifier and state | sessionStorage, and for other tabs localStorage (24 h, at most 10; below) | No chat |
+| Sign-in: PKCE verifier and state, and the ID of the task to open after it | sessionStorage, and for other tabs localStorage (24 h, at most 10; below). If an account was open in the page, the task's ID is kept with that account's ID, and in sessionStorage only | No chat |
 | Message about a sign-in that was not used | sessionStorage, until it is closed or its session ends (below) | Account ID, no chat |
 | Chat list, titles, history, questions, diffs, file names | memory | Copy of what the cloud last said; read again on every load |
 
@@ -123,6 +124,35 @@ browser shows the same.
   arrives later. A 409 `idempotency_conflict` means that it did (uploaded images get new IDs) and is
   looked up like a lost answer. A changed message is not sent while the first one is open. Signing out
   drops all of it, and a send that fails after that puts nothing back.
+
+### Addresses
+
+What is open shows in the address, and the address opens it (`lib/web/address.ts`, started by
+`boot.ts`; the desktop never runs it). There is no router: everything that opens something does it in
+the store, and `address.ts` writes the address from there.
+
+| What is open | Address |
+| --- | --- |
+| A task: running, ended, archived or without its repository | `/tasks/<task id>` (Phantom's `task.id`) |
+| A new task before its first message | `/new` |
+| Home, the list of all tasks | `/tasks` |
+| Settings, Billing, Account, Insights, Root, the empty start page | `/` |
+
+- **History**: opening something else is a new entry. The first address of a page load, corrections
+  (capitals, a slash at the end, a query), the first message of a new task and the deletion of the
+  open task replace the entry. Back and Forward write nothing. `history.state` holds only the name of
+  the page at `/`, or the local ID of the draft at `/new`. The tab is always called *Suneiro*.
+- **At the start** a task or Home in the address comes first, then what a hosted page or GitHub left
+  behind (`goBackTo`), then the first task. Unsent text returns to its own chat in any case. `/` and
+  unknown addresses open the first task; so does `/new` without a kept draft. Sign-in and billing
+  returns count only at `/`.
+- **A task that isn't in the list** is looked for with another read of the list (`findTask`). Without
+  an answer the page says so and offers *Try again*. Only an answer without the task leads to
+  *We couldn't find this task*, with the same words for a deleted task, another account's, Root's ID
+  and an ID that isn't one (for which nothing is asked). Phantom checks the account at every read, so
+  the ID is no secret.
+- **Several steps at once**: only the last one counts. An answer that comes later opens nothing.
+- **Signed out**: the sign-in page says that it opens the task, whether or not it exists (below).
 
 ### Same as the desktop's cloud features
 
@@ -212,9 +242,17 @@ credential check still goes through Ploy Auth (Phantom `docs/WEB-CLIENTS.md`).
 
 1. *Sign in* redirects to `authorizePath` with `response_type=code`,
    `client_id`, `redirect_uri` (this app's origin + `/`), an S256
-   `code_challenge` and `state`. The verifier and state are the only values
-   kept across the redirect, in `sessionStorage` and in a short list shared
-   between tabs (see *Accounts* below), and are deleted on return.
+   `code_challenge` and `state`. The verifier and state are kept across the
+   redirect, in `sessionStorage` and in a short list shared
+   between tabs (see *Accounts* below), and are deleted on return. With them the
+   app keeps the ID of the task in the address, if there is one: Phantom takes
+   only the registered return address, and the ID is never sent along. On return
+   the address goes from `/?code=…` to the task's at once, also after a cancelled
+   or failed sign-in. The ID is checked again then. If the session of an account
+   ended in this page, its task opens only for that account, and is not in the
+   shared list; for another account it is dropped without a word. A link opened
+   while signed out opens for whoever signs in. Signing out sets the address to `/`,
+   and so does a tab before it loads again as another account.
 2. Phantom's hosted page signs in with Ploy Auth and redirects back with a
    short-lived code bound to the challenge, client and redirect URI. The code
    expires after 60 s and is strictly single-use: Phantom records each redeemed
@@ -579,8 +617,10 @@ setup and the exact commands.
    in `apps/desktop`) and runs the build in `base`; `out` is relative to
    `base`. Endpoint changes go through that script, not project env vars.
 
-   The app only uses `/` (sign-in returns to `/?code=…&state=…`), so no SPA
-   rewrites are needed.
+   The app uses `/`, `/new`, `/tasks` and `/tasks/<id>` (*Addresses* above; sign-in
+   returns to `/?code=…&state=…`). Ploy answers every missing path without a file
+   extension with `index.html`, so no rewrites are needed. Scripts and styles load
+   from `/assets/`: keep Vite's `base` at `/`.
 4. Headers: Ploy static hosting cannot send custom response headers, so web
    builds inject `<meta>` tags instead (`webCspPlugin` in `vite.config.ts`):
    `Content-Security-Policy: default-src 'self'; script-src 'self'; connect-src 'self' <endpoint origin> https://api.github.com; img-src 'self' data: blob: https:; style-src 'self' 'unsafe-inline'; font-src 'self' data:; object-src 'none'; base-uri 'self'; form-action 'self'`
@@ -651,6 +691,9 @@ Each deploy is a fast-forward of the Ploy repository's `main` from the new
 - `src/dev/web-task-screen.test.mjs`: the chat while a task runs: the permission question, command
   steps (with recorded events, `src/dev/fixtures/command-results.json`), the Changes panel after a
   turn, the time limit, the first minute, a plan that ended, and an ended chat without a plan.
+- `src/dev/web-task-url.test.mjs`: the address of what is open: opening, reloading, Back and Forward,
+  missing tasks, the first message, sign-in with a waiting task, two accounts, deletion, Stripe and
+  GitHub, and that the desktop never touches the browser's history.
 - `src/dev/web-questions.test.mjs`: an answer from the click to the cloud's word, a question
   about a file, and which reason the end of a task names.
 - `src/dev/web-two-browsers.test.mjs`: one account in two browsers (a process each, over HTTP).
