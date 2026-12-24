@@ -26,6 +26,7 @@ const cloud = (options = {}, over = (p) => p.fetch) => {
     /** What `GET …/events` leaves out for now, by its number. */
     until: Infinity,
     eventsDown: false,
+    fetch: (url, init) => p.net(url, init),
     release() {
       line.hold = null;
       for (const go of line.waiting.splice(0)) go();
@@ -77,20 +78,20 @@ const run = async (options, body, over) => {
   app.clearStorage();
   const p = cloud(options, over);
   try {
-    await app.open(p.endpoint, p.net);
+    await app.open(p.endpoint, p.line.fetch);
     await body(p);
   } finally {
     p.line.release();
     await app.close();
   }
 };
-const reload = async (p, { fetch = p.net } = {}) => {
+const reload = async (p) => {
   await act(async () => void win.dispatchEvent(new win.Event("pagehide")));
   await app.close();
   // The page is gone, and with it what it was still waiting for.
   p.line.waiting.splice(0);
   p.line.hold = null;
-  await app.open(p.endpoint, fetch);
+  await app.open(p.endpoint, p.line.fetch);
   await until("a chat", () => s().selectedWorkspace && $("[data-composer]"));
 };
 
@@ -229,8 +230,8 @@ test("the same words twice are two messages; Enter twice, and a double click, ar
 test("a message with an image, in a new task and as a follow-up", () =>
   run({}, async (p) => {
     const image = async () => {
-      await act(async () => actions.attachBlob(app.sessionOf(s().selectedWorkspace), new Blob([Uint8Array.of(1, 2, 3)], { type: "image/png" })));
-      await until("attached", () => s().attachments[app.sessionOf(s().selectedWorkspace)]?.length);
+      const path = await app.api.saveAttachment("image/png", "AQID");
+      await act(async () => actions.setAttachments(app.sessionOf(s().selectedWorkspace), [path]));
     };
     await app.newChat();
     await until("images", () => view().capabilities?.images);
@@ -341,6 +342,23 @@ for (const first of [true, false])
         Object.assign(p.network, { lose, noLookup: true });
         const seen = copies("Greet by name");
         await say("Greet by name");
+        if (!first && lose === "answer") {
+          // Its event says more than any lookup: it is in the chat, and there is nothing to try again.
+          const id = last(p);
+          await until("asked in vain", () => view().outgoing?.state === "unsure" && shown("Greet by name") === 1);
+          await settle(20);
+          assert.equal(problem(), null);
+          assert.deepEqual(seen(), [0, 1]);
+          await say("Next");
+          p.network.noLookup = false;
+          p.emit(id, "status", { status: "running" });
+          p.say(id, "Hello");
+          p.emit(id, "turn_completed", { stopReason: "end_turn" });
+          p.emit(id, "status", { status: "idle" });
+          await until("the next one goes on", () => posts(p).at(-1).body.prompt === "Next" && shown("Next") === 1);
+          assert.equal(posts(p).length, before + 2);
+          return;
+        }
         await until("unsure", problem);
         assert.match(problem(), /Suneiro Cloud can't say right now whether it has this message\./);
         assert.ok(p.requests.some((r) => r.path.startsWith("/v1/operations/")));
@@ -366,9 +384,6 @@ test("while the cloud is asked by the key, the chat says so", () =>
       if (String(url).includes("/v1/operations/")) await new Promise((r) => (answer = r));
       return net(url, init);
     };
-    await reload(p).catch(() => {});
-    await app.newChat();
-    p.network.lose = "answer";
     await say("Greet by name");
     await until("asked", () => answer);
     assert.equal(status(), "No clear answer. Checking whether Suneiro Cloud has your message…");
@@ -394,7 +409,7 @@ test("a retry in two tabs is one message", () =>
     await app.close();
     sessionStorage.clear();
     for (const [key, value] of copy) sessionStorage.setItem(key, value);
-    await app.open(p.endpoint, p.net);
+    await app.open(p.endpoint, p.line.fetch);
     await until("there", () => s().selectedWorkspace && shown("Greet by name") === 1);
     if (button("Try again", chat())) await click(button("Try again", chat()));
     await until("settled", () => !$("main [data-outgoing]") && status() === "Waiting to start…");
@@ -625,6 +640,7 @@ for (const [status_, code, details, said, action] of [
     run({}, async (p) => {
       await app.newChat();
       p.capacity.refuse = { status: status_, code, message: "raw server words", details };
+      if (code === "plan_required") p.accounts.plan = fake.plan("none");
       await say("Greet by name");
       await until("told", problem);
       assert.match(problem(), said);
