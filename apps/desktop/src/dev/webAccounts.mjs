@@ -4,7 +4,7 @@ import { BroadcastChannel } from "node:worker_threads";
 import { Window } from "happy-dom";
 import { pkceChallenge, WebAuth } from "../lib/web/webAuth.ts";
 import { FAKE_KEY, FAKE_REPO, fakePhantom, plan, REVISION } from "./fakePhantom.ts";
-import { page } from "./webPage.mjs";
+import { page, tabHistory } from "./webPage.mjs";
 
 /** One browser with several accounts and tabs, through boot.ts and main.tsx, for tests. */
 export const APP = "https://app.test/";
@@ -20,7 +20,9 @@ function browser(emails = {}) {
   const local = new Window({ url: APP }).localStorage;
   const clouds = new Map();
   const lines = [];
-  let endpoint;
+  const histories = new WeakMap();
+  // Until the first page says it (boot.ts).
+  let endpoint = "https://api.cloud.suneiro.com";
   let open = null;
   const cloudOf = (account) => {
     if (!clouds.has(account)) clouds.set(account, fakePhantom({ endpoint, plan: plan("active"), ids: clouds.size }));
@@ -71,10 +73,17 @@ function browser(emails = {}) {
       return cloudOf(account).fetch(input, { ...init, headers: { ...init.headers, Authorization: `Bearer ${FAKE_KEY}` } });
     },
     tab: () => new Window({ url: APP }).sessionStorage,
+    /** The history of a tab. */
+    historyOf(tab) {
+      if (!histories.has(tab)) histories.set(tab, tabHistory());
+      return histories.get(tab);
+    },
+    /** Loads the entry the tab is on again: a reload, or after a step to an earlier page. */
+    reload: (tab) => b.visit(tab, null),
     /** Loads `url` in a tab. `app`: the whole page (main.tsx), otherwise only its start (boot.ts). */
     async visit(tab, url, app = true) {
       await b.leave();
-      open = await page(url, { local, session: tab, size: { width: 390, height: 844 } });
+      open = await page(url, { local, session: tab, size: { width: 390, height: 844 }, history: b.historyOf(tab), move: url === null ? "load" : "open" });
       const boot = await open.server.ssrLoadModule("/src/lib/web/boot.ts");
       endpoint = boot.WEB_CLOUD_ENDPOINT;
       if (app) await open.server.ssrLoadModule("/src/main.tsx");
