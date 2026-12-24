@@ -59,9 +59,9 @@ export function SendProblem({ sessionId, message, readOnly }: { sessionId: strin
         {images}
       </p>
       {!readOnly && <div className="flex flex-wrap justify-end gap-2">
-        {action === "plans" && planNeeded && billing && (
+        {action === "plans" && planNeeded && (
           <button type="button" onClick={() => actions.openBilling()} className={button}>
-            <CreditCard size={12} /> See plans
+            <CreditCard size={12} /> {billing ? "See plans" : "Billing"}
           </button>
         )}
         {action === "start" && (

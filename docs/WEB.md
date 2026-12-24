@@ -605,7 +605,8 @@ sidebar, Settings → Cloud and the command palette. State and wording live in
 - **Without an active plan** nothing is started: `PlanGate` above a new task's
   composer, in the private-repository dialog and on the empty start screen says so
   and leads to Billing; the send button is off, in a new draft and in a chat that already ran, and a refusal
-  (402 `plan_required`) leaves the message in the chat with *See plans*. What happens to existing chats is
+  (402 `plan_required`) leaves the message in the chat with *See plans*, or *Billing* while nothing is on sale; both open the
+  Billing page. What happens to existing chats is
   said only as `lib/retention.ts` knows it. Phantom refuses new messages to existing tasks as well, so their composer
   says that.
 - **Suneiro Cloud full** (429 `project_budget_exhausted`, web and desktop): the message stays in the
