@@ -12,6 +12,7 @@ enum Post {
     Lose,
     Refuse(u16, &'static str),
 }
+type Meanwhile = Box<dyn Fn(&str) + Send>;
 struct Script {
     id: String,
     task: Value,
@@ -21,7 +22,7 @@ struct Script {
     lookup: bool,
     taken: HashMap<String, Value>,
     /// Runs while a message with this key waits for its answer.
-    meanwhile: Option<Box<dyn Fn(&str) + Send>>,
+    meanwhile: Option<Meanwhile>,
 }
 impl Script {
     fn emit(&mut self, kind: &str, turn: Option<&str>, payload: Value) {
