@@ -345,8 +345,9 @@ test("an archived chat still says that one turn had too much output, and keeps w
     await app.open(p.endpoint, p.fetch);
     await readArchived("Long work");
     assert.deepEqual(app.messages().slice(0, 2), ["user: Long work", "assistant: The first part"]);
-    assert.equal(main().split("This task stopped because one turn produced more output than Suneiro Cloud can store.").length, 2, "said once");
-    assert.doesNotMatch(main(), /no further reason|\braw\b/);
+    const said = s().views[app.sessionOf(s().selectedWorkspace)].transcript.items.filter((it) => it.kind === "error");
+    assert.deepEqual(said.map((it) => [it.failure.code, it.text]), [["turn_log_limit", "This task stopped because one turn produced more output than Suneiro Cloud can store. Its work up to then may be incomplete. Start a new task, and ask for shorter output or smaller steps."]], "said once");
+    assert.match(main(), /its cloud workspace has ended, so it can't be restored\. You can still read it\./);
   }));
 
 test("restore is offered only where the cloud allows it; reading and deleting stay", () =>
