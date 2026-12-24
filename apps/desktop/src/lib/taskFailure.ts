@@ -43,12 +43,15 @@ export function allocationMessage(reason: unknown): string | null {
  */
 export const SOURCE_REVISION_UNAVAILABLE = "Suneiro Cloud could not start this task: its start commit is not in the repository. Nothing was started; start a new task from a branch or another commit.";
 
+const GO_ON = " To go on, start a new task.";
+/** The same without the way on, for someone who can't start a task. */
+export const withoutWayOn = (message: string) => (message.endsWith(GO_ON) ? message.slice(0, -GO_ON.length) : message);
 const TIME_UP = "execution_allocation_expired";
 /** Only that the workspace is gone: the task itself can say why. */
 const RELEASED = "sandbox_released";
 /** The desktop still says `allocationMessage`. `limit` ("30 minutes") only as the cloud reports it. */
 const timeUp = (finished: boolean, limit?: string) =>
-  `This task reached its time limit${limit ? ` of ${limit}` : ""}${finished ? ", and its cloud workspace has ended. To go on, start a new task." : " before the agent was done, so it was stopped. Your message was not sent again."}`;
+  `This task reached its time limit${limit ? ` of ${limit}` : ""}${finished ? `, and its cloud workspace has ended.${GO_ON}` : " before the agent was done, so it was stopped. Your message was not sent again."}`;
 /** The same end of a task, now known better: which reason it had, or how long the task could run. */
 export const saysMore = (before: TaskFailure, now: TaskFailure) => now.code === TIME_UP && (before.code === TIME_UP || (before.code === RELEASED && now.finished === true));
 /** Names the limit, for a task that reached it. */
@@ -115,7 +118,7 @@ function named(...values: unknown[]): string | null {
 }
 
 /** What a finished task says once its cloud workspace is gone, whichever way it went. */
-export const FINISHED = "This task is finished, and its cloud workspace has ended. To go on, start a new task.";
+export const FINISHED = `This task is finished, and its cloud workspace has ended.${GO_ON}`;
 /** The user or the account ended the task; the reason is worth reading also after a finished turn. */
 const KEEPS_REASON = new Set(["connection_revoked", "private_execution_unavailable"]);
 /** `failure` of a task whose last turn had ended before. The end of its storage period is another matter: the chat goes too. */

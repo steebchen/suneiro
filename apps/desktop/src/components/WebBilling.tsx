@@ -236,9 +236,10 @@ function StartNotice({ label, className, children }: { label: string; className?
 /**
  * Web, where a Cloud task would start: what stands in the way, as Suneiro Cloud reports it. The plan
  * can't be read, there is none, or no tasks run at all; nothing otherwise. `where` is a
- * new task's composer, the start-point dialog, or the composer of a task that already ran.
+ * new task's composer, the start-point dialog, or the composer of a task that already ran; one that
+ * has `ended` takes no message with a plan either, so there it is about the next task.
  */
-export function PlanGate({ where, className }: { where: "draft" | "dialog" | "task"; className?: string }) {
+export function PlanGate({ where, className }: { where: "draft" | "dialog" | "task" | "ended"; className?: string }) {
   const current = usePlanStore((s) => s.current);
   const required = usePlanStore((s) => s.required);
   const offered = useStore((s) => s.cloudFeatures.billing === true);
@@ -246,6 +247,7 @@ export function PlanGate({ where, className }: { where: "draft" | "dialog" | "ta
   const unread = usePlanStore(planUnread);
   const closed = useStore((s) => s.cloudTasksClosed);
   const apiKey = useStore((s) => s.cloudAccount?.subject?.startsWith("key:") ?? false);
+  const ran = where === "task" || where === "ended";
   if (unread)
     return (
       <StartNotice label="Plan not checked" className={className}>
@@ -264,14 +266,14 @@ export function PlanGate({ where, className }: { where: "draft" | "dialog" | "ta
           <p className="font-medium">
             {where === "task" ? "New messages need a Cloud plan." : "Running tasks needs a Cloud plan."} Plans aren't on sale yet. You can already add public repositories.
           </p>
-          {where === "task" && chatsKept(retention) && <p className="text-muted">{chatsKept(retention)}</p>}
+          {ran && chatsKept(retention) && <p className="text-muted">{chatsKept(retention)}</p>}
         </div>
       </StartNotice>
     );
   const { next } = planWords(current, required, retention);
   const failed = current?.status === "past_due";
   const detail = [
-    where === "task" ? chatsKept(retention) : where === "dialog" ? "You can still choose where to start and write your message." : "Your draft stays here until you can send it.",
+    ran ? chatsKept(retention) : where === "dialog" ? "You can still choose where to start and write your message." : "Your draft stays here until you can send it.",
     offered ? "" : failed ? "Billing isn't available right now." : "Subscribing isn't available right now.",
   ]
     .filter(Boolean)
