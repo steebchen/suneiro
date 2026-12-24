@@ -26,6 +26,7 @@ import { IS_WEB, platform } from "./lib/platform";
 import { DesktopNudge } from "./components/DesktopNudge";
 import { SignInNotice } from "./components/SignInNotice";
 import { WebSignIn } from "./components/WebSignIn";
+import { WebSignOut } from "./components/WebSignOut";
 import { Connecting } from "./components/Connecting";
 import { WebStartProblem } from "./components/WebStartProblem";
 import { PrivateTaskDialog } from "./components/PrivateTaskDialog";
@@ -35,6 +36,7 @@ import { DeleteChatDialog } from "./components/DeleteChat";
 import { resumeBilling } from "./lib/web/billing";
 import { startChatSync } from "./lib/web/chatSync";
 import { useDeleteChat } from "./lib/web/deleteChat";
+import { useSignOut } from "./lib/web/signOut";
 import { resumeConsentReturn } from "./lib/web/consentReturn";
 
 export async function pickRepo() {
@@ -128,6 +130,7 @@ export function App() {
   const conductorImport = useStore((s) => s.conductorImport);
   const newTaskRepo = useStore((s) => s.newTaskRepo);
   const cloudConnected = useStore((s) => s.cloudAccount?.connected ?? false);
+  const signOut = useSignOut((s) => s.state);
   const deleting = useDeleteChat((s) => s.target);
   // Web on a narrow screen: the sidebar is a drawer behind the menu button.
   const [drawer, setDrawer] = useState(false);
@@ -194,6 +197,7 @@ export function App() {
   }, []);
 
   if (!ready) return IS_WEB ? <Connecting /> : <div className="h-full" data-tauri-drag-region />;
+  if (IS_WEB && signOut) return <WebSignOut failed={signOut === "failed"} />;
   if (startProblem) return <WebStartProblem text={startProblem} onRetry={retryStart} />;
   if (IS_WEB && !cloudConnected) return <WebSignIn />;
 

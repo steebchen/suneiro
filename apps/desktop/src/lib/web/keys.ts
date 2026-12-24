@@ -2,3 +2,5 @@
 export const DRAFTS_KEY = "suneiro.web.drafts";
 /** sessionStorage: what billing.ts remembers meanwhile. It holds draft text, so signing out removes it. */
 export const LEAVE_KEY = "suneiro.web.leave";
+/** sessionStorage: the result of a hosted billing page, until the user is signed in (billing.ts). */
+export const RESULT_KEY = "suneiro.web.billingResult";

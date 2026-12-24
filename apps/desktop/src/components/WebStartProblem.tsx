@@ -29,7 +29,7 @@ export function WebStartProblem({ text, onRetry }: { text: string; onRetry: () =
           <button type="button" disabled={busy} onClick={() => void retry()} className={webButton}>
             {busy ? <Loader2 size={12} className="animate-spin" /> : <RotateCw size={12} />} Try again
           </button>
-          {/* Not held up by a try that gets no answer. */}
+          {/* Also during a try. */}
           <button type="button" onClick={() => void api.cloudSignOut()} className={webButton}>
             <LogOut size={12} /> Sign out
           </button>

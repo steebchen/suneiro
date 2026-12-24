@@ -94,7 +94,8 @@ for (const [what, answer] of Object.entries(FAILURES))
   browserTest(`signing out, ${what}: the app says so, also after a reload, until Try again works`, async (b) => {
     const { tab, p, s, actions, sessionId } = await openChat(b);
     actions.setDraft(sessionId, "Ada's unsent words");
-    b.answer = (path) => (path === SIGN_OUT ? answer() : undefined);
+    let tries = 0;
+    b.answer = (path) => (path === SIGN_OUT ? (tries++, answer()) : undefined);
     actions.openAccount();
     await p.until("the account page", () => p.button("Sign out"));
     p.button("Sign out").click();
@@ -120,7 +121,8 @@ for (const [what, answer] of Object.entries(FAILURES))
 
     // Once more without success, then with.
     reloaded.button("Try again").click();
-    await reloaded.until("the next answer", () => !reloaded.button("Try again"));
+    await reloaded.until("the next try", () => tries === 2);
+    await settled();
     await says(reloaded);
     b.answer = () => undefined;
     reloaded.button("Try again").click();
@@ -164,6 +166,30 @@ browserTest("signing out, no answer: it isn't called signed out meanwhile, nor b
   } finally {
     limits.restore();
   }
+});
+
+browserTest("signing out while a new token is on its way: its cookie doesn't bring the session back", async (b) => {
+  const { tab, p, api } = await openChat(b);
+  let release;
+  const held = new Promise((resolve) => (release = resolve));
+  let asked = false;
+  b.answer = async (path) => {
+    if (path === "/v1/capabilities") return refusal(401, "unauthorized");
+    if (path !== REFRESH) return;
+    asked = true;
+    await held;
+    b.session = "user_a";
+  };
+  void api.cloudRefresh().catch(() => {});
+  await p.until("the refresh", () => asked);
+  void api.cloudSignOut();
+  await settled();
+  assert.ok(p.text().includes("Signing out…"));
+  release();
+  await signInPage(p);
+  b.answer = () => undefined;
+  assert.equal(b.session, null);
+  await signInPage(await b.visit(tab, APP));
 });
 
 browserTest("after a sign-out that failed, a sign-in that comes back to this tab opens its account", async (b) => {
@@ -324,12 +350,12 @@ for (const [what, answer] of Object.entries({
     b.session = "user_a";
     const checks = (path) => (path === REFRESH ? answer() : undefined);
     b.answer = checks;
-    const first = await b.visit(tab, `${APP}?code=foreign&state=foreign`);
-    await first.until("a page", () => first.button("Try again") || first.button("Sign in to Suneiro Cloud"));
-    assert.equal(notice(first), undefined);
     // Still unclear after a reload.
-    await b.visit(tab, APP);
-    await settled();
+    for (const url of [`${APP}?code=foreign&state=foreign`, APP]) {
+      const unclear = await b.visit(tab, url);
+      await unclear.until("a page", () => unclear.button("Try again") || unclear.button("Sign in to Suneiro Cloud"));
+      assert.equal(notice(unclear), undefined);
+    }
 
     b.answer = () => undefined;
     const p = await b.visit(tab, APP);
@@ -364,7 +390,7 @@ browserTest("Sign out stands right under the message's last sentence, and Close 
   const signOut = p.button("Sign out", text.parentElement);
   assert.equal(text.nextElementSibling, signOut, "the next thing after the text, on every width");
   // One below the other: they aren't in a row, and nothing changes that on a wider screen.
-  assert.doesNotMatch(text.parentElement.className, /\bflex\b|grid|md:|sm:|lg:/);
+  assert.doesNotMatch(text.parentElement.className, /(^| )(flex|grid|inline)( |$)|md:|sm:|lg:/);
   assert.match(text.className, /wrap-anywhere/);
   const close = text.parentElement.nextElementSibling;
   assert.equal(close.getAttribute("aria-label"), "Close this message");

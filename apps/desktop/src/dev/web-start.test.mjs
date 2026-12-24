@@ -197,8 +197,15 @@ test("signed out while Try again still asks for the session: its answer signs no
     await click(button("Try again"));
     await until("the session is being read", () => asked > 0);
     await click(button("Sign out"));
-    await until("the sign-in page", signIn);
+    // Its answer can still set a cookie, so the sign-out goes out after it, and until then nobody is called signed out.
+    await until("the wait", () => screen().includes("Signing out…"));
+    await settle(30);
+    assert.ok(!signIn());
+    const signedOut = () => p.requests.some((r) => r.path === "/v1/web-auth/signout");
+    assert.ok(!signedOut());
     release();
+    await until("the sign-in page", signIn);
+    assert.ok(signedOut());
     await settle(30);
     assert.ok(signIn());
     assert.equal(s().cloudAccount.connected, false);

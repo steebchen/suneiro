@@ -7,7 +7,7 @@ import { ROOT_ID } from "../root";
 import { afterConfirmed, NEW_TASK, storable, type StoredSentDraft, withQueued } from "../sentDraft";
 import { actions, idAfterReload, useStore } from "../store";
 import { consentPending } from "./consentReturn";
-import { LEAVE_KEY } from "./keys";
+import { LEAVE_KEY, RESULT_KEY } from "./keys";
 
 /**
  * Web: billing and password pages are hosted elsewhere and open in this same tab. Before
@@ -35,7 +35,6 @@ type Leave = {
   newTaskRepo: string | null;
 };
 
-const RESULT_KEY = "suneiro.web.billingResult";
 /** As long as the transport keeps the drafts themselves. */
 const LEAVE_TTL_MS = 3_600_000;
 export const timing = { pollMs: 3_000, successMs: 60_000, settleMs: 15_000, /** between two reads because the user came back */ focusMs: 10_000 };
