@@ -207,7 +207,12 @@ impl Cloud {
         if let Err(error) = answer {
             let refused = definite_rejection(&error) && !known_to_the_cloud(&error);
             self.store.cloud_command_result(key, None, refused)?;
-            if refused {
+            // The reader can have learned meanwhile that an earlier try arrived.
+            let accepted = self
+                .store
+                .cloud_prompt(key)?
+                .is_some_and(|p| p.state == "accepted");
+            if refused && !accepted {
                 self.permits.lock().remove(session_id);
                 return Err(error);
             }

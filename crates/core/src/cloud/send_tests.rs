@@ -20,6 +20,8 @@ struct Script {
     /// Whether the cloud can say what it did with a key.
     lookup: bool,
     taken: HashMap<String, Value>,
+    /// Runs while a message with this key waits for its answer.
+    meanwhile: Option<Box<dyn Fn(&str) + Send>>,
 }
 impl Script {
     fn emit(&mut self, kind: &str, turn: Option<&str>, payload: Value) {
@@ -61,6 +63,7 @@ async fn fake_cloud() -> (Server, Shared) {
         post: Post::Take,
         lookup: true,
         taken: HashMap::new(),
+        meanwhile: None,
     }));
     let shared = script.clone();
     let server = server(move |r| {
@@ -108,6 +111,9 @@ async fn fake_cloud() -> (Server, Shared) {
                 post = Post::Take;
             } else if matches!(post, Post::Take | Post::TakeSilently) {
                 s.take(&key, &r.body);
+            }
+            if let Some(meanwhile) = &s.meanwhile {
+                meanwhile(&key);
             }
             return match post {
                 Post::Take => Reply::ok(s.taken[&key].clone()),
@@ -533,6 +539,35 @@ async fn a_refused_try_frees_the_chat_and_its_key() -> Result<()> {
     assert!(posts(&server).iter().all(|(k, _)| *k == key));
     assert_eq!(script.lock().taken.len(), 1);
     cloud.detach();
+    Ok(())
+}
+
+/// Otherwise it is back in the text box, and the user sends it once more under another key.
+#[tokio::test]
+async fn a_refused_try_does_not_take_back_what_the_reader_found_meanwhile() -> Result<()> {
+    let (server, script) = fake_cloud().await;
+    let (_dir, store, cloud, _, _) = setup(&server.endpoint);
+    cloud.connect_key("tenant-secret").await?;
+    let id = script.lock().id.clone();
+    attach(&store, &cloud, Some(&id));
+    let key = new_key();
+    script.lock().post = Post::Lose;
+    assert_eq!(
+        send(&cloud, "Fix the login", &[], &key).await,
+        Outcome::Unclear { missing: true }
+    );
+    // The first request arrives after all, and the reader learns of it before the second one is refused.
+    script.lock().post = Post::Refuse(402, "plan_required");
+    let reader = store.clone();
+    script.lock().meanwhile = Some(Box::new(move |key| {
+        reader
+            .cloud_command_result(key, Some(&json!({})), false)
+            .unwrap();
+    }));
+    assert_eq!(
+        send(&cloud, "Fix the login", &[], &key).await,
+        Outcome::Accepted
+    );
     Ok(())
 }
 
