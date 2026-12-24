@@ -1312,7 +1312,7 @@ export class PhantomWebTransport implements Transport {
   /**
    * Live events over SSE (`Accept: text/event-stream`), reopened from the cursor until aborted.
    * Refused (401), it asks once more at once with a new token, then after a growing pause.
-   * Called while it waits, it asks at once.
+   * Called while it waits, it asks at once, and so it does when the browser is back online, unless it was refused.
    */
   private startStream(link: Link) {
     if ((link.stream && link.waiting !== link.stream) || link.workspace.status === ARCHIVED || this.removed.has(link.session.id)) return;
@@ -1380,7 +1380,8 @@ export class PhantomWebTransport implements Transport {
             link.refusals = (link.refusals ?? 0) + 1;
           } else pause = Math.min(30_000, (this.options.reconnectMs ?? 1000) * 2 ** Math.min(++failures, 5));
           link.waiting = controller;
-          await sleep(pause, controller.signal).catch(() => {});
+          if (isRefused(error)) await sleep(pause, controller.signal).catch(() => {});
+          else if (await onlineWithin(pause, controller.signal)) failures = 0;
           if (link.waiting === controller) link.waiting = null;
           continue;
         }
@@ -2058,6 +2059,20 @@ export async function* readSse(body: ReadableStream<Uint8Array>): AsyncGenerator
       while ((end = buffer.indexOf("\n\n")) >= 0) {
         const frame = buffer.slice(0, end);
         buffer = buffer.slice(end + 2);
+/** Waits, but only until the browser is back online: true then. */
+async function onlineWithin(ms: number, signal: AbortSignal) {
+  const wake = new AbortController();
+  const stop = () => wake.abort();
+  signal.addEventListener("abort", stop, { once: true });
+  globalThis.window?.addEventListener("online", stop, { once: true });
+  try {
+    return await sleep(ms, wake.signal).then(() => false, () => !signal.aborted);
+  } finally {
+    signal.removeEventListener("abort", stop);
+    globalThis.window?.removeEventListener("online", stop);
+  }
+}
+
         const data = frame
           .split("\n")
           .filter((line) => line.startsWith("data:"))
