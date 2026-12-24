@@ -45,8 +45,8 @@ export function PermissionBox({ question, title, what, hidden, of, part, after, 
     return () => sizes.disconnect();
   }, [whole, of]);
   return (
-    <div role="group" aria-label="Permission request" className="mb-2 rounded-lg border border-warn/50 bg-elevated p-3 shadow-sm">
-      <div ref={body} className="max-h-[50dvh] overflow-y-auto">
+    <div role="group" aria-label="Permission request" className="mb-2 rounded-lg border border-warn/50 bg-elevated p-3 shadow-sm max-md:flex max-md:min-h-0 max-md:flex-col max-md:overflow-y-auto">
+      <div ref={body} className="max-h-[50dvh] overflow-y-auto max-md:min-h-24 max-md:overflow-y-auto">
         {/* Its own box: however long it is, the rest stays in view. */}
         <div ref={asked} data-question tabIndex={more ? 0 : undefined} className="mb-2 max-h-[20dvh] overflow-y-auto">
           <div className="flex items-start gap-2 text-[13px]">

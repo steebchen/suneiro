@@ -205,19 +205,22 @@ export function Chat({ sessionId, workspaceId }: { sessionId: string; workspaceI
           </div>
         )}
       </div>
-      {readOnly ? <div className="mx-auto w-full max-w-3xl px-5 pb-4"><ReadOnlyNotice sessionId={sessionId} workspaceId={workspaceId} reason={readOnly} /></div> : <div className="mx-auto w-full max-w-3xl px-5 pb-4">
-        {questions[0] &&
-          (questions[0].schema?.["x-suneiro-root"] ? (
-            <RootRequestCard key={questions[0].requestId} question={questions[0]} request={questions[0].schema["x-suneiro-root"]} />
+      {readOnly ? <div className="mx-auto w-full max-w-3xl px-5 pb-4"><ReadOnlyNotice sessionId={sessionId} workspaceId={workspaceId} reason={readOnly} /></div> : <div className="mx-auto w-full max-w-3xl px-5 pb-4 max-md:flex max-md:min-h-0 max-md:flex-col">
+        {/* On a phone a question gets the room that the text box and Stop leave. Alone, it scrolls inside, above its answers. */}
+        <div className={clsx("max-md:min-h-0 max-md:overflow-y-auto", questions.length + permissions.length === 1 && "max-md:flex max-md:flex-col")}>
+          {questions[0] &&
+            (questions[0].schema?.["x-suneiro-root"] ? (
+              <RootRequestCard key={questions[0].requestId} question={questions[0]} request={questions[0].schema["x-suneiro-root"]} />
+            ) : (
+              <QuestionCard key={questions[0].requestId} sessionId={sessionId} question={questions[0]} />
+            ))}
+          {cloud ? (
+            // Several at once must not push the text box off a small screen.
+            <div className={permissions.length > 1 ? "max-h-[60dvh] overflow-y-auto" : "max-md:flex max-md:min-h-0 max-md:flex-col"}>{asks}</div>
           ) : (
-            <QuestionCard key={questions[0].requestId} sessionId={sessionId} question={questions[0]} />
-          ))}
-        {cloud ? (
-          // Several at once must not push the text box off a small screen.
-          <div className={permissions.length > 1 ? "max-h-[60dvh] overflow-y-auto" : undefined}>{asks}</div>
-        ) : (
-          asks
-        )}
+            asks
+          )}
+        </div>
         {questions.length === 0 && permissions.length === 0 && <DelegationPanel key={sessionId} sessionId={sessionId} />}
         {IS_WEB && <NotifyOffer />}
         <Composer sessionId={sessionId} workspaceId={workspaceId} />

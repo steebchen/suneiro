@@ -616,7 +616,7 @@ function handleEvents(events: CoreEvent[]) {
     const asks = list.find((e) => e.type === "question" || e.type === "permissionRequest");
     if ((finished || asks) && !isVisible(sessionId)) {
       if (finished) v.unread = true;
-      attention.push({ sessionId, kind: asks ? "input" : "done", notificationId: finished?.type === "turnEnd" ? `turn:${sessionId}:${finished.ts}` : "" });
+      attention.push({ sessionId, kind: finished?.type === "turnEnd" && finished.unanswered?.length ? "unanswered" : asks ? "input" : "done", notificationId: finished?.type === "turnEnd" ? `turn:${sessionId}:${finished.ts}` : "" });
     }
     // Send the next queued follow-up once a turn ends normally.
     if (finished && finished.type === "turnEnd" && finished.stopReason === "end_turn" && v.queued.length && !v.queueHeld && !unsettled(v) && v.cloudConnection?.connected !== false && !recoveryPausesQueue(v)) {
@@ -673,7 +673,7 @@ function scheduleDiffStats(workspaceId: string, delay = 1500) {
   );
 }
 
-type Attention = { sessionId: string; kind: "done" | "input"; notificationId: string };
+type Attention = { sessionId: string; kind: "done" | "input" | "unanswered"; notificationId: string };
 
 /** Bold the workspace in the sidebar and post a macOS notification. */
 function notifyAttention(a: Attention) {
@@ -687,7 +687,7 @@ function notifyAttention(a: Attention) {
   if (!ws.unread) void actions.markUnread(ws.id, true);
   if (document.hasFocus() && s.selectedWorkspace === ws.id) return;
   const title = ws.title || (s.sessions[ws.id] ?? []).find((x) => x.title)?.title || ws.name;
-  if (a.kind === "done") void notifyOnce(a.notificationId, title, "Finished");
+  if (a.kind !== "input") void notifyOnce(a.notificationId, title, a.kind === "done" ? "Finished" : "A question got no answer");
 }
 
 function isVisible(sessionId: string) {

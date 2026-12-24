@@ -332,9 +332,12 @@ function RepoGroup({
   );
 }
 
+const NEEDS_ANSWER = "Needs your answer";
+
 const WorkspaceRow = memo(function WorkspaceRow({ ws, index }: { ws: Workspace; index: number }) {
   const selected = useStore((s) => s.page === "workspace" && s.selectedWorkspace === ws.id);
   const activity = useStore((s) => workspaceActivity(s, ws.id));
+  const asks = IS_WEB && activity === "needs-input";
   const status = useStore((s) => workspaceStatus(s, ws.id)?.text ?? null);
   const sessionTitle = useStore((s) => (s.sessions[ws.id] ?? []).find((x) => x.title)?.title ?? "");
   const pr = useStore((s) => s.prs[ws.id]);
@@ -365,7 +368,7 @@ const WorkspaceRow = memo(function WorkspaceRow({ ws, index }: { ws: Workspace; 
         )}
       >
         <div className="flex w-full items-center gap-2">
-          <StatusDot activity={activity} setup={ws.status} label={status} />
+          <StatusDot activity={activity} setup={ws.status} label={asks ? NEEDS_ANSWER : status} />
           {renaming ? (
             <RenameInput
               initial={display}
@@ -392,7 +395,8 @@ const WorkspaceRow = memo(function WorkspaceRow({ ws, index }: { ws: Workspace; 
         <div className="flex items-center gap-1 pl-4 text-[11px] text-muted">
           <LocationTag workspace={ws} />
           <span className="text-faint">·</span>
-          <span className="min-w-0 flex-1 truncate">{ws.status === "creating" ? (isCloudWorkspace(ws) ? "Creating cloud sandbox…" : "Creating worktree…") : ws.branch}</span>
+          {/* The dot says it to a screen reader. */}
+          <span aria-hidden={asks || undefined} title={asks ? NEEDS_ANSWER : undefined} className={clsx("min-w-0 flex-1 truncate", asks && "font-medium text-warn")}>{asks ? NEEDS_ANSWER : ws.status === "creating" ? (isCloudWorkspace(ws) ? "Creating cloud sandbox…" : "Creating worktree…") : ws.branch}</span>
           <span className={clsx("shrink-0", showArchive && "group-hover:invisible")}>
             <DiffStat workspaceId={ws.id} />
           </span>

@@ -419,7 +419,11 @@ store) plus about 1,260 web-only lines (`lib/web/*`, `WebSignIn`,
     from the task at once.
   - A question that ended without an answer leaves a line in the chat, also after a reload. Phantom writes `request_answered` for every answer and nothing
     when a turn ends with an open question, so that is how the two differ (`EventLog.asked`).
+    A hidden tab then says "A question got no answer" and not "Finished".
   - A question without choices shows its text and that it can't be answered here (also on the desktop).
+  - In the task list the dot and the row's second line say "Needs your answer".
+  - On a phone the question's box takes at most the room above the text box and scrolls inside, so its answers and Stop stay on the
+    screen. On a very low screen (a phone held sideways) the whole box scrolls, and Stop stays.
   - The page follows a task it hasn't opened from the moment the list says `waiting_for_input`. The list is read every minute, in
     a hidden tab only while a task runs that the tab doesn't follow. So such a question can show up to a minute late, later if the browser slows hidden tabs.
 - **Status** (`lib/cloudStatus.ts`; also in the desktop's Cloud chats): one line below the last message
@@ -676,7 +680,8 @@ Each deploy is a fast-forward of the Ploy repository's `main` from the new
   about a file, and which reason the end of a task names.
 - `src/dev/web-question-waiting.test.mjs`: a question that waits: title, notification (two tabs, a
   reload, permission granted, denied, never asked), the line on every page, the time left, the line
-  after an end without an answer, questions without choices, sign-out and another account.
+  after an end without an answer, questions without choices, a long question on a phone, the task list,
+  sign-out and another account.
 - `src/dev/web-two-browsers.test.mjs`: one account in two browsers (a process each, over HTTP).
 - `src/dev/web-start.test.mjs`: the whole app when the start is refused or gets no answer (try
   again, sign out, also during a try), and what it says where a task is started: no plan, a plan

@@ -101,7 +101,7 @@ export function QuestionCard({ sessionId, question }: { sessionId: string; quest
       ref={cardRef}
       tabIndex={-1}
       onKeyDown={onKeyDown}
-      className="mb-2 rounded-xl border border-accent/40 bg-elevated shadow-sm outline-none"
+      className="mb-2 rounded-xl border border-accent/40 bg-elevated shadow-sm outline-none max-md:flex max-md:min-h-0 max-md:flex-col max-md:overflow-y-auto"
     >
       <div className="flex items-center gap-2 border-b border-border px-3.5 py-2 text-xs text-muted">
         <MessageCircleQuestion size={13} className="text-accent" />
@@ -117,7 +117,7 @@ export function QuestionCard({ sessionId, question }: { sessionId: string; quest
       </div>
 
       {time}
-      <div className="px-3.5 pt-3 pb-2">
+      <div className="px-3.5 pt-3 pb-2 max-md:min-h-24 max-md:overflow-y-auto">
         <div className="selectable mb-2.5 text-[14px] leading-snug font-medium">{q.text}</div>
 
         {q.options.length > 0 && (

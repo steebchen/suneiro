@@ -607,6 +607,7 @@ test("on a phone a long question scrolls inside, so its answers and Stop stay on
       // And of the question what the agent wrote, not the answers.
       const scrolls = ancestors($(content)).find((el) => has(el, "overflow-y-auto") && el !== question && question.contains(el) && !el.contains(button(answer)));
       assert.ok(scrolls && has(scrolls, "min-h-24"), `${requestId}: its content scrolls`);
+      for (const el of ancestors(scrolls).slice(1, ancestors(scrolls).indexOf(question))) assert.ok(has(el, "flex", "flex-col", "min-h-0"), `${requestId}: ${el.className}`);
       p.tasks.get(id).pendingRequests = [];
       tell(p, id, "request_answered", { requestId: uuid(requestId), kind: asked.schema ? "question" : "permission" }, "t");
       await over();
