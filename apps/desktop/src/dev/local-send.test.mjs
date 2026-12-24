@@ -114,6 +114,11 @@ test("the desktop's Cloud chat: the message shows at once, then the start, then 
   assert.match(screen(), /Waiting for the model…/);
   await events(cloud(4, { type: "sessionUpdate", update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Hello" } } }));
   assert.match(screen(), /Working…/);
+  // A follow-up in a workspace that runs.
+  await events(cloud(5, { type: "turnEnd", stopReason: "end_turn", ts: Date.now() }), cloud(6, { type: "sessionState", state: "idle", error: null }));
+  await events(cloud(7, { type: "userMessage", text: "And docs", images: [], ts: Date.now() }), cloud(8, { type: "sessionState", state: "connecting", error: null }));
+  assert.match(screen(), /Sending…/);
+  assert.doesNotMatch(screen(), /Starting the cloud workspace/);
 });
 
 test("the desktop's Cloud chat: a refused message is back in the text box, as before", async () => {

@@ -34,7 +34,7 @@ export function lastTurn({ items }: Transcript): { since: number | null; output:
   return { since, output, first: i < 0 };
 }
 
-type Chat = { state: string; phase: Phase | null; transcript: Transcript; permissions: unknown[]; questions: unknown[]; cloudConnection: { connected: boolean } | null };
+type Chat = { state: string; /** its history was read */ loaded: boolean; phase: Phase | null; transcript: Transcript; permissions: unknown[]; questions: unknown[]; cloudConnection: { connected: boolean } | null };
 
 /** What the chat is doing, or null when it waits for the user. `outgoing`: the message on its way, while the chat shows it. */
 export function chatStatus(view: Chat, outgoing: Pick<Outgoing, "state"> | null): string | null {
@@ -45,7 +45,7 @@ export function chatStatus(view: Chat, outgoing: Pick<Outgoing, "state"> | null)
   const { output, first } = lastTurn(view.transcript);
   // Its workspace runs already: being queued is only the way there.
   const queued = first ? "Waiting to start…" : "Sending…";
-  if (view.state === "running") return output || view.phase?.status === "cancelling" || view.phase?.status === "waiting_for_input" ? "Working…" : "Waiting for the model…";
+  if (view.state === "running") return output || !view.loaded || view.phase?.status === "cancelling" || view.phase?.status === "waiting_for_input" ? "Working…" : "Waiting for the model…";
   if (view.state !== "connecting") return outgoing ? queued : null;
   if (view.phase?.late) return "The start is taking longer than usual. Suneiro Cloud is checking it…";
   switch (view.phase?.status) {
@@ -54,6 +54,8 @@ export function chatStatus(view: Chat, outgoing: Pick<Outgoing, "state"> | null)
     case "ready":
       return "The agent is ready…";
     default:
+      // The desktop core doesn't say which part of the way it is: a follow-up's workspace runs already.
+      if (!view.phase && !first) return queued;
       return STEPS[view.phase?.step ?? ""] ?? `${STARTING} This usually takes about a minute.`;
   }
 }

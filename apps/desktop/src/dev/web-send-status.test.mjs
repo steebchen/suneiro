@@ -512,6 +512,38 @@ test("a lost connection is said, instead of an old state, and it comes back by i
     assert.doesNotMatch(main(), /connection to Suneiro Cloud is lost/);
   }));
 
+test("Try again without a connection doesn't turn an unconfirmed message into one that was not sent", () =>
+  run({ launch: () => undefined }, async (p) => {
+    const id = await app.newChat("Blueprint");
+    Object.assign(p.network, { lose: "answer", noLookup: true });
+    await say("Greet by name");
+    // Its event would show it: this page doesn't get that one.
+    p.line.until = p.tasks.get(last(p)).lastSeq;
+    await until("unsure", () => view().outgoing?.state === "unsure");
+    p.line.down = true;
+    await until("lost", () => /connection to Suneiro Cloud is lost/.test(main()));
+    await act(() => actions.sendAgain(app.sessionOf(id)));
+    assert.equal(view().outgoing.state, "unsure", "the cloud may have it");
+    p.line.down = false;
+    p.network.noLookup = false;
+    await app.look();
+    await until("in the chat, once", () => !view().outgoing && shown("Greet by name") === 1);
+    assert.equal(posts(p).length, 2);
+  }));
+
+test("the task list: a lost connection is no error, and a chat that isn't loaded only says Working…", () =>
+  run({ launch: () => "waits" }, async (p) => {
+    const { workspaceActivity, workspaceStatus } = await app.load("/src/lib/store.ts");
+    const first = await app.newChat();
+    await say("Greet by name");
+    await until("queued", () => status() === "Waiting to start…");
+    await act(async () => app.useStore.setState({ views: { ...s().views, [app.sessionOf(first)]: { ...view(), outgoing: { text: "Next", images: [], operation: "x", state: "accepted", seen: 99 }, cloudConnection: { ...view().cloudConnection, connected: false } } } }));
+    assert.notEqual(workspaceActivity(s(), first), "error");
+    // Its state is known, its messages aren't read yet.
+    await act(async () => app.useStore.setState({ views: { ...s().views, [app.sessionOf(first)]: { ...view(), outgoing: null, loaded: false, state: "running", cloudConnection: null } } }));
+    assert.equal(workspaceStatus(s(), first).text, "Working…");
+  }));
+
 test("the task list says what a starting task is doing, and that a message was not sent", () =>
   run({}, async (p) => {
     const dot = () => $("[data-workspace-status]")?.getAttribute("aria-label");

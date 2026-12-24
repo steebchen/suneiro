@@ -1537,7 +1537,7 @@ export const actions = {
   async sendAgain(sessionId: string) {
     const out = get().views[sessionId]?.outgoing;
     if ((out?.state !== "refused" && out?.state !== "unsure") || out.lost) return;
-    await post(sessionId, out, out.state === "unsure" ? out.seen : undefined);
+    await post(sessionId, out, out.state === "unsure" ? { seen: out.seen, doubt: true } : {});
   },
 
   /** Web: such a message goes back to the text box, and what waits behind it stays until the user sends it. */
@@ -1632,7 +1632,7 @@ export function workspaceActivity(s: Pick<State, "sessions" | "views" | "workspa
     if (!v) continue;
     if (v.permissions.length || v.questions.length) return "needs-input";
     if (v.state === "running" || workspaceStatus(s, workspaceId)?.busy) result = "running";
-    else if (v.outgoing) result = "error";
+    else if (v.outgoing?.state === "refused" || v.outgoing?.state === "unsure") result = "error";
     else if (v.state === "error" && result === "idle") result = "error";
     else if (v.unread && result === "idle") result = "unread";
   }
@@ -1644,7 +1644,8 @@ export function workspaceStatus(s: Pick<State, "sessions" | "views" | "workspace
   if (!isCloudWorkspace(s.workspaces.find((w) => w.id === workspaceId))) return null;
   const view = s.views[s.sessions[workspaceId]?.[0]?.id];
   const out = view && shownOutgoing(view);
-  if (!view || (out && (out.state === "refused" || out.state === "unsure"))) return view ? { text: "Not sent", busy: false } : null;
+  if (!view) return null;
+  if (out?.state === "refused" || out?.state === "unsure") return { text: out.state === "refused" ? "Not sent" : "Not confirmed", busy: false };
   const status = chatStatus(view, out);
   return status ? { text: shortStatus(status), busy: true } : null;
 }
@@ -1749,7 +1750,7 @@ function showOutgoing(sessionId: string, outgoing: Outgoing | null) {
 }
 
 /** Shows the message at once, sends it, and says at the message what came of it. */
-async function post(sessionId: string, { text, images, sent, edits, lost, operation = crypto.randomUUID() }: Queued & Partial<Outgoing>, seen = cloudHighwater.get(sessionId) ?? 0) {
+async function post(sessionId: string, { text, images, sent, edits, lost, operation = crypto.randomUUID() }: Queued & Partial<Outgoing>, { seen = cloudHighwater.get(sessionId) ?? 0, doubt = false }: { seen?: number; /** an earlier try may have reached the cloud */ doubt?: boolean } = {}) {
   const then = erased;
   const view = get().views[sessionId];
   if (!view) return;
@@ -1771,8 +1772,10 @@ async function post(sessionId: string, { text, images, sent, edits, lost, operat
     if (out?.operation !== operation) return;
     usePlanStore.getState().noteError(e);
     if (isPlanRequired(e)) void actions.explainPlanRefusal();
-    const unsure = unanswered(e) === operation;
-    showOutgoing(chatNow(sessionId), { ...out, state: unsure ? "unsure" : "refused", ...(unsure ? { reason: (e as { missing?: boolean }).missing ? NOT_THERE_YET : CANT_SAY, action: undefined } : { action: undefined, ...sendProblem(e) }) });
+    const asked = unanswered(e) === operation;
+    // Only the cloud can say that it doesn't have a message it may have got before.
+    const unsure = asked || (doubt && (e as { definite?: boolean } | null)?.definite !== true);
+    showOutgoing(chatNow(sessionId), { ...out, state: unsure ? "unsure" : "refused", ...(asked ? { reason: (e as { missing?: boolean }).missing ? NOT_THERE_YET : CANT_SAY, action: undefined } : unsure ? { reason: CANT_SAY, action: undefined } : { action: undefined, ...sendProblem(e) }) });
   }
 }
 

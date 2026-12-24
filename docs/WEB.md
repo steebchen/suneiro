@@ -357,7 +357,7 @@ store) plus about 1,260 web-only lines (`lib/web/*`, `WebSignIn`,
   reset it; a screen reader hears the text once per change, not the counter. While the connection is
   lost the line is gone and the notice above the composer says so. The sidebar's dot has the same words.
   The desktop core forwards neither the status nor the step, so there all of a start is "Starting the
-  cloud workspace…".
+  cloud workspace…", and a follow-up is "Sending…" until the agent runs.
 - **The note of a finished task** is the last thing in the chat: when the status says that the task has
   ended, the events are read once more first, and events that still come later stand before the note.
 - **Mode**: the composer says *Plan* when the task plans, *Auto* while the agent reports a mode
