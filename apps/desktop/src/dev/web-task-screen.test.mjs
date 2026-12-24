@@ -378,6 +378,7 @@ test("an open Changes panel reads the changes again when a turn ends, and offers
       await until("read after the comment", () => panel().includes(head.repeat(12)));
     }
 
+    await click($('[aria-label="Comment on diff line 1"]'));
     await click(button("Commit changes"));
     assert.ok($('[role=dialog][aria-label="Commit changes"]'));
     // At once, before anything is read again.
@@ -388,10 +389,15 @@ test("an open Changes panel reads the changes again when a turn ends, and offers
       return stored(a);
     };
     p.endSandbox(id);
-    await until("being read", () => saved);
+    await until("the end", () => view().ended);
+    await app.settle(30);
+    assert.ok($("#workspace-details textarea"), "the comment stays, empty as it is");
+    assert.ok(!saved);
     assert.match(panel(), /4{12}/, "still the last changes");
     for (const name of ["Commit changes", "Discard file changes", "Take checkpoint", "Restore checkpoint", "Push branch", "Create PR"]) assert.ok(!button(name), name);
     assert.ok(!$("[role=dialog]"));
+    await click(button("Cancel", $("#workspace-details")));
+    await until("being read", () => saved);
     saved();
     await until("the saved changes", () => /2 changed files · saved diff/.test(panel()));
     for (const name of ["Commit changes", "Discard file changes", "Take checkpoint", "Restore checkpoint", "Push branch", "Create PR"]) assert.ok(!button(name), name);

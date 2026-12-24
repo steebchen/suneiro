@@ -78,7 +78,7 @@ export function CloudChangesPanel({
   const [unclear, setUnclear] = useState(false);
   const hash = useRef<string | null>(null);
   /** An open action or comment is about what is shown. */
-  const inUse = ended ? !!comment.trim() && commentLine !== null : !!operation || commentLine !== null;
+  const inUse = (!ended && !!operation) || commentLine !== null;
   const inUseNow = useRef(inUse);
   inUseNow.current = inUse;
   const refresh = useCallback(
