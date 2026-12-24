@@ -5,9 +5,10 @@ import { createServer } from "vite";
 
 /** One loaded page for tests of the web app's own entry (main.tsx, boot.ts), with its own modules. It takes over the globals of its process. */
 const root = fileURLToPath(new URL("../..", import.meta.url));
-const { setInterval: every } = globalThis;
-// Nothing unmounts the page here.
+const { setInterval: every, setTimeout: after } = globalThis;
+// Nothing unmounts the page here, so its timers and later tries must not keep the process.
 globalThis.setInterval = (...args) => every(...args).unref();
+globalThis.setTimeout = (...args) => (args[1] >= 1000 ? after(...args).unref() : after(...args));
 
 /** `local` and `session`: the storage of a page before, for another tab or a reload. `broken`: a script doesn't load. */
 export async function page(url, { broken = false, local, session, size = {} } = {}) {
