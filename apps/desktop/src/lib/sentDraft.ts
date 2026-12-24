@@ -18,14 +18,21 @@ export type SentRef = {
 /** A send without a clear answer, known to the cloud by its Idempotency-Key. */
 export type PendingSend = {
   operation: string;
+  /** Until when its request was open, as far as this browser knows (`arrivesFor`). */
+  at?: number;
   /** What was sent. */
   text?: string;
   images?: string[];
-  /** Asked after a reload, the cloud doesn't have it. */
+  /** Asked after a reload, the cloud doesn't have it, and it can't arrive any more. */
   missing?: boolean;
   /** Stored instead of the text: it was the sent message this came from, not edited. */
   unchanged?: boolean;
 };
+/** A request that this browser gave up on can still reach the cloud: for this long nobody says that it didn't. */
+export const ARRIVES_WITHIN_MS = 60_000;
+/** How long the request can still arrive; 0 when it hardly does any more. A changed clock doesn't make it longer. */
+export const arrivesFor = (at: number | undefined, now = Date.now()) => (at === undefined || Math.abs(now - at) >= ARRIVES_WITHIN_MS ? 0 : Math.min(ARRIVES_WITHIN_MS, at + ARRIVES_WITHIN_MS - now));
+
 export type SentDraft = SentRef & {
   /** The message as it was sent; null until it was read again. */
   text: string | null;
@@ -58,6 +65,8 @@ export type Outgoing = {
   state: "sending" | "checking" | "accepted" | "unsure" | "refused";
   /** The last event before it: a user's message after that can be this one. */
   seen: number;
+  /** Without a clear answer: until when its request was open. */
+  at?: number;
   /** Its own event, once that is known. */
   seq?: number;
   reason?: string;
@@ -69,11 +78,16 @@ export type Outgoing = {
   /** It is an edited version of this one, of which nobody can say yet whether the cloud has it. */
   edits?: PendingSend;
 };
-export type StoredMessage = Pick<Outgoing, "text" | "operation" | "seen" | "reason" | "action"> & { refused: boolean; /** how many: they were only in the page */ images: number };
+export type StoredMessage = Pick<Outgoing, "text" | "operation" | "seen" | "at" | "reason" | "action" | "edits"> & { refused: boolean; /** how many: they were only in the page */ images: number };
 
 /** A message the cloud doesn't have for certain. One it has taken is the cloud's, and one that came from a sent message is stored like a queued one (`withQueued`). */
-export const storedMessage = (out: Outgoing | null | undefined): StoredMessage | undefined =>
-  out && out.state !== "accepted" && !out.sent ? { text: out.text, operation: out.operation, seen: out.seen, reason: out.reason, action: out.action, refused: out.state === "refused", images: out.images.length || (out.lost ?? 0) } : undefined;
+export function storedMessage(out: Outgoing | null | undefined): StoredMessage | undefined {
+  if (!out || out.state === "accepted" || out.sent) return undefined;
+  const { text, operation, seen, reason, action, state, images, lost = 0, edits } = out;
+  return { text, operation, seen, at: openUntil(out), reason, action, refused: state === "refused", images: images.length || lost, ...(edits ? { edits: { operation: edits.operation, text: edits.text, at: edits.at } } : {}) };
+}
+/** Stored while its request is still open: that ends with the page. */
+export const openUntil = ({ state, at }: Pick<Outgoing, "state" | "at">) => (state === "sending" ? Date.now() : (at ?? (state === "refused" ? undefined : Date.now())));
 
 /** Its place while the next task's start point is being chosen (`newTaskDraft`). */
 export const NEW_TASK = "new-task";
@@ -89,6 +103,11 @@ export function withoutSent(composer: string, message: string): string | null {
 
 /** What stays stored of a composer once the cloud has its message: only what the user added, or that they had changed it. */
 export function afterConfirmed(text = "", sent: StoredSentDraft | undefined, { operation, taskId, seq }: ConfirmedSend): { text: string; sent?: StoredSentDraft } {
+  // The chat's own message is an edited version of it.
+  if (sent?.message?.edits?.operation === operation) {
+    const { message: _, ...rest } = sent;
+    return { text, sent: rest.seq || rest.pending ? rest : { taskId, seq, edited: true } };
+  }
   // Out of the chat's own message the composer has nothing.
   if (sent?.message?.operation === operation) {
     const { message: _, ...rest } = sent;
@@ -121,7 +140,7 @@ export function afterEdit(sent: SentDraft | undefined, text: string, undo: boole
 }
 
 /** A queued follow-up. `operation`: sent under this key without a clear answer. `sent`: the message already sent that it came from. */
-export type QueuedSend = { text: string; operation?: string; sent?: SentDraft };
+export type QueuedSend = { text: string; operation?: string; at?: number; sent?: SentDraft };
 
 /**
  * The drafts a reload brings back, with the queued messages that had no clear answer: such a message may be the only copy, so it
@@ -133,7 +152,7 @@ export function withQueued(drafts: Record<string, string>, sent: Record<string, 
     const item = items.find((q) => q.operation);
     // A sent message without a known place can't be read again, and is not the browser's to keep.
     if (!item || item.sent?.seq === 0) continue;
-    const pending = { operation: item.operation!, text: item.text };
+    const pending = { operation: item.operation!, text: item.text, at: item.at };
     // There is one place per composer: a sent message in it is in the cloud anyway.
     const own = ["draft", "reading"].includes(sent[key]?.state) ? "" : (drafts[key] ?? "");
     all.drafts[key] = item.sent ? "" : [item.text, own].filter((t) => t.trim()).join("\n\n");
@@ -152,7 +171,7 @@ export function storable(drafts: Record<string, string>, sent: Record<string, Se
     const { taskId, seq, state, text, editsLost, held } = one;
     const own = inComposer(one) === "unconfirmed";
     const unchanged = one.pending?.unchanged || (text !== null && one.pending?.text?.trim() === text.trim());
-    const pending = one.pending && { pending: { operation: one.pending.operation, ...(own ? { text: one.pending.text } : unchanged ? { unchanged } : {}) } };
+    const pending = one.pending && { pending: { operation: one.pending.operation, at: one.pending.at, ...(own ? { text: one.pending.text } : unchanged ? { unchanged } : {}) } };
     if (state === "reading") {
       kept[key] = { taskId, seq, edited: editsLost === true, ...pending };
       if (held) words[key] = [held, drafts[key]].filter((t) => t?.trim()).join("\n\n");

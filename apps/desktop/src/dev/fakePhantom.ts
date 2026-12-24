@@ -620,11 +620,11 @@ export function fakePhantom(options: { legacy?: boolean; /** Reads without the r
   /** What the agent itself writes in an open task. */
   const say = (taskId: string, text: string) => push(tasks.get(taskId)!, "acp", { update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text } } }, "t");
 
-  /** One event of the task's last turn, as Phantom writes it: a status and a turn's end are the task's status, too. */
+  /** One event of the task's last turn, as Phantom writes it: a status and a turn's end are the task's status, too. Only `ready` isn't: until a message runs, the task keeps the status it had. */
   const emit = (taskId: string, type: string, payload: Record<string, any> = {}) => {
     const task = tasks.get(taskId)!;
     push(task, type, payload, task.turns.at(-1).id);
-    if (type === "status") Object.assign(task, { status: payload.status, step: payload.step });
+    if (type === "status" && payload.status !== "ready") Object.assign(task, { status: payload.status, step: payload.step });
     else if (type === "interrupted") task.status = "interrupted";
     else if (type === "turn_failed") task.status = "failed";
   };

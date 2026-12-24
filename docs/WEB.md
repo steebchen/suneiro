@@ -119,11 +119,13 @@ browser shows the same.
   stream shows a message, on every refresh or reconnect, and before anything else is sent there. Once
   the cloud has it, the text leaves the composer, the queue and sessionStorage; only what the user
   changed or added stays. If the task a first message started is in the list already, that goes to
-  the task's composer (`moveUnsent`), and the task's chat opens if the draft was the open one. After a reload the cloud is asked first, and the message is called not sent
-  only if it isn't there. Sent again unchanged by the user it
+  the task's composer (`moveUnsent`), and the task's chat opens if the draft was the open one. After a reload the cloud is asked first. A request that was
+  still open when the page went can arrive a little later, so for a minute (`ARRIVES_WITHIN_MS` in `lib/sentDraft.ts`) the chat says that the cloud
+  doesn't have the message *yet*; then the cloud is asked once more, and only now the message is called not sent. Sent again unchanged by the user it
   goes out under the same key, also after a reload, so the cloud has it once even if the first request
   arrives later. A 409 `idempotency_conflict` means that it did (uploaded images get new IDs) and is
-  looked up like a lost answer. A changed message is not sent while the first one is open. Signing out
+  looked up like a lost answer. A changed message is not sent while the first one is open, after a reload for that minute at most (also after another
+  reload: `edits` is stored with it), so never both run. Signing out
   drops all of it, and a send that fails after that puts nothing back.
 
 ### Addresses
@@ -477,6 +479,14 @@ store) plus about 1,260 web-only lines (`lib/web/*`, `WebSignIn`,
   working. The time beside it counts from the message's own time in the cloud, so a reload doesn't
   reset it; a screen reader hears the text once per change, not the counter. While the connection is
   lost the line is gone and the notice above the composer says so. The sidebar's dot has the same words.
+  Without a running turn there is no line: not between the end of a turn and the task's `idle`, not while the chat is
+  read after a reload, and not when the workspace only wakes up for the Changes panel (`EventLog` leaves such a start out, so
+  a message typed meanwhile goes out and doesn't wait for a turn). Phantom's `ready` is only an event; the task itself stays
+  `provisioning` until the first message runs, so a read of the task doesn't take "The agent is ready…" back (`EventLog.start`).
+- **"Worked for"** at the end of a turn leaves out the time in which a question waited for the user (`waited`, from the
+  times of the questions' own events). The desktop and Root's chat count all of it.
+- **A lost connection**: when the browser is back online the open chat asks at once, instead of waiting for the end of its
+  pause (up to 30 seconds). A stream that the cloud refused keeps its pause.
   The desktop core forwards neither the status nor the step, so there all of a start is "Starting the
   cloud workspace…", and a follow-up is "Sending…" until the agent runs.
 - **A step that never got its end** (also in the desktop's Cloud chats): once its turn has ended it has the plain circle of a step
@@ -494,7 +504,7 @@ store) plus about 1,260 web-only lines (`lib/web/*`, `WebSignIn`,
   agent reports it.
 - **Default branch**: capabilities don't name it. The app asks once per repository when a chat
   of it is opened (GitHub for a public one, the ref lookup for a private one); until it knows,
-  the header names no target branch.
+  the header names no target branch. It also names none that is the branch shown before it.
 - **Codex's notice** that it has no metadata for a model is left out of the chat
   (`lib/phantomEvents.ts`): only a piece of a Codex answer that is exactly that sentence. Every
   other warning is shown.
@@ -613,7 +623,8 @@ sidebar, Settings → Cloud and the command palette. State and wording live in
 - **Without an active plan** nothing is started: `PlanGate` above a new task's
   composer, in the private-repository dialog and on the empty start screen says so
   and leads to Billing; the send button is off, in a new draft and in a chat that already ran, and a refusal
-  (402 `plan_required`) leaves the message in the chat with *See plans*. What happens to existing chats is
+  (402 `plan_required`) leaves the message in the chat with *See plans*, or *Billing* while nothing is on sale; both open the
+  Billing page. What happens to existing chats is
   said only as `lib/retention.ts` knows it. Phantom refuses new messages to existing tasks as well, so their composer
   says that.
 - **Suneiro Cloud full** (429 `project_budget_exhausted`, web and desktop): the message stays in the

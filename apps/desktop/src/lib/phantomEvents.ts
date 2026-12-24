@@ -6,14 +6,15 @@
  * task stopped: the web attaches a `TaskFailure` (taskFailure.ts) with the cause,
  * the task ID and the next step, where the desktop shows its generic messages (a task that ran out of
  * time says so, with the limit if the cloud reports it). Two more differences: a workspace that ends after a finished turn leaves the chat idle, not in an
- * error, and Codex's notice about missing model metadata is left out. The web also says when a
+ * error, and Codex's notice about missing model metadata is left out. A workspace that starts without a prompt, for example
+ * for the Changes panel, starts nothing in the chat, and a turn says how long it waited for the user (`waited`). The web also says when a
  * task takes no more messages (`ended`), and a question is over once the cloud has its answer (`request_answered`),
  * where the desktop waits until the runner took it (`resolved`). It also says how long a question waits and which
  * ones ended without an answer. Which questions are open is `EventLog`'s to say (`isOpen`): also a turn's end closes them,
  * where the desktop goes only by the task's own copy.
  */
 import type { CoreEvent, Usage } from "./api";
-import { phaseOf } from "./cloudStatus";
+import { phaseOf, type Phase } from "./cloudStatus";
 import { editPermission } from "./editPermission";
 import { commandPermission } from "./permission";
 import type { Retention } from "./retention";
@@ -57,6 +58,9 @@ export function cloudState(status: unknown): "connecting" | "running" | "error" 
       return "idle";
   }
 }
+
+/** Its workspace is on the way, before the agent works. */
+const isStart = (status: unknown) => cloudState(status) === "connecting";
 
 const str = (value: unknown): string | null => (typeof value === "string" ? value : null);
 const nonNegative = (value: unknown) => (typeof value === "number" && Number.isInteger(value) && value >= 0 ? value : 0);
@@ -287,22 +291,25 @@ export function projectEvent(snapshot: TaskSnapshot, event: RemoteEvent): TaskSn
  * Events derived from a task snapshot (state, capabilities, config, mode and
  * open questions), as the core emits after every sync. `previous` resolves
  * questions that are no longer pending; `known` is the cause the task's events named and
- * `retention` how long the cloud keeps chats; `timeLimit` how long the task could run, if the cloud says so; `late`: its start is being checked.
+ * `retention` how long the cloud keeps chats; `timeLimit` how long the task could run, if the cloud says so; `start`: what its
+ * events say of its start (`EventLog.start`).
  */
-export function snapshotEvents(session: string, snapshot: TaskSnapshot, previous: TaskSnapshot | null, features: Record<string, unknown>, known: TaskFailure | null = null, retention?: Retention, timeLimit?: string, late = false): CoreEvent[] {
+export function snapshotEvents(session: string, snapshot: TaskSnapshot, previous: TaskSnapshot | null, features: Record<string, unknown>, known: TaskFailure | null = null, retention?: Retention, timeLimit?: string, start: Phase | null = null): CoreEvent[] {
   const task = snapshot.task ?? {};
   const status = str(task.status) ?? "interrupted";
   const cause = snapshotFailure({ ...task, status }, known, retention);
   const failure = cause && withTimeLimit(cause, timeLimit);
   const finished = failure?.finished === true;
+  // The task knows less of a start than its events.
+  const phase = start && isStart(status) && (start.status === "idle" || status === "provisioning") ? start : phaseOf(task);
   const out: CoreEvent[] = [
     {
       type: "sessionState",
       sessionId: session,
-      state: cloudState(settledStatus(task, known)),
+      state: cloudState(phase === start ? start.status : settledStatus(task, known)),
       error: finished ? null : (failure?.message ?? null),
       ended: hasEnded(task, known),
-      phase: { ...phaseOf(task), ...(late && status === "provisioning" ? { late } : {}) },
+      phase,
       ...(failure ? { failure } : {}),
     },
     {
@@ -351,6 +358,11 @@ export class EventLog {
   late = false;
   /** The last turn ended well, and no other began. */
   private finished = false;
+  /** The last turn is over, however it ended, and no other began. */
+  private turnOver = false;
+  /** How long the turn has waited for the user, and since when it does now. */
+  private waited = 0;
+  private waitsSince: number | null = null;
   private raw = new Map<number, string>();
   /** The event of each turn's prompt. */
   readonly prompts = new Map<string, number>();
@@ -387,7 +399,12 @@ export class EventLog {
       if (event.type === "user_message" && event.turnId && event.payload.steering !== true) this.prompts.set(event.turnId, event.seq);
       this.follow(event, normalized);
       this.cursor = event.seq;
-      out.push(normalized);
+      this.wait(normalized, eventTime(event.ts));
+      if (normalized.type === "turnEnd") this.turnOver = true;
+      else if (normalized.type === "userMessage") this.turnOver = false;
+      // A start without a prompt is the workspace's, not the chat's.
+      const starts = this.turnOver && event.type === "status" && isStart(event.payload.status);
+      out.push(starts ? ({ type: "cloudIgnored", sessionId: this.session, cloudSeq: event.seq } as unknown as CoreEvent) : normalized);
     }
     return out;
   }
@@ -472,5 +489,29 @@ export class EventLog {
     normalized.error = calm ? null : normalized.failure.message;
     if (calm) normalized.state = "idle";
     if (cause.ends) normalized.ended = true;
+  }
+
+  /**
+   * What the events say of the task's start and the task itself doesn't: it stays `provisioning` while the cloud checks the start, and from
+   * `ready` until its first message runs; and it can start without a prompt, which is none of the chat's (`idle`), unless there are
+   * newer events (`lastSeq`): a prompt can be among them.
+   */
+  start(lastSeq: number): Phase | null {
+    if (this.turnOver) return lastSeq <= this.cursor ? { status: "idle" } : null;
+    if (this.late) return { status: "provisioning", late: true };
+    return this.snapshot.task?.status === "ready" ? { status: "ready" } : null;
+  }
+
+  /** Several open questions wait together. A card of Root's keeps nobody from working. */
+  private wait(event: CoreEvent, at: number) {
+    if (this.context()?.root) return;
+    if (this.asked.size) this.waitsSince ??= at;
+    else if (this.waitsSince !== null) {
+      this.waited += Math.max(0, at - this.waitsSince);
+      this.waitsSince = null;
+    }
+    if (event.type !== "turnEnd") return;
+    if (this.waited) event.waited = this.waited;
+    this.waited = 0;
   }
 }

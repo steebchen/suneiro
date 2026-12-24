@@ -228,12 +228,12 @@ export type CoreEvent = (| { type: "cloudRecoveryState"; sessionId: string; stat
   | { type: "checkpoint"; sessionId: string; commit: string }
   | { type: "checkpointRestored"; sessionId: string; commit: string; undo: string | null; ts: number }
   /** `failure`: why a cloud task stopped (web only; the desktop core sends plain text). `unanswered`: web, what the agent had asked and got no answer to. */
-  | { type: "turnEnd"; sessionId: string; stopReason: string; ts: number; failure?: TaskFailure; unanswered?: Asked[] }
+  | { type: "turnEnd"; sessionId: string; stopReason: string; ts: number; failure?: TaskFailure; unanswered?: Asked[]; /** Web: how long the turn waited for the user, in milliseconds. */ waited?: number }
   /** `ended`: web, whether the cloud task takes no more messages; left out when this event doesn't say. */
   /** `phase`: web, what the cloud says about the task, for the line below the last message (lib/cloudStatus.ts). */
   | { type: "sessionState"; sessionId: string; state: string; error: string | null; failure?: TaskFailure; ended?: boolean; phase?: Phase; unanswered?: Asked[] }
   /** Web: a message without a clear answer. `checking`: the cloud is asked for it by its key. `missing`: the cloud doesn't have it (yet). */
-  | { type: "messageLookup"; sessionId: string; operation: string; state: "checking" | "missing" }
+  | { type: "messageLookup"; sessionId: string; operation: string; state: "checking" | "missing"; /** It can't arrive any more. */ final?: true }
   | { type: "sessionConfig"; sessionId: string; configOptions: ConfigOption[] }
   | { type: "sessionCapabilities"; sessionId: string; capabilities: SessionCapabilities }
   | { type: "sessionTitle"; sessionId: string; title: string }
@@ -350,8 +350,11 @@ export const api = {
   cloudBillingPortal: () => invoke<string>("cloud_billing_portal"),
   /** Web: the text of a message already sent, or null when it can't be read any more. */
   cloudSentMessage: (taskId: string, seq: number) => invoke<string | null>("cloud_sent_message", { taskId, seq }),
-  /** Web, after a reload: whether the cloud has the message that was sent under this key without a clear answer. Throws when it can't say. */
-  cloudMessageSent: (sessionId: string, operation: string, text?: string) => invoke<boolean>("cloud_message_sent", { sessionId, operation, text }),
+  /**
+   * Web, after a reload: whether the cloud has the message that was sent under this key without a clear answer, its request open until `at`.
+   * `not-yet`: it can still arrive, and `messageLookup` says when it can't any more. Throws when the cloud can't say.
+   */
+  cloudMessageSent: (sessionId: string, operation: string, text?: string, at?: number) => invoke<boolean | "not-yet">("cloud_message_sent", { sessionId, operation, text, at }),
   /** Web: keep (or stop keeping) this tab's unsent drafts while the user is on a hosted page. */
   cloudKeepDrafts: (keep: boolean) => invoke<void>("cloud_keep_drafts", { keep }),
   /**

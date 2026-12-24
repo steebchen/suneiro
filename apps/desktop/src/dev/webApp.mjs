@@ -42,6 +42,16 @@ export async function webApp({ width = 1280, height = 800 } = {}) {
     }
     assert.fail(`timed out: ${what}`);
   };
+  // A minute passes when a test says so (`minute`).
+  const clock = { passed: 0, waits: new Map(), now: Date.now, set: setTimeout, clear: clearTimeout };
+  Date.now = () => clock.now() + clock.passed;
+  globalThis.setTimeout = (go, ms, ...args) => {
+    if (!(ms > 30_000 && ms <= 60_000)) return clock.set.call(globalThis, go, ms, ...args);
+    const id = clock.set.call(globalThis, () => {}, 0);
+    clock.waits.set(id, go);
+    return id;
+  };
+  globalThis.clearTimeout = (id) => (clock.waits.delete(id), clock.clear.call(globalThis, id));
   let close = async () => {};
   let transport;
   const text = (el) => el?.textContent.replace(/\s+/g, " ").trim() ?? null;
@@ -85,6 +95,14 @@ export async function webApp({ width = 1280, height = 800 } = {}) {
       });
       await settle(20);
     },
+    /** A minute later: what the app does up to a minute from now has come. */
+    minute: () =>
+      act(async () => {
+        clock.passed += 61_000;
+        const due = [...clock.waits.values()];
+        clock.waits.clear();
+        for (const go of due) go();
+      }),
     sessionOf: (workspaceId) => s().selectedSession[workspaceId],
     async newChat(message) {
       await act(() => actions.createWorkspace(s().repos.find((r) => !r.unavailable).id));
