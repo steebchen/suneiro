@@ -8,11 +8,15 @@
  * time says so, with the limit if the cloud reports it). Two more differences: a workspace that ends after a finished turn leaves the chat idle, not in an
  * error, and Codex's notice about missing model metadata is left out. The web also says when a
  * task takes no more messages (`ended`), and a question is over once the cloud has its answer (`request_answered`),
- * where the desktop waits until the runner took it (`resolved`).
+ * where the desktop waits until the runner took it (`resolved`). It also says how long a question waits and which
+ * ones ended without an answer.
  */
 import type { CoreEvent, Usage } from "./api";
 import { phaseOf } from "./cloudStatus";
+import { editPermission } from "./editPermission";
+import { commandPermission } from "./permission";
 import type { Retention } from "./retention";
+import type { Asked } from "./transcript";
 import { afterFinish, allocationMessage, endedWell, endedByTimeLimit, eventCause, hasEnded, hasExpired, settledStatus, snapshotFailure, type TaskFailure, withTimeLimit } from "./taskFailure";
 export { allocationMessage, SOURCE_REVISION_UNAVAILABLE } from "./taskFailure";
 
@@ -89,7 +93,7 @@ const isModelNotice = (agent: string | undefined, update: any) =>
   agent === "codex" && update?.sessionUpdate === "agent_message_chunk" && update.content?.type === "text" && typeof update.content.text === "string" && MODEL_METADATA_NOTICE.test(update.content.text);
 
 /** One Phantom event as the core event the transcript reducer understands. */
-export function normalizeEvent(session: string, event: RemoteEvent, ts: number, context: { agent?: string; model?: string | null; workspaceId?: string; repoId?: string; retention?: Retention; timeLimit?: string; availabilityReason?: unknown; executionExpiresAt?: unknown } = {}): CoreEvent {
+export function normalizeEvent(session: string, event: RemoteEvent, ts: number, context: { root?: boolean; agent?: string; model?: string | null; workspaceId?: string; repoId?: string; retention?: Retention; timeLimit?: string; availabilityReason?: unknown; executionExpiresAt?: unknown } = {}): CoreEvent {
   const p = event.payload ?? {};
   const allocation = allocationMessage(str(p.availabilityReason) ?? str(p.reason));
   const failure = eventCause(event, undefined, context.retention)?.failure;
@@ -197,6 +201,17 @@ export function normalizeEvent(session: string, event: RemoteEvent, ts: number, 
   }
   value.cloudSeq = event.seq;
   return value as CoreEvent;
+}
+
+const askedFor = (toolCall: any): Asked => (editPermission(toolCall) ? "file" : toolCall?.kind === "execute" || commandPermission(toolCall) ? "command" : "permission");
+
+/**
+ * Until when an open request waits: its own deadline, or the end of the task's time if that is earlier. Only the task's
+ * own copy has the deadline that counts; the one in the request's event is the runner's, a day.
+ */
+function expiry(request: Record<string, any>, task: Record<string, any>): { expiresAt?: number } {
+  const ends = [request.deadline, task.executionExpiresAt].filter((at) => Number.isSafeInteger(at) && at > 0);
+  return ends.length ? { expiresAt: Math.min(...ends) } : {};
 }
 
 /** Folds an event into the task snapshot (status, config, pending questions, checkpoints). */
@@ -308,9 +323,9 @@ export function snapshotEvents(session: string, snapshot: TaskSnapshot, previous
     const requestId = str(request.id);
     if (!requestId) throw new Error("Cloud pending request omitted ID");
     if (request.kind === "permission")
-      out.push({ type: "permissionRequest", sessionId: session, requestId, toolCall: request.acpRequest?.toolCall ?? null, options: request.options ?? null });
+      out.push({ type: "permissionRequest", sessionId: session, requestId, toolCall: request.acpRequest?.toolCall ?? null, options: request.options ?? null, ...expiry(request, task) });
     else if (request.kind === "question")
-      out.push({ type: "question", sessionId: session, requestId, message: str(request.message) ?? "", schema: request.schema ?? null, toolCallId: str(request.acpRequest?.toolCallId), autoResolveMs: null });
+      out.push({ type: "question", sessionId: session, requestId, message: str(request.message) ?? "", schema: request.schema ?? null, toolCallId: str(request.acpRequest?.toolCallId), autoResolveMs: null, ...expiry(request, task) });
   }
   return out;
 }
@@ -335,6 +350,8 @@ export class EventLog {
   readonly prompts = new Map<string, number>();
   /** Questions that are over: a read of the task that began before their answer still lists them. */
   readonly answered = new Set<string>();
+  /** Those that are open. Every answer is an event (`request_answered`); a turn that ends without one closes them silently. */
+  readonly asked = new Map<string, { at: number; about: Asked }>();
 
   constructor(readonly taskId: string, readonly session: string, private context: () => Parameters<typeof normalizeEvent>[3] = () => ({})) {}
 
@@ -355,10 +372,22 @@ export class EventLog {
       this.raw.set(event.seq, raw);
       if (event.type === "user_message" && event.turnId && event.payload.steering !== true) this.prompts.set(event.turnId, event.seq);
       if (normalized.type === "permissionResolved" || normalized.type === "questionResolved") this.answered.add(normalized.requestId);
+      this.follow(normalized, eventTime(event.ts));
       this.cursor = event.seq;
       out.push(normalized);
     }
     return out;
+  }
+
+  private follow(event: CoreEvent, at: number) {
+    if (event.type === "question") this.asked.set(event.requestId, { at, about: "question" });
+    else if (event.type === "permissionRequest") this.asked.set(event.requestId, { at, about: askedFor(event.toolCall) });
+    else if (event.type === "questionResolved" || event.type === "permissionResolved") this.asked.delete(event.requestId);
+    // A card of Root's can stay open after its turn.
+    else if (this.asked.size && !this.context()?.root && (event.type === "turnEnd" || (event.type === "sessionState" && event.ended))) {
+      event.unanswered = [...this.asked.values()].map((a) => a.about);
+      this.asked.clear();
+    }
   }
 
   private explain(event: RemoteEvent, normalized: CoreEvent) {

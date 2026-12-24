@@ -1,3 +1,4 @@
+import { NotificationSetting } from "./NotifyOffer";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import clsx from "clsx";
 import { Check, CircleAlert, Loader2, RefreshCw, X } from "lucide-react";
@@ -51,6 +52,7 @@ export function Settings() {
                   <div className="border-t border-border pt-3"><CloudRepositoryAccess /></div>
                 </div>
               </Section>
+              <Section title="Notifications"><NotificationSetting /></Section>
               <Section title="Appearance">
                 <Field label="Theme">
                   <Segmented<SettingsT["theme"]>

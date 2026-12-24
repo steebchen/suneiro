@@ -6,7 +6,7 @@ import { actions, formatCost, formatTokens, isCloudSession, isLive, shownOutgoin
 import { ImageThumb } from "./ImageThumb";
 import { useShallow } from "zustand/react/shallow";
 import { QuestionCard } from "./QuestionCard";
-import type { Item } from "../lib/transcript";
+import type { Asked, Item } from "../lib/transcript";
 import type { ConfigOption, SelectOption } from "../lib/api";
 import { Markdown } from "./Markdown";
 import { ToolCallCard } from "./ToolCallCard";
@@ -22,6 +22,9 @@ import { recoveryBlocksSend } from "../lib/cloudRecovery";
 import { AgentError } from "./AgentError";
 import { HistoryNotice, ReadOnlyNotice, SentDraftNote } from "./CloudChatNotices";
 import { CloudStatus, SendProblem } from "./CloudStatus";
+import { AnswerTime } from "./AnswerTime";
+import { NotifyOffer } from "./NotifyOffer";
+import { offerNotifications } from "../lib/web/notifications";
 import { CommandPermission } from "./CommandPermission";
 import { EditPermission } from "./EditPermission";
 import { editPermission } from "../lib/editPermission";
@@ -216,6 +219,7 @@ export function Chat({ sessionId, workspaceId }: { sessionId: string; workspaceI
           asks
         )}
         {questions.length === 0 && permissions.length === 0 && <DelegationPanel key={sessionId} sessionId={sessionId} />}
+        {IS_WEB && <NotifyOffer />}
         <Composer sessionId={sessionId} workspaceId={workspaceId} />
       </div>}
     </div>
@@ -286,6 +290,13 @@ function UserMessage({ text, images }: { text: string; images?: string[] }) {
     </div>
   );
 }
+
+const UNANSWERED: Record<Asked, string> = {
+  command: "The agent asked to run a command and got no answer.",
+  file: "The agent asked to change a file and got no answer.",
+  permission: "The agent asked for permission and got no answer.",
+  question: "The agent asked a question and got no answer.",
+};
 
 const Row = memo(function Row({ item, sessionId }: { item: Item; sessionId: string }) {
   switch (item.kind) {
@@ -362,6 +373,8 @@ const Row = memo(function Row({ item, sessionId }: { item: Item; sessionId: stri
         </div>
       );
     }
+    case "unanswered":
+      return <p className="py-2 text-xs text-muted">{UNANSWERED[item.asked]}</p>;
     case "error":
       return item.failure ? (
         <CloudTaskFailure sessionId={sessionId} failure={item.failure} />
@@ -589,13 +602,17 @@ function planText(toolCall: any): string | null {
 function PermissionPrompt({ sessionId, permission }: { sessionId: string; permission: Permission }) {
   const cloud = useStore(() => isCloudSession(sessionId));
   const { toolCall, answer, problem } = permission;
+  // The agent's words: a question can come without choices, or with ones that can't be sent back.
+  const options = Array.isArray(permission.options) ? permission.options.filter((o) => typeof o?.optionId === "string") : [];
   const edit = useMemo(() => editPermission(toolCall), [toolCall]);
   const command = useMemo(() => (cloud && !edit ? commandPermission(toolCall) : null), [cloud, edit, toolCall]);
-  const chosen = answer && permission.options.find((o) => o.optionId === answer.optionId);
+  const chosen = answer && options.find((o) => o.optionId === answer.optionId);
   const answers = (
     <>
+      {IS_WEB && !answer && <AnswerTime expiresAt={permission.expiresAt} className={edit || command ? "mt-3 -mb-1.5" : "mb-2"} />}
+      {!options.length && <p className={clsx("text-xs", (edit || command) && "mt-3")}>This question came without choices, so it can't be answered here.</p>}
       <div className={clsx("flex flex-wrap gap-1.5", (edit || command) && "mt-3")}>
-        {permission.options.map((o) => (
+        {options.map((o) => (
           <button
             key={o.optionId}
             type="button"
@@ -604,12 +621,12 @@ function PermissionPrompt({ sessionId, permission }: { sessionId: string; permis
             onClick={() => actions.respondPermission(sessionId, permission.requestId, o.optionId)}
             className={clsx(
               "flex items-center gap-1 rounded-md px-2.5 py-1 text-left text-xs font-medium",
-              o.kind.startsWith("allow") ? "bg-accent text-accent-fg" : "border border-border enabled:hover:bg-hover",
+              String(o.kind).startsWith("allow") ? "bg-accent text-accent-fg" : "border border-border enabled:hover:bg-hover",
               answer && o !== chosen && "opacity-40",
             )}
           >
             {o === chosen && <Check size={12} aria-hidden className="shrink-0" />}
-            {o.name}
+            {String(o.name ?? o.optionId)}
           </button>
         ))}
       </div>
@@ -699,6 +716,7 @@ function Composer({ sessionId, workspaceId }: { sessionId: string; workspaceId: 
     // Sent already: a second click can come before the empty text box is drawn.
     const now = useStore.getState();
     if (!canSend || !(now.drafts[sessionId]?.trim() || now.attachments[sessionId]?.length)) return;
+    if (IS_WEB) offerNotifications();
     actions.takeDraft(sessionId);
     actions.setAttachments(sessionId, []);
     // While the agent works, follow-ups wait and go out when the turn ends.

@@ -59,6 +59,7 @@ const run = async (body, { permission = "granted", ...options } = {}) => {
   FakeNotification.permission = permission;
   globalThis.Notification = win.Notification = FakeNotification;
   where = "here";
+  (await app.load("/src/lib/web/notifications.ts").catch(() => null))?.useOffer.setState({ offer: null });
   const p = fake.fakePhantom({ ids: ++runs, session: { subject: "user_1" }, plan: fake.plan("active"), launch: () => "keeps-running", ...options });
   p.start = async (prompt) => (await (await post(p, "/v1/tasks", { source: { repositoryId: fake.FAKE_REPO.id, revision: fake.REVISION }, agent: { family: "codex" }, prompt })).json()).task.id;
   try {
@@ -90,9 +91,11 @@ const tell = (p, id, type, payload, turnId = null) => {
   const seq = ++task.lastSeq;
   task.events.push({ schemaVersion: 1, id: `${id}-w${seq}`, taskId: id, seq, turnId, ts: new Date(Date.UTC(2026, 11, 1, 10, 5, seq)).toISOString(), type, payload });
 };
+/** A request's ID is never used again, also not in another test. */
+const uuid = (name) => `${runs}-${name}`;
 /** As Phantom: the event has the runner's own deadline of a day, and only the task has the one that counts. */
-const ask = (p, id, requestId, { toolCall = COMMAND, options = OPTIONS, schema, message, deadline } = {}) => {
-  const request = { id: requestId, version: 1, ...(schema === undefined ? { kind: "permission", options, acpRequest: { toolCall } } : { kind: "question", options: null, schema, message, acpRequest: { toolCallId: "tc" } }) };
+const ask = (p, id, name, { toolCall = COMMAND, options = OPTIONS, schema, message, deadline } = {}) => {
+  const request = { id: uuid(name), version: 1, ...(schema === undefined ? { kind: "permission", options, acpRequest: { toolCall } } : { kind: "question", options: null, schema, message, acpRequest: { toolCallId: "tc" } }) };
   p.tasks.get(id).pendingRequests.push({ ...request, ...(deadline ? { deadline } : {}) });
   p.tasks.get(id).status = "waiting_for_input";
   tell(p, id, request.kind, { ...request, deadline: Date.now() + DAY }, "t");
@@ -105,7 +108,7 @@ const timesOut = (p, id) => {
   task.turns.at(-1).outcome = "interrupted";
   tell(p, id, "interrupted", { code: "request_deadline_expired", message: "Pending request deadline expired" }, "t");
 };
-const answeredElsewhere = (p, id, requestId, kind = "permissions", response = { outcome: { outcome: "selected", optionId: "yes" } }) => post(p, `/v1/tasks/${id}/${kind}/${requestId}/answer`, { expectedVersion: 1, response });
+const answeredElsewhere = (p, id, requestId, kind = "permissions", response = { outcome: { outcome: "selected", optionId: "yes" } }) => post(p, `/v1/tasks/${id}/${kind}/${uuid(requestId)}/answer`, { expectedVersion: 1, response });
 const line = () => $("[data-task-line]");
 const box = () => $('main [aria-label="Permission request"]');
 const time = () => $("main [data-answer-time]");
@@ -188,6 +191,24 @@ test("a hidden tab reads the list as long as a task it doesn't follow runs", () 
     } finally {
       chatSync.everyMs = everyMs;
     }
+  }));
+
+test("a question that couldn't be read is read with the next list, and its chat has everything once", () =>
+  run(async (p) => {
+    const second = await p.start("Add docs");
+    ask(p, second, "q1");
+    await p.start("Fix the login");
+    const net = stays(p);
+    let down = true;
+    await app.open(p.endpoint, (url, init) => (down && new URL(url).pathname === `/v1/tasks/${second}` ? Promise.reject(new TypeError("Failed to fetch")) : net(url, init)));
+    await app.openChat("Fix the login");
+    await app.settle(30);
+    assert.equal(doc.title, "Suneiro");
+    down = false;
+    await app.look();
+    await waits();
+    await app.openChat("Add docs");
+    assert.deepEqual(app.messages(), ["user: Add docs"]);
   }));
 
 // ---- 2. The notification ----
@@ -284,20 +305,43 @@ test("two tabs and a reload tell of a question once, and none while the user loo
       globalThis.window = win;
     }
 
-    // The other tab is in front: it holds the browser's lock.
-    const held = new Set(["suneiro.web.looking"]);
-    Object.defineProperty(navigator, "locks", { configurable: true, value: { request: async (name, options, body) => (body ?? options)(), query: async () => ({ held: [...held].map((name) => ({ name })) }) } });
+    // Another tab is in front. As in a browser, a lock is given back a moment after its holder ends.
+    const held = [];
+    const locks = {
+      async request(name, ...rest) {
+        const lock = { name };
+        held.push(lock);
+        try {
+          return await rest.at(-1)(lock);
+        } finally {
+          await new Promise((r) => setTimeout(r, 5));
+          held.splice(held.indexOf(lock), 1);
+        }
+      },
+      query: async () => ({ held: [...held] }),
+    };
+    Object.defineProperty(navigator, "locks", { configurable: true, value: locks });
     try {
+      const inFront = {};
+      const looks = locks.request("suneiro.web.looking", () => new Promise((r) => (inFront.leave = r)));
       await answeredElsewhere(p, id, "q1");
       await over();
       ask(p, id, "q2");
       await waits();
       await app.settle(30);
       assert.equal(os.shown.length, 1, "the user sees it there");
-      held.clear();
+      inFront.leave();
+      await looks;
+      await goes("here");
+      assert.equal(os.shown.length, 1);
+      // Its own lock doesn't keep it quiet.
       await goes("hidden");
       await until("told", () => os.shown.length === 2);
     } finally {
+      await goes("here");
+      await answeredElsewhere(p, id, "q2");
+      await over();
+      await app.settle(20);
       delete navigator.locks;
     }
   }));
@@ -530,7 +574,7 @@ test("a question without choices shows its text, says so, and leaves the page al
       assert.ok($("[data-composer]"), requestId);
       const kind = asked.schema === undefined ? "permission" : "question";
       p.tasks.get(id).pendingRequests = [];
-      tell(p, id, "request_answered", { requestId, kind }, "t");
+      tell(p, id, "request_answered", { requestId: uuid(requestId), kind }, "t");
       await over();
     }
   }));

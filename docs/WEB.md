@@ -18,7 +18,7 @@ VITE_SUNEIRO_CLOUD_ENDPOINT=https://phantom.example pnpm --filter desktop build 
 | Piece | Desktop | Web |
 | --- | --- | --- |
 | Backend calls (`lib/api.ts`) | `tauriTransport`: Tauri commands into the Rust core | `PhantomWebTransport` (`lib/web/phantomTransport.ts`): the same command names, served from Phantom's HTTP API |
-| Native features (`lib/platform.ts`) | `platformDesktop.ts`: Tauri opener, dialogs, notifications, dock badge, menu/update events, file drops, error reports | `web/platformWeb.ts`: `window.open`, `confirm`, file input, Web Notifications (tab hidden), Badging API; menus, updater and drops are no-ops |
+| Native features (`lib/platform.ts`) | `platformDesktop.ts`: Tauri opener, dialogs, notifications, dock badge, menu/update events, file drops, error reports | `web/platformWeb.ts`: `window.open`, `confirm`, file input, Web Notifications (Suneiro not in front), Badging API; menus, updater and drops are no-ops |
 | Phantom events -> UI events | `crates/core/src/cloud/cache.rs` (`normalize`, `project`) and `cloud.rs` (`emit_snapshot`) | `lib/phantomEvents.ts`, a port of the same mapping (keep both in sync) |
 | Sign-in | Ploy Auth email/password, tokens in the OS credential store | Redirect + PKCE through Phantom's web client; access token in memory, refresh token in an HttpOnly cookie (below) |
 | Mode switch | default | `vite build --mode web` sets `import.meta.env.MODE === "web"` (`IS_WEB`) |
@@ -52,6 +52,7 @@ browser shows the same.
 | `suneiro.web.drafts`, `suneiro.web.leave`, `suneiro.web.consentReturn` | sessionStorage, over a reload and while the user is on GitHub or a hosted page, at most an hour and for the same account | Text and start point of what was **not sent** yet, in every chat; of a sent message that is back in the composer only its task and event ID, and a message that was refused or got **no clear answer** only until the cloud is known to have it (below) |
 | Attached images, queued follow-ups (`lib/store.ts`) | memory | **Not sent** yet; a reload loses them, except the text of the one message that was refused or got no clear answer, which is kept as above. Dropped on sign-out |
 | Unread marks, open chat, selected tab | memory | View |
+| `suneiro.web.notified`, `suneiro.web.notifyOffer` | localStorage | IDs of the last 200 questions a notification was shown for, so that no other tab or reload shows it again; whether notifications were offered. No chat |
 | Theme, panel widths, collapsed groups and chats (by id), dismissed desktop hint, last task location | localStorage | View |
 | Sign-in: PKCE verifier and state | sessionStorage, and for other tabs localStorage (24 h, at most 10; below) | No chat |
 | Message about a sign-in that was not used | sessionStorage, until it is closed or its session ends (below) | Account ID, no chat |
@@ -63,7 +64,7 @@ browser shows the same.
   more than one page the first is read once more, because a chat that became active meanwhile moved
   there. The order is the cloud's `lastActivityAt`, then the id (`byActivity` in `lib/cloud.ts`).
   `lib/web/chatSync.ts` reads it again when the user comes back to the tab, and its first page every
-  minute while the tab is visible. A chat that is missing from the whole list is asked for by
+  minute while the tab is visible (hidden: only as long as a task runs that the tab does not follow). A chat that is missing from the whole list is asked for by
   itself and leaves only if it is expired or gone.
 - **Title**: `task.title`. Renaming is `PATCH /v1/tasks/{id} {title}` and offered only with
   `features.rename`; a title the cloud refused goes back to the old one. A name given to a chat
@@ -402,6 +403,25 @@ store) plus about 1,260 web-only lines (`lib/web/*`, `WebSignIn`,
   has: an open question, or none once it reported `request_answered`. An answer that failed gives the buttons back with the reason.
   On the web so does one without a reply 15 seconds after the click (`answer` in `lib/web/phantomTransport.ts`),
   and nothing is sent after that. A session refresh it waits for is not cut off.
+- **A question that waits** (`lib/web/waiting.ts`; web only): one list of all open questions, the oldest first,
+  drives everything below, so an answer in any browser, the end of the task, a sign-out or another account ends it all.
+  - The tab's title is "Question waiting · Suneiro", never with the task's title (it would stay in the
+    browser's history), and its icon has a mark.
+  - A notification (`lib/web/notifications.ts`) while the tab is hidden or another window is in front, once per
+    question in this browser. None comes while the user looks at Suneiro in another tab (Web Locks, where the
+    browser has them). The browser's own prompt opens only at *Turn on*, offered once after the first Send and in Settings;
+    Settings also says when the browser blocks them. Chrome on Android shows none, because a page there
+    needs a service worker for it, and Safari on iOS has them only for apps on the home screen.
+  - `WaitingLine` (`components/TaskLine.tsx`) is a line above every page while the question isn't on the screen; on a phone also
+    when the Changes panel covers it.
+  - The question's box says how long it waits, from the `deadline` of the task's own copy (`pendingRequests`) or the end of the
+    task's time. The `deadline` in the question's event is the runner's (a day) and is not used, so a new question is read
+    from the task at once.
+  - A question that ended without an answer leaves a line in the chat, also after a reload. Phantom writes `request_answered` for every answer and nothing
+    when a turn ends with an open question, so that is how the two differ (`EventLog.asked`).
+  - A question without choices shows its text and that it can't be answered here (also on the desktop).
+  - The page follows a task it hasn't opened from the moment the list says `waiting_for_input`. The list is read every minute, in
+    a hidden tab only while a task runs that the tab doesn't follow. So such a question can show up to a minute late, later if the browser slows hidden tabs.
 - **Status** (`lib/cloudStatus.ts`; also in the desktop's Cloud chats): one line below the last message
   says what is happening until the answer, from what Phantom reports and never from a timer: sending,
   waiting to start, the start with its `step` (`sandbox`, `repository`, `agent`; without one, or with one
@@ -487,8 +507,9 @@ to the desktop app (`https://github.com/steebchen/suneiro/releases/latest/downlo
   database; the web keeps nothing and shows only what the agent reports in the
   chat.
 - **Native menus, dock badge, OS notifications, error reports**: replaced by
-  keyboard shortcuts, the Badging API where supported and Web Notifications
-  while the tab is hidden; the web build sends no telemetry.
+  keyboard shortcuts, the Badging API where supported and Web Notifications (a finished
+  task while the tab is hidden, a waiting question also while another window is in front),
+  once the user turned them on (*A question that waits*); the web build sends no telemetry.
 
 ## Feasible, not in this version
 
@@ -653,6 +674,9 @@ Each deploy is a fast-forward of the Ploy repository's `main` from the new
   turn, the time limit, the first minute, a plan that ended, and an ended chat without a plan.
 - `src/dev/web-questions.test.mjs`: an answer from the click to the cloud's word, a question
   about a file, and which reason the end of a task names.
+- `src/dev/web-question-waiting.test.mjs`: a question that waits: title, notification (two tabs, a
+  reload, permission granted, denied, never asked), the line on every page, the time left, the line
+  after an end without an answer, questions without choices, sign-out and another account.
 - `src/dev/web-two-browsers.test.mjs`: one account in two browsers (a process each, over HTTP).
 - `src/dev/web-start.test.mjs`: the whole app when the start is refused or gets no answer (try
   again, sign out, also during a try), and what it says where a task is started: no plan, a plan
