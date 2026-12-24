@@ -2,6 +2,7 @@ import type { RecoveryMetadata, RecoveryPreview, RecoveryNativeConfirmation } fr
 import { transport } from "./transport";
 import type { TaskFailure } from "./taskFailure";
 import type { Phase } from "./cloudStatus";
+import type { Asked } from "./transcript";
 
 /** Every command goes through the current transport (Tauri on desktop, Phantom on web). */
 const invoke = <T,>(command: string, args?: Record<string, unknown>) => transport().invoke<T>(command, args);
@@ -226,11 +227,11 @@ export type CoreEvent = (| { type: "cloudRecoveryState"; sessionId: string; stat
   | { type: "userMessage"; sessionId: string; text: string; ts: number; images?: string[] }
   | { type: "checkpoint"; sessionId: string; commit: string }
   | { type: "checkpointRestored"; sessionId: string; commit: string; undo: string | null; ts: number }
-  /** `failure`: why a cloud task stopped (web only; the desktop core sends plain text). */
-  | { type: "turnEnd"; sessionId: string; stopReason: string; ts: number; failure?: TaskFailure }
+  /** `failure`: why a cloud task stopped (web only; the desktop core sends plain text). `unanswered`: web, what the agent had asked and got no answer to. */
+  | { type: "turnEnd"; sessionId: string; stopReason: string; ts: number; failure?: TaskFailure; unanswered?: Asked[] }
   /** `ended`: web, whether the cloud task takes no more messages; left out when this event doesn't say. */
   /** `phase`: web, what the cloud says about the task, for the line below the last message (lib/cloudStatus.ts). */
-  | { type: "sessionState"; sessionId: string; state: string; error: string | null; failure?: TaskFailure; ended?: boolean; phase?: Phase }
+  | { type: "sessionState"; sessionId: string; state: string; error: string | null; failure?: TaskFailure; ended?: boolean; phase?: Phase; unanswered?: Asked[] }
   /** Web: a message without a clear answer. `checking`: the cloud is asked for it by its key. `missing`: the cloud doesn't have it (yet). */
   | { type: "messageLookup"; sessionId: string; operation: string; state: "checking" | "missing" }
   | { type: "sessionConfig"; sessionId: string; configOptions: ConfigOption[] }
@@ -242,7 +243,8 @@ export type CoreEvent = (| { type: "cloudRecoveryState"; sessionId: string; stat
   | { type: "sessionRemoved"; sessionId: string; workspaceId: string }
   | { type: "sessionMode"; sessionId: string; plan: boolean }
   | { type: "usage"; sessionId: string; usage: Usage }
-  | { type: "permissionRequest"; sessionId: string; requestId: string; toolCall: any; options: PermissionOption[] }
+  /** `askedAt`, `expiresAt`: web, when the task was asked this and how long it waits for the answer. */
+  | { type: "permissionRequest"; sessionId: string; requestId: string; toolCall: any; options: PermissionOption[] | null; askedAt?: number; expiresAt?: number }
   | { type: "permissionResolved"; sessionId: string; requestId: string }
   | {
       type: "question";
@@ -252,6 +254,8 @@ export type CoreEvent = (| { type: "cloudRecoveryState"; sessionId: string; stat
       schema: any;
       toolCallId: string | null;
       autoResolveMs: number | null;
+      askedAt?: number;
+      expiresAt?: number;
     }
   | { type: "questionResolved"; sessionId: string; requestId: string }
   | { type: "verificationChanged"; workspaceId: string; run: CheckRun }
@@ -323,8 +327,8 @@ export const api = {
   cloudRepositoryAccess: (repoId: string) => invoke<unknown>("cloud_repository_access", { repoId }),
   cloudConnectRepository: (repoId: string) => invoke<string>("cloud_connect_repository", { repoId }),
   createRelatedCloudWorkspace: (parentSessionId: string, relation: "child" | "sibling", agentId: string | null = null, model: string | null = null, effort: string | null = null) => invoke<Workspace>("create_related_cloud_workspace", { parentSessionId, relation, agentId, model, effort }),
-  /** `recent` (web): only the chats with the latest activity. */
-  cloudRefresh: (recent?: boolean) => invoke<void>("cloud_refresh", recent ? { recent } : undefined),
+  /** `recent` (web): only the chats with the latest activity. `unfollowed`: and only if one runs whose events this tab doesn't read. */
+  cloudRefresh: (recent?: boolean, unfollowed?: boolean) => invoke<void>("cloud_refresh", recent ? { recent, ...(unfollowed ? { unfollowed } : {}) } : undefined),
   cloudConnections: () => invoke<CloudConnections>("cloud_connections"),
   cloudConnectProvider: (family: CloudFamily, provider: "anthropic" | "openai", apiKey: string) => invoke<{ connection: CloudProviderConnection }>("cloud_connect_provider", { family, provider, apiKey }),
   cloudDisconnectProvider: (family: CloudFamily) => invoke<void>("cloud_disconnect_provider", { family }),

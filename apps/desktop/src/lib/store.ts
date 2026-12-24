@@ -76,12 +76,15 @@ export const canRename = (s: Pick<State, "cloudFeatures">, workspace: Workspace)
 export type Permission = {
   requestId: string;
   toolCall: any;
-  options: PermissionOption[];
+  options: PermissionOption[] | null;
   /** Chosen in this window and on its way; it is over when the core says that the question is resolved. Never stored. */
   answer?: { optionId: string | null };
   /** Why the last answer didn't go out. */
   problem?: string;
-};
+} & AskedAt;
+/** Web: when the task was asked this, and until when it waits for the answer. */
+type AskedAt = { askedAt?: number; expiresAt?: number };
+const askedAt = (e: AskedAt, known: AskedAt | undefined): AskedAt => ({ askedAt: e.askedAt ?? known?.askedAt ?? Date.now(), expiresAt: e.expiresAt ?? known?.expiresAt });
 export type PendingQuestion = {
   requestId: string;
   message: string;
@@ -89,7 +92,7 @@ export type PendingQuestion = {
   toolCallId: string | null;
   autoResolveMs: number | null;
   receivedAt: number;
-};
+} & AskedAt;
 
 /** A follow-up waiting for the current turn to end. */
 export type Queued = { text: string; images: string[]; /** Web: sent under this key without a clear answer, so the cloud may have it. */ operation?: string; /** Web: such a send came back: it goes out again only when the user sends it. */ returned?: boolean; /** Web: the message already sent that it came from, perhaps edited: never stored in the browser. */ sent?: SentDraft };
@@ -582,7 +585,7 @@ function handleEvents(events: CoreEvent[]) {
           break;
         case "permissionRequest":
           // Every read of a Cloud task names its open questions again, also one whose answer is on its way.
-          v.permissions = [...v.permissions.filter((p) => p.requestId !== e.requestId), { ...v.permissions.find((p) => p.requestId === e.requestId), requestId: e.requestId, toolCall: e.toolCall, options: e.options }];
+          v.permissions = [...v.permissions.filter((p) => p.requestId !== e.requestId), { ...v.permissions.find((p) => p.requestId === e.requestId), requestId: e.requestId, toolCall: e.toolCall, options: e.options, ...(IS_WEB ? askedAt(e, v.permissions.find((p) => p.requestId === e.requestId)) : {}) }];
           break;
         case "permissionResolved":
           v.permissions = v.permissions.filter((p) => p.requestId !== e.requestId);
@@ -590,7 +593,7 @@ function handleEvents(events: CoreEvent[]) {
         case "question":
           v.questions = [
             ...v.questions.filter((q) => q.requestId !== e.requestId),
-            { requestId: e.requestId, message: e.message, schema: e.schema, toolCallId: e.toolCallId, autoResolveMs: e.autoResolveMs, receivedAt: Date.now() },
+            { requestId: e.requestId, message: e.message, schema: e.schema, toolCallId: e.toolCallId, autoResolveMs: e.autoResolveMs, receivedAt: Date.now(), ...(IS_WEB ? askedAt(e, v.questions.find((q) => q.requestId === e.requestId)) : {}) },
           ];
           break;
         case "questionResolved":
@@ -617,7 +620,7 @@ function handleEvents(events: CoreEvent[]) {
     const asks = list.find((e) => e.type === "question" || e.type === "permissionRequest");
     if ((finished || asks) && !isVisible(sessionId)) {
       if (finished) v.unread = true;
-      attention.push({ sessionId, kind: asks ? "input" : "done", notificationId: finished?.type === "turnEnd" ? `turn:${sessionId}:${finished.ts}` : "" });
+      attention.push({ sessionId, kind: finished?.type === "turnEnd" && finished.unanswered?.length ? "unanswered" : asks ? "input" : "done", notificationId: finished?.type === "turnEnd" ? `turn:${sessionId}:${finished.ts}` : "" });
     }
     // Send the next queued follow-up once a turn ends normally.
     if (finished && finished.type === "turnEnd" && finished.stopReason === "end_turn" && v.queued.length && !v.queueHeld && !unsettled(v) && v.cloudConnection?.connected !== false && !recoveryPausesQueue(v)) {
@@ -674,7 +677,7 @@ function scheduleDiffStats(workspaceId: string, delay = 1500) {
   );
 }
 
-type Attention = { sessionId: string; kind: "done" | "input"; notificationId: string };
+type Attention = { sessionId: string; kind: "done" | "input" | "unanswered"; notificationId: string };
 
 /** Bold the workspace in the sidebar and post a macOS notification. */
 function notifyAttention(a: Attention) {
@@ -688,7 +691,7 @@ function notifyAttention(a: Attention) {
   if (!ws.unread) void actions.markUnread(ws.id, true);
   if (document.hasFocus() && s.selectedWorkspace === ws.id) return;
   const title = ws.title || (s.sessions[ws.id] ?? []).find((x) => x.title)?.title || ws.name;
-  if (a.kind === "done") void notifyOnce(a.notificationId, title, "Finished");
+  if (a.kind !== "input") void notifyOnce(a.notificationId, title, a.kind === "done" ? "Finished" : "A question got no answer");
 }
 
 function isVisible(sessionId: string) {

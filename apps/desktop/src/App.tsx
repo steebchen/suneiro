@@ -23,6 +23,8 @@ import { Shortcuts } from "./components/Shortcuts";
 import { NewTaskDialog } from "./components/CloudSettings";
 import { isCloudWorkspace } from "./lib/cloud";
 import { IS_WEB, platform } from "./lib/platform";
+import { WaitingLine } from "./components/TaskLine";
+import { startWaiting } from "./lib/web/waiting";
 import { DesktopNudge } from "./components/DesktopNudge";
 import { SignInNotice } from "./components/SignInNotice";
 import { WebSignIn } from "./components/WebSignIn";
@@ -145,7 +147,9 @@ export function App() {
     const unlisten = platform.onMenu((id) => runCommand(id, setPalette, setShortcuts));
     const unlistenUpdate = platform.onUpdate((update: UpdateStatus) => useStore.setState({ update }));
     const stopSync = IS_WEB ? startChatSync() : undefined;
+    const stopWaiting = IS_WEB ? startWaiting() : undefined;
     return () => {
+      stopWaiting?.();
       stopSync?.();
       unlisten();
       unlistenUpdate();
@@ -205,6 +209,7 @@ export function App() {
 
   return (
     <div className="flex h-full flex-col">
+    {IS_WEB && <WaitingLine />}
     {IS_WEB && <SignInNotice />}
     {IS_WEB && <DesktopNudge />}
     {IS_WEB && (

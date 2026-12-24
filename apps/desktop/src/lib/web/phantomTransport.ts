@@ -87,6 +87,8 @@ type Link = {
   restorableUntil?: number;
   /** When the task was created, when its time is up and why it can't go on, as the cloud last said. */
   times?: { createdAt?: unknown; executionExpiresAt?: unknown; availabilityReason?: unknown };
+  /** The task's status, as the list last said. An open stream knows better. */
+  status?: unknown;
   /** A prompt is on its way to the cloud, or the chat's deletion is: the other one waits. */
   sending?: boolean;
   /** That prompt's Idempotency-Key. */
@@ -159,6 +161,8 @@ const MAX_INDEX_DIRECTORIES = 60;
 const MAX_INDEX_FILES = 5000;
 const SKIPPED_DIRECTORIES = new Set([".git", "node_modules", ".next", "dist", "build", "target", "vendor", ".venv", "__pycache__"]);
 const ARCHIVED = "archived";
+/** A task that can ask something. */
+const WORKING = new Set(["queued", "provisioning", "ready", "running", "waiting_for_input"]);
 /** Phantom's refusals of a message to a task that can't go on. */
 const TASK_OVER = new Set(["execution_allocation_ending", "execution_allocation_expired", "resume_unavailable", "task_unavailable"]);
 /** Answers with a 503 that come before anything is kept: the repository couldn't be checked. */
@@ -372,7 +376,9 @@ export class PhantomWebTransport implements Transport {
     cloud_message_sent: ({ sessionId, operation, text }: { sessionId: string; operation: string; text?: string }) => this.messageSent(sessionId, operation, text),
     cloud_keep_drafts: ({ keep }: { keep: boolean }) => (keep ? this.saveDrafts(true) : this.options.draftStorage?.removeItem(DRAFTS_KEY)),
     // `recent`: only the first page, where whatever changed is on top.
-    cloud_refresh: ({ recent }: { recent?: boolean } = {}) => this.refresh(recent === true),
+    cloud_refresh: async ({ recent, unfollowed }: { recent?: boolean; unfollowed?: boolean } = {}) => {
+      if (!unfollowed || [...this.links.values()].some((link) => !link.stream && WORKING.has(String(link.status)))) await this.refresh(recent === true);
+    },
     cloud_repository_access: async ({ repoId }: { repoId: string }) => {
       // Authorization is whatever the cloud lists for this account right now.
       this.caps = null;
@@ -821,9 +827,25 @@ export class PhantomWebTransport implements Transport {
       } else await this.load();
       this.announceRepos();
       for (const link of this.links.values()) this.announce(link);
+      for (const link of this.links.values()) this.followQuestion(link);
     };
     this.syncing = this.syncing.catch(() => {}).then(run);
     return this.syncing;
+  }
+
+  /** An agent waits in a chat that isn't open here: its question, and whatever ends it, comes from the task's own events. */
+  private followQuestion(link: Link) {
+    if (link.status !== "waiting_for_input" || !link.taskId || link.sync || link.stream || link.workspace.status === ARCHIVED) return;
+    // What was said before is read with the chat, once it is opened.
+    link.quiet = !link.log;
+    void this.syncOnce(link)
+      .then(() => {
+        link.quiet = false;
+        if (!link.purged) this.startStream(link);
+      })
+      // The next list tries again.
+      .catch(() => {})
+      .finally(() => (link.quiet = false));
   }
 
   private announce(link: Link) {
@@ -898,6 +920,7 @@ export class PhantomWebTransport implements Transport {
     }
     if (known) {
       if (!this.adopt(known, task, askedAt)) return;
+      known.status = task.status;
       // Cleared elsewhere, for example by Root.
       if (task.status === ARCHIVED && known.workspace.status !== ARCHIVED) {
         known.stream?.abort();
@@ -938,6 +961,7 @@ export class PhantomWebTransport implements Transport {
     const parentTaskId = typeof task.parentTaskId === "string" ? task.parentTaskId : null;
     const link = this.newLink(workspace, session, task.id, repositoryId, task.source.revision, task.agent?.plan === true, { parentTaskId });
     link.asOf = askedAt;
+    link.status = task.status;
     link.since = ++this.clock;
     link.restorableUntil = restorableUntil(task);
     link.times = { createdAt: task?.createdAt, executionExpiresAt: task?.executionExpiresAt, availabilityReason: task?.availabilityReason };
@@ -1188,7 +1212,7 @@ export class PhantomWebTransport implements Transport {
   }
 
   private ensureLog(link: Link) {
-    link.log ??= new EventLog(link.taskId!, link.session.id, () => ({ agent: link.session.agentId, model: link.session.model, workspaceId: link.workspace.id, repoId: link.repositoryId, retention: this.retention, timeLimit: timeLimit(link.times, this.maxSeconds), availabilityReason: link.times?.availabilityReason, executionExpiresAt: link.times?.executionExpiresAt }));
+    link.log ??= new EventLog(link.taskId!, link.session.id, () => ({ root: link.root, agent: link.session.agentId, model: link.session.model, workspaceId: link.workspace.id, repoId: link.repositoryId, retention: this.retention, timeLimit: timeLimit(link.times, this.maxSeconds), availabilityReason: link.times?.availabilityReason, executionExpiresAt: link.times?.executionExpiresAt }));
     return link.log;
   }
 
@@ -1275,6 +1299,7 @@ export class PhantomWebTransport implements Transport {
       link.workspace = { ...link.workspace, status, archivedAt: status === ARCHIVED ? Date.now() : null };
       events.unshift({ type: "workspaceStatus", workspaceId: link.workspace.id, status });
     }
+    for (const e of events) if (e.type === "question" || e.type === "permissionRequest") e.askedAt = link.log?.asked.get(e.requestId)?.at;
     if (typeof snapshot.task?.agent?.model === "string") link.session = { ...link.session, model: snapshot.task.agent.model, effort: snapshot.task.agent.effort ?? null };
     this.emit(...events, { type: "cloudConnection", sessionId: link.session.id, connected: true, error: null, taskId: link.taskId! });
     if (!link.root && link.workspace.status === ARCHIVED) this.announceRestorable(link);
@@ -1327,6 +1352,8 @@ export class PhantomWebTransport implements Transport {
             link.refusals = 0;
             // The time can be up with the turn, and then only the task says so. Of its end the event may only say that the workspace is gone.
             if (fresh.some((e) => e.type === "turnEnd" || (e.type === "sessionState" && e.ended))) await this.syncOnce(link);
+            // Only the task says how long a question waits.
+            if (fresh.some((e) => e.type === "question" || e.type === "permissionRequest")) void this.syncOnce(link).catch(() => {});
             // The agent refused a change of its controls: the task says what still holds, for example whether it plans.
             if (fresh.length && event.type === "config" && event.payload.rejected === true) {
               await this.syncOnce(link);
