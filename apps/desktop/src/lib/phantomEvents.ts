@@ -6,11 +6,11 @@
  * task stopped: the web attaches a `TaskFailure` (taskFailure.ts) with the cause,
  * the task ID and the next step, where the desktop shows its generic messages (a task that ran out of
  * time says so, with the limit if the cloud reports it). Two more differences: a workspace that ends after a finished turn leaves the chat idle, not in an
- * error, and Codex's notice about missing model metadata is left out. The web also says when a
+ * error, and Codex's notice about missing model metadata is left out. A workspace that starts without a prompt, for example
+ * for the Changes panel, starts nothing in the chat, and a turn says how long it waited for the user (`waited`). The web also says when a
  * task takes no more messages (`ended`), and a question is over once the cloud has its answer (`request_answered`),
- * where the desktop waits until the runner took it (`resolved`). It also says how long a question waits, which
- * ones ended without an answer, and how long a turn waited for them (`waited`). A workspace that starts without a
- * prompt, for example for the Changes panel, starts nothing in the chat.
+ * where the desktop waits until the runner took it (`resolved`). It also says how long a question waits and which
+ * ones ended without an answer.
  */
 import type { CoreEvent, Usage } from "./api";
 import { phaseOf, type Phase } from "./cloudStatus";
@@ -353,7 +353,7 @@ export class EventLog {
   /** The last turn ended well, and no other began. */
   private finished = false;
   /** The last turn is over, however it ended, and no other began. */
-  private over = false;
+  private turnOver = false;
   /** How long the turn has waited for the user, and since when it does now. */
   private waited = 0;
   private waitsSince: number | null = null;
@@ -385,39 +385,15 @@ export class EventLog {
       if (event.type === "user_message" && event.turnId && event.payload.steering !== true) this.prompts.set(event.turnId, event.seq);
       if (normalized.type === "permissionResolved" || normalized.type === "questionResolved") this.answered.add(normalized.requestId);
       this.follow(normalized, eventTime(event.ts));
-      this.wait(normalized, eventTime(event.ts));
-      if (normalized.type === "turnEnd") this.over = true;
-      else if (normalized.type === "userMessage") this.over = false;
       this.cursor = event.seq;
+      this.wait(normalized, eventTime(event.ts));
+      if (normalized.type === "turnEnd") this.turnOver = true;
+      else if (normalized.type === "userMessage") this.turnOver = false;
       // A start without a prompt is the workspace's, not the chat's.
-      const starts = this.over && event.type === "status" && isStart(event.payload.status);
+      const starts = this.turnOver && event.type === "status" && isStart(event.payload.status);
       out.push(starts ? ({ type: "cloudIgnored", sessionId: this.session, cloudSeq: event.seq } as unknown as CoreEvent) : normalized);
     }
     return out;
-  }
-
-  /**
-   * What the events say of the task's start and the task itself doesn't: it stays `provisioning` while the cloud checks the start, and from
-   * `ready` until its first message runs; and it can start without a prompt, which is none of the chat's (`idle`), unless there are
-   * newer events (`lastSeq`): a prompt can be among them.
-   */
-  start(lastSeq: number): Phase | null {
-    if (this.over) return lastSeq <= this.cursor ? { status: "idle" } : null;
-    if (this.late) return { status: "provisioning", late: true };
-    return this.snapshot.task?.status === "ready" ? { status: "ready" } : null;
-  }
-
-  /** Several open questions wait together. A card of Root's keeps nobody from working. */
-  private wait(event: CoreEvent, at: number) {
-    if (this.context()?.root) return;
-    if (this.asked.size) this.waitsSince ??= at;
-    else if (this.waitsSince !== null) {
-      this.waited += Math.max(0, at - this.waitsSince);
-      this.waitsSince = null;
-    }
-    if (event.type !== "turnEnd") return;
-    if (this.waited) event.waited = this.waited;
-    this.waited = 0;
   }
 
   private follow(event: CoreEvent, at: number) {
@@ -461,5 +437,29 @@ export class EventLog {
     normalized.error = calm ? null : normalized.failure.message;
     if (calm) normalized.state = "idle";
     if (cause.ends) normalized.ended = true;
+  }
+
+  /**
+   * What the events say of the task's start and the task itself doesn't: it stays `provisioning` while the cloud checks the start, and from
+   * `ready` until its first message runs; and it can start without a prompt, which is none of the chat's (`idle`), unless there are
+   * newer events (`lastSeq`): a prompt can be among them.
+   */
+  start(lastSeq: number): Phase | null {
+    if (this.turnOver) return lastSeq <= this.cursor ? { status: "idle" } : null;
+    if (this.late) return { status: "provisioning", late: true };
+    return this.snapshot.task?.status === "ready" ? { status: "ready" } : null;
+  }
+
+  /** Several open questions wait together. A card of Root's keeps nobody from working. */
+  private wait(event: CoreEvent, at: number) {
+    if (this.context()?.root) return;
+    if (this.asked.size) this.waitsSince ??= at;
+    else if (this.waitsSince !== null) {
+      this.waited += Math.max(0, at - this.waitsSince);
+      this.waitsSince = null;
+    }
+    if (event.type !== "turnEnd") return;
+    if (this.waited) event.waited = this.waited;
+    this.waited = 0;
   }
 }
