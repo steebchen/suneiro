@@ -9,20 +9,34 @@ import { noteCloudError } from "./support";
  * in memory; Phantom keeps the rotating refresh token in an HttpOnly, Secure,
  * SameSite=Strict cookie, so a reload signs in again with one refresh call.
  * No token is written to web storage. Only the one-time PKCE verifier and
- * state survive the redirect, in sessionStorage; for creating an account or
- * resetting a password also in localStorage (24 hours at most), because the
- * link in the email opens another tab.
+ * state survive the redirect, in sessionStorage and, for other tabs, in a short
+ * list in localStorage: the link in an email opens another tab, and every
+ * sign-in can turn into creating an account or resetting a password on the
+ * hosted page, where this app can't see it.
+ *
+ * The trade-off: an abandoned sign-in leaves its verifier readable by scripts
+ * of this origin for up to 24 hours, or until the next clean-up (a start, a
+ * return or a sign-out) if that is later. Without the matching code, which only
+ * the redirect carries, it is worth nothing.
  */
 export type WebAuthMetadata = { clientId: string; authorizePath: string; tokenPath: string; refreshPath: string; signOutPath: string; accounts: { path: string; signup: boolean } | null };
 /** The deployment's hosted pages. */
 export type AuthPage = "signIn" | "signUp" | "resetPassword";
 type Access = { token: string; expiresAt: number; subject: string | null; email: string | null };
-type Pending = { verifier: string; state: string; redirectUri: string; expiresAt?: number };
+/** `shared`: also in the list for other tabs, which then decides whether it was used. */
+type Pending = { verifier: string; state: string; redirectUri: string; shared?: boolean };
+/** A started flow in the list for other tabs. */
+type Waiting = { verifier: string; state: string; redirectUri: string; expiresAt: number };
 
 const PENDING_KEY = "suneiro.webAuth.pending";
 const LINK_KEY = "suneiro.webAuth.pendingLink";
 /** How long the verification email's link works. */
 const LINK_TTL_MS = 86_400_000;
+/** More started flows than this aren't kept for other tabs; the oldest go first. */
+const MAX_WAITING = 10;
+const isWaiting = (entry: any): entry is Waiting => typeof entry?.expiresAt === "number" && [entry.verifier, entry.state, entry.redirectUri].every((v) => typeof v === "string");
+/** Whether the hosted page sent the browser back with an answer (`?code=` or `?error=`). */
+export const isReturn = ({ searchParams }: URL) => !!(searchParams.get("code") || searchParams.get("error"));
 /** Required by Phantom on refresh/sign-out: forces a CORS preflight (CSRF guard). */
 export const WEB_AUTH_HEADER = "X-Phantom-Web";
 
@@ -52,6 +66,8 @@ export type WebAuthOptions = {
   storage?: Pick<Storage, "getItem" | "setItem" | "removeItem">;
   /** Shared between tabs, for flows that continue from an email link. */
   linkStorage?: Pick<Storage, "getItem" | "setItem" | "removeItem">;
+  /** The browser's locks between tabs (default: `navigator.locks`). */
+  locks?: Pick<LockManager, "request">;
   navigate?: (url: string) => void;
   now?: () => number;
 };
@@ -105,6 +121,11 @@ export class WebAuth {
     }
   }
 
+  /** Suneiro Cloud has said whether there is a session. */
+  get answered() {
+    return !this.unanswered;
+  }
+
   /** Throws while Suneiro Cloud hasn't said whether there is a session: that is not signed out. */
   assertAnswered() {
     if (this.unanswered) throw this.unanswered;
@@ -149,8 +170,8 @@ export class WebAuth {
     if (page !== "signIn" && !meta.accounts) throw authError("accounts_unavailable", "This cloud deployment does not offer accounts on the web");
     if (page === "signUp" && !meta.accounts!.signup) throw authError("sign_up_unavailable", "Creating an account is not available on this cloud deployment");
     const pending: Pending = { verifier: random(48), state: random(24), redirectUri: this.options.redirectUri };
-    this.options.storage?.setItem(PENDING_KEY, JSON.stringify(pending));
-    if (page !== "signIn") this.options.linkStorage?.setItem(LINK_KEY, JSON.stringify({ ...pending, expiresAt: this.now() + LINK_TTL_MS }));
+    const shared = await this.oneTabAtATime(() => this.writeWaiting([...this.readWaiting().waiting, { ...pending, expiresAt: this.now() + LINK_TTL_MS }].slice(-MAX_WAITING)));
+    this.options.storage?.setItem(PENDING_KEY, JSON.stringify({ ...pending, shared }));
     const url = new URL(meta.authorizePath, this.endpoint);
     url.search = new URLSearchParams({
       response_type: "code",
@@ -166,23 +187,59 @@ export class WebAuth {
     return hosted.toString();
   }
 
-  /** The started request this response belongs to: this tab's, or one continued from an email link. */
-  private takePending(state: string | null): Pending | null {
-    const { storage, linkStorage } = this.options;
-    const read = (from: typeof storage, key: string): Pending | null => {
-      try {
-        return JSON.parse(from?.getItem(key) ?? "null");
-      } catch {
-        return null;
-      }
-    };
-    const here = read(storage, PENDING_KEY);
+  /** Changes the list of waiting flows while no other tab does. `step` never throws. */
+  private async oneTabAtATime<T>(step: () => T): Promise<T> {
+    const locks = this.options.locks ?? globalThis.navigator?.locks;
+    if (!locks) return step();
+    try {
+      return await locks.request(LINK_KEY, step);
+    } catch {
+      return step();
+    }
+  }
+
+  /** The flows other tabs may finish, without expired ones. One object instead of a list is from an earlier version. */
+  private readWaiting(): { waiting: Waiting[]; readable: boolean } {
+    try {
+      const kept: unknown = JSON.parse(this.options.linkStorage?.getItem(LINK_KEY) ?? "[]");
+      const entries: unknown[] = Array.isArray(kept) ? kept : [kept];
+      const valid = entries.filter(isWaiting);
+      return { waiting: valid.filter((entry) => entry.expiresAt > this.now()), readable: valid.length === entries.length };
+    } catch {
+      return { waiting: [], readable: false };
+    }
+  }
+
+  /** False when the storage didn't take it. */
+  private writeWaiting(waiting: Waiting[]): boolean {
+    const { linkStorage } = this.options;
+    if (!linkStorage) return false;
+    try {
+      if (waiting.length) linkStorage.setItem(LINK_KEY, JSON.stringify(waiting));
+      else linkStorage.removeItem(LINK_KEY);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  /** The started request this response belongs to, this tab's or another one's. No tab gets it a second time. */
+  private async takePending(state: string | null): Promise<Pending | null> {
+    const { storage } = this.options;
+    let here: Pending | null = null;
+    try {
+      here = JSON.parse(storage?.getItem(PENDING_KEY) ?? "null");
+    } catch {}
     storage?.removeItem(PENDING_KEY);
-    const link = read(linkStorage, LINK_KEY);
-    const expired = !!link && !(typeof link.expiresAt === "number" && link.expiresAt > this.now());
     const matches = (p: Pending | null) => !!p && !!state && p.state === state;
-    if (expired || matches(link)) linkStorage?.removeItem(LINK_KEY);
-    return matches(here) ? here : !expired && matches(link) ? link : null;
+    const { link, decides } = await this.oneTabAtATime(() => {
+      const { waiting, readable } = this.readWaiting();
+      const written = this.writeWaiting(waiting.filter((entry) => !matches(entry)));
+      // What can't be removed isn't handed out: another tab could take it as well.
+      return { link: (written && waiting.find(matches)) || null, decides: readable && written };
+    });
+    // This tab's own copy counts only when the list can't say whether another tab used it.
+    return matches(here) && !(here!.shared && decides) ? here : link;
   }
 
   /** Finishes a redirect (`?code=&state=`); returns false when the URL is not a callback. */
@@ -190,8 +247,8 @@ export class WebAuth {
     const code = url.searchParams.get("code");
     const state = url.searchParams.get("state");
     const failure = url.searchParams.get("error");
-    if (!code && !failure) return false;
-    const pending = this.takePending(state);
+    if (!isReturn(url)) return false;
+    const pending = await this.takePending(state);
     if (failure) throw authError("sign_in_cancelled", "Sign-in was cancelled or refused.");
     if (!pending) throw authError("sign_in_again", "This sign-in did not match this browser, or its link was already used. Sign in again to continue.");
     const meta = await this.discover(limit);
@@ -285,7 +342,7 @@ export class WebAuth {
     return this.resume(limit);
   }
 
-    /** Forgets the tokens; the refresh cookie is revoked and cleared unless this tab only used a key. */
+    /** Forgets the tokens and every started sign-in; the refresh cookie is revoked and cleared unless this tab only used a key. */
       async signOut() {
         const keyOnly = !!this.key && !this.access;
         this.access = null;
@@ -294,6 +351,8 @@ export class WebAuth {
         this.unanswered = null;
         this.signOuts++;
         this.changed();
+        this.options.storage?.removeItem(PENDING_KEY);
+        await this.oneTabAtATime(() => this.writeWaiting([]));
         if (keyOnly) return;
         const meta = await this.discover().catch(() => null);
         if (meta)
