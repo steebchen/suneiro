@@ -316,7 +316,9 @@ const UNANSWERED: Record<Asked, string> = {
   question: "The agent asked a question and got no answer.",
 };
 
-const Row = memo(function Row({ item, sessionId }: { item: Item; sessionId: string }) {
+const Row = memo(function Row({ item: told, sessionId }: { item: Item; sessionId: string }) {
+  // Lost changes are read anew: their time gets a date once it isn't from today.
+  const item = told.kind === "error" && told.unsaved ? { ...told, text: changesMissing(told.unsaved) } : told;
   switch (item.kind) {
     case "user": {
       const notes = sessionId === ROOT_ID ? chatNotes(item.text) : null;
@@ -394,15 +396,12 @@ const Row = memo(function Row({ item, sessionId }: { item: Item; sessionId: stri
     }
     case "unanswered":
       return <p className="py-2 text-xs text-muted">{UNANSWERED[item.asked]}</p>;
-    case "error": {
-      // Read anew: its time gets a date once it isn't from today.
-      const text = item.unsaved ? changesMissing(item.unsaved) : item.text;
+    case "error":
       return item.failure ? (
-        <CloudTaskFailure sessionId={sessionId} failure={{ ...item.failure, message: text }} />
+        <CloudTaskFailure sessionId={sessionId} failure={{ ...item.failure, message: item.text }} />
       ) : (
-        <SessionError sessionId={sessionId} text={text} />
+        <SessionError sessionId={sessionId} text={item.text} />
       );
-    }
   }
 });
 
