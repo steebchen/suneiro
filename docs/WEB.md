@@ -400,8 +400,8 @@ store) plus about 1,260 web-only lines (`lib/web/*`, `WebSignIn`,
   follow-ups to such a task, so the step is *Start a new task with this message*
   (a new draft with the message in the composer, nothing is sent); for a missing start commit it is
   another start. An unconfirmed start (`launch_uncertain`) is no failure: Phantom looks again by
-  itself, so the status line says that it takes longer, without a button. The desktop keeps its messages
-  (`cloud/cache.rs`).
+  itself, so the status line says that it takes longer, without a button (the same on the desktop, which
+  otherwise keeps its messages, `cloud/cache.rs`).
 - **Finished tasks**: when the last turn had completed (or the user stopped it) before the
   task's workspace ended, nothing failed (`afterFinish` in `lib/taskFailure.ts`): the chat
   stays idle and a note says that the task can't go on, with *Start a new task* (an empty
@@ -482,13 +482,13 @@ store) plus about 1,260 web-only lines (`lib/web/*`, `WebSignIn`,
   Without a running turn there is no line: not between the end of a turn and the task's `idle`, not while the chat is
   read after a reload, and not when the workspace only wakes up for the Changes panel (`EventLog` leaves such a start out, so
   a message typed meanwhile goes out and doesn't wait for a turn). Phantom's `ready` is only an event; the task itself stays
-  `provisioning` until the first message runs, so a read of the task doesn't take "The agent is ready…" back (`EventLog.start`).
+  `provisioning` until the first message runs, so a read of the task doesn't take "The agent is ready…" back (`EventLog.start`, `cloud_start` in the desktop core).
+  The desktop core passes on the same `phase` (status, step, late) with `SessionState`. History that an older app saved has
+  none until the task is read again: then all of a start is "Starting the cloud workspace…", and a follow-up is "Sending…".
 - **"Worked for"** at the end of a turn leaves out the time in which a question waited for the user (`waited`, from the
   times of the questions' own events). The desktop and Root's chat count all of it.
 - **A lost connection**: when the browser is back online the open chat asks at once, instead of waiting for the end of its
   pause (up to 30 seconds). A stream that the cloud refused keeps its pause.
-  The desktop core forwards neither the status nor the step, so there all of a start is "Starting the
-  cloud workspace…", and a follow-up is "Sending…" until the agent runs.
 - **A step that never got its end** (also in the desktop's Cloud chats): once its turn has ended it has the plain circle of a step
   without a status, neither a spinner nor a result. A result that comes later still counts.
 - **The note of a finished task** is the last thing in the chat: when the status says that the task has

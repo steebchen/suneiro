@@ -656,7 +656,7 @@ pub fn convert_messages(session_id: &str, rows: &[(String, String, Option<i64>)]
                     }
                     Some("error") => {
                         let text = msg["error"]["message"].as_str().or(msg["message"].as_str()).or(msg["error"].as_str()).unwrap_or("The agent reported an error");
-                        events.push(Event::SessionState { session_id: session_id.into(), state: "error".into(), error: Some(truncate(text, 2000)) });
+                        events.push(Event::SessionState { session_id: session_id.into(), state: "error".into(), error: Some(truncate(text, 2000)), phase: None });
                     }
                     _ => {}
                 }

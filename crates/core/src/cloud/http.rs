@@ -278,6 +278,7 @@ pub async fn response(
                         | "invalid_request"
                         | "invalid_idempotency_key"
                         | "idempotency_conflict"
+                        | "operation_uncertain"
                         | "quota_exceeded"
                         | "rate_limited"
                         | "agent_unavailable"

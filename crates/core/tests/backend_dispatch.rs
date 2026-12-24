@@ -84,7 +84,7 @@ async fn restricted_legacy_cloud_sessions_cannot_elevate_or_start() {
     let (_dir, core, ws) = fixture();
     let session = core.create_session(&ws.id, "claude", None, None).unwrap();
     core.store.set_setting(&format!("review_session:{}", session.id), "{}").unwrap();
-    let error = core.send_prompt(&session.id, "no elevation".into(), vec![]).await.unwrap_err();
+    let error = core.send_prompt(&session.id, "no elevation".into(), vec![], None).await.unwrap_err();
     assert!(error.to_string().contains("restricted sessions"));
     assert!(core.set_plan_mode(&session.id, false).await.unwrap_err().to_string().contains("restricted sessions"));
     assert!(core.set_config(&session.id, "mode", json!("bypassPermissions")).await.unwrap_err().to_string().contains("restricted sessions"));
