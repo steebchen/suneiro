@@ -295,7 +295,8 @@ browserTest("another account with a message unconfirmed: sending it again doesn'
   cloud.network.lose = "request";
   cloud.network.noLookup = true;
   await actions.send(sessionId, "Ada's unconfirmed message");
-  assert.match(JSON.stringify(s().sentDrafts), /unconfirmed/);
+  // The app still has it, for the user to send again.
+  await chat.p.until("the message", () => chat.p.text().includes("unconfirmed message") || s().drafts[sessionId]?.includes("unconfirmed message"));
   signInElsewhere(b);
   await actions.send(sessionId, "Ada's unconfirmed message");
   await movedToC(b, chat, ["Ada's"]);
