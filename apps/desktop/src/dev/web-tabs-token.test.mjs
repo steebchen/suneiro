@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { AsyncLocalStorage } from "node:async_hooks";
 import test, { mock } from "node:test";
 import { PhantomWebTransport } from "../lib/web/phantomTransport.ts";
 import { WebAuth } from "../lib/web/webAuth.ts";
@@ -12,28 +13,58 @@ mock.method(Math, "random", () => 0);
 const settle = async () => {
   for (let i = 0; i < 5; i++) await new Promise((resolve) => setImmediate(resolve));
 };
-const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const HOUR = 3_600_000;
 const MINUTE = 60_000;
+const { setTimeout: onTime } = globalThis;
+const sleep = (ms) => new Promise((resolve) => onTime(resolve, ms));
+/** Work of a hidden tab, whose timers a browser runs once a minute. */
+const hidden = new AsyncLocalStorage();
+globalThis.setTimeout = (step, ms, ...args) => onTime(step, hidden.getStore() ? Math.max(ms, MINUTE) : ms, ...args);
+mock.method(AbortSignal, "timeout", (ms) => {
+  const end = new AbortController();
+  setTimeout(() => end.abort(new DOMException("It took too long", "TimeoutError")), ms);
+  return end.signal;
+});
 
 /** One exclusive lock per name, in order, as `navigator.locks` gives them. */
 function fakeLocks() {
-  const held = new Map();
+  const queues = new Map();
   return {
-    held,
     request(name, options, step) {
-      const before = held.get(name) ?? Promise.resolve();
-      const run = before.then(() => (step ?? options)());
-      held.set(name, run.catch(() => {}));
-      return run;
+      if (!step) [options, step] = [{}, options];
+      const queue = queues.get(name) ?? [];
+      queues.set(name, queue);
+      if (options.ifAvailable && queue.length) return Promise.resolve().then(() => step(null));
+      return new Promise((resolve, reject) => {
+        const { signal } = options;
+        if (signal?.aborted) return reject(signal.reason);
+        const entry = {
+          async begin() {
+            entry.begun = true;
+            await Promise.resolve().then(() => step({ name })).then(resolve, reject);
+            queue.shift();
+            queue[0]?.begin();
+          },
+        };
+        signal?.addEventListener("abort", () => {
+          if (entry.begun) return;
+          queue.splice(queue.indexOf(entry), 1);
+          reject(signal.reason);
+        });
+        queue.push(entry);
+        if (queue[0] === entry) entry.begin();
+      });
     },
   };
 }
 
+/** Ploy Auth: a used refresh token gets the same answer again for this long. After that it ends the whole session. */
+const GRACE = 10_000;
+
 /** `ttl`: how long a new access token lasts. */
 async function browser({ ttl = HOUR } = {}) {
   const phantom = fakePhantom();
-  const b = { now: Date.now(), phantom, tabs: [], minted: 0, refreshes: 0, live: null, cookie: null, answer: () => undefined };
+  const b = { now: Date.now(), phantom, tabs: [], minted: 0, refreshes: 0, cookie: null, answer: () => undefined, delay: 100 };
   const channels = new Set();
   const channel = () => {
     const own = {
@@ -48,28 +79,53 @@ async function browser({ ttl = HOUR } = {}) {
   };
   const locks = fakeLocks();
   b.locks = locks;
-  /** Ploy Auth: the session knows its newest access token only. */
-  const mint = () => ({ accessToken: (b.live = `access-${++b.minted}`), expiresAt: b.now + ttl, subject: b.cookie });
-  b.signIn = (subject) => {
-    b.cookie = subject;
-    b.live = null;
+  /** Ploy Auth: a session knows its newest access token only. The cookie holds a session's refresh token. */
+  const sessions = [];
+  const mint = (cookie) => {
+    const { session, refresh } = cookie;
+    const used = session.used.get(refresh);
+    if (used && b.now - used.at > GRACE) session.live = session.subject = null;
+    if (!session.subject) return null;
+    if (used) return used.next;
+    const next = { accessToken: (session.live = `access-${++b.minted}`), expiresAt: b.now + ttl, subject: session.subject };
+    session.used.set(refresh, { at: b.now, next });
+    return next;
   };
+  /** What the browser does with the answer. */
+  const answered = (cookie, next) => {
+    b.cookie = next && { session: cookie.session, refresh: next.accessToken };
+    return next ? Response.json(next) : refused();
+  };
+  b.signIn = (subject) => {
+    const session = { subject, live: null, used: new Map() };
+    sessions.push(session);
+    b.cookie = { session, refresh: "first" };
+  };
+  b.valid = (token) => !!token && sessions.some((session) => session.live === token);
+  /** The tokens of every session stop working, their refresh tokens don't. */
+  b.expire = () => sessions.forEach((session) => (session.live = null));
+  b.revoke = () => sessions.forEach((session) => (session.live = session.subject = null));
   const refused = () => Response.json({ error: { code: "unauthorized", message: "Unauthorized" } }, { status: 401 });
 
   const network = (tab) => async (input, init) => {
     const { pathname } = new URL(String(input));
     if (pathname === "/v1/web-auth/refresh") {
       b.refreshes++;
-      await sleep(100);
-      return b.answer() ?? (b.cookie ? Response.json(mint()) : refused());
+      const { cookie, delay } = b;
+      const other = b.answer();
+      const next = other || !cookie ? null : mint(cookie);
+      await sleep(delay);
+      return other ?? answered(cookie, next);
     }
     if (pathname === "/v1/web-auth/token") {
       b.signIn(tab.signsInAs);
-      return Response.json(mint());
+      return answered(b.cookie, mint(b.cookie));
     }
     if (pathname === "/v1/web-auth/signout") {
       await b.signOut;
-      b.cookie = b.live = null;
+      const session = b.cookie?.session;
+      if (session) session.live = session.subject = null;
+      b.cookie = null;
       return new Response(null, { status: 204 });
     }
     if (pathname === "/.well-known/phantom") return phantom.fetch(input, init);
@@ -77,7 +133,7 @@ async function browser({ ttl = HOUR } = {}) {
     tab.sent.push(token);
     if (init?.headers?.Accept === "text/event-stream") tab.streams++;
     if (tab.slow) await sleep(tab.slow);
-    if (!token || token !== b.live) return refused();
+    if (!b.valid(token)) return refused();
     const response = await phantom.fetch(input, { ...init, headers: { ...init.headers, Authorization: `Bearer ${FAKE_KEY}` } });
     if (init.headers.Accept !== "text/event-stream") return response;
     if (b.noStreams) return refused();
@@ -89,7 +145,7 @@ async function browser({ ttl = HOUR } = {}) {
         async start(controller) {
           controller.enqueue(first);
           while (!init.signal?.aborted) {
-            if (token !== b.live) {
+            if (!b.valid(token)) {
               tab.broken++;
               return controller.error(new Error("Event stream ended; reauthenticate and resume cursor"));
             }
@@ -127,16 +183,25 @@ async function browser({ ttl = HOUR } = {}) {
     return result;
   };
   /** A tab of the app that nothing was asked of yet. */
-  b.tab = () => {
-    const tab = { sent: [], seen: [], broken: 0, streams: 0, slow: 0, signsInAs: "user_1", channel: channel() };
+  b.tab = (session = new Map()) => {
+    const tab = { sent: [], seen: [], broken: 0, streams: 0, slow: 0, signsInAs: "user_1", channel: channel(), session, left: 0 };
     const fetch = network(tab);
-    const session = new Map();
     const storage = { getItem: (k) => session.get(k) ?? null, setItem: (k, v) => void session.set(k, v), removeItem: (k) => void session.delete(k) };
-    tab.auth = new WebAuth({ endpoint: phantom.endpoint, redirectUri: "https://app.test/", fetch, storage, locks, tabs: tab.channel, now: () => b.now });
+    tab.auth = new WebAuth({ endpoint: phantom.endpoint, redirectUri: "https://app.test/", fetch, storage, locks, tabs: tab.channel, onAccountChange: () => tab.left++, now: () => b.now });
     tab.t = new PhantomWebTransport({ endpoint: phantom.endpoint, auth: tab.auth, fetch, resolveRevision: fakeResolver });
     tab.lost = () => tab.seen.filter((e) => e.type === "cloudConnection" && !e.connected).map((e) => e.error);
     tab.subject = () => tab.auth.account().subject;
     tab.read = () => tab.t.invoke("cloud_refresh");
+    tab.signIn = async (subject) => {
+      tab.signsInAs = subject;
+      const url = new URL(await tab.auth.pageUrl("signIn"));
+      await tab.auth.complete(new URL(`https://app.test/?code=c&state=${url.searchParams.get("state")}`));
+    };
+    /** The page loads again: the same tab, with nothing in memory. */
+    tab.reload = () => {
+      tab.close();
+      return b.tab(session);
+    };
     tab.close = () => {
       channels.delete(tab.channel);
       tab.t.close();
@@ -172,6 +237,7 @@ test("one to five tabs for ten minutes: one token, and no stream breaks", async 
     assert.equal(b.minted, 1, `${count} tabs`);
     assert.deepEqual(b.broken(), b.tabs.map(() => 0));
     assert.deepEqual(b.lost(), b.tabs.map(() => []));
+    assert.deepEqual(b.tabs.map((tab) => tab.left), b.tabs.map(() => 0));
     b.stop();
   }
 });
@@ -214,7 +280,7 @@ test("an answer to the token before does not cost the new one", async () => {
   first.slow = 1000;
   const reads = [first.read(), first.read(), first.t.invoke("cloud_capabilities").catch(() => {})];
   await settle();
-  b.live = null;
+  b.expire();
   await b.during(second.read());
   await b.during(Promise.all(reads));
   assert.equal(b.minted, 2);
@@ -270,44 +336,107 @@ test("while a sign-out is on its way, a tab that starts gets no other tab's toke
   b.stop();
 });
 
-test("a sign-out that did not reach Suneiro Cloud ends no other tab", async () => {
-  const b = await browser();
-  const [first, second] = [b.tab(), b.tab()];
-  await b.during(first.auth.resume());
-  await b.during(second.auth.resume());
-  b.signOut = Promise.reject(new TypeError("Failed to fetch"));
-  b.signOut.catch(() => {});
-  await b.during(first.auth.signOut());
-  await b.pass(1000);
-  assert.deepEqual([first, second].map((tab) => tab.auth.account().connected), [false, true]);
-  assert.equal(await second.auth.token(), b.live);
-  b.stop();
-});
+for (const reloaded of [false, true])
+  test(`a sign-out that Suneiro Cloud did not confirm ends no other tab; Try again${reloaded ? " after a reload" : ""} ends them all`, async () => {
+    const b = await browser();
+    let [first, second] = [b.tab(), b.tab()];
+    await b.during(first.auth.resume());
+    await b.during(second.auth.resume());
+    const { refreshes } = b;
+    b.signOut = Promise.reject(new TypeError("Failed to fetch"));
+    b.signOut.catch(() => {});
+    await b.during(first.auth.signOut());
+    await b.pass(1000);
+    assert.deepEqual([first, second].map((tab) => tab.auth.account().connected), [false, true]);
+    assert.ok(b.valid(await second.auth.token()));
+    assert.equal(b.refreshes, refreshes, "nobody is told that the session ended");
+
+    if (reloaded) first = first.reload();
+    b.signOut = undefined;
+    await b.during(first.auth.signOut());
+    await b.pass(1000);
+    assert.equal(second.auth.account().connected, false, "within a second");
+    b.stop();
+  });
 
 test("a revoked session stays refused in every tab, whatever tokens they still hold", async () => {
   const b = await browser();
   const tabs = [await b.open(), await b.open(), await b.open()];
-  b.cookie = b.live = null;
+  b.revoke();
   await b.pass(5000);
   assert.deepEqual(tabs.map((tab) => tab.auth.account().connected), [false, false, false]);
   assert.equal(b.minted, 1);
   b.stop();
 });
 
-test("another account: its token is never mixed with the one before", async () => {
+test("another account signs in: every open tab leaves the one before at once, and gets no token any more", async () => {
+  const b = await browser();
+  const ada = [b.tab(), b.tab()];
+  for (const tab of ada) await b.during(tab.auth.resume());
+  const withKey = b.tab();
+  withKey.auth.connectKey("a-tenant-key", "key:tenant:1");
+  const other = b.tab();
+  await other.signIn("user_2");
+  await b.pass(500);
+  for (const tab of ada) {
+    assert.equal(tab.left, 1);
+    assert.equal(tab.auth.account().connected, false);
+    await assert.rejects(b.during(tab.auth.token()), { code: "account_changed" });
+  }
+  assert.deepEqual([withKey.left, withKey.subject(), other.left, other.subject()], [0, "key:tenant:1", 0, "user_2"]);
+  const again = ada[0].reload();
+  await b.during(again.auth.resume());
+  assert.equal(again.subject(), "user_2");
+  assert.equal(b.refreshes, 1, "with the other tab's token");
+  b.stop();
+});
+
+test("another account whose sign-in a tab did not hear of: its token from another tab is not taken either", async () => {
   const b = await browser();
   const ada = b.tab();
   await b.during(ada.auth.resume());
+  const { onmessage } = ada.channel;
+  ada.channel.onmessage = null;
   const other = b.tab();
-  other.signsInAs = "user_2";
-  const url = new URL(await other.auth.pageUrl("signIn"));
-  await other.auth.complete(new URL(`https://app.test/?code=c&state=${url.searchParams.get("state")}`));
+  await other.signIn("user_2");
   await b.pass(500);
-  assert.equal(ada.subject(), "user_1", "an open tab does not change its account by itself");
-  other.close();
-  const late = b.tab();
-  await b.during(late.auth.resume());
-  assert.equal(late.subject(), "user_2", "a new tab gets the account that is signed in now, not the old tab's");
+  ada.channel.onmessage = onmessage;
+  await assert.rejects(b.during(ada.auth.unauthorized()), { code: "account_changed" });
+  await assert.rejects(b.during(ada.auth.token()), { code: "account_changed" });
+  assert.equal(ada.left, 1);
+  b.stop();
+});
+
+test("a tab that learns of another account by its own refresh tells the others, so its reload does not reopen the one before", async () => {
+  const b = await browser();
+  const [first, second] = [b.tab(), b.tab()];
+  await b.during(first.auth.resume());
+  await b.during(second.auth.resume());
+  // Signed in where no channel reaches the tabs.
+  b.signIn("user_2");
+  await assert.rejects(b.during(first.auth.unauthorized()), { code: "account_changed" });
+  const again = first.reload();
+  await b.during(again.auth.resume());
+  assert.equal(again.subject(), "user_2");
+  assert.equal(second.left, 1);
+  b.stop();
+});
+
+test("another account signs in while tabs wait for a token: each leaves once, and none asks as the other one", async () => {
+  const b = await browser();
+  const [first, second] = [b.tab(), b.tab()];
+  await b.during(first.auth.resume());
+  await b.during(second.auth.resume());
+  b.expire();
+  b.delay = 3000;
+  const waiting = [first, second].map((tab) => tab.auth.unauthorized().then(() => "a token", (e) => e.code));
+  await b.pass(1000);
+  assert.equal(b.refreshes, 2, "one asks, the other one waits for it");
+  await b.tab().signIn("user_2");
+  assert.deepEqual(await b.during(Promise.all(waiting)), ["account_changed", "account_changed"]);
+  await b.pass(5000);
+  assert.deepEqual([first.left, second.left], [1, 1]);
+  assert.equal(b.refreshes, 2);
   b.stop();
 });
 
@@ -322,7 +451,7 @@ test("a tab that signed out takes no token from another one", async () => {
   void first.auth.signOut();
   assert.equal(await b.during(waiting), false);
   b.signIn("user_1");
-  await b.during(second.auth.unauthorized());
+  assert.equal(await b.during(second.auth.unauthorized()), true);
   await b.pass(500);
   assert.equal(second.auth.account().connected, true);
   assert.equal(first.auth.account().connected, false);
@@ -338,25 +467,46 @@ test("a tab that hangs with the refresh, or never answers, does not stop the oth
   assert.equal(await b.during(next.auth.resume()), true);
   assert.equal(b.minted, 2, "without an answer it gets a token of its own");
   b.stop();
+});
 
-  const c = await browser();
-  const tab = c.tab();
-  // The lock is never given: the request ends as `signal` says.
-  c.locks.request = (_name, { signal }) => new Promise((_, reject) => signal.addEventListener("abort", () => reject(signal.reason)));
-  mock.method(AbortSignal, "timeout", (ms) => {
-    const end = new AbortController();
-    setTimeout(() => end.abort(new Error("timeout")), ms);
-    return end.signal;
-  }, { times: 1 });
-  assert.equal(await c.during(tab.auth.resume()), true);
-  c.stop();
+test("a refresh that hangs: the next tab goes on while Ploy Auth still takes the used token, and nobody is signed out", async () => {
+  const b = await browser();
+  const [first, second] = [b.tab(), b.tab()];
+  await b.during(first.auth.resume());
+  await b.during(second.auth.resume());
+  b.expire();
+  // Ploy Auth has renewed the session, but the answer with the new cookie takes its time.
+  b.delay = MINUTE;
+  const slow = first.auth.unauthorized();
+  await b.pass(1000);
+  b.delay = 100;
+  assert.equal(await b.during(second.auth.unauthorized()), true);
+  assert.equal(b.minted, 2, "the same token as the one on its way");
+  await b.during(slow);
+  await b.pass(1000);
+  for (const tab of [first, second]) assert.ok(b.valid(await tab.auth.token()));
+  b.stop();
+});
+
+test("a hidden tab, whose timers run once a minute, holds no other tab up", async () => {
+  const b = await browser();
+  const [sleepy, awake] = [b.tab(), b.tab()];
+  const waiting = hidden.run(true, () => sleepy.auth.resume());
+  await b.pass(1000);
+  const from = b.now;
+  assert.equal(await b.during(awake.auth.resume()), true);
+  assert.ok(b.now - from <= 1000, `${b.now - from} ms`);
+  assert.equal(await b.during(waiting), true);
+  assert.ok(b.now - from <= 1000, "and it takes the token of the other one");
+  assert.equal(b.minted, 1);
+  b.stop();
 });
 
 test("while Suneiro Cloud can't say, the tabs stay signed in and one answer serves all", async () => {
   const b = await browser();
   const tabs = [b.tab(), b.tab()];
   for (const tab of tabs) await b.during(tab.auth.resume());
-  b.live = null;
+  b.expire();
   b.answer = () => new Response(null, { status: 503 });
   await assert.rejects(b.during(tabs[0].auth.unauthorized()), { code: "cloud_unavailable" });
   assert.equal(tabs[0].auth.account().connected, true);

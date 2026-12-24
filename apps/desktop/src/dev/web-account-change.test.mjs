@@ -139,6 +139,30 @@ browserTest("another account with a message unconfirmed: sending it again doesn'
   await movedToC(b, chat, ["Ada's"]);
 });
 
+for (const [what, state, before] of [
+  ["a refused message", "refused", (cloud) => (cloud.capacity.refuse = { status: 429, code: "concurrency_limit", message: "internal", details: {} })],
+  ["an unconfirmed message", "unsure", (cloud) => Object.assign(cloud.network, { lose: "request", noLookup: true })],
+])
+  browserTest(`another account, then "Try again" under ${what}: the button sends nothing as the other one`, async (b) => {
+    const chat = await openChat(b);
+    const { actions, s, sessionId, cloud, p } = chat;
+    before(cloud);
+    await actions.send(sessionId, "Ada's message to try again");
+    const again = () => p.button("Try again", p.doc.querySelector("[data-send-problem]") ?? p.doc.createElement("i"));
+    await p.until("the button", again);
+    assert.equal(s().views[sessionId].outgoing.state, state);
+    // From here on the cloud would take it.
+    cloud.capacity.refuse = undefined;
+    cloud.network.noLookup = false;
+    signInElsewhere(b);
+    const { length } = b.requests;
+    again().click();
+    await p.until("the tab loads again", () => p.reloads() > 0);
+    assert.ok(b.requests.length > length, "the button did ask the cloud");
+    assert.deepEqual([...new Set(b.requests.filter((r) => r.body.includes("to try again")).map((r) => r.account))], ["user_a"]);
+    await movedToC(b, chat, ["Ada's"]);
+  });
+
 browserTest(
   "the account ID decides, not the address",
   async (b) => {
@@ -171,5 +195,47 @@ browserTest("signed out elsewhere, then another account: a late request of this 
   b.session = "user_c";
   const { webAuth } = await chat.p.server.ssrLoadModule("/src/lib/web/boot.ts");
   await assert.rejects(webAuth.token());
+  await movedToC(b, chat, ["Ada's"]);
+});
+
+// The other tab says so itself: this one moves at once, although nothing asks for a token and its own still works.
+browserTest("another tab signs in as another account while text is typed here", async (b) => {
+  const chat = await openChat(b);
+  chat.actions.setDraft(chat.sessionId, "Ada's unsent words");
+  await b.signsInBeside("user_c");
+  await movedToC(b, chat, ["Ada's"]);
+});
+
+browserTest("another tab signs in as another account with messages queued here: none goes out", async (b) => {
+  const chat = await openChat(b);
+  const { s, sessionId, p, actions } = chat;
+  await p.until("the turn's end", () => s().views[sessionId].state !== "running");
+  const { useStore } = await p.server.ssrLoadModule("/src/lib/store.ts");
+  useStore.setState({ views: { ...s().views, [sessionId]: { ...s().views[sessionId], queued: [{ text: "Ada's queued message", images: [] }] } } });
+  await b.signsInBeside("user_c");
+  await p.until("the tab loads again", () => p.reloads() > 0);
+  actions.flushQueue(sessionId);
+  await movedToC(b, chat, ["Ada's"]);
+  assert.deepEqual(b.requests.filter((r) => r.body.includes("queued message")), []);
+});
+
+browserTest("another tab signs in as another account while a message of this one is on its way: it stays Ada's", async (b) => {
+  const chat = await openChat(b);
+  let arrive;
+  const held = new Promise((resolve) => (arrive = resolve));
+  let posted = false;
+  b.answer = async (path, init) => {
+    if (init.method !== "POST" || !path.endsWith("/messages")) return;
+    posted = true;
+    await held;
+  };
+  const sent = chat.actions.send(chat.sessionId, "Ada's message on its way");
+  await chat.p.until("the message to leave", () => posted);
+  await b.signsInBeside("user_c");
+  await chat.p.until("the tab loads again", () => chat.p.reloads() > 0);
+  arrive();
+  await sent;
+  b.answer = () => undefined;
+  assert.deepEqual(b.requests.filter((r) => r.body.includes("on its way")).map((r) => r.account), ["user_a"]);
   await movedToC(b, chat, ["Ada's"]);
 });

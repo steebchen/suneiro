@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { BroadcastChannel } from "node:worker_threads";
 import { Window } from "happy-dom";
-import { pkceChallenge } from "../lib/web/webAuth.ts";
+import { pkceChallenge, WebAuth } from "../lib/web/webAuth.ts";
 import { FAKE_KEY, FAKE_REPO, fakePhantom, plan, REVISION } from "./fakePhantom.ts";
 import { page } from "./webPage.mjs";
 
@@ -18,6 +19,7 @@ globalThis.fetch = async () => {
 function browser(emails = {}) {
   const local = new Window({ url: APP }).localStorage;
   const clouds = new Map();
+  const lines = [];
   let endpoint;
   let open = null;
   const cloudOf = (account) => {
@@ -83,6 +85,16 @@ function browser(emails = {}) {
       await open?.close();
       open = null;
     },
+    /** `account` signs in in another tab, which stays open beside the page. */
+    async signsInBeside(account) {
+      const tabs = new BroadcastChannel("suneiro.webAuth");
+      lines.push(tabs);
+      const auth = new WebAuth({ endpoint, redirectUri: APP, storage: b.tab(), linkStorage: local, fetch: b.fetch, tabs });
+      tabs.unref();
+      await auth.complete(new URL(b.signsIn(await auth.pageUrl("signIn"), account)));
+      assert.equal(auth.account().subject, account);
+    },
+    closeOthers: () => lines.splice(0).forEach((line) => line.close()),
     /** *Sign in* in a tab: the hosted page it goes to. */
     async starts(tab) {
       const { session } = b;
@@ -112,6 +124,7 @@ const run = async (emails, body) => {
     await body(b);
   } finally {
     await b.leave();
+    b.closeOthers();
     globalThis.fetch = fetch;
   }
 };
