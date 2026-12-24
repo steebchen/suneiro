@@ -186,7 +186,7 @@ export function Chat({ sessionId, workspaceId }: { sessionId: string; workspaceI
             <div data-outgoing={outgoing.state === "accepted" ? undefined : ""} className="flex flex-col items-end pt-5 pb-1">
               <UserMessage text={outgoing.text} images={outgoing.images} />
               {(outgoing.state === "sending" || outgoing.state === "checking") && <span className="sr-only">This message is being sent.</span>}
-              <SendProblem sessionId={sessionId} message={outgoing} />
+              <SendProblem sessionId={sessionId} message={outgoing} readOnly={!!readOnly} />
             </div>
           </div>
         )}

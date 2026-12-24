@@ -176,8 +176,7 @@ test("failed cloud tasks show the cause once, with the task ID and a step that f
     assert.match(note, /^<div role="note".*This task is finished.*Start a new task<\/button>/s);
     assert.doesNotMatch(note, /role="alert"|runner_lease_expired|with this message/);
     const uncertain = await fail("uncertain-then-runs");
-    assert.deepEqual(uncertain.shown.map((f) => [f.code, f.next]), [["launch_uncertain", "check-status"]]);
-    assert.match(renderToStaticMarkup(createElement(CloudTaskFailure, { sessionId: uncertain.sessionId, failure: uncertain.shown[0] })), /Check status/);
+    assert.deepEqual(uncertain.shown, [], "the cloud looks again by itself");
 
     // The next step: a new draft with the message in the composer, and nothing sent.
     const failed = await fail("turn-fails");

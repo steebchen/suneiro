@@ -46,7 +46,7 @@ function Elapsed({ since }: { since: number }) {
 }
 
 /** Web: below a message that was not sent, or isn't confirmed: why, and what the user can do. */
-export function SendProblem({ sessionId, message }: { sessionId: string; message: Outgoing }) {
+export function SendProblem({ sessionId, message, readOnly }: { sessionId: string; message: Outgoing; readOnly: boolean }) {
   const billing = useStore((s) => s.cloudFeatures.billing === true);
   const planNeeded = usePlanStore((s) => s.required);
   const { state, reason, action, lost } = message;
@@ -58,7 +58,7 @@ export function SendProblem({ sessionId, message }: { sessionId: string; message
         <span className="font-medium text-del-fg">{state === "refused" ? "Not sent." : "Not confirmed."}</span> {reason}
         {images}
       </p>
-      <div className="flex flex-wrap justify-end gap-2">
+      <div hidden={readOnly} className={clsx("flex-wrap justify-end gap-2", !readOnly && "flex")}>
         {action === "plans" && planNeeded && billing && (
           <button type="button" onClick={() => actions.openBilling()} className={button}>
             <CreditCard size={12} /> See plans

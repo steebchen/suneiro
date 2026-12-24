@@ -315,7 +315,8 @@ test("without a plan nothing is started: the draft stays, and the way to subscri
     actions.setDraft(sessionId, "");
     await actions.send(sessionId, "Fix the login");
     await until("explained", () => usePlanStore.getState().current?.status === "canceled");
-    assert.equal(open().draft, "Fix the login");
+    const kept = () => useStore.getState().views[sessionId].outgoing;
+    assert.deepEqual([kept().state, kept().text, kept().reason, open().draft], ["refused", "Fix the login", "Suneiro Cloud needs an active plan.", ""]);
     assert.equal(p.tasks.size, 0);
     assert.equal(useStore.getState().toast, null, "the notice explains it, not the server's text");
     assert.match(page("workspace"), /aria-label="Plan needed"/);
@@ -326,7 +327,7 @@ test("without a plan nothing is started: the draft stays, and the way to subscri
     const real = t.handlers.cloud_capabilities;
     p.accounts.plan = fake.plan("none");
     t.handlers.cloud_capabilities = async (a) => ({ ...(await real(a)), plan: { status: "unknown" } });
-    await actions.send(sessionId, "Again");
+    await actions.sendAgain(sessionId);
     await until("asked again", () => usePlanStore.getState().current?.status === "unknown");
     assert.equal(usePlanStore.getState().required, true);
     t.handlers.cloud_capabilities = real;
@@ -351,8 +352,8 @@ for (const [name, refuse, said] of [
       const { sessionId } = open();
       p.capacity.refuse = refuse;
       await actions.send(sessionId, "Fix the login");
-      assert.equal(useStore.getState().toast?.text, said);
-      assert.equal(open().draft, "Fix the login");
+      const { outgoing } = useStore.getState().views[sessionId];
+      assert.deepEqual([outgoing.state, outgoing.text, outgoing.reason], ["refused", "Fix the login", said]);
       assert.equal(usePlanStore.getState().required, false);
       assert.doesNotMatch(page("workspace").replace(/<[^>]+>/g, " "), /UTC|HTTP|Phantom|Tenant|Subscribe|Upgrade|needs an active/);
     } finally {
@@ -369,18 +370,15 @@ test("Suneiro Cloud is full: said in plain words, the message and image stay, no
     const image = await t.invoke("save_attachment", { mimeType: "image/png", data: "iVBORw0KGgo=" });
     p.capacity.full = true;
     await actions.send(sessionId, "Fix the login", [image]);
-    assert.equal(useStore.getState().toast?.text, "Suneiro Cloud is full right now. Try again later.");
     const html = page("workspace");
-    assert.match(html, /role="alert"[^>]*>Suneiro Cloud is full right now\. Try again later\.</);
+    assert.match(html, /role="alert"[^>]*><p[^>]*><span[^>]*>Not sent\.<\/span> Suneiro Cloud is full right now\. Try again later\.</);
     assert.doesNotMatch(html.replace(/<[^>]+>/g, " "), /beta|budget|exhausted|HTTP|Phantom|Subscribe|Upgrade|needs an active|limit reached/i);
-    assert.equal(open().draft, "Fix the login");
-    assert.deepEqual(useStore.getState().attachments[sessionId], [image]);
+    const { outgoing } = useStore.getState().views[sessionId];
+    assert.deepEqual([outgoing.text, outgoing.images], ["Fix the login", [image]]);
     const { required, limitReached, inviteRequired } = usePlanStore.getState();
     assert.deepEqual({ required, limitReached, inviteRequired }, { required: false, limitReached: null, inviteRequired: false });
-    assert.doesNotMatch(button(html, "Send (Enter)") ?? html.match(/<button[^>]*title="Send \(Enter\)"[^>]*>/)[0], /disabled=""/);
     p.capacity.full = false;
-    actions.setDraft(sessionId, "");
-    await actions.send(sessionId, "Fix the login", [image]);
+    await actions.sendAgain(sessionId);
     assert.equal(p.tasks.size, 1);
     assert.equal(calls(p, "POST", "/v1/tasks").length, 2, "one request per click, nothing is resent by itself");
   } finally {
@@ -409,9 +407,11 @@ test("a failed payment or an ended plan blocks new messages too; the chat and wh
       assert.ok(button(html, status === "past_due" ? "Manage billing" : "Subscribe"));
       if (status === "past_due") assert.match(html, /Your last payment failed\./);
       assert.match(html.match(/<button[^>]*title="New messages need an active Cloud plan"[^>]*>/)[0], /disabled=""/);
-      // The plan can end before the app knows: a refused message comes back.
-      await actions.send(sessionId, "And docs");
-      assert.match(useStore.getState().drafts[sessionId], /^And docs/);
+      // The plan can end before the app knows: a refused message stays in the chat.
+      actions.setDraft(sessionId, "");
+      if (useStore.getState().views[sessionId].outgoing) await actions.sendAgain(sessionId);
+      else await actions.send(sessionId, "And docs");
+      assert.deepEqual([useStore.getState().views[sessionId].outgoing.state, useStore.getState().views[sessionId].outgoing.text], ["refused", "And docs"]);
     }
     assert.equal((await t.invoke("session_events", { sessionId })).length > 0, true);
   } finally {

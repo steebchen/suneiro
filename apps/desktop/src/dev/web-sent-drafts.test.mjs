@@ -180,8 +180,8 @@ test("a message called back with the arrow key, and one that was refused, are no
     // Sent again and refused: back in the composer, and still the same message.
     p.accounts.plan = fake.plan("none");
     await key("Enter");
-    await until("refused", () => s().sentDrafts[sessionId()]?.state === "draft");
-    assert.equal(draft(), SENT);
+    await edit();
+    assert.equal(s().sentDrafts[sessionId()].state, "draft");
     // Without a plan there is no portal to go to.
     await leaveAndReturn(p, WAYS["the account's password page"]);
     await until("back", () => draft() === SENT);
@@ -236,6 +236,18 @@ const POSTS = /^\/v1\/tasks(\/[^/]+\/messages)?$/;
 const posts = (p) => p.requests.filter((r) => r.method === "POST" && POSTS.test(r.path)).length;
 const asked = (p) => p.requests.some((r) => r.path.startsWith("/v1/operations/"));
 const pending = () => s().sentDrafts[sessionId()]?.pending;
+/** The message in the chat that was not sent, or isn't confirmed. */
+const failed = () => {
+  const out = s().views[sessionId()]?.outgoing;
+  return ["refused", "unsure"].includes(out?.state) ? out : null;
+};
+/** It fails, and "Edit" moves it back to the text box. */
+const edit = async (words = SENT) => {
+  await until("not confirmed", () => failed()?.text === words);
+  assert.equal(draft(), "", "never in both places");
+  await act(async () => actions.editFailed(sessionId()));
+  assert.equal(draft(), words);
+};
 const UNSURE = /Suneiro Cloud didn't confirm this message, so it may have been sent\./;
 /** `lose`: `answer` (the cloud has the message) or `request` (it doesn't). `first`: the message that starts the task. */
 const unanswered = async (p, lose, { first = false, words = SENT } = {}) => {
@@ -244,7 +256,8 @@ const unanswered = async (p, lose, { first = false, words = SENT } = {}) => {
   p.network.noLookup = true;
   await type(words);
   await key("Enter");
-  await until("back in the composer", () => draft() === words && pending());
+  await edit(words);
+  assert.ok(pending());
   assert.match(main(), UNSURE);
 };
 const keptText = () => Object.fromEntries(["drafts", "leave", "consentReturn"].map((name) => [name, /Secret/.test(sessionStorage.getItem(`suneiro.web.${name}`) ?? "")]));
@@ -339,7 +352,7 @@ test("the chat's stream shows it: taken out, and by its key, not because of the 
     p.network.lose = "request";
     await type(SENT);
     await key("Enter");
-    await until("back in the composer", () => draft() === SENT && pending());
+    await edit();
     await WAYS["a billing page"]();
     // The same words from another device are another message.
     await p.fetch(`${p.endpoint}/v1/tasks/${id}/messages`, { method: "POST", headers: { Authorization: `Bearer ${fake.FAKE_KEY}`, "Idempotency-Key": crypto.randomUUID() }, body: JSON.stringify({ prompt: SENT }) });
@@ -371,7 +384,7 @@ test("a refused message is an ordinary draft, and nobody looks for it", () =>
     p.accounts.plan = fake.plan("none");
     await type("My own words");
     await key("Enter");
-    await until("back", () => draft() === "My own words");
+    await edit("My own words");
     assert.deepEqual(s().sentDrafts, {});
     await WAYS["the account's password page"]();
     await load(p);
@@ -459,7 +472,7 @@ test("while the cloud can't say, the message is not sent again", () =>
     assert.match(main(), UNSURE);
     const sent = posts(p);
     await key("Enter");
-    await until("still here", () => draft() === SENT && s().toast);
+    await edit();
     assert.ok(pending());
     // The cloud answers again: it has the message, and sending it now is no second one.
     p.network.noLookup = false;
@@ -478,11 +491,10 @@ test("a queued reply without a clear answer leaves the queue once the cloud show
     p.network.noLookup = true;
     await act(async () => actions.queue(sessionId(), SENT));
     await act(() => actions.sendCloudQueued(sessionId()));
-    const queued = () => s().views[sessionId()].queued.map((q) => q.text);
-    assert.deepEqual(queued(), [SENT]);
+    assert.deepEqual([failed().text, queued()], [SENT, []], "it has its place in the chat");
     p.network.noLookup = false;
     await act(() => actions.reconnectCloud(sessionId()));
-    await until("taken out", () => queued().length === 0);
+    await until("taken out", () => !s().views[sessionId()].outgoing);
     assert.equal(app.messages().filter((m) => m === `user: ${SENT}`).length, 1);
   }));
 
@@ -508,7 +520,7 @@ test("a message called back and sent again without a clear answer is stored neit
     p.network.lose = "answer";
     p.network.noLookup = true;
     await key("Enter");
-    await until("back in the composer", () => draft() === SENT && pending());
+    await edit();
     await leaveAndReturn(p, WAYS["a billing page"], async () => {
       await app.close();
       p.network.noLookup = false;
@@ -535,7 +547,7 @@ test("Root: a message without a clear answer, also after a reload", async () => 
     await until("Root", () => s().sessions.root);
     await act(async () => actions.openRoot());
     await act(() => actions.send("root", SENT));
-    assert.equal(s().drafts.root, SENT);
+    assert.equal(s().views.root.outgoing.state, "unsure");
     await act(() => billing.openPortal());
     assert.match(app.stored(), /Secret/);
     await app.close();
@@ -543,7 +555,7 @@ test("Root: a message without a clear answer, also after a reload", async () => 
     await load(p);
     await until("asked", () => !/Secret/.test(app.stored()));
     await settle(20);
-    assert.ok(!s().drafts.root);
+    assert.ok(!s().drafts.root && !s().views.root.outgoing);
     assert.equal(root.events.filter((e) => e.type === "user_message" && e.payload.text === SENT).length, 1);
   } finally {
     consent.stop();
@@ -602,11 +614,13 @@ const reload = async (p) => {
   p.network.noLookup = false;
   await load(p);
 };
-/** Enter, until the message was accepted or is back with a word about it. */
+/** Enter, until the message was accepted, or is in the text box again after "Edit". Returns what the chat said about it. */
 const enter = async () => {
-  app.useStore.setState({ toast: null });
   await key("Enter");
-  await until("answered", () => s().toast || (!draft() && !Object.values(s().sentDrafts).some((d) => d.state === "sending")));
+  await until("answered", () => !["sending", "checking"].includes(s().views[sessionId()]?.outgoing?.state));
+  const reason = failed()?.reason ?? null;
+  if (reason) await edit(failed().text);
+  return reason;
 };
 const attach = async () => {
   await until("images allowed", () => s().views[sessionId()]?.capabilities?.images);
@@ -673,7 +687,7 @@ const queueOffline = async (p) => {
   Object.assign(p.network, { lose: "request", noLookup: true });
   await act(async () => actions.queue(sessionId(), SENT));
   await act(() => actions.sendCloudQueued(sessionId()));
-  assert.deepEqual(queued(), [SENT]);
+  assert.deepEqual([failed().text, queued()], [SENT, []]);
 };
 
 test("a queued reply sent while offline goes out when the user sends it, once", () =>
@@ -686,13 +700,13 @@ test("a queued reply sent while offline goes out when the user sends it, once", 
     await act(async () => actions.holdQueue(sessionId(), false));
     await settle(40);
     assert.equal(posts(p), before, "not by itself");
-    await act(() => actions.sendCloudQueued(sessionId(), 0));
+    await act(() => actions.sendAgain(sessionId()));
     assert.equal(posts(p), before + 1, "sent again");
     assert.deepEqual(queued(), []);
     await arriveLate(p);
   }));
 
-test("a queued reply sent while offline is in the composer after an ordinary reload; other queued ones are not kept", () =>
+test("a queued reply sent while offline is in the chat after an ordinary reload; other queued ones are not kept", () =>
   run({}, async (p) => {
     await queueOffline(p);
     await act(async () => actions.queue(sessionId(), "Later"));
@@ -701,10 +715,11 @@ test("a queued reply sent while offline is in the composer after an ordinary rel
     assert.match(app.stored(), /Secret/, "it may be the only copy");
     assert.doesNotMatch(app.stored(), /Later/);
     await reload(p);
-    await until("back", () => draft() === `${SENT}\n\nAnd docs`);
-    await type(SENT);
+    await until("back", () => failed()?.text === SENT);
+    assert.equal(draft(), "And docs");
+    await type("");
     const before = posts(p);
-    await enter();
+    await act(() => actions.sendAgain(sessionId()));
     assert.equal(posts(p), before + 1);
     await arriveLate(p);
   }));
@@ -721,7 +736,7 @@ test("a sent message that is called back and queued is not stored either; what i
     });
     Object.assign(p.network, { lose: "request", noLookup: true });
     await act(() => actions.sendCloudQueued(sessionId()));
-    assert.deepEqual(queued(), [SENT]);
+    assert.equal(failed().text, SENT);
     await type("And docs");
     await leavePage();
     assert.match(app.stored(), /And docs/);
@@ -751,16 +766,13 @@ test("Root: a message sent while offline goes out when the user sends it again, 
     if (offline && (path === "/v1/root/messages" || path.startsWith("/v1/operations/"))) throw new TypeError("Failed to fetch");
     return root.fetch(input, init);
   } };
-  const again = () => act(async () => {
-    actions.takeDraft("root");
-    await actions.send("root", SENT);
-  });
+  const again = () => act(() => actions.sendAgain("root"));
   try {
     await load(p);
     await until("Root", () => s().sessions.root);
     await act(async () => actions.openRoot());
     await act(() => actions.send("root", SENT));
-    assert.equal(s().drafts.root, SENT);
+    assert.equal(s().views.root.outgoing.state, "unsure");
     offline = false;
     await again();
     assert.equal(keys.length, 2, "sent again");
@@ -790,15 +802,14 @@ test("with an image: the first request arrives just before the second one, and t
     Object.assign(p.network, { lose: "request", noLookup: true });
     await type(SENT);
     await key("Enter");
-    await until("back in the composer", () => draft() === SENT && pending());
+    await edit();
     p.network.noLookup = false;
     const before = posts(p);
-    await enter();
+    assert.equal(await enter(), null);
     assert.equal(posts(p), before + 2, "both requests reached the cloud");
     const [one, two] = sends(p).slice(-2);
     assert.equal(one.headers["idempotency-key"], two.headers["idempotency-key"]);
     assert.notDeepEqual(one.body, two.body);
-    assert.equal(s().toast, null);
     assert.equal(copies(p), 1);
     assert.deepEqual(s().attachments[sessionId()] ?? [], []);
     await nothingLeft();
@@ -868,8 +879,7 @@ test("changed since it was sent without a clear answer, it is not sent, and stay
     await type(`${SENT}, but blue`);
     p.network.noLookup = false;
     const before = posts(p);
-    await enter();
-    assert.match(s().toast.text, /Suneiro Cloud hasn't confirmed your earlier message, so this one was not sent\. Reload the page, then send it\. Your text is kept\.$/);
+    assert.match(await enter(), /Suneiro Cloud hasn't confirmed your earlier message, so this one was not sent\. Reload the page, then send it\. Your text is kept\.$/);
     assert.equal(draft(), `${SENT}, but blue`);
     assert.equal(posts(p), before);
     await leavePage();
@@ -901,7 +911,7 @@ for (const what of ["a first message", "a reply", "a queued reply"])
       await act(() => api.cloudSignOut());
       fail();
       await settle(40);
-      assert.deepEqual([s().drafts, s().sentDrafts, Object.values(s().views).flatMap((v) => v.queued)], [{}, {}, []]);
+      assert.deepEqual([s().drafts, s().sentDrafts, Object.values(s().views).flatMap((v) => [...v.queued, v.outgoing].filter(Boolean))], [{}, {}, []]);
       await leavePage();
       assert.doesNotMatch(app.stored(), /Secret/);
       await load(fake.fakePhantom({ ids: ++runs, session: { subject: "user_2" }, plan: fake.plan("active"), billing: true }));
@@ -918,7 +928,7 @@ test("an expired sign-in is no sign-out: the text stays, and so does what was ke
     await WAYS["a billing page"]();
     expired = true;
     await key("Enter");
-    await until("back", () => !s().cloudAccount.connected && Object.values(s().drafts).includes(SENT));
+    await until("back", () => !s().cloudAccount.connected && Object.values(s().views).some((v) => v.outgoing?.state === "refused" && v.outgoing.text === SENT));
     await leavePage();
     const kept = JSON.parse(sessionStorage.getItem("suneiro.web.leave"));
     assert.deepEqual([kept.subject, Object.values(kept.drafts)], ["user_1", [SENT]]);
@@ -932,7 +942,7 @@ for (const edited of [true, false])
       Object.assign(p.network, { lose: "answer", noLookup: true });
       await type(SENT);
       await key("Enter");
-      await until("back in the composer", () => draft() === SENT && pending());
+      await edit();
       const id = [...p.tasks.keys()].at(-1);
       await app.look();
       await until("listed", () => s().workspaces.some((w) => w.id === id));
@@ -943,6 +953,7 @@ for (const edited of [true, false])
       await key("Enter");
       await until("one chat", () => s().workspaces.length === 1);
       await settle(40);
+      if (edited) await edit(`${SENT}, but blue`);
       assert.equal(s().drafts[id] ?? "", edited ? `${SENT}, but blue` : "");
       assert.deepEqual([s().page, s().selectedWorkspace], ["workspace", id]);
       assert.deepEqual(s().attachments[id] ?? [], edited ? [image] : []);

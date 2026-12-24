@@ -1362,7 +1362,9 @@ export const actions = {
       if (!v) return;
       const pending = historyLive.get(sessionId) ?? [];
       const merged = mergeCloudHistory(events, pending);
-      const transcript = applyEvents(emptyTranscript(), merged);
+      // Why the task ended can be known only from the task itself, whose answer may have come first.
+      const ended = pending.filter((e) => e.type === "sessionState" && e.cloudSeq === undefined && !!e.failure).slice(-1);
+      const transcript = applyEvents(emptyTranscript(), [...merged, ...ended]);
       const highwater = merged.reduce((max, event) => Math.max(max, event.cloudSeq ?? -1), cloudHighwater.get(sessionId) ?? -1);
       if (highwater >= 0) cloudHighwater.set(sessionId, highwater);
       historyLive.delete(sessionId);
@@ -1514,7 +1516,7 @@ export const actions = {
       if (!sessionImagesAllowed(sessionId) && images.length) throw new Error(CLOUD_IMAGE_REASON);
       if (get().views[sessionId]?.cloudConnection?.connected === false) throw new Error("Reconnect the cloud task before sending a message.");
       if (recoveryHeld && before) set({ views: { ...get().views, [sessionId]: { ...get().views[sessionId], ...acknowledgeRecoverySend(before) } } });
-      if (isCloudSession(sessionId)) showOutgoing(sessionId, { text, images, operation: "", state: "sending", seen: before?.transcript.items.length ?? 0 });
+      if (isCloudSession(sessionId)) showOutgoing(sessionId, { text, images, operation: "", state: "sending", seen: before?.transcript?.items.length ?? 0 });
       await api.sendPrompt(sessionId, text, images);
       // Its event can still be on its way.
       const { outgoing, transcript } = get().views[sessionId] ?? {};

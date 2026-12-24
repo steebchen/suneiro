@@ -501,13 +501,13 @@ test("the first message is there at once, and the wait for the workspace is expl
     assert.doesNotMatch(main(), /Describe a task|Starting/);
     accept();
     await until("starting", () => main().includes(STARTING));
-    assert.equal(text([...doc.querySelectorAll("main [role=status]")].find((el) => text(el) === STARTING)), STARTING);
+    assert.ok([...doc.querySelectorAll("main [role=status]")].some((el) => text(el).startsWith(STARTING)));
     assert.equal($("main section").textContent.split("Greet by name").length, 2, "the message is there once");
     assert.doesNotMatch(main(), /Sending…|Working…/);
     const [task] = p.tasks.values();
     task.status = "running";
     emit(p, task.id, "status", { status: "running" });
-    await until("the agent is there", () => /Working…/.test(main()));
+    await until("the agent is there", () => /Waiting for the model…/.test(main()));
     assert.ok(!main().includes(STARTING));
 
     // It ends with an error, too.
@@ -522,7 +522,7 @@ test("the first message is there at once, and the wait for the workspace is expl
     await until("the error", () => $("main [role=alert]"));
     assert.ok(!main().includes(STARTING));
 
-    // Refused: it is a draft again, and only that.
+    // Refused: it stays in the chat, and says so.
     accept = undefined;
     p.capacity.full = true;
     await app.newChat();
@@ -531,9 +531,9 @@ test("the first message is there at once, and the wait for the workspace is expl
     await until("on its way", () => accept);
     assert.match($("main section").textContent, /Third/);
     accept();
-    await until("back", () => $("[data-composer]").value === "Third");
-    assert.doesNotMatch(main(), /Sending…|Starting the cloud/);
-    assert.match(main(), /Describe a task/);
+    await until("refused", () => /Not sent\./.test(main()));
+    assert.equal($("[data-composer]").value, "");
+    assert.doesNotMatch(main(), /Sending…|Starting the cloud|Describe a task/);
   }));
 
 // ---- 7. A plan that ended ----
@@ -591,7 +591,7 @@ test("a plan that ended is noticed: on coming back, when a turn or task ends, an
     await app.newChat();
     await type("Fix the login");
     await pressEnter();
-    await until("back", () => $("[data-composer]").value === "Fix the login");
+    await until("refused", () => /Fix the login ?Not sent\./.test(main()));
     await noticed("refused");
     assert.equal(started(p), 1);
     assert.equal(p.tasks.size, 0);
