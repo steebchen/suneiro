@@ -235,6 +235,8 @@ export class PhantomWebTransport implements Transport {
   private accounts = 0;
   private syncing: Promise<void> = Promise.resolve();
   private caps: Promise<any> | null = null;
+  /** The last good answer, and whose it is. */
+  private known: { subject: string | null | undefined; caps: any } | null = null;
   /** From the last capabilities read: how long chats are kept, and whether private repositories can be connected. */
   private retention: Retention;
   /** ... and how long a task may run. */
@@ -350,7 +352,7 @@ export class PhantomWebTransport implements Transport {
     },
     cloud_capabilities: ({ fresh }: { fresh?: boolean }) => {
       if (fresh) this.caps = null;
-      return this.capabilities();
+      return this.capabilities(true);
     },
     // The browser sends its own sign-in and a plan ID, nothing else; the cloud answers with a hosted page.
     cloud_billing_checkout: ({ planId }: { planId: string }) => this.hostedPage("checkout", { planId }),
@@ -363,7 +365,7 @@ export class PhantomWebTransport implements Transport {
     cloud_repository_access: async ({ repoId }: { repoId: string }) => {
       // Authorization is whatever the cloud lists for this account right now.
       this.caps = null;
-        await this.capabilities();
+        await this.capabilities(true);
         const repo = this.repos.get(repoId);
         const pendingConnection = this.consent ? { ...this.consent } : null;
       return repo && this.reachable(repo.id)
@@ -508,6 +510,7 @@ export class PhantomWebTransport implements Transport {
 
   private reset() {
     this.accounts++;
+    this.known = null;
     for (const link of this.links.values()) link.stream?.abort();
     this.root?.stream?.abort();
     this.root = null;
@@ -633,6 +636,7 @@ export class PhantomWebTransport implements Transport {
       (caps) => {
         // Signed out meanwhile: nothing of the last account comes back.
         if (this.options.auth.account().subject !== subject) return caps;
+        this.known = { subject, caps };
         this.retention = chatRetention(caps);
         const seconds = caps?.limits?.maxExecutionSeconds;
         this.maxSeconds = Number.isInteger(seconds) && seconds > 0 ? seconds : undefined;
@@ -651,9 +655,16 @@ export class PhantomWebTransport implements Transport {
     return this.caps;
   }
 
-  /** Capabilities with the features the web cannot offer turned off. */
-  private async capabilities() {
-    const caps = await this.connectedCaps();
+  /** What the cloud last said. While it is asked again, or can't answer, everything goes on with that: the cloud decides about each request anyway. */
+  private async knownCaps() {
+    this.options.auth.assertAnswered();
+    const { connected, subject } = this.options.auth.account();
+    return connected && this.known?.subject === subject ? this.known!.caps : this.connectedCaps();
+  }
+
+  /** Capabilities with the features the web cannot offer turned off. `fresh`: not the last known ones while they are being read. */
+  private async capabilities(fresh = false) {
+    const caps = await (fresh ? this.connectedCaps() : this.knownCaps());
     if (!caps) throw new Error("Sign in to Suneiro Cloud first");
     const features = { ...(caps.features ?? {}) };
     for (const name of WEB_DISABLED_FEATURES) if (name in features) features[name] = false;
@@ -661,7 +672,7 @@ export class PhantomWebTransport implements Transport {
   }
 
   private async agent(family: string) {
-    return (await this.connectedCaps())?.agents?.find((a: any) => a.family === family) ?? null;
+    return (await this.knownCaps())?.agents?.find((a: any) => a.family === family) ?? null;
   }
 
   // ---- Repositories and task list ----
@@ -786,7 +797,7 @@ export class PhantomWebTransport implements Transport {
       if (!recent) this.caps = null;
       if (this.loaded) {
         await this.loaded;
-        await this.connectedCaps();
+        await (recent ? this.knownCaps() : this.connectedCaps());
         // Before the list, which would show a task whose start had no clear answer a second time.
         for (const link of [...this.links.values(), this.root]) if (link?.uncertain) await this.settle(link).catch(() => {});
         await this.readTasks(recent);
@@ -947,7 +958,7 @@ export class PhantomWebTransport implements Transport {
 
   /** The account's Root chat, or null where this deployment has none. Its history is read quietly; `connect_session` announces what follows. */
   private async rootChat() {
-    if ((await this.connectedCaps())?.features?.root !== true) return null;
+    if ((await this.knownCaps())?.features?.root !== true) return null;
     if (!this.root) {
       const task = (await this.read("/v1/root"))?.task;
       if (!validUuid(task?.id) || task.kind !== "root") throw new Error("Invalid Root chat");
@@ -1017,7 +1028,7 @@ export class PhantomWebTransport implements Transport {
     // It may run tasks again since it was last asked.
     if (tasksClosed(caps)) {
       this.caps = null;
-      caps = await this.capabilities();
+      caps = await this.capabilities(true);
     }
     const repo = this.repos.get(repoId);
     if (!repo) throw new Error("Add the GitHub repository first.");
@@ -1069,7 +1080,7 @@ export class PhantomWebTransport implements Transport {
     const link = this.bySession(sessionId);
     if (link.taskId || unsure(link)) throw new Error("Task creation is pending or the cloud task already started");
     const agent = await this.agent(agentId);
-    if (agent?.available !== true) throw agentUnavailable(await this.connectedCaps(), agentId);
+    if (agent?.available !== true) throw agentUnavailable(await this.knownCaps(), agentId);
     if (model && !agent.models?.includes(model)) throw new Error(MODEL_UNAVAILABLE);
     link.session = { ...link.session, agentId, model, effort };
     await this.emitDraftState(link);
@@ -1376,7 +1387,7 @@ export class PhantomWebTransport implements Transport {
     }
     if (link.root) return this.promptRoot(link, text, images, again);
     const agent = await this.agent(link.session.agentId);
-    if (agent?.available !== true) throw agentUnavailable(await this.connectedCaps(), link.session.agentId);
+    if (agent?.available !== true) throw agentUnavailable(await this.knownCaps(), link.session.agentId);
     if (link.session.model && !agent.models?.includes(link.session.model)) throw new Error(MODEL_UNAVAILABLE);
     const prepared = await this.prepareImages(link, images);
     let chat = link;
@@ -1797,7 +1808,7 @@ export class PhantomWebTransport implements Transport {
         // A newly approved repository shows up in the account's capabilities.
         if (status === "active") {
           this.caps = null;
-          await this.capabilities();
+          await this.capabilities(true);
         }
         return output;
       }

@@ -278,7 +278,6 @@ async function guard<T>(p: Promise<T>): Promise<T | undefined> {
  * (`PlanGate`), where the message now is again, instead of with the server's text.
  */
 function reportUnsent(e: unknown) {
-  if (e === NO_PLAN) return;
   if (isCloudFull(e)) return toast(CLOUD_FULL);
   if (isAccountLimit(e)) return toast(planLimitReason(e));
   if (IS_WEB) {
@@ -1471,14 +1470,6 @@ export const actions = {
       if (get().views[sessionId]?.cloudConnection?.connected === false) throw new Error("Reconnect the cloud task before sending a message.");
       if (recoveryHeld && before) set({ views: { ...get().views, [sessionId]: { ...get().views[sessionId], ...acknowledgeRecoverySend(before) } } });
       setOutgoing(sessionId, { text, images, after: before?.transcript?.items.length ?? 0 });
-      // One without a clear answer may have started the task already: it goes out under its key.
-      const starts = IS_WEB && isCloudSession(sessionId) && !!before && !before.cloudConnection?.taskId && !before.transcript?.items.length && !get().sentDrafts[sessionId]?.pending && planKnown(usePlanStore.getState());
-      if (starts) {
-        // A new task needs a plan. Only a clear answer stops it here; without one the cloud decides, as it always does.
-        const read = await Promise.race([actions.readPlan(), new Promise<false>((r) => setTimeout(() => r(false), PLAN_WAIT_MS))]);
-        if (erased !== then) return;
-        if (read && usePlanStore.getState().required) throw NO_PLAN;
-      }
       await api.sendPrompt(sessionId, text, images);
       const chat = chatNow(sessionId);
       accepted(sessionId, chat);
@@ -1699,10 +1690,6 @@ function accepted(sessionId: string, chat: string) {
   const here = chat !== sessionId || transcript?.items.slice(outgoing.after).some((it) => it.kind === "user");
   setOutgoing(sessionId, here ? null : { ...outgoing, accepted: true });
 }
-/** Web: how long a new task waits for the plan before the cloud is asked anyway. */
-const PLAN_WAIT_MS = 3_000;
-/** The composer explains it (`PlanGate`). */
-const NO_PLAN = new Error("Starting a Cloud task needs an active plan.");
 
 // Web: the draft's message had started a task that is in the list already. Its composer goes there, and `onSent` above takes the message out.
 onMoved(({ workspaceId, sessionId }, taskId) => {
