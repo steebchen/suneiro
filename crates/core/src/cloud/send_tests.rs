@@ -1,0 +1,556 @@
+//! What the core says about a cloud task on its way (status, step, late), and what came of
+//! a message: accepted, refused or unclear, under one key however often it is tried.
+use super::*;
+
+/// What the fixture does with a message.
+#[derive(Clone, Copy, PartialEq)]
+enum Post {
+    Take,
+    /// Taken, but the answer is lost.
+    TakeSilently,
+    /// Lost on the way there.
+    Lose,
+    Refuse(u16, &'static str),
+}
+struct Script {
+    id: String,
+    task: Value,
+    events: Vec<Value>,
+    post: Post,
+    /// Whether the cloud can say what it did with a key.
+    lookup: bool,
+    taken: HashMap<String, Value>,
+}
+impl Script {
+    fn emit(&mut self, kind: &str, turn: Option<&str>, payload: Value) {
+        let seq = self.events.len() + 1;
+        self.events.push(json!({"schemaVersion":1,"id":format!("e{seq}"),"taskId":self.id,"seq":seq,"turnId":turn,"ts":"2026-10-30T12:00:00.123Z","type":kind,"payload":payload}));
+        self.task["lastSeq"] = json!(seq);
+    }
+    fn status(&mut self, payload: Value) {
+        self.task["status"] = payload["status"].clone();
+        let task = self.task.as_object_mut().unwrap();
+        task.remove("step");
+        if let Some(step) = payload.get("step") {
+            task.insert("step".into(), step.clone());
+        }
+        self.emit("status", None, payload);
+    }
+    fn take(&mut self, key: &str, body: &Value) {
+        let (turn, command) = (format!("turn-{key}"), format!("command-{key}"));
+        self.task["turns"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"id":turn,"commandId":command}));
+        self.emit("user_message", Some(&turn), json!({"text":body["prompt"]}));
+        self.status(json!({"status":"queued"}));
+        let result = json!({"task":self.task,"commandId":command});
+        self.taken.insert(key.into(), result);
+    }
+}
+type Shared = Arc<Mutex<Script>>;
+async fn fake_cloud() -> (Server, Shared) {
+    let id = uuid::Uuid::new_v4().to_string();
+    let mut task = fixture_task(&id, "idle", 0);
+    task["turns"] = json!([]);
+    task["runtimeCapabilities"] = json!({"images":true});
+    let script = Arc::new(Mutex::new(Script {
+        id,
+        task,
+        events: vec![],
+        post: Post::Take,
+        lookup: true,
+        taken: HashMap::new(),
+    }));
+    let shared = script.clone();
+    let server = server(move |r| {
+        let mut s = shared.lock();
+        let task_path = format!("/v1/tasks/{}", s.id);
+        let coded = |status, code: &str| Reply {
+            status,
+            body: json!({"error":{"code":code}}),
+            drop: false,
+        };
+        if r.path == "/v1/capabilities" {
+            return Reply::ok(draft_capabilities());
+        }
+        if r.path == "/v1/tasks?limit=100" {
+            return Reply::ok(json!({"tasks":[]}));
+        }
+        if let Some(key) = r.path.strip_prefix("/v1/operations/") {
+            if !s.lookup {
+                return coded(503, "fixture_error");
+            }
+            return match s.taken.get(key) {
+                Some(result) => Reply::ok(json!({"result":result})),
+                None => coded(404, "not_found"),
+            };
+        }
+        if r.path == format!("{task_path}/attachments") {
+            let bytes = base64::Engine::decode(
+                &base64::engine::general_purpose::STANDARD,
+                r.body["data"].as_str().unwrap(),
+            )
+            .unwrap();
+            use sha2::Digest;
+            let hash: String = sha2::Sha256::digest(&bytes)
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect();
+            return Reply::ok(
+                json!({"attachment":{"id":uuid::Uuid::new_v4(),"sha256":hash,"size":bytes.len(),"mimeType":r.body["mimeType"]}}),
+            );
+        }
+        if r.method == "POST" {
+            let key = r.headers["idempotency-key"].clone();
+            let mut post = s.post;
+            if s.taken.contains_key(&key) {
+                post = Post::Take;
+            } else if matches!(post, Post::Take | Post::TakeSilently) {
+                s.take(&key, &r.body);
+            }
+            return match post {
+                Post::Take => Reply::ok(s.taken[&key].clone()),
+                Post::TakeSilently | Post::Lose => Reply {
+                    status: 200,
+                    body: Value::Null,
+                    drop: true,
+                },
+                Post::Refuse(status, code) => coded(status, code),
+            };
+        }
+        if let Some(after) = r.path.strip_prefix(&format!("{task_path}/events?after=")) {
+            let after: usize = after.parse().unwrap();
+            return Reply::ok(
+                json!({"events":s.events[after..],"lastSeq":s.events.len(),"hasMore":false}),
+            );
+        }
+        if r.path == task_path {
+            return Reply::ok(snapshot(s.task.clone()));
+        }
+        coded(404, "not_found")
+    })
+    .await;
+    (server, script)
+}
+/// The messages that went out: key and body.
+fn posts(server: &Server) -> Vec<(String, String)> {
+    server
+        .requests
+        .lock()
+        .iter()
+        .filter(|r| r.method == "POST" && (r.path == "/v1/tasks" || r.path.ends_with("/messages")))
+        .map(|r| (r.headers["idempotency-key"].clone(), r.raw_body.clone()))
+        .collect()
+}
+#[derive(Debug, PartialEq)]
+enum Outcome {
+    Accepted,
+    Refused,
+    /// `missing`: the cloud was asked and doesn't have it (yet).
+    Unclear {
+        missing: bool,
+    },
+}
+async fn send(cloud: &Arc<Cloud>, text: &str, images: &[String], key: &str) -> Outcome {
+    // This core has no way to name a message or to say that its fate is open.
+    let _ = key;
+    match cloud.prompt("session", text.into(), images.to_vec()).await {
+        Ok(()) => Outcome::Accepted,
+        Err(_) => Outcome::Refused,
+    }
+}
+fn new_key() -> String {
+    uuid::Uuid::new_v4().to_string()
+}
+/// The state the UI has after these events, live or from the history.
+fn states(events: &[Value]) -> Vec<Value> {
+    events
+        .iter()
+        .map(|e| {
+            if e["type"] == "cloudEvent" {
+                &e["event"]
+            } else {
+                e
+            }
+        })
+        .filter(|e| e["type"] == "sessionState")
+        .map(|e| json!([e["state"], e["error"], e["phase"]]))
+        .collect()
+}
+fn lookups(events: &Arc<Mutex<Vec<Value>>>) -> Vec<Value> {
+    events
+        .lock()
+        .iter()
+        .filter(|e| e["type"] == "messageLookup")
+        .cloned()
+        .collect()
+}
+
+#[tokio::test]
+async fn the_start_of_a_task_is_passed_on_step_by_step() -> Result<()> {
+    let (server, script) = fake_cloud().await;
+    let (_dir, store, cloud, _, events) = setup(&server.endpoint);
+    cloud.connect_key("tenant-secret").await?;
+    let id = script.lock().id.clone();
+    attach(&store, &cloud, Some(&id));
+    for (payload, phase) in [
+        (json!({"status":"queued"}), json!({"status":"queued"})),
+        (
+            json!({"status":"provisioning","step":"repository"}),
+            json!({"status":"provisioning","step":"repository"}),
+        ),
+        // The UI decides what to say of a step it doesn't know.
+        (
+            json!({"status":"provisioning","step":"warp"}),
+            json!({"status":"provisioning","step":"warp"}),
+        ),
+        // A cloud without steps.
+        (
+            json!({"status":"provisioning"}),
+            json!({"status":"provisioning"}),
+        ),
+        (json!({"status":"ready"}), json!({"status":"ready"})),
+    ] {
+        script.lock().status(payload);
+        events.lock().clear();
+        let link = cloud.session_link("session")?;
+        cloud.sync_once(&link, true).await?;
+        let expected = json!(["connecting", null, phase]);
+        // The event itself, and the snapshot that is read after it.
+        assert_eq!(states(&events.lock()), vec![expected.clone(), expected]);
+    }
+    // From the cache alone, before the cloud answers.
+    cloud.detach();
+    events.lock().clear();
+    script
+        .lock()
+        .status(json!({"status":"provisioning","step":"agent"}));
+    cloud
+        .sync_once(&cloud.session_link("session")?, false)
+        .await?;
+    events.lock().clear();
+    let link = cloud.session_link("session")?;
+    cloud.emit_snapshot("session", &link.projection, &json!({}), false)?;
+    assert_eq!(
+        states(&events.lock()),
+        vec![json!(["connecting", null, {"status":"provisioning","step":"agent"}])]
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_uncertain_start_is_late_and_no_error_until_the_next_word() -> Result<()> {
+    let (server, script) = fake_cloud().await;
+    let (_dir, store, cloud, _, events) = setup(&server.endpoint);
+    cloud.connect_key("tenant-secret").await?;
+    let id = script.lock().id.clone();
+    attach(&store, &cloud, Some(&id));
+    let late = json!(["connecting", null, {"status":"provisioning","late":true}]);
+    script
+        .lock()
+        .status(json!({"status":"provisioning","step":"agent"}));
+    script.lock().emit(
+        "error",
+        None,
+        json!({"code":"launch_uncertain","message":"raw"}),
+    );
+    cloud
+        .sync_once(&cloud.session_link("session")?, true)
+        .await?;
+    // The snapshot after it still names the step, and doesn't take "late" back.
+    assert_eq!(
+        states(&events.lock())[1..],
+        [
+            late.clone(),
+            json!(["connecting", null, {"status":"provisioning","step":"agent","late":true}])
+        ]
+    );
+    assert_eq!(states(&cloud.events("session")?).last(), Some(&late));
+    // The next word from the cloud takes "late" back.
+    events.lock().clear();
+    script
+        .lock()
+        .status(json!({"status":"provisioning","step":"agent"}));
+    cloud
+        .sync_once(&cloud.session_link("session")?, true)
+        .await?;
+    let on = json!(["connecting", null, {"status":"provisioning","step":"agent"}]);
+    assert_eq!(states(&events.lock()), vec![on.clone(), on]);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_history_saved_as_an_error_by_an_older_app_reads_as_late() -> Result<()> {
+    let (server, script) = fake_cloud().await;
+    let (_dir, store, cloud, _, _) = setup(&server.endpoint);
+    cloud.connect_key("tenant-secret").await?;
+    let id = script.lock().id.clone();
+    attach(&store, &cloud, Some(&id));
+    script.lock().status(json!({"status":"provisioning"}));
+    script
+        .lock()
+        .emit("error", None, json!({"code":"launch_uncertain"}));
+    script.lock().status(json!({"status":"ready"}));
+    cloud
+        .sync_once(&cloud.session_link("session")?, true)
+        .await?;
+    // As the app before this one wrote them.
+    for (seq, state, error) in [
+        (1, "connecting", Value::Null),
+        (
+            2,
+            "error",
+            json!("Cloud execution reported an error; reconnect to reconcile server state"),
+        ),
+        (3, "connecting", Value::Null),
+    ] {
+        let old = json!({"type":"sessionState","sessionId":"session","state":state,"error":error,"cloudSeq":seq});
+        store.conn.lock().execute(
+            "UPDATE cloud_events SET normalized=?2 WHERE seq=?1",
+            rusqlite::params![seq, old.to_string()],
+        )?;
+    }
+    let history = cloud.events("session")?;
+    assert_eq!(
+        states(&history),
+        vec![
+            json!(["connecting", null, null]),
+            json!(["connecting", null, {"status":"provisioning","late":true}]),
+            json!(["connecting", null, null]),
+        ]
+    );
+    assert_eq!(history[1]["cloudSeq"], 2);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_message_is_accepted_refused_or_unclear() -> Result<()> {
+    for (post, lookup, expected) in [
+        (Post::Take, true, Outcome::Accepted),
+        // The answer was lost, and the cloud says at once that it has the message.
+        (Post::TakeSilently, true, Outcome::Accepted),
+        (
+            Post::TakeSilently,
+            false,
+            Outcome::Unclear { missing: false },
+        ),
+        (Post::Lose, true, Outcome::Unclear { missing: true }),
+        (Post::Lose, false, Outcome::Unclear { missing: false }),
+        (
+            Post::Refuse(502, "fixture_error"),
+            true,
+            Outcome::Unclear { missing: true },
+        ),
+        // The cloud has a request under this key, but can't say what came of it.
+        (
+            Post::Refuse(409, "operation_uncertain"),
+            false,
+            Outcome::Unclear { missing: false },
+        ),
+        (
+            Post::Refuse(409, "idempotency_conflict"),
+            false,
+            Outcome::Unclear { missing: false },
+        ),
+        (Post::Refuse(400, "fixture_error"), true, Outcome::Refused),
+        (Post::Refuse(402, "plan_required"), true, Outcome::Refused),
+        (Post::Refuse(429, "daily_limit"), true, Outcome::Refused),
+    ] {
+        for started in [false, true] {
+            let (server, script) = fake_cloud().await;
+            let (_dir, store, cloud, _, _) = setup(&server.endpoint);
+            cloud.connect_key("tenant-secret").await?;
+            let id = script.lock().id.clone();
+            attach(&store, &cloud, started.then_some(id.as_str()));
+            script.lock().post = post;
+            script.lock().lookup = lookup;
+            let key = new_key();
+            assert_eq!(
+                send(&cloud, "do work", &[], &key).await,
+                expected,
+                "started: {started}"
+            );
+            let sent = posts(&server);
+            assert_eq!(sent.len(), 1, "never sent again by itself");
+            assert_eq!(sent[0].0, key, "under the key of the message");
+            assert_eq!(
+                cloud.unconfirmed("session")?,
+                matches!(expected, Outcome::Unclear { .. })
+            );
+            cloud.detach();
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn every_try_of_a_message_has_one_key_and_one_body() -> Result<()> {
+    let (server, script) = fake_cloud().await;
+    let (_dir, store, cloud, _, events) = setup(&server.endpoint);
+    cloud.connect_key("tenant-secret").await?;
+    attach(&store, &cloud, None);
+    let key = new_key();
+    script.lock().post = Post::Lose;
+    script.lock().lookup = false;
+    let unknown = Outcome::Unclear { missing: false };
+    assert_eq!(send(&cloud, "do work", &[], &key).await, unknown);
+    // The cloud can't be asked, so nothing goes out.
+    assert_eq!(send(&cloud, "do work", &[], &key).await, unknown);
+    assert_eq!(posts(&server).len(), 1);
+    // It doesn't have it: the user's next try sends it, and gets lost again.
+    script.lock().lookup = true;
+    assert_eq!(
+        send(&cloud, "do work", &[], &key).await,
+        Outcome::Unclear { missing: true }
+    );
+    assert_eq!(posts(&server).len(), 2);
+    // Neither another text under this key nor another message goes past it.
+    assert_eq!(
+        send(&cloud, "do other work", &[], &key).await,
+        Outcome::Unclear { missing: true }
+    );
+    assert_eq!(
+        send(&cloud, "do other work", &[], &new_key()).await,
+        Outcome::Refused
+    );
+    assert_eq!(posts(&server).len(), 2);
+    script.lock().post = Post::Take;
+    assert_eq!(send(&cloud, "do work", &[], &key).await, Outcome::Accepted);
+    let sent = posts(&server);
+    assert_eq!(sent.len(), 3);
+    assert!(sent.iter().all(|s| *s == sent[0] && s.0 == key), "{sent:?}");
+    // Once it was accepted, the same key never sends anything again.
+    assert_eq!(send(&cloud, "do work", &[], &key).await, Outcome::Accepted);
+    assert_eq!(posts(&server).len(), 3);
+    assert_eq!(script.lock().taken.len(), 1);
+    let said: Vec<_> = lookups(&events)
+        .iter()
+        .filter(|e| e["operation"] == key.as_str())
+        .map(|e| e["state"].as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(said.last().map(String::as_str), Some("found"));
+    assert!(said.contains(&"checking".into()) && said.contains(&"missing".into()));
+    cloud.detach();
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_message_the_cloud_had_all_along_is_not_sent_by_try_again() -> Result<()> {
+    let (server, script) = fake_cloud().await;
+    let (_dir, store, cloud, _, events) = setup(&server.endpoint);
+    cloud.connect_key("tenant-secret").await?;
+    let id = script.lock().id.clone();
+    attach(&store, &cloud, Some(&id));
+    // Somebody else wrote before.
+    script
+        .lock()
+        .emit("user_message", None, json!({"text":"earlier"}));
+    let key = new_key();
+    script.lock().post = Post::TakeSilently;
+    script.lock().lookup = false;
+    assert_eq!(
+        send(&cloud, "do work", &[], &key).await,
+        Outcome::Unclear { missing: false }
+    );
+    script.lock().lookup = true;
+    assert_eq!(send(&cloud, "do work", &[], &key).await, Outcome::Accepted);
+    assert_eq!(posts(&server).len(), 1);
+    assert_eq!(script.lock().taken.len(), 1);
+    // `seen` tells the message's own event (2) from the one before it.
+    let found = lookups(&events)
+        .into_iter()
+        .rfind(|e| e["state"] == "found")
+        .unwrap();
+    assert_eq!(
+        (found["operation"].as_str(), found["seen"].as_u64()),
+        (Some(key.as_str()), Some(1))
+    );
+    cloud.detach();
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_refused_try_frees_the_chat_and_its_key() -> Result<()> {
+    let (server, script) = fake_cloud().await;
+    let (_dir, store, cloud, _, _) = setup(&server.endpoint);
+    cloud.connect_key("tenant-secret").await?;
+    let id = script.lock().id.clone();
+    attach(&store, &cloud, Some(&id));
+    let key = new_key();
+    script.lock().post = Post::Lose;
+    assert_eq!(
+        send(&cloud, "do work", &[], &key).await,
+        Outcome::Unclear { missing: true }
+    );
+    // Only the cloud's own no is a no.
+    script.lock().post = Post::Refuse(402, "plan_required");
+    assert_eq!(send(&cloud, "do work", &[], &key).await, Outcome::Refused);
+    assert!(!cloud.unconfirmed("session")?);
+    script.lock().post = Post::Take;
+    assert_eq!(send(&cloud, "do work", &[], &key).await, Outcome::Accepted);
+    assert!(posts(&server).iter().all(|(k, _)| *k == key));
+    assert_eq!(script.lock().taken.len(), 1);
+    cloud.detach();
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_unclear_message_survives_a_restart_with_its_images_and_its_key() -> Result<()> {
+    for started in [false, true] {
+        let (server, script) = fake_cloud().await;
+        let (dir, store, cloud, vault, _) = setup(&server.endpoint);
+        let files = dir.path().join("attachments");
+        std::fs::create_dir_all(&files)?;
+        let image = files.join("a.png");
+        std::fs::write(&image, b"\x89PNG\r\n\x1a\nfixture")?;
+        let image = std::fs::canonicalize(&image)?.to_str().unwrap().to_owned();
+        cloud.configure_attachments(files.clone())?;
+        cloud.connect_key("tenant-secret").await?;
+        let id = script.lock().id.clone();
+        attach(&store, &cloud, started.then_some(id.as_str()));
+        let key = new_key();
+        script.lock().post = Post::Lose;
+        assert_eq!(
+            send(&cloud, "look", std::slice::from_ref(&image), &key).await,
+            Outcome::Unclear { missing: true }
+        );
+        cloud.detach();
+        drop(cloud);
+        // The app ended before it had written down that the answer was lost.
+        store.conn.lock().execute(
+            "UPDATE cloud_commands SET state='pending' WHERE id=?1",
+            [&key],
+        )?;
+        let (cloud, events) = open(&store, &vault)?;
+        cloud.configure_attachments(files.clone())?;
+        cloud.connect("session").await?;
+        // The chat shows it again, and nothing was sent for that.
+        let shown = lookups(&events)
+            .into_iter()
+            .rfind(|e| e["state"] == "unsure")
+            .expect("the message is shown again");
+        assert_eq!(shown["operation"], key.as_str());
+        assert_eq!(shown["text"], "look");
+        assert_eq!(
+            std::fs::canonicalize(shown["images"][0].as_str().unwrap())?,
+            std::path::PathBuf::from(&image)
+        );
+        assert_eq!(posts(&server).len(), 1);
+        script.lock().post = Post::Take;
+        let images: Vec<String> = serde_json::from_value(shown["images"].clone())?;
+        assert_eq!(send(&cloud, "look", &images, &key).await, Outcome::Accepted);
+        let sent = posts(&server);
+        assert_eq!(sent.len(), 2);
+        assert_eq!(sent[0], sent[1], "started: {started}");
+        let uploads = server
+            .requests
+            .lock()
+            .iter()
+            .filter(|r| r.path.ends_with("/attachments"))
+            .count();
+        assert_eq!(uploads, usize::from(started), "uploaded once");
+        cloud.detach();
+    }
+    Ok(())
+}

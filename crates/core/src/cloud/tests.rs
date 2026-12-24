@@ -1,6 +1,8 @@
 use super::*;
 #[path = "account_changes_tests.rs"]
 mod account_changes_tests;
+#[path = "send_tests.rs"]
+mod send_tests;
 #[path = "endpoint_tests.rs"]
 mod endpoint_tests;
 include!("recovery_tests.rs");

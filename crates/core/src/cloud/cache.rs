@@ -740,10 +740,79 @@ mod tests {
         );
         assert_eq!(missing["error"], SOURCE_REVISION_UNAVAILABLE);
         assert_eq!(missing["state"], "error");
-        let other = normalize("s", &event(json!({"code":"launch_uncertain"})), 0);
+        let other = normalize("s", &event(json!({"code":"execution_failed"})), 0);
         assert_eq!(
             other["error"],
             "Cloud execution reported an error; reconnect to reconcile server state"
+        );
+    }
+    #[test]
+    fn each_status_reads_as_its_state_and_phase() {
+        let read = |kind: &str, payload: Value| {
+            let event = RemoteEvent {
+                schema_version: 1,
+                id: "e1".into(),
+                task_id: "t".into(),
+                seq: 1,
+                turn_id: None,
+                ts: "2026-10-30T12:00:00.123Z".into(),
+                kind: kind.into(),
+                payload,
+            };
+            let value = normalize("s", &event, 0);
+            (
+                value["state"].clone(),
+                value["phase"].clone(),
+                !value["error"].is_null(),
+            )
+        };
+        for (status, state, error) in [
+            ("queued", "connecting", false),
+            ("provisioning", "connecting", false),
+            ("ready", "connecting", false),
+            ("running", "running", false),
+            ("cancelling", "running", false),
+            ("waiting_for_input", "running", false),
+            ("idle", "idle", false),
+            ("cancelled", "idle", false),
+            ("archived", "idle", false),
+            ("failed", "error", true),
+            ("interrupted", "error", true),
+            ("expired", "error", true),
+            // A status of a newer cloud.
+            ("hibernating", "idle", false),
+        ] {
+            assert_eq!(
+                read("status", json!({"status":status})),
+                (json!(state), json!({"status":status}), error),
+                "{status}"
+            );
+        }
+        // A step belongs to the start, and only as text.
+        for (payload, phase) in [
+            (
+                json!({"status":"provisioning","step":"sandbox"}),
+                json!({"status":"provisioning","step":"sandbox"}),
+            ),
+            (
+                json!({"status":"provisioning","step":7}),
+                json!({"status":"provisioning"}),
+            ),
+            (
+                json!({"status":"running","step":"agent"}),
+                json!({"status":"running"}),
+            ),
+            (json!({}), json!({"status":"interrupted"})),
+        ] {
+            assert_eq!(read("status", payload).1, phase);
+        }
+        assert_eq!(
+            read("error", json!({"code":"launch_uncertain","message":"raw"})),
+            (
+                json!("connecting"),
+                json!({"status":"provisioning","late":true}),
+                false
+            )
         );
     }
     #[test]
