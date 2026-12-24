@@ -2,6 +2,7 @@ import { api } from "../api";
 import { onForgetChat, onMoved, onSent } from "../forgetChat";
 import { afterConfirmed, storable, type StoredSentDraft } from "../sentDraft";
 import { actions, idAfterReload, toast, useStore } from "../store";
+import { goBackTo } from "./address";
 import { useDeleteChat } from "./deleteChat";
 import { LEAVE_KEY } from "./keys";
 
@@ -157,7 +158,7 @@ export async function resumeConsentReturn() {
       if (text && !sent?.pending) actions.setDraft(draft.sessionId, text);
       if (sent) void actions.bringBackSent(draft.sessionId, sent, text);
     }
-    actions.selectWorkspace(draft.workspaceId);
+    goBackTo(() => actions.selectWorkspace(draft.workspaceId));
   }
   await checkConsentReturn();
 }

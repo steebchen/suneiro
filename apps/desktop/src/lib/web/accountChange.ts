@@ -1,4 +1,5 @@
 import { useStore } from "../store";
+import { forgetPlace } from "./address";
 import { forgetUnsent } from "./consentReturn";
 import { DRAFTS_KEY, LEAVE_KEY, RESULT_KEY } from "./keys";
 import { keepNotice } from "./signInNotice";
@@ -15,6 +16,8 @@ export function openOtherAccount() {
   try {
     for (const key of [DRAFTS_KEY, LEAVE_KEY, RESULT_KEY]) sessionStorage.removeItem(key);
   } catch {}
+  // The page loads again at `/`, not on a task of the first account.
+  forgetPlace();
   keepNotice({ refused: true, switched: true });
   location.reload();
 }

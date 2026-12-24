@@ -12,6 +12,7 @@ import { accountChangesLimit, accountLimitText, taskTime } from "../plans";
 import { DRAFTS_KEY, LEAVE_KEY } from "./keys";
 import { type Retention, chatRetention, isDeletedTask } from "../retention";
 import { hasEnded } from "../taskFailure";
+import { forgetPlace } from "./address";
 import { forgetUnsent } from "./consentReturn";
 import { CLOUD_NOT_OPEN } from "./errorText";
 import { noteCloudError } from "./support";
@@ -351,6 +352,7 @@ export class PhantomWebTransport implements Transport {
         this.options.draftStorage?.removeItem(DRAFTS_KEY);
         this.options.draftStorage?.removeItem(LEAVE_KEY);
         forgetUnsent();
+        forgetPlace();
         return this.options.auth.signOut();
       },
     cloud_connect_key: async ({ apiKey }: { apiKey: string }) => {
@@ -1014,6 +1016,8 @@ export class PhantomWebTransport implements Transport {
   private async findTask(taskId: string) {
     if (!this.byTask(taskId)) await this.handlers.cloud_refresh();
     const link = this.byTask(taskId);
+    // Such a list leaves out what it doesn't know (`importTask`), so it doesn't say that there is no such task.
+    if (!link && this.creating) throw cloudUnreachable();
     return link ? { workspaceId: link.workspace.id, sessionId: link.session.id } : null;
   }
 
@@ -1494,7 +1498,7 @@ export class PhantomWebTransport implements Transport {
     for (const id of new Set([sessionId, chat.taskId ?? sessionId])) forgetSent(id);
     for (const path of images) this.attachments.delete(path);
     // Acceptance is final even if the reader fails; reporting an error here would invite a duplicate send.
-    await this.connect(chat.session.id).catch((e) => this.emit({ type: "cloudConnection", sessionId: chat.session.id, connected: false, error: String(e) }));
+    await this.connect(chat.session.id).catch((e) => this.emit({ type: "cloudConnection", sessionId: chat.session.id, connected: false, error: String(e), ...(chat.taskId ? { taskId: chat.taskId } : {}) }));
   }
 
   /** The draft is this task now. If the list was first and the task has its chat already, the draft goes into that one. Returns the task's chat. */
@@ -1586,7 +1590,7 @@ export class PhantomWebTransport implements Transport {
     this.saveDrafts(false);
     for (const path of asked.images ?? []) if (!asked.resent?.includes(path)) this.attachments.delete(path);
     const sessionId = chat.session.id;
-    await this.connect(sessionId).catch((e) => this.emit({ type: "cloudConnection", sessionId, connected: false, error: String(e) }));
+    await this.connect(sessionId).catch((e) => this.emit({ type: "cloudConnection", sessionId, connected: false, error: String(e), ...(chat.taskId && !chat.root ? { taskId: chat.taskId } : {}) }));
     const turn = found.task?.turns?.find((t: any) => t?.commandId === found.commandId)?.id ?? found.commandId;
     forgetSent(sessionId, { operation: asked.operation, taskId: link.root ? ROOT_ID : id, seq: chat.log?.prompts.get(turn) ?? 0 });
   }

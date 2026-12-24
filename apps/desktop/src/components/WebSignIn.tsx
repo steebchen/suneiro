@@ -6,6 +6,7 @@ import { DesktopNudge, DESKTOP_DOWNLOAD_URL, WEBSITE_DOWNLOAD_URL } from "./Desk
 import { SupportButton } from "./WebSupport";
 import { useEffect, useState } from "react";
 import clsx from "clsx";
+import { waitingTask } from "../lib/web/address";
 import { errorText, isSignInAgain } from "../lib/web/errorText";
 
 const startupError = () => import("../lib/web/boot").then((m) => m.webSignInError).catch(() => null);
@@ -16,6 +17,7 @@ const BEFORE_PLANS = "With an account you can sign in and add public repositorie
 /** Web build, signed out: sign in to Suneiro Cloud (redirect + PKCE), or use a tenant key for development. */
 export function WebSignIn() {
   const account = useStore((s) => s.cloudAccount);
+  const waiting = useStore(() => waitingTask() !== null);
   const [error, setError] = useState<unknown>(null);
   const [busy, setBusy] = useState(false);
   const [keyMode, setKeyMode] = useState(false);
@@ -40,6 +42,7 @@ export function WebSignIn() {
       <div className="flex min-h-0 flex-1 flex-col items-center justify-center-safe gap-3 overflow-y-auto px-6 py-6">
         <BrandMark size={56} className="mb-2 text-fg" />
         <div className="text-lg font-medium">Suneiro on the web</div>
+        {waiting && <p className="max-w-md text-center font-medium">Sign in to open this task.</p>}
         <p className="max-w-md text-center text-muted">
           Suneiro on the web is for coding tasks that run in Suneiro Cloud. Local repositories, terminals and your own agent logins need the{" "}
           <a className="text-accent underline" href={WEBSITE_DOWNLOAD_URL} target="_blank" rel="noreferrer">
