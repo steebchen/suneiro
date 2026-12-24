@@ -60,7 +60,7 @@ const open = async (path) => {
 };
 const view = () => useStore.getState().views.chat;
 const markup = () => renderToStaticMarkup(createElement(Chat, { sessionId: "chat", workspaceId: "ws" }));
-const screen = () => markup().replace(/<[^>]+>/g, " ");
+const screen = () => markup().replace(/<[^>]+>/g, " ").replaceAll("&#x27;", "'");
 const events = async (...list) => {
   core.emit(list.map((e) => ({ sessionId: "chat", ...e })));
   await new Promise((r) => setTimeout(r, 0));
@@ -184,6 +184,7 @@ const openCloud = async () => {
 /** The chat of a task that has had a message. */
 const openTask = async () => {
   await openCloud();
+  await events({ type: "sessionCapabilities", capabilities: { steering: false, images: true, resume: false, load: false } });
   await events(theirs(1, "Set it up"), cloud(2, { type: "turnEnd", stopReason: "end_turn", ts: 1 }), cloud(3, at("idle")));
 };
 /** How the core's `send_prompt` ends without a clear answer. */
@@ -232,7 +233,11 @@ test("the desktop's Cloud chat: a message without a clear answer stays, and Try 
   assert.match(markup(), /<button[^>]*>(?:<svg.*?<\/svg>)?\s*Try again<\/button>/);
   assert.doesNotMatch(screen(), /raw|Not sent/);
   const s = useStore.getState();
-  assert.deepEqual([s.drafts.chat ?? "", s.attachments.chat ?? [], s.toast], ["", [], first.toast], "it is at the message, nowhere else");
+  assert.deepEqual([s.drafts.chat ?? "", s.attachments.chat ?? []], ["", []], "it is at the message, nowhere else");
+  assert.doesNotMatch(s.toast?.text ?? "", /raw|uncertain|confirm/);
+  // The core's events come in batches, so one can be later than the answer.
+  await events(lookup("checking"));
+  assert.match(screen(), UNSURE);
   // Time and the cloud's other events send nothing.
   await events(lookup("missing", 3), at("idle"));
   assert.match(screen(), MISSING);
@@ -245,7 +250,7 @@ test("the desktop's Cloud chat: a message without a clear answer stays, and Try 
   assert.deepEqual(core.sent, Array(3).fill(["Fix the login", ["/Users/dev/a.png"]]));
   assert.equal(new Set(core.keys).size, 1);
   await events(theirs(4, "Fix the login"), cloud(5, at("running")));
-  assert.deepEqual([view().outgoing, users(), count("Fix the login")], [null, ["Set it up", "Fix the login"], 1]);
+  assert.deepEqual([view().outgoing, users(), count("Fix the login")], [null, ["Set it up", "Fix the login"], 0], "the transcript has it now");
   await actions.sendAgain("chat");
   assert.equal(core.sent.length, 3, "there is nothing left to send");
 });
@@ -277,7 +282,8 @@ test("the desktop's Cloud chat: a message the cloud turns out to have is not sen
   assert.deepEqual([core.sent.length, count("Fix the login")], [1, 1]);
   core.answer = async () => null;
   await events(theirs(7, "Fix the login"), cloud(8, { type: "turnEnd", stopReason: "end_turn", ts: 3 }), cloud(9, at("idle")), lookup("found", 6));
-  assert.equal(count("Fix the login"), 1);
+  assert.equal(count("Fix the login"), 0, "only the transcript has it");
+  assert.equal(users().filter((text) => text === "Fix the login").length, 1);
   assert.deepEqual(core.sent, [["Fix the login", []], ["And docs", []]]);
   assert.notEqual(core.keys[0], core.keys[1]);
 });

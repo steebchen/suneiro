@@ -153,11 +153,20 @@ enum Outcome {
     },
 }
 async fn send(cloud: &Arc<Cloud>, text: &str, images: &[String], key: &str) -> Outcome {
-    // This core has no way to name a message or to say that its fate is open.
-    let _ = key;
-    match cloud.prompt("session", text.into(), images.to_vec()).await {
-        Ok(()) => Outcome::Accepted,
-        Err(_) => Outcome::Refused,
+    let sent = cloud
+        .send("session", text.into(), images.to_vec(), Some(key.into()))
+        .await;
+    let Err(error) = sent else {
+        return Outcome::Accepted;
+    };
+    match error.downcast_ref::<Unsent>().expect("a typed error") {
+        Unsent::Refused { .. } => Outcome::Refused,
+        Unsent::Unclear {
+            operation, missing, ..
+        } => {
+            assert_eq!(operation, key);
+            Outcome::Unclear { missing: *missing }
+        }
     }
 }
 fn new_key() -> String {
@@ -375,7 +384,7 @@ async fn a_message_is_accepted_refused_or_unclear() -> Result<()> {
             assert_eq!(sent.len(), 1, "never sent again by itself");
             assert_eq!(sent[0].0, key, "under the key of the message");
             assert_eq!(
-                cloud.unconfirmed("session")?,
+                cloud.unconfirmed("workspace")?,
                 matches!(expected, Outcome::Unclear { .. })
             );
             cloud.detach();
@@ -406,10 +415,7 @@ async fn every_try_of_a_message_has_one_key_and_one_body() -> Result<()> {
     );
     assert_eq!(posts(&server).len(), 2);
     // Neither another text under this key nor another message goes past it.
-    assert_eq!(
-        send(&cloud, "do other work", &[], &key).await,
-        Outcome::Unclear { missing: true }
-    );
+    assert_eq!(send(&cloud, "do other work", &[], &key).await, unknown);
     assert_eq!(
         send(&cloud, "do other work", &[], &new_key()).await,
         Outcome::Refused
@@ -453,6 +459,10 @@ async fn a_message_the_cloud_had_all_along_is_not_sent_by_try_again() -> Result<
         send(&cloud, "do work", &[], &key).await,
         Outcome::Unclear { missing: false }
     );
+    // The chat has its event already, but nobody can say yet that it is this one.
+    let link = cloud.session_link("session")?;
+    cloud.sync_once(&link, false).await?;
+    assert!(cloud.session_link("session")?.cursor >= 2);
     script.lock().lookup = true;
     assert_eq!(send(&cloud, "do work", &[], &key).await, Outcome::Accepted);
     assert_eq!(posts(&server).len(), 1);
@@ -486,7 +496,7 @@ async fn a_refused_try_frees_the_chat_and_its_key() -> Result<()> {
     // Only the cloud's own no is a no.
     script.lock().post = Post::Refuse(402, "plan_required");
     assert_eq!(send(&cloud, "do work", &[], &key).await, Outcome::Refused);
-    assert!(!cloud.unconfirmed("session")?);
+    assert!(!cloud.unconfirmed("workspace")?);
     script.lock().post = Post::Take;
     assert_eq!(send(&cloud, "do work", &[], &key).await, Outcome::Accepted);
     assert!(posts(&server).iter().all(|(k, _)| *k == key));

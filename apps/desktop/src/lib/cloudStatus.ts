@@ -54,7 +54,7 @@ export function chatStatus(view: Chat, outgoing: Pick<Outgoing, "state"> | null)
     case "ready":
       return "The agent is ready…";
     default:
-      // The desktop core doesn't say which part of the way it is: a follow-up's workspace runs already.
+      // Nothing is known of the way (a chat saved by an older app): a follow-up's workspace runs already.
       if (!view.phase && !first) return queued;
       return STEPS[view.phase?.step ?? ""] ?? `${STARTING} This usually takes about a minute.`;
   }

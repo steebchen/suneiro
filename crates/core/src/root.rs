@@ -177,7 +177,7 @@ pub(crate) fn observe(store: &Store, event: &Event) {
                     store.root_note(session_id, kind, &text, Some(format!("turn:{session_id}:{ts}")))?;
                 }
             }
-            Event::SessionState { session_id, state: s, error: Some(error) } if s == "error" && store.root_follows(session_id, now())? => {
+            Event::SessionState { session_id, state: s, error: Some(error), .. } if s == "error" && store.root_follows(session_id, now())? => {
                 let turn: i64 = store
                     .conn
                     .lock()
@@ -840,7 +840,7 @@ impl Core {
                     if let Err(e) = self.steer(&session.id, text, vec![]).await {
                         return unsure(e);
                     }
-                } else if let Err(e) = self.send_prompt(&session.id, text, vec![]).await {
+                } else if let Err(e) = self.send_prompt(&session.id, text, vec![], None).await {
                     return if self.root_unconfirmed(ws) { unsure(e) } else { Err(e) };
                 }
                 "message sent"
@@ -956,7 +956,7 @@ impl Core {
             Err(e) => return Ok(unfinished("partial", &e, &act.repo, &ws, None)),
         };
         let sent = match self.store.root_follow(&session.id, true) {
-            Ok(()) => self.send_prompt(&session.id, from_root(&act.text), vec![]).await,
+            Ok(()) => self.send_prompt(&session.id, from_root(&act.text), vec![], None).await,
             Err(e) => Err(e),
         };
         if let Err(e) = sent {

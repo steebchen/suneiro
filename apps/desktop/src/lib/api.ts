@@ -230,10 +230,15 @@ export type CoreEvent = (| { type: "cloudRecoveryState"; sessionId: string; stat
   /** `failure`: why a cloud task stopped (web only; the desktop core sends plain text). `unanswered`: web, what the agent had asked and got no answer to. */
   | { type: "turnEnd"; sessionId: string; stopReason: string; ts: number; failure?: TaskFailure; unanswered?: Asked[] }
   /** `ended`: web, whether the cloud task takes no more messages; left out when this event doesn't say. */
-  /** `phase`: web, what the cloud says about the task, for the line below the last message (lib/cloudStatus.ts). */
+  /** `phase`: cloud chats, what the cloud says about the task, for the line below the last message (lib/cloudStatus.ts). */
   | { type: "sessionState"; sessionId: string; state: string; error: string | null; failure?: TaskFailure; ended?: boolean; phase?: Phase; unanswered?: Asked[] }
-  /** Web: a message without a clear answer. `checking`: the cloud is asked for it by its key. `missing`: the cloud doesn't have it (yet). */
-  | { type: "messageLookup"; sessionId: string; operation: string; state: "checking" | "missing" }
+  /**
+   * Cloud chats: a message without a clear answer. `checking`: the cloud is asked for it by its key. `missing`: the cloud doesn't have it (yet).
+   * From the desktop core also `found`: the cloud has it, and `unsure`: nobody can say, with the message itself for a chat that doesn't show it
+   * any more (after a restart). `seen`: desktop, the last event that can't be this message.
+   */
+  | { type: "messageLookup"; sessionId: string; operation: string; state: "checking" | "missing" | "found"; seen?: number }
+  | { type: "messageLookup"; sessionId: string; operation: string; state: "unsure"; seen: number; text: string; images: string[] }
   | { type: "sessionConfig"; sessionId: string; configOptions: ConfigOption[] }
   | { type: "sessionCapabilities"; sessionId: string; capabilities: SessionCapabilities }
   | { type: "sessionTitle"; sessionId: string; title: string }
@@ -308,6 +313,26 @@ export type PrStatus = {
 export type InboxItem = { id: string; sessionId: string; workspaceId: string; repoId: string; kind: string; message: string; createdAt: number; resolved: boolean };
 export type RepoControls = { maxConcurrent: number; paused: boolean; warningUsd: number | null; stopUsd: number | null; spendSince: number };
 export type ResourceUsage = { sessions: number; running: number; turns: number; inputTokens: number; cachedTokens: number; outputTokens: number; reportedUsd: number; estimatedUsd: number; unknownTurns: number };
+
+type Unsent = { outcome: "refused" | "unclear"; message: string; operation?: string; missing?: boolean };
+/** Desktop: a cloud message that the core couldn't send (`cloud/send.rs`). Without an `operation` it was refused, otherwise only the cloud can say, asked by that key. */
+class UnsentError extends Error {
+  readonly definite: boolean;
+  readonly operation?: string;
+  readonly missing?: boolean;
+  constructor({ outcome, message, operation, missing }: Unsent) {
+    super(message);
+    this.definite = outcome === "refused";
+    Object.assign(this, outcome === "unclear" ? { operation, missing } : {});
+  }
+  /** Toasts show the core's sentence. */
+  toString() {
+    return this.message;
+  }
+}
+const unsent = (e: unknown): never => {
+  throw typeof (e as Unsent | null)?.outcome === "string" ? new UnsentError(e as Unsent) : e;
+};
 
 export const api = {
   cloudRecoveryPreview: (workspaceId: string) => invoke<RecoveryPreview>("cloud_recovery_preview", { workspaceId }),
@@ -420,10 +445,10 @@ export const api = {
   detachSession: (sessionId: string) => invoke<Session>("detach_session", { sessionId }),
   deleteSession: (sessionId: string) => invoke<void>("delete_session", { sessionId }),
   sessionEvents: (sessionId: string) => invoke<CoreEvent[]>("session_events", { sessionId }),
-  /** `operation`: web, the message's Idempotency-Key. */
-  sendPrompt: (sessionId: string, text: string, images: string[] = [], operation?: string) => invoke<void>("send_prompt", { sessionId, text, images, ...(operation ? { operation } : {}) }),
+  /** `operation`: cloud chats, the message's Idempotency-Key, the same each time it is sent. */
+  sendPrompt: (sessionId: string, text: string, images: string[] = [], operation?: string) => invoke<void>("send_prompt", { sessionId, text, images, ...(operation ? { operation } : {}) }).catch(unsent),
   steer: (sessionId: string, text: string, images: string[] = []) =>
-    invoke<"injected" | "interrupted" | "sent">("steer", { sessionId, text, images }),
+    invoke<"injected" | "interrupted" | "sent">("steer", { sessionId, text, images }).catch(unsent),
   saveAttachment: (mimeType: string, data: string) => invoke<string>("save_attachment", { mimeType, data }),
   importAttachment: (path: string) => invoke<string>("import_attachment", { path }),
   attachmentDataUrl: (path: string) => invoke<string>("attachment_data_url", { path }),

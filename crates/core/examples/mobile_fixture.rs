@@ -26,7 +26,7 @@ async fn main() -> Result<()> {
         core.store.add_session(&Session { id: id.into(), workspace_id: "fixture-workspace".into(), agent_id: "claude".into(), acp_session_id: None, title: title.into(), created_at: 1, model: None, effort: None, parent_session_id: parent.map(str::to_owned) })?;
         core.store.append_event(id, json!({"type":"userMessage","sessionId":id,"text":"Verify encrypted mobile sync with synthetic content only.","ts":1}));
         core.store.append_event(id, json!({"type":"sessionUpdate","sessionId":id,"update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Your paired desktop is connected. This is an isolated fixture, not a real agent."}}}));
-        suneiro_core::mobile::observe(&core.store, &Event::SessionState { session_id: id.into(), state: "idle".into(), error: None });
+        suneiro_core::mobile::observe(&core.store, &Event::SessionState { session_id: id.into(), state: "idle".into(), error: None, phase: None });
     }
     println!("Synthetic mobile fixture ready on port 9847. Pairing secret stays in the private pair.json file.");
     tokio::signal::ctrl_c().await?;
