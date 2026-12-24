@@ -1180,7 +1180,7 @@ export class PhantomWebTransport implements Transport {
   }
 
   private ensureLog(link: Link) {
-    link.log ??= new EventLog(link.taskId!, link.session.id, () => ({ agent: link.session.agentId, model: link.session.model, workspaceId: link.workspace.id, repoId: link.repositoryId, retention: this.retention, timeLimit: timeLimit(link.times, this.maxSeconds), availabilityReason: link.times?.availabilityReason }));
+    link.log ??= new EventLog(link.taskId!, link.session.id, () => ({ agent: link.session.agentId, model: link.session.model, workspaceId: link.workspace.id, repoId: link.repositoryId, retention: this.retention, timeLimit: timeLimit(link.times, this.maxSeconds), availabilityReason: link.times?.availabilityReason, executionExpiresAt: link.times?.executionExpiresAt }));
     return link.log;
   }
 
@@ -1619,11 +1619,16 @@ export class PhantomWebTransport implements Transport {
     if (!link.taskId) throw new Error("Cloud task not started");
     const snapshot = await this.read(linkPath(link));
     const pending = (snapshot?.pendingRequests ?? []).find((r: any) => r.id === requestId && r.kind === kind && r.resolvedAt == null);
-    if (!pending) throw new Error("Cloud request was resolved or is no longer pending; reconnect for current questions");
+    if (!pending) {
+      this.emit({ type: kind === "permission" ? "permissionResolved" : "questionResolved", sessionId: link.session.id, requestId });
+      throw new PhantomError(409, "request_resolved", "This question is no longer pending");
+    }
     if (!Number.isInteger(pending.version) || pending.version <= 0) throw new Error("Invalid cloud pending-request version");
     const optionId = (response.outcome as { optionId?: string } | undefined)?.optionId;
     if (kind === "permission" && optionId && !pending.options?.some((o: any) => o.optionId === optionId)) throw new Error("Permission option is not offered by the pending cloud request");
-    await this.mutate(link, "POST", `${kind === "question" ? "questions" : "permissions"}/${encodeURIComponent(requestId)}/answer`, { expectedVersion: pending.version, response });
+    await this.mutate(link, "POST", `${kind === "question" ? "questions" : "permissions"}/${encodeURIComponent(requestId)}/answer`, { expectedVersion: pending.version, response }).catch((e) => {
+      throw e instanceof PhantomError && e.definite ? e : new PhantomError(0, "answer_unconfirmed", "Suneiro Cloud didn't confirm the answer");
+    });
   }
 
   private async attachmentDataUrl(path: string) {

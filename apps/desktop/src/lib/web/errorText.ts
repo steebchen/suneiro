@@ -9,7 +9,14 @@ const GITHUB_LIMITED = "GitHub is limiting requests right now. Try again in a fe
 const UNKNOWN = "Something went wrong. Try again.";
 
 /** Phantom's codes, and those this app gives its own errors (webAuth.ts, github.ts, phantomTransport.ts). */
+const NOT_PENDING = "This question is no longer pending: it was answered already, or its time is over.";
 const SENTENCES: Record<string, string> = {
+  request_expired: NOT_PENDING,
+  request_not_found: NOT_PENDING,
+  request_resolved: NOT_PENDING,
+  stale_request: NOT_PENDING,
+  answer_conflict: NOT_PENDING,
+  answer_unconfirmed: "Suneiro Cloud didn't confirm your answer. If the question stays here, answer it again: only one answer counts.",
   cloud_invite_required: CLOUD_NOT_OPEN,
   unauthorized: "Your sign-in has expired. Sign in again.",
   project_budget_exhausted: CLOUD_FULL,
@@ -53,6 +60,9 @@ export const startProblem = (error: unknown) => (codeOf(error) === "cloud_invite
 
 /** Suneiro Cloud didn't answer, or only that it can't right now. */
 export const isUnanswered = (error: unknown) => ["cloud_unreachable", "cloud_unavailable"].includes(codeOf(error) as string);
+
+/** An answer to a question went out, and whether it arrived isn't known. */
+export const isAnswerUnconfirmed = (error: unknown) => codeOf(error) === "answer_unconfirmed";
 
 /** The sign-in began in another browser or its link was used already: nothing is wrong. */
 export const isSignInAgain = (error: unknown) => codeOf(error) === "sign_in_again";

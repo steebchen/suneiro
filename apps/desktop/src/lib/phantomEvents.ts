@@ -7,12 +7,13 @@
  * the task ID and the next step, where the desktop shows its generic messages (a task that ran out of
  * time says so, with the limit if the cloud reports it). Two more differences: a workspace that ends after a finished turn leaves the chat idle, not in an
  * error, and Codex's notice about missing model metadata is left out. The web also says when a
- * task takes no more messages (`ended`).
+ * task takes no more messages (`ended`), and a question is over once the cloud has its answer (`request_answered`),
+ * where the desktop waits until the runner took it (`resolved`).
  */
 import type { CoreEvent, Usage } from "./api";
 import { phaseOf } from "./cloudStatus";
 import type { Retention } from "./retention";
-import { afterFinish, allocationMessage, endedWell, eventCause, hasEnded, hasExpired, settledStatus, snapshotFailure, type TaskFailure, withTimeLimit } from "./taskFailure";
+import { afterFinish, allocationMessage, endedWell, endedByTimeLimit, eventCause, hasEnded, hasExpired, settledStatus, snapshotFailure, type TaskFailure, withTimeLimit } from "./taskFailure";
 export { allocationMessage, SOURCE_REVISION_UNAVAILABLE } from "./taskFailure";
 
 /** Envelope of `GET /v1/tasks/{id}/events` (schema version 1). */
@@ -88,7 +89,7 @@ const isModelNotice = (agent: string | undefined, update: any) =>
   agent === "codex" && update?.sessionUpdate === "agent_message_chunk" && update.content?.type === "text" && typeof update.content.text === "string" && MODEL_METADATA_NOTICE.test(update.content.text);
 
 /** One Phantom event as the core event the transcript reducer understands. */
-export function normalizeEvent(session: string, event: RemoteEvent, ts: number, context: { agent?: string; model?: string | null; workspaceId?: string; repoId?: string; retention?: Retention; timeLimit?: string; availabilityReason?: unknown } = {}): CoreEvent {
+export function normalizeEvent(session: string, event: RemoteEvent, ts: number, context: { agent?: string; model?: string | null; workspaceId?: string; repoId?: string; retention?: Retention; timeLimit?: string; availabilityReason?: unknown; executionExpiresAt?: unknown } = {}): CoreEvent {
   const p = event.payload ?? {};
   const allocation = allocationMessage(str(p.availabilityReason) ?? str(p.reason));
   const failure = eventCause(event, undefined, context.retention)?.failure;
@@ -137,6 +138,7 @@ export function normalizeEvent(session: string, event: RemoteEvent, ts: number, 
     case "permission":
       value = { type: "permissionRequest", sessionId: session, requestId: id, toolCall: request.acpRequest?.toolCall ?? null, options: request.options ?? null };
       break;
+    case "request_answered":
     case "resolved":
       value = { type: p.kind === "permission" ? "permissionResolved" : "questionResolved", sessionId: session, requestId: id };
       break;
@@ -250,6 +252,7 @@ export function projectEvent(snapshot: TaskSnapshot, event: RemoteEvent): TaskSn
       next.pendingRequests = [...(next.pendingRequests ?? []).filter((r) => r.id !== request.id), request];
       break;
     }
+    case "request_answered":
     case "resolved": {
       const id = str(p.id) ?? str(p.requestId) ?? "";
       if (next.pendingRequests) next.pendingRequests = next.pendingRequests.filter((r) => r.id !== id);
@@ -368,11 +371,14 @@ export class EventLog {
     }
     if (event.type !== "error") this.late = false;
     // The task's own reason, read apart from its events, is only about its end.
-    const reason = this.snapshot.task?.availabilityReason ?? (event.payload?.reason === "sandbox_released" ? this.context()?.availabilityReason : undefined);
+    const task = { executionExpiresAt: this.context()?.executionExpiresAt ?? this.snapshot.task?.executionExpiresAt, status: this.snapshot.task?.status };
+    const released = event.payload?.reason === "sandbox_released" && endedByTimeLimit({ code: "sandbox_released", at: eventTime(event.ts) }, task);
+    const reason = this.snapshot.task?.availabilityReason ?? (released ? this.context()?.availabilityReason : undefined);
     const cause = eventCause(event, reason, this.context()?.retention);
     if (!cause || (normalized.type !== "sessionState" && normalized.type !== "turnEnd")) return;
     const expired = hasExpired(cause.failure);
-    if (cause.ends && (!this.failure || (cause.named && !this.causeNamed) || (expired && this.failure.code !== "retention_expired"))) {
+    const better = !!this.failure && cause.failure.code === "execution_allocation_expired" && endedByTimeLimit(this.failure, task);
+    if (cause.ends && (!this.failure || (cause.named && !this.causeNamed) || better || (expired && this.failure.code !== "retention_expired"))) {
       this.failure = this.finished ? afterFinish(cause.failure) : cause.failure;
       this.causeNamed = cause.named || expired;
     }

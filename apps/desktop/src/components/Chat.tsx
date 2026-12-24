@@ -23,6 +23,8 @@ import { AgentError } from "./AgentError";
 import { HistoryNotice, ReadOnlyNotice, SentDraftNote } from "./CloudChatNotices";
 import { CloudStatus, SendProblem } from "./CloudStatus";
 import { CommandPermission } from "./CommandPermission";
+import { EditPermission } from "./EditPermission";
+import { editPermission } from "../lib/editPermission";
 import { commandPermission } from "../lib/permission";
 import { CloudTaskFailure } from "./CloudTaskFailure";
 import { CloudAccessPendingNotice, PlanLimitNotice, PlanRequiredNotice } from "./Paywall";
@@ -586,23 +588,47 @@ function planText(toolCall: any): string | null {
 
 function PermissionPrompt({ sessionId, permission }: { sessionId: string; permission: Permission }) {
   const cloud = useStore(() => isCloudSession(sessionId));
-  const command = useMemo(() => (cloud ? commandPermission(permission.toolCall) : null), [cloud, permission.toolCall]);
-  const answers = permission.options.map((o) => (
-    <button
-      key={o.optionId}
-      type="button"
-      onClick={() => actions.respondPermission(sessionId, permission.requestId, o.optionId)}
-      className={clsx(
-        "rounded-md px-2.5 py-1 text-xs font-medium",
-        o.kind.startsWith("allow") ? "bg-accent text-accent-fg" : "border border-border hover:bg-hover",
-      )}
-    >
-      {o.name}
-    </button>
-  ));
+  const { toolCall, answer, problem } = permission;
+  const edit = useMemo(() => editPermission(toolCall), [toolCall]);
+  const command = useMemo(() => (cloud && !edit ? commandPermission(toolCall) : null), [cloud, edit, toolCall]);
+  const chosen = answer && permission.options.find((o) => o.optionId === answer.optionId);
+  const answers = (
+    <>
+      <div className={clsx("flex flex-wrap gap-1.5", (edit || command) && "mt-3")}>
+        {permission.options.map((o) => (
+          <button
+            key={o.optionId}
+            type="button"
+            disabled={!!answer}
+            aria-pressed={o === chosen}
+            onClick={() => actions.respondPermission(sessionId, permission.requestId, o.optionId)}
+            className={clsx(
+              "flex items-center gap-1 rounded-md px-2.5 py-1 text-left text-xs font-medium",
+              o.kind.startsWith("allow") ? "bg-accent text-accent-fg" : "border border-border enabled:hover:bg-hover",
+              answer && o !== chosen && "opacity-40",
+            )}
+          >
+            {o === chosen && <Check size={12} aria-hidden className="shrink-0" />}
+            {o.name}
+          </button>
+        ))}
+      </div>
+      {/* One element that stays, so a screen reader says it once. */}
+      <p role="status" className={clsx("flex items-center gap-2 text-xs text-muted", answer && "mt-2")}>
+        {answer && (
+          <>
+            <span className="pulse h-1.5 w-1.5 shrink-0 rounded-full bg-accent" />
+            <span className="min-w-0 wrap-anywhere">{chosen ? `You answered: ${chosen.name}. Working…` : "Working…"}</span>
+          </>
+        )}
+      </p>
+      {problem && <p role="alert" data-answer-problem className="mt-2 text-xs wrap-anywhere text-del-fg">{problem}</p>}
+    </>
+  );
+  if (edit) return <EditPermission request={edit}>{answers}</EditPermission>;
   if (command) return <CommandPermission request={command}>{answers}</CommandPermission>;
-  const title = permission.toolCall?.title ?? "The agent wants to run a tool";
-  const plan = planText(permission.toolCall);
+  const title = toolCall?.title ?? "The agent wants to run a tool";
+  const plan = planText(toolCall);
   return (
     <div className="mb-2 rounded-lg border border-warn/50 bg-elevated p-3 shadow-sm">
       <div className="mb-2 flex items-center gap-2 text-[13px]">
@@ -614,7 +640,7 @@ function PermissionPrompt({ sessionId, permission }: { sessionId: string; permis
           <Markdown text={plan} />
         </div>
       )}
-      <div className="flex flex-wrap gap-1.5">{answers}</div>
+      {answers}
     </div>
   );
 }
