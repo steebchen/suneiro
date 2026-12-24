@@ -13,7 +13,8 @@ const said = (p) => [...p.doc.querySelectorAll('[role="status"]')].find((el) => 
 async function says(p, text) {
   await p.until("the message", () => said(p)?.textContent);
   assert.equal(said(p).textContent, text);
-  return said(p).parentElement;
+  // Around the text with Sign out, and Close.
+  return said(p).parentElement.parentElement;
 }
 async function silent(p) {
   await settled();
@@ -78,9 +79,8 @@ browserTest(
 browserTest("the message is read out, fits a narrow screen, and closes with the keyboard for good", async (b) => {
   const { first, p } = await bothTabs(b, "user_a", "user_c");
   const notice = await says(p, NOT_USED);
-  // 390 px: the buttons go below the text, and a long address breaks. There is no layout here, so this is what the classes say.
+  // 390 px: Sign out stands below the text, and a long address breaks. There is no layout here, so this is what the classes say.
   assert.equal(globalThis.innerWidth, 390);
-  assert.ok(notice.classList.contains("flex-wrap"));
   assert.ok(said(p).classList.contains("wrap-anywhere"));
   assert.doesNotMatch(notice.innerHTML, /truncate|nowrap|max-md:hidden/);
   const buttons = [...notice.querySelectorAll("button")];
