@@ -5,9 +5,9 @@ import { type CurrentPlan, type PlanId, planKnown, usePlanStore } from "../plans
 import { type Retention, withChatsKept } from "../retention";
 import { ROOT_ID } from "../root";
 import { afterConfirmed, NEW_TASK, storable, type StoredSentDraft, withQueued } from "../sentDraft";
-import { actions, idAfterReload, useStore } from "../store";
+import { actions, idAfterReload, type SessionView, useStore } from "../store";
 import { consentPending } from "./consentReturn";
-import { LEAVE_KEY } from "./keys";
+import { LEAVE_KEY, RESULT_KEY } from "./keys";
 
 /**
  * Web: billing and password pages are hosted elsewhere and open in this same tab. Before
@@ -35,7 +35,6 @@ type Leave = {
   newTaskRepo: string | null;
 };
 
-const RESULT_KEY = "suneiro.web.billingResult";
 /** As long as the transport keeps the drafts themselves. */
 const LEAVE_TTL_MS = 3_600_000;
 export const timing = { pollMs: 3_000, successMs: 60_000, settleMs: 15_000, /** between two reads because the user came back */ focusMs: 10_000 };
@@ -132,8 +131,11 @@ function read(): Leave | null {
 
 function snapshot(page: HostedPage | null, before: string): Leave {
   const s = useStore.getState();
-  const unsent = withQueued({ ...s.drafts, ...(s.newTaskDraft ? { [NEW_TASK]: s.newTaskDraft } : {}) }, s.sentDrafts, Object.fromEntries(Object.entries(s.views).map(([id, view]) => [id, view.queued])));
-  const kept = storable(unsent.drafts, unsent.sent);
+  const each = <T,>(of: (view: SessionView) => T) => Object.fromEntries(Object.entries(s.views).map(([id, view]) => [id, of(view)]));
+  // One that came from a sent message is stored as a queued one is: only the place of what it came from.
+  const queued = each(({ queued, outgoing }) => (outgoing?.sent && outgoing.state !== "accepted" ? [outgoing] : queued));
+  const unsent = withQueued({ ...s.drafts, ...(s.newTaskDraft ? { [NEW_TASK]: s.newTaskDraft } : {}) }, s.sentDrafts, queued);
+  const kept = storable(unsent.drafts, unsent.sent, each((view) => view.outgoing));
   const reloaded = <T>(all: Record<string, T>) => Object.fromEntries(Object.entries(all).map(([id, value]) => [idAfterReload(s, id), value]));
   const workspace = s.selectedWorkspace;
   return {
@@ -161,7 +163,7 @@ onSent((sessionId, confirmed) => {
   // A chat started in this tab is stored under its task's ID.
   const ids = [sessionId, confirmed?.taskId ?? sessionId];
   const next = without(saved, ids);
-  const key = confirmed && ids.find((id) => saved.sent?.[id]?.pending?.operation === confirmed.operation);
+  const key = confirmed && ids.find((id) => [saved.sent?.[id]?.pending?.operation, saved.sent?.[id]?.message?.operation].includes(confirmed.operation));
   if (key) {
     const { text, sent } = afterConfirmed(saved.drafts[key], saved.sent![key], confirmed);
     const id = idAfterReload(useStore.getState(), sessionId);

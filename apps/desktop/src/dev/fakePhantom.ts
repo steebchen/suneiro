@@ -96,7 +96,7 @@ export function chatTitle(prompt: string, attachments: { name: string }[] = []):
   return `${(word > 40 ? cut.slice(0, word) : cut).trimEnd()}…`;
 }
 
-export function fakePhantom(options: { legacy?: boolean; /** Reads without the repository, but doesn't delete without it: a build between `legacy` and the fixed steebchen/phantom#38. */ deleteNeedsRepository?: boolean; /** Keeps the task ids of several clouds in one test file apart. */ ids?: number; /** Events per page. */ eventPage?: number; /** The server's clock; a counter by default. */ clock?: () => number; endpoint?: string; agents?: any[]; features?: Record<string, boolean>; nativeOwner?: boolean; scopes?: string[]; plan?: Record<string, unknown>; listFiles?: string[]; launch?: (body: any) => "bad-commit" | "revision-missing" | "uncertain-then-runs" | "runs-then-stops" | "allocation-expired" | "turn-fails" | "turn-fails-silently" | "turn-leaks" | "connection-revoked" | "unnamed" | "keeps-running" | undefined; refs?: boolean; privateAvailable?: boolean; retentionDays?: number | null; /** More of capabilities `limits`. */ limits?: Record<string, unknown>; billing?: boolean; deleteChat?: { status: number; code: string }; session?: { subject: string; email?: string } } = {}) {
+export function fakePhantom(options: { legacy?: boolean; /** Reads without the repository, but doesn't delete without it: a build between `legacy` and the fixed steebchen/phantom#38. */ deleteNeedsRepository?: boolean; /** Keeps the task ids of several clouds in one test file apart. */ ids?: number; /** Events per page. */ eventPage?: number; /** The server's clock; a counter by default. */ clock?: () => number; endpoint?: string; agents?: any[]; features?: Record<string, boolean>; nativeOwner?: boolean; scopes?: string[]; plan?: Record<string, unknown>; listFiles?: string[]; launch?: (body: any) => "bad-commit" | "revision-missing" | "uncertain-then-runs" | "runs-then-stops" | "allocation-expired" | "turn-fails" | "turn-fails-silently" | "turn-leaks" | "connection-revoked" | "unnamed" | "keeps-running" | "waits" | undefined; /** A reply is accepted and queued, and nothing else happens by itself (`emit`). */ repliesWait?: boolean; refs?: boolean; privateAvailable?: boolean; retentionDays?: number | null; /** More of capabilities `limits`. */ limits?: Record<string, unknown>; billing?: boolean; deleteChat?: { status: number; code: string }; session?: { subject: string; email?: string } } = {}) {
   /** What the accounts service answers; change it as a payment, a webhook or an outage would. `refuse` answers the next billing calls. */
   const accounts: { plan?: Record<string, unknown>; billing: boolean; refuse?: { status: number; code: string; details?: Record<string, unknown> } } = { plan: options.plan, billing: options.billing === true };
   /** `refuse` answers the next deletions with an error; `drop` deletes, but the answer is lost. */
@@ -366,7 +366,12 @@ export function fakePhantom(options: { legacy?: boolean; /** Reads without the r
         // - connection-revoked: the task's provider connection was removed (a `status` with a reason)
         // - unnamed: the task is interrupted and nothing says why
         // - keeps-running: the first turn doesn't end
+        // - waits: accepted and queued; what happens next comes from the test (`emit`)
         const launch = options.launch?.(body) ?? (planned(body.agent, body.agent) ? "bad-commit" : undefined);
+        if (launch === "waits") {
+          push(task, "status", { status: "queued" }, "t");
+          return accepted(headers["idempotency-key"], asked, task, commandId);
+        }
         const interruptTurn = (message: string) => {
           push(task, "interrupted", { message }, "t");
           task.status = "interrupted";
@@ -460,13 +465,17 @@ export function fakePhantom(options: { legacy?: boolean; /** Reads without the r
       if (again) return again;
       const refused = planRefusal();
       if (refused) return refused;
+      if (capacity.refuse) return json({ error: capacity.refuse }, capacity.refuse.status);
       if (task.availabilityReason === "execution_allocation_expired") return error(410, task.availabilityReason, "internal allocation detail");
       if (task.sandboxDeleted) return error(409, "task_unavailable", "Task unavailable");
       if (task.availabilityReason || task.status === "interrupted") return error(409, "resume_unavailable", "internal lease detail");
       const commandId = startTurn(task, body.prompt);
       operations.set(headers["idempotency-key"], { task, commandId });
       push(task, "user_message", { text: body.prompt, attachments: (body.attachmentIds ?? []).map((a: string) => ({ id: a })) }, task.turns.at(-1).id);
-      respond(task, `Reply: ${body.prompt}`);
+      if (options.repliesWait) {
+        task.status = "queued";
+        push(task, "status", { status: "queued" }, task.turns.at(-1).id);
+      } else respond(task, `Reply: ${body.prompt}`);
       return accepted(headers["idempotency-key"], asked, task, commandId);
     }
     if (action === "attachments" && method === "POST") return json({ attachment: { id: `0b6e4a52-3f7c-4f0e-9a51-${String(++ids).padStart(12, "0")}`, mimeType: body.mimeType } }, 201);
@@ -600,6 +609,15 @@ export function fakePhantom(options: { legacy?: boolean; /** Reads without the r
   /** What the agent itself writes in an open task. */
   const say = (taskId: string, text: string) => push(tasks.get(taskId)!, "acp", { update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text } } }, "t");
 
+  /** One event of the task's last turn, as Phantom writes it: a status and a turn's end are the task's status, too. */
+  const emit = (taskId: string, type: string, payload: Record<string, any> = {}) => {
+    const task = tasks.get(taskId)!;
+    push(task, type, payload, task.turns.at(-1).id);
+    if (type === "status") Object.assign(task, { status: payload.status, step: payload.step });
+    else if (type === "interrupted") task.status = "interrupted";
+    else if (type === "turn_failed") task.status = "failed";
+  };
+
   /** The agent's own controls, as the runner reports them. */
   const configure = (taskId: string, configOptions: Record<string, unknown>[]) => {
     const task = tasks.get(taskId)!;
@@ -619,7 +637,7 @@ export function fakePhantom(options: { legacy?: boolean; /** Reads without the r
     push(task, kind, { request }, "t");
   };
 
-  return { endpoint, changes, controls, github, saved, say, configure, network, capacity, archive, endSandbox, saveChanges, deletion, fetch: fetch as typeof globalThis.fetch, accounts, requests, tasks, ask, expire, repositories, approve, consents, branches, pulls };
+  return { endpoint, changes, controls, github, saved, say, emit, configure, network, capacity, archive, endSandbox, saveChanges, deletion, fetch: fetch as typeof globalThis.fetch, accounts, requests, tasks, ask, expire, repositories, approve, consents, branches, pulls };
 }
 
 /** GitHub stand-in: every ref resolves to `REVISION`. */

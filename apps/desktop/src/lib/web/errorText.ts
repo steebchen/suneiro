@@ -1,4 +1,4 @@
-import { CLOUD_FULL, planLimitReason } from "../plans";
+import { CLOUD_FULL, planLimitReason, taskTime } from "../plans";
 
 export const CLOUD_NOT_OPEN = "Suneiro Cloud isn't open for your account yet.";
 export const CLOUD_UNREACHABLE = "Suneiro Cloud can't be reached right now.";
@@ -33,6 +33,10 @@ const codeOf = (error: unknown) => (error as { code?: unknown } | null | undefin
 /** Web: an error as a sentence for the user, without codes, statuses and class names. */
 export function errorText(error: unknown): string {
   const code = codeOf(error);
+  if (code === "source_verification_rate_limited") {
+    const seconds = (error as { details?: { retryAfterSeconds?: unknown } }).details?.retryAfterSeconds;
+    if (Number.isSafeInteger(seconds) && (seconds as number) > 0 && (seconds as number) <= 86_400) return `GitHub is limiting requests right now. Try again in ${taskTime(Math.ceil((seconds as number) / 60) * 60)}.`;
+  }
   if (typeof code === "string" && Object.hasOwn(SENTENCES, code)) return SENTENCES[code];
   const status = (error as { status?: unknown } | null | undefined)?.status;
   if (typeof status === "number" && status >= 500) return NOT_ANSWERING;
@@ -53,4 +57,4 @@ export const isUnanswered = (error: unknown) => ["cloud_unreachable", "cloud_una
 /** The sign-in began in another browser or its link was used already: nothing is wrong. */
 export const isSignInAgain = (error: unknown) => codeOf(error) === "sign_in_again";
 
-export const isGithubLimited = (error: unknown) => errorText(error) === GITHUB_LIMITED;
+export const isGithubLimited = (error: unknown) => errorText(error).startsWith("GitHub is limiting requests");

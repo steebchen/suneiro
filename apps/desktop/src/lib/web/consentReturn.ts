@@ -41,7 +41,7 @@ function unsentDraft(): Return["draft"] {
   if (!workspaceId || !sessionId) return null;
   const text = s.drafts[sessionId] ?? "";
   const started = (s.views[sessionId]?.transcript.items.length ?? 0) > 0;
-  const kept = storable({ [sessionId]: text }, s.sentDrafts);
+  const kept = storable({ [sessionId]: text }, s.sentDrafts, { [sessionId]: s.views[sessionId]?.outgoing });
   const sent = kept.sent[sessionId];
   return text.trim() || sent || !started ? { workspaceId, sessionId, text: kept.drafts[sessionId] ?? "", ...(sent ? { sent } : {}) } : null;
 }

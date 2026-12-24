@@ -26,7 +26,7 @@ import { checkSummary, prAppearance } from "../lib/pr";
 import { useResizable } from "../lib/resize";
 import { ResizeHandle } from "./ResizeHandle";
 import { RenameInput } from "./RenameInput";
-import { actions, canRename, formatCost, inList, repositoryLost, useStore, workspaceActivity } from "../lib/store";
+import { actions, canRename, formatCost, inList, repositoryLost, useStore, workspaceActivity, workspaceStatus } from "../lib/store";
 import { type PrStatus, type Repo, type Workspace } from "../lib/api";
 import { BrandMark } from "./BrandMark";
 import { AddRepoMenu } from "./AddRepoMenu";
@@ -335,6 +335,7 @@ function RepoGroup({
 const WorkspaceRow = memo(function WorkspaceRow({ ws, index }: { ws: Workspace; index: number }) {
   const selected = useStore((s) => s.page === "workspace" && s.selectedWorkspace === ws.id);
   const activity = useStore((s) => workspaceActivity(s, ws.id));
+  const status = useStore((s) => workspaceStatus(s, ws.id)?.text ?? null);
   const sessionTitle = useStore((s) => (s.sessions[ws.id] ?? []).find((x) => x.title)?.title ?? "");
   const pr = useStore((s) => s.prs[ws.id]);
   const [menu, setMenu] = useState<{ x: number; y: number } | null>(null);
@@ -364,7 +365,7 @@ const WorkspaceRow = memo(function WorkspaceRow({ ws, index }: { ws: Workspace; 
         )}
       >
         <div className="flex w-full items-center gap-2">
-          <StatusDot activity={activity} setup={ws.status} />
+          <StatusDot activity={activity} setup={ws.status} label={status} />
           {renaming ? (
             <RenameInput
               initial={display}
@@ -507,7 +508,8 @@ function ContextMenu({ at, items, onClose }: { at: { x: number; y: number }; ite
   );
 }
 
-function StatusDot({ activity, setup }: { activity: ReturnType<typeof workspaceActivity>; setup: string }) {
+/** `label`: what a Cloud task is doing, in words. */
+function StatusDot({ activity, setup, label }: { activity: ReturnType<typeof workspaceActivity>; setup: string; label: string | null }) {
   if (setup === "creating" || (setup === "setting_up" && activity === "idle")) {
     return <Loader2 size={10} className="shrink-0 animate-spin text-muted" />;
   }
@@ -521,7 +523,7 @@ function StatusDot({ activity, setup }: { activity: ReturnType<typeof workspaceA
           unread: "bg-add-fg",
           idle: "bg-faint/50",
         }[activity];
-  return <span className={clsx("h-2 w-2 shrink-0 rounded-full", cls)} />;
+  return <span className={clsx("h-2 w-2 shrink-0 rounded-full", cls)} {...(label ? { role: "img", "aria-label": label, title: label, "data-workspace-status": "" } : {})} />;
 }
 /** Tells someone who used an account on the previous cloud deployment that accounts moved; stays until dismissed or signed in. */
 export function CloudMovedNote() {

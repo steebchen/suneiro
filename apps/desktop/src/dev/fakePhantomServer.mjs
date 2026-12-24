@@ -31,6 +31,8 @@
  * Chats: FAKE_LEGACY=1 is the build before server titles (100ba1e). `POST /__archive?unavailable=1`
  * makes stored histories unreadable (0 ends it), `POST /__sandbox?task=<id>&keeps=1&reason=runner_stopped` ends a task's sandbox (both optional) and
  * `POST /__forget?repo=<id>` takes a repository away from the account (all of them without `repo`).
+ * A message starting with `fail:waits` starts a task that stays queued. `POST /__status?status=provisioning&step=sandbox`
+ * (then `repository`, `agent`; `status=ready`, `running`) moves the newest task on, and `POST /__say?text=Hello` lets its agent speak.
  */
 import { createServer } from "node:http";
 import { FAKE_REPO, PRIVATE_REPO, fakePhantom, plan } from "./fakePhantom.ts";
@@ -91,6 +93,13 @@ createServer(async (req, res) => {
     if (control.pathname === "/__archive") phantom.archive.unavailable = query.get("unavailable") === "1";
     else if (control.pathname === "/__sandbox") phantom.endSandbox(query.get("task"), { keeps: query.get("keeps") === "1", ...(query.get("reason") ? { reason: query.get("reason") } : {}) });
     else phantom.repositories.splice(0, Infinity, ...phantom.repositories.filter((r) => query.has("repo") && r.id !== query.get("repo")));
+    return res.writeHead(204, cors).end();
+  }
+  if (req.method === "POST" && ["/__status", "/__say"].includes(control.pathname)) {
+    const query = Object.fromEntries(control.searchParams);
+    const id = query.task ?? [...phantom.tasks.keys()].at(-1);
+    if (control.pathname === "/__say") phantom.say(id, query.text ?? "Hello");
+    else phantom.emit(id, "status", { status: query.status ?? "running", ...(query.step ? { step: query.step } : {}) });
     return res.writeHead(204, cors).end();
   }
   const chunks = [];

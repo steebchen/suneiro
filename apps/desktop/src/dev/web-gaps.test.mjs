@@ -272,7 +272,6 @@ test("private repositories: browser consent through the cloud broker, explicit s
 });
 
 test("launch errors: the cloud's own messages, never a guess; a missing start commit is named", async () => {
-  const UNCONFIRMED = "Suneiro Cloud could not confirm yet that this task started. It keeps checking and does not send your message twice.";
   let next;
   const env = await signedIn({ launch: () => next });
   // Every error the chat shows for one task: replayed events (wrapped in `cloudEvent`) and snapshot states.
@@ -290,11 +289,11 @@ test("launch errors: the cloud's own messages, never a guess; a missing start co
     env.phantom.repositories.push({ ...PRIVATE_REPO });
     await env.t.invoke("cloud_refresh");
     // Phantom without an error code: its fixed sentences are recognized, nothing is added.
-    assert.deepEqual(new Set(await run("bad-commit", PRIVATE_REPO.id, "e".repeat(40))), new Set([UNCONFIRMED, "The cloud workspace for this task stopped, or never started. Your message was not sent again."]));
+    assert.deepEqual(new Set(await run("bad-commit", PRIVATE_REPO.id, "e".repeat(40))), new Set(["The cloud workspace for this task stopped, or never started. Your message was not sent again."]));
     // Phantom that names the cause.
     const missing = await run("revision-missing", PRIVATE_REPO.id, "f".repeat(40));
     assert.ok(missing.includes(SOURCE_REVISION_UNAVAILABLE), "the named cause is shown");
-    assert.deepEqual(await run("uncertain-then-runs", PRIVATE_REPO.id, "b".repeat(40)), [UNCONFIRMED]);
+    assert.deepEqual(await run("uncertain-then-runs", PRIVATE_REPO.id, "b".repeat(40)), [], "an unconfirmed start is no error");
     assert.deepEqual(await run("runs-then-stops", PRIVATE_REPO.id, "c".repeat(40)), [], "its turn was finished, so the stop is no error");
     const expired = await run("allocation-expired", PRIVATE_REPO.id, "d".repeat(40));
     assert.ok(expired.length > 0 && expired.every((e) => /reached its time limit/.test(e)), "a cause the cloud names is shown as such");

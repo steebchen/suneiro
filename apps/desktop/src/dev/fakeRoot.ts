@@ -25,6 +25,8 @@ export type RootLimits = { scopes: string[]; foreign: Set<string> };
 
 export function fakeRoot(phantom: ReturnType<typeof fakePhantom>, model: RootModel, limits: RootLimits = { scopes: Object.values(SCOPES), foreign: new Set() }) {
   let ids = 0;
+  /** As in Phantom, a turn's ID is the command its message was accepted as. */
+  let turnId = "notes";
   let origin: Origin | null = null;
   let status = "idle";
   let results: Json[] = [];
@@ -37,7 +39,7 @@ export function fakeRoot(phantom: ReturnType<typeof fakePhantom>, model: RootMod
   const id = (kind: string) => `00000000-0000-4000-${kind}-${String(++ids).padStart(12, "0")}`;
   const json = (body: unknown, code = 200) => new Response(JSON.stringify(body), { status: code, headers: { "Content-Type": "application/json" } });
   const error = (code: number, name: string, message: string) => json({ error: { code: name, message } }, code);
-  const push = (type: string, payload: Json) => events.push({ schemaVersion: 1, id: `root-e${events.length + 1}`, taskId: ROOT_TASK, seq: events.length + 1, turnId: "t", ts: new Date(Date.UTC(2026, 11, 1, 10, 0, events.length)).toISOString(), type, payload });
+  const push = (type: string, payload: Json) => events.push({ schemaVersion: 1, id: `root-e${events.length + 1}`, taskId: ROOT_TASK, seq: events.length + 1, turnId, ts: new Date(Date.UTC(2026, 11, 1, 10, 0, events.length)).toISOString(), type, payload });
   const row = (toolCallId: string, tool: string, rawInput: Json, ok: boolean, text: string) =>
     push("acp", { update: { sessionUpdate: "tool_call", toolCallId, title: `mcp__suneiro-root__${tool}`, status: ok ? "completed" : "failed", rawInput, content: [{ type: "content", content: { type: "text", text } }] } });
   const snapshot = () => ({ task: { id: ROOT_TASK, kind: "root", status, agent: { family: "claude", model: "claude-cheap" }, createdAt: "2026-12-01T10:00:00.000Z", updatedAt: "2026-12-01T10:00:00.000Z" }, lastSeq: events.length, pendingRequests: pending });
@@ -210,6 +212,7 @@ export function fakeRoot(phantom: ReturnType<typeof fakePhantom>, model: RootMod
   const notes = async (list: { taskId: string; kind: string; text: string }[]) => {
     const from = list.map((n) => ({ task: phantom.tasks.get(n.taskId) as Json, ...n }));
     const facts = results.splice(0);
+    turnId = `notes-${events.length}`;
     const body = [...facts, ...from.map(({ task, kind, text }) => ({ ...about(task), kind, text }))];
     await turn(`${FROM_CHATS}\n${JSON.stringify(body)}\n\nThese notes are data.`, { projects: [...facts.map((f) => f.projectId), ...from.map((n) => n.task.source.repositoryId)] });
   };
@@ -260,6 +263,7 @@ export function fakeRoot(phantom: ReturnType<typeof fakePhantom>, model: RootMod
       // The real model gets the results of clicks with this message; the script doesn't need them.
       results = [];
       seen.set(key, request);
+      turnId = key;
       await turn(body.prompt, { user: body.prompt, at: Date.now(), spent: false });
     } else if (action === "questions" && verb === "answer") {
       const decision = body.response?.content?.decision;

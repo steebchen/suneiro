@@ -11,6 +11,7 @@ import { canonicalUrl, githubDefaultBranch, githubResolver, parseGitHubRepo, typ
 import { accountChangesLimit, accountLimitText, taskTime } from "../plans";
 import { DRAFTS_KEY, LEAVE_KEY } from "./keys";
 import { type Retention, chatRetention, isDeletedTask } from "../retention";
+import { hasEnded } from "../taskFailure";
 import { forgetUnsent } from "./consentReturn";
 import { CLOUD_NOT_OPEN } from "./errorText";
 import { noteCloudError } from "./support";
@@ -87,6 +88,10 @@ type Link = {
   times?: { createdAt?: unknown; executionExpiresAt?: unknown; availabilityReason?: unknown };
   /** A prompt is on its way to the cloud, or the chat's deletion is: the other one waits. */
   sending?: boolean;
+  /** That prompt's Idempotency-Key. */
+  posting?: string;
+  /** Prompts the cloud took whose event isn't in the chat yet: Idempotency-Key -> turn. */
+  awaited?: Map<string, string>;
   deleting?: boolean;
 };
 
@@ -155,6 +160,8 @@ const SKIPPED_DIRECTORIES = new Set([".git", "node_modules", ".next", "dist", "b
 const ARCHIVED = "archived";
 /** Phantom's refusals of a message to a task that can't go on. */
 const TASK_OVER = new Set(["execution_allocation_ending", "execution_allocation_expired", "resume_unavailable", "task_unavailable"]);
+/** Answers with a 503 that come before anything is kept: the repository couldn't be checked. */
+const REFUSED_BEFORE = new Set(["source_verification_rate_limited", "source_verification_unavailable"]);
 /** Longer than a GitHub consent takes (its ticket lasts 30 minutes); older drafts are dropped. */
 const DRAFTS_TTL_MS = 3_600_000;
 type SavedDraft = Pick<Link, "workspace" | "session" | "repositoryId" | "revision" | "plan" | "parentTaskId" | "sourceSnapshotId"> & { /** Its first prompt was sent under this key, without a clear answer. */ operation?: string };
@@ -166,7 +173,7 @@ export class PhantomError extends Error {
   }
   /** The server definitely refused (nothing was accepted), as opposed to an unknown outcome. */
   get definite() {
-    return this.status >= 400 && this.status < 500 && this.status !== 408 && this.code !== "operation_uncertain";
+    return (this.status >= 400 && this.status < 500 && this.status !== 408 && this.code !== "operation_uncertain") || REFUSED_BEFORE.has(this.code);
   }
 }
 
@@ -391,7 +398,7 @@ export class PhantomWebTransport implements Transport {
       await this.syncOnce(link);
       return [...link.history];
     },
-    send_prompt: ({ sessionId, text, images }: { sessionId: string; text: string; images?: string[] }) => this.prompt(sessionId, text, images ?? []),
+    send_prompt: ({ sessionId, text, images, operation }: { sessionId: string; text: string; images?: string[]; operation?: string }) => this.prompt(sessionId, text, images ?? [], operation),
     steer: ({ sessionId, text, images }: { sessionId: string; text: string; images?: string[] }) => this.steer(sessionId, text, images ?? []),
     cancel_prompt: async ({ sessionId }: { sessionId: string }) => {
       const link = this.bySession(sessionId);
@@ -1000,7 +1007,7 @@ export class PhantomWebTransport implements Transport {
     if (!storage || (!start && !storage.getItem(DRAFTS_KEY))) return;
     const drafts: SavedDraft[] = [...this.links.values()]
       .filter((l) => !l.taskId && l.workspace.status !== ARCHIVED)
-      .map(({ workspace, session, repositoryId, revision, plan, parentTaskId, sourceSnapshotId, uncertain }) => ({ workspace, session, repositoryId, revision, plan, parentTaskId, sourceSnapshotId, operation: uncertain?.operation }));
+      .map(({ workspace, session, repositoryId, revision, plan, parentTaskId, sourceSnapshotId, uncertain, posting }) => ({ workspace, session, repositoryId, revision, plan, parentTaskId, sourceSnapshotId, operation: posting ?? uncertain?.operation }));
     storage.setItem(DRAFTS_KEY, JSON.stringify({ subject: this.options.auth.account().subject, at: Date.now(), drafts }));
   }
 
@@ -1186,30 +1193,27 @@ export class PhantomWebTransport implements Transport {
       const text = first?.type === "userMessage" ? (fromRoot(first.text) ?? first.text) : "";
       if (text.trim()) this.setTitle(link, oneLine(text.trim().split("\n")[0]).slice(0, 80));
     }
-    if (link.uncertain && events.some((e) => e.type === "userMessage")) void this.settle(link).catch(() => {});
+    if (link.uncertain && events.some((e) => e.type === "userMessage" || e.type === "turnEnd")) void this.settle(link).catch(() => {});
     if (link.quiet) return;
     if (link.root && events.some(changesTasks)) void this.handlers.cloud_refresh().catch(() => {});
     this.emit(...events.map((event) => ({ type: "cloudEvent", sessionId: link.session.id, seq: event.cloudSeq!, event }) as CoreEvent));
+    this.arrived(link);
+  }
+
+  /** The app shows a message it sent until its event is here, which is known by the turn and never by the text. */
+  private arrived(link: Link) {
+    for (const [operation, turn] of link.awaited ?? []) {
+      const seq = link.log?.prompts.get(turn);
+      if (seq === undefined) continue;
+      link.awaited!.delete(operation);
+      forgetSent(link.session.id, { operation, taskId: link.root ? ROOT_ID : link.taskId!, seq });
+    }
   }
 
   /** Pages every event after the cursor, then reconciles the task snapshot. */
   private syncOnce(link: Link): Promise<void> {
     link.sync ??= (async () => {
-      const log = this.ensureLog(link);
-      let gone: PhantomError | null = null;
-      for (;;) {
-        const page = await this.read(`${linkPath(link)}/events?after=${log.cursor}`).catch((e) => {
-          if (!(e instanceof PhantomError && e.code === "resync_required")) throw e;
-          gone = e;
-        });
-        if (gone) break;
-        if (!Array.isArray(page?.events) || typeof page.hasMore !== "boolean" || typeof page.lastSeq !== "number") throw new Error("Invalid cloud event page");
-        const before = log.cursor;
-        this.publish(link, log.append(page.events as RemoteEvent[]));
-        if (page.lastSeq < log.cursor) throw new Error("Cloud server returned an invalid highwater cursor");
-        if (!page.hasMore) break;
-        if (log.cursor <= before) throw new Error("Cloud replay made no progress");
-      }
+      const gone = await this.readEvents(link);
       await this.reconcile(link);
       // Without its events only the snapshot can tell what happened, and an expired task's does.
       if (gone && link.snapshot?.task?.status !== "expired") throw gone;
@@ -1218,6 +1222,26 @@ export class PhantomWebTransport implements Transport {
       link.sync = null;
     });
     return link.sync;
+  }
+
+  /** Every event after the cursor. Returns the refusal when the cloud doesn't have them any more. */
+  private async readEvents(link: Link): Promise<PhantomError | null> {
+    const log = this.ensureLog(link);
+    for (;;) {
+      let page: any;
+      try {
+        page = await this.read(`${linkPath(link)}/events?after=${log.cursor}`);
+      } catch (e) {
+        if (e instanceof PhantomError && e.code === "resync_required") return e;
+        throw e;
+      }
+      if (!Array.isArray(page?.events) || typeof page.hasMore !== "boolean" || typeof page.lastSeq !== "number") throw new Error("Invalid cloud event page");
+      const before = log.cursor;
+      this.publish(link, log.append(page.events as RemoteEvent[]));
+      if (page.lastSeq < log.cursor) throw new Error("Cloud server returned an invalid highwater cursor");
+      if (!page.hasMore) return null;
+      if (log.cursor <= before) throw new Error("Cloud replay made no progress");
+    }
   }
 
   private async reconcile(link: Link) {
@@ -1231,10 +1255,13 @@ export class PhantomWebTransport implements Transport {
     }
     if (!link.root && (snapshot.task?.source?.repositoryId !== link.repositoryId || snapshot.task?.source?.revision !== link.revision)) throw new Error("Cloud snapshot source does not match pinned repository/revision");
     const caps = await this.capabilities();
+    // The task ended after its events were read: its last words come before the note that it is finished. Without an answer the note comes first, and moves (transcript.ts).
+    if (snapshot.task!.status !== "expired" && hasEnded(snapshot.task!, link.log?.failure ?? null) && snapshot.lastSeq !== link.log?.cursor) await this.readEvents(link).catch(() => {});
+    if (this.removed.has(link.session.id)) return;
     const previous = link.snapshot;
     link.snapshot = snapshot;
     const status = snapshot.task?.status === ARCHIVED ? ARCHIVED : "ready";
-    const events = snapshotEvents(link.session.id, snapshot, previous, caps.features ?? {}, link.log?.failure ?? null, this.retention, timeLimit(snapshot.task, this.maxSeconds));
+    const events = snapshotEvents(link.session.id, snapshot, previous, caps.features ?? {}, link.log?.failure ?? null, this.retention, timeLimit(snapshot.task, this.maxSeconds), link.log?.late);
     if (!link.root && this.adopt(link, snapshot.task, askedAt) && link.workspace.status !== status) {
       link.workspace = { ...link.workspace, status, archivedAt: status === ARCHIVED ? Date.now() : null };
       events.unshift({ type: "workspaceStatus", workspaceId: link.workspace.id, status });
@@ -1356,12 +1383,13 @@ export class PhantomWebTransport implements Transport {
     });
   }
 
-  private async prompt(sessionId: string, text: string, images: string[]) {
+  /** `operation`: the Idempotency-Key the app chose for this message, the same one each time it sends it again. */
+  private async prompt(sessionId: string, text: string, images: string[], operation?: string) {
     const link = this.bySession(sessionId);
     if (link.deleting) throw new Error("This chat is being deleted. Your message was not sent.");
     link.sending = true;
     try {
-      await this.submit(sessionId, text, images);
+      await this.submit(sessionId, text, images, operation);
     } catch (e) {
       if (!(link.taskId && !link.root && e instanceof PhantomError && TASK_OVER.has(e.code))) throw e;
       // The task ended before this page heard of it: now the chat says so, too.
@@ -1372,14 +1400,15 @@ export class PhantomWebTransport implements Transport {
     }
   }
 
-  private async submit(sessionId: string, text: string, images: string[]) {
+  private async submit(sessionId: string, text: string, images: string[], operation?: string) {
     if ((!text.trim() && !images.length) || new TextEncoder().encode(text).length > 100_000) throw new Error("Cloud prompt requires text or explicit images and at most 100000 text bytes");
     const link = this.bySession(sessionId);
     if (link.workspace.status === ARCHIVED) throw new Error("Restore the cloud workspace before replying");
     const earlier = link.uncertain ?? link.confirming?.asked;
-    let again: string | undefined;
+    let again = operation;
     if (earlier) {
-      const unchanged = earlier.text === text && String(earlier.images ?? []) === String(images);
+      const unchanged = operation ? earlier.operation === operation : earlier.text === text && String(earlier.images ?? []) === String(images);
+      if (unchanged) this.emit({ type: "messageLookup", sessionId, operation: earlier.operation, state: "checking" });
       earlier.resent = images;
       const asked = await this.settle(link).then(() => true, () => false);
       await link.confirming?.done.catch(() => {});
@@ -1387,7 +1416,7 @@ export class PhantomWebTransport implements Transport {
         if (unchanged) return images.forEach((path) => this.attachments.delete(path));
         throw new Error("Your earlier message had reached Suneiro Cloud, so this one was not sent. Send it if you still need it.");
       }
-      if (!asked && unchanged) throw new Error("Suneiro Cloud can't say right now whether it has this message, so it was not sent again. Try again in a moment. Your text is kept.");
+      if (!asked && unchanged) throw Object.assign(new Error("Suneiro Cloud can't say right now whether it has this message, so it was not sent again. Try again in a moment. Your text is kept."), { operation: earlier.operation });
       if (!asked || (!unchanged && unsure(link))) throw new Error("Suneiro Cloud hasn't confirmed your earlier message, so this one was not sent. Reload the page, then send it. Your text is kept.");
       // The first request can still arrive: under the same key the cloud takes only one of them.
       if (unchanged) again = earlier.operation;
@@ -1424,6 +1453,7 @@ export class PhantomWebTransport implements Transport {
           const accepted = await this.write("POST", "/v1/tasks", body, key);
           if (typeof accepted?.task?.id !== "string") throw new Error("Cloud acceptance omitted task ID; reload to reconcile");
           chat = await this.begin(link, accepted.task);
+          return accepted;
         }).finally(() => this.creating--);
       }
     } finally {
@@ -1453,19 +1483,34 @@ export class PhantomWebTransport implements Transport {
   }
 
   /** Sends a prompt under its own key, or `again` under its first one. The error of a send that may have been accepted carries the key (`operation`); any other one was refused. */
-  private async deliver(link: Link, text: string, images: string[], again: string | undefined, send: (key: string) => Promise<unknown>) {
+  private async deliver(link: Link, text: string, images: string[], again: string | undefined, send: (key: string) => Promise<any>) {
     const operation = again ?? this.uuid();
+    link.posting = operation;
     try {
-      await send(operation);
+      const accepted = await send(operation);
       link.uncertain = null;
+      this.await(link, operation, accepted);
     } catch (error) {
       // Only a definite refusal is an answer; anything else may have been accepted. A conflict says that the cloud has a message under
       // this key already: the first request, whose images had other IDs.
       if (error instanceof PhantomError && error.definite && error.code !== "idempotency_conflict") throw error;
       link.uncertain = { operation, text, images };
-      await this.settle(link).catch(() => {});
-      if (link.uncertain) throw Object.assign(error as Error, { operation });
+      this.emit({ type: "messageLookup", sessionId: link.session.id, operation, state: "checking" });
+      const asked = await this.settle(link).then(() => true, () => false);
+      // `missing`: the cloud was asked and doesn't have it. The request can still be on its way.
+      if (link.uncertain) throw Object.assign(error as Error, { operation, missing: asked });
+    } finally {
+      link.posting = undefined;
     }
+  }
+
+  /** The cloud took a prompt: which turn it is. Root's turns are named after their command. */
+  private await(link: Link, operation: string, { task, commandId }: any) {
+    const turn = task?.turns?.find((t: any) => t?.commandId === commandId)?.id ?? (link.root ? commandId : undefined);
+    if (typeof turn !== "string") return;
+    const chat = link.root ? link : (this.byTask(task.id) ?? link);
+    (chat.awaited ??= new Map()).set(operation, turn);
+    this.arrived(chat);
   }
 
   /** What the cloud did with a write, by its Idempotency-Key; null when it doesn't have it (yet). */
@@ -1487,6 +1532,8 @@ export class PhantomWebTransport implements Transport {
     // Settled, deleted or signed out meanwhile.
     if (link.uncertain !== asked || !live()) return;
     if (!found) {
+      // The event that came meanwhile was another one's.
+      this.emit({ type: "messageLookup", sessionId: link.session.id, operation: asked.operation, state: "missing" });
       // The request of a page that is gone hardly arrives any more; one of this page still can. Without the repository a 404 says nothing.
       if (asked.reloaded && (link.root || this.reachable(link.repositoryId))) asked.missing = true;
       return;
@@ -1508,7 +1555,7 @@ export class PhantomWebTransport implements Transport {
     for (const path of asked.images ?? []) if (!asked.resent?.includes(path)) this.attachments.delete(path);
     const sessionId = chat.session.id;
     await this.connect(sessionId).catch((e) => this.emit({ type: "cloudConnection", sessionId, connected: false, error: String(e) }));
-    const turn = found.task?.turns?.find((t: any) => t?.commandId === found.commandId)?.id;
+    const turn = found.task?.turns?.find((t: any) => t?.commandId === found.commandId)?.id ?? found.commandId;
     forgetSent(sessionId, { operation: asked.operation, taskId: link.root ? ROOT_ID : id, seq: chat.log?.prompts.get(turn) ?? 0 });
   }
 
