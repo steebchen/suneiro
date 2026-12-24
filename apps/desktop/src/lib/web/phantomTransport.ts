@@ -98,8 +98,12 @@ type Link = {
   deleting?: boolean;
 };
 
-/** A prompt sent without a clear answer, by its Idempotency-Key. `reloaded`: by the page before this one; `missing`: the cloud then didn't have it. */
-type Unanswered = { operation: string; text?: string; images?: string[]; reloaded?: boolean; missing?: boolean; /** Images of the message the user sends now, perhaps the same one, edited: they stay in this tab. */ resent?: string[] };
+/**
+ * A prompt sent without a clear answer, by its Idempotency-Key. `at`: until when its request was open. `reloaded`: by the page before this
+ * one; `missing`: the cloud then didn't have it, and it can't arrive any more.
+ */
+type Unanswered = { operation: string; at?: number; text?: string; images?: string[]; reloaded?: boolean; missing?: boolean; /** Images of the message the user sends now, perhaps the same one, edited: they stay in this tab. */ resent?: string[] };
+const taskBranch = (taskId: string) => `phantom/${taskId.slice(0, 8)}`;
 /** Until this is settled, the chat takes nothing new. */
 const unsure = (link: Link) => !!link.uncertain && !link.uncertain.missing;
 
@@ -947,7 +951,7 @@ export class PhantomWebTransport implements Transport {
       id: task.id,
       repoId: repo.id,
       name: `Cloud · ${task.id.slice(0, 8)}`,
-      branch: `phantom/${task.id.slice(0, 8)}`,
+      branch: taskBranch(task.id),
       baseBranch: repo.defaultBranch,
       path: `phantom://${task.id}`,
       status: archived ? ARCHIVED : "ready",
@@ -1520,6 +1524,9 @@ export class PhantomWebTransport implements Transport {
 
   /** Sends a prompt under its own key, or `again` under its first one. The error of a send that may have been accepted carries the key (`operation`); any other one was refused. */
   private async deliver(link: Link, text: string, images: string[], again: string | undefined, send: (key: string) => Promise<any>) {
+    // It works on its own branch from now on; the draft showed where it starts.
+    link.workspace = { ...link.workspace, branch: taskBranch(task.id) };
+    this.emit({ type: "workspaceBranch", workspaceId: link.workspace.id, branch: link.workspace.branch });
     const operation = again ?? this.uuid();
     link.posting = operation;
     try {
