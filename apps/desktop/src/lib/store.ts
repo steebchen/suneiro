@@ -24,7 +24,7 @@ let cloudCatalogGeneration = 0;
 let cloudFailures = 0;
 let cloudRetry: ReturnType<typeof setTimeout> | undefined;
 
-function isCloudSession(sessionId: string) {
+export function isCloudSession(sessionId: string) {
   const s = useStore.getState();
   return isCloudWorkspace(s.workspaces.find((w) => s.sessions[w.id]?.some((session) => session.id === sessionId)));
 }

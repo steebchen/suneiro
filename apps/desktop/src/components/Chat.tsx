@@ -2,7 +2,7 @@ import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useStat
 import { useVirtualizer } from "@tanstack/react-virtual";
 import clsx from "clsx";
 import { ArrowDown, ArrowUp, Brain, Check, ChevronDown, ChevronRight, ChevronUp, ChevronsRight, Circle, CircleCheck, CircleDot, Clock, Copy, CornerDownLeft, History, Image as ImageIcon, ListChecks, Paperclip, RotateCw, Search, Pencil, ShieldQuestion, Square, X, Zap } from "lucide-react";
-import { actions, formatCost, formatTokens, totals, readOnlyReason, useStore, type PendingQuestion, type Permission, type Queued, type SlashCommand, toast } from "../lib/store";
+import { actions, formatCost, formatTokens, isCloudSession, totals, readOnlyReason, useStore, type PendingQuestion, type Permission, type Queued, type SlashCommand, toast } from "../lib/store";
 import { ImageThumb } from "./ImageThumb";
 import { useShallow } from "zustand/react/shallow";
 import { QuestionCard } from "./QuestionCard";
@@ -21,6 +21,8 @@ import { CloudRecoveryNotice } from "./CloudRecoveryNotice";
 import { recoveryBlocksSend } from "../lib/cloudRecovery";
 import { AgentError } from "./AgentError";
 import { HistoryNotice, ReadOnlyNotice, SentDraftNote } from "./CloudChatNotices";
+import { CommandPermission } from "./CommandPermission";
+import { commandPermission } from "../lib/permission";
 import { CloudTaskFailure } from "./CloudTaskFailure";
 import { CloudAccessPendingNotice, PlanLimitNotice, PlanRequiredNotice } from "./Paywall";
 import { PlanGate } from "./WebBilling";
@@ -553,6 +555,22 @@ function planText(toolCall: any): string | null {
 }
 
 function PermissionPrompt({ sessionId, permission }: { sessionId: string; permission: Permission }) {
+  const cloud = useStore(() => isCloudSession(sessionId));
+  const command = useMemo(() => (cloud ? commandPermission(permission.toolCall) : null), [cloud, permission.toolCall]);
+  const answers = permission.options.map((o) => (
+    <button
+      key={o.optionId}
+      type="button"
+      onClick={() => actions.respondPermission(sessionId, permission.requestId, o.optionId)}
+      className={clsx(
+        "rounded-md px-2.5 py-1 text-xs font-medium",
+        o.kind.startsWith("allow") ? "bg-accent text-accent-fg" : "border border-border hover:bg-hover",
+      )}
+    >
+      {o.name}
+    </button>
+  ));
+  if (command) return <CommandPermission request={command}>{answers}</CommandPermission>;
   const title = permission.toolCall?.title ?? "The agent wants to run a tool";
   const plan = planText(permission.toolCall);
   return (
@@ -566,20 +584,7 @@ function PermissionPrompt({ sessionId, permission }: { sessionId: string; permis
           <Markdown text={plan} />
         </div>
       )}
-      <div className="flex flex-wrap gap-1.5">
-        {permission.options.map((o) => (
-          <button
-            key={o.optionId}
-            onClick={() => actions.respondPermission(sessionId, permission.requestId, o.optionId)}
-            className={clsx(
-              "rounded-md px-2.5 py-1 text-xs font-medium",
-              o.kind.startsWith("allow") ? "bg-accent text-accent-fg" : "border border-border hover:bg-hover",
-            )}
-          >
-            {o.name}
-          </button>
-        ))}
-      </div>
+      <div className="flex flex-wrap gap-1.5">{answers}</div>
     </div>
   );
 }
