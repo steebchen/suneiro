@@ -472,7 +472,7 @@ test("a task that reached its time limit says so, with the limit only as the clo
 
 // ---- 6. The first minute ----
 
-const STARTING = "Starting the cloud workspace. This usually takes about a minute.";
+const STARTING = "Starting the cloud workspace… This usually takes about a minute.";
 
 test("the first message is there at once, and the wait for the workspace is explained until the agent shows up", () =>
   run({ launch: () => "keeps-running" }, async (p) => {

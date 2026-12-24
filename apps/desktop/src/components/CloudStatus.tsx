@@ -58,7 +58,7 @@ export function SendProblem({ sessionId, message, readOnly }: { sessionId: strin
         <span className="font-medium text-del-fg">{state === "refused" ? "Not sent." : "Not confirmed."}</span> {reason}
         {images}
       </p>
-      <div hidden={readOnly} className={clsx("flex-wrap justify-end gap-2", !readOnly && "flex")}>
+      {!readOnly && <div className="flex flex-wrap justify-end gap-2">
         {action === "plans" && planNeeded && billing && (
           <button type="button" onClick={() => actions.openBilling()} className={button}>
             <CreditCard size={12} /> See plans
@@ -82,7 +82,7 @@ export function SendProblem({ sessionId, message, readOnly }: { sessionId: strin
         <button type="button" onClick={() => actions.editFailed(sessionId)} title="Moves the message back to the text box" className={button}>
           <Pencil size={12} /> Edit
         </button>
-      </div>
+      </div>}
     </div>
   );
 }

@@ -555,7 +555,9 @@ test("Root: a message without a clear answer, also after a reload", async () => 
     await load(p);
     await until("asked", () => !/Secret/.test(app.stored()));
     await settle(20);
-    assert.ok(!s().drafts.root && !s().views.root.outgoing);
+    await act(async () => actions.openRoot());
+    await until("in the chat", () => !s().views.root.outgoing && s().views.root.transcript.items.some((it) => it.kind === "user" && it.text === SENT));
+    assert.ok(!s().drafts.root);
     assert.equal(root.events.filter((e) => e.type === "user_message" && e.payload.text === SENT).length, 1);
   } finally {
     consent.stop();

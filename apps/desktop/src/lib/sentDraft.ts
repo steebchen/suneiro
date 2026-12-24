@@ -66,6 +66,8 @@ export type Outgoing = {
   lost?: number;
   /** The message already sent that it came from. */
   sent?: SentDraft;
+  /** It is an edited version of this one, of which nobody can say yet whether the cloud has it. */
+  edits?: PendingSend;
 };
 export type StoredMessage = Pick<Outgoing, "text" | "operation" | "seen" | "reason" | "action"> & { refused: boolean; /** how many: they were only in the page */ images: number };
 

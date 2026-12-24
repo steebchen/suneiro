@@ -1508,7 +1508,7 @@ export const actions = {
       const from = get().sentDrafts[sessionId]?.state === "sending" ? get().sentDrafts[sessionId] : undefined;
       if (from) markSent(sessionId, undefined);
       const same = from?.pending?.text === text && String(from.pending.images ?? []) === String(images);
-      return post(sessionId, { text, images, operation: same ? from!.pending!.operation : undefined, sent: from && inComposer(from) === "draft" ? from : undefined });
+      return post(sessionId, { text, images, operation: same ? from!.pending!.operation : undefined, sent: from && inComposer(from) === "draft" ? from : undefined, edits: same ? undefined : from?.pending });
     }
     const recoveryHeld = before?.cloudRecoveryHold === true;
     try {
@@ -1549,9 +1549,9 @@ export const actions = {
     const draft = get().drafts[sessionId] ?? "";
     set({ drafts: { ...get().drafts, [sessionId]: draft.trim() ? `${out.text}\n\n${draft}` : out.text } });
     // Refused, it is an ordinary draft. Without a clear answer the cloud may have it.
-    const pending = out.state === "unsure" ? { pending: { operation: out.operation, text: out.text, images: out.images } } : { pending: undefined };
-    if (out.sent) markSent(sessionId, { ...out.sent, ...pending, state: "draft" });
-    else if (out.state === "unsure") markSent(sessionId, { taskId: "", seq: 0, text: out.text, state: "unconfirmed", ...pending });
+    const pending = out.state === "unsure" ? { operation: out.operation, text: out.text, images: out.images } : out.edits;
+    if (out.sent) markSent(sessionId, { ...out.sent, pending, state: "draft" });
+    else if (pending) markSent(sessionId, { taskId: "", seq: 0, text: pending.text ?? "", state: "unconfirmed", pending });
     if (out.images.length) actions.setAttachments(sessionId, [...new Set([...out.images, ...(get().attachments[sessionId] ?? [])])]);
   },
 
@@ -1749,11 +1749,11 @@ function showOutgoing(sessionId: string, outgoing: Outgoing | null) {
 }
 
 /** Shows the message at once, sends it, and says at the message what came of it. */
-async function post(sessionId: string, { text, images, sent, lost, operation = crypto.randomUUID() }: Queued & Partial<Outgoing>, seen = cloudHighwater.get(sessionId) ?? 0) {
+async function post(sessionId: string, { text, images, sent, edits, lost, operation = crypto.randomUUID() }: Queued & Partial<Outgoing>, seen = cloudHighwater.get(sessionId) ?? 0) {
   const then = erased;
   const view = get().views[sessionId];
   if (!view) return;
-  const mine: Outgoing = { text, images, operation, sent, lost, seen, state: "sending" };
+  const mine: Outgoing = { text, images, operation, sent, edits, lost, seen, state: "sending" };
   showOutgoing(sessionId, mine);
   // The user may have left the chat, signed out or gone on, and the message can have moved to the task's own chat.
   const now = () => (erased === then ? get().views[chatNow(sessionId)]?.outgoing : undefined);
@@ -1802,6 +1802,8 @@ onSent((sessionId, confirmed) => {
   if (!confirmed) return;
   const { operation, taskId, seq } = confirmed;
   const out = get().views[sessionId]?.outgoing;
+  // The message that this one is an edited version of: from now on it is stored like that.
+  if (out?.edits?.operation === operation) showOutgoing(sessionId, { ...out, edits: undefined, sent: { taskId, seq, text: out.edits.text ?? "", state: "draft" } });
   if (out?.operation === operation) {
     const next: Outgoing = { ...out, state: "accepted", ...(seq ? { seq } : {}) };
     showOutgoing(sessionId, arrived({ ...get().views[sessionId], outgoing: next }) ? null : next);
