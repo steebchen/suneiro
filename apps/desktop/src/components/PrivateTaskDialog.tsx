@@ -30,7 +30,8 @@ export function PrivateTaskDialog({ repoId, onClose }: { repoId: string; onClose
   const [branch, setBranch] = useState<{ name: string; sha: string } | null>(null);
   const [pr, setPr] = useState<{ number: number; sha: string } | null>(null);
   const [revision, setRevision] = useState("");
-  const [base, setBase] = useState(repo?.defaultBranch ?? "main");
+  const [typedBase, setBase] = useState<string | null>(null);
+  const base = typedBase ?? (branches?.defaultBranch || repo?.defaultBranch || "");
   const [busy, setBusy] = useState(false);
   const closed = useStore((s) => s.cloudTasksClosed);
   const load = async (kind: "branches" | "pulls", pages?: number) => {

@@ -101,6 +101,11 @@ export interface PlanUsage {
   periodEnd: string;
   limits: { dailyTurns: number | null; monthlySandboxMinutes: number | null };
 }
+/** What Suneiro Cloud enforces for this account's tasks; a number it doesn't report for certain is left out. */
+export interface TaskLimits {
+  atOnce?: number;
+  secondsPerTask?: number;
+}
 export type CurrentPlan =
   | {
       status: PlanStatus;
@@ -111,6 +116,7 @@ export type CurrentPlan =
       /** Whether the plan ends instead of renewing; left out while the server doesn't say. */
       cancelAtPeriodEnd?: boolean;
       usage?: PlanUsage;
+      tasks?: TaskLimits;
     }
   | { status: "unknown"; plansUrl: string };
 
@@ -147,6 +153,12 @@ export function isAccountLimit(error: unknown): boolean {
   return /\(Phantom (daily_limit|concurrency_limit), /.test(String(error ?? ""));
 }
 
+/** The web app's words for that refusal, the same as the core's (`account_changes_message`): only whole seconds up to a day are used. */
+function accountChangesText({ retryAfterSeconds: seconds }: Record<string, unknown>): string {
+  const minutes = count(seconds) && seconds <= 86_400 ? Math.max(1, Math.ceil(seconds / 60)) : null;
+  return `You've added repositories or changed connections too often. Try again ${minutes === null ? "later" : minutes === 1 ? "in 1 minute" : `in ${minutes} minutes`}`;
+}
+
 /**
  * What the user reads when they added repositories or changed connections too often (429
  * `account_changes_rate_limited`); null for every other error. Only the app's own sentence is
@@ -164,10 +176,11 @@ export function planLimitReason(error: unknown): string {
 }
 
 /**
- * The web app's words for Phantom's account limits, the same as the core's (`turn_limit_message` and
- * `concurrency_message` in crates/core/src/cloud/http.rs). Null for other refusals.
+ * The web app's words for Phantom's account limits, the same as the core's (`turn_limit_message`,
+ * `concurrency_message` and `account_changes_message` in crates/core/src/cloud/http.rs). Null for other refusals.
  */
 export function accountLimitText(code: string, details: Record<string, unknown>): string | null {
+  if (code === "account_changes_rate_limited") return accountChangesText(details);
   const allowed = Number.isSafeInteger(details.allowed) && (details.allowed as number) > 1 ? (details.allowed as number) : null;
   if (code === "daily_limit" || (code === "plan_limit_reached" && details.limit === "dailyTurns"))
     return `You've used all ${allowed ?? "your"} cloud turns of the last 24 hours. Each turn comes back 24 hours after you used it. No plan has more turns`;
@@ -211,6 +224,7 @@ export function planFromCapabilities(value: unknown): CurrentPlan | null {
   if (p.status === "unknown") return { status: "unknown", plansUrl };
   if (!STATUSES.includes(p.status as PlanStatus)) return null;
   const usage = usageFrom(p.usage);
+  const tasks = taskLimits((value as { limits?: unknown }).limits, p.maxConcurrentTasks);
   return {
     status: p.status as PlanStatus,
     planId: typeof p.planId === "string" ? p.planId : null,
@@ -219,6 +233,7 @@ export function planFromCapabilities(value: unknown): CurrentPlan | null {
     plansUrl,
     ...(typeof p.cancelAtPeriodEnd === "boolean" ? { cancelAtPeriodEnd: p.cancelAtPeriodEnd } : {}),
     ...(usage ? { usage } : {}),
+    ...(tasks ? { tasks } : {}),
   };
 }
 
@@ -238,6 +253,31 @@ function usageFrom(value: unknown): PlanUsage | undefined {
     limits: { dailyTurns: limit(limits.dailyTurns), monthlySandboxMinutes: limit(limits.monthlySandboxMinutes) },
   };
 }
+
+/**
+ * From capabilities `limits`, never from the plan. The time per task is what a new
+ * task gets. Tasks at once is the deployment's cap, and the plan can bind before it, so it is certain only while the
+ * plan allows as many (or, with null, any number).
+ */
+function taskLimits(value: unknown, planCap: unknown): TaskLimits | undefined {
+  const limits = (value && typeof value === "object" ? value : {}) as Record<string, unknown>;
+  const { maxActiveTasks: cap, maxExecutionSeconds: seconds } = limits;
+  const tasks: TaskLimits = {
+    ...(count(cap) && cap > 0 && (planCap === null || (count(planCap) && planCap >= cap)) ? { atOnce: cap } : {}),
+    ...(count(seconds) && seconds > 0 ? { secondsPerTask: seconds } : {}),
+  };
+  return Object.keys(tasks).length ? tasks : undefined;
+}
+
+/** "20 minutes", or seconds when it isn't whole minutes. */
+export function taskTime(seconds: number): string {
+  const [n, unit] = seconds % 60 ? [seconds, "second"] : [seconds / 60, "minute"];
+  return `${n.toLocaleString("en-US")} ${unit}${n === 1 ? "" : "s"}`;
+}
+
+/** "4 tasks at once · 20 minutes per task", as far as it is known. */
+export const taskLimitsLabel = ({ atOnce, secondsPerTask }: TaskLimits): string =>
+  [atOnce !== undefined && `${atOnce} ${atOnce === 1 ? "task" : "tasks"} at once`, secondsPerTask !== undefined && `${taskTime(secondsPerTask)} per task`].filter(Boolean).join(" · ");
 
 /** "12 / 100 turns today · 340 / 2,400 sandbox min", only for enforced limits. */
 export function usageLabel(usage: PlanUsage): string {

@@ -8,6 +8,7 @@ import { applyEvents, emptyTranscript } from "../lib/transcript.ts";
 const fixture = JSON.parse(readFileSync(new URL("./fixtures/phantom-task-events.json", import.meta.url), "utf8"));
 const events = fixture.pages.flatMap((p) => p.events);
 const session = "chat";
+const FINISHED = "This task is finished, and its cloud workspace has ended. To go on, start a new task.";
 const EXPIRED = "Cloud execution allocation has expired. Saved history and recorded artifacts remain available; no prompt was replayed.";
 
 function replay() {
@@ -51,14 +52,39 @@ test("every Phantom event type maps to the core event the desktop emits", () => 
   assert.deepEqual(bySeq[15], {
     type: "sessionState",
     sessionId: session,
-    state: "error",
-    error: EXPIRED,
-    // The web adds why, which task and what to do next (the desktop shows only the text).
-    failure: { taskId: fixture.taskId, code: "execution_allocation_expired", at: Date.parse(events[14].ts), message: EXPIRED, next: "new-task" },
+    // The turn had ended before, so the web shows no error (the desktop does); it adds why, which task and what to do next.
+    state: "idle",
+    error: null,
+    ended: true,
+    failure: { taskId: fixture.taskId, code: "execution_allocation_expired", at: Date.parse(events[14].ts), message: FINISHED, next: "new-task", finished: true },
     cloudSeq: 15,
   });
   // resume_unavailable takes the allocation message from the projected task.
-  assert.equal(bySeq[16].error, bySeq[15].error);
+  assert.deepEqual([bySeq[16].state, bySeq[16].error, bySeq[16].failure], ["idle", null, bySeq[15].failure]);
+});
+
+test("only a turn that ended well makes the end of the workspace a calm one", () => {
+  const at = (seq, type, payload, turnId = "t1") => ({ ...events[0], id: `x${seq}`, seq, type, payload, turnId });
+  const ended = (before, error = { code: "resume_unavailable", message: "Execution allocation expired" }) => {
+    const log = new EventLog(fixture.taskId, session);
+    const out = log.append([at(1, "user_message", { text: "Go" }), ...before.map(([type, payload], i) => at(i + 2, type, payload)), at(before.length + 2, "error", error, null)]).at(-1);
+    const snapshot = (outcome) => snapshotEvents(session, { task: { status: "interrupted", availabilityReason: "execution_allocation_expired", turns: [{ outcome }] } }, null, {}, log.failure)[0];
+    return { out, snapshot };
+  };
+  const done = ended([["turn_completed", { stopReason: "end_turn" }]]);
+  assert.deepEqual([done.out.state, done.out.error, done.out.failure.message], ["idle", null, FINISHED]);
+  assert.deepEqual(["completed", "cancelled", undefined].map((outcome) => done.snapshot(outcome).state), ["idle", "idle", "idle"]);
+  assert.equal(done.snapshot("interrupted").state, "error", "the task's own word about its last turn counts");
+  assert.equal(ended([["cancelled", {}]]).out.state, "idle");
+  assert.equal(ended([]).out.state, "error", "the turn was still open");
+  assert.equal(ended([["turn_failed", { message: "overloaded" }]]).out.state, "error");
+  // Another message after the finished turn: that one was cut off.
+  const cut = ended([["turn_completed", { stopReason: "end_turn" }], ["user_message", { text: "And docs" }]]);
+  assert.deepEqual([cut.out.state, cut.out.error], ["error", EXPIRED]);
+  // Why the account's own change ended it stays readable.
+  const revoked = new EventLog(fixture.taskId, session).append([at(1, "user_message", { text: "Go" }), at(2, "turn_completed", {}), at(3, "status", { status: "interrupted", reason: "connection_revoked" }, null)]).at(-1);
+  assert.equal(revoked.state, "idle");
+  assert.match(revoked.failure.message, /provider connection this task used was removed/);
 });
 
 test("replay projects status, session capabilities, config, checkpoints and pending requests", () => {
@@ -94,11 +120,53 @@ test("replays are idempotent; gaps, changed events and foreign tasks are refused
   assert.equal(fresh.cursor, 0);
 });
 
+test("an idle or stopped task says by its reason that it takes no more messages", () => {
+  const told = (...events) => {
+    const log = new EventLog(fixture.taskId, session);
+    const base = { schemaVersion: 1, taskId: fixture.taskId, ts: "2026-12-01T11:00:00.000Z" };
+    const out = log.append(events.map(([type, payload, turnId = null], i) => ({ ...base, id: `s${i}`, seq: i + 1, turnId, type, payload })));
+    const snapshot = (task) => snapshotEvents(session, { task: { id: fixture.taskId, ...task } }, null, {}, log.failure)[0];
+    return { out, last: out.at(-1), snapshot };
+  };
+  const done = [["user_message", { text: "Go" }, "t1"], ["turn_completed", { stopReason: "end_turn" }, "t1"]];
+  const brief = ({ state, error, ended, failure }) => [state, error, ended, failure?.code, failure?.message];
+  for (const status of ["idle", "cancelled"])
+    for (const reason of ["execution_allocation_expired", "runner_lease_expired", "runner_stopped", "sandbox_released"]) {
+      const { last, snapshot } = told(...done, ["status", { status, reason }]);
+      assert.deepEqual(brief(last), ["idle", null, true, reason, FINISHED], `${status} ${reason}`);
+      // The task itself, with and without the reason; its own later word doesn't open it again.
+      assert.deepEqual(brief(snapshot({ status, availabilityReason: reason })), ["idle", null, true, reason, FINISHED]);
+      assert.equal(snapshot({ status }).ended, true);
+    }
+  // No reason, or one that isn't an end: the task goes on.
+  for (const payload of [{ status: "idle" }, { status: "cancelled" }, { status: "idle", reason: "something_else" }, { status: "idle", reason: "launch_uncertain" }]) {
+    const { last, snapshot } = told(...done, ["status", payload]);
+    assert.deepEqual(brief(last), ["idle", null, undefined, undefined, undefined], JSON.stringify(payload));
+    assert.deepEqual(brief(snapshot({ status: payload.status })), ["idle", null, false, undefined, undefined]);
+  }
+  // Only the task has it, also with a reason this app doesn't know yet.
+  for (const reason of ["runner_stopped", "something_new"])
+    assert.deepEqual(brief(told(...done).snapshot({ status: "idle", availabilityReason: reason, turns: [{ outcome: "completed" }] })), ["idle", null, true, reason, FINISHED]);
+  // A next message starts over.
+  assert.equal(told(...done, ["status", { status: "idle", reason: "something_else" }], ["user_message", { text: "More" }, "t2"], ["status", { status: "running" }, "t2"]).snapshot({ status: "running", turns: [{ outcome: "completed" }, { outcome: "running" }] }).ended, false);
+  // Being stopped is not an end yet while the turn still runs.
+  assert.deepEqual(brief(told().snapshot({ status: "cancelling", turns: [{ outcome: "running" }] })), ["running", null, false, undefined, undefined]);
+  for (const [outcome, state] of [["completed", "idle"], ["cancelled", "idle"], ["failed", "error"]]) {
+    const { state: shown, ended } = told().snapshot({ status: "cancelling", turns: [{ outcome }] });
+    assert.deepEqual([shown, ended], [state, true], outcome);
+  }
+  // What failed is the turn, not its workspace.
+  const failed = told(["user_message", { text: "Go" }, "t1"], ["turn_failed", { message: "overloaded" }, "t1"], ["status", { status: "failed", reason: "sandbox_released" }]);
+  assert.match(failed.last.error, /The agent stopped with an error: overloaded/);
+  assert.match(failed.snapshot({ status: "failed", availabilityReason: "execution_allocation_expired", turns: [{ outcome: "failed" }] }).error, /overloaded/);
+  assert.equal(told().snapshot({ status: "archived", availabilityReason: "runner_stopped" }).ended, false, "an archived chat has its own notice");
+});
+
 test("snapshot events match emit_snapshot: state, negotiated capabilities, mode and open requests", () => {
   const features = { imageUploads: true, steering: true };
   const out = snapshotEvents(session, fixture.snapshot, { pendingRequests: [{ id: "q-old", kind: "question" }] }, features);
   const { failure, ...state } = out[0];
-  assert.deepEqual(state, { type: "sessionState", sessionId: session, state: "error", error: EXPIRED });
+  assert.deepEqual(state, { type: "sessionState", sessionId: session, state: "error", error: EXPIRED, ended: true });
   assert.deepEqual([failure.taskId, failure.code, failure.next], [fixture.taskId, "execution_allocation_expired", "new-task"]);
   assert.deepEqual(out[1].capabilities, { images: true, steering: true, resume: false, load: false });
   assert.ok(out.some((e) => e.type === "sessionConfig"));
