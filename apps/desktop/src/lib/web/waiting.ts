@@ -44,10 +44,10 @@ export function openQuestion({ workspaceId }: Pick<Waiting, "workspaceId">) {
   useWaiting.setState((w) => ({ opened: w.opened + 1 }));
 }
 
-/** No task's title: that would stay in the browser's history. */
+const WAITING_TITLE = "Question waiting · Suneiro";
+/** No task's title: that would stay in the browser's history. While nothing waits the title is left alone. */
 function mark(waits: boolean) {
-  const title = waits ? "Question waiting · Suneiro" : "Suneiro";
-  if (document.title !== title) document.title = title;
+  if (waits !== (document.title === WAITING_TITLE)) document.title = waits ? WAITING_TITLE : "Suneiro";
   const icon = document.querySelector<HTMLLinkElement>('link[rel="icon"]');
   const href = waits ? "/suneiro-mark-waiting.svg" : "/suneiro-mark.svg";
   if (icon && icon.getAttribute("href") !== href) icon.setAttribute("href", href);

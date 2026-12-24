@@ -59,6 +59,8 @@ const run = async (body, { permission = "granted", ...options } = {}) => {
   FakeNotification.permission = permission;
   globalThis.Notification = win.Notification = FakeNotification;
   where = "here";
+  // As index.html.
+  doc.title = "Suneiro";
   (await app.load("/src/lib/web/notifications.ts").catch(() => null))?.useOffer.setState({ offer: null });
   const p = fake.fakePhantom({ ids: ++runs, session: { subject: "user_1" }, plan: fake.plan("active"), launch: () => "keeps-running", ...options });
   p.start = async (prompt) => (await (await post(p, "/v1/tasks", { source: { repositoryId: fake.FAKE_REPO.id, revision: fake.REVISION }, agent: { family: "codex" }, prompt })).json()).task.id;
