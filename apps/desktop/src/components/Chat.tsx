@@ -39,6 +39,12 @@ export function Chat({ sessionId, workspaceId }: { sessionId: string; workspaceI
   const permissions = useStore((s) => s.views[sessionId]?.permissions) ?? EMPTY_PERMS;
   const questions = useStore((s) => s.views[sessionId]?.questions) ?? EMPTY_QUESTIONS;
   const readOnly = useStore((s) => readOnlyReason(s, workspaceId));
+  const outgoing = useStore((s) => s.views[sessionId]?.outgoing ?? null);
+  const connected = useStore((s) => s.views[sessionId]?.cloudConnection?.connected !== false);
+  const cloud = useStore(() => isCloudSession(sessionId));
+  // The first message of a Cloud task waits for its workspace, until the agent shows up or something went wrong.
+  const waiting = cloud && connected && (state === "connecting" ? items.length > 0 || !!outgoing?.accepted : state !== "running" && state !== "error" && !!outgoing?.accepted);
+  const starting = waiting && permissions.length === 0 && questions.length === 0 && items.every((it) => it.kind === "user");
   const scrollRef = useRef<HTMLDivElement>(null);
   const stick = useRef(true);
   const [atBottom, setAtBottom] = useState(true);
@@ -55,7 +61,7 @@ export function Chat({ sessionId, workspaceId }: { sessionId: string; workspaceI
   useLayoutEffect(() => {
     const el = scrollRef.current;
     if (el && stick.current) el.scrollTop = el.scrollHeight;
-  }, [items, virtualizer.getTotalSize(), permissions.length, questions.length]);
+  }, [items, virtualizer.getTotalSize(), permissions.length, questions.length, outgoing, starting]);
 
   const onScroll = () => {
     const el = scrollRef.current;
@@ -153,7 +159,7 @@ export function Chat({ sessionId, workspaceId }: { sessionId: string; workspaceI
           if (search) requestAnimationFrame(highlight);
         }}
         className="min-h-0 flex-1 overflow-x-hidden overflow-y-auto">
-        {loaded && items.length === 0 && (sessionId === ROOT_ID ? <RootEmpty /> : <EmptyChat state={state} />)}
+        {loaded && items.length === 0 && !outgoing && (sessionId === ROOT_ID ? <RootEmpty /> : <EmptyChat state={state} />)}
         {IS_WEB && !loaded && items.length === 0 && <HistoryNotice sessionId={sessionId} />}
         <div className="relative mx-auto w-full max-w-3xl" style={{ height: virtualizer.getTotalSize() }}>
           {virtualizer.getVirtualItems().map((row) => (
@@ -168,6 +174,19 @@ export function Chat({ sessionId, workspaceId }: { sessionId: string; workspaceI
             </div>
           ))}
         </div>
+        {outgoing && (
+          <div className="mx-auto w-full max-w-3xl px-5">
+            <div className="flex justify-end pt-5 pb-1">
+              <UserMessage text={outgoing.text} images={outgoing.images} />
+            </div>
+          </div>
+        )}
+        {(starting || (outgoing && !outgoing.accepted)) && (
+          <div role="status" className="mx-auto flex w-full max-w-3xl items-center gap-2 px-5 pt-2 pb-4 text-xs text-muted">
+            <span className="pulse h-1.5 w-1.5 shrink-0 rounded-full bg-accent" />
+            {starting ? "Starting the cloud workspace. This usually takes about a minute." : "Sending…"}
+          </div>
+        )}
         <CloudConnectionNotice sessionId={sessionId} />
         <CloudRecoveryNotice sessionId={sessionId} workspaceId={workspaceId} />
         {state === "error" && <RetryBar sessionId={sessionId} items={items} />}
@@ -244,6 +263,21 @@ function EmptyChat({ state }: { state: string }) {
   );
 }
 
+function UserMessage({ text, images }: { text: string; images?: string[] }) {
+  return (
+    <div className="flex max-w-[85%] flex-col items-end gap-1.5">
+      {!!images?.length && (
+        <div className="flex flex-wrap justify-end gap-1.5">
+          {images.map((p) => (
+            <ImageThumb key={p} path={p} size={96} />
+          ))}
+        </div>
+      )}
+      {text && <div className="selectable rounded-xl bg-hover px-3.5 py-2 text-[13.5px] leading-relaxed whitespace-pre-wrap">{text}</div>}
+    </div>
+  );
+}
+
 const Row = memo(function Row({ item, sessionId }: { item: Item; sessionId: string }) {
   switch (item.kind) {
     case "user": {
@@ -254,18 +288,7 @@ const Row = memo(function Row({ item, sessionId }: { item: Item; sessionId: stri
       return (
         <div className="group flex items-start justify-end gap-1.5 pt-5 pb-1">
           {item.checkpoint && <RestoreButton sessionId={sessionId} commit={item.checkpoint} />}
-          <div className="flex max-w-[85%] flex-col items-end gap-1.5">
-            {item.images && (
-              <div className="flex flex-wrap justify-end gap-1.5">
-                {item.images.map((p) => (
-                  <ImageThumb key={p} path={p} size={96} />
-                ))}
-              </div>
-            )}
-            {item.text && (
-              <div className="selectable rounded-xl bg-hover px-3.5 py-2 text-[13.5px] leading-relaxed whitespace-pre-wrap">{item.text}</div>
-            )}
-          </div>
+          <UserMessage text={item.text} images={item.images} />
         </div>
       );
     }
