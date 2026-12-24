@@ -4,7 +4,8 @@ import { PhantomWebTransport } from "./phantomTransport";
 import { webPlatform } from "./platformWeb";
 import { noteReturn } from "./billing";
 import { isUnanswered } from "./errorText";
-import { startLimit, WebAuth } from "./webAuth";
+import { followNotice, noticeOf, storedNotice } from "./signInNotice";
+import { isReturn, startLimit, WebAuth } from "./webAuth";
 
 /** Suneiro Cloud deployment the web build talks to (`VITE_SUNEIRO_CLOUD_ENDPOINT`). */
 export const WEB_CLOUD_ENDPOINT: string = (import.meta.env.VITE_SUNEIRO_CLOUD_ENDPOINT as string | undefined) || "https://api.cloud.suneiro.com";
@@ -21,14 +22,20 @@ export async function bootWeb() {
   const url = new URL(location.href);
   if (noteReturn(url)) history.replaceState(null, "", "/");
   const limit = startLimit();
+  let notice = storedNotice();
   try {
-    if (await auth.complete(url, limit)) history.replaceState(null, "", "/");
-    else await auth.resume(limit);
+    if (await auth.complete(url, limit)) {
+      notice = null;
+      history.replaceState(null, "", "/");
+    } else await auth.resume(limit);
   } catch (e) {
+    // If there is a session now, the app opens it, but never silently: it may be another account.
+    if (isReturn(url)) notice = noticeOf(e);
     // An email link or a second tab may finish a sign-in that already succeeded here.
     const again = await auth.resume(limit).catch((error: unknown) => error);
     // Without an answer the app says so itself, with another try (`WebStartProblem`).
     if (again !== true && !(isUnanswered(again) && isUnanswered(e))) webSignInError = e;
-    if (new URL(location.href).searchParams.has("state")) history.replaceState(null, "", "/");
+    if (isReturn(url)) history.replaceState(null, "", "/");
   }
+  followNotice(auth, notice);
 }

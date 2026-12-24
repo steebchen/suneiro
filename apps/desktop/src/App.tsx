@@ -24,6 +24,7 @@ import { NewTaskDialog } from "./components/CloudSettings";
 import { isCloudWorkspace } from "./lib/cloud";
 import { IS_WEB, platform } from "./lib/platform";
 import { DesktopNudge } from "./components/DesktopNudge";
+import { SignInNotice } from "./components/SignInNotice";
 import { WebSignIn } from "./components/WebSignIn";
 import { Connecting } from "./components/Connecting";
 import { WebStartProblem } from "./components/WebStartProblem";
@@ -198,6 +199,7 @@ export function App() {
 
   return (
     <div className="flex h-full flex-col">
+    {IS_WEB && <SignInNotice />}
     {IS_WEB && <DesktopNudge />}
     {IS_WEB && (
       <div className="flex h-12 shrink-0 items-center gap-2 border-b border-border bg-panel px-2 md:hidden">

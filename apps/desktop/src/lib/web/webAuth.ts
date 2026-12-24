@@ -35,6 +35,8 @@ const LINK_TTL_MS = 86_400_000;
 /** More started flows than this aren't kept for other tabs; the oldest go first. */
 const MAX_WAITING = 10;
 const isWaiting = (entry: any): entry is Waiting => typeof entry?.expiresAt === "number" && [entry.verifier, entry.state, entry.redirectUri].every((v) => typeof v === "string");
+/** Whether the hosted page sent the browser back with an answer (`?code=` or `?error=`). */
+export const isReturn = ({ searchParams }: URL) => !!(searchParams.get("code") || searchParams.get("error"));
 /** Required by Phantom on refresh/sign-out: forces a CORS preflight (CSRF guard). */
 export const WEB_AUTH_HEADER = "X-Phantom-Web";
 
@@ -117,6 +119,11 @@ export class WebAuth {
     } catch {
       throw cloudUnreachable();
     }
+  }
+
+  /** Suneiro Cloud has said whether there is a session. */
+  get answered() {
+    return !this.unanswered;
   }
 
   /** Throws while Suneiro Cloud hasn't said whether there is a session: that is not signed out. */
@@ -240,7 +247,7 @@ export class WebAuth {
     const code = url.searchParams.get("code");
     const state = url.searchParams.get("state");
     const failure = url.searchParams.get("error");
-    if (!code && !failure) return false;
+    if (!isReturn(url)) return false;
     const pending = await this.takePending(state);
     if (failure) throw authError("sign_in_cancelled", "Sign-in was cancelled or refused.");
     if (!pending) throw authError("sign_in_again", "This sign-in did not match this browser, or its link was already used. Sign in again to continue.");
