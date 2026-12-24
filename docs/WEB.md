@@ -53,7 +53,7 @@ browser shows the same.
 | Attached images, queued follow-ups (`lib/store.ts`) | memory | **Not sent** yet; a reload loses them, except a queued message without a clear answer, whose text is kept as above. Dropped on sign-out |
 | Unread marks, open chat, selected tab | memory | View |
 | Theme, panel widths, collapsed groups and chats (by id), dismissed desktop hint, last task location | localStorage | View |
-| Sign-in: PKCE verifier and state | sessionStorage (account links also localStorage, 24 h) | No chat |
+| Sign-in: PKCE verifier and state | sessionStorage, and for other tabs localStorage (24 h, at most 10; below) | No chat |
 | Chat list, titles, history, questions, diffs, file names | memory | Copy of what the cloud last said; read again on every load |
 
 `src/dev/web-two-browsers.test.mjs` holds this up with two separate browsers on one account.
@@ -199,9 +199,8 @@ credential check still goes through Ploy Auth (Phantom `docs/WEB-CLIENTS.md`).
 1. *Sign in* redirects to `authorizePath` with `response_type=code`,
    `client_id`, `redirect_uri` (this app's origin + `/`), an S256
    `code_challenge` and `state`. The verifier and state are the only values
-   kept across the redirect, in `sessionStorage`, and are deleted on return
-   (creating an account or resetting a password also shares them between tabs,
-   see *Accounts* below).
+   kept across the redirect, in `sessionStorage` and in a short list shared
+   between tabs (see *Accounts* below), and are deleted on return.
 2. Phantom's hosted page signs in with Ploy Auth and redirects back with a
    short-lived code bound to the challenge, client and redirect URI. The code
    expires after 60 s and is strictly single-use: Phantom records each redeemed
@@ -219,7 +218,7 @@ credential check still goes through Ploy Auth (Phantom `docs/WEB-CLIENTS.md`).
 
 Tokens are never written to `localStorage`. The only `localStorage` keys are
 per-device conveniences (the theme, the dismissed desktop banner, panel widths,
-collapsed repositories) and the one-time verifier of an account flow. For
+collapsed repositories) and the one-time verifiers of started sign-ins. For
 development, *Use a tenant API key* keeps a Phantom key in memory for the tab.
 
 The server side (CORS allowlist, web client, cookie refresh) is in the Phantom
@@ -247,11 +246,23 @@ store) plus about 1,260 web-only lines (`lib/web/*`, `WebSignIn`,
   `authentication.ployAuth`). The password never enters this app. Their
   `redirectTo` is the PKCE authorize request as a path on the deployment's own
   origin, the only kind of return target Ploy Auth accepts by default, so the user
-  ends at Phantom's sign-in page and from there back in the app. The verification
-  and reset emails open another tab, so for these two flows the one-time verifier
-  is also kept in `localStorage` for up to 24 hours and removed on use; a link
-  opened in another browser ends in "Sign in once more to continue in this browser",
-  which is not shown as an error.
+  ends at Phantom's sign-in page and from there back in the app.
+- **Finishing in another tab**: the verification and reset emails open another tab,
+  and a plain *Sign in* can turn into either flow on the hosted page, where the app
+  can't see it. So every started flow is kept for other tabs, by `state`, in a list
+  in `localStorage` (`suneiro.webAuth.pendingLink`): one-time verifier, state,
+  redirect address and expiry, for 24 hours and at most 10, the latest. A return
+  takes its entry out before the code is redeemed, under a lock between tabs
+  (`navigator.locks`), so a verifier is used once, also by the tab that started the
+  flow. Every start and every return drops expired entries; signing out drops all of
+  them, also a sign-up that still waits for its email, which then ends in the
+  sentence below. One object instead of a list, from an earlier version, is read as
+  one entry; content the app can't read is ignored. A link opened in another browser
+  ends in "Sign in once more to continue in this browser", which is not shown as an
+  error.
+  The trade-off: an abandoned sign-in leaves a verifier that scripts of
+  `app.suneiro.com` can read for up to 24 hours, or until the next clean-up if that
+  is later. Without the matching code it is worth nothing.
 - **When the start fails**: until the first reads are answered, the page says
   "Connecting to Suneiro Cloud…". Checking the session has 15 seconds, and so has each
   read until the lists were read once (`startLimit` in `webAuth.ts`); nothing later has a
@@ -498,6 +509,8 @@ Each deploy is a fast-forward of the Ploy repository's `main` from the new
   that can't be read, no agent; and GitHub's limit while a repository is added.
 - `src/dev/web-main.test.mjs`: `main.tsx` itself when a script doesn't load, when a sign-in comes
   back to another browser, and when checking the session gets no answer at the first start.
+- `src/dev/web-signin-tabs.test.mjs`: a sign-in that finishes in another tab: once, for a day,
+  several at a time, tabs at the same moment, broken storage, foreign links and sign-out.
 - `src/dev/web-errors.test.mjs`: the sentence for every error code.
 - `src/dev/web-render.test.mjs`: loads the app through Vite in `web` mode,
   backs it with the fake Phantom and renders the sign-in screen, the cloud-only
