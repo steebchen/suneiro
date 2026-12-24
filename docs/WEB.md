@@ -331,8 +331,8 @@ store) plus about 1,260 web-only lines (`lib/web/*`, `WebSignIn`,
 - **Commands** (also in the desktop's Cloud chats, never in local ones): a permission question
   shows the agent's question and then the command once (`lib/permission.ts`). Codex's
   "Proposed Amendment" and "Available Decisions" are left out only when they are exactly the
-  command shown and decisions the app knows. An amendment that covers more is shown as "Rule for commands that
-  start with this". A command that is cut on screen says so, and its characters are drawn in the order they run. A step shows its
+  command shown and decisions the app knows. "Rule for commands that start with this" shows only the
+  request's own field (`rawInput.proposed_execpolicy_amendment`), never a text, because the agent writes the question. A command that is cut on screen says so, and its characters are drawn in the order they run. A step shows its
   recorded output (`lib/commandResult.ts`: `rawOutput.formatted_output` when there is no
   `content`), and raw data, named so, only without one. A command that ran and ended by itself with another exit code than 0
   is not marked as failed. "The start of this output may be missing." appears when `source` is
