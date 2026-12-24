@@ -119,11 +119,13 @@ browser shows the same.
   stream shows a message, on every refresh or reconnect, and before anything else is sent there. Once
   the cloud has it, the text leaves the composer, the queue and sessionStorage; only what the user
   changed or added stays. If the task a first message started is in the list already, that goes to
-  the task's composer (`moveUnsent`), and the task's chat opens if the draft was the open one. After a reload the cloud is asked first, and the message is called not sent
-  only if it isn't there. Sent again unchanged by the user it
+  the task's composer (`moveUnsent`), and the task's chat opens if the draft was the open one. After a reload the cloud is asked first. A request that was
+  still open when the page went can arrive a little later, so for a minute (`ARRIVES_WITHIN_MS` in `lib/sentDraft.ts`) the chat says that the cloud
+  doesn't have the message *yet*; then the cloud is asked once more, and only now the message is called not sent. Sent again unchanged by the user it
   goes out under the same key, also after a reload, so the cloud has it once even if the first request
   arrives later. A 409 `idempotency_conflict` means that it did (uploaded images get new IDs) and is
-  looked up like a lost answer. A changed message is not sent while the first one is open. Signing out
+  looked up like a lost answer. A changed message is not sent while the first one is open, after a reload for that minute at most (also after another
+  reload: `edits` is stored with it), so never both run. Signing out
   drops all of it, and a send that fails after that puts nothing back.
 
 ### Addresses

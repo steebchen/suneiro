@@ -95,7 +95,7 @@ export type PendingQuestion = {
 } & AskedAt;
 
 /** A follow-up waiting for the current turn to end. */
-export type Queued = { text: string; images: string[]; /** Web: sent under this key without a clear answer, so the cloud may have it. */ operation?: string; /** Web: such a send came back: it goes out again only when the user sends it. */ returned?: boolean; /** Web: the message already sent that it came from, perhaps edited: never stored in the browser. */ sent?: SentDraft };
+export type Queued = { text: string; images: string[]; /** Web: sent under this key without a clear answer, so the cloud may have it. */ operation?: string; /** Until when its request was open. */ at?: number; /** Web: such a send came back: it goes out again only when the user sends it. */ returned?: boolean; /** Web: the message already sent that it came from, perhaps edited: never stored in the browser. */ sent?: SentDraft };
 
 export type DiffStats = { files: number; add: number; del: number };
 
@@ -391,11 +391,13 @@ function handleEvents(events: CoreEvent[]) {
       continue;
     }
     if (e.type === "messageLookup") {
+      const back = e.final && get().sentDrafts[e.sessionId];
+      if (back && back.state !== "reading" && back.pending?.operation === e.operation) markSent(e.sessionId, { ...back, pending: { ...back.pending, missing: true } });
       const view = views[e.sessionId];
       if (view?.outgoing?.operation !== e.operation) continue;
       // The cloud doesn't have it: what arrived since is another message.
       const seen = Math.max(view.outgoing.seen, cloudHighwater.get(e.sessionId) ?? 0);
-      views[e.sessionId] = { ...view, outgoing: { ...view.outgoing, ...(e.state === "checking" ? { state: e.state } : { seen }) } };
+      views[e.sessionId] = { ...view, outgoing: { ...view.outgoing, ...(e.state === "checking" ? { state: e.state } : { seen }), ...(e.final && view.outgoing.state === "unsure" ? { state: "refused", reason: NOT_THERE, action: undefined } : {}) } };
       viewsChanged = true;
       continue;
     }
@@ -743,9 +745,9 @@ export const actions = {
     if (pending) {
       // With its text, so that the same message goes out under the same key.
       if (pending.unchanged && text) reading.pending!.text = text.trim();
-      const sent = await api.cloudMessageSent(key, pending.operation, reading.pending!.text).catch(() => null);
+      const sent = await api.cloudMessageSent(key, pending.operation, reading.pending!.text, pending.at).catch(() => null);
       // `onSent` below took it out.
-      if (sent) return;
+      if (sent === true) return;
       reading.pending!.missing = sent === false;
     }
     // The new task may have got its chat meanwhile. Gone with a deleted chat or the account.
@@ -1426,7 +1428,7 @@ export const actions = {
     const out = get().sentDrafts[sessionId]?.state === "sending" ? get().sentDrafts[sessionId] : undefined;
     const operation = out?.pending?.text === text ? out.pending.operation : undefined;
     const sent = out && inComposer(out) === "draft" ? out : undefined;
-    if (v) set({ views: { ...get().views, [sessionId]: { ...v, queued: [...v.queued, { text, images, ...(operation ? { operation } : {}), ...(sent ? { sent } : {}) }] } } });
+    if (v) set({ views: { ...get().views, [sessionId]: { ...v, queued: [...v.queued, { text, images, ...(operation ? { operation, at: out!.pending!.at } : {}), ...(sent ? { sent } : {}) }] } } });
     // It stays in the queue until it is sent, never again in the composer.
     if (out) markSent(sessionId, undefined);
   },
@@ -1572,7 +1574,7 @@ export const actions = {
   async sendAgain(sessionId: string) {
     const out = get().views[sessionId]?.outgoing;
     if ((out?.state !== "refused" && out?.state !== "unsure") || out.lost) return;
-    await post(sessionId, out, out.state === "unsure" ? { seen: out.seen, doubt: true } : {});
+    await post(sessionId, out, out.state === "unsure" ? { seen: out.seen, doubt: true, at: out.at } : {});
   },
 
   /** Web: such a message goes back to the text box, and what waits behind it stays until the user sends it. */
@@ -1584,7 +1586,7 @@ export const actions = {
     const draft = get().drafts[sessionId] ?? "";
     set({ drafts: { ...get().drafts, [sessionId]: draft.trim() ? `${out.text}\n\n${draft}` : out.text } });
     // Refused, it is an ordinary draft. Without a clear answer the cloud may have it.
-    const pending = out.state === "unsure" ? { operation: out.operation, text: out.text, images: out.images } : out.edits;
+    const pending = out.state === "unsure" ? { operation: out.operation, at: out.at, text: out.text, images: out.images } : out.edits;
     if (out.sent) markSent(sessionId, { ...out.sent, pending, state: "draft" });
     else if (pending) markSent(sessionId, { taskId: "", seq: 0, text: pending.text ?? "", state: "unconfirmed", pending });
     if (out.images.length) actions.setAttachments(sessionId, [...new Set([...out.images, ...(get().attachments[sessionId] ?? [])])]);
@@ -1804,7 +1806,7 @@ function showOutgoing(sessionId: string, outgoing: Outgoing | null) {
 }
 
 /** Shows the message at once, sends it, and says at the message what came of it. */
-async function post(sessionId: string, { text, images, sent, edits, lost, operation = crypto.randomUUID() }: Queued & Partial<Outgoing>, { seen = cloudHighwater.get(sessionId) ?? 0, doubt = false }: { seen?: number; /** an earlier try may have reached the cloud */ doubt?: boolean } = {}) {
+async function post(sessionId: string, { text, images, sent, edits, lost, operation = crypto.randomUUID() }: Queued & Partial<Outgoing>, { seen = cloudHighwater.get(sessionId) ?? 0, doubt = false, at }: { seen?: number; /** an earlier try, open until `at`, may have reached the cloud */ doubt?: boolean; at?: number } = {}) {
   const then = erased;
   const view = get().views[sessionId];
   if (!view) return;
@@ -1829,7 +1831,7 @@ async function post(sessionId: string, { text, images, sent, edits, lost, operat
     const asked = unanswered(e) === operation;
     // Only the cloud can say that it doesn't have a message it may have got before.
     const unsure = asked || (doubt && (e as { definite?: boolean } | null)?.definite !== true);
-    showOutgoing(chatNow(sessionId), { ...out, state: unsure ? "unsure" : "refused", ...(asked ? { reason: (e as { missing?: boolean }).missing ? NOT_THERE_YET : CANT_SAY, action: undefined } : unsure ? { reason: CANT_SAY, action: undefined } : { action: undefined, ...sendProblem(e) }) });
+    showOutgoing(chatNow(sessionId), { ...out, state: unsure ? "unsure" : "refused", at: asked ? Date.now() : unsure ? at : undefined, ...(asked ? { reason: (e as { missing?: boolean }).missing ? NOT_THERE_YET : CANT_SAY, action: undefined } : unsure ? { reason: CANT_SAY, action: undefined } : { action: undefined, ...sendProblem(e) }) });
   }
 }
 
@@ -1840,18 +1842,22 @@ async function bringBackMessage(sessionId: string, { refused, images, ...message
   if (!view || view.outgoing) return;
   const { operation } = message;
   showOutgoing(sessionId, { ...message, images: [], lost: images || undefined, state: refused ? "refused" : "checking" });
-  if (refused) return;
-  const found = await api.cloudMessageSent(sessionId, operation, message.text).catch(() => null);
+  if (refused) {
+    // Before the edited message can go out, the cloud must be known not to have the first one.
+    if (message.edits) void api.cloudMessageSent(sessionId, message.edits.operation, message.edits.text, message.edits.at).catch(() => {});
+    return;
+  }
+  const found = await api.cloudMessageSent(sessionId, operation, message.text, message.at).catch(() => null);
   const chat = chatNow(sessionId);
   const out = get().views[chat]?.outgoing;
   // `onSent` below took it out, or the user is sending it again.
   if (out?.operation !== operation || out.state !== "checking") return;
-  if (found) return showOutgoing(chat, { ...out, state: "accepted" });
-  showOutgoing(chat, { ...out, action: undefined, ...(found === null ? { state: "unsure", reason: CANT_SAY } : { state: "refused", reason: NOT_THERE }) });
+  if (found === true) return showOutgoing(chat, { ...out, state: "accepted" });
+  showOutgoing(chat, { ...out, action: undefined, ...(found === false ? { state: "refused", reason: NOT_THERE } : { state: "unsure", reason: found ? NOT_THERE_YET : CANT_SAY }) });
 }
 const putBack = (item: Queued, e: unknown): Queued => {
   const operation = unanswered(e) ?? item.operation;
-  return operation ? { ...item, operation, returned: true } : item;
+  return operation ? { ...item, operation, at: unanswered(e) ? Date.now() : item.at, returned: true } : item;
 };
 
 // Web: the cloud has a message whose send had no clear answer. It leaves the queue and the composer, except for what the user changed.
