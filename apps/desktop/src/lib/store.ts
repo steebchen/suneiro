@@ -19,7 +19,7 @@ import { forgetCaches, onMoved, onSent } from "./forgetChat";
 import { cloudPause } from "./cloudPause";
 import { afterEdit, inComposer, NEW_TASK, withoutSent, type Outgoing, type SentDraft, type SentRef, type StoredMessage, type StoredSentDraft } from "./sentDraft";
 import { chatStatus, lastTurn, type Phase, shortStatus } from "./cloudStatus";
-import { whyNotAttached } from "./cloudImages";
+import { attachable } from "./cloudImages";
 import { CANT_SAY, NOT_THERE, NOT_THERE_YET, sendProblem } from "./web/sendProblem";
 
 let cloudCatalogGeneration = 0;
@@ -1587,8 +1587,8 @@ export const actions = {
     if (!IS_WEB) return readBlob(sessionId, blob);
     // One after the other: images pasted at once are counted together.
     const attached = attaching.then(async () => {
-      const problem = await whyNotAttached(blob, get().attachments[sessionId] ?? []);
-      return problem ? toast(problem) : readBlob(sessionId, blob);
+      const checked = await attachable(blob, get().attachments[sessionId] ?? []);
+      return "problem" in checked ? toast(checked.problem) : readBlob(sessionId, checked.image);
     });
     attaching = attached.catch(() => {});
     return attached;

@@ -27,6 +27,8 @@ const STARTS: Record<string, RegExp> = {
 };
 /** Whether a file that starts like this is an image of the type it says. */
 export const isImage = (type: string, head: Uint8Array) => Object.hasOwn(STARTS, type) && STARTS[type].test(String.fromCharCode(...head.subarray(0, HEAD)));
+/** Which of the four a file that starts like this is, or null. */
+export const imageType = (head: Uint8Array) => Object.keys(STARTS).find((type) => isImage(type, head)) ?? null;
 
 /** The size of the file in this base64. */
 export const base64Bytes = (data: string) => (data.length / 4) * 3 - (/=*$/.exec(data)?.[0].length ?? 0);
@@ -35,11 +37,17 @@ export const base64Bytes = (data: string) => (data.length / 4) * 3 - (/=*$/.exec
 export const webImagePath = (id: string, bytes: number) => `web-attachment://${id}/${bytes}`;
 const bytesOf = (path: string) => Number(/^web-attachment:\/\/.+\/(\d+)$/.exec(path)?.[1] ?? 0);
 
-/** Why this file can't be attached beside these images, or null. */
-export async function whyNotAttached(file: Blob, beside: string[]): Promise<string | null> {
-  if (!isImage(file.type, new Uint8Array(await file.slice(0, HEAD).arrayBuffer()))) return NO_IMAGE;
-  if (beside.length >= MAX_CLOUD_IMAGES) return TOO_MANY;
-  return beside.reduce((sum, path) => sum + bytesOf(path), file.size) > MAX_CLOUD_IMAGE_BYTES ? TOO_LARGE : null;
+/**
+ * This file as the image its first bytes say it is, or why it can't be attached beside these images. The type comes
+ * from the bytes, not from the name or what the browser says: pictures saved from websites often end in .png and are a
+ * JPEG or WebP, and the cloud checks the type it is sent against the bytes.
+ */
+export async function attachable(file: Blob, beside: string[]): Promise<{ image: Blob } | { problem: string }> {
+  const type = imageType(new Uint8Array(await file.slice(0, HEAD).arrayBuffer()));
+  if (!type) return { problem: NO_IMAGE };
+  if (beside.length >= MAX_CLOUD_IMAGES) return { problem: TOO_MANY };
+  if (beside.reduce((sum, path) => sum + bytesOf(path), file.size) > MAX_CLOUD_IMAGE_BYTES) return { problem: TOO_LARGE };
+  return { image: type === file.type ? file : new Blob([file], { type }) };
 }
 
 /** The images that don't fit beside the ones before them, and why: a message that was put back can have some. */
