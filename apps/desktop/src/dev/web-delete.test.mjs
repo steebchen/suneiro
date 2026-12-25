@@ -104,6 +104,7 @@ test("deleting asks first, says what goes and what stays, and nothing is sent be
     assert.match(text, /Delete this chat\?.*Fix the login/);
     assert.match(text, /for good, with its messages, images, results and cloud workspace\. It can't be restored\./);
     assert.match(text, /Work that wasn't pushed is lost\. Branches and pull requests on GitHub stay\./);
+    assert.doesNotMatch(text, /Root/, "this account has none");
     assert.equal(doc.activeElement.textContent, "Cancel", "the safe answer is the one Enter gives");
     await click(named("Cancel", dialog()));
     assert.ok(!dialog());

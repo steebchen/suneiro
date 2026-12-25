@@ -1047,3 +1047,48 @@ test("the card of a task to start has its model, branch and short commit, and th
     await until("another card", card);
     assert.ok(!card().querySelector("dl"));
   }));
+
+// ---- Deleting another chat: what Root forgets with it ----
+
+const FORGETS = "Root forgets this chat too. It may also forget other things you told it, even decisions about other chats. What you asked it to remember stays if it saved that right away, in your exact words.";
+/** The question before the open chat is deleted. */
+const askInChat = async () => {
+  await click($("main header [aria-haspopup=menu]"), "the chat's menu");
+  await click([...doc.querySelectorAll("[role=menuitem]")].find((b) => /^Delete chat/.test(text(b))), "Delete chat");
+};
+const said = () => [...dialog().querySelectorAll("p:not([role])")].map(text);
+
+test("the question before a chat is deleted says what Root forgets with it, also to a screen reader", () =>
+  run({}, async (r) => {
+    await app.newChat("Rotate the bank keys");
+    await askInChat();
+    assert.deepEqual(said(), [
+      "Rotate the bank keys",
+      "The chat is deleted from Suneiro Cloud for good, with its messages, images, results and cloud workspace. It can't be restored.",
+      "Work that wasn't pushed is lost. Branches and pull requests on GitHub stay.",
+      FORGETS,
+    ]);
+    // What the dialog is described by is read out when it opens.
+    const about = doc.getElementById(dialog().getAttribute("aria-describedby"));
+    assert.ok(text(about).endsWith(FORGETS));
+    assert.equal(about.querySelectorAll("[aria-hidden]").length, 0);
+    await click(button("Cancel", dialog()));
+
+    // Root is switched off meanwhile: its entry goes, and so does the sentence.
+    r.cloud.off = true;
+    await until("no Root", () => !s().sessions.root);
+    await askInChat();
+    assert.equal(said().length, 3);
+    assert.doesNotMatch(text(dialog()), /Root/);
+  }));
+
+test("a draft that was never sent is nothing that Root knows, and Root's own chat has its own question", () =>
+  run({}, async () => {
+    await app.newChat();
+    await askInChat();
+    assert.deepEqual(said().slice(1), ["This chat was not started. Its unsent text and images are deleted for good and can't be restored."]);
+    await click(button("Cancel", dialog()));
+    await openRoot();
+    await ask();
+    assert.deepEqual(said(), ["Its messages and open requests are deleted. Your tasks stay."]);
+  }));
