@@ -66,8 +66,8 @@ export function fakeRoot(phantom: ReturnType<typeof fakePhantom>, model: RootMod
       cloud.models = cloud.models.filter((m) => m.id !== modelId);
       if (tell && modelId === cloud.model) gone();
     },
-    /** Any event, also one this app doesn't know. */
-    emit: (type: string, payload: Json) => push(type, payload),
+    /** Any event, also one this app doesn't know. `turn`: another than the last one. */
+    emit: (type: string, payload: Json, turn?: string | null) => push(type, payload, turn as string),
     /** The deleted tasks are erased, and Root's rows about them lose their text. No event says so. */
     purge() {
       const waits = [...cards.keys()];

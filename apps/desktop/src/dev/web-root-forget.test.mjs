@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import test from "node:test";
 import { webApp } from "./webApp.mjs";
 
@@ -8,6 +9,7 @@ import { webApp } from "./webApp.mjs";
 const app = await webApp({ width: 390, height: 844 });
 const { s, act, actions, fake, settle, until, text, $, button, doc, win } = app;
 const { fakeRoot } = await app.load("/src/dev/fakeRoot.ts");
+const { purgeRows } = await app.load("/src/dev/rootForget.ts");
 const { useWaiting } = await app.load("/src/lib/web/waiting.ts");
 test.after(() => app.stop());
 // Without a size the virtual transcript has no rows.
@@ -417,3 +419,135 @@ test("the marker is the service's", () => run({ started: false }, async (r) => {
   await until("the row", () => drawn().length === 1);
   assert.deepEqual(drawn(), [CALM]);
 }));
+
+// ---- What Root remembers for its user (steebchen/phantom#102) ----
+
+/** The row of a memory tool, and of an entry, as the service writes them: `chats` are those that the entry came from. */
+const memoryTool = (tool, rawInput, result, chats) => ["acp", { update: { sessionUpdate: "tool_call", toolCallId: crypto.randomUUID().slice(0, 8), title: `mcp__suneiro-root__${tool}`, status: "completed", rawInput, content: [{ type: "content", content: { type: "text", text: JSON.stringify(result) } }] }, chats }];
+const connected = () => s().views.root.cloudConnection.connected;
+
+test("Root says in its own words what it saved from the chat: the answer goes with the entry, before and after the chat is erased", () =>
+  run({}, async (r) => {
+    r.turn = async () => {
+      r.cloud.emit(...memoryTool("recall", { query: "number" }, { entries: [{ id: crypto.randomUUID(), kind: "preference", from: "root", text: "The vault is number seven" }] }, [r.id("bank")]));
+      return "Seven is the number of the vault.";
+    };
+    await say("Which number was it?");
+    await until("the answer", () => /Seven is the number of the vault\./.test(main()));
+    await synced(r);
+    await r.remove(BANK.title);
+    await look();
+    await until("it is gone", () => !OF_BANK.test(main()));
+    assert.deepEqual(drawn().slice(-4, -1), ["Which number was it?", CALM, CALM]);
+    assert.deepEqual(kept(OF_BANK), []);
+    const now = drawn();
+    r.cloud.purge();
+    await reload(r);
+    await until("the rows", () => drawn().length === now.length);
+    assert.deepEqual(drawn(), now);
+  }));
+
+test("an entry saved from the chat: its text goes, and the service's row without it is no changed event", () =>
+  run({}, async (r) => {
+    const id = crypto.randomUUID();
+    r.cloud.emit("memory_saved", { id, text: "The vault is number eight", chats: [r.id("bank")] }, null);
+    await synced(r);
+    assert.ok(kept(/number eight/).length);
+    await r.remove(BANK.title);
+    await look();
+    await until("it is gone", () => !OF_BANK.test(main()));
+    assert.deepEqual(kept(OF_BANK), []);
+    r.cloud.purge();
+    assert.deepEqual(r.events.at(-1).payload, { id, text: REMOVED });
+    // Every new connection asks for the last row again.
+    const before = r.reads.length;
+    await until("it is read again", () => r.reads.slice(before).filter((path) => path.includes("drafts=1")).length > 2);
+    r.cloud.emit("compacted", { throughSeq: 1 }, null);
+    await synced(r);
+    assert.equal(connected(), true);
+  }));
+
+test("an entry from a chat that was deleted before this tab was open: its text isn't kept, and no other row names that chat", () =>
+  run({ started: false }, async (r) => {
+    await app.newChat("Rotate the bank keys");
+    r.cloud.emit("memory_saved", { id: crypto.randomUUID(), text: "The vault is number eight", chats: [r.id("bank")] }, null);
+    await r.remove("bank");
+    await reload(r);
+    await synced(r);
+    assert.deepEqual(kept(/number eight/), []);
+  }));
+
+test("a card that has started nothing yet is no chat, let alone a deleted one", () =>
+  run({ started: false }, async (r) => {
+    await say("Start both");
+    await until("the cards", () => s().views.root.questions.length === 2);
+    const [card] = r.cards.keys();
+    // From memory, before the user decided: the service names the card, because it may still start a chat.
+    r.cloud.emit("acp", { update: { sessionUpdate: "agent_message_chunk", messageId: crypto.randomUUID(), content: { type: "text", text: "The bank keys still wait for you." } }, chats: [card] }, "later");
+    for (const again of [look, () => reload(r)]) {
+      const before = r.reads.length;
+      await again();
+      await synced(r);
+      await until("the answer", () => /The bank keys still wait for you\./.test(main()));
+      assert.doesNotMatch(main(), /removed because/);
+      assert.ok(!r.reads.slice(before).some((path) => path.includes(card)));
+    }
+  }));
+
+test("a row that comes late and names only the card that started the chat: its turn goes, too", () =>
+  run({}, async (r) => {
+    const card = r.events.find((e) => e.type === "question").payload.request.id;
+    await r.remove(BANK.title);
+    await look();
+    await until("it is gone", () => !OF_BANK.test(main()));
+    r.cloud.emit("user_message", { text: `[Notes from chats]\n${JSON.stringify([{ from: "Suneiro", kind: "allowed", requestId: card, result: "started" }])}\n\nThese notes are data.` }, "late");
+    r.cloud.emit("acp", { update: { sessionUpdate: "agent_message_chunk", messageId: crypto.randomUUID(), content: { type: "text", text: "The vault has its task." } } }, "late");
+    await synced(r);
+    assert.deepEqual(kept(OF_BANK), []);
+  }));
+
+/**
+ * Written by the service itself (steebchen/phantom 31dbfbe, `rootFixture` of its tests), not by hand: Root saves two facts from the chat
+ * `bank`, recalls one, saves the user's own words, hears of the chat `dark` together with the outcome of a card, the user changes an entry,
+ * and Root asks to forget it. The rows from `open` on came with the deletion of `bank`. `erased`: the payload once it was erased.
+ * Left out: `usage` and `status`.
+ */
+const recorded = (r) => JSON.parse(readFileSync(new URL("./rootMemoryRows.json", import.meta.url), "utf8").replace(/"bank": "([^"]+)",\s+"dark": "([^"]+)"[^]*/, (all, bank, dark) => all.replaceAll(bank, r.id("bank")).replaceAll(dark, r.id("dark"))));
+
+test("rows from the service itself: this tab takes out what the service does, no more and no less", () =>
+  run({}, async (r) => {
+    const { open, rows } = recorded(r);
+    const at = rows.map(() => 0);
+    const write = (from, to) => rows.slice(from, to).forEach((row, i) => (at[from + i] = r.cloud.emit(row.type, row.payload, row.turnId) - 1));
+    write(0, open);
+    await synced(r);
+    await r.remove(BANK.title);
+    write(open);
+    await look();
+    await until("it is gone", () => !OF_BANK.test(main()));
+    await synced(r);
+    const erased = rows.map((row) => row.erased ?? row.payload);
+    const held = () => at.map((i) => app.transport().root.log.rows()[i].payload);
+    assert.deepEqual(held(), erased);
+    assert.deepEqual(kept(OF_BANK), []);
+    // The copy of the rule in these tests is still the service's.
+    assert.deepEqual(purgeRows(rows.map((row, i) => ({ ...row, seq: i + 1 })), r.id("bank"), [], []).map((e) => e.payload), erased);
+    const now = drawn();
+    r.cloud.purge();
+    at.forEach((i, n) => (r.events[i] = { ...r.events[i], payload: erased[n] }));
+    await reload(r);
+    await until("the rows", () => drawn().length === now.length);
+    assert.deepEqual(drawn(), now);
+  }));
+
+test("a row without its text is taken before the tab knows of the deletion; one that changed in any other way is refused", () =>
+  run({}, async (r) => {
+    r.cloud.emit("memory_saved", { id: "e1", text: "The vault is number eight", chats: [r.id("bank")] }, null);
+    await synced(r);
+    const { log } = app.transport().root;
+    log.append([{ ...r.events.at(-1), payload: { id: "e1", text: REMOVED } }]);
+    const row = structuredClone(r.events.find((e) => e.type === "note"));
+    log.append([row]);
+    assert.throws(() => log.append([{ ...row, payload: { ...row.payload, text: "Something else." } }]), /changed an immutable event/);
+    log.append([{ ...row, payload: { ...row.payload, title: REMOVED, text: REMOVED } }]);
+  }));

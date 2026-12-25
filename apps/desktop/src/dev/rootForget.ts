@@ -42,9 +42,10 @@ function findCard(scope: RowScope, row: Event): boolean {
 function findTurn(scope: RowScope, row: Event): boolean {
   const through = about(scope, row);
   // A list names nearly every chat; it alone does not make a turn about this one. Nor does an answer from memory (`chats`), which goes alone.
+  // In the row of a memory tool they are those of the entry it shows, so its turn goes: the answer repeats it.
   if (through && row.turnId && !isList(row)) {
     const { chats, ...payload } = row.payload;
-    const itself = chats ? about(scope, { ...row, payload }) : through;
+    const itself = chats && isAnswer(row) ? about(scope, { ...row, payload }) : through;
     if (itself) extend(scope.turns, row.turnId, itself);
   }
   return through > 0;
@@ -55,6 +56,7 @@ function covers(scope: RowScope, row: Event): boolean {
   return !(row.type === "question" && scope.keep.includes(row.payload.request?.id ?? ""));
 }
 const updateOf = (row: Event) => row.payload.update as Record<string, any> | undefined;
+const isAnswer = (row: Event) => updateOf(row)?.sessionUpdate === "agent_message_chunk";
 const isList = (row: Event) => updateOf(row)?.title === "mcp__suneiro-root__list_chats";
 function cardOf(row: Event): string | undefined {
   const id = row.type === "question" ? row.payload.request?.id : updateOf(row)?.toolCallId;
@@ -66,6 +68,7 @@ function redactRootEvent<E extends Event>(event: E): E {
   const replaced = (next: Record<string, unknown>): E => ({ ...event, payload: next });
   if (event.type === "user_message") return String(payload.text ?? "").startsWith(FROM_CHATS) ? replaced({ text: `${FROM_CHATS}\n[]` }) : event;
   if (event.type === "note") return replaced({ ...payload, title: REMOVED, text: REMOVED });
+  if (event.type === "memory_saved") return replaced({ id: payload.id, text: REMOVED });
   if (event.type === "question") {
     const { id, kind, version, deadline } = payload.request ?? {};
     return replaced({ request: { id, kind, version, message: REMOVED, schema: {}, acpRequest: null, deadline } });
