@@ -213,7 +213,9 @@ export function RootStepRow({ step, running }: { step: RootStep; running: boolea
 
 /** Root asks before doing something the user didn't clearly ask for. */
 export function RootRequestCard({ question, request }: { question: PendingQuestion; request: RootRequest }) {
-  const about = ([["Model", request.model], ["Branch", request.branch], ["Commit", request.revision?.slice(0, 7)]] as const).filter(([, value]) => !!value);
+  // By the name that the picker has for it.
+  const model = useStore((s) => s.rootModels?.models.find((m) => m.id === request.model)?.name) ?? request.model;
+  const about = ([["Model", model], ["Branch", request.branch], ["Commit", request.revision?.slice(0, 7)]] as const).filter(([, value]) => !!value);
   const decide = (decision: "allow" | "deny") => void actions.answerQuestion(ROOT_ID, question.requestId, { action: "accept", content: { decision } });
   return (
     <div role="group" aria-label="Root needs your OK" className="mb-2 rounded-xl border border-warn/50 bg-elevated p-3.5 shadow-sm">

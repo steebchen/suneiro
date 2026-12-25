@@ -35,10 +35,10 @@ const DECISION = { type: "string", oneOf: [{ const: "allow", title: "Allow" }, {
 export type RootLimits = { scopes: string[]; foreign: Set<string> };
 
 type Refusal = { status: number; code: string; message?: string; details?: Json };
-/** `models: null`: a service from before the choice of the model. `atOnce`: a message is answered before its turn, as the service does; without it a test knows that the turn is over. */
-export type RootOptions = { models?: FakeRootModel[] | null; atOnce?: boolean };
+/** `models: null`: a service from before the choice of the model. `atOnce`: a message is answered before its turn, as the service does; without it a test knows that the turn is over. `clock`: the service's; one second per event by default. */
+export type RootOptions = { models?: FakeRootModel[] | null; atOnce?: boolean; clock?: () => number };
 
-export function fakeRoot(phantom: ReturnType<typeof fakePhantom>, model: RootModel, limits: RootLimits = { scopes: Object.values(SCOPES), foreign: new Set() }, { models = ROOT_MODELS, atOnce = false }: RootOptions = {}) {
+export function fakeRoot(phantom: ReturnType<typeof fakePhantom>, model: RootModel, limits: RootLimits = { scopes: Object.values(SCOPES), foreign: new Set() }, { models = ROOT_MODELS, atOnce = false, clock }: RootOptions = {}) {
   let ids = 0;
   let chats = 1;
   let turns = 0;
@@ -103,7 +103,8 @@ export function fakeRoot(phantom: ReturnType<typeof fakePhantom>, model: RootMod
   const json = (body: unknown, code = 200) => new Response(JSON.stringify(body), { status: code, headers: { "Content-Type": "application/json" } });
   const error = (code: number, name: string, message: string, details?: Json) => json({ error: { code: name, message, ...(details ? { details } : {}) } }, code);
   const refused = ({ status: code, code: name, message = "raw server words", details }: Refusal) => error(code, name, message, details);
-  const push = (type: string, payload: Json) => events.push({ schemaVersion: 1, id: `root-e${events.length + 1}`, taskId: cloud.taskId, seq: events.length + 1, turnId, ts: new Date(Date.UTC(2026, 11, 1, 10, 0, events.length)).toISOString(), type, payload });
+  /** Rows about the model belong to no turn, also while one runs. */
+  const push = (type: string, payload: Json) => events.push({ schemaVersion: 1, id: `root-e${events.length + 1}`, taskId: cloud.taskId, seq: events.length + 1, turnId: type.startsWith("model_") ? null : turnId, ts: new Date(clock?.() ?? Date.UTC(2026, 11, 1, 10, 0, events.length)).toISOString(), type, payload });
   const row = (toolCallId: string, tool: string, rawInput: Json, ok: boolean, text: string) =>
     push("acp", { update: { sessionUpdate: "tool_call", toolCallId, title: `mcp__suneiro-root__${tool}`, status: ok ? "completed" : "failed", rawInput, content: [{ type: "content", content: { type: "text", text } }] } });
   const snapshot = () => ({

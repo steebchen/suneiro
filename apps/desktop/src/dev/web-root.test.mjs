@@ -114,7 +114,7 @@ test("the picker has the service's models by name, marks the chosen one, and wor
     await press(doc.activeElement, "ArrowUp");
     assert.equal(text(doc.activeElement), CODER.name, "around the end");
     await press(doc.activeElement, "Escape");
-    assert.equal(menu(), null);
+    assert.ok(!menu());
     assert.ok(doc.activeElement === picker(), "the focus goes back");
     assert.equal(writes(r, "PATCH").length, 0);
 
@@ -123,7 +123,7 @@ test("the picker has the service's models by name, marks the chosen one, and wor
     assert.equal(text(doc.activeElement), AIR.name);
     await click(doc.activeElement);
     await until("changed", () => r.cloud.model === AIR.id && chosen() === AIR.name);
-    assert.equal(menu(), null);
+    assert.ok(!menu());
     const [change] = writes(r, "PATCH");
     assert.deepEqual([change.path, change.body], ["/v1/root", { model: AIR.id }]);
     assert.ok(change.key);
@@ -230,7 +230,7 @@ test("a model that is gone: the text stays, the notice has the others, and nothi
     assert.equal(text(notice().querySelector("p")), GONE);
     assert.equal(composer().value, "What needs me?");
     assert.deepEqual(sent(r), []);
-    assert.equal($("main [data-send-problem]"), null, "in one place only");
+    assert.ok(!$("main [data-send-problem]"), "in one place only");
     await until("the line", () => items("rootModel").length === 1);
     assert.match(text($("main [data-root-line]")), new RegExp(`^${FLASH.name.replace(".", "\\.")} is no longer offered in Suneiro Cloud\\.$`));
     // Neither Enter nor the button sends, and nothing is chosen for the user.
@@ -287,26 +287,35 @@ test("a model that goes while a message waits behind the answer: the message com
     assert.deepEqual(sent(r), ["First"]);
   }));
 
-test("no other model is left: the notice says so and offers nothing", () =>
-  run({ models: [FLASH] }, async (r) => {
-    r.cloud.withdraw(FLASH.id, true);
-    await until("told", notice);
-    assert.equal(text(notice()), `${FLASH.name} is no longer offered in Suneiro Cloud. There is no other model right now. Try again later.`);
-    assert.equal(notice().querySelectorAll("button").length, 0);
+test("nothing to choose from: the app doesn't guess why, a message gets the service's reason", () =>
+  run({}, async (r) => {
+    // An account that may not run anything gets an empty list, whatever its model is.
+    r.cloud.models = [];
+    r.cloud.refuse.message = { status: 403, code: "execution_not_enabled" };
+    await reload(r);
+    await until("read", () => s().rootModels?.models.length === 0);
+    assert.ok(!notice() && !picker() && !chosen());
+    await say("What needs me?");
+    await until("told", () => $("main [data-send-problem]"));
+    assert.match(text($("main [data-send-problem]")), /^Not sent\. Suneiro Cloud isn't open for your account yet\./);
+    r.cloud.refuse = {};
+    await click(button("Try again", $("main")));
+    await until("the other reason", () => /no longer offered/.test(text($("main [data-send-problem]")) ?? ""));
+    assert.match(text($("main [data-send-problem]")), /^Not sent\. Root's model is no longer offered in Suneiro Cloud\. Try again later\./);
   }));
 
 test("one model: its name, and no menu that offers nothing", () =>
   run({ models: [FLASH] }, async () => {
     assert.equal(chosen(), FLASH.name);
-    assert.equal(picker(), null);
-    assert.equal($("main button [data-root-model], main button[data-root-model]"), null);
+    assert.ok(!picker());
+    assert.ok(!$("main button [data-root-model], main button[data-root-model]"));
   }));
 
 test("a service from before the choice: no picker, and everything else works", () =>
   run({ models: null }, async (r) => {
     assert.equal(chosen(), null);
-    assert.equal(picker(), null);
-    assert.equal(notice(), null);
+    assert.ok(!picker());
+    assert.ok(!notice());
     await say("What needs me?");
     await until("answered", () => /Hello\./.test(main()));
     assert.deepEqual(sent(r), ["What needs me?"]);
@@ -442,6 +451,18 @@ test("deleted on another device: a message that was not sent stays, and goes to 
     assert.equal(items("user")[0].text, "Not sent yet");
   }));
 
+test("deleted on another device while this one asks: the user is asked anew before the next chat goes", () =>
+  run({}, async (r) => {
+    await say("Hello?");
+    await until("answered", () => /Hello\./.test(main()));
+    await ask();
+    await r.other("DELETE", "", { confirm: r.cloud.taskId });
+    await r.other("POST", "/messages", { prompt: "Written elsewhere" });
+    await until("followed", () => items("user")[0]?.text === "Written elsewhere");
+    assert.ok(!dialog());
+    assert.equal(writes(r, "DELETE").length, 0);
+  }));
+
 test("a deleted chat's message in the text box: a reload doesn't put another one there", () =>
   run({}, async (r) => {
     await say("Rotate the bank keys");
@@ -477,7 +498,7 @@ test("while Root works, the menu says to stop it first; stopped, the chat can be
     assert.match(text(remove()), /Root is working\. Stop it first, then delete the chat\./);
     assert.equal(remove().getAttribute("aria-disabled"), "true");
     await click(remove());
-    assert.equal(dialog(), null);
+    assert.ok(!dialog());
     await click($("main button[title='Stop (Esc)']"));
     await until("stopped", () => s().views.root.state === "idle");
     if (!remove()) await click(options(), "Root's menu");
@@ -659,7 +680,7 @@ for (const [what, prepare, go] of [
       await until("gone", () => !s().sessions.root);
       await settle(20);
       assert.deepEqual([s().page, s().toast, s().rootModels], ["home", null, null]);
-      assert.equal(dialog(), null);
+      assert.ok(!dialog());
     }));
 
 // ---- The card ----
@@ -674,6 +695,11 @@ test("the card of a task to start has its model, branch and short commit, and th
     const about = Object.fromEntries([...card().querySelectorAll("dl > div")].map((row) => [text(row.querySelector("dt")), text(row.querySelector("dd"))]));
     assert.deepEqual(about, { Model: "claude-cheap", Branch: "main", Commit: fake.REVISION.slice(0, 7) });
     assert.equal(card().querySelector("[aria-label=Text]").textContent, prompt);
+    // The same name as in the picker, when the service gives it one.
+    r.cloud.models = [...r.cloud.models, { id: "claude-cheap", name: "Cheap 1" }];
+    await reload(r);
+    await until("the card again", card);
+    assert.equal(text(card().querySelector("dd")), "Cheap 1");
     // Without them, as every other card: no empty line.
     await click(button("Don't allow", card()));
     await until("answered", () => !card());
@@ -683,5 +709,5 @@ test("the card of a task to start has its model, branch and short commit, and th
     await act(async () => actions.openRoot());
     await say("Clear everything");
     await until("another card", card);
-    assert.equal(card().querySelector("dl"), null);
+    assert.ok(!card().querySelector("dl"));
   }));

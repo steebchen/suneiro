@@ -19,10 +19,11 @@ export function RootModelPicker() {
   if (!state) return null;
   const { models, model, offered, choosing } = state;
   const current = choosing ?? model.id;
-  const name = models.find((m) => m.id === current)?.name ?? model.name ?? "Choose a model";
+  const known = models.find((m) => m.id === current)?.name ?? model.name;
+  const name = known ?? "Choose a model";
   // Nothing else to choose: a name, not a menu.
   if (models.length < (offered ? 2 : 1))
-    return (
+    return !known ? null : (
       <span data-root-model title="Root's model" className="min-w-0 truncate px-1.5 py-1 text-xs text-muted">
         {name}
       </span>
@@ -81,24 +82,22 @@ export function RootModelGone() {
   return (
     <div role="status" data-model-gone className="mb-2 rounded-xl border border-warn/50 bg-elevated px-3.5 py-2.5 text-[13px]">
       <p>
-        {gone(model.name)} {models.length ? "Choose another model to go on." : "There is no other model right now. Try again later."}
+        {gone(model.name)} Choose another model to go on.
       </p>
-      {models.length > 0 && (
-        <div className="mt-2 flex flex-wrap gap-2">
-          {models.map((m) => (
-            <button
-              key={m.id}
-              type="button"
-              disabled={!!choosing}
-              onClick={() => choose(m.id)}
-              className="flex items-center gap-1.5 rounded-md border border-border px-3 py-2 text-xs font-medium hover:border-accent/50 hover:bg-hover disabled:opacity-50 md:py-1.5"
-            >
-              {choosing === m.id && <Loader2 size={11} className="animate-spin" />}
-              {m.name}
-            </button>
-          ))}
-        </div>
-      )}
+      <div className="mt-2 flex flex-wrap gap-2">
+        {models.map((m) => (
+          <button
+            key={m.id}
+            type="button"
+            disabled={!!choosing}
+            onClick={() => choose(m.id)}
+            className="flex items-center gap-1.5 rounded-md border border-border px-3 py-2 text-xs font-medium hover:border-accent/50 hover:bg-hover disabled:opacity-50 md:py-1.5"
+          >
+            {choosing === m.id && <Loader2 size={11} className="animate-spin" />}
+            {m.name}
+          </button>
+        ))}
+      </div>
     </div>
   );
 }

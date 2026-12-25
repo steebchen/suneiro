@@ -75,7 +75,7 @@ const answer = async (text, call) => {
   return held.held ? "I'll start it once you allow it." : `That didn't work: ${held.error}`;
 };
 const offered = { 1: ROOT_MODELS.slice(0, 1), none: null }[process.env.FAKE_ROOT_MODELS];
-const root = process.env.FAKE_ROOT ? fakeRoot(phantom, answer, undefined, { atOnce: true, ...(offered === undefined ? {} : { models: offered }) }) : null;
+const root = process.env.FAKE_ROOT ? fakeRoot(phantom, answer, undefined, { atOnce: true, clock: Date.now, ...(offered === undefined ? {} : { models: offered }) }) : null;
 const controlRoot = ({ cloud }, q) => {
   switch (q.do) {
     case "withdraw":

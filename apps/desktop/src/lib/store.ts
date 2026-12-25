@@ -142,8 +142,8 @@ export type SessionView = {
   commands: SlashCommand[];
 };
 
-/** Web: Root's model is no longer offered. It takes no message until the user chose another one. */
-export const rootNeedsModel = (s: Pick<State, "rootModels">) => !!s.rootModels && !s.rootModels.offered;
+/** Web: Root's model is no longer offered, and it takes no message until the user chose another one. With none to choose from, the cloud's refusal says why: the account may not run anything at all. */
+export const rootNeedsModel = (s: Pick<State, "rootModels">) => !!s.rootModels?.models.length && !s.rootModels.offered;
 
 const newView = (loaded: boolean): SessionView => ({
   transcript: emptyTranscript(),
@@ -489,7 +489,11 @@ function handleEvents(events: CoreEvent[]) {
         // The message that it came from is deleted, so the text is the user's own now.
         sentDrafts: sent && !sent.pending ? without(sentDrafts, [ROOT_ID]) : sentDrafts,
       });
-      if (e.elsewhere) toast("This Root chat was deleted.", "info");
+      if (e.elsewhere) {
+        // An open question whether to delete it was about the old one.
+        forgetCaches({ workspaceId: ROOT_ID, sessionIds: [], images: [] });
+        toast("This Root chat was deleted.", "info");
+      }
       continue;
     }
     if (e.type === "rootGone") {
