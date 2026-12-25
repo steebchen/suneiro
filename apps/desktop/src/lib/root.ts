@@ -30,8 +30,10 @@ export type RootNoteRow = Omit<RootNote, "workspaceId"> & { noteId: string; dele
 
 const NOTE_KINDS: readonly unknown[] = ["finished", "failed", "waiting", "question"] satisfies RootNote["kind"][];
 const MAX_NOTE_BYTES = 4096;
-/** Stands for the title and the text once the chat is deleted. */
-const REMOVED = "[Removed: this chat was deleted]";
+/** Suneiro Cloud puts this in the place of what a chat said once it is deleted: in notes, Root's answers and its calls. */
+export const REMOVED = "[Removed: this chat was deleted]";
+/** What an answer or a call says then. Suneiro Cloud takes the text out of the whole turn, so this can't say which chat it was, or that the one of this card is gone. */
+export const REMOVED_STEP: RootStep = { tool: "", label: "This part was removed because a chat was deleted.", chat: null, detail: null, tone: "removed" };
 
 /** The payload of a `note` event, or null when it isn't what the contract says. */
 export function noteRow(p: Record<string, unknown>): RootNoteRow | null {
@@ -43,7 +45,7 @@ export function noteRow(p: Record<string, unknown>): RootNoteRow | null {
 }
 
 /** A note whose chat was deleted: its place stays, what it said goes. */
-export const withoutChat = (note: RootNoteRow): RootNoteRow => ({ ...note, title: "", text: "", deleted: true });
+const withoutChat = (note: RootNoteRow): RootNoteRow => ({ ...note, title: "", text: "", deleted: true });
 
 const SAYS: Record<RootNote["kind"], string> = { finished: "finished", failed: "failed", waiting: "is waiting for you", question: "asks:" };
 
@@ -71,7 +73,7 @@ export type RootStep = {
   chat: { sessionId: string; workspaceId: string; title: string; project: string } | null;
   /** What Root sent, or why it didn't. */
   detail: string | null;
-  tone: "read" | "done" | "ask" | "failed";
+  tone: "read" | "done" | "ask" | "failed" | "removed";
 };
 
 const DONE: Record<string, string> = { started: "Started", "message sent": "Wrote to", stopped: "Stopped", "stop requested": "Asked to stop", answered: "Answered", cleared: "Cleared", following: "Following", "not following": "No longer following" };
@@ -91,6 +93,7 @@ export function rootStep(call: ToolCall): RootStep | null {
   const chat = typeof out?.chatId === "string" && typeof out.workspaceId === "string" ? { sessionId: out.chatId, workspaceId: out.workspaceId, title: String(out.title ?? "chat"), project: String(out.project ?? "") } : null;
   const sent = input.prompt ?? input.text ?? null;
   const step = (label: string, tone: RootStep["tone"], detail: string | null = null): RootStep => ({ tool, label, chat, detail, tone });
+  if (raw === REMOVED) return call.status === "failed" ? step(FAILED[tool] ?? "That didn't work", "failed", REMOVED_STEP.label) : { ...REMOVED_STEP, tool };
   if (call.status === "failed" || (out === null && raw && call.status === "completed")) return step(FAILED[tool] ?? "That didn't work", "failed", raw || null);
   if (out?.status === "waiting_for_user") return step("Held for your OK, not done yet", "ask", out.why ?? null);
   // Half done or unconfirmed: never shown as done, and never as if nothing happened.

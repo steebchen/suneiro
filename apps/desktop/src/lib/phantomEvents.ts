@@ -22,6 +22,7 @@ import { commandPermission } from "./permission";
 import type { Retention } from "./retention";
 import { noteRow } from "./root";
 import type { Asked } from "./transcript";
+import { withoutText } from "./web/rootForget";
 import { afterFinish, allocationMessage, endedWell, endedByTimeLimit, eventCause, hasEnded, hasExpired, settledStatus, snapshotFailure, type TaskFailure, withTimeLimit } from "./taskFailure";
 export { allocationMessage, SOURCE_REVISION_UNAVAILABLE } from "./taskFailure";
 
@@ -424,7 +425,7 @@ export class EventLog {
       checkEnvelope(event, this.taskId);
       const raw = JSON.stringify(event);
       if (event.seq <= this.cursor) {
-        if (this.raw.get(event.seq) !== raw) throw new Error("Cloud event replay changed an immutable event");
+        if (this.raw.get(event.seq) !== raw && !this.lostText(event)) throw new Error("Cloud event replay changed an immutable event");
         continue;
       }
       if (event.seq !== this.cursor + 1) throw new Error(`Cloud event gap: expected ${this.cursor + 1}, received ${event.seq}`);
@@ -443,6 +444,23 @@ export class EventLog {
       out.push(starts ? ({ type: "cloudIgnored", sessionId: this.session, cloudSeq: event.seq } as unknown as CoreEvent) : normalized);
     }
     return out;
+  }
+
+  /** Root's rows, and only they, lose their text once a chat is deleted: here at once, in the cloud later. */
+  private lostText = (event: RemoteEvent) => !!this.context()?.root && JSON.stringify(withoutText(event)) === JSON.stringify(withoutText(JSON.parse(this.raw.get(event.seq)!)));
+  /** Every event so far, as the cloud sent it. */
+  rows = () => [...this.raw.values()].map((raw) => JSON.parse(raw) as RemoteEvent);
+  /** Takes the text out of these events. Returns those that had any, normalized. */
+  forget(events: RemoteEvent[]): CoreEvent[] {
+    const out = events.map(withoutText).filter((event) => this.raw.get(event.seq) !== JSON.stringify(event));
+    for (const event of out) {
+      this.raw.set(event.seq, JSON.stringify(event));
+      if (event.type !== "question") continue;
+      this.close(event.payload.request.id);
+      this.asked.delete(event.payload.request.id);
+    }
+    if (this.snapshot.pendingRequests) this.snapshot = { ...this.snapshot, pendingRequests: this.snapshot.pendingRequests.filter((r) => !this.closed.has(r.id)) };
+    return out.map((event) => normalizeEvent(this.session, event, eventTime(event.ts), this.context()));
   }
 
   /** The one rule for the stream, a replay, the task's own copy and the list: a request is open while its turn runs and nothing has closed it. */

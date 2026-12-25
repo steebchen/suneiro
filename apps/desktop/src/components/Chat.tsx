@@ -37,7 +37,7 @@ import { PlanGate } from "./WebBilling";
 import { isPlanLimitReached, isPlanRequired, planLimitReason, usePlanStore } from "../lib/plans";
 import { IS_WEB, platform } from "../lib/platform";
 import { AccountSwitch, ChatAccount } from "./ChatAccount";
-import { ROOT_ID, chatNotes, fromRoot, isAutomatic, noteWords, rootStep } from "../lib/root";
+import { REMOVED, REMOVED_STEP, ROOT_ID, chatNotes, fromRoot, isAutomatic, noteWords, rootStep } from "../lib/root";
 import { FromRootMessage, NoteCards, NoteRow, RootEmpty, RootRequestCard, RootStepRow } from "./RootChat";
 import { RootFailure, RootModelGone, RootModelLine, RootModelPicker, rootModelText } from "./RootModel";
 
@@ -368,6 +368,7 @@ const Row = memo(function Row({ item: told, sessionId, noted }: { item: Item; se
         </div>
       );
     case "assistant":
+      if (sessionId === ROOT_ID && item.text === REMOVED) return <div className="py-1"><RootStepRow step={REMOVED_STEP} running={false} /></div>;
       return (
         <div className="group relative py-2">
           <Markdown text={item.text} />
