@@ -86,12 +86,14 @@ const pick = async (...files) => {
     win.HTMLInputElement.prototype.click = open;
   }
 };
-/** What a drag over the page carries: files from the desktop, or text. */
+/** What a drag over the page carries: files from the desktop, or text. A browser starts with "copy" for `effectAllowed: "all"`. */
 const dragEvent = (name, { files = [], text } = {}) => {
   const event = new win.Event(name, { bubbles: true, cancelable: true });
-  event.dataTransfer = { files, types: [...(files.length ? ["Files"] : []), ...(text ? ["text/plain"] : [])], getData: (type) => (type === "text/plain" ? (text ?? "") : ""), dropEffect: "none", effectAllowed: "all" };
+  event.dataTransfer = { files, types: [...(files.length ? ["Files"] : []), ...(text ? ["text/plain"] : [])], getData: (type) => (type === "text/plain" ? (text ?? "") : ""), dropEffect: "copy", effectAllowed: "all" };
   return event;
 };
+/** The pointer the last drag showed: "none" says that nothing can be dropped there. */
+let pointer = null;
 /** Drags this over `target` and lets go. Whether the page stopped the browser: a file it doesn't stop, the browser opens in place of the app. */
 const dropOn = async (target, data) => {
   const [over, dropped] = [dragEvent("dragover", data), dragEvent("drop", data)];
@@ -99,12 +101,14 @@ const dropOn = async (target, data) => {
     target.dispatchEvent(over);
     target.dispatchEvent(dropped);
   });
+  pointer = over.dataTransfer.dropEffect;
   return { over: over.defaultPrevented, drop: dropped.defaultPrevented };
 };
 /** These files dropped on the text box. */
 const drop = async (...files) => {
   calls.length = 0;
   assert.deepEqual(await dropOn(composer(), { files }), { over: true, drop: true }, "the browser doesn't open them in place of the app");
+  assert.notEqual(pointer, "none", "the text box takes them");
   await looked(files);
 };
 /** What the cloud got since: every request that writes. */
@@ -222,15 +226,34 @@ test("text dropped on the text box: the browser puts it in, as before, and nothi
   assert.deepEqual([calls.length, attached().length, toast()], [0, 0, null]);
   }));
 
-test("a file dropped beside the text box, or while no chat is open: the app does nothing with it, as before", () =>
+test("a file dropped anywhere beside the text box, or while no chat is open: the browser never opens it; nothing attached, nothing said, the images and text stay", () =>
   run({}, async (p) => {
-  calls.length = 0;
+  const stopped = { over: true, drop: true };
+  const beside = async (where, target) => {
+    assert.deepEqual(await dropOn(target, { files: [file(1000)] }), stopped, `${where}: the browser doesn't open it in place of the app`);
+    assert.equal(pointer, "none", `${where}: the pointer says that nothing can be dropped there`);
+    assert.deepEqual(await dropOn(target, { text: "Hi" }), { over: false, drop: false }, `${where}: dropped text stays the browser's`);
+  };
   assert.equal(composer(), null, "no chat is open");
-  assert.deepEqual(await dropOn(doc.body, { files: [file(1000)] }), { over: false, drop: false });
+  await beside("no chat open", doc.body);
   await chatIn(p, false);
-  assert.deepEqual(await dropOn($("main"), { files: [file(1000)] }), { over: false, drop: false });
+  await paste(file(1000));
+  await type("Hello");
+  const ws = s().selectedWorkspace;
+  calls.length = 0;
+  await beside("beside the text box", $("main"));
+  await beside("on the sidebar", $("aside"));
+  await act(async () => actions.openHome());
+  await until("Home", () => s().page === "home" && !composer());
+  await beside("on Home", $("main"));
+  await act(async () => actions.openAccount());
+  await until("Account", () => s().page === "account");
+  await beside("on Account", $("main"));
+  await act(async () => actions.selectWorkspace(ws));
+  await until("the chat again", () => composer());
   await settle(10);
-  assert.deepEqual([calls.length, attached().length, toast()], [0, 0, null]);
+  assert.deepEqual([calls.length, attached().length, toast(), composer().value], [0, 1, null, "Hello"]);
+  assert.deepEqual(writes(p), []);
   }));
 
 test("files dropped on a chat that takes no images: said once, nothing attached, the browser stopped", () =>
