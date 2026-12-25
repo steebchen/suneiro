@@ -15,16 +15,13 @@ const ENDS = ["turn_completed", "turn_failed", "cancelled"];
  */
 export class RootDrafts {
   now: RootDraft | null = null;
-  /** How many steps of a turn are stored, all of them once it is over: what still arrives of their drafts is late. */
+  /** The highest stored step of a turn, all of them once it is over: what still arrives of their drafts is late. */
   private readonly stored = new Map<string, number>();
-  /** The number of a turn's first step: 1, unless the cloud names a 0. */
-  private first = 1;
 
-  private isStored = ({ turnId, step }: RootDraft) => step < this.first + (this.stored.get(turnId) ?? 0);
+  private isStored = ({ turnId, step }: RootDraft) => step <= (this.stored.get(turnId) ?? 0);
 
   /** Returns whether the draft is shown from now on. */
   take(draft: RootDraft): boolean {
-    this.first = Math.min(this.first, Math.max(0, draft.step));
     const { now } = this;
     if (this.isStored(draft) || (now && (now.turnId !== draft.turnId || draft.step < now.step))) return false;
     this.now = draft;
@@ -39,7 +36,8 @@ export class RootDrafts {
       if (turnId && ENDS.includes(type)) this.stored.set(turnId, Infinity);
       // Without an end of its own the turn is over at the latest when the next one begins.
       if (own ? type !== "usage" && this.isStored(this.now!) : type === "user_message") this.now = null;
-      if (turnId && type === "usage") this.stored.set(turnId, (this.stored.get(turnId) ?? 0) + 1);
+      // No row names its step, and a refused call has none. But a draft comes after all rows of the steps before it, so this is its step or a later one.
+      if (turnId && type === "usage") this.stored.set(turnId, Math.max((this.stored.get(turnId) ?? 0) + 1, own ? this.now!.step : 0));
     }
     return !!before && !this.now;
   }
