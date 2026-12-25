@@ -1,3 +1,6 @@
+/** On the page while something is dragged over it (web only): disabled controls let the pointer through (styles.css). */
+const MARK = "data-dragging";
+
 /** Input types the browser types a dropped text into. */
 const TEXT_INPUTS = new Set(["text", "search", "url", "tel", "email", "password"]);
 
@@ -28,10 +31,31 @@ export function guardDrops(target: Window): () => void {
     if (e.type === "dragover" && !e.defaultPrevented) data.dropEffect = "none";
     e.preventDefault();
   };
+  // Firefox gives the page no real drag event at a disabled control or inside one (Send in an empty box), so the guard
+  // never runs there and the browser opens what was let go. While something is dragged over the page, the page carries
+  // `data-dragging` and disabled controls let the pointer through to the box behind them (styles.css). Only then: a
+  // disabled control that takes the pointer shows its hover text. Set by every dragenter and dragover; removed when the
+  // drag is let go, ends, leaves the window or is cancelled (the browser leaves the element under the pointer with nothing
+  // to go to), when the tab is left or the window loses focus, and when the mouse moves, which no browser reports during
+  // a drag. Nested elements' enter and leave never remove it: the next one is always named.
+  const root = target.document.documentElement;
+  const mark = () => root.setAttribute(MARK, "");
+  const unmark = () => root.removeAttribute(MARK);
+  const leave = (e: DragEvent) => { if (!e.relatedTarget) unmark(); };
+  const hidden = () => { if (target.document.visibilityState === "hidden") unmark(); };
+  const marks: [string, EventListener][] = [
+    ["dragenter", mark], ["dragover", mark], ["dragleave", leave as EventListener], ["drop", unmark], ["dragend", unmark],
+    ["blur", unmark], ["pointermove", unmark], ["mousemove", unmark],
+  ];
   target.addEventListener("dragover", guard);
   target.addEventListener("drop", guard);
+  for (const [type, listener] of marks) target.addEventListener(type, listener, true);
+  target.document.addEventListener("visibilitychange", hidden);
   return () => {
     target.removeEventListener("dragover", guard);
     target.removeEventListener("drop", guard);
+    for (const [type, listener] of marks) target.removeEventListener(type, listener, true);
+    target.document.removeEventListener("visibilitychange", hidden);
+    unmark();
   };
 }
