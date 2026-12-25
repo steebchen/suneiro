@@ -382,6 +382,13 @@ test("a call that left no text and its second try: the new draft takes the place
     assert.deepEqual(seen(r), [`(${HALF})`, "(One)", ""]);
   }));
 
+test("a call that left no text, and a second try too short for a draft: the old draft stays until the text is there", () =>
+  run({ hand: true }, async (r) => {
+    await asked(r);
+    await store(r, ["usage", USAGE], ["usage", USAGE], ["acp", chunk(ANSWER)], ["turn_completed", ENDS.turn_completed]);
+    assert.deepEqual(seen(r), [`(${HALF})`, ANSWER]);
+  }));
+
 test("the second call fails: its draft goes, the first text stays", () =>
   run({ hand: true }, async (r) => {
     await asked(r);
@@ -487,10 +494,10 @@ test("Root is idle and every row is read: no draft stays, whatever ended the tur
     await say(r);
     await act(async () => r.write(HALF));
     await until("the draft", () => draft() === HALF);
-    // No text, and an end that names no turn.
+    // No text, and nothing after the usage names the turn.
     const { events } = r;
     const push = events.push.bind(events);
-    events.push = (e) => push({ ...e, ...(e.type === "turn_completed" ? { turnId: null } : {}) });
+    events.push = (e) => push({ ...e, ...(["turn_completed", "status"].includes(e.type) ? { turnId: null } : {}) });
     await r.think("");
     await until("idle", () => s().views.root.state === "idle" && draft() === null);
     assert.deepEqual([said(), shown()], [[], null]);
@@ -555,6 +562,16 @@ for (const how of ["end", "fail"])
       never(r);
       assert.deepEqual(texts(), [ANSWER]);
     }));
+
+test("rows that are read twice, by the stream and by a sync, count once", () =>
+  run({ hand: true }, async (r) => {
+    await asked(r);
+    await store(r, ["usage", USAGE], ["acp", tool("call-1")]);
+    const usage = r.events.find((e) => e.type === "usage");
+    await r.wire().raw(`id: ${usage.seq}\nevent: usage\ndata: ${JSON.stringify(usage)}\n\n`);
+    await r.wire().draft(2, "One");
+    assert.equal(shown(), "One");
+  }));
 
 test("nothing followed the usage: the next message removes the draft", () =>
   run({ hand: true }, async (r) => {

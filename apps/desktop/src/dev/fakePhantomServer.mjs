@@ -41,7 +41,7 @@
  *
  * Root: FAKE_ROOT=1 offers the Root chat (`fakeRoot.ts`), FAKE_ROOT_MODELS=1 with one model, `none` as a service from before the
  * choice. It answers a message after a second, one that contains "slowly" after ten, and one that contains "in detail" with a long
- * text over eight, after a look at the projects. What it writes meanwhile is there for whoever asks (`drafts=1`); FAKE_ROOT_DRAFTS=0 is a service from before that. `Start a task in <project> to <what>` with a card.
+ * text over eight, after a look at the projects. What it writes meanwhile is there for whoever asks (`drafts=1`); FAKE_ROOT_DRAFTS=0 is a service from before that. It answers `Start a task in <project> to <what>` with a card.
  * `POST /__root?do=withdraw&model=<id>` (the model in use without `model`; `tell=1` says it in the chat at once), `do=fail&code=…&message=…` (the
  * next answer), `do=refuse&on=message|model|delete|answer&status=429&code=root_limit_reached&scope=account` (`do=allow` ends it),
  * `do=delete` (as on another device), `do=event&type=compacted`, `do=off`, `do=on`, and

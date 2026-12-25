@@ -1389,13 +1389,12 @@ export class PhantomWebTransport implements Transport {
     const root = this.root;
     if (!root) return;
     const gone: CoreEvent[] = [];
-    const forget = (e: CoreEvent) => (e.type !== "rootNote" || e.note.chatId !== taskId || e.note.deleted ? e : { ...e, note: withoutChat(e.note) });
     root.history = root.history.map((e) => {
-      const left = forget(e);
-      if (left !== e && left.type === "rootNote") gone.push({ type: "rootNote", sessionId: ROOT_ID, note: left.note });
-      return left;
+      if (e.type !== "rootNote" || e.note.chatId !== taskId || e.note.deleted) return e;
+      const note = withoutChat(e.note);
+      gone.push({ type: "rootNote", sessionId: ROOT_ID, note });
+      return { ...e, note };
     });
-    root.drafts?.change(forget);
     if (gone.length) this.emit(...gone);
   }
 
@@ -1417,19 +1416,18 @@ export class PhantomWebTransport implements Transport {
 
   /** `replay`: read page by page. Which questions are open is known after the last one, and from the task itself (`syncOnce`). */
   private publish(link: Link, raw: RemoteEvent[], replay = false): CoreEvent[] {
-    const fresh = this.ensureLog(link).append(raw);
+    const log = this.ensureLog(link);
+    const { cursor } = log;
+    const fresh = log.append(raw);
     if (this.isOld(link)) return fresh;
-    const { events, ended } = link.drafts?.rows(raw, fresh) ?? { events: fresh, ended: false };
-    this.show(link, events, replay, ended ? null : undefined);
+    this.show(link, fresh, replay, link.drafts?.rows(raw.filter((e) => e.seq > cursor)) ? null : undefined);
     return fresh;
   }
 
   /** What Root is writing: no event, so neither the log nor the cursor hears of it. */
   private showDraft(link: Link, data: unknown) {
     const draft = readDraft(data);
-    if (!draft || this.isOld(link)) return;
-    const events = link.drafts?.take(draft);
-    if (events) this.show(link, events, false, draft);
+    if (draft && !this.isOld(link) && link.drafts?.take(draft)) this.show(link, [], false, draft);
   }
 
   /** `draft`: what Root is writing from now on, in the same update. Left out, nothing changes there. */
@@ -1531,7 +1529,10 @@ export class PhantomWebTransport implements Transport {
     if (this.removed.has(link.session.id) || this.isOld(link)) return;
     if (link.root) this.learnModels(link, snapshot, caps.features ?? {}, askedAt);
     // Nothing is written any more, and every row is here, also when the turn's end didn't name the turn.
-    if (link.drafts?.now && cloudState(snapshot.task!.status) === "idle" && snapshot.lastSeq === link.log?.cursor) this.show(link, link.drafts.end(), false, null);
+    if (link.drafts?.now && cloudState(snapshot.task!.status) === "idle" && snapshot.lastSeq === link.log?.cursor) {
+      link.drafts.now = null;
+      this.show(link, [], false, null);
+    }
     snapshot = this.ensureLog(link).settle(snapshot);
     const previous = link.snapshot;
     link.snapshot = snapshot;
