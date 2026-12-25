@@ -279,3 +279,8 @@ button {
 /* The brand mark inherits the active theme, including high-contrast dark mode. */
 .suneiro-mark { flex-shrink: 0; }
 .suneiro-wordmark { font-weight: 600; letter-spacing: -0.025em; }
+
+/* Web, only while something is dragged over the page (`guardDrops`): Firefox gives the page no drag event at a disabled
+   control, so the browser would open what is let go there in place of the app. The drag passes through to the box
+   behind. Not all the time: a disabled control that takes the pointer shows its hover text. */
+:root[data-dragging] :disabled { pointer-events: none; }

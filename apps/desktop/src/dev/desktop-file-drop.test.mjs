@@ -58,7 +58,9 @@ test("the Mac app: a file dragged over the page and dropped is left as before, t
       win.document.body.dispatchEvent(dropped);
     });
     assert.deepEqual([over.defaultPrevented, dropped.defaultPrevented, over.dataTransfer.dropEffect], [false, false, "copy"]);
-    assert.deepEqual(added.filter((t) => t === "dragover" || t === "drop"), [], "no listener for the page's drag events");
+    assert.deepEqual(added.filter((t) => t.startsWith("drag") || t === "drop"), [], "no listener for the page's drag events");
+    await act(async () => void win.document.body.dispatchEvent(dragEvent("dragenter", [file])));
+    assert.equal(win.document.documentElement.hasAttribute("data-dragging"), false, "greyed-out controls keep the pointer during a drag, as before");
   } finally {
     await act(async () => ui.unmount());
     win.addEventListener = addEventListener;

@@ -620,9 +620,8 @@ impl Store {
             if event.kind == "usage" {
                 let context: (String,String,String,Option<String>) = tx.query_row("SELECT w.repo_id,s.workspace_id,s.agent_id,s.model FROM sessions s JOIN workspaces w ON w.id=s.workspace_id WHERE s.id=?1",[session],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?)))?;
                 let p = &event.payload;
-                let cost = p["costUsd"].as_f64().filter(|n| n.is_finite() && *n >= 0.0);
-                tx.execute("INSERT INTO usage(session_id,workspace_id,repo_id,agent,model,ts,input_tokens,cached_tokens,output_tokens,cost_usd) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)",params![session,context.1,context.0,context.2,p["model"].as_str().unwrap_or(context.3.as_deref().unwrap_or("")),ts,tokens(p,"inputTokens"),tokens(p,"cachedTokens"),tokens(p,"outputTokens"),cost])?;
-                let record = crate::store::UsageRecord {
+                let (input_tokens, cached_tokens, output_tokens) = turn_tokens(p);
+                let u = crate::store::UsageRecord {
                     session_id: session.into(),
                     workspace_id: context.1,
                     repo_id: context.0,
@@ -632,12 +631,13 @@ impl Store {
                         .unwrap_or(context.3.as_deref().unwrap_or(""))
                         .into(),
                     ts,
-                    input_tokens: tokens(p, "inputTokens"),
-                    cached_tokens: tokens(p, "cachedTokens"),
-                    output_tokens: tokens(p, "outputTokens"),
-                    cost_usd: cost,
+                    input_tokens,
+                    cached_tokens,
+                    output_tokens,
+                    cost_usd: reported_usd(p),
                 };
-                normalized = json!({"type":"usage","sessionId":session,"usage":crate::usage::price(record),"cloudSeq":event.seq});
+                tx.execute("INSERT INTO usage(session_id,workspace_id,repo_id,agent,model,ts,input_tokens,cached_tokens,output_tokens,cost_usd) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)",params![u.session_id,u.workspace_id,u.repo_id,u.agent,u.model,u.ts,u.input_tokens,u.cached_tokens,u.output_tokens,u.cost_usd])?;
+                normalized = json!({"type":"usage","sessionId":session,"usage":crate::usage::price(u),"cloudSeq":event.seq});
             }
             tx.execute("INSERT INTO cloud_events(workspace_id,seq,event_id,raw,normalized) VALUES(?1,?2,?3,?4,?5)",params![link.workspace_id,event.seq,event.id,raw,normalized.to_string()])?;
             cursor = event.seq;
@@ -744,6 +744,37 @@ fn cache_workspace_in(
 }
 fn tokens(p: &Value, key: &str) -> i64 {
     p[key].as_i64().filter(|n| *n >= 0).unwrap_or(0)
+}
+/// Input, cached and output tokens of a `usage` event, split like a local turn's
+/// (`Agents::record_usage`): `inputTokens` is without cached tokens, `outputTokens`
+/// without thoughts. Older events have one cached number, `cachedTokens`; it counts
+/// only when both newer ones are missing.
+fn turn_tokens(p: &Value) -> (i64, i64, i64) {
+    let sum = |a, b| tokens(p, a).saturating_add(tokens(p, b));
+    let cached = if p["cachedReadTokens"].is_null() && p["cachedWriteTokens"].is_null() {
+        tokens(p, "cachedTokens")
+    } else {
+        sum("cachedReadTokens", "cachedWriteTokens")
+    };
+    (
+        tokens(p, "inputTokens"),
+        cached,
+        sum("outputTokens", "thoughtTokens"),
+    )
+}
+/// The cost a `usage` event reports in dollars: `cost`, else the older `costUsd`.
+/// An amount in another currency is never taken as dollars.
+fn reported_usd(p: &Value) -> Option<f64> {
+    let cost = &p["cost"];
+    let dollars = cost["currency"]
+        .as_str()
+        .is_some_and(|c| c.eq_ignore_ascii_case("USD"));
+    let amount = if dollars {
+        &cost["amount"]
+    } else {
+        &p["costUsd"]
+    };
+    amount.as_f64().filter(|n| n.is_finite() && *n >= 0.0)
 }
 fn read_link(row: &rusqlite::Row<'_>) -> rusqlite::Result<Link> {
     let raw: String = row.get(8)?;

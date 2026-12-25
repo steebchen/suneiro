@@ -3334,6 +3334,142 @@ async fn a_question_ends_with_its_turn_and_does_not_come_back() -> Result<()> {
     Ok(())
 }
 
+/// Caches one `usage` event per payload, each page twice, and returns what is
+/// stored, after checking that the UI's event says the same.
+async fn recorded_usage(payloads: &[Value]) -> Result<Vec<crate::store::UsageRecord>> {
+    let fixture = server(|r| match r.path.as_str() {
+        "/v1/capabilities" => Reply::ok(capabilities()),
+        "/v1/tasks?limit=100" => Reply::ok(json!({"tasks":[]})),
+        _ => Reply::error(404),
+    })
+    .await;
+    let (_dir, store, cloud, _, _) = setup(&fixture.endpoint);
+    cloud.connect_key("tenant-secret").await?;
+    let task = uuid::Uuid::new_v4().to_string();
+    let (_, session) = attach(&store, &cloud, Some(&task));
+    let link = store.cloud_link("workspace")?;
+    let page: Vec<_> = (1..)
+        .zip(payloads)
+        .map(|(seq, payload)| RemoteEvent {
+            schema_version: 1,
+            id: format!("e{seq}"),
+            task_id: task.clone(),
+            seq,
+            turn_id: None,
+            ts: "2026-12-25T12:00:00Z".into(),
+            kind: "usage".into(),
+            payload: payload.clone(),
+        })
+        .collect();
+    let emitted = store.cloud_cache_page(&link, &page)?;
+    assert!(store.cloud_cache_page(&link, &page)?.is_empty());
+    let rows = store.usage_since(0)?;
+    assert_eq!(rows.len(), payloads.len(), "one row per finished turn");
+    let history = cloud.events(&session.id)?;
+    for (n, row) in rows.iter().enumerate() {
+        let priced = serde_json::to_value(crate::usage::price(row.clone()))?;
+        assert_eq!(emitted[n].1["usage"], priced, "{}", payloads[n]);
+        assert_eq!(history[n]["usage"], priced, "{}", payloads[n]);
+    }
+    cloud.detach();
+    Ok(rows)
+}
+
+#[tokio::test]
+async fn usage_counts_all_tokens_under_new_and_old_names() -> Result<()> {
+    // Payload, then the input, cached and output tokens it stands for.
+    let cases = [
+        // The new names. Input is without cached tokens, output without thoughts.
+        (json!({"inputTokens":193,"cachedReadTokens":23936,"cachedWriteTokens":40,"outputTokens":5,"thoughtTokens":7}), (193, 23976, 12)),
+        // Only the old name.
+        (json!({"inputTokens":100,"cachedTokens":10,"outputTokens":20}), (100, 10, 20)),
+        // Both: the old number is not added, not even to a new 0.
+        (json!({"inputTokens":1,"cachedTokens":30,"cachedReadTokens":20,"cachedWriteTokens":5,"outputTokens":2}), (1, 25, 2)),
+        (json!({"cachedTokens":30,"cachedReadTokens":0}), (0, 0, 0)),
+        // One of the two cached numbers, alone and next to the old one.
+        (json!({"cachedReadTokens":20}), (0, 20, 0)),
+        (json!({"cachedWriteTokens":5}), (0, 5, 0)),
+        (json!({"cachedTokens":30,"cachedReadTokens":20}), (0, 20, 0)),
+        (json!({"cachedTokens":30,"cachedWriteTokens":5}), (0, 5, 0)),
+        // `null` is a missing number.
+        (json!({"cachedTokens":30,"cachedReadTokens":null,"cachedWriteTokens":null}), (0, 30, 0)),
+        (json!({"cachedTokens":30,"cachedReadTokens":null,"cachedWriteTokens":5}), (0, 5, 0)),
+        // Thoughts without other output.
+        (json!({"thoughtTokens":7}), (0, 0, 7)),
+        // Negative and wrong values count as 0; the valid ones next to them stay.
+        (json!({"inputTokens":-1,"cachedReadTokens":-5,"cachedWriteTokens":4,"outputTokens":-3,"thoughtTokens":2}), (0, 4, 2)),
+        (json!({"inputTokens":"9","cachedReadTokens":"5","cachedWriteTokens":[4],"outputTokens":3,"thoughtTokens":1.5}), (0, 0, 3)),
+        (json!({"cachedTokens":30,"cachedReadTokens":"5"}), (0, 0, 0)),
+        (json!({}), (0, 0, 0)),
+        // A sum stops at the largest number instead of overflowing.
+        (json!({"cachedReadTokens":i64::MAX,"cachedWriteTokens":1,"outputTokens":i64::MAX,"thoughtTokens":i64::MAX}), (0, i64::MAX, i64::MAX)),
+    ];
+    let payloads: Vec<_> = cases.iter().map(|(payload, _)| payload.clone()).collect();
+    let wrong: Vec<_> = recorded_usage(&payloads)
+        .await?
+        .iter()
+        .map(|row| (row.input_tokens, row.cached_tokens, row.output_tokens))
+        .zip(&cases)
+        .filter(|(counted, (_, expected))| counted != expected)
+        .map(|(counted, (payload, expected))| format!("{payload}: {counted:?}, not {expected:?}"))
+        .collect();
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn usage_takes_a_reported_cost_only_in_dollars() -> Result<()> {
+    let cases = [
+        (json!({"cost":{"amount":0.25,"currency":"USD"}}), Some(0.25)),
+        (json!({"cost":{"amount":0.25,"currency":"usd"}}), Some(0.25)),
+        (json!({"cost":{"amount":0,"currency":"USD"}}), Some(0.0)),
+        // Only the old name, and both: never added.
+        (json!({"costUsd":0.05}), Some(0.05)),
+        (json!({"cost":null,"costUsd":0.05}), Some(0.05)),
+        (json!({"cost":{"amount":0.25,"currency":"USD"},"costUsd":0.05}), Some(0.25)),
+        // Another or no currency is never taken as dollars.
+        (json!({"cost":{"amount":0.25,"currency":"EUR"}}), None),
+        (json!({"cost":{"amount":0.25,"currency":"EUR"},"costUsd":0.05}), Some(0.05)),
+        (json!({"cost":{"amount":0.25}}), None),
+        (json!({"cost":{"amount":0.25,"currency":840}}), None),
+        // Negative and wrong values are no reported cost.
+        (json!({"cost":{"amount":-0.25,"currency":"USD"}}), None),
+        (json!({"cost":{"amount":"0.25","currency":"USD"}}), None),
+        (json!({"cost":{"currency":"USD"}}), None),
+        (json!({"cost":0.25}), None),
+        (json!({"costUsd":-0.05}), None),
+        (json!({}), None),
+    ];
+    let payloads: Vec<_> = cases.iter().map(|(payload, _)| payload.clone()).collect();
+    let wrong: Vec<_> = recorded_usage(&payloads)
+        .await?
+        .iter()
+        .map(|row| row.cost_usd)
+        .zip(&cases)
+        .filter(|(cost, (_, expected))| cost != expected)
+        .map(|(cost, (payload, expected))| format!("{payload}: {cost:?}, not {expected:?}"))
+        .collect();
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn estimated_cost_of_a_cloud_turn_includes_cached_and_thought_tokens() -> Result<()> {
+    let tokens = json!({"model":"gpt-6-luna","inputTokens":193,"cachedReadTokens":23936,"outputTokens":5,"thoughtTokens":7});
+    let mut euros = tokens.clone();
+    euros["cost"] = json!({"amount":9.0,"currency":"EUR"});
+    let price = crate::usage::catalog_price("gpt-6-luna").unwrap();
+    let expected =
+        (193.0 * price.input + 23936.0 * price.cached_input + 12.0 * price.output) / 1_000_000.0;
+    for row in recorded_usage(&[tokens, euros]).await? {
+        let priced = crate::usage::price(row);
+        assert!(priced.estimated);
+        let cost = priced.cost.unwrap();
+        assert!((cost - expected).abs() < 1e-12, "{cost}, not {expected}");
+    }
+    Ok(())
+}
+
 #[tokio::test]
 async fn admission_refusals_are_definite_and_free_the_chat() -> Result<()> {
     for (status, code, text) in [
