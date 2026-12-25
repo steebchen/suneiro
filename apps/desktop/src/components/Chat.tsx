@@ -49,6 +49,7 @@ export function Chat({ sessionId, workspaceId }: { sessionId: string; workspaceI
   const questions = useStore((s) => s.views[sessionId]?.questions) ?? EMPTY_QUESTIONS;
   const readOnly = useStore((s) => readOnlyReason(s, workspaceId));
   const outgoing = useStore((s) => (s.views[sessionId] ? shownOutgoing(s.views[sessionId]) : null));
+  const draft = useStore((s) => s.views[sessionId]?.draft?.text.trim() || null);
   const live = useStore(() => isLive(sessionId));
   const cloud = useStore(() => isCloudSession(sessionId));
   // The cloud wrote a row for each note: the message that woke Root has nothing to add.
@@ -77,7 +78,7 @@ export function Chat({ sessionId, workspaceId }: { sessionId: string; workspaceI
   useLayoutEffect(() => {
     const el = scrollRef.current;
     if (el && stick.current) el.scrollTop = el.scrollHeight;
-  }, [items, virtualizer.getTotalSize(), permissions.length, questions.length, outgoing, state]);
+  }, [items, virtualizer.getTotalSize(), permissions.length, questions.length, outgoing, draft, state]);
 
   const onScroll = () => {
     const el = scrollRef.current;
@@ -179,7 +180,7 @@ export function Chat({ sessionId, workspaceId }: { sessionId: string; workspaceI
           if (search) requestAnimationFrame(highlight);
         }}
         className="min-h-0 flex-1 overflow-x-hidden overflow-y-auto">
-        {loaded && items.every((it) => it.kind === "rootModel") && !outgoing && (sessionId === ROOT_ID ? <RootEmpty /> : <EmptyChat state={state} />)}
+        {loaded && items.every((it) => it.kind === "rootModel") && !outgoing && !draft && (sessionId === ROOT_ID ? <RootEmpty /> : <EmptyChat state={state} />)}
         {IS_WEB && !loaded && items.length === 0 && <HistoryNotice sessionId={sessionId} />}
         <div className="relative mx-auto w-full max-w-3xl" style={{ height: virtualizer.getTotalSize() }}>
           {virtualizer.getVirtualItems().map((row) => (
@@ -200,6 +201,14 @@ export function Chat({ sessionId, workspaceId }: { sessionId: string; workspaceI
               <UserMessage text={outgoing.text} images={outgoing.images} />
               {(outgoing.state === "sending" || outgoing.state === "checking") && <span className="sr-only">This message is being sent.</span>}
               <SendProblem sessionId={sessionId} message={outgoing} readOnly={!!readOnly} />
+            </div>
+          </div>
+        )}
+        {/* Where the answer will be, and like it (`Row`): the stored one takes its place. */}
+        {draft && (
+          <div className="mx-auto w-full max-w-3xl px-5">
+            <div data-root-draft className="py-2">
+              <Markdown text={draft} />
             </div>
           </div>
         )}

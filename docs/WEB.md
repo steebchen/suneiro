@@ -755,6 +755,8 @@ Each deploy is a fast-forward of the Ploy repository's `main` from the new
   signed out, another account), the account page, and the unchanged desktop paywall.
 - `src/dev/web-root.test.mjs`: the Root chat in the whole web app: its model, a model that is gone,
   the notes of tasks, deleting the chat here and elsewhere, every refusal's sentence, failed answers, Root switched off.
+- `src/dev/web-root-drafts.test.mjs`: Root's answer while it is written, frame by frame in the order the cloud stores a turn's rows: what
+  replaces it and when, several steps, a cut-off answer, reconnects, Stop, sign-out, an older cloud.
 - `src/dev/web-delete.test.mjs`: the whole web app in a DOM (clicks, keys, focus): the
   confirmation, refusals, errors, already deleted chats, what stays in the browser, reloads,
   archived chats and drafts, and the desktop without any of it.
@@ -821,7 +823,7 @@ curl -X POST 127.0.0.1:8787/__approve                                  # approve
 curl -X POST '127.0.0.1:8787/__plan?status=active'                     # what a payment's webhook would do; also past_due, canceled, cancel=1, billing=0
 curl -X POST '127.0.0.1:8787/__archive?unavailable=1'                  # histories can't be read; also /__sandbox?task=<id> (keeps=1: it keeps its state; reason=runner_stopped) and /__forget (repositories)
 # FAKE_LEGACY=1 (before the first command) is the Phantom without server titles
-# FAKE_ROOT=1 (before the first command) offers the Root chat; FAKE_ROOT_MODELS=1 with one model, none without a choice
+# FAKE_ROOT=1 (before the first command) offers the Root chat; FAKE_ROOT_MODELS=1 with one model, none without a choice; FAKE_ROOT_DRAFTS=0 without the text while Root writes
 curl -X POST '127.0.0.1:8787/__root?do=withdraw&tell=1'                # Root's model is gone; also do=note, fail, refuse, allow, delete, off, on (the file's header)
 # a message starting with "fail:waits" stays queued; then:
 curl -X POST '127.0.0.1:8787/__status?status=provisioning&step=sandbox' # repository, agent; status=ready, running; /__say?text=Hello

@@ -1,6 +1,6 @@
 import type { AgentDef, CloudAccount, CoreEvent, Repo, RootModels, SavedChanges, Session, Settings, Workspace, Branch, OpenPr, PrivateRefs } from "../api";
-import { checkEnvelope, EventLog, eventTime, isAsk, isClosed, modelName, normalizeEvent, snapshotEvents, type RemoteEvent, type TaskSnapshot } from "../phantomEvents";
-import { fromRoot, ROOT_ID, withoutChat } from "../root";
+import { checkEnvelope, cloudState, EventLog, eventTime, isAsk, isClosed, modelName, normalizeEvent, snapshotEvents, type RemoteEvent, type TaskSnapshot } from "../phantomEvents";
+import { fromRoot, ROOT_ID, type RootDraft, withoutChat } from "../root";
 import { UnsupportedCommand, type Transport } from "../transport";
 import { byActivity, isSafeCloudBrowserUrl, NO_REPOSITORY, NOT_RESTORABLE, TASKS_CLOSED, tasksClosed } from "../cloud";
 import { cloudPause } from "../cloudPause";
@@ -15,6 +15,7 @@ import { DRAFTS_KEY, LEAVE_KEY } from "./keys";
 import { type Retention, chatRetention, isDeletedTask } from "../retention";
 import { hasEnded } from "../taskFailure";
 import { forgetPlace } from "./address";
+import { readDraft, RootDrafts } from "./rootDrafts";
 import { forgetUnsent } from "./consentReturn";
 import { CLOUD_NOT_OPEN } from "./errorText";
 import { noteCloudError } from "./support";
@@ -81,6 +82,8 @@ type Link = {
   models?: RootModels | null;
   modelNames?: Map<string, string>;
   changing?: Promise<unknown>;
+  /** What Root is writing. A task has none. */
+  drafts?: RootDrafts;
   /** Replaying stored history: recorded, not announced. */
   quiet?: boolean;
   /** The cloud deleted this expired task's events: there is nothing left to stream. */
@@ -1068,7 +1071,7 @@ export class PhantomWebTransport implements Transport {
     const created = Date.parse(task.createdAt) || 0;
     const workspace: Workspace = { id: ROOT_ID, repoId: ROOT_ID, name: "Root", branch: "", baseBranch: "", path: "", status: "ready", createdAt: created, title: "Root", archivedAt: null, unread: false };
     const session: Session = { id: ROOT_ID, workspaceId: ROOT_ID, agentId: task.agent?.family ?? "codex", acpSessionId: null, title: "Root", createdAt: created, model: task.agent?.model ?? null, effort: null, parentSessionId: null };
-    return { ...this.newLink(workspace, session, task.id, ROOT_ID, "", false), root: true };
+    return { ...this.newLink(workspace, session, task.id, ROOT_ID, "", false), root: true, drafts: new RootDrafts() };
   }
 
   /** Root's chat was deleted, here or elsewhere, and `/v1/root` is another one: nothing of the old one stays, and what still arrives for it is dropped (`isOld`). */
@@ -1412,8 +1415,24 @@ export class PhantomWebTransport implements Transport {
   }
 
   /** `replay`: read page by page. Which questions are open is known after the last one, and from the task itself (`syncOnce`). */
-  private publish(link: Link, events: CoreEvent[], replay = false) {
-    if (!events.length || this.isOld(link)) return;
+  private publish(link: Link, raw: RemoteEvent[], replay = false): CoreEvent[] {
+    const log = this.ensureLog(link);
+    const { cursor } = log;
+    const fresh = log.append(raw);
+    if (this.isOld(link)) return fresh;
+    this.show(link, fresh, replay, link.drafts?.rows(raw.filter((e) => e.seq > cursor)) ? null : undefined);
+    return fresh;
+  }
+
+  /** What Root is writing: no event, so neither the log nor the cursor hears of it. */
+  private showDraft(link: Link, data: unknown) {
+    const draft = readDraft(data);
+    if (draft && !this.isOld(link) && link.drafts?.take(draft)) this.show(link, [], false, draft);
+  }
+
+  /** `draft`: what Root is writing from now on, in the same update. Left out, nothing changes there. */
+  private show(link: Link, events: CoreEvent[], replay: boolean, draft?: RootDraft | null) {
+    if (!events.length && draft === undefined) return;
     for (const e of events) if (e.type === "rootModel" && e.model.name) (link.modelNames ??= new Map()).set(e.model.id, e.model.name);
     link.history.push(...events);
     // Phantom before titles, and chats Root started: the first message names the chat.
@@ -1427,7 +1446,7 @@ export class PhantomWebTransport implements Transport {
     if (link.root && events.some(changesTasks)) void this.handlers.cloud_refresh().catch(() => {});
     const sessionId = link.session.id;
     const shown = events.map((e) => (isAsk(e) && (replay || !link.log!.isOpen(e.requestId)) ? ({ type: "cloudIgnored", sessionId, cloudSeq: e.cloudSeq } as unknown as CoreEvent) : e));
-    this.emit(...shown.map((event) => ({ type: "cloudEvent", sessionId, seq: event.cloudSeq!, event }) as CoreEvent), ...link.log!.closings());
+    this.emit(...shown.map((event) => ({ type: "cloudEvent", sessionId, seq: event.cloudSeq!, event }) as CoreEvent), ...link.log!.closings(), ...(draft === undefined ? [] : [{ type: "rootDraft", sessionId, draft } as const]));
     this.arrived(link);
   }
 
@@ -1481,7 +1500,7 @@ export class PhantomWebTransport implements Transport {
       // Root's new chat, already longer than the deleted one was: `reconcile` says so.
       if (link.root && page.events.some((e: any) => validUuid(e?.taskId) && e.taskId !== link.taskId)) return null;
       const before = log.cursor;
-      this.publish(link, log.append(page.events as RemoteEvent[]), true);
+      this.publish(link, page.events as RemoteEvent[], true);
       if (page.lastSeq < log.cursor) throw new Error("Cloud server returned an invalid highwater cursor");
       if (!page.hasMore) return null;
       if (log.cursor <= before) throw new Error("Cloud replay made no progress");
@@ -1509,6 +1528,11 @@ export class PhantomWebTransport implements Transport {
     if (snapshot.task!.status !== "expired" && hasEnded(snapshot.task!, link.log?.failure ?? null) && snapshot.lastSeq !== link.log?.cursor) await this.readEvents(link).catch(() => {});
     if (this.removed.has(link.session.id) || this.isOld(link)) return;
     if (link.root) this.learnModels(link, snapshot, caps.features ?? {}, askedAt);
+    // Nothing is written any more, and every row is here, also when the turn's end didn't name the turn.
+    if (link.drafts?.now && cloudState(snapshot.task!.status) === "idle" && snapshot.lastSeq === link.log?.cursor) {
+      link.drafts.now = null;
+      this.show(link, [], false, null);
+    }
     snapshot = this.ensureLog(link).settle(snapshot);
     const previous = link.snapshot;
     link.snapshot = snapshot;
@@ -1556,7 +1580,7 @@ export class PhantomWebTransport implements Transport {
           token = await this.options.auth.token();
           const { cursor } = this.ensureLog(link);
           // Root's last event once more: after a deletion the new chat can have just as many, and only the event says whose it is.
-          const response = await this.fetch(`${this.endpoint}${linkPath(link)}/events?after=${link.root ? Math.max(0, cursor - 1) : cursor}`, {
+          const response = await this.fetch(`${this.endpoint}${linkPath(link)}/events?after=${link.root ? `${Math.max(0, cursor - 1)}&drafts=1` : cursor}`, {
             headers: { Authorization: `Bearer ${token}`, Accept: "text/event-stream" },
             credentials: "omit",
             signal: controller.signal,
@@ -1570,11 +1594,10 @@ export class PhantomWebTransport implements Transport {
           failures = 0;
           renewed = false;
           let changed = false;
-          for await (const event of readSse(response.body)) {
+          for await (const event of readSse(response.body, link.root ? (draft) => controller.signal.aborted || this.showDraft(link, draft) : undefined)) {
             if (link.root && validUuid(event.taskId) && event.taskId !== link.taskId) await this.elsewhere(link, controller.signal, 409);
             if (link.root && event.seq === cursor) continue;
-            const fresh = this.ensureLog(link).append([event]);
-            this.publish(link, fresh);
+            const fresh = this.publish(link, [event]);
             if (!fresh.length) continue;
             changed = true;
             link.refusals = 0;
@@ -2369,25 +2392,43 @@ async function onlineWithin(ms: number, signal: AbortSignal) {
   }
 }
 
-/** Parses `text/event-stream` frames into Phantom events (`data:` JSON per frame). */
-export async function* readSse(body: ReadableStream<Uint8Array>): AsyncGenerator<RemoteEvent> {
+/**
+ * Parses `text/event-stream` frames into Phantom events (`data:` JSON per frame), whatever name a frame has. Only a `draft` is no
+ * event: it goes to `onDraft`, and nowhere without it.
+ */
+export async function* readSse(body: ReadableStream<Uint8Array>, onDraft?: (data: unknown) => void): AsyncGenerator<RemoteEvent> {
   const reader = body.getReader();
   const decoder = new TextDecoder();
   let buffer = "";
+  /** The last piece ended between "\r" and "\n": together they are one line's end, not an empty line, which would part a frame from its name. */
+  let cut = false;
   try {
     for (;;) {
       const { done, value } = await reader.read();
       if (done) break;
-      buffer += decoder.decode(value, { stream: true }).replace(/\r\n?/g, "\n");
+      const piece = decoder.decode(value, { stream: true });
+      buffer += (cut ? piece.replace(/^\n/, "") : piece).replace(/\r\n?/g, "\n");
+      if (piece) cut = piece.endsWith("\r");
       let end: number;
       while ((end = buffer.indexOf("\n\n")) >= 0) {
         const frame = buffer.slice(0, end);
         buffer = buffer.slice(end + 2);
-        const data = frame
-          .split("\n")
+        const lines = frame.split("\n");
+        const data = lines
           .filter((line) => line.startsWith("data:"))
           .map((line) => line.slice(5).replace(/^ /, ""))
           .join("\n");
+        if (lines.some((line) => /^event: ?draft$/.test(line))) {
+          // Nothing depends on it, so a broken one is no reason to end the stream.
+          let draft: unknown;
+          try {
+            draft = JSON.parse(data);
+          } catch {
+            continue;
+          }
+          onDraft?.(draft);
+          continue;
+        }
         if (data) yield JSON.parse(data) as RemoteEvent;
       }
     }

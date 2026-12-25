@@ -13,7 +13,7 @@ import { IS_WEB, platform } from "./platform";
 import { cloudFullText, isAccountLimit, isCloudFull, isPlanLimitReached, isPlanRequired, planKnown, planLimitReason, usePlanStore } from "./plans";
 import { type Retention, chatRetention } from "./retention";
 import { useRepoAccess } from "./taskLocation";
-import { ROOT_ID } from "./root";
+import { ROOT_ID, type RootDraft } from "./root";
 import { errorText, isAnswerUnconfirmed, isUnanswered, startProblem } from "./web/errorText";
 import { forgetCaches, onMoved, onSent } from "./forgetChat";
 import { cloudPause } from "./cloudPause";
@@ -128,6 +128,8 @@ export type SessionView = {
   loaded: boolean;
   /** web: why the history isn't there: the cloud can't read it right now (tried again by itself), or reading it failed */
   historyError: "unavailable" | "failed" | null;
+  /** web, Root's chat: what it is writing right now. Only here, and gone with a reload. */
+  draft: RootDraft | null;
   /** Cloud: the message that was just sent, shown until its event is here. On the web it stays when it wasn't sent. */
   outgoing: Outgoing | null;
   /** finished a turn while not being looked at */
@@ -163,6 +165,7 @@ const newView = (loaded: boolean): SessionView => ({
   questions: [],
   loaded,
   historyError: null,
+  draft: null,
   outgoing: null,
   unread: false,
   plan: false,
@@ -346,7 +349,7 @@ function handleEvents(events: CoreEvent[]) {
     return true;
   });
   for (const e of events) {
-    if (e.type !== "cloudRecoveryState" && "sessionId" in e && !get().views[e.sessionId]?.loaded) {
+    if (e.type !== "cloudRecoveryState" && e.type !== "rootDraft" && "sessionId" in e && !get().views[e.sessionId]?.loaded) {
       const pending = historyLive.get(e.sessionId) ?? [];
       pending.push(e); historyLive.set(e.sessionId, pending);
     }
@@ -469,6 +472,14 @@ function handleEvents(events: CoreEvent[]) {
     if (e.type === "rootModels") {
       const { choosing } = get().rootModels ?? {};
       set({ rootModels: e.state && { ...e.state, ...(choosing ? { choosing } : {}) } });
+      continue;
+    }
+    if (e.type === "rootDraft") {
+      // With the rows of the same batch, whose view this is, in one update.
+      const view = views[e.sessionId];
+      if (!view) continue;
+      views[e.sessionId] = { ...view, draft: e.draft };
+      viewsChanged = true;
       continue;
     }
     if (e.type === "rootReplaced") {
