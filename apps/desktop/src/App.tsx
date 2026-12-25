@@ -42,7 +42,7 @@ import { startChatSync } from "./lib/web/chatSync";
 import { useDeleteChat } from "./lib/web/deleteChat";
 import { useSignOut } from "./lib/web/signOut";
 import { resumeConsentReturn } from "./lib/web/consentReturn";
-import { guardFileDrops } from "./lib/web/fileDrops";
+import { guardDrops } from "./lib/web/drops";
 
 export async function pickRepo() {
       if (IS_WEB) return;
@@ -149,7 +149,7 @@ export function App() {
     const unlistenUpdate = platform.onUpdate((update: UpdateStatus) => useStore.setState({ update }));
     const stopSync = IS_WEB ? startChatSync() : undefined;
     const stopWaiting = IS_WEB ? startWaiting() : undefined;
-    const stopDrops = IS_WEB ? guardFileDrops(window) : undefined;
+    const stopDrops = IS_WEB ? guardDrops(window) : undefined;
     return () => {
       stopDrops?.();
       stopWaiting?.();

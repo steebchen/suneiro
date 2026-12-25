@@ -784,8 +784,9 @@ function Composer({ sessionId, workspaceId }: { sessionId: string; workspaceId: 
   }, [sessionId, cloud, imageInput]);
 
   // Web: files dropped on the text box are never left to the browser, which would open a picture in place of the app and
-  // lose what is attached; they get the same check and sentences as paste and the file button. Text drops stay the
-  // browser's. The Mac app gets file drops from Tauri (`onFileDrop` above), not here.
+  // lose what is attached; they get the same check and sentences as paste and the file button. A link or text let go in
+  // the text stays the browser's (`guardDrops` stops it elsewhere). The Mac app gets file drops from Tauri (`onFileDrop`
+  // above), not here.
   const dropsHere = IS_WEB || (cloud && imageInput !== true);
   const onDrop = (e: React.DragEvent) => {
     const files = [...e.dataTransfer.files];
