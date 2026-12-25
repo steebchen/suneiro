@@ -534,6 +534,8 @@ store) plus about 1,260 web-only lines (`lib/web/*`, `WebSignIn`,
 - **How long chats are kept** is only said as far as `limits.retentionDays` says it
   (`lib/retention.ts`, the one place for these sentences): a number of days from the
   task's creation, `null` for "until you delete them", and nothing when it is missing.
+  With a number of days Root forgets an ended chat as it forgets a deleted one, and no text in
+  the app says so.
   Once a task's storage period is over Phantom deletes its events and answers
   `resync_required`; the task then opens with that explanation and no stream.
 - **Deleting a chat**: *Delete chat* is in the chat's menu (`ChatMenu` in the header and in
@@ -543,7 +545,8 @@ store) plus about 1,260 web-only lines (`lib/web/*`, `WebSignIn`,
   storage period at once, then erases its events, commands,
   images, results and sandbox; a bare record (IDs, repository, commit, agent, turn times)
   and the plan usage stay, as do pushed branches and pull requests on GitHub. It refuses
-  during a turn (`turn_active`). The chat leaves the list only once Phantom confirmed, or
+  during a turn (`turn_active`). Whoever has Root also reads that Root forgets the chat and may
+  forget more ([ROOT-CLOUD.md](ROOT-CLOUD.md)). The chat leaves the list only once Phantom confirmed, or
   answered 410, or 404 while the account still has the repository. The owner may delete without
   the repository too; an older Phantom answers 404 to that although the chat still exists, so
   the task is read then, and the chat stays with the reason unless the task says that it is

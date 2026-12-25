@@ -110,6 +110,8 @@ export function DeleteChatDialog({ target }: { target: DeleteTarget }) {
   const blocked = useStore((s) => deleteBlocked(s, workspaceId));
   // A draft that was never sent exists only in this tab.
   const draft = useStore((s) => (s.sessions[workspaceId] ?? []).some((x) => s.views[x.id]?.cloudConnection?.connected === true && !s.views[x.id].cloudConnection?.taskId && !s.views[x.id].transcript.items.length));
+  // As long as the app has Root's entry.
+  const hasRoot = useStore((s) => !!s.sessions[ROOT_ID]);
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
   const open = useRef(true);
@@ -153,7 +155,7 @@ export function DeleteChatDialog({ target }: { target: DeleteTarget }) {
   const text = blocked ?? problem;
   return (
     <div
-      className="fixed inset-0 z-50 flex items-start justify-center bg-black/30 px-4 pt-24"
+      className="fixed inset-0 z-50 flex items-start justify-center overflow-y-auto bg-black/30 px-4 pb-4 pt-24"
       onMouseDown={close}
       onKeyDown={(e) => {
         // The app's own shortcuts wait until this is answered.
@@ -188,6 +190,7 @@ export function DeleteChatDialog({ target }: { target: DeleteTarget }) {
             <>
               <p>The chat is deleted from Suneiro Cloud for good, with its messages, images, results and cloud workspace. It can't be restored.</p>
               <p>Work that wasn't pushed is lost. Branches and pull requests on GitHub stay.</p>
+              {hasRoot && <p>Root forgets this chat too. It may also forget other things you told it, even decisions about other chats. What you asked it to remember stays if it saved that right away, in your exact words.</p>}
             </>
           )}
         </div>
