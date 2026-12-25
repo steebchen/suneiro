@@ -78,6 +78,8 @@ pub(super) struct Prompt {
     /// Without the bytes of its images.
     pub request: Value,
     pub state: String,
+    /// When it was sent last.
+    pub sent_at: i64,
 }
 
 pub(super) struct RelatedBinding<'a> {
@@ -321,6 +323,13 @@ impl Store {
         if unresolved && matches!(kind, "create" | "message") {
             bail!("Previous cloud prompt acknowledgement is uncertain. Reconnect and reconcile before submitting again; nothing was replayed.");
         }
+        // One that had been given up arrived just now, and the chat has its task.
+        let started: bool = tx.query_row(
+            "SELECT task_id IS NOT NULL FROM cloud_links WHERE workspace_id=?1",
+            [workspace_id],
+            |r| r.get(0),
+        )?;
+        anyhow::ensure!(!started || kind != "create", super::send::EARLIER);
         let count = tx.execute("INSERT INTO cloud_commands(id,workspace_id,kind,request,state,created_at) VALUES(?1,?2,?3,?4,'pending',?5) ON CONFLICT(id) DO UPDATE SET kind=excluded.kind,request=excluded.request,state='pending',response=NULL,created_at=excluded.created_at WHERE state='rejected' AND workspace_id=excluded.workspace_id", params![id,workspace_id,kind,request.to_string(),crate::store::now()])?;
         anyhow::ensure!(count == 1, "This cloud command was sent already");
         tx.commit()?;
@@ -332,21 +341,75 @@ impl Store {
         Ok(())
     }
     pub(super) fn cloud_prompt(&self, id: &str) -> Result<Option<Prompt>> {
-        let row = self.conn.lock().query_row("SELECT workspace_id,kind,request,state FROM cloud_commands WHERE id=?1 AND kind IN ('create','message')", [id], |r| Ok((r.get(0)?,r.get(1)?,r.get::<_, String>(2)?,r.get(3)?))).optional()?;
-        row.map(|(workspace_id, kind, request, state)| {
+        let row = self.conn.lock().query_row("SELECT workspace_id,kind,request,state,created_at FROM cloud_commands WHERE id=?1 AND kind IN ('create','message')", [id], |r| Ok((r.get(0)?,r.get(1)?,r.get::<_, String>(2)?,r.get(3)?,r.get(4)?))).optional()?;
+        row.map(|(workspace_id, kind, request, state, sent_at)| {
             Ok(Prompt {
                 workspace_id,
                 kind,
                 request: serde_json::from_str(&request)?,
                 state,
+                sent_at,
             })
         })
         .transpose()
     }
-    /// A message that was given up has arrived.
-    #[cfg(test)]
-    pub(super) fn cloud_take_late(&self, _: &str, _: &str, _: &Value) -> Result<bool> {
-        bail!("There is no way to do this yet")
+    /// The message goes out once more.
+    pub(super) fn cloud_sent_again(&self, id: &str) -> Result<()> {
+        self.conn.lock().execute(
+            "UPDATE cloud_commands SET created_at=?2 WHERE id=?1",
+            params![id, crate::store::now()],
+        )?;
+        Ok(())
+    }
+    /// The user gives up a message without a clear answer: it is never sent again, and holds up nothing.
+    /// It can still arrive (`cloud_take_late`), so it isn't `rejected`.
+    pub(super) fn cloud_give_up(&self, id: &str) -> Result<()> {
+        let count = self.conn.lock().execute(
+            "UPDATE cloud_commands SET state='given_up' WHERE id=?1 AND state='uncertain' AND kind IN ('create','message')",
+            [id],
+        )?;
+        anyhow::ensure!(count == 1, "This cloud message can't be given up");
+        Ok(())
+    }
+    /// First messages given up in a chat that has no task yet: one that arrived after all is its task.
+    pub(super) fn cloud_given_up(&self, workspace_id: &str) -> Result<Vec<String>> {
+        let conn = self.conn.lock();
+        let mut stmt = conn.prepare("SELECT c.id FROM cloud_commands c JOIN cloud_links l ON l.workspace_id=c.workspace_id WHERE c.workspace_id=?1 AND c.kind='create' AND c.state='given_up' AND l.task_id IS NULL ORDER BY c.created_at")?;
+        let ids = stmt
+            .query_map([workspace_id], |r| r.get(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(ids)
+    }
+    /// A message that was given up has arrived. Its task becomes the chat's, unless another message is on its way there,
+    /// the user has archived the chat or chosen another agent, or the task has a chat already. Then it is a task like
+    /// one from another device.
+    pub(super) fn cloud_take_late(
+        &self,
+        workspace_id: &str,
+        id: &str,
+        answer: &Value,
+    ) -> Result<bool> {
+        let task = answer["task"]["id"]
+            .as_str()
+            .context("Cloud acceptance omitted task ID; reconnect to reconcile")?;
+        uuid::Uuid::parse_str(task).context("Invalid remote task ID")?;
+        let mut conn = self.conn.lock();
+        let tx = conn.transaction()?;
+        let bound = tx.execute(
+            "UPDATE cloud_links SET task_id=?2 WHERE workspace_id=?1 AND task_id IS NULL
+             AND NOT EXISTS(SELECT 1 FROM cloud_commands WHERE workspace_id=?1 AND kind IN ('create','message') AND state IN ('pending','uncertain'))
+             AND NOT EXISTS(SELECT 1 FROM cloud_links WHERE task_id=?2)
+             AND EXISTS(SELECT 1 FROM workspaces w JOIN sessions s ON s.workspace_id=w.id WHERE w.id=?1 AND w.status!='archived' AND s.id=cloud_links.session_id AND s.agent_id=?3)",
+            params![workspace_id, task, answer["task"]["agent"]["family"].as_str()],
+        )? == 1;
+        if bound {
+            tx.execute(
+                "UPDATE cloud_commands SET state='accepted',response=?2 WHERE id=?1",
+                params![id, answer.to_string()],
+            )?;
+        }
+        tx.commit()?;
+        Ok(bound)
     }
     /// The one message of this task without a clear answer (`cloud_command_as` allows no second), and its key.
     pub(super) fn cloud_unclear_prompt(
@@ -436,9 +499,9 @@ impl Store {
         response: Option<&Value>,
         definite_rejection: bool,
     ) -> Result<()> {
-        // What was accepted stays so, also when another try or its own late answer failed.
+        // What was accepted or given up stays so, also when another try or its own late answer failed.
         self.conn.lock().execute(
-            "UPDATE cloud_commands SET state=?2,response=?3 WHERE id=?1 AND (state!='accepted' OR ?2='accepted')",
+            "UPDATE cloud_commands SET state=?2,response=?3 WHERE id=?1 AND (state NOT IN ('accepted','given_up') OR ?2='accepted')",
             params![
                 id,
                 if response.is_some() {
@@ -534,6 +597,7 @@ impl Store {
             let mut normalized = normalize(session, event, ts);
             if event.seq > snapshot_seq {
                 project(&mut projection, event);
+                end_requests(&tx, &link.workspace_id, &mut projection, event)?;
             }
             if let Some(recovery_event) =
                 super::recovery::fold_event(&tx, link, &mut projection, event)?
@@ -808,6 +872,72 @@ fn project_allocation(snapshot: &mut Value, payload: &Value) {
         snapshot["task"]["executionExpiresAt"] = json!(deadline);
     }
 }
+/// A `question` or `permission` event as the request that the task lists.
+fn asked(event: &RemoteEvent) -> Value {
+    let mut request = event
+        .payload
+        .get("request")
+        .unwrap_or(&event.payload)
+        .clone();
+    if request["id"].is_null() {
+        request["id"] = request["requestId"].clone();
+    }
+    request["kind"] = json!(event.kind);
+    request
+}
+/// The request that a `resolved` event closes.
+fn resolved(event: &RemoteEvent) -> &str {
+    event.payload["id"]
+        .as_str()
+        .or_else(|| event.payload["requestId"].as_str())
+        .unwrap_or("")
+}
+/// The open requests of a task and those that these events ask, without the ones they say are resolved.
+pub(super) fn open_requests(snapshot: &Value, events: &[RemoteEvent]) -> Vec<Value> {
+    let mut open: Vec<Value> = snapshot["pendingRequests"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|r| r["resolvedAt"].is_null())
+        .cloned()
+        .collect();
+    for event in events {
+        match event.kind.as_str() {
+            "question" | "permission" => open.push(asked(event)),
+            "resolved" => open.retain(|r| r["id"] != resolved(event)),
+            _ => {}
+        }
+    }
+    open
+}
+/// With a turn ends all that it had asked. A question of another turn stays; an end or a question that names no turn is of
+/// the one that runs.
+fn end_requests(
+    conn: &rusqlite::Connection,
+    workspace_id: &str,
+    snapshot: &mut Value,
+    event: &RemoteEvent,
+) -> Result<()> {
+    if !matches!(
+        event.kind.as_str(),
+        "turn_completed" | "turn_failed" | "cancelled" | "interrupted"
+    ) {
+        return Ok(());
+    }
+    let Some(pending) = snapshot["pendingRequests"].as_array_mut() else {
+        return Ok(());
+    };
+    let mut open = Vec::new();
+    for request in pending.drain(..) {
+        // The task lists its requests without their turn, but the event that asked names it.
+        let turn: Option<String> = conn.query_row("SELECT json_extract(raw,'$.turnId') FROM cloud_events WHERE workspace_id=?1 AND json_extract(normalized,'$.type') IN ('question','permissionRequest') AND json_extract(normalized,'$.requestId')=?2 ORDER BY seq DESC LIMIT 1", params![workspace_id, request["id"].as_str()], |r| r.get(0)).optional()?.flatten();
+        if turn.is_some() && event.turn_id.is_some() && turn != event.turn_id {
+            open.push(request);
+        }
+    }
+    *pending = open;
+    Ok(())
+}
 fn project(snapshot: &mut Value, event: &RemoteEvent) {
     if !snapshot.is_object() {
         *snapshot = json!({});
@@ -866,15 +996,7 @@ fn project(snapshot: &mut Value, event: &RemoteEvent) {
             }
         }
         "question" | "permission" => {
-            let mut request = event
-                .payload
-                .get("request")
-                .unwrap_or(&event.payload)
-                .clone();
-            if request["id"].is_null() {
-                request["id"] = request["requestId"].clone();
-            }
-            request["kind"] = json!(event.kind);
+            let request = asked(event);
             if !snapshot["pendingRequests"].is_array() {
                 snapshot["pendingRequests"] = json!([]);
             }
@@ -883,10 +1005,7 @@ fn project(snapshot: &mut Value, event: &RemoteEvent) {
             pending.push(request);
         }
         "resolved" => {
-            let id = event.payload["id"]
-                .as_str()
-                .or_else(|| event.payload["requestId"].as_str())
-                .unwrap_or("");
+            let id = resolved(event);
             if let Some(pending) = snapshot["pendingRequests"].as_array_mut() {
                 pending.retain(|r| r["id"] != id);
             }

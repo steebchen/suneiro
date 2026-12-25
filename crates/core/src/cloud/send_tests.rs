@@ -717,6 +717,11 @@ impl Stuck {
         assert_eq!(self.state(), "uncertain", "nothing was given up");
         assert!(self.cloud.unconfirmed("workspace").unwrap());
     }
+    /// The turn is over, and the chat takes the next message.
+    async fn turn_ends(&self) {
+        self.script.lock().status(json!({"status":"idle"}));
+        self.cloud.connect("session").await.unwrap();
+    }
     /// How often the chat shows this message.
     fn shown(&self, text: &str) -> usize {
         let history = self.cloud.events("session").unwrap();
@@ -805,6 +810,7 @@ async fn a_follow_up_is_sent_again_without_the_image_on_this_mac() -> Result<()>
         send(&s.cloud, "look", &s.images, &s.key).await,
         Outcome::Accepted
     );
+    s.turn_ends().await;
     s.script.lock().post = Post::Lose;
     let key = new_key();
     assert_eq!(
@@ -907,6 +913,7 @@ async fn a_message_given_up_that_arrives_after_all_is_shown_once() -> Result<()>
         let task = s.script.lock().id.clone();
         assert_eq!(s.store.cloud_link("workspace")?.task_id, Some(task));
         // The chat goes on in the task that has it.
+        s.turn_ends().await;
         assert_eq!(
             send(&s.cloud, "and docs", &[], &new_key()).await,
             Outcome::Accepted
@@ -939,7 +946,7 @@ async fn a_message_given_up_never_takes_the_chat_of_another() -> Result<()> {
     s.script.lock().meanwhile = None;
     s.script.lock().taken.insert(s.key.clone(), late);
     let task = s.script.lock().id.clone();
-    s.cloud.connect("session").await?;
+    s.turn_ends().await;
     assert_eq!(
         send(&s.cloud, "and docs", &[], &new_key()).await,
         Outcome::Accepted

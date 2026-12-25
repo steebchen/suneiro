@@ -230,6 +230,13 @@ impl Core {
         }
     }
 
+    /// The user gives up a message to a cloud task that can't be sent again (`cloud/send.rs`).
+    pub async fn cloud_give_up(self: &Arc<Self>, session_id: &str, operation: &str) -> Result<Option<Vec<String>>> {
+        ensure!(self.is_cloud_session(session_id)?, "not a cloud chat");
+        self.ensure_cloud_session_unrestricted(session_id)?;
+        self.cloud.give_up(session_id, operation).await
+    }
+
     pub async fn steer(
         self: &Arc<Self>,
         session_id: &str,

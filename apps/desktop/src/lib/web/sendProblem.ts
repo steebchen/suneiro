@@ -68,4 +68,8 @@ export function sendProblem(error: unknown): SendProblem {
 /** After asking the cloud for the message by its key. */
 export const NOT_THERE = "Suneiro Cloud doesn't have this message.";
 export const NOT_THERE_YET = "Suneiro Cloud didn't confirm this message and doesn't have it yet. Trying again is safe: it is never sent twice.";
+/** Desktop: the core can send a message again only with the images it had. */
+export const IMAGE_LOST = "Suneiro Cloud doesn't have this message, and it can't be sent again: an image in it was changed or deleted. Choose Edit to get the text back, then attach the image again.";
+/** Desktop, in the core's words (`give_up` in `cloud/send.rs`). */
+export const NO_CONNECTION = "Suneiro Cloud can't be reached, so nobody can say whether it has this message. Check your internet connection, then try again.";
 export const CANT_SAY = "Suneiro Cloud can't say right now whether it has this message. Trying again is safe: it is never sent twice.";

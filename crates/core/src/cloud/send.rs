@@ -20,6 +20,9 @@ pub enum Unsent {
         operation: String,
         /// The cloud was asked and doesn't have it. The request can still be on its way.
         missing: bool,
+        /// It can't be sent again: an image was changed or deleted since. The user can give it up (`give_up`).
+        #[serde(rename = "imageLost", skip_serializing_if = "std::ops::Not::not")]
+        image_lost: bool,
     },
 }
 impl std::fmt::Display for Unsent {
@@ -46,8 +49,18 @@ pub enum Lookup {
 
 enum Sent {
     Accepted,
-    Unclear { message: String, missing: bool },
+    /// It did not go out: a message that the user had given up arrived after all.
+    Earlier,
+    Unclear {
+        message: String,
+        missing: bool,
+        image_lost: bool,
+    },
 }
+pub(super) const EARLIER: &str = "Your earlier message had reached Suneiro Cloud after all, so this one was not sent. Send it if you still need it.";
+/// How long after it was sent a request can still reach the cloud: this app ends it after 30 seconds, and the web gives it
+/// another minute (`ARRIVES_WITHIN_MS` in `sentDraft.ts`).
+const ARRIVES_WITHIN_MS: u64 = 90_000;
 
 /// The cloud has a request under this key already, and doesn't say what came of it.
 fn known_to_the_cloud(error: &anyhow::Error) -> bool {
@@ -90,10 +103,21 @@ impl Cloud {
                 }
                 return Ok(());
             }
-            Ok(Sent::Unclear { message, missing }) => Unsent::Unclear {
+            Ok(Sent::Earlier) => {
+                let _ = self.connect(session_id).await;
+                Unsent::Refused {
+                    message: EARLIER.into(),
+                }
+            }
+            Ok(Sent::Unclear {
+                message,
+                missing,
+                image_lost,
+            }) => Unsent::Unclear {
                 message,
                 operation: key,
                 missing,
+                image_lost,
             },
             // This app's own trouble says nothing about an earlier try.
             // Without the record of it nobody knows, either.
@@ -101,6 +125,7 @@ impl Cloud {
                 message: format!("{error:#}"),
                 operation: key,
                 missing: false,
+                image_lost: false,
             },
             Err(error) => Unsent::Refused {
                 message: format!("{error:#}"),
@@ -143,6 +168,10 @@ impl Cloud {
             if earlier.state == "accepted" {
                 return Ok(Sent::Accepted);
             }
+            ensure!(
+                earlier.state != "given_up",
+                "This message was given up; nothing was sent"
+            );
         }
         let again = earlier.filter(|p| p.state != "rejected");
         let workspace = self.store.workspace(&link.workspace_id)?;
@@ -157,8 +186,25 @@ impl Cloud {
         if again.is_some() && !self.unclear(key)? {
             return Ok(Sent::Accepted);
         }
+        if again.is_none() && self.find_given_up(&link).await? {
+            return Ok(Sent::Earlier);
+        }
         let link = self.session_link(session_id)?;
         self.ensure_recovery_writes_allowed(&link)?;
+        // The first request can still arrive: this one is the same, byte for byte.
+        let again = match again {
+            Some(Prompt { kind, request, .. }) => match self.restore_images(request).await {
+                Ok(request) => Some((kind, request)),
+                Err(error) => {
+                    return Ok(Sent::Unclear {
+                        message: format!("{error:#}"),
+                        missing: true,
+                        image_lost: true,
+                    })
+                }
+            },
+            None => None,
+        };
         // The turn of an unclear message may still be admitted.
         let held = again.is_some() && self.permits.lock().contains_key(session_id);
         let permit = if held {
@@ -170,8 +216,10 @@ impl Cloud {
             )
         };
         let (kind, request) = match again {
-            // The first request can still arrive: this one is the same, byte for byte.
-            Some(Prompt { kind, request, .. }) => (kind, self.restore_images(request).await?),
+            Some(again) => {
+                self.store.cloud_sent_again(key)?;
+                again
+            }
             None => {
                 let (kind, request) = self.new_prompt(&link, session_id, &text, images).await?;
                 self.store.cloud_command_as(
@@ -222,15 +270,88 @@ impl Cloud {
                 return Ok(Sent::Unclear {
                     message: format!("{error:#}"),
                     missing: asked,
+                    image_lost: false,
                 });
             }
         }
         self.acknowledge_recovery_send(&link);
         Ok(Sent::Accepted)
     }
-    /// The user gives up a message that can't be sent again.
-    pub async fn give_up(self: &Arc<Self>, _: &str, _: &str) -> Result<Option<Vec<String>>> {
-        anyhow::bail!("There is no way to do this yet")
+    /// The user gives up a message that can't be sent again, because an image of it was changed or deleted. Only when the
+    /// cloud was asked and doesn't have it, and its request can't be on its way any more. Returns the paths of the images
+    /// that are still as they were, or `None` if the cloud has the message. The errors are for the user.
+    pub async fn give_up(
+        self: &Arc<Self>,
+        session_id: &str,
+        key: &str,
+    ) -> Result<Option<Vec<String>>> {
+        const NO_ANSWER: &str = "Suneiro Cloud can't be reached, so nobody can say whether it has this message. Check your internet connection, then try again.";
+        let lock = self.lock(session_id);
+        let _guard = lock.lock().await;
+        let link = self.session_link(session_id)?;
+        let message = || -> Result<Prompt> {
+            self.store
+                .cloud_prompt(key)?
+                .filter(|p| p.workspace_id == link.workspace_id)
+                .context("This message is not in this chat any more.")
+        };
+        if message()?.state == "uncertain" {
+            let asked = self.reconcile_commands(&link).await;
+            asked.map_err(|_| anyhow::anyhow!(NO_ANSWER))?;
+        }
+        let Prompt {
+            state,
+            request,
+            sent_at,
+            ..
+        } = message()?;
+        match state.as_str() {
+            "accepted" => return Ok(None),
+            "given_up" => return Ok(Some(self.intact_images(&request).await)),
+            _ => {}
+        }
+        // Without the repository the cloud knows none of its messages.
+        let caps = self.capabilities().await;
+        let caps = caps.map_err(|_| anyhow::anyhow!(NO_ANSWER))?;
+        ensure!(
+            caps["repositories"]
+                .as_array()
+                .is_some_and(|all| all.iter().any(|r| r["id"] == link.repository_id)),
+            "Your account no longer has access to this task's repository, so Suneiro Cloud can't say whether it has this message. Connect the repository again, then try again."
+        );
+        ensure!(
+            self.restore_images(request.clone()).await.is_err(),
+            "The images of this message are as you sent them. Choose Try again to send it."
+        );
+        // A changed clock doesn't make it longer.
+        ensure!(
+            crate::store::now().abs_diff(sent_at) >= ARRIVES_WITHIN_MS,
+            "This message may still be on its way to Suneiro Cloud. Wait a minute, then try again."
+        );
+        self.store.cloud_give_up(key)?;
+        self.permits.lock().remove(session_id);
+        Ok(Some(self.intact_images(&request).await))
+    }
+    /// Asks for messages that the user gave up, while the chat has no task. Whether one has arrived after all: it is in the chat then.
+    pub(super) async fn find_given_up(&self, link: &super::Link) -> Result<bool> {
+        for key in self.store.cloud_given_up(&link.workspace_id)? {
+            let path = format!("/v1/operations/{}", http::segment(&key));
+            match self.read(&path, Some(&link.fingerprint)).await {
+                Ok(answer) => {
+                    let result = &answer["result"];
+                    if self
+                        .store
+                        .cloud_take_late(&link.workspace_id, &key, result)?
+                    {
+                        self.accepted_snapshot(&link.workspace_id, result)?;
+                        return Ok(true);
+                    }
+                }
+                Err(error) if error.to_string().contains("(HTTP 404)") => {}
+                Err(error) => return Err(error),
+            }
+        }
+        Ok(false)
     }
     /// The request for a message that goes out for the first time.
     async fn new_prompt(

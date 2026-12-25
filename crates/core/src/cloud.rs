@@ -593,6 +593,7 @@ impl Cloud {
     async fn connect_online(self: &std::sync::Arc<Self>, session_id: &str) -> Result<()> {
         let link = self.session_link(session_id)?;
         self.reconcile_commands(&link).await?;
+        self.find_given_up(&link).await?;
         let link = self.session_link(session_id)?;
         if link.task_id.is_some() {
             // Catalog admission is optional when reading an already-owned task.
@@ -980,6 +981,11 @@ impl Cloud {
                     let result = value
                         .get("result")
                         .context("Cloud operation reconciliation omitted result")?;
+                    // The user gave it up meanwhile: `find_given_up` asks for it, and only that may take its task.
+                    let message = self.store.cloud_prompt(&command)?;
+                    if message.is_some_and(|m| m.state == "given_up") {
+                        continue;
+                    }
                     self.accept(link, &kind, &command, result)?;
                 }
                 // A 404 can race an in-flight request and is NOT proof of rejection.
@@ -1027,6 +1033,7 @@ impl Cloud {
                 .as_u64()
                 .context("Cloud event page omitted lastSeq")?;
             let before = link.cursor;
+            let asked = cache::open_requests(&link.projection, &events);
             for (seq, event) in self.store.cloud_cache_page(&link, &events)? {
                 self.emitter.emit_remote(Event::CloudEvent {
                     session_id: session.into(),
@@ -1035,6 +1042,14 @@ impl Cloud {
                 });
             }
             link = self.store.cloud_link(&link.workspace_id)?;
+            // Closed by the end of their turn: no event of their own says so.
+            let open = cache::open_requests(&link.projection, &[]);
+            for request in asked
+                .iter()
+                .filter(|r| !open.iter().any(|o| o["id"] == r["id"]))
+            {
+                self.emit_resolved(session, request);
+            }
             ensure!(
                 highwater >= link.cursor,
                 "Cloud server returned an invalid highwater cursor"
@@ -1086,6 +1101,23 @@ impl Cloud {
         }
         self.set_connection(session, true);
         Ok(())
+    }
+    /// A question or permission that nobody can answer any more leaves the chat.
+    fn emit_resolved(&self, session: &str, request: &Value) {
+        let session_id = session.into();
+        let request_id = request["id"].as_str().unwrap_or("").into();
+        self.emitter
+            .emit_remote(if request["kind"] == "permission" {
+                Event::PermissionResolved {
+                    session_id,
+                    request_id,
+                }
+            } else {
+                Event::QuestionResolved {
+                    session_id,
+                    request_id,
+                }
+            });
     }
     fn emit_snapshot(
         &self,
@@ -1171,19 +1203,7 @@ impl Cloud {
                     .iter()
                     .any(|r| r["id"] == request["id"] && r["resolvedAt"].is_null())
                 {
-                    let id = request["id"].as_str().unwrap_or("").to_owned();
-                    self.emitter
-                        .emit_remote(if request["kind"] == "permission" {
-                            Event::PermissionResolved {
-                                session_id: session.into(),
-                                request_id: id,
-                            }
-                        } else {
-                            Event::QuestionResolved {
-                                session_id: session.into(),
-                                request_id: id,
-                            }
-                        });
+                    self.emit_resolved(session, request);
                 }
             }
         }
@@ -1379,6 +1399,7 @@ impl Cloud {
                     .filter(|l| l.fingerprint == fingerprint)
                 {
                     self.reconcile_commands(link).await?;
+                    self.find_given_up(link).await?;
                 }
                 let existing = self
                     .store
