@@ -58,6 +58,9 @@ export function noteWords({ project, title, kind, text, deleted }: RootNoteRow):
 /** A message nobody typed: never recalled in the composer or offered for retry. */
 export const isAutomatic = (text: string) => text.startsWith(FROM_CHATS) || text.startsWith(FROM_ROOT);
 
+/** Web: what Root is writing in this turn, as the whole text so far. `step`: the model answers several times in a turn, and only the newest text counts. */
+export type RootDraft = { turnId: string; step: number; text: string };
+
 /** What a confirmation card asks (the question schema's `x-suneiro-root`). */
 export type RootRequest = { verb: string; reason: string; project: string; chat: string; /** What the chat asked, for an answer. */ question: string; text: string; chatId: string | null; workspaceId: string | null; /** What a task would start with. */ model?: string; branch?: string; revision?: string };
 

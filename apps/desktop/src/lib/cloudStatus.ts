@@ -34,7 +34,7 @@ export function lastTurn({ items }: Transcript): { since: number | null; output:
   return { since, output, first: i < 0 };
 }
 
-type Chat = { state: string; /** its history was read */ loaded: boolean; phase: Phase | null; transcript: Transcript; permissions: unknown[]; questions: unknown[]; cloudConnection: { connected: boolean } | null };
+type Chat = { state: string; /** its history was read */ loaded: boolean; phase: Phase | null; transcript: Transcript; permissions: unknown[]; questions: unknown[]; cloudConnection: { connected: boolean } | null; /** web: what Root is writing */ draft: { text: string } | null };
 
 /** What the chat is doing, or null when it waits for the user. `outgoing`: the message on its way, while the chat shows it. */
 export function chatStatus(view: Chat, outgoing: Pick<Outgoing, "state"> | null): string | null {
@@ -42,7 +42,8 @@ export function chatStatus(view: Chat, outgoing: Pick<Outgoing, "state"> | null)
   if (outgoing?.state === "checking") return "No clear answer. Checking whether Suneiro Cloud has your message…";
   if (outgoing && outgoing.state !== "accepted") return null;
   if (view.cloudConnection?.connected === false || view.permissions.length || view.questions.length) return null;
-  const { since, output, first } = lastTurn(view.transcript);
+  const { since, first, ...turn } = lastTurn(view.transcript);
+  const output = turn.output || !!view.draft?.text.trim();
   // The last turn is over, and no other began: there is nothing to wait for, whatever the task or its workspace does.
   if (!outgoing && !first && since === null && !output) return null;
   // Its workspace runs already: being queued is only the way there.
