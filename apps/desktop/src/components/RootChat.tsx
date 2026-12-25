@@ -1,9 +1,10 @@
 import clsx from "clsx";
 import { ArrowRight, Check, CircleAlert, CircleCheck, Loader2, MessageCircleQuestion, Network, Search, ShieldQuestion, X } from "lucide-react";
 import { IS_WEB } from "../lib/platform";
-import { actions, useStore, workspaceActivity, type PendingQuestion } from "../lib/store";
+import { actions, rootNeedsModel, useStore, workspaceActivity, type PendingQuestion } from "../lib/store";
 import { ROOT_ID, type RootNote, type RootRequest, type RootStep } from "../lib/root";
 import { Chat } from "./Chat";
+import { ChatMenu } from "./DeleteChat";
 import { Markdown } from "./Markdown";
 
 export const ROOT_TAGLINE = "One chat above all your projects.";
@@ -79,6 +80,7 @@ export function RootView() {
         <span className="truncate text-xs text-muted" data-tauri-drag-region>
           {IS_WEB ? "Sees all your Cloud tasks." : "Sees all your chats, on this Mac and in Suneiro Cloud."}
         </span>
+        {IS_WEB && session && <div className="ml-auto"><ChatMenu workspaceId={ROOT_ID} title="Root" /></div>}
       </header>
       {blocked && (
         <div className="flex flex-wrap items-center gap-3 border-b border-border bg-warn/10 px-4 py-2.5 text-xs">
@@ -99,13 +101,15 @@ export function RootView() {
 /** What Root is for, with prompts that work right away. */
 export function RootEmpty() {
   const project = useStore((s) => s.repos.find((r) => !r.unavailable)?.name);
+  // Without a model an idea waits in the text box, like anything else the user writes.
+  const ask = (text: string) => (rootNeedsModel(useStore.getState()) ? fill(text) : void actions.send(ROOT_ID, text));
   const fill = (text: string) => {
     actions.setDraft(ROOT_ID, text);
     document.querySelector<HTMLTextAreaElement>("textarea[data-composer]")?.focus();
   };
   const ideas: [string, () => void][] = [
-    ["What needs me?", () => void actions.send(ROOT_ID, "What needs me?")],
-    ["Summarise today", () => void actions.send(ROOT_ID, "Summarise today")],
+    ["What needs me?", () => ask("What needs me?")],
+    ["Summarise today", () => ask("Summarise today")],
     [`Start a task in ${project ?? "a project"}…`, () => fill(`Start a task in ${project ?? ""} to `)],
     ["Which chat changed…", () => fill("Which chat changed ")],
   ];
@@ -209,6 +213,7 @@ export function RootStepRow({ step, running }: { step: RootStep; running: boolea
 
 /** Root asks before doing something the user didn't clearly ask for. */
 export function RootRequestCard({ question, request }: { question: PendingQuestion; request: RootRequest }) {
+  const about = ([["Model", request.model], ["Branch", request.branch], ["Commit", request.revision?.slice(0, 7)]] as const).filter(([, value]) => !!value);
   const decide = (decision: "allow" | "deny") => void actions.answerQuestion(ROOT_ID, question.requestId, { action: "accept", content: { decision } });
   return (
     <div role="group" aria-label="Root needs your OK" className="mb-2 rounded-xl border border-warn/50 bg-elevated p-3.5 shadow-sm">
@@ -218,6 +223,16 @@ export function RootRequestCard({ question, request }: { question: PendingQuesti
         {request.chatId && request.workspaceId && <OpenChat workspaceId={request.workspaceId} sessionId={request.chatId} title={request.chat || "chat"} project="" />}
       </div>
       <p className="mt-1 text-xs text-muted">{request.reason}</p>
+      {about.length > 0 && (
+        <dl className="selectable mt-2 flex flex-wrap gap-x-4 gap-y-1 text-xs">
+          {about.map(([label, value]) => (
+            <div key={label} className="flex min-w-0 gap-1.5">
+              <dt className="shrink-0 text-muted">{label}</dt>
+              <dd className={clsx("min-w-0 break-all", label !== "Model" && "font-mono")}>{value}</dd>
+            </div>
+          ))}
+        </dl>
+      )}
       {request.question && (
         <div className="selectable mt-2 max-h-40 overflow-y-auto text-[12.5px] whitespace-pre-wrap">
           <span className="text-muted">The chat asks: </span>{request.question}

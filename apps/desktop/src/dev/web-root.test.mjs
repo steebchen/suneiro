@@ -312,6 +312,13 @@ test("a service from before the choice: no picker, and everything else works", (
     assert.deepEqual(sent(r), ["What needs me?"]);
   }));
 
+test("a change in the middle of an answer doesn't cut its text in two", async () => {
+  const { applyEvents, emptyTranscript } = await app.load("/src/lib/transcript.ts");
+  const chunk = (words) => ({ type: "sessionUpdate", sessionId: "root", update: { sessionUpdate: "agent_message_chunk", messageId: "m", content: { type: "text", text: words } } });
+  const { items: rows } = applyEvents(emptyTranscript(), [{ type: "userMessage", sessionId: "root", text: "Hi", ts: 1 }, chunk("One "), { type: "rootModel", sessionId: "root", change: "changed", model: AIR }, chunk("sentence.")]);
+  assert.deepEqual(rows.map((it) => it.text ?? it.name), ["Hi", "One sentence.", AIR.name]);
+});
+
 // ---- Events ----
 
 test("events this app doesn't know break neither the chat nor the count", () =>
@@ -351,7 +358,7 @@ test("deleted after a question: an empty chat with a new id, without a reload, a
     await click(options(), "Root's menu");
     assert.equal([...doc.querySelectorAll("[role=menuitem]")].length, 1, "no renaming, no archiving");
     await click(remove());
-    assert.match(text(dialog()), /Delete this Root chat\? Its messages and open requests are deleted\. Your tasks stay\./);
+    assert.equal([...dialog().querySelectorAll("h2, p:not([role])")].map(text).join(" "), "Delete this Root chat? Its messages and open requests are deleted. Your tasks stay.");
     await click(button("Cancel", dialog()));
     assert.equal(writes(r, "DELETE").length, 0);
     await ask();
@@ -390,6 +397,66 @@ for (const [what, more] of [["an empty new chat", 0], ["a new chat that is alrea
       await say("Hi");
       await until("goes on", () => sent(r).at(-1) === "Hi" && items("user").at(-1)?.text === "Hi");
     }));
+
+test("deleted on another device while a message waits for its place in the chat: the message goes with it", () =>
+  run({}, async (r) => {
+    await say("Hello?");
+    await until("answered", () => /Hello\./.test(main()));
+    // The service takes it, and the chat is gone before this tab reads another event.
+    const { fetch } = r;
+    let cut = true;
+    await app.close();
+    await app.open(r.p.endpoint, async (url, init) => {
+      if (cut && String(url).includes("/v1/root/events") && writes(r, "POST").length > 1) await new Promise((go) => setTimeout(go, 200));
+      const answer = await fetch(url, init);
+      if (init?.method === "POST") r.cloud.remove();
+      return answer;
+    });
+    await openRoot();
+    await say("Lost with it");
+    await until("the new chat", () => s().views.root?.cloudConnection?.taskId === r.cloud.taskId);
+    await until("gone", () => !s().views.root.outgoing);
+    assert.doesNotMatch(main(), /Lost with it/);
+    assert.equal(composer().value, "");
+    cut = false;
+  }));
+
+test("deleted on another device: a message that was not sent stays, and goes to the new chat only when the user sends it", () =>
+  run({}, async (r) => {
+    await say("Hello?");
+    await until("answered", () => /Hello\./.test(main()));
+    r.cloud.refuse.message = { status: 409, code: "admission_paused" };
+    await say("Not sent yet");
+    await until("told", () => $("main [data-send-problem]"));
+    await type("And a draft");
+    await r.other("DELETE", "", { confirm: r.cloud.taskId });
+    await until("followed", () => s().views.root?.cloudConnection?.taskId === r.cloud.taskId);
+    r.cloud.refuse = {};
+    await settle(30);
+    assert.match(main(), /Not sent yet/);
+    assert.equal(composer().value, "And a draft");
+    assert.deepEqual(sent(r), []);
+    assert.deepEqual(s().usage.filter((u) => u.sessionId === "root"), [], "the old chat's tokens are not this one's");
+    await click(button("Try again", $("main [data-send-problem]")));
+    await until("sent", () => sent(r).length === 1 && items("user").length === 1);
+    assert.equal(items("user")[0].text, "Not sent yet");
+  }));
+
+test("a deleted chat's message in the text box: a reload doesn't put another one there", () =>
+  run({}, async (r) => {
+    await say("Rotate the bank keys");
+    await until("answered", () => /Hello\./.test(main()));
+    await press(composer(), "ArrowUp");
+    assert.equal(composer().value, "Rotate the bank keys");
+    await settle(10);
+    await app.close();
+    await r.other("DELETE", "", { confirm: r.cloud.taskId });
+    await r.other("POST", "/messages", { prompt: "Another device's words" });
+    await app.open(r.p.endpoint, r.fetch);
+    await openRoot();
+    await until("read", () => s().sentDrafts.root?.state !== "reading");
+    assert.doesNotMatch(composer().value, /Another device|bank keys/);
+  }));
 
 test("an open request goes with the chat, and a click on it in another tab does nothing", () =>
   run({}, async (r) => {
@@ -506,9 +573,14 @@ test("a card's answer that is refused says why in plain words, and the card stay
       [403, "execution_not_enabled", "Suneiro Cloud isn't open for your account yet."],
       [403, "forbidden", "Your sign-in isn't allowed to do that."],
       [402, "plan_required", "Suneiro Cloud needs an active plan."],
+      [409, "admission_paused", "Suneiro Cloud isn't taking new work right now. Try again later."],
+      [429, "root_limit_reached", "You've reached today's limit for Root. It starts again at midnight UTC."],
+      [507, "root_history_full", "Root's chat is full. Delete it to start a new one."],
+      [507, "storage_pressure", "Suneiro Cloud can't store anything new right now. Try again later."],
+      [503, "root_unavailable", "Root isn't available right now. Try again later."],
     ]) {
       await act(async () => app.useStore.setState({ toast: null }));
-      r.cloud.refuse.answer = { status, code };
+      r.cloud.refuse.answer = { status, code, details: { scope: "account" } };
       await click(button("Allow", $("[aria-label='Root needs your OK']")));
       await until(code, () => s().toast);
       assert.equal(s().toast.text, said);
@@ -559,6 +631,16 @@ for (const [what, prepare, go] of [
   ["a message", () => type("What needs me?"), () => press(composer(), "Enter")],
   ["a choice of the model", () => click(picker(), "Root's model picker"), () => click(choices()[1])],
   ["deleting the chat", () => ask(), () => confirmDelete()],
+  [
+    "the answer to a card",
+    async (r) => {
+      r.model.turn = async (_, call) => (await call("start_chat", { projectId: fake.FAKE_REPO.id, prompt: "Add a dark theme" }), "Asked.");
+      await r.other("POST", "/messages", { prompt: "Start a task in hello: add a dark theme" });
+      await until("the card", () => $("[aria-label='Root needs your OK']"));
+      r.quiet();
+    },
+    () => click(button("Allow", $("[aria-label='Root needs your OK']"))),
+  ],
 ])
   test(`Root is off, and ${what} finds out: no error, and Home`, () =>
     run({}, async (r) => {
@@ -568,9 +650,10 @@ for (const [what, prepare, go] of [
       await app.close();
       await app.open(r.p.endpoint, (url, init) => (quiet && String(url).includes("/v1/root/events") ? new Promise(() => {}) : fetch(url, init)));
       await openRoot();
-      quiet = true;
+      r.quiet = () => (quiet = true);
+      if (what !== "the answer to a card") r.quiet();
       await settle(30);
-      await prepare();
+      await prepare(r);
       r.cloud.off = true;
       await go();
       await until("gone", () => !s().sessions.root);

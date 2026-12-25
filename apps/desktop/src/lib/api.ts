@@ -213,6 +213,10 @@ export type SyncStatus = { ahead: number; behind: number; merging: boolean; conf
 
 export type PermissionOption = { optionId: string; name: string; kind: string };
 
+/** `name`: how the cloud calls it; null until it said so. */
+export type RootModel = { id: string; name: string | null };
+export type RootModels = { models: { id: string; name: string }[]; model: RootModel; /** The cloud still offers `model`; without it Root takes no message. */ offered: boolean };
+
 // Raw ACP session/update payload; the transcript reducer interprets it.
 export type AcpUpdate = { sessionUpdate: string; [key: string]: any };
 
@@ -240,8 +244,16 @@ export type CoreEvent = (| { type: "cloudRecoveryState"; sessionId: string; stat
    * From the desktop core also `found`: the cloud has it, and `unsure`: nobody can say, with the message itself for a chat that doesn't show it
    * any more (after a restart). `seen`: desktop, the last event that can't be this message.
    */
-  | { type: "messageLookup"; sessionId: string; operation: string; state: "checking" | "missing" | "found"; seen?: number; /** Web: it can't arrive any more. */ final?: true }
+  | { type: "messageLookup"; sessionId: string; operation: string; state: "checking" | "missing" | "found" | /** Web: the cloud had it, in a Root chat that was deleted since */ "deleted"; seen?: number; /** Web: it can't arrive any more. */ final?: true }
   | { type: "messageLookup"; sessionId: string; operation: string; state: "unsure"; seen: number; text: string; images: string[] }
+  /** Web, Root's chat: its model is another one now, or is no longer offered. */
+  | { type: "rootModel"; sessionId: string; change: "changed" | "gone"; model: RootModel }
+  /** Web: the models Root can use and the one it has; null where the cloud offers no choice. */
+  | { type: "rootModels"; state: RootModels | null }
+  /** Web: Root's chat was deleted, and this is the new, empty one. `elsewhere`: this tab didn't ask for it. */
+  | { type: "rootReplaced"; session: Session; elsewhere: boolean }
+  /** Web: Suneiro Cloud has no Root for this account any more. */
+  | { type: "rootGone" }
   | { type: "sessionConfig"; sessionId: string; configOptions: ConfigOption[] }
   | { type: "sessionCapabilities"; sessionId: string; capabilities: SessionCapabilities }
   | { type: "sessionTitle"; sessionId: string; title: string }
@@ -413,6 +425,10 @@ export const api = {
   listAgents: () => invoke<AgentDef[]>("list_agents"),
   /** The user's one Root chat (created on first call) and how many notes wait for the user to write to it. */
   rootChat: () => invoke<{ session: Session; held: number } | null>("root_chat"),
+  /** Web: the model Root answers with from the next message on. */
+  setRootModel: (model: string) => invoke<void>("set_root_model", { model }),
+  /** Web: deletes Root's chat for good; resolves once it is gone and the new one is there (`rootReplaced`). */
+  deleteRootChat: () => invoke<void>("delete_root_chat"),
   /** Web: the workspace and chat that show a cloud task, or null when it is gone. The chat may be archived. */
   findTask: (taskId: string) => invoke<{ workspaceId: string; sessionId: string } | null>("find_task", { taskId }),
   listRepos: () => invoke<Repo[]>("list_repos"),

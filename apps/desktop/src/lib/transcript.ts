@@ -33,6 +33,8 @@ export type Item =
   | { kind: "tool"; key: string; call: ToolCall }
   | { kind: "plan"; key: string; entries: PlanEntry[] }
   | { kind: "turnEnd"; key: string; stopReason: string; ts: number; startedAt: number | null; /** how much of it the turn waited for the user */ waited?: number }
+  /** Web, Root's chat: its model is another one now (`later`: only from the next message on, because an answer was running), or is no longer offered. */
+  | { kind: "rootModel"; key: string; change: "changed" | "gone"; name: string | null; later?: true }
   /** Web: a question that ended without an answer. */
   | { kind: "unanswered"; key: string; asked: Asked }
   | { kind: "error"; key: string; text: string; failure?: TaskFailure; /** Only about changes that were not saved: a later save takes it back. */ unsaved?: Unsaved };
@@ -49,6 +51,8 @@ export type Transcript = {
 
 export const emptyTranscript = (): Transcript => ({ items: [], toolIndex: {}, planIndex: null, usage: null, seq: 0 });
 
+/** Root's model can change in the middle of a turn, too. */
+const isAside = (item: Item | undefined) => isUnsaved(item) || item?.kind === "rootModel";
 const isUnsaved = (item: Item | undefined) => item?.kind === "error" && !!item.unsaved;
 
 /**
@@ -136,6 +140,13 @@ export function applyEvents(t: Transcript, events: CoreEvent[]): Transcript {
           if (e.failure) fail(e.failure);
         }
         break;
+      case "rootModel": {
+        let at = items.length - 1;
+        while (at >= 0 && items[at].kind !== "user" && items[at].kind !== "turnEnd") at--;
+        const running = e.change === "changed" && items[at]?.kind === "user";
+        items.push({ kind: "rootModel", key: key(), change: e.change, name: e.model.name, ...(running ? { later: true as const } : {}) });
+        break;
+      }
       case "changesMissing": {
         const { since, reason, maxBytes } = e;
         // One sentence in the chat: the cloud names another time only after a save that worked, so the newest is all that is missing.
@@ -172,7 +183,7 @@ export function applyEvents(t: Transcript, events: CoreEvent[]): Transcript {
             const kind = u.sessionUpdate === "agent_message_chunk" ? "assistant" : "thought";
             // That changes were not saved can come in the middle of a text, and doesn't split it.
             let at = items.length - 1;
-            while (isUnsaved(items[at])) at--;
+            while (isAside(items[at])) at--;
             const last = items[at];
             if (last && last.kind === kind && (!u.messageId || !last.messageId || last.messageId === u.messageId)) {
               items[at] = { ...last, text: last.text + u.content.text };

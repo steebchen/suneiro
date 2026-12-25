@@ -315,6 +315,17 @@ test("no choice of the model where the service doesn't offer one, or offers it w
     await old.t.invoke("root_chat");
     assert.ok(!old.events.some((e) => e.type === "rootModels" && e.state));
     await assert.rejects(old.t.invoke("set_root_model", { model: "x" }));
+    const { fetch } = old.root;
+    const broken = await old.open(async (url, init) => {
+      const response = await fetch(url, init);
+      return new URL(String(url)).pathname === "/v1/capabilities" ? Response.json(await response.json().then((caps) => ({ ...caps, features: { ...caps.features, rootModels: true } }))) : response;
+    });
+    try {
+      assert.ok(await broken.t.invoke("root_chat"));
+      assert.ok(!broken.events.some((e) => e.type === "rootModels" && e.state));
+    } finally {
+      broken.t.close();
+    }
     await old.say("What is going on?");
     assert.equal((await old.history()).filter((i) => i.kind === "user").length, 1);
   } finally {
@@ -400,12 +411,14 @@ test("the next account in the same tab never sees the previous one's Root chat",
     const account = await env.t.invoke("cloud_account");
     const show = async () => {
       emit([{ type: "cloudAccount", account }]);
+      assert.equal(state().drafts[ROOT_ID], undefined);
       const { session } = await env.t.invoke("root_chat");
       const view = { ...Object.values(state().views)[0], transcript: { items: [{ kind: "user", key: "1", text: "Rotate the bank keys" }] }, questions: [], permissions: [], queued: [], loaded: true };
       useStore.setState({ sessions: { ...state().sessions, [ROOT_ID]: [session] }, views: { ...state().views, [ROOT_ID]: view }, page: "root" });
       emit([{ type: "rootModels", state: { models: ROOT_MODELS, model: ROOT_MODELS[0], offered: true } }]);
+      useStore.setState({ drafts: { [ROOT_ID]: "And tell nobody", other: "A task's" }, usage: [{ sessionId: ROOT_ID, inputTokens: 4711 }] });
     };
-    for (const next of [{ ...account, subject: "someone-else" }, { ...account, connected: false }]) {
+    for (const next of [{ ...account, subject: "someone-else" }, { ...account, subject: null, connected: false }]) {
       await show();
       emit([{ type: "cloudAccount", account }]);
       assert.ok(state().views[ROOT_ID], "the same account keeps it");
@@ -413,9 +426,15 @@ test("the next account in the same tab never sees the previous one's Root chat",
       emit([{ type: "cloudAccount", account: next }]);
       assert.deepEqual([state().sessions[ROOT_ID], state().views[ROOT_ID], state().page], [undefined, undefined, "home"]);
       assert.ok(!JSON.stringify(state()).includes("bank keys"));
+      assert.deepEqual(state().usage, [], "nor what it used");
+      // An expired sign-in keeps the user's text for them; the next account doesn't get it.
+      assert.equal(state().drafts[ROOT_ID], next.connected ? undefined : "And tell nobody");
+      emit([{ type: "cloudAccount", account: { ...account, subject: "a third one" } }]);
+      assert.deepEqual(state().drafts, { other: "A task's" });
       assert.equal(state().rootModels, null);
       assert.ok(!JSON.stringify(state()).includes(ROOT_MODELS[0].name), "nor its model");
     }
+    emit([{ type: "cloudAccount", account: { ...account, subject: null, connected: false } }]);
   } finally {
     env.t.close();
     await server.close();

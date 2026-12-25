@@ -158,6 +158,11 @@ const CODE = /^[a-z][a-z0-9_]{0,63}$/;
 const HIDDEN = /[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u2028-\u202e\u2060-\u2069\ufeff]+/g;
 const MAX_AGENT_TEXT = 500;
 const text = (value: unknown) => (typeof value === "string" ? value : "");
+/** Text that was not written here, safe to show. */
+function readable(value: unknown): string {
+  const said = redact(text(value).replace(HIDDEN, " ").trim());
+  return said.length > MAX_AGENT_TEXT ? `${said.slice(0, MAX_AGENT_TEXT)}…` : said;
+}
 export const errorCode = (value: unknown): string | null => (typeof value === "string" && CODE.test(value) ? value : null);
 
 /** The named cause among an event's code, reason and message. */
@@ -200,8 +205,13 @@ export function hasEnded(task: Record<string, any>, known: TaskFailure | null): 
 type FailedEvent = { type: string; taskId: string; ts: string; payload: Record<string, any> };
 
 /** Why this event stopped (or disturbed) the task; null for every other event. */
-export function eventCause(event: FailedEvent, availabilityReason?: unknown, retention?: Retention): Cause | null {
+export function eventCause(event: FailedEvent, availabilityReason?: unknown, retention?: Retention, root = false): Cause | null {
   const p = event.payload ?? {};
+  if (root && event.type === "turn_failed") {
+    // The cloud's own sentence for the user, and no end of anything: the next message starts a new turn.
+    const at = Date.parse(event.ts);
+    return { failure: { taskId: event.taskId, code: errorCode(p.code) ?? "turn_failed", at: Number.isFinite(at) ? at : null, message: readable(p.message) || "Root's answer failed. Try again.", next: null }, named: true, ends: false };
+  }
   const status = event.type === "status" ? text(p.status) : "";
   if (status === "idle" || status === "cancelled") {
     // Nothing failed, but the reason says that the task can't go on.
@@ -221,8 +231,7 @@ export function eventCause(event: FailedEvent, availabilityReason?: unknown, ret
     return { failure: { ...base, code, message: code === "resume_unavailable" ? withChatsKept(known.message, retention) : known.message, next: known.next }, named: true, ends: known.ends };
   }
   if (event.type === "turn_failed") {
-    const agent = redact(text(p.message).replace(HIDDEN, " ").trim());
-    const shown = agent.length > MAX_AGENT_TEXT ? `${agent.slice(0, MAX_AGENT_TEXT)}…` : agent;
+    const shown = readable(p.message);
     return { failure: { ...base, code: errorCode(p.code) ?? "turn_failed", message: shown ? `The agent stopped with an error: ${shown}` : STATUS.failed, next: "new-task" }, named: !!shown, ends: true };
   }
   if (event.type === "error")

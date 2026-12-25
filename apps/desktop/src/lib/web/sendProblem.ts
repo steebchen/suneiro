@@ -1,5 +1,5 @@
 import { NO_ROOM, OVER_COUNT, TASK_FULL } from "../cloudImages";
-import { errorText } from "./errorText";
+import { CLOUD_NOT_OPEN, errorText, rootLimitText } from "./errorText";
 import { accountLimitText, cloudFullText, type OwnPlace } from "../plans";
 
 /** What helps besides sending the message again. `plans`: the plan page. `start`: another branch or repository. `new-task`: this task takes nothing any more. `edit`: only another message can go out. */
@@ -44,8 +44,17 @@ const REFUSALS: Record<string, SendProblem> = {
   turn_active: BUSY,
   workspace_busy: BUSY,
   recovery_busy: BUSY,
-  root_busy: { reason: "Root is still working on your last message. Try again in a moment." },
-  root_limit_reached: { reason: "You've sent Root as many messages as it can take for now. Try again later." },
+  execution_not_enabled: { reason: CLOUD_NOT_OPEN },
+  storage_pressure: { reason: "Suneiro Cloud can't store new messages right now. Try again later." },
+  // Root's chat only.
+  root_busy: { reason: "Root is still working on something. Try again in a moment." },
+  root_history_full: { reason: "Root's chat is full. Delete it to start a new one." },
+  root_unavailable: { reason: "Root isn't available right now. Try again later." },
+  invalid_prompt: { reason: "Root can't take this text. Change it, then send it.", action: "edit" },
+  // Without its list the app has no notice for it at the text box.
+  root_model_not_offered: { reason: "Root's model is no longer offered in Suneiro Cloud. Reload the page, then choose another one." },
+  // The app's own: the choice of the model that the message waited for has failed.
+  root_model_unchanged: { reason: "The model wasn't changed. Check which one Root has, then send it again." },
   execution_allocation_ending: ENDED,
   execution_allocation_expired: ENDED,
   resume_unavailable: ENDED,
@@ -58,6 +67,7 @@ export function sendProblem(error: unknown): SendProblem {
   // The app's own sentence, for a message that never left it.
   if (name !== "PhantomError" || typeof code !== "string") return { reason: errorText(error) };
   if (code === "project_budget_exhausted") return { reason: cloudFullText(details, places) };
+  if (code === "root_limit_reached") return { reason: rootLimitText(error) };
   if (Object.hasOwn(REFUSALS, code)) return REFUSALS[code];
   const limit = accountLimitText(code, details ?? {});
   if (limit) return { reason: `${limit}.` };
