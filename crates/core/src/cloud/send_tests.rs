@@ -21,6 +21,8 @@ struct Script {
     /// Whether the cloud can say what it did with a key.
     lookup: bool,
     taken: HashMap<String, Value>,
+    /// Whether the account still has the task's repository.
+    repository: bool,
     /// Runs while a message with this key waits for its answer.
     meanwhile: Option<Meanwhile>,
 }
@@ -64,6 +66,7 @@ async fn fake_cloud() -> (Server, Shared) {
         post: Post::Take,
         lookup: true,
         taken: HashMap::new(),
+        repository: true,
         meanwhile: None,
     }));
     let shared = script.clone();
@@ -76,7 +79,11 @@ async fn fake_cloud() -> (Server, Shared) {
             drop: false,
         };
         if r.path == "/v1/capabilities" {
-            return Reply::ok(draft_capabilities());
+            let mut caps = draft_capabilities();
+            if !s.repository {
+                caps["repositories"] = json!([]);
+            }
+            return Reply::ok(caps);
         }
         if r.path == "/v1/tasks?limit=100" {
             return Reply::ok(json!({"tasks":[]}));
@@ -629,5 +636,338 @@ async fn an_unclear_message_survives_a_restart_with_its_images_and_its_key() -> 
         assert_eq!(uploads, usize::from(started), "uploaded once");
         cloud.detach();
     }
+    Ok(())
+}
+
+// ---- A first message whose image is not the one that was sent any more ----
+
+const PNG: &[u8] = b"\x89PNG\r\n\x1a\nfixture";
+/// What can happen to an image in the app's folder.
+#[derive(Clone, Copy, Debug)]
+enum Harm {
+    Changed,
+    Deleted,
+}
+impl Harm {
+    fn to(self, image: &str) {
+        match self {
+            Harm::Changed => std::fs::write(image, b"\x89PNG\r\n\x1a\nanother").unwrap(),
+            Harm::Deleted => std::fs::remove_file(image).unwrap(),
+        }
+    }
+}
+struct Stuck {
+    server: Server,
+    script: Shared,
+    dir: tempfile::TempDir,
+    store: Arc<Store>,
+    cloud: Arc<Cloud>,
+    vault: Arc<Vault>,
+    events: Arc<Mutex<Vec<Value>>>,
+    images: Vec<String>,
+    key: String,
+}
+/// A new task whose first message, with these images, got lost.
+async fn lost_with_images(names: &[&str]) -> Result<Stuck> {
+    let (server, script) = fake_cloud().await;
+    let (dir, store, cloud, vault, events) = setup(&server.endpoint);
+    let files = dir.path().join("attachments");
+    std::fs::create_dir_all(&files)?;
+    let mut images = vec![];
+    for name in names {
+        std::fs::write(files.join(name), PNG)?;
+        let path = std::fs::canonicalize(files.join(name))?;
+        images.push(path.to_str().unwrap().to_owned());
+    }
+    cloud.configure_attachments(std::fs::canonicalize(&files)?)?;
+    cloud.connect_key("tenant-secret").await?;
+    attach(&store, &cloud, None);
+    let key = new_key();
+    script.lock().post = Post::Lose;
+    assert_eq!(
+        send(&cloud, "look", &images, &key).await,
+        Outcome::Unclear { missing: true }
+    );
+    script.lock().post = Post::Take;
+    #[rustfmt::skip]
+    return Ok(Stuck { server, script, dir, store, cloud, vault, events, images, key });
+}
+impl Stuck {
+    /// So long ago that its request can't be on its way any more.
+    fn long_ago(&self) {
+        self.store
+            .conn
+            .lock()
+            .execute(
+                "UPDATE cloud_commands SET created_at=created_at-600000 WHERE id=?1",
+                [&self.key],
+            )
+            .unwrap();
+    }
+    fn state(&self) -> String {
+        self.store.cloud_prompt(&self.key).unwrap().unwrap().state
+    }
+    async fn give_up(&self) -> Result<Option<Vec<String>>> {
+        self.cloud.give_up("session", &self.key).await
+    }
+    async fn refused_to_give_up(&self, why: &str) {
+        let error = self.give_up().await.unwrap_err().to_string();
+        assert!(error.contains(why), "{error}");
+        assert!(!error.contains("Phantom"), "{error}");
+        assert_eq!(self.state(), "uncertain", "nothing was given up");
+        assert!(self.cloud.unconfirmed("workspace").unwrap());
+    }
+    /// How often the chat shows this message.
+    fn shown(&self, text: &str) -> usize {
+        let history = self.cloud.events("session").unwrap();
+        history
+            .iter()
+            .filter(|e| e["type"] == "userMessage" && e["text"] == text)
+            .count()
+    }
+}
+
+#[tokio::test]
+async fn a_message_whose_image_is_gone_can_be_given_up_and_the_chat_goes_on() -> Result<()> {
+    for harm in [Harm::Changed, Harm::Deleted] {
+        for restarted in [false, true] {
+            let mut s = lost_with_images(&["a.png"]).await?;
+            harm.to(&s.images[0]);
+            if restarted {
+                s.cloud.detach();
+                let (cloud, events) = open(&s.store, &s.vault)?;
+                cloud.configure_attachments(std::fs::canonicalize(
+                    s.dir.path().join("attachments"),
+                )?)?;
+                (s.cloud, s.events) = (cloud, events);
+                s.cloud.connect("session").await?;
+            }
+            let what = format!("{harm:?}, restarted: {restarted}");
+            // "Try again" can't send it, however often, and nothing goes past it.
+            for _ in 0..2 {
+                let error = s
+                    .cloud
+                    .send(
+                        "session",
+                        "look".into(),
+                        s.images.clone(),
+                        Some(s.key.clone()),
+                    )
+                    .await
+                    .unwrap_err();
+                let error = serde_json::to_value(error.downcast_ref::<Unsent>().unwrap())?;
+                assert_eq!(error["outcome"], "unclear", "{what}");
+                assert_eq!(error["missing"], true, "{what}: the cloud was asked");
+                assert_eq!(error["imageLost"], true, "{what}: the chat can say why");
+            }
+            assert_eq!(
+                send(&s.cloud, "go on", &[], &new_key()).await,
+                Outcome::Refused
+            );
+            assert_eq!(posts(&s.server).len(), 1, "{what}");
+            // The first request can still be on its way.
+            s.refused_to_give_up("Wait a minute").await;
+            s.long_ago();
+            // Nobody can say whether the cloud has it.
+            s.script.lock().lookup = false;
+            s.refused_to_give_up("connection").await;
+            s.script.lock().lookup = true;
+            assert_eq!(s.give_up().await?, Some(vec![]), "{what}");
+            assert!(!s.cloud.unconfirmed("workspace")?);
+            // A second click changes nothing.
+            assert_eq!(s.give_up().await?, Some(vec![]), "{what}");
+            // Never again under this key.
+            assert_eq!(
+                send(&s.cloud, "look", &s.images, &s.key).await,
+                Outcome::Refused
+            );
+            assert_eq!(posts(&s.server).len(), 1, "{what}");
+            let next = new_key();
+            assert_eq!(
+                send(&s.cloud, "look again", &[], &next).await,
+                Outcome::Accepted,
+                "{what}"
+            );
+            let sent = posts(&s.server);
+            assert_eq!((sent.len(), &sent[1].0), (2, &next), "{what}");
+            assert_eq!((s.shown("look"), s.shown("look again")), (0, 1), "{what}");
+            s.cloud.detach();
+        }
+    }
+    Ok(())
+}
+
+/// A follow-up's images were uploaded before it went out, so it needs none of them.
+#[tokio::test]
+async fn a_follow_up_is_sent_again_without_the_image_on_this_mac() -> Result<()> {
+    let s = lost_with_images(&["a.png"]).await?;
+    assert_eq!(
+        send(&s.cloud, "look", &s.images, &s.key).await,
+        Outcome::Accepted
+    );
+    s.script.lock().post = Post::Lose;
+    let key = new_key();
+    assert_eq!(
+        send(&s.cloud, "and this", &s.images, &key).await,
+        Outcome::Unclear { missing: true }
+    );
+    Harm::Deleted.to(&s.images[0]);
+    s.script.lock().post = Post::Take;
+    assert_eq!(
+        send(&s.cloud, "and this", &s.images, &key).await,
+        Outcome::Accepted
+    );
+    let sent = posts(&s.server);
+    assert_eq!(sent[2], sent[3]);
+    s.cloud.detach();
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_message_the_cloud_has_needs_no_image_any_more() -> Result<()> {
+    for giving_up in [false, true] {
+        let s = lost_with_images(&["a.png"]).await?;
+        Harm::Deleted.to(&s.images[0]);
+        s.long_ago();
+        let body = json!({"prompt":"look"});
+        s.script.lock().take(&s.key, &body);
+        if giving_up {
+            assert_eq!(s.give_up().await?, None, "it arrived");
+        } else {
+            assert_eq!(
+                send(&s.cloud, "look", &s.images, &s.key).await,
+                Outcome::Accepted
+            );
+        }
+        assert_eq!(s.state(), "accepted");
+        assert_eq!(posts(&s.server).len(), 1);
+        s.cloud.connect("session").await?;
+        assert_eq!(s.shown("look"), 1);
+        s.cloud.detach();
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn only_a_message_that_can_not_be_sent_again_is_given_up() -> Result<()> {
+    let s = lost_with_images(&["a.png", "b.png"]).await?;
+    s.long_ago();
+    s.refused_to_give_up("Try again").await;
+    Harm::Changed.to(&s.images[0]);
+    // Without the repository the cloud knows none of its messages.
+    s.script.lock().repository = false;
+    s.refused_to_give_up("repository").await;
+    s.script.lock().repository = true;
+    // What is as it was comes back, and only that.
+    assert_eq!(s.give_up().await?, Some(vec![s.images[1].clone()]));
+    assert!(s.cloud.give_up("session", &new_key()).await.is_err());
+    s.cloud.detach();
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_try_that_was_just_made_counts_as_on_its_way() -> Result<()> {
+    let s = lost_with_images(&["a.png"]).await?;
+    s.long_ago();
+    s.script.lock().post = Post::Lose;
+    assert_eq!(
+        send(&s.cloud, "look", &s.images, &s.key).await,
+        Outcome::Unclear { missing: true }
+    );
+    Harm::Deleted.to(&s.images[0]);
+    s.refused_to_give_up("Wait a minute").await;
+    s.cloud.detach();
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_message_given_up_that_arrives_after_all_is_shown_once() -> Result<()> {
+    for opened in [false, true] {
+        let s = lost_with_images(&["a.png"]).await?;
+        Harm::Deleted.to(&s.images[0]);
+        s.long_ago();
+        assert_eq!(s.give_up().await?, Some(vec![]));
+        s.script.lock().take(&s.key, &json!({"prompt":"look"}));
+        if opened {
+            s.cloud.connect("session").await?;
+        } else {
+            // It would run twice, so the user decides again.
+            let error = s
+                .cloud
+                .send("session", "look".into(), vec![], Some(new_key()))
+                .await
+                .unwrap_err();
+            assert!(
+                matches!(error.downcast_ref(), Some(Unsent::Refused { message }) if message.contains("had reached Suneiro Cloud")),
+                "{error}"
+            );
+        }
+        assert_eq!(posts(&s.server).len(), 1);
+        assert_eq!((s.shown("look"), s.state()), (1, "accepted".into()));
+        let task = s.script.lock().id.clone();
+        assert_eq!(s.store.cloud_link("workspace")?.task_id, Some(task));
+        // The chat goes on in the task that has it.
+        assert_eq!(
+            send(&s.cloud, "and docs", &[], &new_key()).await,
+            Outcome::Accepted
+        );
+        s.cloud.connect("session").await?;
+        assert_eq!((s.shown("look"), s.shown("and docs")), (1, 1));
+        s.cloud.detach();
+    }
+    Ok(())
+}
+
+/// The chat has its task: the late one is a task of its own, in the list like one from another device.
+#[tokio::test]
+async fn a_message_given_up_never_takes_the_chat_of_another() -> Result<()> {
+    let s = lost_with_images(&["a.png"]).await?;
+    Harm::Deleted.to(&s.images[0]);
+    s.long_ago();
+    s.give_up().await?;
+    let late = json!({"task":fixture_task(&uuid::Uuid::new_v4().to_string(),"queued",0),"commandId":"late"});
+    // It arrives while the next message is on its way.
+    let (reader, key, answer) = (s.store.clone(), s.key.clone(), late.clone());
+    s.script.lock().meanwhile = Some(Box::new(move |_| {
+        let taken = reader.cloud_take_late("workspace", &key, &answer).unwrap();
+        assert!(!taken);
+    }));
+    assert_eq!(
+        send(&s.cloud, "go on", &[], &new_key()).await,
+        Outcome::Accepted
+    );
+    s.script.lock().meanwhile = None;
+    s.script.lock().taken.insert(s.key.clone(), late);
+    let task = s.script.lock().id.clone();
+    s.cloud.connect("session").await?;
+    assert_eq!(
+        send(&s.cloud, "and docs", &[], &new_key()).await,
+        Outcome::Accepted
+    );
+    s.cloud.connect("session").await?;
+    assert_eq!(s.store.cloud_link("workspace")?.task_id, Some(task));
+    assert_eq!(
+        (s.shown("look"), s.shown("go on"), s.shown("and docs")),
+        (0, 1, 1)
+    );
+    s.cloud.detach();
+    Ok(())
+}
+
+#[tokio::test]
+async fn after_giving_up_the_user_can_choose_another_agent() -> Result<()> {
+    let s = lost_with_images(&["a.png"]).await?;
+    Harm::Deleted.to(&s.images[0]);
+    s.long_ago();
+    s.give_up().await?;
+    let model = Some("claude-haiku-cheap-fixture".to_owned());
+    s.cloud
+        .configure_draft("session", "claude", model, None)
+        .await?;
+    // A late task of the first agent is not this chat any more.
+    s.script.lock().take(&s.key, &json!({"prompt":"look"}));
+    s.cloud.connect("session").await?;
+    assert_eq!(s.store.cloud_link("workspace")?.task_id, None);
+    s.cloud.detach();
     Ok(())
 }

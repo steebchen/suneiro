@@ -343,6 +343,11 @@ impl Store {
         })
         .transpose()
     }
+    /// A message that was given up has arrived.
+    #[cfg(test)]
+    pub(super) fn cloud_take_late(&self, _: &str, _: &str, _: &Value) -> Result<bool> {
+        bail!("There is no way to do this yet")
+    }
     /// The one message of this task without a clear answer (`cloud_command_as` allows no second), and its key.
     pub(super) fn cloud_unclear_prompt(
         &self,

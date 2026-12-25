@@ -228,6 +228,10 @@ impl Cloud {
         self.acknowledge_recovery_send(&link);
         Ok(Sent::Accepted)
     }
+    /// The user gives up a message that can't be sent again.
+    pub async fn give_up(self: &Arc<Self>, _: &str, _: &str) -> Result<Option<Vec<String>>> {
+        anyhow::bail!("There is no way to do this yet")
+    }
     /// The request for a message that goes out for the first time.
     async fn new_prompt(
         &self,
