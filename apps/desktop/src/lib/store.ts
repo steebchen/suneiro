@@ -990,7 +990,9 @@ export const actions = {
     set({ rootModels: now });
     if (error) {
       usePlanStore.getState().noteError(error, epoch);
-      toast(`The model wasn't changed. ${errorText(error)}`);
+      const why = errorText(error);
+      // Without any answer nobody knows, and the reason says so.
+      toast((error as { code?: unknown }).code === "root_model_unconfirmed" ? why : `The model wasn't changed. ${why}`);
     }
   },
 

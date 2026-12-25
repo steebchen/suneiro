@@ -53,7 +53,8 @@ const REFUSALS: Record<string, SendProblem> = {
   invalid_prompt: { reason: "Root can't take this text. Change it, then send it.", action: "edit" },
   // With another one to choose, the notice at the text box says it instead.
   root_model_not_offered: { reason: "Root's model is no longer offered in Suneiro Cloud. Try again later." },
-  // The app's own: the choice of the model that the message waited for has failed.
+  // The app's own: the choice of the model that the message waited for has failed, or nobody knows.
+  root_model_unconfirmed: { reason: "Suneiro Cloud didn't confirm the new model. Check which one Root has, then send it again." },
   root_model_unchanged: { reason: "The model wasn't changed. Check which one Root has, then send it again." },
   execution_allocation_ending: ENDED,
   execution_allocation_expired: ENDED,

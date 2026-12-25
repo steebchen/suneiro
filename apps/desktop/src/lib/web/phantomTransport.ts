@@ -77,10 +77,10 @@ type Link = {
   sourceSnapshotId: string | null;
   /** The account's Root chat (`/v1/root`): a task without a source, docs/ROOT-CLOUD.md. Deleting it gives another task ID, and another link (`follow`). */
   root?: boolean;
-  /** Root's model, as the app was last told; what the cloud calls its models; and a change on its way: whether it worked. */
+  /** Root's model, as the app was last told; what the cloud calls its models; and a change on its way: why it failed, or null. */
   models?: RootModels | null;
   modelNames?: Map<string, string>;
-  changing?: Promise<boolean>;
+  changing?: Promise<unknown>;
   /** Replaying stored history: recorded, not announced. */
   quiet?: boolean;
   /** The cloud deleted this expired task's events: there is nothing left to stream. */
@@ -1140,7 +1140,7 @@ export class PhantomWebTransport implements Transport {
     if (link.changing || link.deleting) throw new Error("Root's chat is being changed already. Try again in a moment.");
     const change = this.changeModel(link, model);
     // A message sent meanwhile waits for it (`promptRoot`).
-    link.changing = change.then(() => true, () => false);
+    link.changing = change.then(() => null, (e: unknown) => e ?? new Error());
     try {
       await change;
     } catch (e) {
@@ -1880,7 +1880,8 @@ export class PhantomWebTransport implements Transport {
     if (images.length) throw new Error("Root can't read images yet");
     // The user has just chosen another model: without it the message is not what they meant to send.
     const { accounts } = this;
-    if (link.changing && !(await link.changing)) throw new PhantomError(0, "root_model_unchanged", "The model wasn't changed");
+    const failed = link.changing && (await link.changing);
+    if (failed) throw failed instanceof PhantomError && failed.code === "root_model_unconfirmed" ? failed : new PhantomError(0, "root_model_unchanged", "The model wasn't changed");
     // Signed out while it waited: it must not reach the next account's Root.
     if (accounts !== this.accounts) throw new Error("You signed out. Your message was not sent.");
     let accepted: any;
