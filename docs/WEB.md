@@ -588,7 +588,9 @@ to the desktop app (`https://github.com/steebchen/suneiro/releases/latest/downlo
   extension socket and in-process encrypted relay.
 - **Local usage and insights**: the desktop records usage rows in its SQLite
   database; the web keeps nothing and shows only what the agent reports in the
-  chat.
+  chat: the tokens, or the cost at API prices (*under $0.01* below one cent),
+  with the words *at API prices, no extra charge* only if the task itself says
+  that it runs on the included model (`agent.credentialSource` is `ploy_ai`).
 - **Native menus, dock badge, OS notifications, error reports**: replaced by
   keyboard shortcuts, the Badging API where supported and Web Notifications (a finished
   task while the tab is hidden, a waiting question also while another window is in front),
@@ -823,5 +825,7 @@ curl -X POST '127.0.0.1:8787/__archive?unavailable=1'                  # histori
 curl -X POST '127.0.0.1:8787/__root?do=withdraw&tell=1'                # Root's model is gone; also do=fail, refuse, allow, delete, off, on (the file's header)
 # a message starting with "fail:waits" stays queued; then:
 curl -X POST '127.0.0.1:8787/__status?status=provisioning&step=sandbox' # repository, agent; status=ready, running; /__say?text=Hello
+curl -X POST '127.0.0.1:8787/__usage?usd=0.42'                         # what a turn used, in the newest task; without usd only tokens; context=28500
+# FAKE_PAYER=api_key (before the first command) makes new tasks run on the user's own key
 # a message starting with "fail:turn-fails" (or another launch of fakePhantom.ts) makes the task fail that way
 ```

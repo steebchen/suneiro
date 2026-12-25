@@ -1507,7 +1507,9 @@ export class PhantomWebTransport implements Transport {
     events.push(...link.log!.open().filter((e) => !snapshot.pendingRequests?.some((r) => r.id === e.requestId)));
     for (const e of events) if (e.type === "question" || e.type === "permissionRequest") e.askedAt = link.log?.asked.get(e.requestId)?.at;
     if (typeof snapshot.task?.agent?.model === "string") link.session = { ...link.session, model: snapshot.task.agent.model, effort: snapshot.task.agent.effort ?? null };
-    this.emit(...events, ...link.log!.closings(), { type: "cloudConnection", sessionId: link.session.id, connected: true, error: null, taskId: link.taskId! });
+    // Only the task says who pays for its model; any other word than this one, also none, is not the plan.
+    const planPays = snapshot.task?.agent?.credentialSource === "ploy_ai";
+    this.emit(...events, ...link.log!.closings(), { type: "cloudConnection", sessionId: link.session.id, connected: true, error: null, taskId: link.taskId!, planPays });
     if (!link.root && link.workspace.status === ARCHIVED) this.announceRestorable(link);
   }
 

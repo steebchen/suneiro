@@ -485,6 +485,31 @@ test("the desktop's Cloud chat: what a chat used is the core's own count, also a
   assert.deepEqual([users(), useStore.getState().usage], [["Look at this"], usage]);
 });
 
+/** The amount beside Send, as it is drawn: its whole element. */
+const amount = () => /<span class="[^"]*" title="This chat:[^"]*">[^<]*<\/span>/.exec(markup())?.[0] ?? null;
+const drawn = (words, used) => `<span class="mr-1 shrink-0 text-[11px] text-muted" title="This chat: 12.0k tokens\n${used ? `${used}\n` : ""}At API prices; subscription plans aren&#x27;t billed per token.">${words}</span>`;
+
+test("the Mac app shows amounts as before, in a local and in a Cloud chat", async () => {
+  const row = (cost, more) => ({ sessionId: "chat", workspaceId: "ws", repoId: "repo", agent: "claude", model: "m", ts: 1, inputTokens: 12_000, cachedTokens: 0, outputTokens: 0, costUsd: cost, cost, estimated: false, ...more });
+  for (const path of ["/Users/dev/oslo", "phantom://task"]) {
+    await open(path);
+    assert.equal(amount(), null, "nothing used, nothing shown");
+    for (const [usage, words, used] of [
+      [row(0.42), "$0.42", "$0.42 as reported by the agent"],
+      [row(0.0004), "$0.000", "$0.000 as reported by the agent"],
+      [row(0), "$0.00", "$0.00 as reported by the agent"],
+      [row(0.42, { estimated: true }), "≈ $0.42", "≈ $0.42 (partly estimated from tokens)"],
+      [row(null), "12.0k tok", "1 turn(s) on models without a catalog price"],
+    ]) {
+      await open(path, { usage: [usage] });
+      // The Mac's core doesn't say who pays. Not even if it did.
+      if (path.startsWith("phantom:")) await events({ type: "cloudConnection", connected: true, error: null, taskId: "task", planPays: true });
+      assert.equal(amount(), drawn(words, used), `${path}: ${words}`);
+      assert.doesNotMatch(markup(), /extra charge|under \$/);
+    }
+  }
+});
+
 test("a task that was stopped once says so once, with its time", async () => {
   await openCloud();
   const stopped = (seq, ts) => cloud(seq, { type: "turnEnd", stopReason: "cancelled", ts });

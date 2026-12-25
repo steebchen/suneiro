@@ -221,8 +221,8 @@ export type RootModels = { models: { id: string; name: string }[]; model: RootMo
 export type AcpUpdate = { sessionUpdate: string; [key: string]: any };
 
 export type CoreEvent = (| { type: "cloudRecoveryState"; sessionId: string; state: RecoveryMetadata }
-  /** `taskId`: the started cloud task behind this chat (web only, for support details). */
-  | { type: "cloudConnection"; sessionId: string; connected: boolean; error: string | null; taskId?: string }
+  /** `taskId`: the started cloud task behind this chat (web only, for support details). `planPays`: web, whether the task says that it runs on the model the plan includes; left out when this event doesn't come from the task. */
+  | { type: "cloudConnection"; sessionId: string; connected: boolean; error: string | null; taskId?: string; planPays?: boolean }
   | { type: "cloudEvent"; sessionId: string; seq: number; event: CoreEvent }
   | { type: "cloudAccount"; account: CloudAccount }
   | { type: "accounts"; provider: string; accounts: Account[] }
