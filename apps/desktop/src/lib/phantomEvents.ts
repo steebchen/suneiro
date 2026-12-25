@@ -12,7 +12,7 @@
  * where the desktop waits until the runner took it (`resolved`). It also says how long a question waits and which
  * ones ended without an answer. Which questions are open is `EventLog`'s to say (`isOpen`): also a turn's end closes them,
  * where the desktop goes only by the task's own copy. Root's chat (`root` in the context) exists only here: a failed answer says the
- * cloud's own sentence and ends nothing, and its model can change. The desktop's core reads only the old name of `cachedReadTokens`.
+ * cloud's own sentence and ends nothing, and its model can change.
  */
 import type { CoreEvent, Usage } from "./api";
 import { phaseOf, type Phase } from "./cloudStatus";
@@ -65,6 +65,8 @@ const isStart = (status: unknown) => cloudState(status) === "connecting";
 
 const str = (value: unknown): string | null => (typeof value === "string" ? value : null);
 const nonNegative = (value: unknown) => (typeof value === "number" && Number.isInteger(value) && value >= 0 ? value : 0);
+/** An amount of US dollars, or null. */
+const dollars = (value: unknown) => (typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : null);
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 /** What the cloud calls one of Root's models, in one line. */
@@ -198,7 +200,9 @@ export function normalizeEvent(session: string, event: RemoteEvent, ts: number, 
       value = { type: "sessionState", sessionId: session, state: "error", error: failure!.message, failure };
       break;
     case "usage": {
-      const cost = typeof p.costUsd === "number" && Number.isFinite(p.costUsd) && p.costUsd >= 0 ? p.costUsd : null;
+      // As the core counts a local agent's turn (agent.rs). `costUsd` and `cachedTokens` are older names.
+      const cost = str(p.cost?.currency)?.toUpperCase() === "USD" ? dollars(p.cost.amount) : dollars(p.costUsd);
+      const cached = p.cachedReadTokens ?? p.cachedWriteTokens;
       const usage: Usage = {
         sessionId: session,
         workspaceId: context.workspaceId ?? "",
@@ -206,10 +210,10 @@ export function normalizeEvent(session: string, event: RemoteEvent, ts: number, 
         agent: context.agent ?? "",
         model: str(p.model) ?? context.model ?? "",
         ts,
+        // Without the cached ones already.
         inputTokens: nonNegative(p.inputTokens),
-        // Its older name is `cachedTokens`.
-        cachedTokens: nonNegative(p.cachedReadTokens ?? p.cachedTokens),
-        outputTokens: nonNegative(p.outputTokens),
+        cachedTokens: cached == null ? nonNegative(p.cachedTokens) : nonNegative(p.cachedReadTokens) + nonNegative(p.cachedWriteTokens),
+        outputTokens: nonNegative(p.outputTokens) + nonNegative(p.thoughtTokens),
         costUsd: cost,
         // The web app has no price catalog: only agent-reported cost is shown.
         cost,
