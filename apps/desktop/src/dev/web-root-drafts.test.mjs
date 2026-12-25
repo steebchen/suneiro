@@ -399,6 +399,43 @@ test("the second call fails: its draft goes, the first text stays", () =>
     assert.match(main(), /Root's turn took too long and was stopped\./);
   }));
 
+// The service counts a step when it starts a call, and stores `usage` only for one that came through: a step can be missing in the rows.
+
+test("the first call was refused, and the second one answers: each text once, also with a late draft", () =>
+  run({ hand: true }, async (r) => {
+    await say(r);
+    r.frames.length = 0;
+    await r.wire().draft(2, HALF);
+    await store(r, ["usage", USAGE], ["acp", chunk("I'll look.", "m1")]);
+    await r.wire().draft(2, `${HALF} wait`);
+    await store(r, ["acp", tool("call-1")]);
+    await r.wire().draft(2, `${HALF} wait`);
+    await r.wire().draft(3, "One");
+    await store(r, ["usage", USAGE], ["acp", chunk("One is done.", "m2")]);
+    await r.wire().draft(3, "One is");
+    await store(r, ["turn_completed", ENDS.turn_completed]);
+    assert.deepEqual(seen(r), [`(${HALF})`, "I'll look.", "I'll look. | (One)", "I'll look. | One is done."]);
+  }));
+
+test("a call that is refused after it had begun to write: the next one's text takes the place of its own draft", () =>
+  run({ hand: true }, async (r) => {
+    await asked(r);
+    await r.wire().draft(2, "One");
+    await store(r, ["usage", USAGE], ["acp", chunk("One is done.")]);
+    for (const step of [1, 2]) await r.wire().draft(step, "One is");
+    await store(r, ["turn_completed", ENDS.turn_completed]);
+    assert.deepEqual(seen(r), ["(One)", "One is done."]);
+  }));
+
+test("another copy of the service took the turn over, and its text comes without a draft: the old draft goes", () =>
+  run({ hand: true }, async (r) => {
+    await asked(r);
+    await store(r, ["usage", USAGE], ["acp", chunk(ANSWER)]);
+    await r.wire().draft(1, `${HALF} wait`);
+    await store(r, ["turn_completed", ENDS.turn_completed]);
+    assert.deepEqual(seen(r), [`(${HALF})`, ANSWER]);
+  }));
+
 test("a late draft of a step that is stored: nothing of it shows, whichever row came last", () =>
   run({ hand: true }, async (r) => {
     await asked(r);
@@ -412,27 +449,6 @@ test("a late draft of a step that is stored: nothing of it shows, whichever row 
     await store(r, ["usage", USAGE], ["acp", chunk("One is done.", "m2")]);
     await r.wire().draft(2, "One");
     assert.deepEqual(texts(), [ANSWER, "One is done."]);
-  }));
-
-test("a draft that is faster than the rows of the step before it stays, and so do the next ones", () =>
-  run({ hand: true }, async (r) => {
-    await asked(r);
-    await r.wire().draft(2, "One");
-    await store(r, ["usage", USAGE], ["acp", chunk("I'll look.", "m1")], ["acp", tool("call-1")]);
-    assert.deepEqual(texts(), ["I'll look.", "(One)"]);
-    await r.wire().draft(2, "One task");
-    assert.equal(shown(), "One task");
-  }));
-
-test("a service that counts the steps from 0", () =>
-  run({ hand: true }, async (r) => {
-    await say(r);
-    await r.wire().draft(0, HALF);
-    await store(r, ["usage", USAGE], ["acp", chunk("I'll look.", "m1")], ["acp", tool("call-1")]);
-    await r.wire().draft(0, HALF);
-    assert.deepEqual(texts(), ["I'll look."]);
-    await r.wire().draft(1, "One");
-    assert.deepEqual(texts(), ["I'll look.", "(One)"]);
   }));
 
 for (const [end, payload] of Object.entries(ENDS))
