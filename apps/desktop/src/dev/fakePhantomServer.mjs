@@ -40,7 +40,8 @@
  * (default: `ploy_ai`, the included model); any other word is a payer the app doesn't know, `none` leaves it out.
  *
  * Root: FAKE_ROOT=1 offers the Root chat (`fakeRoot.ts`), FAKE_ROOT_MODELS=1 with one model, `none` as a service from before the
- * choice. It answers a message after a second, one that contains "slowly" after ten, and `Start a task in <project> to <what>` with a card.
+ * choice. It answers a message after a second, one that contains "slowly" after ten, and one that contains "in detail" with a long
+ * text over eight. What it writes meanwhile is there for whoever asks (`drafts=1`); FAKE_ROOT_DRAFTS=0 is a service from before that. `Start a task in <project> to <what>` with a card.
  * `POST /__root?do=withdraw&model=<id>` (the model in use without `model`; `tell=1` says it in the chat at once), `do=fail&code=…&message=…` (the
  * next answer), `do=refuse&on=message|model|delete|answer&status=429&code=root_limit_reached&scope=account` (`do=allow` ends it),
  * `do=delete` (as on another device), `do=event&type=compacted`, `do=off`, `do=on`, and
@@ -71,9 +72,34 @@ phantom.repositories[0] = { ...FAKE_REPO, url: process.env.FAKE_PUBLIC_REPO ?? "
 // FAKE_PRIVATE_CONNECTED=1 starts with the private repository already connected (skips the consent step).
 if (process.env.FAKE_PRIVATE_CONNECTED) phantom.repositories.push({ ...PRIVATE_REPO });
 
+const LONG = `Two of your tasks need you, and one is done.
+
+**Waiting for you**
+
+1. **octocat/Hello-World · Add a dark theme** asks whether the theme should follow the system.
+2. **octocat/Hello-World · Fix the sign-in** wants to run \`npm test\`.
+
+**Done**
+
+- *Update the README* finished an hour ago. It changed one file and has no open question.
+
+I'd start with the sign-in, because its answer takes a second. The theme can wait until you know what you want. Shall I tell the first task to follow the system?`;
+const pause = (ms) => new Promise((go) => setTimeout(go, ms));
+/** Writes it word by word. */
+const write = async (words, ms, show) => {
+  const parts = words.split(/(?<=\s)/);
+  for (let i = 1; i <= parts.length; i++) {
+    show(parts.slice(0, i).join(""));
+    await pause(ms / parts.length);
+  }
+  return words;
+};
+
 /** Root's model: a script that knows one command. */
-const answer = async (text, call) => {
-  await new Promise((go) => setTimeout(go, /slowly/i.test(text) ? 10_000 : 1_000));
+const answer = async (text, call, show) => {
+  await pause(1_000);
+  if (/in detail/i.test(text)) return write(LONG, 7_000, show);
+  if (/slowly/i.test(text)) await pause(9_000);
   if (text.startsWith(FROM_CHATS)) return "One of your tasks has news. Open it to see more.";
   const [, project, prompt] = /^start a task in (\S+) to (.+)$/is.exec(text) ?? [];
   if (!prompt) return "Nothing needs you right now.";
@@ -84,7 +110,7 @@ const answer = async (text, call) => {
   return held.held ? "I'll start it once you allow it." : `That didn't work: ${held.error}`;
 };
 const offered = { 1: ROOT_MODELS.slice(0, 1), none: null }[process.env.FAKE_ROOT_MODELS];
-const root = process.env.FAKE_ROOT ? fakeRoot(phantom, answer, undefined, { atOnce: true, clock: Date.now, noteRows: process.env.FAKE_ROOT_NOTES !== "0", ...(offered === undefined ? {} : { models: offered }) }) : null;
+const root = process.env.FAKE_ROOT ? fakeRoot(phantom, answer, undefined, { atOnce: true, clock: Date.now, noteRows: process.env.FAKE_ROOT_NOTES !== "0", drafts: process.env.FAKE_ROOT_DRAFTS !== "0", ...(offered === undefined ? {} : { models: offered }) }) : null;
 const controlRoot = ({ cloud, notes }, q) => {
   switch (q.do) {
     case "withdraw":

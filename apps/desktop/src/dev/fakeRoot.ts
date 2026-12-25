@@ -9,8 +9,8 @@ import { FAKE_KEY, REVISION, type fakePhantom } from "./fakePhantom";
 import { decide, scope, type Name, type Origin } from "./rootPolicy";
 
 type Json = Record<string, any>;
-/** Plays the model for one turn: calls tools, returns what Root says. */
-export type RootModel = (text: string, call: (tool: string, args: Json) => Promise<Json>) => Promise<string>;
+/** Plays the model for one turn: calls tools, returns what Root says. `write`: the whole text of this step so far, which nobody stores. */
+export type RootModel = (text: string, call: (tool: string, args: Json) => Promise<Json>, write: (text: string) => void) => Promise<string>;
 /** A held action. Everything Allow will do is fixed here. */
 type Card = { id: string; tool: string; args: Json; repo: Json; tasks: Json[]; text: string };
 
@@ -38,10 +38,10 @@ const DECISION = { type: "string", oneOf: [{ const: "allow", title: "Allow" }, {
 export type RootLimits = { scopes: string[]; foreign: Set<string> };
 
 type Refusal = { status: number; code: string; message?: string; details?: Json };
-/** `models: null`: a service from before the choice of the model. `atOnce`: a message is answered before its turn, as the service does; without it a test knows that the turn is over. `clock`: the service's; one second per event by default. `noteRows: false`: a service from before the `note` events. */
-export type RootOptions = { models?: FakeRootModel[] | null; atOnce?: boolean; clock?: () => number; noteRows?: boolean };
+/** `models: null`: a service from before the choice of the model. `atOnce`: a message is answered before its turn, as the service does; without it a test knows that the turn is over. `clock`: the service's; one second per event by default. `noteRows: false`: a service from before the `note` events. `drafts: false`: one from before the text could be read while Root writes it. */
+export type RootOptions = { models?: FakeRootModel[] | null; atOnce?: boolean; clock?: () => number; noteRows?: boolean; drafts?: boolean };
 
-export function fakeRoot(phantom: ReturnType<typeof fakePhantom>, model: RootModel, limits: RootLimits = { scopes: Object.values(SCOPES), foreign: new Set() }, { models = ROOT_MODELS, atOnce = false, clock, noteRows = true }: RootOptions = {}) {
+export function fakeRoot(phantom: ReturnType<typeof fakePhantom>, model: RootModel, limits: RootLimits = { scopes: Object.values(SCOPES), foreign: new Set() }, { models = ROOT_MODELS, atOnce = false, clock, noteRows = true, drafts = true }: RootOptions = {}) {
   let ids = 0;
   let chats = 1;
   let turns = 0;
@@ -79,6 +79,7 @@ export function fakeRoot(phantom: ReturnType<typeof fakePhantom>, model: RootMod
       results = [];
       told = null;
       turnId = "notes";
+      draft = null;
     },
   };
   /** The model whose end the chat has been told. */
@@ -95,6 +96,8 @@ export function fakeRoot(phantom: ReturnType<typeof fakePhantom>, model: RootMod
   let turnId = "notes";
   let origin: Origin | null = null;
   let status = "idle";
+  /** What the model writes right now: no event, only for whoever asks with `drafts=1`. */
+  let draft: Json | null = null;
   let results: Json[] = [];
   const events: Json[] = [];
   const said: string[] = [];
@@ -266,6 +269,7 @@ export function fakeRoot(phantom: ReturnType<typeof fakePhantom>, model: RootMod
     push("status", { status });
     const mine = ++turns;
     const runs = cloud.model;
+    let step = 1;
     if (cloud.fail) {
       const failed = cloud.fail;
       cloud.fail = null;
@@ -276,6 +280,8 @@ export function fakeRoot(phantom: ReturnType<typeof fakePhantom>, model: RootMod
     }
     const reply = await model(text, async (tool, args) => {
       const call = id("b000");
+      // The next text belongs to the answer after this call. Until there is one, the old text stands.
+      step++;
       try {
         const result = await (tools[tool]?.(args) ?? act(tool, args));
         row(call, tool, args, true, JSON.stringify(result));
@@ -284,9 +290,12 @@ export function fakeRoot(phantom: ReturnType<typeof fakePhantom>, model: RootMod
         row(call, tool, args, false, (e as Error).message);
         return { error: (e as Error).message };
       }
+    }, (written) => {
+      if (status === "running" && mine === turns) draft = { turnId, step, text: written };
     });
     // Stopped meanwhile.
     if (status !== "running" || mine !== turns) return;
+    draft = null;
     push("acp", { update: { sessionUpdate: "agent_message_chunk", messageId: id("c000"), content: { type: "text", text: reply } } });
     push("usage", { model: runs, inputTokens: 1200, outputTokens: 80, cachedReadTokens: 1000 });
     status = "idle";
@@ -351,7 +360,9 @@ export function fakeRoot(phantom: ReturnType<typeof fakePhantom>, model: RootMod
       if (after > events.length) return error(409, "resync_required", "Cursor outside Root history");
       const page = events.filter((e) => e.seq > after);
       if (!headers.accept?.includes("text/event-stream")) return json({ events: page, lastSeq: events.length, hasMore: false });
-      return new Response(new Blob([`${page.map((e) => `id: ${e.seq}\nevent: ${e.type}\ndata: ${JSON.stringify(e)}\n\n`).join("")}: keepalive\n\n`]).stream(), { headers: { "Content-Type": "text/event-stream" } });
+      // The service keeps this open for a while. Here it ends at once, and the next connection has what was written since.
+      const writing = drafts && draft && url.searchParams.get("drafts") === "1" ? `event: draft\ndata: ${JSON.stringify(draft)}\n\n` : "";
+      return new Response(new Blob([`${page.map((e) => `id: ${e.seq}\nevent: ${e.type}\ndata: ${JSON.stringify(e)}\n\n`).join("")}${writing}: keepalive\n\n`]).stream(), { headers: { "Content-Type": "text/event-stream" } });
     }
     const key = headers["idempotency-key"];
     if (!key) return error(400, "idempotency_key_required", "Valid Idempotency-Key required");
@@ -423,6 +434,7 @@ export function fakeRoot(phantom: ReturnType<typeof fakePhantom>, model: RootMod
       accept();
       if (status === "running") {
         status = "idle";
+        draft = null;
         push("cancelled", { stopReason: "cancelled" });
         push("status", { status });
       }
