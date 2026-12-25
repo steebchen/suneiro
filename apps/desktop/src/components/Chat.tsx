@@ -1025,24 +1025,33 @@ const EMPTY_IMAGES: string[] = [];
 const EMPTY_COMMANDS: SlashCommand[] = [];
 type Suggestion = { value: string; label: string; detail: string };
 
-/** This chat's cost so far (reported by the agent, or estimated from tokens). */
+/**
+ * This chat's cost so far (reported by the agent, or estimated from tokens). Web: beside an amount of a task whose model
+ * the plan includes it says that this is no extra charge; on a narrow screen the two have a line of their own, and on a
+ * wide one the text wraps where it stands before it pushes Send out of the row.
+ */
 function SessionCost({ sessionId }: { sessionId: string }) {
   const t = useStore(useShallow((s) => totals(s.usage.filter((u) => u.sessionId === sessionId))));
+  const planPays = useStore((s) => IS_WEB && s.views[sessionId]?.cloudConnection?.planPays === true);
   if (!t.tokens) return null;
   const known = t.cost > 0 || !t.unpriced;
+  // A sum of turns can miss a round cent by a hair: 0.001 + 0.009 is 0.00999….
+  const cost = IS_WEB ? Number(t.cost.toFixed(12)) : t.cost;
+  const amount = IS_WEB && cost > 0 && cost < 0.01 ? "under $0.01" : formatCost(cost, t.estimated);
+  const words = known && planPays;
   return (
     <span
-      className="mr-1 shrink-0 text-[11px] text-muted"
+      className={clsx("mr-1", words ? "order-last basis-full px-1.5 leading-tight whitespace-normal md:order-none md:max-w-max md:grow-999 md:basis-28 md:px-0 md:text-right" : "shrink-0", "text-[11px] text-muted")}
       title={[
         `This chat: ${formatTokens(t.tokens)} tokens`,
-        known ? `${formatCost(t.cost, t.estimated)}${t.estimated ? " (partly estimated from tokens)" : " as reported by the agent"}` : "",
+        known ? `${amount}${t.estimated ? " (partly estimated from tokens)" : " as reported by the agent"}` : "",
         t.unpriced ? `${t.unpriced} turn(s) on models without a catalog price` : "",
         "At API prices; subscription plans aren't billed per token.",
       ]
         .filter(Boolean)
         .join("\n")}
     >
-      {known ? formatCost(t.cost, t.estimated) : `${formatTokens(t.tokens)} tok`}
+      {words ? `${amount} at API prices, no extra charge` : known ? amount : `${formatTokens(t.tokens)} tok`}
     </span>
   );
 }

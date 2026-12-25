@@ -94,7 +94,7 @@ export function CommandPalette({ onClose, onShortcuts }: { onClose: () => void; 
       );
     const native = ["insights", "add-repo", ...(useStore.getState().sessions[ROOT_ID] ? [] : ["root"])];
     out.push(...[
-      { id: "root", label: "Root: ask about all chats", hint: "⌘0", icon: <Network size={13} />, group: "Go to", run: () => actions.openRoot() },
+      { id: "root", label: "Root: ask about all chats", hint: IS_WEB ? undefined : "⌘0", icon: <Network size={13} />, group: "Go to", run: () => actions.openRoot() },
       { id: "home", label: "Home: all workspaces", icon: <House size={13} />, group: "Go to", run: () => actions.openHome() },
       { id: "insights", label: "Insights: cost and usage", icon: <ChartColumn size={13} />, group: "Go to", run: () => actions.openInsights() },
       { id: "settings", label: "Settings", hint: "⌘,", icon: <SettingsIcon size={13} />, group: "Go to", run: () => actions.openSettings(true) },

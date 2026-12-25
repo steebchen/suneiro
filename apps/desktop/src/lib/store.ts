@@ -117,7 +117,7 @@ export type SessionView = {
   turnEnds: number;
   config: ConfigOption[];
   capabilities: SessionCapabilities | null;
-  cloudConnection: { connected: boolean; error: string | null; taskId?: string } | null;
+  cloudConnection: { connected: boolean; error: string | null; taskId?: string; /** web: the task runs on the model the plan includes, so what it costs is no extra charge */ planPays?: boolean } | null;
   cloudRecovery: RecoveryMetadata | null;
   cloudRecoveryHold: boolean;
   cloudRecoveryPending: "requesting" | "unconfirmed" | null;
@@ -616,8 +616,8 @@ function handleEvents(events: CoreEvent[]) {
     for (const e of list) {
       switch (e.type) {
         case "cloudConnection":
-          // A chat never becomes another task's, whether or not the event names it.
-          v.cloudConnection = { connected: e.connected, error: e.error, ...((e.taskId ?? v.cloudConnection?.taskId) ? { taskId: e.taskId ?? v.cloudConnection?.taskId } : {}) };
+          // A chat never becomes another task's, whether or not the event names it. Who pays stays, too, until the task says otherwise.
+          v.cloudConnection = { ...v.cloudConnection, connected: e.connected, error: e.error, ...(e.taskId ? { taskId: e.taskId } : {}), ...(e.planPays === undefined ? {} : { planPays: e.planPays }) };
           break;
         case "sessionState":
           v.state = e.state as SessionView["state"];
