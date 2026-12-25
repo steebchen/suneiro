@@ -369,14 +369,16 @@ test("drags inside the app: words from the chat go into the text box as before; 
 // exempt, so these tests play Firefox's part: the element the pointer hits (passing through what has
 // `pointer-events: none`, by the page's own rules from styles.css), and no event for the page when that element is or
 // lies in a disabled control.
-const DRAG_RULES = readFileSync(new URL("../styles.css", import.meta.url), "utf8").match(/[^{}]*\[data-dragging\][^{}]*\{[^}]*\}/g) ?? [];
-const rules = doc.createElement("style");
-rules.textContent = DRAG_RULES.join("\n");
-doc.head.appendChild(rules);
+// The selectors of the page's rules that let the pointer through. Looked up with `querySelectorAll`: happy-dom's `matches` and
+// computed style keep their first answer when an attribute of an ancestor changes later.
+const THROUGH = [...readFileSync(new URL("../styles.css", import.meta.url), "utf8").replace(/\/\*[\s\S]*?\*\//g, "").matchAll(/([^{}]+)\{([^}]*)\}/g)]
+  .filter(([, , body]) => /pointer-events:\s*none/.test(body))
+  .map(([, selector]) => selector.trim());
 const SEND = 'button[title="Send (Enter)"]';
 /** `pointer-events` is inherited: nothing inside an element the pointer passes through stops it either. */
 const passesThrough = (el) => {
-  for (let e = el; e?.nodeType === 1; e = e.parentElement) if (win.getComputedStyle(e).pointerEvents === "none") return true;
+  const all = new Set(THROUGH.flatMap((selector) => [...doc.querySelectorAll(selector)]));
+  for (let e = el; e?.nodeType === 1; e = e.parentElement) if (all.has(e)) return true;
   return false;
 };
 /** What the pointer hits over `el`: `el`, or what lies below it if the pointer passes through (in this app its parent, the box around the button). */
