@@ -20,7 +20,7 @@ import { cloudPause } from "./cloudPause";
 import { afterEdit, inComposer, NEW_TASK, withoutSent, type Outgoing, type SentDraft, type SentRef, type StoredMessage, type StoredSentDraft } from "./sentDraft";
 import { chatStatus, lastTurn, type Phase, shortStatus } from "./cloudStatus";
 import { attachable } from "./cloudImages";
-import { CANT_SAY, NOT_THERE, NOT_THERE_YET, sendProblem } from "./web/sendProblem";
+import { CANT_SAY, IMAGE_LOST, NO_CONNECTION, NOT_THERE, NOT_THERE_YET, sendProblem } from "./web/sendProblem";
 
 let cloudCatalogGeneration = 0;
 /** Failed catalog reads in a row, and the automatic read waiting for its pause to end. */
@@ -1557,7 +1557,24 @@ export const actions = {
     else await postOrReturn(sessionId, out, backToComposer(sessionId, out), again);
   },
 
-  /** Web: such a message goes back to the text box, and what waits behind it stays until the user sends it. */
+  /** Desktop: a message that can't be sent again goes back to the text box, once the cloud was asked and doesn't have it. */
+  async giveUp(sessionId: string) {
+    const then = erased;
+    const out = get().views[sessionId]?.outgoing;
+    if (out?.state !== "unsure" || out.action !== "edit") return;
+    showOutgoing(sessionId, { ...out, state: "checking" });
+    const [images, problem] = await api.cloudGiveUp(sessionId, out.operation).then((left) => [left, null] as const, (e) => [null, String(e)] as const);
+    const now = erased === then ? get().views[sessionId]?.outgoing : undefined;
+    // Its event was faster.
+    if (now?.operation !== out.operation || now.state !== "checking") return;
+    if (problem !== null) return showOutgoing(sessionId, { ...now, state: "unsure", reason: problem });
+    if (images === null) return showOutgoing(sessionId, { ...now, state: "accepted", action: undefined });
+    // The cloud doesn't have it: from here on it is like a refused one.
+    showOutgoing(sessionId, { ...now, state: "refused", images });
+    actions.editFailed(sessionId);
+  },
+
+  /** Such a message goes back to the text box, and what waits behind it stays until the user sends it. */
   editFailed(sessionId: string) {
     const view = get().views[sessionId];
     const out = view?.outgoing;
@@ -1758,7 +1775,9 @@ function markSent(key: string, sent: SentDraft | undefined) {
 /** Cloud chats: the key of a send that ended without a clear answer (phantomTransport.ts, or `cloud/send.rs` in the desktop core), or undefined when nothing was accepted. */
 const unanswered = (e: unknown) => (e as { operation?: string } | null)?.operation;
 /** What can be said of it. */
-const unclearReason = (e: unknown) => ((e as { missing?: boolean } | null)?.missing ? NOT_THERE_YET : CANT_SAY);
+const unclearReason = (e: unknown) => (isImageLost(e) ? IMAGE_LOST : (e as { missing?: boolean } | null)?.missing ? NOT_THERE_YET : CANT_SAY);
+/** Desktop: it can't be sent again as it was. */
+const isImageLost = (e: unknown) => (e as { imageLost?: boolean } | null)?.imageLost === true;
 
 // ---- Cloud chats: a message from Send until its event is in the chat ----
 
@@ -1778,7 +1797,7 @@ export function shownOutgoing(view: Pick<SessionView, "transcript" | "outgoing">
 /** Nothing else goes out by itself before the cloud has this one. */
 const unsettled = (view: SessionView) => !!view.outgoing && view.outgoing.state !== "accepted";
 function behindFailed(view: SessionView) {
-  if (unsettled(view)) toast(view.outgoing!.state === "refused" || view.outgoing!.state === "unsure" ? (IS_WEB ? "First send the message above that was not sent, or edit it." : "First try the message above again.") : "Your last message is still being sent.", "info");
+  if (unsettled(view)) toast(view.outgoing!.state === "refused" || view.outgoing!.state === "unsure" ? (IS_WEB || view.outgoing!.action === "edit" ? "First send the message above that was not sent, or edit it." : "First try the message above again.") : "Your last message is still being sent.", "info");
   return unsettled(view);
 }
 function showOutgoing(sessionId: string, outgoing: Outgoing | null) {
@@ -1802,7 +1821,8 @@ function afterLookup(e: Extract<CoreEvent, { type: "messageLookup" }>, view: Ses
   const seen = e.seen ?? Math.max(out.seen, cloudHighwater.get(e.sessionId) ?? 0);
   if (e.state === "missing") {
     if (e.final && out.state === "unsure") return { ...out, seen, state: "refused", reason: NOT_THERE, action: undefined };
-    const reason = e.seen !== undefined && out.state === "unsure" ? NOT_THERE_YET : out.reason;
+    // One that can only be edited says so until the user does.
+    const reason = e.seen !== undefined && out.state === "unsure" && out.action !== "edit" ? NOT_THERE_YET : out.reason;
     return seen === out.seen && reason === out.reason ? out : { ...out, seen, reason };
   }
   const next: Outgoing = { ...out, state: "accepted", seen };
@@ -1842,7 +1862,7 @@ async function post(sessionId: string, { text, images, sent, edits, lost, operat
     usePlanStore.getState().noteError(e);
     if (isPlanRequired(e)) void actions.explainPlanRefusal();
     const state = unsure ? "unsure" : "refused";
-    showOutgoing(chatNow(sessionId), { ...out, state, at: asked ? Date.now() : unsure ? at : undefined, ...(unsure ? { reason: asked ? unclearReason(e) : CANT_SAY, action: undefined } : { action: undefined, ...sendProblem(e) }) });
+    showOutgoing(chatNow(sessionId), { ...out, state, at: asked ? Date.now() : unsure ? at : undefined, ...(unsure ? { reason: asked ? unclearReason(e) : !IS_WEB && view.cloudConnection?.connected === false ? NO_CONNECTION : CANT_SAY, action: isImageLost(e) ? "edit" : undefined } : { action: undefined, ...sendProblem(e) }) });
     return state;
   }
 }

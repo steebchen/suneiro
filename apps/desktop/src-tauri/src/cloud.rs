@@ -40,6 +40,18 @@ pub async fn cloud_recovery_status(
 }
 
 #[tauri::command]
+pub async fn cloud_give_up(
+    app: State<'_, App>,
+    session_id: String,
+    operation: String,
+) -> Res<Option<Vec<String>>> {
+    app.core
+        .cloud_give_up(&session_id, &operation)
+        .await
+        .map_err(err)
+}
+
+#[tauri::command]
 pub fn cloud_config(app: State<'_, App>) -> CloudConfig {
     app.core.cloud_config()
 }

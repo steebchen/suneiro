@@ -640,6 +640,7 @@ pub fn run() {
             cloud::cloud_recovery_preview,
             cloud::cloud_request_recovery,
             cloud::cloud_recovery_status,
+            cloud::cloud_give_up,
             cloud::cloud_repository_access,
             cloud::cloud_connect_repository,
             cloud::create_related_cloud_workspace,
@@ -793,11 +794,13 @@ mod tests {
     fn a_cloud_message_that_was_not_sent_says_whether_it_was_refused() {
         let refused = Unsent::Refused { message: "No plan".into() };
         assert_eq!(unsent(refused.into()), json!({"outcome": "refused", "message": "No plan"}));
-        let unclear = Unsent::Unclear { message: "Lost".into(), operation: "key".into(), missing: true };
+        let unclear = Unsent::Unclear { message: "Lost".into(), operation: "key".into(), missing: true, image_lost: false };
         assert_eq!(
             unsent(unclear.into()),
             json!({"outcome": "unclear", "message": "Lost", "operation": "key", "missing": true})
         );
+        let lost = Unsent::Unclear { message: "Changed".into(), operation: "key".into(), missing: true, image_lost: true };
+        assert_eq!(unsent(lost.into())["imageLost"], true);
         // A local chat's error stays the text it was.
         assert_eq!(unsent(anyhow::anyhow!("inner").context("outer")), json!("outer: inner"));
     }

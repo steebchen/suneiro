@@ -78,13 +78,13 @@ export function SendProblem({ sessionId, message, readOnly }: { sessionId: strin
             <Plus size={12} /> Start a new task
           </button>
         )}
-        {(!action || (action === "plans" && !planNeeded)) && !lost && (
+        {(!action || (!IS_WEB && action === "edit") || (action === "plans" && !planNeeded)) && !lost && (
           <button type="button" onClick={() => void actions.sendAgain(sessionId)} title="Sends this message. The cloud takes it only once." className={button}>
             <RotateCw size={12} /> Try again
           </button>
         )}
-        {/* The desktop core takes no other message before the cloud has an answer to this one. */}
-        {IS_WEB && <button type="button" onClick={() => actions.editFailed(sessionId)} title="Moves the message back to the text box" className={button}>
+        {/* The desktop core takes no other message before the cloud has an answer to this one, or the user gives it up. */}
+        {(IS_WEB || action === "edit") && <button type="button" onClick={() => (IS_WEB ? actions.editFailed(sessionId) : void actions.giveUp(sessionId))} title="Moves the message back to the text box" className={button}>
           <Pencil size={12} /> Edit
         </button>}
       </div>}

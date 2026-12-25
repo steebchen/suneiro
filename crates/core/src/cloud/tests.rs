@@ -1,10 +1,10 @@
 use super::*;
 #[path = "account_changes_tests.rs"]
 mod account_changes_tests;
-#[path = "send_tests.rs"]
-mod send_tests;
 #[path = "endpoint_tests.rs"]
 mod endpoint_tests;
+#[path = "send_tests.rs"]
+mod send_tests;
 include!("recovery_tests.rs");
 use std::sync::atomic::{AtomicUsize, Ordering};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -198,10 +198,7 @@ fn setup(endpoint: &str) -> Fixture {
 }
 /// Opens the cloud layer on an existing database, like an app start.
 #[allow(clippy::type_complexity)]
-fn open(
-    store: &Arc<Store>,
-    vault: &Arc<Vault>,
-) -> Result<(Arc<Cloud>, Arc<Mutex<Vec<Value>>>)> {
+fn open(store: &Arc<Store>, vault: &Arc<Vault>) -> Result<(Arc<Cloud>, Arc<Mutex<Vec<Value>>>)> {
     let events = Arc::new(Mutex::new(Vec::new()));
     let out = events.clone();
     let emitter = Emitter {
@@ -2036,7 +2033,11 @@ async fn unreachable_repository_offers_its_github_url_without_guessing_visibilit
     let path = dir.path().join("checkout");
     std::fs::create_dir(&path)?;
     crate::git::git(&path, &["init"]).await?;
-    crate::git::git(&path, &["remote", "add", "origin", "https://example.com/x/y"]).await?;
+    crate::git::git(
+        &path,
+        &["remote", "add", "origin", "https://example.com/x/y"],
+    )
+    .await?;
     store.add_repo(&crate::Repo {
         id: "repo".into(),
         name: "Repo".into(),
@@ -3238,6 +3239,98 @@ async fn cache_projects_pending_and_usage_atomically_and_deduplicates_cost() -> 
         .is_empty());
     assert_eq!(cloud.events(&session.id)?[1]["usage"]["cost"], 0.05);
     cloud.detach();
+    Ok(())
+}
+
+/// The end of a turn is the end of what it had asked, also when the cloud says nothing of each question.
+#[tokio::test]
+async fn a_question_ends_with_its_turn_and_does_not_come_back() -> Result<()> {
+    for end in ["turn_completed", "turn_failed", "cancelled", "interrupted"] {
+        let remote = uuid::Uuid::new_v4().to_string();
+        let events = Arc::new(Mutex::new(Vec::<Value>::new()));
+        // While the cloud answers with its events, but not with the task itself.
+        let (task, list) = (remote.clone(), events.clone());
+        let server = server(move |r| {
+            let events = list.lock();
+            if r.path == "/v1/capabilities" {
+                return Reply::ok(capabilities());
+            }
+            if r.path == "/v1/tasks?limit=100" {
+                return Reply::ok(json!({"tasks":[]}));
+            }
+            match r.path.strip_prefix(&format!("/v1/tasks/{task}/events?after=")) {
+                Some(after) => Reply::ok(
+                    json!({"events":events[after.parse().unwrap()..],"lastSeq":events.len(),"hasMore":false}),
+                ),
+                None => Reply::error(503),
+            }
+        })
+        .await;
+        let add = |kind: &str, turn: &str, payload: Value| {
+            let mut events = events.lock();
+            let seq = events.len() + 1;
+            events.push(json!({"schemaVersion":1,"id":format!("e{seq}"),"taskId":remote,"seq":seq,"turnId":turn,"ts":"2026-10-30T12:00:00.123Z","type":kind,"payload":payload}));
+        };
+        let ask = |id: &str| json!({"request":{"id":id,"version":1,"message":"Choose?","schema":{"type":"object"},"options":[],"acpRequest":{}}});
+        let (_dir, store, cloud, vault, seen) = setup(&server.endpoint);
+        cloud.connect_key("tenant-secret").await?;
+        attach(&store, &cloud, Some(&remote));
+        store.conn.lock().execute(
+            "UPDATE cloud_links SET projection=?1",
+            [json!({"task":{"id":remote,"status":"running"}}).to_string()],
+        )?;
+        let read = || async {
+            let link = cloud.session_link("session").unwrap();
+            assert!(cloud.sync_once(&link, false).await.is_err());
+        };
+        let open_now = || {
+            let projection = store.cloud_link("workspace").unwrap().projection;
+            let open = projection["pendingRequests"].as_array().unwrap().iter();
+            open.map(|r| r["id"].as_str().unwrap().to_owned())
+                .collect::<Vec<_>>()
+        };
+        add("question", "one", ask("q1"));
+        add("permission", "one", ask("p1"));
+        read().await;
+        assert_eq!(open_now(), ["q1", "p1"], "{end}");
+        add(end, "one", json!({}));
+        read().await;
+        assert!(open_now().is_empty(), "{end}");
+        // The open chat hears of it at once.
+        let closed: Vec<_> = seen
+            .lock()
+            .iter()
+            .filter(|e| e["type"] == "questionResolved" || e["type"] == "permissionResolved")
+            .map(|e| json!([e["type"], e["requestId"]]))
+            .collect();
+        assert_eq!(
+            closed,
+            [
+                json!(["questionResolved", "q1"]),
+                json!(["permissionResolved", "p1"])
+            ],
+            "{end}"
+        );
+        // The first turn ends once more, in old chats, when the next one has asked already.
+        add("question", "two", ask("q2"));
+        add(end, "one", json!({}));
+        read().await;
+        assert_eq!(open_now(), ["q2"], "{end}");
+        cloud.detach();
+        // The app starts again, without the cloud: only the open question is there.
+        let (again, seen) = open(&store, &vault)?;
+        assert!(again.connect("session").await.is_err());
+        let asked: Vec<_> = seen
+            .lock()
+            .iter()
+            .filter(|e| e["type"] == "question" || e["type"] == "permissionRequest")
+            .map(|e| e["requestId"].clone())
+            .collect();
+        assert_eq!(asked, ["q2"], "{end}");
+        again.detach();
+        let requests = server.requests.lock();
+        assert!(requests.iter().all(|r| r.method == "GET"), "never answered");
+    }
     Ok(())
 }
 
