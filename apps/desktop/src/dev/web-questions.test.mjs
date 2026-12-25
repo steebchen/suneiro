@@ -466,6 +466,7 @@ const OVER = "This task is finished, and its cloud workspace has ended. To go on
 const LIMIT = "This task reached its time limit of 10 minutes, and its cloud workspace has ended. To go on, start a new task.";
 const CUT = "This task reached its time limit of 10 minutes before the agent was done, so it was stopped. Your message was not sent again.";
 const STOPPED = "The cloud workspace for this task stopped, or never started. Your message was not sent again.";
+const TOO_MUCH = "This task stopped because one turn produced more output than Suneiro Cloud can store. Its work up to then may be incomplete. Start a new task, and ask for shorter output or smaller steps.";
 /** Each step is one the cloud reported in this order, so many seconds before the task's time was up. */
 const RELEASED = (status, before) => ["status", { status, reason: "sandbox_released" }, before];
 const EXPIRED = (status) => ["status", { status, reason: "execution_allocation_expired" }, -45];
@@ -476,6 +477,8 @@ for (const [what, launch, steps, status, expected] of [
   ["a runner stopped early", undefined, [["status", { status: "idle", reason: "runner_stopped" }, 300], RELEASED("idle", 290), EXPIRED("idle")], "idle", OVER],
   ["the time limit cut a turn off", "keeps-running", [["interrupted", { code: "runner_stopped", message: "raw" }, 13.7, "t"], EXPIRED("interrupted")], "interrupted", CUT],
   ["a runner stopped early in a turn", "keeps-running", [["interrupted", { code: "runner_stopped", message: "raw" }, 300, "t"], RELEASED("interrupted", 290), EXPIRED("interrupted")], "interrupted", STOPPED],
+  ["one turn had too much output", "keeps-running", [["interrupted", { code: "turn_log_limit", message: "raw" }, 300, "t"], RELEASED("interrupted", 290)], "interrupted", TOO_MUCH],
+  ["one turn had too much output just before the time limit", "keeps-running", [["interrupted", { code: "turn_log_limit", message: "raw" }, 5, "t"], RELEASED("interrupted", 2)], "interrupted", TOO_MUCH],
   ["the user stopped the task", "keeps-running", [["cancelled", { stopReason: "cancelled" }, 40, "t"], RELEASED("cancelled", 12), EXPIRED("cancelled")], "cancelled", OVER],
   ["its connection was removed", undefined, [["status", { status: "interrupted", reason: "connection_revoked" }, 10], RELEASED("interrupted", 5), EXPIRED("interrupted")], "interrupted", "The provider connection this task used was removed, so the task was stopped."],
 ])
@@ -491,6 +494,7 @@ for (const [what, launch, steps, status, expected] of [
         if (type !== "status") task.turns.at(-1).outcome = type;
         task.status = type === "status" ? payload.status : type;
         if (payload.reason && payload.reason !== "sandbox_released") task.availabilityReason = payload.reason;
+        if (payload.code === "turn_log_limit") task.availabilityReason = payload.code;
       };
       const says = () => view().transcript.items.filter((it) => it.kind === "error").map((it) => it.text);
       for (const each of steps.slice(0, -1)) step(each);

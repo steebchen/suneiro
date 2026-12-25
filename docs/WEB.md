@@ -436,6 +436,10 @@ store) plus about 1,260 web-only lines (`lib/web/*`, `WebSignIn`,
   wins when the workspace was gone no more than 25 seconds before `executionExpiresAt`
   (`endedByTimeLimit` in `lib/taskFailure.ts`; a runner ends itself 15 seconds before it). An earlier
   reason, and that of a task the user stopped, stays.
+- **Too much output**: `turn_log_limit` on an `interrupted` event reads "This task stopped because one
+  turn produced more output than Suneiro Cloud can store", with what to ask for next time. The cloud's
+  other storage codes (`storage_pressure`, `storage_limit`) have no sentence of their own yet: the chat says that
+  there is no further reason, and shows the code. The desktop doesn't name any of the three.
 - **Ended tasks** take no message: Send is off as soon as the task's state, the reason it names
   (`availabilityReason`) or its events say that it can't go on (`hasEnded` in
   `lib/taskFailure.ts`); `idle` alone doesn't mean that it can. The text and the queue stay. A

@@ -121,6 +121,7 @@ const CAUSES: Record<string, Known> = {
   runner_stopped: over("The cloud workspace for this task stopped, or never started. Your message was not sent again."),
   execution_ended: over("The cloud workspace for this task ended before the agent was done. Your message was not sent again."),
   runner_lease_expired: over("The cloud workspace running this task stopped responding, so the task was stopped. Your message was not sent again."),
+  turn_log_limit: over("This task stopped because one turn produced more output than Suneiro Cloud can store. Its work up to then may be incomplete. Start a new task, and ask for shorter output or smaller steps."),
   request_deadline_expired: over("A question or permission request in this task was not answered in time, so the task was stopped."),
   runner_restarted: over("The cloud workspace restarted while it worked on your message. The message was not sent again."),
   retention_expired: over(STORAGE_ENDED),
