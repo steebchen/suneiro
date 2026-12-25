@@ -56,6 +56,8 @@ test("the web cloud subset uses the desktop command names and argument shapes", 
   webOnly.add("cloud_saved_changes");
   // A sent message that was back in the composer is read again instead of being kept in the browser.
   webOnly.add("cloud_sent_message").add("cloud_message_sent");
+  // The Mac's Root has its own model setting, and no chat in the cloud to delete.
+  webOnly.add("set_root_model").add("delete_root_chat");
   // The desktop knows its sign-in without asking the cloud.
   webOnly.add("cloud_resume");
   for (const command of Object.keys(t.handlers)) {

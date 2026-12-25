@@ -1,5 +1,5 @@
 import { create } from "zustand";
-import { api, type ChangedFile, type AgentDef, type AgentStatus, type Catalog, type LoadoutEntry, type PrStatus, type Settings, type Usage, type UpdateStatus, type ConfigOption, type CoreEvent, type PermissionOption, type Repo, type Session, type Workspace, type SessionCapabilities, type ConductorScan } from "./api";
+import { api, type RootModels, type ChangedFile, type AgentDef, type AgentStatus, type Catalog, type LoadoutEntry, type PrStatus, type Settings, type Usage, type UpdateStatus, type ConfigOption, type CoreEvent, type PermissionOption, type Repo, type Session, type Workspace, type SessionCapabilities, type ConductorScan } from "./api";
 import { applyEvents, emptyTranscript, type Transcript } from "./transcript";
 import { handleAccountEvents, loadAccounts } from "./accounts";
 import { handleChromeEvents, loadChrome } from "./chrome";
@@ -34,6 +34,9 @@ export function isCloudSession(sessionId: string) {
 
 /** The chats that say between Send and the answer what is happening: those of the cloud, and on the web Root's, too. */
 export const isLive = (sessionId: string) => isCloudSession(sessionId) || (IS_WEB && sessionId === ROOT_ID);
+
+/** Web: whose unsent text Root's composer can have. */
+let rootOwner: string | null = null;
 
 /** Web: how often the user signed out. A send that began before must put nothing back. */
 let erased = 0;
@@ -139,6 +142,9 @@ export type SessionView = {
   commands: SlashCommand[];
 };
 
+/** Web: Root's model is no longer offered, and it takes no message until the user chose another one. With none to choose from, the cloud's refusal says why: the account may not run anything at all. */
+export const rootNeedsModel = (s: Pick<State, "rootModels">) => !!s.rootModels?.models.length && !s.rootModels.offered;
+
 const newView = (loaded: boolean): SessionView => ({
   transcript: emptyTranscript(),
   state: "disconnected",
@@ -213,6 +219,8 @@ type State = {
   wantedTask: { taskId: string | null; state: "looking" | "missing" | "unanswered" } | null;
   /** notes to Root waiting until the user writes to it */
   rootHeld: number;
+  /** Web: the models of Suneiro Cloud's Root; null where there is nothing to choose. `choosing`: the user's choice, until the cloud has it. */
+  rootModels: (RootModels & { choosing?: string }) | null;
   /** latest PR per workspace; missing = not fetched yet, null = no PR */
   prs: Record<string, PrStatus | null>;
   /** models/efforts per agent, discovered from the agents themselves */
@@ -265,6 +273,7 @@ export const useStore = create<State>(() => ({
   page: "workspace",
   wantedTask: null,
   rootHeld: 0,
+  rootModels: null,
   prs: {},
   catalogs: {},
   recents: [],
@@ -354,6 +363,18 @@ function handleEvents(events: CoreEvent[]) {
   let sessions = s.sessions;
   let selectedSession = s.selectedSession;
   const bySession = new Map<string, CoreEvent[]>();
+  /** Web: this account's Root, all of it. */
+  const dropRoot = () => {
+    set({ rootModels: null, usage: get().usage.filter((u) => u.sessionId !== ROOT_ID) });
+    if (!sessions[ROOT_ID]) return;
+    forgetRoot();
+    bySession.delete(ROOT_ID);
+    sessions = without(sessions, [ROOT_ID]);
+    delete views[ROOT_ID];
+    viewsChanged = true;
+    forgetCaches({ workspaceId: ROOT_ID, sessionIds: [], images: [] });
+    if (get().page === "root") set({ page: "home" });
+  };
 
   for (const e of events) {
     if (e.type === "cloudAccount") {
@@ -363,15 +384,12 @@ function handleEvents(events: CoreEvent[]) {
       if (!e.account.connected || before?.subject !== e.account.subject || before?.endpoint !== e.account.endpoint) {
         usePlanStore.getState().reset();
         useRepoAccess.getState().reset();
-        if (IS_WEB && sessions[ROOT_ID]) {
-          // Root belongs to the account too.
-          const { [ROOT_ID]: _, ...others } = sessions;
-          sessions = others;
-          delete views[ROOT_ID];
-          viewsChanged = true;
-          historyLive.delete(ROOT_ID);
-          cloudHighwater.delete(ROOT_ID);
-          if (get().page === "root") set({ page: "home" });
+        if (IS_WEB) {
+          // Root belongs to the account too. What the user wrote there and didn't send went with the sign-out (`eraseUnsent`), if there was one.
+          const subject = e.account.connected ? e.account.subject : null;
+          if (subject && rootOwner && rootOwner !== subject) set({ drafts: without(get().drafts, [ROOT_ID]), sentDrafts: without(get().sentDrafts, [ROOT_ID]), attachments: without(get().attachments, [ROOT_ID]) });
+          rootOwner = subject ?? rootOwner;
+          dropRoot();
         }
       }
       // The core also reports the unchanged account after every failed read, and the web app after every new token. Reading again then would never end.
@@ -445,6 +463,41 @@ function handleEvents(events: CoreEvent[]) {
     if (e.type === "inboxResolved" || e.type === "repoControlsChanged") continue;
     if (e.type === "rootStatus") {
       set({ rootHeld: e.held });
+      continue;
+    }
+
+    if (e.type === "rootModels") {
+      const { choosing } = get().rootModels ?? {};
+      set({ rootModels: e.state && { ...e.state, ...(choosing ? { choosing } : {}) } });
+      continue;
+    }
+    if (e.type === "rootReplaced") {
+      const old = views[ROOT_ID];
+      if (!old || !sessions[ROOT_ID]) continue;
+      forgetRoot();
+      bySession.delete(ROOT_ID);
+      sessions = { ...sessions, [ROOT_ID]: [e.session] };
+      // A message on its way belongs to the user, not to the chat. What waited behind the old chat's answers goes out only if they send it.
+      const out = old.outgoing;
+      views[ROOT_ID] = { ...newView(true), outgoing: out && !out.seq ? { ...out, seen: 0 } : null };
+      viewsChanged = true;
+      const { drafts, sentDrafts } = get();
+      const sent = sentDrafts[ROOT_ID];
+      set({
+        usage: get().usage.filter((u) => u.sessionId !== ROOT_ID),
+        drafts: { ...drafts, [ROOT_ID]: joined(...old.queued.map((q) => q.text), drafts[ROOT_ID]) },
+        // The message that it came from is deleted, so the text is the user's own now.
+        sentDrafts: sent && !sent.pending ? without(sentDrafts, [ROOT_ID]) : sentDrafts,
+      });
+      if (e.elsewhere) {
+        // An open question whether to delete it was about the old one.
+        forgetCaches({ workspaceId: ROOT_ID, sessionIds: [], images: [] });
+        toast("This Root chat was deleted.", "info");
+      }
+      continue;
+    }
+    if (e.type === "rootGone") {
+      dropRoot();
       continue;
     }
 
@@ -648,6 +701,38 @@ function handleEvents(events: CoreEvent[]) {
     for (const id of Object.keys(changesTick)) if (changesTick[id] !== s.changesTick[id]) scheduleDiffStats(id);
   }
   for (const a of attention) notifyAttention(a);
+}
+
+/** Texts one under the other, without the empty ones. */
+const joined = (...texts: (string | undefined)[]) => texts.filter((t) => t?.trim()).join("\n\n");
+
+/** Web: Root was switched off, as this call found out. Its entry is gone, and there is nothing to say. */
+const unlessRootGone = <T,>(sessionId: string, call: Promise<T>) =>
+  call.catch((e): undefined => {
+    if (!IS_WEB || sessionId !== ROOT_ID || get().sessions[ROOT_ID]) throw e;
+  });
+
+/** Web: what is kept outside the store for the Root chat that was there. */
+function forgetRoot() {
+  historyLive.delete(ROOT_ID);
+  cloudHighwater.delete(ROOT_ID);
+  cloudConnections.delete(ROOT_ID);
+  clearTimeout(historyRetries.get(ROOT_ID)?.timer);
+  historyRetries.delete(ROOT_ID);
+}
+
+/** Web: Root's model is gone. The message that was refused for it, and what waits behind, go back to the text box; nothing goes out by itself after the choice. */
+function rootToComposer() {
+  const view = get().views[ROOT_ID];
+  if (!view) return;
+  // One that the cloud may have keeps its key, and its place.
+  const back = view.queued.filter((q) => !q.operation);
+  if (back.length) {
+    set({ views: { ...get().views, [ROOT_ID]: { ...view, queued: view.queued.filter((q) => q.operation) } }, drafts: { ...get().drafts, [ROOT_ID]: joined(...back.map((q) => q.text), get().drafts[ROOT_ID]) } });
+    const sent = back.find((q) => q.sent)?.sent;
+    if (sent && !get().sentDrafts[ROOT_ID]) markSent(ROOT_ID, { ...sent, state: "draft" });
+  }
+  if (view.outgoing?.state === "refused") actions.editFailed(ROOT_ID);
 }
 
 /** Web: a read that nobody asked for. */
@@ -890,6 +975,25 @@ export const actions = {
     if (current && current.status !== "unknown" && current.entitled) toast("Your plan is active now. Send your message again.", "info");
     // The refusal stands when the plan is not reported or can't be checked.
     else if (!required) usePlanStore.setState({ required: true });
+  },
+
+  /** Web: the user's choice of Root's model. If the cloud doesn't take it, the old one is back, with the reason. */
+  async chooseRootModel(id: string) {
+    const known = get().rootModels;
+    if (!known || known.choosing || (id === known.model.id && known.offered)) return;
+    const { epoch } = usePlanStore.getState();
+    set({ rootModels: { ...known, choosing: id } });
+    const error = await api.setRootModel(id).then(() => null, (e: unknown) => e ?? new Error());
+    // Another account's by now, or none.
+    if (usePlanStore.getState().epoch !== epoch || !get().rootModels) return;
+    const { choosing: _, ...now } = get().rootModels!;
+    set({ rootModels: now });
+    if (error) {
+      usePlanStore.getState().noteError(error, epoch);
+      const why = errorText(error);
+      // Without any answer nobody knows, and the reason says so.
+      toast((error as { code?: unknown }).code === "root_model_unconfirmed" ? why : `The model wasn't changed. ${why}`);
+    }
   },
 
   /** Web: Root lives in Suneiro Cloud and exists only where the deployment has it. */
@@ -1399,7 +1503,8 @@ export const actions = {
       if (!events) return;
       const retried = historyRetries.delete(sessionId);
       const v = get().views[sessionId];
-      if (!v) return;
+      // Loaded meanwhile: Root's new chat, whose events came by themselves.
+      if (!v || v.loaded) return;
       const pending = historyLive.get(sessionId) ?? [];
       const merged = mergeCloudHistory(events, pending);
       // Why the task ended can be known only from the task itself, whose answer may have come first.
@@ -1409,7 +1514,9 @@ export const actions = {
       if (highwater >= 0) cloudHighwater.set(sessionId, highwater);
       historyLive.delete(sessionId);
       const here = arrived({ ...v, transcript });
-      set({ views: { ...get().views, [sessionId]: { ...v, transcript, loaded: true, historyError: null, ...(here ? { outgoing: null } : {}) } } });
+      // Web: a history can be read without being announced. It has every turn, also those counted before, so its rows take their place.
+      const spent = merged.flatMap((e) => (e.type === "usage" ? [e.usage] : []));
+      set({ ...(IS_WEB ? { usage: [...get().usage.filter((u) => u.sessionId !== sessionId), ...spent] } : {}), views: { ...get().views, [sessionId]: { ...v, transcript, loaded: true, historyError: null, ...(here ? { outgoing: null } : {}) } } });
       if (retried) void actions.reconnectCloud(sessionId);
     })();
     historyLoads.set(sessionId, load);
@@ -1509,6 +1616,7 @@ export const actions = {
     const next = v?.queued[at];
     if (!v || !next || recoveryPausesQueue(v) || v.cloudConnection?.connected === false || (index === undefined && (unsettled(v) || v.queueHeld || v.ended || next.returned))) return;
     if (behindFailed(v)) return;
+    if (sessionId === ROOT_ID && rootNeedsModel(get()) && !next.operation) return rootToComposer();
     set({ views: { ...get().views, [sessionId]: { ...v, queued: v.queued.filter((q) => q !== next), queueHeld: false } } });
     if (IS_WEB) return void (await post(sessionId, next));
     await postOrReturn(sessionId, next, requeue(sessionId, next, at, { queueHeld: true }));
@@ -1528,6 +1636,7 @@ export const actions = {
     const then = erased;
     const before = get().views[sessionId];
     if (IS_WEB && before && isLive(sessionId)) {
+      if (sessionId === ROOT_ID && rootNeedsModel(get())) return actions.setDraft(sessionId, joined(text, get().drafts[sessionId]));
       // One at a time, and none past a message that failed.
       if (before.outgoing || before.state === "running" || before.state === "connecting") return actions.queue(sessionId, text, images);
       const from = get().sentDrafts[sessionId]?.state === "sending" ? get().sentDrafts[sessionId] : undefined;
@@ -1552,6 +1661,7 @@ export const actions = {
   async sendAgain(sessionId: string) {
     const out = get().views[sessionId]?.outgoing;
     if ((out?.state !== "refused" && out?.state !== "unsure") || out.lost) return;
+    if (sessionId === ROOT_ID && out.state === "refused" && rootNeedsModel(get())) return rootToComposer();
     const again = out.state === "unsure" ? { seen: out.seen, doubt: true, at: out.at } : {};
     if (IS_WEB) await post(sessionId, out, again);
     else await postOrReturn(sessionId, out, backToComposer(sessionId, out), again);
@@ -1616,12 +1726,12 @@ export const actions = {
   },
 
   async cancel(sessionId: string) {
-    await guard(api.cancelPrompt(sessionId));
+    await guard(unlessRootGone(sessionId, api.cancelPrompt(sessionId)));
   },
 
   async answerQuestion(sessionId: string, requestId: string, response: Parameters<typeof api.answerQuestion>[2]) {
     // Keep the question recoverable when the server rejects or cannot confirm the answer.
-    const accepted = await guard(api.answerQuestion(sessionId, requestId, response).then(() => true));
+    const accepted = await guard(unlessRootGone(sessionId, api.answerQuestion(sessionId, requestId, response).then(() => true)));
     const v = get().views[sessionId];
     if (accepted && v) set({ views: { ...get().views, [sessionId]: { ...v, questions: v.questions.filter((q) => q.requestId !== requestId) } } });
   },
@@ -1765,7 +1875,11 @@ function keepOrder(known: Repo[], repos: Repo[]): Repo[] {
 }
 
 /** Where a message of this chat is stored. Without its event it can't be read again, and is still not the browser's to keep. */
-const sentRef = (sessionId: string, seq = 0): SentRef => ({ taskId: sessionId === ROOT_ID ? ROOT_ID : (get().views[sessionId]?.cloudConnection?.taskId ?? ""), seq });
+const sentRef = (sessionId: string, seq = 0): SentRef => {
+  const taskId = get().views[sessionId]?.cloudConnection?.taskId;
+  // Root's chat can be deleted, and then the same number is another message's.
+  return { taskId: sessionId === ROOT_ID ? (taskId ? `${ROOT_ID}/${taskId}` : ROOT_ID) : (taskId ?? ""), seq };
+};
 
 function markSent(key: string, sent: SentDraft | undefined) {
   const { sentDrafts } = get();
@@ -1814,7 +1928,7 @@ function afterLookup(e: Extract<CoreEvent, { type: "messageLookup" }>, view: Ses
     if (out || !isCloudSession(e.sessionId)) return out;
     return { text: e.text, images: e.images, operation: e.operation, seen: e.seen, state: "unsure", reason: CANT_SAY };
   }
-  if (out?.operation !== e.operation) return out;
+  if (out?.operation !== e.operation || e.state === "deleted") return out?.operation === e.operation ? null : out;
   // The desktop's events come a moment after its answers: what came of the message is known by then.
   if (e.state === "checking") return out.state === "sending" ? { ...out, state: e.state } : out;
   // The cloud doesn't have it: what arrived since is another message.
@@ -1862,6 +1976,12 @@ async function post(sessionId: string, { text, images, sent, edits, lost, operat
     usePlanStore.getState().noteError(e);
     if (isPlanRequired(e)) void actions.explainPlanRefusal();
     const state = unsure ? "unsure" : "refused";
+    if (!unsure && sessionId === ROOT_ID && (e as { code?: string } | null)?.code === "root_model_not_offered" && rootNeedsModel(get())) {
+      // The notice at the text box says why, and has the other models.
+      showOutgoing(sessionId, { ...out, state: "refused" });
+      rootToComposer();
+      return "refused";
+    }
     showOutgoing(chatNow(sessionId), { ...out, state, at: asked ? Date.now() : unsure ? at : undefined, ...(unsure ? { reason: asked ? unclearReason(e) : !IS_WEB && view.cloudConnection?.connected === false ? NO_CONNECTION : CANT_SAY, action: isImageLost(e) ? "edit" : undefined } : { action: undefined, ...sendProblem(e) }) });
     return state;
   }

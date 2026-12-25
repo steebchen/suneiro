@@ -213,6 +213,41 @@ test("a question that couldn't be read is read with the next list, and its chat 
     assert.deepEqual(app.messages(), ["user: Add docs"]);
   }));
 
+test("a task whose question was read in the background has its full cost once it is opened, and later turns add only their own", () =>
+  run(async (p) => {
+    const second = await p.start("Add docs");
+    const spends = (amount, inputTokens) => tell(p, second, "usage", { model: "gpt-x", inputTokens, outputTokens: 0, cost: { amount, currency: "USD" } }, "t");
+    const cost = () => {
+      const rows = s().usage.filter((u) => u.sessionId === app.sessionOf(second));
+      return [rows.length, Number(rows.reduce((sum, u) => sum + u.cost, 0).toFixed(4)), $("main [title^='This chat:']")?.getAttribute("title").split("\n").slice(0, 2)];
+    };
+    spends(1, 100);
+    spends(0.5, 200);
+    ask(p, second, "q1");
+    await p.start("Fix the login");
+    await app.open(p.endpoint, stays(p));
+    await app.openChat("Fix the login");
+    await waits();
+    // Read in the background, and followed since.
+    spends(0.25, 300);
+    await app.settle(30);
+    await app.openChat("Add docs");
+    await until("its cost", () => $("main [title^='This chat:']"));
+    assert.deepEqual(cost(), [3, 1.75, ["This chat: 600 tokens", "$1.75 as reported by the agent"]]);
+    spends(2, 400);
+    await until("the next one", () => cost()[0] !== 3);
+    assert.deepEqual(cost(), [4, 3.75, ["This chat: 1.0k tokens", "$3.75 as reported by the agent"]]);
+    await app.openChat("Fix the login");
+    await app.openChat("Add docs");
+    await app.look();
+    assert.equal(cost()[1], 3.75);
+    await app.close();
+    await app.open(p.endpoint, stays(p));
+    await app.openChat("Add docs");
+    await until("its cost", () => $("main [title^='This chat:']"));
+    assert.deepEqual(cost(), [4, 3.75, ["This chat: 1.0k tokens", "$3.75 as reported by the agent"]]);
+  }));
+
 // ---- 2. The notification ----
 
 for (const place of ["hidden", "window"])

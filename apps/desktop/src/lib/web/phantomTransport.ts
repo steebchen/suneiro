@@ -1,5 +1,5 @@
-import type { AgentDef, CloudAccount, CoreEvent, Repo, SavedChanges, Session, Settings, Workspace, Branch, OpenPr, PrivateRefs } from "../api";
-import { checkEnvelope, EventLog, eventTime, isAsk, isClosed, normalizeEvent, snapshotEvents, type RemoteEvent, type TaskSnapshot } from "../phantomEvents";
+import type { AgentDef, CloudAccount, CoreEvent, Repo, RootModels, SavedChanges, Session, Settings, Workspace, Branch, OpenPr, PrivateRefs } from "../api";
+import { checkEnvelope, EventLog, eventTime, isAsk, isClosed, modelName, normalizeEvent, snapshotEvents, type RemoteEvent, type TaskSnapshot } from "../phantomEvents";
 import { fromRoot, ROOT_ID } from "../root";
 import { UnsupportedCommand, type Transport } from "../transport";
 import { byActivity, isSafeCloudBrowserUrl, NO_REPOSITORY, NOT_RESTORABLE, TASKS_CLOSED, tasksClosed } from "../cloud";
@@ -75,8 +75,12 @@ type Link = {
   /** Related task: the source task and its frozen committed snapshot, sent when the task is created. */
   parentTaskId: string | null;
   sourceSnapshotId: string | null;
-  /** The account's Root chat (`/v1/root`): a task without a source, docs/ROOT-CLOUD.md. */
+  /** The account's Root chat (`/v1/root`): a task without a source, docs/ROOT-CLOUD.md. Deleting it gives another task ID, and another link (`follow`). */
   root?: boolean;
+  /** Root's model, as the app was last told; what the cloud calls its models; and a change on its way: why it failed, or null. */
+  models?: RootModels | null;
+  modelNames?: Map<string, string>;
+  changing?: Promise<unknown>;
   /** Replaying stored history: recorded, not announced. */
   quiet?: boolean;
   /** The cloud deleted this expired task's events: there is nothing left to stream. */
@@ -194,7 +198,15 @@ const WORKING = new Set(["queued", "provisioning", "ready", "running", "waiting_
 /** Phantom's refusals of a message to a task that can't go on. */
 const TASK_OVER = new Set(["execution_allocation_ending", "execution_allocation_expired", "resume_unavailable", "task_unavailable"]);
 /** Answers with a 503 that come before anything is kept: the repository couldn't be checked. */
-const REFUSED_BEFORE = new Set(["source_verification_rate_limited", "source_verification_unavailable"]);
+const REFUSED_BEFORE = new Set(["source_verification_rate_limited", "source_verification_unavailable", "root_unavailable", "root_history_full"]);
+/** Whether this is a clear no. Root refuses for want of room before it keeps anything, too. */
+const isRefusal = (link: Link, e: unknown): e is PhantomError => e instanceof PhantomError && (e.definite || (!!link.root && e.status === 507 && e.code === "storage_pressure"));
+/** The longest message to Root (its docs/ROOT-CLOUD.md). */
+const MAX_ROOT_PROMPT_BYTES = 32_768;
+/** Where a message to Root is: also its chat's ID, because after a deletion the same number is another message's. */
+const rootPlace = (taskId: string | null) => `${ROOT_ID}/${taskId}`;
+/** Root is off for this account. A card that is gone has a code of its own. */
+const isRootOff = (e: unknown) => e instanceof PhantomError && e.status === 404 && e.code === "not_found";
 /** Longer than a GitHub consent takes (its ticket lasts 30 minutes); older drafts are dropped. */
 const DRAFTS_TTL_MS = 3_600_000;
 type SavedDraft = Pick<Link, "workspace" | "session" | "repositoryId" | "revision" | "plan" | "parentTaskId" | "sourceSnapshotId"> & { /** Its first prompt was sent under this key, without a clear answer. */ operation?: string; /** Until when that request was open. */ sentAt?: number };
@@ -351,6 +363,8 @@ export class PhantomWebTransport implements Transport {
       return link ? [{ ...link.session }] : [];
     },
     root_chat: () => this.rootChat(),
+    set_root_model: ({ model }: { model: string }) => this.setRootModel(model),
+    delete_root_chat: () => this.deleteRoot(),
     find_task: ({ taskId }: { taskId: string }) => this.findTask(taskId),
     claim_notification: () => true,
     set_workspace_unread: ({ workspaceId, unread }: { workspaceId: string; unread: boolean }) => {
@@ -435,7 +449,9 @@ export class PhantomWebTransport implements Transport {
       const link = this.bySession(sessionId);
       if (!link.taskId) return [];
       await this.syncOnce(link);
-      return [...link.history];
+      if (!this.isOld(link)) return [...link.history];
+      if (this.root) await this.syncOnce(this.root);
+      return [...(this.root?.history ?? [])];
     },
     send_prompt: ({ sessionId, text, images, operation }: { sessionId: string; text: string; images?: string[]; operation?: string }) => this.prompt(sessionId, text, images ?? [], operation),
     steer: ({ sessionId, text, images }: { sessionId: string; text: string; images?: string[] }) => this.steer(sessionId, text, images ?? []),
@@ -648,6 +664,7 @@ export class PhantomWebTransport implements Transport {
 
   /** Phantom answers 404 to every write in a chat whose repository the account no longer has. */
   private async explainRefusal(link: Link, error: unknown): Promise<never> {
+    if (link.root && isRootOff(error)) this.rootOff(link);
     if (error instanceof PhantomError && error.status === 404 && !link.root) {
       this.caps = null;
       await this.connectedCaps().catch(() => {});
@@ -1034,16 +1051,145 @@ export class PhantomWebTransport implements Transport {
   private async rootChat() {
     if ((await this.knownCaps())?.features?.root !== true) return null;
     if (!this.root) {
-      const task = (await this.read("/v1/root"))?.task;
-      if (!validUuid(task?.id) || task.kind !== "root") throw new Error("Invalid Root chat");
-      const created = Date.parse(task.createdAt) || 0;
-      const workspace: Workspace = { id: ROOT_ID, repoId: ROOT_ID, name: "Root", branch: "", baseBranch: "", path: "", status: "ready", createdAt: created, title: "Root", archivedAt: null, unread: false };
-      const session: Session = { id: ROOT_ID, workspaceId: ROOT_ID, agentId: task.agent?.family ?? "claude", acpSessionId: null, title: "Root", createdAt: created, model: task.agent?.model ?? null, effort: null, parentSessionId: null };
-      this.root ??= { ...this.newLink(workspace, session, task.id, ROOT_ID, "", false), root: true, quiet: true };
+      const { accounts } = this;
+      const link = this.rootLink((await this.read("/v1/root"))?.task);
+      // Signed out meanwhile.
+      if (accounts !== this.accounts) return null;
+      this.root ??= { ...link, quiet: true };
     }
-    await this.syncOnce(this.root);
-    this.root.quiet = false;
-    return { session: { ...this.root.session }, held: 0 };
+    const link = this.root;
+    await this.syncOnce(link);
+    link.quiet = false;
+    return this.root ? { session: { ...this.root.session }, held: 0 } : null;
+  }
+
+  private rootLink(task: any): Link {
+    if (!validUuid(task?.id) || task.kind !== "root") throw new Error("Invalid Root chat");
+    const created = Date.parse(task.createdAt) || 0;
+    const workspace: Workspace = { id: ROOT_ID, repoId: ROOT_ID, name: "Root", branch: "", baseBranch: "", path: "", status: "ready", createdAt: created, title: "Root", archivedAt: null, unread: false };
+    const session: Session = { id: ROOT_ID, workspaceId: ROOT_ID, agentId: task.agent?.family ?? "codex", acpSessionId: null, title: "Root", createdAt: created, model: task.agent?.model ?? null, effort: null, parentSessionId: null };
+    return { ...this.newLink(workspace, session, task.id, ROOT_ID, "", false), root: true };
+  }
+
+  /** Root's chat was deleted, here or elsewhere, and `/v1/root` is another one: nothing of the old one stays, and what still arrives for it is dropped (`isOld`). */
+  private async follow(old: Link, task: any) {
+    if (this.isOld(old)) return;
+    const link = this.rootLink(task);
+    old.stream?.abort();
+    clearTimeout(old.again);
+    // A message without a clear answer keeps its key, whichever chat it reached.
+    Object.assign(link, { uncertain: old.uncertain, awaited: old.awaited, modelNames: old.modelNames });
+    this.root = link;
+    const awaited = [...(link.awaited?.keys() ?? [])];
+    this.emit({ type: "rootReplaced", session: { ...link.session }, elsewhere: !old.deleting });
+    try {
+      await this.syncOnce(link);
+      // Accepted by the old chat, and deleted with it.
+      for (const operation of awaited) if (link.awaited?.delete(operation) && !this.isOld(link)) this.deletedWith(operation, old.taskId);
+      if (link.uncertain) await this.settle(link).catch(() => {});
+    } catch (e) {
+      if (!this.isOld(link)) this.emit({ type: "cloudConnection", sessionId: ROOT_ID, connected: false, error: String(e) });
+    }
+    this.startStream(link);
+  }
+
+  /** The link a chat has now: Root's is another one once its chat was deleted. */
+  private now = (link: Link) => (link.root && this.root) || link;
+
+  /** Another model, or this one is gone: the list is only in Root's snapshot, and one on its way may be from before. */
+  private async checkModels(link: Link, event: Extract<CoreEvent, { type: "rootModel" }>) {
+    for (let i = 0; i < 2; i++) {
+      await this.syncOnce(link);
+      if (!link.models || (event.change === "gone" ? !link.models.offered : link.models.model.id === event.model.id)) return;
+    }
+  }
+
+  /** A link of Root's chat that is no longer the account's: deleted, off or signed out. */
+  private isOld = (link: Link) => !!link.root && this.root !== link;
+
+  /** Root was there and is off now. */
+  private rootOff(link: Link) {
+    if (this.isOld(link)) return;
+    link.stream?.abort();
+    clearTimeout(link.again);
+    this.root = null;
+    this.caps = null;
+    this.emit({ type: "rootGone" });
+  }
+
+  /** What an answer about Root says of its models. `asked`: when it was asked for; one from before a change here says nothing. */
+  private learnModels(link: Link, answer: any, features: Record<string, unknown>, asked = Infinity) {
+    if (this.isOld(link) || asked < (link.asOf ?? 0)) return;
+    const names = (link.modelNames ??= new Map());
+    let state: RootModels | null = null;
+    if (features.rootModels === true && Array.isArray(answer?.models)) {
+      const models = answer.models.flatMap((m: any) => (typeof m?.id === "string" && m.id ? [{ id: m.id as string, name: modelName(m) ?? m.id }] : []));
+      for (const m of models) names.set(m.id, m.name);
+      const id = String(answer.task?.agent?.model ?? link.session.model ?? "");
+      state = { models, model: { id, name: names.get(id) ?? null }, offered: answer.modelOffered !== false && models.some((m: { id: string }) => m.id === id) };
+    }
+    if (JSON.stringify(state) === JSON.stringify(link.models ?? null)) return;
+    link.models = state;
+    this.emit({ type: "rootModels", state });
+  }
+
+  /** Root answers with this model from the next message on. Fails with the reason when the cloud doesn't have the change. */
+  private async setRootModel(model: string) {
+    const link = this.root;
+    if (!link?.models || typeof model !== "string") throw new Error("Root's model can't be chosen in Suneiro Cloud");
+    if (link.changing || link.deleting) throw new Error("Root's chat is being changed already. Try again in a moment.");
+    const change = this.changeModel(link, model);
+    // A message sent meanwhile waits for it (`promptRoot`).
+    link.changing = change.then(() => null, (e: unknown) => e ?? new Error());
+    try {
+      await change;
+    } catch (e) {
+      // What was read meanwhile didn't count.
+      void this.syncOnce(link).catch(() => {});
+      throw e;
+    } finally {
+      link.changing = undefined;
+    }
+  }
+
+  private async changeModel(link: Link, model: string) {
+    const known = link.models!;
+    const { features } = await this.capabilities();
+    let answer: any;
+    try {
+      answer = await this.holding(link, () => this.mutate(link, "PATCH", "", { model }));
+    } catch (e) {
+      if (e instanceof PhantomError && e.code === "unsupported_model" && Array.isArray(e.details.models)) this.learnModels(link, { models: e.details.models, task: { agent: { model: known.model.id } } }, features);
+      if (isRefusal(link, e)) throw e;
+      // No clear answer: which model it has now says it.
+      answer = await this.read("/v1/root").catch(() => {
+        throw new PhantomError(0, "root_model_unconfirmed", "Suneiro Cloud didn't confirm the model");
+      });
+      if (answer?.task?.agent?.model !== model) throw e;
+    }
+    if (answer?.task?.id === link.taskId) this.learnModels(link, answer, features);
+  }
+
+  /** Deletes Root's chat; returns once the new one is there. */
+  private async deleteRoot() {
+    const link = this.root;
+    if (!link) return;
+    if (link.sending || link.changing) throw new PhantomError(409, "message_sending", "A message is still being sent");
+    link.deleting = true;
+    try {
+      const answer = await this.mutate(link, "DELETE", "", { confirm: link.taskId }).catch(async (e) => {
+        // Refused, except that the chat the user confirmed may be gone already.
+        if (isRefusal(link, e) && e.code !== "confirmation_required") throw e;
+        return this.read("/v1/root").catch(() => {
+          throw e;
+        });
+      });
+      if (this.isOld(link)) return;
+      if (!validUuid(answer?.task?.id) || answer.task.id === link.taskId) throw new Error("Suneiro Cloud did not confirm the deletion");
+      await this.follow(link, answer.task);
+    } finally {
+      link.deleting = false;
+    }
   }
 
   /** Where this app shows a task: Root's links carry task ids, and a task started here has other ones. */
@@ -1242,7 +1388,7 @@ export class PhantomWebTransport implements Transport {
     if (!link.taskId) return this.emitDraftState(link);
     this.learnDefaultBranch(link);
     await this.syncOnce(link);
-    if (!link.purged) this.startStream(link);
+    if (!link.purged && !this.isOld(link)) this.startStream(link);
   }
 
   private ensureLog(link: Link) {
@@ -1252,7 +1398,8 @@ export class PhantomWebTransport implements Transport {
 
   /** `replay`: read page by page. Which questions are open is known after the last one, and from the task itself (`syncOnce`). */
   private publish(link: Link, events: CoreEvent[], replay = false) {
-    if (!events.length) return;
+    if (!events.length || this.isOld(link)) return;
+    for (const e of events) if (e.type === "rootModel" && e.model.name) (link.modelNames ??= new Map()).set(e.model.id, e.model.name);
     link.history.push(...events);
     // Phantom before titles, and chats Root started: the first message names the chat.
     if (!link.root && !link.workspace.title) {
@@ -1275,7 +1422,7 @@ export class PhantomWebTransport implements Transport {
       const seq = link.log?.prompts.get(turn);
       if (seq === undefined) continue;
       link.awaited!.delete(operation);
-      forgetSent(link.session.id, { operation, taskId: link.root ? ROOT_ID : link.taskId!, seq });
+      forgetSent(link.session.id, { operation, taskId: link.root ? rootPlace(link.taskId) : link.taskId!, seq });
     }
   }
 
@@ -1285,15 +1432,22 @@ export class PhantomWebTransport implements Transport {
       const gone = await this.readEvents(link);
       await this.reconcile(link).catch((e) => {
         // Without the task's own word the events count.
-        if (!link.quiet) this.emit(...this.ensureLog(link).open());
+        if (!link.quiet && !this.isOld(link)) this.emit(...this.ensureLog(link).open());
         throw e;
       });
+      // Its new chat has events of its own.
+      if (this.isOld(link)) return;
       // Without its events only the snapshot can tell what happened, and an expired task's does.
       if (gone && link.snapshot?.task?.status !== "expired") throw gone;
       link.purged = !!gone;
-    })().finally(() => {
-      link.sync = null;
-    });
+    })()
+      .catch((e) => {
+        if (!link.root || !isRootOff(e)) throw e;
+        this.rootOff(link);
+      })
+      .finally(() => {
+        link.sync = null;
+      });
     return link.sync;
   }
 
@@ -1309,6 +1463,8 @@ export class PhantomWebTransport implements Transport {
         throw e;
       }
       if (!Array.isArray(page?.events) || typeof page.hasMore !== "boolean" || typeof page.lastSeq !== "number") throw new Error("Invalid cloud event page");
+      // Root's new chat, already longer than the deleted one was: `reconcile` says so.
+      if (link.root && page.events.some((e: any) => validUuid(e?.taskId) && e.taskId !== link.taskId)) return null;
       const before = log.cursor;
       this.publish(link, log.append(page.events as RemoteEvent[]), true);
       if (page.lastSeq < log.cursor) throw new Error("Cloud server returned an invalid highwater cursor");
@@ -1320,6 +1476,12 @@ export class PhantomWebTransport implements Transport {
   private async reconcile(link: Link) {
     const askedAt = ++this.clock;
     let snapshot: TaskSnapshot = await this.read(linkPath(link));
+    if (this.isOld(link)) return;
+    if (link.root && validUuid(snapshot?.task?.id) && snapshot.task!.id !== link.taskId) {
+      // Not awaited: this read is the old chat's, and a new one must not wait in it.
+      void this.follow(link, snapshot.task);
+      return;
+    }
     if (snapshot?.task?.id !== link.taskId) throw new Error("Cloud snapshot task mismatch");
     if (this.removed.has(link.session.id)) return;
     if (!link.root && isDeletedTask(snapshot.task)) {
@@ -1330,7 +1492,8 @@ export class PhantomWebTransport implements Transport {
     const caps = await this.capabilities();
     // The task ended after its events were read: its last words come before the note that it is finished. Without an answer the note comes first, and moves (transcript.ts).
     if (snapshot.task!.status !== "expired" && hasEnded(snapshot.task!, link.log?.failure ?? null) && snapshot.lastSeq !== link.log?.cursor) await this.readEvents(link).catch(() => {});
-    if (this.removed.has(link.session.id)) return;
+    if (this.removed.has(link.session.id) || this.isOld(link)) return;
+    if (link.root) this.learnModels(link, snapshot, caps.features ?? {}, askedAt);
     snapshot = this.ensureLog(link).settle(snapshot);
     const previous = link.snapshot;
     link.snapshot = snapshot;
@@ -1354,7 +1517,7 @@ export class PhantomWebTransport implements Transport {
    * Called while it waits, it asks at once, and so it does when the browser is back online, unless it was refused.
    */
   private startStream(link: Link) {
-    if ((link.stream && link.waiting !== link.stream) || link.workspace.status === ARCHIVED || this.removed.has(link.session.id)) return;
+    if (this.isOld(link) || (link.stream && link.waiting !== link.stream) || link.workspace.status === ARCHIVED || this.removed.has(link.session.id)) return;
     link.stream?.abort();
     const controller = new AbortController();
     link.stream = controller;
@@ -1374,7 +1537,9 @@ export class PhantomWebTransport implements Transport {
             if (isRefused(error)) throw streamFailed(401);
           }
           token = await this.options.auth.token();
-          const response = await this.fetch(`${this.endpoint}${linkPath(link)}/events?after=${this.ensureLog(link).cursor}`, {
+          const { cursor } = this.ensureLog(link);
+          // Root's last event once more: after a deletion the new chat can have just as many, and only the event says whose it is.
+          const response = await this.fetch(`${this.endpoint}${linkPath(link)}/events?after=${link.root ? Math.max(0, cursor - 1) : cursor}`, {
             headers: { Authorization: `Bearer ${token}`, Accept: "text/event-stream" },
             credentials: "omit",
             signal: controller.signal,
@@ -1383,11 +1548,14 @@ export class PhantomWebTransport implements Transport {
             renewed = true;
             continue;
           }
+          if (link.root && (response.status === 409 || response.status === 404)) await this.elsewhere(link, controller.signal, response.status);
           if (!response.ok || !response.body) throw streamFailed(response.status);
           failures = 0;
           renewed = false;
           let changed = false;
           for await (const event of readSse(response.body)) {
+            if (link.root && validUuid(event.taskId) && event.taskId !== link.taskId) await this.elsewhere(link, controller.signal, 409);
+            if (link.root && event.seq === cursor) continue;
             const fresh = this.ensureLog(link).append([event]);
             this.publish(link, fresh);
             if (!fresh.length) continue;
@@ -1395,6 +1563,8 @@ export class PhantomWebTransport implements Transport {
             link.refusals = 0;
             // The time can be up with the turn, and then only the task says so. Of its end the event may only say that the workspace is gone.
             if (fresh.some((e) => e.type === "turnEnd" || (e.type === "sessionState" && e.ended))) await this.syncOnce(link);
+            const model = fresh.find((e) => e.type === "rootModel");
+            if (model) void this.checkModels(link, model).catch(() => {});
             // Only the task says how long a question waits.
             if (fresh.some((e) => e.type === "question" || e.type === "permissionRequest")) void this.syncOnce(link).catch(() => {});
             // The agent refused a change of its controls: the task says what still holds, for example whether it plans.
@@ -1430,9 +1600,16 @@ export class PhantomWebTransport implements Transport {
     })();
   }
 
+  /** Root's chat was deleted or switched off, as its stream says: the next one has a stream of its own, and this one ends. */
+  private async elsewhere(link: Link, signal: AbortSignal, status: number) {
+    await this.syncOnce(link);
+    throw signal.aborted ? signal.reason : streamFailed(status);
+  }
+
   /** One message the user sent, from the task's stored events; null when it is not there any more. */
   private async sentMessage(taskId: string, seq: number): Promise<string | null> {
-    const root = taskId === ROOT_ID;
+    const [first, chat] = taskId.split("/");
+    const root = first === ROOT_ID;
     if (!(root || validUuid(taskId)) || !Number.isSafeInteger(seq) || seq < 1 || this.removed.has(taskId)) return null;
     let page: any;
     try {
@@ -1442,7 +1619,8 @@ export class PhantomWebTransport implements Transport {
       throw e;
     }
     const event = (Array.isArray(page?.events) ? page.events : []).find((e: any) => e?.seq === seq);
-    if (!event) return null;
+    // Root's chat was deleted since: this is a message of the new one.
+    if (!event || (root && chat && event.taskId !== chat)) return null;
     checkEnvelope(event, root ? event.taskId : taskId);
     const message = normalizeEvent(taskId, event, eventTime(event.ts));
     return message.type === "userMessage" ? message.text : null;
@@ -1487,8 +1665,10 @@ export class PhantomWebTransport implements Transport {
   }
 
   private async submit(sessionId: string, text: string, images: string[], operation?: string) {
-    if ((!text.trim() && !images.length) || new TextEncoder().encode(text).length > 100_000) throw new Error("Cloud prompt requires text or explicit images and at most 100000 text bytes");
     const link = this.bySession(sessionId);
+    const bytes = new TextEncoder().encode(text).length;
+    if (link.root && bytes > MAX_ROOT_PROMPT_BYTES) throw new PhantomError(0, "body_too_large", "Too long for Root");
+    if ((!text.trim() && !images.length) || bytes > 100_000) throw new Error("Cloud prompt requires text or explicit images and at most 100000 text bytes");
     if (link.workspace.status === ARCHIVED) throw new Error("Restore the cloud workspace before replying");
     const earlier = link.uncertain ?? link.confirming?.asked;
     let again = operation;
@@ -1599,12 +1779,13 @@ export class PhantomWebTransport implements Transport {
     } catch (error) {
       // Only a definite refusal is an answer; anything else may have been accepted. A conflict says that the cloud has a message under
       // this key already: the first request, whose images had other IDs.
-      if (error instanceof PhantomError && error.definite && error.code !== "idempotency_conflict") throw error;
-      link.uncertain = { operation, at: Date.now(), text, images };
+      if (isRefusal(link, error) && error.code !== "idempotency_conflict") throw error;
+      const chat = this.now(link);
+      chat.uncertain = { operation, at: Date.now(), text, images };
       this.emit({ type: "messageLookup", sessionId: link.session.id, operation, state: "checking" });
-      const asked = await this.settle(link).then(() => true, () => false);
+      const asked = await this.settle(chat).then(() => true, () => false);
       // `missing`: the cloud was asked and doesn't have it. The request can still be on its way.
-      if (link.uncertain) throw Object.assign(error as Error, { operation, missing: asked });
+      if (chat.uncertain) throw Object.assign(error as Error, { operation, missing: asked });
     } finally {
       link.posting = undefined;
     }
@@ -1614,9 +1795,21 @@ export class PhantomWebTransport implements Transport {
   private await(link: Link, operation: string, { task, commandId }: any) {
     const turn = task?.turns?.find((t: any) => t?.commandId === commandId)?.id ?? (link.root ? commandId : undefined);
     if (typeof turn !== "string") return;
-    const chat = link.root ? link : (this.byTask(task.id) ?? link);
+    const chat = link.root ? this.now(link) : (this.byTask(task.id) ?? link);
     (chat.awaited ??= new Map()).set(operation, turn);
     this.arrived(chat);
+  }
+
+  /** Root's chat was read after it took this message, and doesn't have it: the one that took it was deleted. */
+  private lost(operation: string, taskId: unknown) {
+    if (!this.root || !validUuid(taskId) || taskId === this.root.taskId || !this.root.awaited?.delete(operation)) return;
+    this.deletedWith(operation, taskId);
+  }
+
+  /** A message to Root that the cloud took went with its chat. */
+  private deletedWith(operation: string, taskId: string | null) {
+    forgetSent(ROOT_ID, { operation, taskId: rootPlace(taskId), seq: 0 });
+    this.emit({ type: "messageLookup", sessionId: ROOT_ID, operation, state: "deleted" });
   }
 
   /** What the cloud did with a write, by its Idempotency-Key; null when it doesn't have it (yet). */
@@ -1632,7 +1825,7 @@ export class PhantomWebTransport implements Transport {
   /** Asks whether the cloud has the prompt that got no clear answer. If so, no copy of its text stays in the browser. Throws when it can't say. */
   private async settle(link: Link, loading = false) {
     const asked = link.uncertain;
-    const live = () => !this.closed && (link === this.root || this.links.get(link.workspace.id) === link);
+    const live = () => !this.closed && (link.root ? link === this.root : this.links.get(link.workspace.id) === link);
     if (!asked || !live()) return;
     const found = await this.operation(asked.operation);
     // Settled, deleted or signed out meanwhile.
@@ -1667,7 +1860,9 @@ export class PhantomWebTransport implements Transport {
     const sessionId = chat.session.id;
     await this.connect(sessionId).catch((e) => this.emit({ type: "cloudConnection", sessionId, connected: false, error: String(e), ...(chat.taskId && !chat.root ? { taskId: chat.taskId } : {}) }));
     const turn = found.task?.turns?.find((t: any) => t?.commandId === found.commandId)?.id ?? found.commandId;
-    forgetSent(sessionId, { operation: asked.operation, taskId: link.root ? ROOT_ID : id, seq: chat.log?.prompts.get(turn) ?? 0 });
+    const place = link.root && this.root && validUuid(found.task?.id) && found.task.id !== this.root.taskId ? found.task.id : null;
+    if (place) return this.deletedWith(asked.operation, place);
+    forgetSent(sessionId, { operation: asked.operation, taskId: link.root ? rootPlace(id) : id, seq: chat.log?.prompts.get(turn) ?? 0 });
   }
 
   /** After a reload: whether the cloud has the message the page before sent without a clear answer. */
@@ -1683,9 +1878,32 @@ export class PhantomWebTransport implements Transport {
   /** The user's words to Root. Sent once, like any prompt. */
   private async promptRoot(link: Link, text: string, images: string[], again?: string) {
     if (images.length) throw new Error("Root can't read images yet");
-    await this.deliver(link, text, images, again, (key) => this.mutate(link, "POST", "messages", { prompt: text }, key));
+    // The user has just chosen another model: without it the message is not what they meant to send.
+    const { accounts } = this;
+    const failed = link.changing && (await link.changing);
+    if (failed) throw failed instanceof PhantomError && failed.code === "root_model_unconfirmed" ? failed : new PhantomError(0, "root_model_unchanged", "The model wasn't changed");
+    // Signed out while it waited: it must not reach the next account's Root.
+    if (accounts !== this.accounts) throw new Error("You signed out. Your message was not sent.");
+    let accepted: any;
+    const send = async (key: string) => (accepted = { key, answer: await this.mutate(link, "POST", "messages", { prompt: text }, key) }).answer;
+    await this.deliver(link, text, images, again, send).catch(async (e) => {
+      if (!(e instanceof PhantomError) || e.code !== "root_model_not_offered") throw e;
+      const { model, models } = e.details as { model?: any; models?: unknown };
+      if (typeof model?.id === "string" && modelName(model)) (link.modelNames ??= new Map()).set(model.id, modelName(model)!);
+      const { features } = await this.capabilities().catch(() => ({ features: undefined }));
+      // An answer asked for before this refusal may still say that the model is there.
+      link.asOf = ++this.clock;
+      if (Array.isArray(models)) this.learnModels(link, { models, modelOffered: false, task: { agent: { model: model?.id } } }, features ?? {});
+      // The chat has a line about it.
+      void this.syncOnce(link).catch(() => {});
+      throw e;
+    });
     forgetSent(ROOT_ID);
-    await this.connect(ROOT_ID).catch((e) => this.emit({ type: "cloudConnection", sessionId: ROOT_ID, connected: false, error: String(e) }));
+    if (!this.root) return;
+    await this.connect(ROOT_ID).then(
+      () => accepted && this.lost(accepted.key, accepted.answer?.task?.id),
+      (e) => this.emit({ type: "cloudConnection", sessionId: ROOT_ID, connected: false, error: String(e) }),
+    );
   }
 
   private async steer(sessionId: string, text: string, images: string[]): Promise<"injected" | "sent"> {
@@ -1735,7 +1953,7 @@ export class PhantomWebTransport implements Transport {
   private async sendAnswer(limit: AbortSignal, sessionId: string, requestId: string, kind: "question" | "permission", response: Record<string, unknown>) {
     const link = this.bySession(sessionId);
     if (!link.taskId) throw new Error("Cloud task not started");
-    const snapshot = await this.json("GET", linkPath(link), undefined, undefined, limit);
+    const snapshot = await this.json("GET", linkPath(link), undefined, undefined, limit).catch((e) => (link.root ? this.explainRefusal(link, e) : Promise.reject(e)));
     const pending = (snapshot?.pendingRequests ?? []).find((r: any) => r.id === requestId && r.kind === kind && !isClosed(r));
     if (!pending) {
       this.emit({ type: kind === "permission" ? "permissionResolved" : "questionResolved", sessionId: link.session.id, requestId });
@@ -1745,7 +1963,7 @@ export class PhantomWebTransport implements Transport {
     const optionId = (response.outcome as { optionId?: string } | undefined)?.optionId;
     if (kind === "permission" && optionId && !pending.options?.some((o: any) => o.optionId === optionId)) throw new Error("Permission option is not offered by the pending cloud request");
     await this.mutate(link, "POST", `${kind === "question" ? "questions" : "permissions"}/${encodeURIComponent(requestId)}/answer`, { expectedVersion: pending.version, response }, undefined, limit).catch((e) => {
-      throw e instanceof PhantomError && e.definite ? e : answerUnconfirmed();
+      throw isRefusal(link, e) ? e : answerUnconfirmed();
     });
   }
 

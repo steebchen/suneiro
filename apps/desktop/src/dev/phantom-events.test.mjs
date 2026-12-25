@@ -18,6 +18,46 @@ function replay() {
   return { log, out };
 }
 
+for (const [whose, root] of [["a task", false], ["Root", true]]) {
+  const usage = (payload) => normalizeEvent(session, { schemaVersion: 1, id: "e", taskId: fixture.taskId, seq: 1, ts: "2026-12-01T10:00:00.000Z", type: "usage", payload }, 0, { root }).usage;
+
+  test(`usage of ${whose}: cached tokens are those read and written, and the old name counts only without both`, () => {
+    const cached = (payload) => usage({ inputTokens: 100, outputTokens: 5, ...payload }).cachedTokens;
+    assert.equal(cached({ cachedReadTokens: 40, cachedWriteTokens: 7 }), 47);
+    assert.equal(cached({ cachedReadTokens: 40 }), 40);
+    assert.equal(cached({ cachedWriteTokens: 7 }), 7);
+    assert.equal(cached({ cachedTokens: 30 }), 30);
+    assert.equal(cached({ cachedReadTokens: 40, cachedTokens: 30 }), 40);
+    assert.equal(cached({ cachedWriteTokens: 7, cachedTokens: 30 }), 7);
+    assert.equal(cached({ cachedReadTokens: 0, cachedWriteTokens: 0, cachedTokens: 30 }), 0, "none is an answer, too");
+    assert.equal(cached({ cachedReadTokens: "40", cachedWriteTokens: 7 }), 7);
+    assert.equal(cached({}), 0);
+  });
+
+  test(`usage of ${whose}: thinking counts as output, and the input stays as it was reported`, () => {
+    const tokens = (payload) => (({ inputTokens, outputTokens }) => [inputTokens, outputTokens])(usage(payload));
+    // More was cached than sent anew: the input is without it already.
+    assert.deepEqual(tokens({ inputTokens: 193, cachedReadTokens: 23936, cachedWriteTokens: 50, outputTokens: 5, thoughtTokens: 7 }), [193, 12]);
+    assert.deepEqual(tokens({ inputTokens: 193, outputTokens: 5 }), [193, 5]);
+    assert.deepEqual(tokens({ thoughtTokens: 7 }), [0, 7]);
+    assert.deepEqual(tokens({ outputTokens: 5, thoughtTokens: -7 }), [0, 5]);
+  });
+
+  test(`usage of ${whose}: the reported cost is in US dollars, or there is none`, () => {
+    const cost = (payload) => {
+      const { costUsd, cost, estimated } = usage(payload);
+      assert.deepEqual([cost, estimated], [costUsd, false], "shown as reported");
+      return costUsd;
+    };
+    assert.equal(cost({ cost: { amount: 0.25, currency: "USD" } }), 0.25);
+    assert.equal(cost({ cost: { amount: 0.25, currency: "usd" } }), 0.25);
+    assert.equal(cost({ cost: { amount: 0, currency: "Usd" } }), 0);
+    assert.equal(cost({ cost: { amount: 0.25, currency: "USD" }, costUsd: 0.1 }), 0.25);
+    assert.equal(cost({ costUsd: 0.1 }), 0.1);
+    for (const none of [{ cost: { amount: 0.25, currency: "EUR" } }, { cost: { amount: 0.25 } }, { cost: { amount: -1, currency: "USD" } }, { cost: { amount: "0.25", currency: "USD" } }, { cost: null }, { costUsd: -1 }, {}]) assert.equal(cost(none), null, JSON.stringify(none));
+  });
+}
+
 test("every Phantom event type maps to the core event the desktop emits", () => {
   const { out } = replay();
   assert.equal(out.length, 16);

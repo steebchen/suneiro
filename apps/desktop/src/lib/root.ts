@@ -29,7 +29,7 @@ export function chatNotes(text: string): RootNote[] | null {
 export const isAutomatic = (text: string) => text.startsWith(FROM_CHATS) || text.startsWith(FROM_ROOT);
 
 /** What a confirmation card asks (the question schema's `x-suneiro-root`). */
-export type RootRequest = { verb: string; reason: string; project: string; chat: string; /** What the chat asked, for an answer. */ question: string; text: string; chatId: string | null; workspaceId: string | null };
+export type RootRequest = { verb: string; reason: string; project: string; chat: string; /** What the chat asked, for an answer. */ question: string; text: string; chatId: string | null; workspaceId: string | null; /** What a task would start with. */ model?: string; branch?: string; revision?: string };
 
 export type RootStep = {
   tool: string;

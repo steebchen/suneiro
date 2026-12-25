@@ -2,7 +2,7 @@ import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useStat
 import { useVirtualizer } from "@tanstack/react-virtual";
 import clsx from "clsx";
 import { ArrowDown, ArrowUp, Brain, Check, ChevronDown, ChevronRight, ChevronUp, ChevronsRight, Circle, CircleCheck, CircleDot, Clock, Copy, CornerDownLeft, History, Image as ImageIcon, ListChecks, Paperclip, RotateCw, Search, Pencil, ShieldQuestion, Square, X, Zap } from "lucide-react";
-import { actions, formatCost, formatTokens, isCloudSession, isLive, shownOutgoing, totals, readOnlyReason, useStore, type PendingQuestion, type Permission, type Queued, type SlashCommand, toast } from "../lib/store";
+import { actions, formatCost, formatTokens, isCloudSession, isLive, shownOutgoing, totals, readOnlyReason, rootNeedsModel, useStore, type PendingQuestion, type Permission, type Queued, type SlashCommand, toast } from "../lib/store";
 import { ImageThumb } from "./ImageThumb";
 import { useShallow } from "zustand/react/shallow";
 import { QuestionCard } from "./QuestionCard";
@@ -39,6 +39,7 @@ import { IS_WEB, platform } from "../lib/platform";
 import { AccountSwitch, ChatAccount } from "./ChatAccount";
 import { ROOT_ID, chatNotes, fromRoot, isAutomatic, rootStep } from "../lib/root";
 import { FromRootMessage, NoteCards, RootEmpty, RootRequestCard, RootStepRow } from "./RootChat";
+import { RootFailure, RootModelGone, RootModelLine, RootModelPicker, rootModelText } from "./RootModel";
 
 export function Chat({ sessionId, workspaceId }: { sessionId: string; workspaceId: string }) {
   const items = useStore((s) => s.views[sessionId]?.transcript.items) ?? EMPTY;
@@ -176,7 +177,7 @@ export function Chat({ sessionId, workspaceId }: { sessionId: string; workspaceI
           if (search) requestAnimationFrame(highlight);
         }}
         className="min-h-0 flex-1 overflow-x-hidden overflow-y-auto">
-        {loaded && items.length === 0 && !outgoing && (sessionId === ROOT_ID ? <RootEmpty /> : <EmptyChat state={state} />)}
+        {loaded && items.every((it) => it.kind === "rootModel") && !outgoing && (sessionId === ROOT_ID ? <RootEmpty /> : <EmptyChat state={state} />)}
         {IS_WEB && !loaded && items.length === 0 && <HistoryNotice sessionId={sessionId} />}
         <div className="relative mx-auto w-full max-w-3xl" style={{ height: virtualizer.getTotalSize() }}>
           {virtualizer.getVirtualItems().map((row) => (
@@ -259,6 +260,8 @@ function itemText(it: Item): string {
       return it.call.title ?? "";
     case "plan":
       return it.entries.map((e) => e.content).join("\n");
+    case "rootModel":
+      return rootModelText(it);
     default:
       return "";
   }
@@ -397,7 +400,10 @@ const Row = memo(function Row({ item: told, sessionId }: { item: Item; sessionId
     }
     case "unanswered":
       return <p className="py-2 text-xs text-muted">{UNANSWERED[item.asked]}</p>;
+    case "rootModel":
+      return <RootModelLine item={item} />;
     case "error":
+      if (sessionId === ROOT_ID && item.failure) return <RootFailure text={item.text} />;
       return item.failure ? (
         <CloudTaskFailure sessionId={sessionId} failure={{ ...item.failure, message: item.text }} />
       ) : (
@@ -734,7 +740,9 @@ function Composer({ sessionId, workspaceId }: { sessionId: string; workspaceId: 
   const ended = useStore((s) => IS_WEB && (s.views[sessionId]?.ended ?? false)) && cloud;
   // A message that was put back can have more images than fit: they stay, and it goes out once enough are removed.
   const { over, reason: noRoom } = useMemo(() => (IS_WEB && cloud ? imagesOver(images) : imagesOver([])), [images, cloud]);
-  const canSend = !ended && !planNeeded && !(closed && !started) && !recoveryBlocked && (!cloud || imageInput === true || images.length === 0) && !over.length && (!!draft.trim() || images.length > 0);
+  // Web: the model of Suneiro Cloud's Root is gone. Only the user picks another one, and only they send what they wrote.
+  const modelGone = useStore((s) => root && rootNeedsModel(s));
+  const canSend = !modelGone && !ended && !planNeeded && !(closed && !started) && !recoveryBlocked && (!cloud || imageInput === true || images.length === 0) && !over.length && (!!draft.trim() || images.length > 0);
   const send = () => {
     const text = draft.trim();
     // Sent already: a second click can come before the empty text box is drawn.
@@ -860,6 +868,7 @@ function Composer({ sessionId, workspaceId }: { sessionId: string; workspaceId: 
   return (
     <>
     {IS_WEB && <SentDraftNote sessionId={sessionId} />}
+    {IS_WEB && root && <RootModelGone />}
     {IS_WEB && cloud && <PlanGate where={ended ? "ended" : started ? "task" : "draft"} className="mb-2" />}
     <div
       onDragOver={(e) => { if (dropsHere && e.dataTransfer.types.includes("Files")) e.preventDefault(); }}
@@ -977,8 +986,8 @@ function Composer({ sessionId, workspaceId }: { sessionId: string; workspaceId: 
           <kbd className="ml-0.5 font-sans font-normal text-faint">⇧⇥</kbd>
         </button>}
         {!root && (planOffered || mode) && <span className="mx-0.5 h-3.5 w-px bg-border" />}
-        {/* In Suneiro Cloud the service picks Root's model, and it reads no images. */}
-        {!(root && IS_WEB) && <ModelPicker sessionId={sessionId} workspaceId={workspaceId} agentId={agentId} config={config} />}
+        {/* Suneiro Cloud has its own models for Root, and it reads no images. */}
+        {root && IS_WEB ? <RootModelPicker /> : <ModelPicker sessionId={sessionId} workspaceId={workspaceId} agentId={agentId} config={config} />}
         {!root && visibleConfig.map((c) => (
           <ConfigControl key={c.id} sessionId={sessionId} option={c} />
         ))}
@@ -998,7 +1007,7 @@ function Composer({ sessionId, workspaceId }: { sessionId: string; workspaceId: 
           <button
             onClick={send}
             disabled={!canSend}
-            title={ended ? `This task has ended${planNeeded ? "" : ". Start a new task to go on"}` : planNeeded ? (started ? "New messages need an active Cloud plan" : "Starting a Cloud task needs an active plan") : closed && !started ? TASKS_CLOSED : "Send (Enter)"}
+            title={modelGone ? "Choose another model to go on" : ended ? `This task has ended${planNeeded ? "" : ". Start a new task to go on"}` : planNeeded ? (started ? "New messages need an active Cloud plan" : "Starting a Cloud task needs an active plan") : closed && !started ? TASKS_CLOSED : "Send (Enter)"}
             className="rounded-md bg-accent p-1.5 text-accent-fg disabled:opacity-40"
           >
             <ArrowUp size={14} />

@@ -12,6 +12,8 @@
  * where the desktop waits until the runner took it (`resolved`). It also says how long a question waits and which
  * ones ended without an answer. Which questions are open is `EventLog`'s to say (`isOpen`). A turn's end closes
  * them on both (`end_requests` in `cloud/cache.rs`); what the task's own copy still lists after that, only the desktop shows.
+ * Root's chat (`root` in the context) exists only here: a failed answer says the cloud's own sentence and ends nothing, and
+ * its model can change.
  */
 import type { CoreEvent, Usage } from "./api";
 import { phaseOf, type Phase } from "./cloudStatus";
@@ -64,7 +66,12 @@ const isStart = (status: unknown) => cloudState(status) === "connecting";
 
 const str = (value: unknown): string | null => (typeof value === "string" ? value : null);
 const nonNegative = (value: unknown) => (typeof value === "number" && Number.isInteger(value) && value >= 0 ? value : 0);
+/** An amount of US dollars, or null. */
+const dollars = (value: unknown) => (typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : null);
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/** What the cloud calls one of Root's models, in one line. */
+export const modelName = (model: any): string | null => (str(model?.name) ?? "").replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\s]+/gu, " ").trim().slice(0, 80) || null;
 
 /** Milliseconds of an event's RFC 3339 timestamp; throws on an invalid one (like the core). */
 export function eventTime(ts: string): number {
@@ -104,7 +111,7 @@ const CHANGES_SAVED = "changes_saved";
 export function normalizeEvent(session: string, event: RemoteEvent, ts: number, context: { root?: boolean; agent?: string; model?: string | null; workspaceId?: string; repoId?: string; retention?: Retention; timeLimit?: string; /** the largest diff the cloud saves */ maxDiffBytes?: number; availabilityReason?: unknown; executionExpiresAt?: unknown } = {}): CoreEvent {
   const p = event.payload ?? {};
   const allocation = allocationMessage(str(p.availabilityReason) ?? str(p.reason));
-  const failure = eventCause(event, undefined, context.retention)?.failure;
+  const failure = eventCause(event, undefined, context.retention, context.root)?.failure;
   const failed = failure ? { failure } : {};
   const request = p.request ?? p;
   const id = str(request.id) ?? str(request.requestId) ?? "";
@@ -194,7 +201,9 @@ export function normalizeEvent(session: string, event: RemoteEvent, ts: number, 
       value = { type: "sessionState", sessionId: session, state: "error", error: failure!.message, failure };
       break;
     case "usage": {
-      const cost = typeof p.costUsd === "number" && Number.isFinite(p.costUsd) && p.costUsd >= 0 ? p.costUsd : null;
+      // As the core counts a local agent's turn (agent.rs). `costUsd` and `cachedTokens` are older names.
+      const cost = str(p.cost?.currency)?.toUpperCase() === "USD" ? dollars(p.cost.amount) : dollars(p.costUsd);
+      const cached = p.cachedReadTokens ?? p.cachedWriteTokens;
       const usage: Usage = {
         sessionId: session,
         workspaceId: context.workspaceId ?? "",
@@ -202,9 +211,10 @@ export function normalizeEvent(session: string, event: RemoteEvent, ts: number, 
         agent: context.agent ?? "",
         model: str(p.model) ?? context.model ?? "",
         ts,
+        // Without the cached ones already.
         inputTokens: nonNegative(p.inputTokens),
-        cachedTokens: nonNegative(p.cachedTokens),
-        outputTokens: nonNegative(p.outputTokens),
+        cachedTokens: cached == null ? nonNegative(p.cachedTokens) : nonNegative(p.cachedReadTokens) + nonNegative(p.cachedWriteTokens),
+        outputTokens: nonNegative(p.outputTokens) + nonNegative(p.thoughtTokens),
         costUsd: cost,
         // The web app has no price catalog: only agent-reported cost is shown.
         cost,
@@ -213,6 +223,13 @@ export function normalizeEvent(session: string, event: RemoteEvent, ts: number, 
       value = { type: "usage", sessionId: session, usage };
       break;
     }
+    case "model_changed":
+    case "model_unavailable": {
+      const model = event.type === "model_changed" ? p.to : p.model;
+      value = str(model?.id) ? { type: "rootModel", sessionId: session, change: event.type === "model_changed" ? "changed" : "gone", model: { id: model.id, name: modelName(model) } } : { type: "cloudIgnored", sessionId: session };
+      break;
+    }
+    // Phantom adds types; one this app doesn't know only counts.
     default:
       value = { type: "cloudIgnored", sessionId: session };
   }
@@ -488,7 +505,7 @@ export class EventLog {
     const task = { executionExpiresAt: this.context()?.executionExpiresAt ?? this.snapshot.task?.executionExpiresAt, status: this.snapshot.task?.status };
     const released = event.payload?.reason === "sandbox_released" && endedByTimeLimit({ code: "sandbox_released", at: eventTime(event.ts) }, task);
     const reason = this.snapshot.task?.availabilityReason ?? (released ? this.context()?.availabilityReason : undefined);
-    const cause = eventCause(event, reason, this.context()?.retention);
+    const cause = eventCause(event, reason, this.context()?.retention, this.context()?.root);
     if (!cause || (normalized.type !== "sessionState" && normalized.type !== "turnEnd")) return;
     const expired = hasExpired(cause.failure);
     const better = !!this.failure && cause.failure.code === "execution_allocation_expired" && endedByTimeLimit(this.failure, task);

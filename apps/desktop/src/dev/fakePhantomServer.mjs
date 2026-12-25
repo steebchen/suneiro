@@ -34,9 +34,16 @@
  * `POST /__forget?repo=<id>` takes a repository away from the account (all of them without `repo`).
  * A message starting with `fail:waits` starts a task that stays queued. `POST /__status?status=provisioning&step=sandbox`
  * (then `repository`, `agent`; `status=ready`, `running`) moves the newest task on, and `POST /__say?text=Hello` lets its agent speak.
+ *
+ * Root: FAKE_ROOT=1 offers the Root chat (`fakeRoot.ts`), FAKE_ROOT_MODELS=1 with one model, `none` as a service from before the
+ * choice. It answers a message after a second, one that contains "slowly" after ten, and `Start a task in <project> to <what>` with a card.
+ * `POST /__root?do=withdraw&model=<id>` (the model in use without `model`; `tell=1` says it in the chat at once), `do=fail&code=…&message=…` (the
+ * next answer), `do=refuse&on=message|model|delete|answer&status=429&code=root_limit_reached&scope=account` (`do=allow` ends it),
+ * `do=delete` (as on another device), `do=event&type=note`, `do=off`, `do=on`.
  */
 import { createServer } from "node:http";
 import { FAKE_REPO, PRIVATE_REPO, fakePhantom, plan } from "./fakePhantom.ts";
+import { fakeRoot, ROOT_MODELS } from "./fakeRoot.ts";
 
 const HOST = "127.0.0.1";
 const port = Number(process.env.PORT ?? 8787);
@@ -55,6 +62,39 @@ const phantom = fakePhantom({
 phantom.repositories[0] = { ...FAKE_REPO, url: process.env.FAKE_PUBLIC_REPO ?? "https://github.com/octocat/Hello-World", label: "octocat/Hello-World", permissions: ["read", "publish"] };
 // FAKE_PRIVATE_CONNECTED=1 starts with the private repository already connected (skips the consent step).
 if (process.env.FAKE_PRIVATE_CONNECTED) phantom.repositories.push({ ...PRIVATE_REPO });
+
+/** Root's model: a script that knows one command. */
+const answer = async (text, call) => {
+  await new Promise((go) => setTimeout(go, /slowly/i.test(text) ? 10_000 : 1_000));
+  const [, project, prompt] = /^start a task in (\S+) to (.+)$/is.exec(text) ?? [];
+  if (!prompt) return "Nothing needs you right now.";
+  const { projects } = await call("list_projects", {});
+  const found = projects.find((x) => x.name.toLowerCase().includes(project.toLowerCase()));
+  if (!found) return `I don't know a project called ${project}.`;
+  const held = await call("start_chat", { projectId: found.projectId, prompt });
+  return held.held ? "I'll start it once you allow it." : `That didn't work: ${held.error}`;
+};
+const offered = { 1: ROOT_MODELS.slice(0, 1), none: null }[process.env.FAKE_ROOT_MODELS];
+const root = process.env.FAKE_ROOT ? fakeRoot(phantom, answer, undefined, { atOnce: true, clock: Date.now, ...(offered === undefined ? {} : { models: offered }) }) : null;
+const controlRoot = ({ cloud }, q) => {
+  switch (q.do) {
+    case "withdraw":
+      return cloud.withdraw(q.model ?? cloud.model, q.tell === "1");
+    case "fail":
+      return void (cloud.fail = { code: q.code ?? "root_turn_timeout", message: q.message ?? "Root's turn took too long and was stopped." });
+    case "refuse":
+      return void (cloud.refuse[q.on ?? "message"] = { status: Number(q.status ?? 409), code: q.code ?? "root_busy", details: q.scope ? { scope: q.scope } : {} });
+    case "allow":
+      return void (cloud.refuse = {});
+    case "delete":
+      return cloud.remove();
+    case "event":
+      return void cloud.emit(q.type ?? "note", {});
+    case "off":
+    case "on":
+      return void (cloud.off = q.do === "off");
+  }
+};
 
 /** CORS for local dev servers only (http://localhost:<port> or http://127.0.0.1:<port>). */
 const LOCAL_ORIGIN = /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/;
@@ -106,10 +146,14 @@ createServer(async (req, res) => {
     else phantom.emit(id, "status", { status: query.status ?? "running", ...(query.step ? { step: query.step } : {}) });
     return res.writeHead(204, cors).end();
   }
+  if (root && req.method === "POST" && control.pathname === "/__root") {
+    controlRoot(root, Object.fromEntries(control.searchParams));
+    return res.writeHead(204, cors).end();
+  }
   const chunks = [];
   for await (const chunk of req) chunks.push(chunk);
   const headers = Object.fromEntries(Object.entries(req.headers).flatMap(([k, v]) => (typeof v === "string" ? [[k, v]] : [])));
-  const response = await phantom.fetch(`${endpoint}${req.url}`, { method: req.method, headers, body: chunks.length ? Buffer.concat(chunks).toString("utf8") : undefined });
+  const response = await (root ?? phantom).fetch(`${endpoint}${req.url}`, { method: req.method, headers, body: chunks.length ? Buffer.concat(chunks).toString("utf8") : undefined });
   res.writeHead(response.status, { ...cors, "Content-Type": response.headers.get("content-type") ?? "application/json" });
   res.end(Buffer.from(await response.arrayBuffer()));
 }).listen(port, HOST, () => console.log(`fake Phantom on ${endpoint} (key phantom-test-key, local only)`));

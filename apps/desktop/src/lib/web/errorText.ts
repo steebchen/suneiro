@@ -18,6 +18,16 @@ const SENTENCES: Record<string, string> = {
   answer_conflict: NOT_PENDING,
   answer_unconfirmed: "Suneiro Cloud didn't confirm your answer. If the question stays here, answer it again: only one answer counts.",
   cloud_invite_required: CLOUD_NOT_OPEN,
+  execution_not_enabled: CLOUD_NOT_OPEN,
+  plan_required: "Suneiro Cloud needs an active plan.",
+  forbidden: "Your sign-in isn't allowed to do that.",
+  root_busy: "Root is still working on something. Try again in a moment.",
+  root_history_full: "Root's chat is full. Delete it to start a new one.",
+  root_model_not_offered: "Root's model is no longer offered in Suneiro Cloud. Choose another one.",
+  admission_paused: "Suneiro Cloud isn't taking new work right now. Try again later.",
+  root_unavailable: "Root isn't available right now. Try again later.",
+  unsupported_model: "This model is no longer offered in Suneiro Cloud.",
+  root_model_unconfirmed: "Suneiro Cloud didn't confirm the change. Check which model Root has, then try again.",
   unauthorized: "Your sign-in has expired. Sign in again.",
   source_verification_rate_limited: GITHUB_LIMITED,
   source_verification_unavailable: GITHUB_FAILED,
@@ -34,18 +44,28 @@ const SENTENCES: Record<string, string> = {
   sign_up_unavailable: "Creating an account isn't available right now. Try again later.",
 };
 
+/** Root's use counts per UTC day, for the account and for all of Suneiro Cloud. */
+export function rootLimitText(error: unknown): string {
+  const scope = (error as { details?: { scope?: unknown } | null } | null | undefined)?.details?.scope;
+  const which = scope === "account" ? "You've reached today's limit for Root." : scope === "deployment" ? "Root has reached today's limit for all of Suneiro Cloud." : "Today's limit for Root is reached.";
+  return `${which} It starts again at midnight UTC.`;
+}
+
 const codeOf = (error: unknown) => (error as { code?: unknown } | null | undefined)?.code;
 
 /** Web: an error as a sentence for the user, without codes, statuses and class names. */
 export function errorText(error: unknown): string {
   const code = codeOf(error);
+  const status = (error as { status?: unknown } | null | undefined)?.status;
   if (code === "source_verification_rate_limited") {
     const seconds = (error as { details?: { retryAfterSeconds?: unknown } }).details?.retryAfterSeconds;
     if (Number.isSafeInteger(seconds) && (seconds as number) > 0 && (seconds as number) <= 86_400) return `GitHub is limiting requests right now. Try again in ${taskTime(Math.ceil((seconds as number) / 60) * 60)}.`;
   }
   if (code === "project_budget_exhausted") return cloudFullText();
+  if (code === "root_limit_reached") return rootLimitText(error);
+  // As 503 it only says that the cloud can't answer.
+  if (code === "storage_pressure" && status === 507) return "Suneiro Cloud can't store anything new right now. Try again later.";
   if (typeof code === "string" && Object.hasOwn(SENTENCES, code)) return SENTENCES[code];
-  const status = (error as { status?: unknown } | null | undefined)?.status;
   if (typeof status === "number" && status >= 500) return NOT_ANSWERING;
   if (code === "http_error") return "Suneiro Cloud couldn't do that. Try again.";
   // Browsers report a server they can't reach only in one of these ways.

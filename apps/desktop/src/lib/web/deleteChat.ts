@@ -1,11 +1,13 @@
 import { create } from "zustand";
 import { onForgetChat } from "../forgetChat";
+import { ROOT_ID } from "../root";
 import { inList, repositoryLost, useStore } from "../store";
 
 /**
  * Web: deleting a Cloud chat (`DELETE /v1/tasks/{id}`). Phantom deletes its messages, images,
  * results and sandbox, and refuses while a turn runs. The chat leaves the app only once
- * Phantom confirmed (`workspaceDeleted`, phantomTransport.ts).
+ * Phantom confirmed (`workspaceDeleted`, phantomTransport.ts). Root's chat (`ROOT_ID`) is deleted the same
+ * way (`DELETE /v1/root`), and an empty one takes its place (`rootReplaced`).
  */
 export type DeleteTarget = { workspaceId: string; title: string };
 
@@ -19,6 +21,7 @@ onForgetChat(({ workspaceId }) => {
 });
 
 export const TURN_RUNNING = "A turn is running. Stop it first, then delete the chat.";
+const ROOT_RUNNING = "Root is working. Stop it first, then delete the chat.";
 /** Without the repository Phantom doesn't stop a turn. */
 const TURN_RUNNING_UNSTOPPABLE = "A turn is still running. Wait until it has finished, then delete the chat.";
 
@@ -27,6 +30,7 @@ const TURN_RUNNING_UNSTOPPABLE = "A turn is still running. Wait until it has fin
  * loaded has no known state here; Phantom refuses that one itself (`turn_active`). A lost repository is no reason: the chat is still the user's.
  */
 export function deleteBlocked(s: ReturnType<typeof useStore.getState>, workspaceId: string): string | null {
+  if (workspaceId === ROOT_ID) return s.views[ROOT_ID]?.state === "running" ? ROOT_RUNNING : null;
   // Archived: Phantom archives nothing during a turn, so a state seen before is out of date.
   const workspace = s.workspaces.find((w) => w.id === workspaceId);
   if (!workspace || !inList(workspace)) return null;
@@ -49,11 +53,21 @@ const PROBLEMS: Record<string, string> = {
   forbidden: "Your sign-in isn't allowed to delete chats.",
 };
 
+const ROOT_PROBLEMS: Record<string, string> = {
+  turn_active: ROOT_RUNNING,
+  root_busy: "Root is still doing something you allowed. Wait until it is done, then delete the chat.",
+  forbidden: "Your sign-in isn't allowed to delete chats.",
+  unauthorized: PROBLEMS.unauthorized,
+  message_sending: "Root is still getting your message or your choice of the model. Try again in a moment.",
+};
+
 /** One sentence per refusal; the server's own text is never shown. */
-export function deleteProblem(error: unknown): string {
+export function deleteProblem(error: unknown, root = false): string {
   const { code, status, details } = (error ?? {}) as { code?: unknown; status?: unknown; details?: { repositoryLost?: unknown } };
   if (code === "turn_active" && details?.repositoryLost === true) return TURN_RUNNING_UNSTOPPABLE;
-  if (typeof code === "string" && Object.hasOwn(PROBLEMS, code)) return PROBLEMS[code];
+  const problems = root ? ROOT_PROBLEMS : PROBLEMS;
+  if (typeof code === "string" && Object.hasOwn(problems, code)) return problems[code];
   if (status === 429) return "Too many requests. Wait a minute, then try again.";
+  if (root) return "Suneiro Cloud didn't confirm the deletion, so the chat is still here. Check your connection and try again.";
   return "Suneiro Cloud didn't confirm the deletion, so the chat is still in your list. Check your connection and try again.";
 }

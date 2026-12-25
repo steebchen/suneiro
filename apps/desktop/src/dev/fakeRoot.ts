@@ -1,7 +1,8 @@
 /**
- * Root in Suneiro Cloud on top of the fake Phantom: an executable reference of what the cloud
- * API does behind `/v1/root` (docs/ROOT-CLOUD.md). The model is a script handed in by the
- * test; it may ask for anything, so whatever is refused here is refused by the server.
+ * Root in Suneiro Cloud on top of the fake Phantom: what the cloud API does behind `/v1/root`
+ * (the contract is docs/ROOT-CLOUD.md in steebchen/phantom). The model is a script handed in by
+ * the test; it may ask for anything, so whatever is refused here is refused by the server.
+ * `cloud` is the test's hand on the service: its models, refusals, failures, and Root itself.
  */
 import { FROM_CHATS, FROM_ROOT, fromRoot } from "../lib/root";
 import { FAKE_KEY, REVISION, type fakePhantom } from "./fakePhantom";
@@ -15,7 +16,17 @@ type Card = { id: string; tool: string; args: Json; repo: Json; tasks: Json[]; t
 
 const MAX_CARDS = 5;
 const MAX_CLEAR = 20;
-const ROOT_TASK = "00000000-0000-4000-9000-000000000001";
+const MAX_PROMPT_BYTES = 32_768;
+/** Root's first id. Deleting the chat gives it the next one. */
+const rootId = (n: number) => `00000000-0000-4000-9000-${String(n).padStart(12, "0")}`;
+export type FakeRootModel = { id: string; name: string };
+export const ROOT_MODELS: FakeRootModel[] = [
+  { id: "deepseek-v4.1-flash", name: "DeepSeek V4.1 Flash" },
+  { id: "glm-5.3-air", name: "GLM-5.3 Air" },
+  { id: "qwen-4-coder", name: "Qwen 4 Coder" },
+];
+/** What the model of a task that Root starts is, on its card. */
+const TASK_MODEL = "claude-cheap";
 /** The task API's own scope for each action; Root must not get around it. */
 const SCOPES: Record<string, string> = { start_chat: "tasks:create", message_chat: "tasks:write", answer_question: "tasks:write", stop_chat: "tasks:cancel", clear_chats: "tasks:archive" };
 const DECISION = { type: "string", oneOf: [{ const: "allow", title: "Allow" }, { const: "deny", title: "Don't allow" }] };
@@ -23,8 +34,60 @@ const DECISION = { type: "string", oneOf: [{ const: "allow", title: "Allow" }, {
 /** `foreign`: ids of tasks and repositories in the database that belong to another account. */
 export type RootLimits = { scopes: string[]; foreign: Set<string> };
 
-export function fakeRoot(phantom: ReturnType<typeof fakePhantom>, model: RootModel, limits: RootLimits = { scopes: Object.values(SCOPES), foreign: new Set() }) {
+type Refusal = { status: number; code: string; message?: string; details?: Json };
+/** `models: null`: a service from before the choice of the model. `atOnce`: a message is answered before its turn, as the service does; without it a test knows that the turn is over. `clock`: the service's; one second per event by default. */
+export type RootOptions = { models?: FakeRootModel[] | null; atOnce?: boolean; clock?: () => number };
+
+export function fakeRoot(phantom: ReturnType<typeof fakePhantom>, model: RootModel, limits: RootLimits = { scopes: Object.values(SCOPES), foreign: new Set() }, { models = ROOT_MODELS, atOnce = false, clock }: RootOptions = {}) {
   let ids = 0;
+  let chats = 1;
+  let turns = 0;
+  const choice = models !== null;
+  const names = new Map((models ?? ROOT_MODELS).map((m) => [m.id, m.name]));
+  const known = (modelId: string): FakeRootModel => ({ id: modelId, name: names.get(modelId) ?? modelId });
+  const cloud = {
+    models: [...(models ?? [])],
+    model: (models ?? ROOT_MODELS)[0]?.id ?? "none",
+    /** Root is off for this account. */
+    off: false,
+    /** The next writes of this kind are refused, until it is taken back. */
+    refuse: {} as Partial<Record<"message" | "model" | "delete" | "answer", Refusal>>,
+    /** The next turn fails like this. */
+    fail: null as { code: string; message: string } | null,
+    /** Something the user allowed still runs. */
+    acting: false,
+    get taskId() {
+      return rootId(chats);
+    },
+    /** The service stops offering a model. `tell`: the chat says so at once, and not only at the next message. */
+    withdraw(modelId: string, tell = false) {
+      cloud.models = cloud.models.filter((m) => m.id !== modelId);
+      if (tell && modelId === cloud.model) gone();
+    },
+    /** Any event, also one this app doesn't know. */
+    emit: (type: string, payload: Json) => push(type, payload),
+    /** The chat is deleted, here or on another device. */
+    remove() {
+      chats++;
+      events.length = 0;
+      pending.length = 0;
+      cards.clear();
+      decided.clear();
+      results = [];
+      told = null;
+      turnId = "notes";
+    },
+  };
+  /** The model whose end the chat has been told. */
+  let told: string | null = null;
+  const gone = () => {
+    if (told === cloud.model) return;
+    told = cloud.model;
+    push("model_unavailable", { model: known(cloud.model) });
+  };
+  const offered = () => cloud.models.some((m) => m.id === cloud.model);
+  const accepted = new Map<string, string>();
+  const removals = new Map<string, Json>();
   /** As in Phantom, a turn's ID is the command its message was accepted as. */
   let turnId = "notes";
   let origin: Origin | null = null;
@@ -38,11 +101,18 @@ export function fakeRoot(phantom: ReturnType<typeof fakePhantom>, model: RootMod
   const seen = new Map<string, string>();
   const id = (kind: string) => `00000000-0000-4000-${kind}-${String(++ids).padStart(12, "0")}`;
   const json = (body: unknown, code = 200) => new Response(JSON.stringify(body), { status: code, headers: { "Content-Type": "application/json" } });
-  const error = (code: number, name: string, message: string) => json({ error: { code: name, message } }, code);
-  const push = (type: string, payload: Json) => events.push({ schemaVersion: 1, id: `root-e${events.length + 1}`, taskId: ROOT_TASK, seq: events.length + 1, turnId, ts: new Date(Date.UTC(2026, 11, 1, 10, 0, events.length)).toISOString(), type, payload });
+  const error = (code: number, name: string, message: string, details?: Json) => json({ error: { code: name, message, ...(details ? { details } : {}) } }, code);
+  const refused = ({ status: code, code: name, message = "raw server words", details }: Refusal) => error(code, name, message, details);
+  /** Rows about the model belong to no turn, also while one runs. */
+  const push = (type: string, payload: Json) => events.push({ schemaVersion: 1, id: `root-e${events.length + 1}`, taskId: cloud.taskId, seq: events.length + 1, turnId: type.startsWith("model_") ? null : turnId, ts: new Date(clock?.() ?? Date.UTC(2026, 11, 1, 10, 0, events.length)).toISOString(), type, payload });
   const row = (toolCallId: string, tool: string, rawInput: Json, ok: boolean, text: string) =>
     push("acp", { update: { sessionUpdate: "tool_call", toolCallId, title: `mcp__suneiro-root__${tool}`, status: ok ? "completed" : "failed", rawInput, content: [{ type: "content", content: { type: "text", text } }] } });
-  const snapshot = () => ({ task: { id: ROOT_TASK, kind: "root", status, agent: { family: "claude", model: "claude-cheap" }, createdAt: "2026-12-01T10:00:00.000Z", updatedAt: "2026-12-01T10:00:00.000Z" }, lastSeq: events.length, pendingRequests: pending });
+  const snapshot = () => ({
+    task: { id: cloud.taskId, kind: "root", status, agent: { family: "codex", model: cloud.model }, lastSeq: events.length, createdAt: "2026-12-01T10:00:00.000Z", updatedAt: "2026-12-01T10:00:00.000Z" },
+    lastSeq: events.length,
+    pendingRequests: [...pending],
+    ...(choice ? { models: cloud.models, modelOffered: offered() } : {}),
+  });
 
   // ---- The account's projects and tasks, through the API's own operations ----
 
@@ -165,7 +235,7 @@ export function fakeRoot(phantom: ReturnType<typeof fakePhantom>, model: RootMod
     const verb = { start_chat: "start a task", message_chat: "send a message", stop_chat: "stop a task", clear_chats: many ? `clear ${tasks.length} tasks` : "clear a task", answer_question: "answer a question" }[tool]!;
     const request = {
       id: card.id, kind: "question", version: 1, message: `Root wants to ${verb} in ${project}`,
-      schema: { type: "object", required: ["decision"], properties: { decision: DECISION }, "x-suneiro-root": { verb, reason: decision.reason, project, chat: target.title, question: question?.message ?? "", text, chatId: target.chatId, workspaceId: target.workspaceId } },
+      schema: { type: "object", required: ["decision"], properties: { decision: DECISION }, "x-suneiro-root": { verb, reason: decision.reason, project, chat: target.title, question: question?.message ?? "", text, chatId: target.chatId, workspaceId: target.workspaceId, ...(tool === "start_chat" ? { revision: REVISION, branch: "main", model: TASK_MODEL } : {}) } },
     };
     pending.push(request);
     push("question", { request });
@@ -191,6 +261,16 @@ export function fakeRoot(phantom: ReturnType<typeof fakePhantom>, model: RootMod
     status = "running";
     push("user_message", { text });
     push("status", { status });
+    const mine = ++turns;
+    const runs = cloud.model;
+    if (cloud.fail) {
+      const failed = cloud.fail;
+      cloud.fail = null;
+      status = "idle";
+      push("turn_failed", failed);
+      push("status", { status });
+      return;
+    }
     const reply = await model(text, async (tool, args) => {
       const call = id("b000");
       try {
@@ -202,7 +282,10 @@ export function fakeRoot(phantom: ReturnType<typeof fakePhantom>, model: RootMod
         return { error: (e as Error).message };
       }
     });
+    // Stopped meanwhile.
+    if (status !== "running" || mine !== turns) return;
     push("acp", { update: { sessionUpdate: "agent_message_chunk", messageId: id("c000"), content: { type: "text", text: reply } } });
+    push("usage", { model: runs, inputTokens: 1200, outputTokens: 80, cachedReadTokens: 1000 });
     status = "idle";
     push("turn_completed", { stopReason: "end_turn" });
     push("status", { status });
@@ -234,54 +317,102 @@ export function fakeRoot(phantom: ReturnType<typeof fakePhantom>, model: RootMod
       const response = await phantom.fetch(input, init);
       if (!response.ok) return response;
       const caps = await response.json();
-      return json({ ...caps, features: { ...caps.features, root: true } });
+      return json({ ...caps, features: { ...caps.features, root: !cloud.off, ...(choice ? { rootModels: true } : {}) } });
     }
     const operation = url.pathname.replace("/v1/operations/", "");
     // The service keeps only the command of a message to Root.
-    if (seen.has(operation)) return json({ result: { commandId: operation } });
+    if (accepted.has(operation)) return json({ result: { commandId: accepted.get(operation) } });
     if (url.pathname !== "/v1/root" && !url.pathname.startsWith("/v1/root/")) return phantom.fetch(input, init);
     const method = (init.method ?? "GET").toUpperCase();
     const headers = Object.fromEntries(Object.entries((init.headers ?? {}) as Record<string, string>).map(([k, v]) => [k.toLowerCase(), v]));
     if (headers.authorization !== `Bearer ${FAKE_KEY}`) return error(401, "unauthorized", "Unauthorized");
+    if (cloud.off) return error(404, "not_found", "Route not found");
     const [action, sub, verb] = url.pathname.split("/").slice(3);
     if (method === "GET") {
       if (!action) return json(snapshot());
       if (action !== "events") return error(404, "not_found", "Not found");
-      const page = events.filter((e) => e.seq > Number(url.searchParams.get("after") ?? 0));
+      const after = Number(url.searchParams.get("after") ?? 0);
+      if (after > events.length) return error(409, "resync_required", "Cursor outside Root history");
+      const page = events.filter((e) => e.seq > after);
       if (!headers.accept?.includes("text/event-stream")) return json({ events: page, lastSeq: events.length, hasMore: false });
       return new Response(new Blob([`${page.map((e) => `id: ${e.seq}\nevent: ${e.type}\ndata: ${JSON.stringify(e)}\n\n`).join("")}: keepalive\n\n`]).stream(), { headers: { "Content-Type": "text/event-stream" } });
     }
     const key = headers["idempotency-key"];
     if (!key) return error(400, "idempotency_key_required", "Valid Idempotency-Key required");
-    const request = `${url.pathname} ${init.body}`;
-    if (seen.has(key)) return seen.get(key) === request ? json({ task: snapshot().task, commandId: key }, 202) : error(409, "idempotency_conflict", "Key was used for another request");
+    const request = `${method} ${url.pathname} ${init.body}`;
+    /** The command, never the key, is what the answer names; a message's turn has the same id. */
+    const accept = () => {
+      const command = id("d000");
+      seen.set(key, request);
+      accepted.set(key, command);
+      return command;
+    };
+    if (seen.has(key)) {
+      if (seen.get(key) !== request) return error(409, "idempotency_conflict", "Key was used for another request");
+      if (method === "DELETE") return json(removals.get(key));
+      return method === "PATCH" ? json(snapshot()) : json({ task: snapshot().task, commandId: accepted.get(key) }, 202);
+    }
     const body = JSON.parse(String(init.body ?? "{}"));
+    if (method === "PATCH" && !action && choice) {
+      if (cloud.refuse.model) return refused(cloud.refuse.model);
+      if (!cloud.models.some((m) => m.id === body.model)) return error(400, "unsupported_model", "This model is not offered", { models: cloud.models });
+      accept();
+      if (body.model !== cloud.model) {
+        const from = known(cloud.model);
+        cloud.model = body.model;
+        told = null;
+        push("model_changed", { from, to: known(body.model) });
+      }
+      return json(snapshot());
+    }
+    if (method === "DELETE" && !action) {
+      if (cloud.refuse.delete) return refused(cloud.refuse.delete);
+      if (body.confirm !== cloud.taskId) return error(400, "confirmation_required", "Confirm with Root's id");
+      if (status === "running") return error(409, "turn_active", "Stop Root first");
+      if (cloud.acting) return error(409, "root_busy", "An allowed action still runs");
+      seen.set(key, request);
+      cloud.remove();
+      removals.set(key, { deleted: true, task: snapshot().task });
+      return json(removals.get(key));
+    }
+    if (method !== "POST") return error(404, "not_found", "Root route not found");
     if (action === "messages") {
-      if (typeof body.prompt !== "string" || !body.prompt.trim() || body.prompt.trimStart().startsWith(FROM_CHATS)) return error(400, "invalid_request", "Notes from chats can't be sent as your own message");
+      if (typeof body.prompt !== "string" || !body.prompt.trim() || body.prompt.trimStart().startsWith(FROM_CHATS) || new TextEncoder().encode(body.prompt).length > MAX_PROMPT_BYTES)
+        return error(400, "invalid_prompt", "Notes from chats can't be sent as your own message");
+      if (cloud.refuse.message) return refused(cloud.refuse.message);
+      if (choice && !offered()) {
+        gone();
+        return error(409, "root_model_not_offered", "Choose another model", { model: known(cloud.model), models: cloud.models });
+      }
       if (status === "running") return error(409, "root_busy", "Root is still working");
       said.push(body.prompt);
       // The real model gets the results of clicks with this message; the script doesn't need them.
       results = [];
-      seen.set(key, request);
-      turnId = key;
-      await turn(body.prompt, { user: body.prompt, at: Date.now(), spent: false });
+      turnId = accept();
+      const over = turn(body.prompt, { user: body.prompt, at: Date.now(), spent: false });
+      if (!atOnce) await over;
     } else if (action === "questions" && verb === "answer") {
       const decision = body.response?.content?.decision;
       const card = cards.get(sub);
-      if (!card && decided.has(sub)) return decided.get(sub) === decision ? json({ task: snapshot().task, commandId: key }, 202) : error(409, "already_decided", "This card was decided differently");
-      if (!card) return error(404, "not_found", "This request is no longer open");
-      if (body.expectedVersion !== 1 || !["allow", "deny"].includes(decision)) return error(409, "version_conflict", "Request changed");
+      if (!card && decided.has(sub)) return decided.get(sub) === decision ? json({ task: snapshot().task, commandId: decided.get(`${sub}:command`) }, 202) : error(409, "answer_conflict", "This card was decided differently");
+      if (!card) return error(404, "request_not_found", "This request is no longer open");
+      if (body.expectedVersion !== 1 || !["allow", "deny"].includes(decision)) return error(409, "stale_request", "Request changed");
+      if (cloud.refuse.answer) return refused(cloud.refuse.answer);
       // The card stays open for a client that may.
       const missing = decision === "allow" && missingScope(card.tool);
       if (missing) return error(403, "forbidden", missing);
-      seen.set(key, request);
-      decided.set(sub, decision);
+      decided.set(sub, decision).set(`${sub}:command`, accept());
       await decideCard(card, decision === "allow");
     } else if (action === "cancel") {
-      seen.set(key, request);
+      accept();
+      if (status === "running") {
+        status = "idle";
+        push("cancelled", { stopReason: "cancelled" });
+        push("status", { status });
+      }
     } else return error(404, "not_found", "Not found");
-    return json({ task: snapshot().task, commandId: key }, 202);
+    return json({ task: snapshot().task, commandId: accepted.get(key) }, 202);
   };
 
-  return { fetch: fetch as typeof globalThis.fetch, notes, events, cards };
+  return { fetch: fetch as typeof globalThis.fetch, notes, events, cards, cloud };
 }

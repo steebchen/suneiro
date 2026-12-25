@@ -248,8 +248,8 @@ These are served by Phantom exactly as for the desktop (`cloud/workspace.rs`,
   `parentTaskId`; Phantom does not record child vs. sibling, so a sibling of a
   root comes back as a child.
 - **Root**: one chat above all Cloud tasks, stored and run by the cloud API; the browser
-  reads it and sends the user's words and clicks (`docs/ROOT-CLOUD.md`). Shown only when
-  capabilities report `features.root: true`.
+  reads it, sends the user's words and clicks, chooses its model and deletes the chat
+  (`docs/ROOT-CLOUD.md`). Shown only when capabilities report `features.root: true`.
 - **Plan status**: Settings → Cloud shows the plan Phantom advertises in
   capabilities (`PlanStatus`) and links to *Billing* (below). The desktop's plan
   cards (`Paywall.tsx`) do not appear on the web.
@@ -751,6 +751,8 @@ Each deploy is a fast-forward of the Ploy repository's `main` from the new
   no price or limit that the API did not send, billing unavailable, what a missing
   plan blocks, the way through a hosted page and back (wait, late, left, reload,
   signed out, another account), the account page, and the unchanged desktop paywall.
+- `src/dev/web-root.test.mjs`: the Root chat in the whole web app: its model, a model that is gone,
+  deleting the chat here and elsewhere, every refusal's sentence, failed answers, Root switched off.
 - `src/dev/web-delete.test.mjs`: the whole web app in a DOM (clicks, keys, focus): the
   confirmation, refusals, errors, already deleted chats, what stays in the browser, reloads,
   archived chats and drafts, and the desktop without any of it.
@@ -817,6 +819,8 @@ curl -X POST 127.0.0.1:8787/__approve                                  # approve
 curl -X POST '127.0.0.1:8787/__plan?status=active'                     # what a payment's webhook would do; also past_due, canceled, cancel=1, billing=0
 curl -X POST '127.0.0.1:8787/__archive?unavailable=1'                  # histories can't be read; also /__sandbox?task=<id> (keeps=1: it keeps its state; reason=runner_stopped) and /__forget (repositories)
 # FAKE_LEGACY=1 (before the first command) is the Phantom without server titles
+# FAKE_ROOT=1 (before the first command) offers the Root chat; FAKE_ROOT_MODELS=1 with one model, none without a choice
+curl -X POST '127.0.0.1:8787/__root?do=withdraw&tell=1'                # Root's model is gone; also do=fail, refuse, allow, delete, off, on (the file's header)
 # a message starting with "fail:waits" stays queued; then:
 curl -X POST '127.0.0.1:8787/__status?status=provisioning&step=sandbox' # repository, agent; status=ready, running; /__say?text=Hello
 # a message starting with "fail:turn-fails" (or another launch of fakePhantom.ts) makes the task fail that way
