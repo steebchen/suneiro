@@ -28,6 +28,14 @@ export class RootDrafts {
     return true;
   }
 
+  /** Its turn is about a chat that was deleted: the cloud has ended it. Returns whether a draft goes with it. */
+  end(turnId: string): boolean {
+    this.stored.set(turnId, Infinity);
+    if (this.now?.turnId !== turnId) return false;
+    this.now = null;
+    return true;
+  }
+
   /** New rows, each of them once and in order. Returns whether the draft goes with them. */
   rows(events: RemoteEvent[]): boolean {
     const before = this.now;

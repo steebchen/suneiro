@@ -61,6 +61,8 @@ export async function webApp({ width = 1280, height = 800 } = {}) {
     $: (selector) => doc.querySelector(selector),
     button: (name, within = doc) => [...within.querySelectorAll("button")].find((b) => text(b) === name || b.getAttribute("aria-label") === name),
     click: (el) => act(async () => el.click()),
+    /** What talks to the cloud, with everything it keeps. */
+    transport: () => transport,
     /** Loads the page, signed in through the session cookie. The same storage again is a reload. `shown`: when it is there, if not signed in. */
     async open(endpoint, fetch = globalThis.fetch, shown = () => s().ready && s().cloudAccount?.connected && Object.keys(s().cloudFeatures).length > 0) {
       await close();

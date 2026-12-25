@@ -162,6 +162,17 @@ export function applyEvents(t: Transcript, events: CoreEvent[]): Transcript {
         else if (e.note.deleted) items[at] = { ...items[at], note: e.note } as Item;
         break;
       }
+      case "rootRemoved":
+        for (const row of e.rows) {
+          const u = row.type === "sessionUpdate" ? row.update : null;
+          const at = u?.sessionUpdate === "tool_call" ? (toolIndex[u.toolCallId] ?? -1) : items.findIndex((it) => (it.kind === "assistant" ? !!u?.messageId && it.messageId === u.messageId : it.kind === "rootNote" ? row.type === "rootNote" && it.note.noteId === row.note.noteId : it.kind === "user" && row.type === "userMessage" && it.seq === row.cloudSeq));
+          const it = items[at];
+          if (it?.kind === "tool") items[at] = { ...it, call: { ...it.call, rawInput: u!.rawInput, content: u!.content } };
+          else if (it?.kind === "assistant") items[at] = { ...it, text: u!.content.text };
+          else if (it?.kind === "rootNote" && row.type === "rootNote") items[at] = { ...it, note: row.note };
+          else if (it?.kind === "user" && row.type === "userMessage") items[at] = { ...it, text: row.text };
+        }
+        break;
       case "changesMissing": {
         const { since, reason, maxBytes } = e;
         // One sentence in the chat: the cloud names another time only after a save that worked, so the newest is all that is missing.

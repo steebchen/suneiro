@@ -6,20 +6,19 @@
  */
 import { FROM_CHATS, FROM_ROOT, fromRoot } from "../lib/root";
 import { FAKE_KEY, REVISION, type fakePhantom } from "./fakePhantom";
+import { purgeRows } from "./rootForget";
 import { decide, scope, type Name, type Origin } from "./rootPolicy";
 
 type Json = Record<string, any>;
 /** Plays the model for one turn: calls tools, returns what Root says. Each tool call ends a step, and so does the answer. `write`: the whole text of this step so far; a draft until the step is over, and stored then. */
 export type RootModel = (text: string, call: (tool: string, args: Json) => Promise<Json>, write: (text: string) => void) => Promise<string>;
 /** A held action. Everything Allow will do is fixed here. */
-type Card = { id: string; tool: string; args: Json; repo: Json; tasks: Json[]; text: string };
+type Card = { id: string; tool: string; args: Json; repo: Json; tasks: Json[]; text: string; turnId: string };
 
 const MAX_CARDS = 5;
 const MAX_CLEAR = 20;
 const MAX_PROMPT_BYTES = 32_768;
 const MAX_NOTE_BYTES = 4096;
-/** What stands in a note for the title and the text of a task that was deleted. */
-const REMOVED = "[Removed: this chat was deleted]";
 /** Root's first id. Deleting the chat gives it the next one. */
 const rootId = (n: number) => `00000000-0000-4000-9000-${String(n).padStart(12, "0")}`;
 export type FakeRootModel = { id: string; name: string };
@@ -38,10 +37,10 @@ const DECISION = { type: "string", oneOf: [{ const: "allow", title: "Allow" }, {
 export type RootLimits = { scopes: string[]; foreign: Set<string> };
 
 type Refusal = { status: number; code: string; message?: string; details?: Json };
-/** `models: null`: a service from before the choice of the model. `atOnce`: a message is answered before its turn, as the service does; without it a test knows that the turn is over. `clock`: the service's; one second per event by default. `noteRows: false`: a service from before the `note` events. `drafts: false`: one from before the text could be read while Root writes it. */
-export type RootOptions = { models?: FakeRootModel[] | null; atOnce?: boolean; clock?: () => number; noteRows?: boolean; drafts?: boolean };
+/** `models: null`: a service from before the choice of the model. `atOnce`: a message is answered before its turn, as the service does; without it a test knows that the turn is over. `clock`: the service's; one second per event by default. `noteRows: false`: a service from before the `note` events. `drafts: false`: one from before the text could be read while Root writes it. `purgeLater`: Root's rows about a deleted task keep its text until `cloud.purge()`, as in the service, which first waits for the sandbox to end (about 9 s on staging); without it they lose the text with the deletion. */
+export type RootOptions = { models?: FakeRootModel[] | null; atOnce?: boolean; clock?: () => number; noteRows?: boolean; drafts?: boolean; purgeLater?: boolean };
 
-export function fakeRoot(phantom: ReturnType<typeof fakePhantom>, model: RootModel, limits: RootLimits = { scopes: Object.values(SCOPES), foreign: new Set() }, { models = ROOT_MODELS, atOnce = false, clock, noteRows = true, drafts = true }: RootOptions = {}) {
+export function fakeRoot(phantom: ReturnType<typeof fakePhantom>, model: RootModel, limits: RootLimits = { scopes: Object.values(SCOPES), foreign: new Set() }, { models = ROOT_MODELS, atOnce = false, clock, noteRows = true, drafts = true, purgeLater = false }: RootOptions = {}) {
   let ids = 0;
   let chats = 1;
   let turns = 0;
@@ -67,14 +66,22 @@ export function fakeRoot(phantom: ReturnType<typeof fakePhantom>, model: RootMod
       cloud.models = cloud.models.filter((m) => m.id !== modelId);
       if (tell && modelId === cloud.model) gone();
     },
-    /** Any event, also one this app doesn't know. */
-    emit: (type: string, payload: Json) => push(type, payload),
+    /** Any event, also one this app doesn't know. `turn`: another than the last one. */
+    emit: (type: string, payload: Json, turn?: string | null) => push(type, payload, turn as string),
+    /** The deleted tasks are erased, and Root's rows about them lose their text. No event says so. */
+    purge() {
+      const waits = [...cards.keys()];
+      for (const [taskId, about] of deleted) events.splice(0, Infinity, ...purgeRows(events as any[], taskId, about, waits));
+      deleted.clear();
+    },
     /** The chat is deleted, here or on another device. */
     remove() {
       chats++;
       events.length = 0;
       pending.length = 0;
       cards.clear();
+      acted.clear();
+      deleted.clear();
       decided.clear();
       results = [];
       told = null;
@@ -103,6 +110,10 @@ export function fakeRoot(phantom: ReturnType<typeof fakePhantom>, model: RootMod
   const said: string[] = [];
   const pending: Json[] = [];
   const cards = new Map<string, Card>();
+  /** Which tasks a card is about, also once it is decided. */
+  const acted = new Map<string, string[]>();
+  /** Deleted, but not erased yet: the cards that were about the task. */
+  const deleted = new Map<string, string[]>();
   const decided = new Map<string, string>();
   const seen = new Map<string, string>();
   const id = (kind: string) => `00000000-0000-4000-${kind}-${String(++ids).padStart(12, "0")}`;
@@ -110,9 +121,9 @@ export function fakeRoot(phantom: ReturnType<typeof fakePhantom>, model: RootMod
   const error = (code: number, name: string, message: string, details?: Json) => json({ error: { code: name, message, ...(details ? { details } : {}) } }, code);
   const refused = ({ status: code, code: name, message = "raw server words", details }: Refusal) => error(code, name, message, details);
   /** Rows about the model and notes belong to no turn, also while one runs. */
-  const push = (type: string, payload: Json) => events.push({ schemaVersion: 1, id: `root-e${events.length + 1}`, taskId: cloud.taskId, seq: events.length + 1, turnId: type.startsWith("model_") || type === "note" ? null : turnId, ts: new Date(clock?.() ?? Date.UTC(2026, 11, 1, 10, 0, events.length)).toISOString(), type, payload });
-  const row = (toolCallId: string, tool: string, rawInput: Json, ok: boolean, text: string) =>
-    push("acp", { update: { sessionUpdate: "tool_call", toolCallId, title: `mcp__suneiro-root__${tool}`, status: ok ? "completed" : "failed", rawInput, content: [{ type: "content", content: { type: "text", text } }] } });
+  const push = (type: string, payload: Json, turn = turnId) => events.push({ schemaVersion: 1, id: `root-e${events.length + 1}`, taskId: cloud.taskId, seq: events.length + 1, turnId: type.startsWith("model_") || type === "note" ? null : turn, ts: new Date(clock?.() ?? Date.UTC(2026, 11, 1, 10, 0, events.length)).toISOString(), type, payload });
+  const row = (toolCallId: string, tool: string, rawInput: Json, ok: boolean, text: string, turn = turnId) =>
+    push("acp", { update: { sessionUpdate: "tool_call", toolCallId, title: `mcp__suneiro-root__${tool}`, status: ok ? "completed" : "failed", rawInput, content: [{ type: "content", content: { type: "text", text } }] } }, turn);
   const snapshot = () => ({
     task: { id: cloud.taskId, kind: "root", status, agent: { family: "codex", model: cloud.model }, lastSeq: events.length, createdAt: "2026-12-01T10:00:00.000Z", updatedAt: "2026-12-01T10:00:00.000Z" },
     lastSeq: events.length,
@@ -227,7 +238,7 @@ export function fakeRoot(phantom: ReturnType<typeof fakePhantom>, model: RootMod
       said,
     );
     if (decision.kind === "refuse") throw new Error(decision.reason);
-    const card: Card = { id: id("a000"), tool, args, repo, tasks, text };
+    const card: Card = { id: id("a000"), tool, args, repo, tasks, text, turnId };
     if (decision.kind === "allow") {
       const missing = missingScope(tool);
       if (missing) throw new Error(missing);
@@ -236,6 +247,7 @@ export function fakeRoot(phantom: ReturnType<typeof fakePhantom>, model: RootMod
     }
     if (cards.size >= MAX_CARDS) throw new Error(`The user already has ${MAX_CARDS} of your requests open. Wait for their answers.`);
     cards.set(card.id, card);
+    acted.set(card.id, tasks.map((t) => t.id));
     const target = tasks[0] && !many ? about(tasks[0]) : { chatId: null, workspaceId: null, title: many ? `${tasks.length} tasks` : "" };
     const project = many ? [...new Set(tasks.map((t) => repoOf(t).label))].sort().join(", ") : repo.label;
     const verb = { start_chat: "start a task", message_chat: "send a message", stop_chat: "stop a task", clear_chats: many ? `clear ${tasks.length} tasks` : "clear a task", answer_question: "answer a question" }[tool]!;
@@ -289,7 +301,8 @@ export function fakeRoot(phantom: ReturnType<typeof fakePhantom>, model: RootMod
       return;
     }
     const reply = await model(text, async (tool, args) => {
-      const call = id("b000");
+      // The model's host names it; only a card's row has the card's ID.
+      const call = `call_${++ids}`;
       try {
         const result = await (tools[tool]?.(args) ?? act(tool, args));
         if (running()) commit(written);
@@ -330,12 +343,35 @@ export function fakeRoot(phantom: ReturnType<typeof fakePhantom>, model: RootMod
   const decideCard = async (card: Card, allowed: boolean) => {
     pending.splice(pending.findIndex((r) => r.id === card.id), 1);
     cards.delete(card.id);
-    push("resolved", { id: card.id, kind: "question" });
+    push("resolved", { id: card.id, kind: "question" }, card.turnId);
     let result: Json | null = null;
     let problem = "The user did not allow this.";
     if (allowed) await run(card).then((r) => (result = r), (e) => (problem = e.message));
-    row(card.id, card.tool, card.args, !!result, result ? JSON.stringify(result) : problem);
+    const done = result as Json | null;
+    if (card.tool === "start_chat" && done?.chatId) acted.set(card.id, [done.chatId]);
+    row(card.id, card.tool, { projectId: card.repo.id, chatIds: card.tasks.map((t) => t.id), text: card.text }, !!result, result ? JSON.stringify(result) : problem, card.turnId);
     results.push({ from: "Suneiro", kind: allowed ? (result ? "allowed" : "failed") : "declined", executed: (result as Json | null)?.executed ?? false, requestId: card.id, tool: card.tool, projectId: card.repo.id, project: card.repo.label, result: (result as Json | null)?.done ?? problem });
+  };
+
+  /** Root forgets a deleted task in the deletion's own write: a turn that used it fails, and its cards go. Its rows stay until the purge. */
+  const forget = (taskId: string) => {
+    const mine = [...acted].filter(([, about]) => about.includes(taskId)).map(([card]) => card);
+    if (status === "running" && events.some((e) => e.turnId === turnId && [taskId, ...mine].some((x) => JSON.stringify(e).includes(x)))) {
+      status = "idle";
+      draft = null;
+      push("turn_failed", { code: "root_chat_deleted", message: "A chat this answer may have used was deleted. Ask again." });
+      push("status", { status });
+    }
+    for (const cardId of mine) {
+      const open = cards.get(cardId);
+      acted.delete(cardId);
+      if (!open) continue;
+      cards.delete(cardId);
+      pending.splice(pending.findIndex((r) => r.id === cardId), 1);
+      push("resolved", { id: cardId, kind: "question" }, open.turnId);
+    }
+    deleted.set(taskId, mine);
+    if (!purgeLater) cloud.purge();
   };
 
   const fetch = async (input: RequestInfo | URL, init: RequestInit = {}): Promise<Response> => {
@@ -352,9 +388,8 @@ export function fakeRoot(phantom: ReturnType<typeof fakePhantom>, model: RootMod
     const method = (init.method ?? "GET").toUpperCase();
     if (url.pathname !== "/v1/root" && !url.pathname.startsWith("/v1/root/")) {
       const response = await phantom.fetch(input, init);
-      const [, deleted] = (method === "DELETE" && response.ok && /^\/v1\/tasks\/([^/]+)$/.exec(url.pathname)) || [];
-      // The event stays in its place; what it said of the task goes.
-      if (deleted) for (const e of events) if (e.type === "note" && e.payload.chatId === deleted) e.payload = { ...e.payload, title: REMOVED, text: REMOVED };
+      const [, removed] = (method === "DELETE" && response.ok && /^\/v1\/tasks\/([^/]+)$/.exec(url.pathname)) || [];
+      if (removed) forget(removed);
       return response;
     }
     const headers = Object.fromEntries(Object.entries((init.headers ?? {}) as Record<string, string>).map(([k, v]) => [k.toLowerCase(), v]));

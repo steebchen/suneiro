@@ -251,6 +251,8 @@ export type CoreEvent = (| { type: "cloudRecoveryState"; sessionId: string; stat
   | { type: "rootModel"; sessionId: string; change: "changed" | "gone"; model: RootModel }
   /** Web, Root's chat: what a task told Root. */
   | { type: "rootNote"; sessionId: string; note: RootNoteRow }
+  /** Web, Root's chat: a chat was deleted, and these rows of the past stand without its text from now on. */
+  | { type: "rootRemoved"; sessionId: string; rows: CoreEvent[] }
   /** Web, Root's chat: what it is writing, the whole text so far; null when that is over. Never stored: only the rows of the turn count. */
   | { type: "rootDraft"; sessionId: string; draft: RootDraft | null }
   /** Web: the models Root can use and the one it has; null where the cloud offers no choice. */

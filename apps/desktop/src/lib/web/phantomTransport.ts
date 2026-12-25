@@ -1,6 +1,6 @@
 import type { AgentDef, CloudAccount, CoreEvent, Repo, RootModels, SavedChanges, Session, Settings, Workspace, Branch, OpenPr, PrivateRefs } from "../api";
 import { checkEnvelope, cloudState, EventLog, eventTime, isAsk, isClosed, modelName, normalizeEvent, snapshotEvents, type RemoteEvent, type TaskSnapshot } from "../phantomEvents";
-import { fromRoot, ROOT_ID, type RootDraft, withoutChat } from "../root";
+import { fromRoot, ROOT_ID, type RootDraft } from "../root";
 import { UnsupportedCommand, type Transport } from "../transport";
 import { byActivity, isSafeCloudBrowserUrl, NO_REPOSITORY, NOT_RESTORABLE, TASKS_CLOSED, tasksClosed } from "../cloud";
 import { cloudPause } from "../cloudPause";
@@ -16,6 +16,7 @@ import { type Retention, chatRetention, isDeletedTask } from "../retention";
 import { hasEnded } from "../taskFailure";
 import { forgetPlace } from "./address";
 import { readDraft, RootDrafts } from "./rootDrafts";
+import { chatsIn, isAbout, losesText, type Scope, scopeOf } from "./rootForget";
 import { forgetUnsent } from "./consentReturn";
 import { CLOUD_NOT_OPEN } from "./errorText";
 import { noteCloudError } from "./support";
@@ -84,6 +85,8 @@ type Link = {
   changing?: Promise<unknown>;
   /** What Root is writing. A task has none. */
   drafts?: RootDrafts;
+  /** Which of Root's cards and turns are about deleted chats. */
+  forgotten?: Scope;
   /** Replaying stored history: recorded, not announced. */
   quiet?: boolean;
   /** The cloud deleted this expired task's events: there is nothing left to stream. */
@@ -928,7 +931,8 @@ export class PhantomWebTransport implements Transport {
       return typeof page.nextCursor === "string" ? page.nextCursor : undefined;
     };
     let cursor = await read();
-    if (recent && sorted) return;
+    // All of them are on the first page, or Root tells of one that isn't: then a missing one was perhaps deleted, and its text must not stay.
+    if (recent && sorted && cursor && [...this.namedByRoot()].every((id) => seen.has(id))) return;
     const cursors = new Set<string>();
     while (cursor) {
       if (cursors.has(cursor)) throw new Error("Cloud task pagination made no progress");
@@ -938,6 +942,27 @@ export class PhantomWebTransport implements Transport {
     // A chat that became active meanwhile moved to the top, past the pages already read.
     if (cursors.size) await read();
     for (const link of [...this.links.values()]) if (link.taskId && !link.deleting && (link.since ?? 0) < askedAt && !seen.has(link.taskId)) await this.checkMissing(link);
+    await this.checkNamed();
+  }
+
+  private namedByRoot = () => chatsIn(this.root?.log?.rows() ?? []);
+
+  /** Root's rows can tell of a chat that this tab never had in its list, because it was deleted before: until the chat is erased, the cloud still sends its text. */
+  private async checkNamed() {
+    const { root } = this;
+    let found = false;
+    for (const id of this.namedByRoot()) {
+      if (this.removed.has(id) || this.byTask(id)) continue;
+      const gone = await this.read(`/v1/tasks/${encodeURIComponent(id)}`).then(
+        (snapshot) => snapshot?.task?.status === "expired",
+        // Not 404: a deleted task is still known there, so that ID was never a task.
+        (e) => e instanceof PhantomError && e.status === 410,
+      );
+      if (this.root !== root) return;
+      if (gone) this.removed.add(id);
+      found ||= gone;
+    }
+    if (found) this.forgetChats(root!);
   }
 
   /** The list leaves out deleted and expired chats. Only the task itself says which it was; anything else keeps the chat. */
@@ -1062,6 +1087,8 @@ export class PhantomWebTransport implements Transport {
     }
     const link = this.root;
     await this.syncOnce(link);
+    // Before anything is shown. Without an answer the next read of the list asks again.
+    await this.checkNamed().catch(() => {});
     link.quiet = false;
     return this.root ? { session: { ...this.root.session }, held: 0 } : null;
   }
@@ -1381,21 +1408,29 @@ export class PhantomWebTransport implements Transport {
     for (const other of this.links.values()) if (other.session.parentSessionId === link.session.id) other.session = { ...other.session, parentSessionId: null };
     this.saveDrafts(false);
     this.emit({ type: "workspaceDeleted", workspaceId: link.workspace.id, sessionIds: [...new Set([link.session.id, link.taskId ?? link.session.id])], elsewhere: elsewhere && !link.deleting });
-    if (link.taskId) this.forgetNotes(link.taskId);
+    if (link.taskId && this.root?.log) this.forgetChats(this.root);
   }
 
-  /** What a deleted task told Root goes with it, as in the cloud, which says so only to whoever reads the chat again. */
-  private forgetNotes(taskId: string) {
-    const root = this.root;
-    if (!root) return;
-    const gone: CoreEvent[] = [];
-    root.history = root.history.map((e) => {
-      if (e.type !== "rootNote" || e.note.chatId !== taskId || e.note.deleted) return e;
-      const note = withoutChat(e.note);
-      gone.push({ type: "rootNote", sessionId: ROOT_ID, note });
-      return { ...e, note };
-    });
-    if (gone.length) this.emit(...gone);
+  /**
+   * What Root's chat has of deleted chats goes at once, by the cloud's own rule (rootForget.ts). The cloud does the same later, and says so
+   * only to whoever reads the chat again. `fresh`: new events that the app hasn't seen yet; returned without the text.
+   */
+  private forgetChats(root: Link, fresh: CoreEvent[] = []): CoreEvent[] {
+    const log = this.ensureLog(root);
+    const rows = log.rows();
+    const scope = (root.forgotten = scopeOf(this.removed, rows, root.forgotten));
+    const bare = new Map(log.forget(rows.filter((row) => losesText(scope, row, log.isOpen))).map((e) => [e.cloudSeq, e]));
+    const without = (e: CoreEvent) => bare.get(e.cloudSeq) ?? e;
+    root.history = root.history.map(without);
+    if (root.snapshot) root.snapshot = log.settle(root.snapshot);
+    const drafting = root.drafts?.now;
+    const ended = [...scope.turns].filter((turn) => root.drafts?.end(turn)).length > 0;
+    const news = new Set(fresh.map((e) => e.cloudSeq));
+    const old = [...bare.values()].filter((e) => !news.has(e.cloudSeq));
+    if (!root.quiet) this.emit(...(old.length ? [{ type: "rootRemoved", sessionId: ROOT_ID, rows: old } as const] : []), ...log.closings(), ...(ended ? [{ type: "rootDraft", sessionId: ROOT_ID, draft: null } as const] : []));
+    // It can be from Root's memory of the chat, which no row says yet. The cloud has ended such a turn with the deletion.
+    if (drafting && !ended) void this.syncOnce(root).catch(() => {});
+    return fresh.map(without);
   }
 
   // ---- Event replay and live stream ----
@@ -1418,9 +1453,15 @@ export class PhantomWebTransport implements Transport {
   private publish(link: Link, raw: RemoteEvent[], replay = false): CoreEvent[] {
     const log = this.ensureLog(link);
     const { cursor } = log;
-    const fresh = log.append(raw);
+    let fresh = log.append(raw);
     if (this.isOld(link)) return fresh;
+    if (link.root && this.removed.size) {
+      const scope = (link.forgotten ??= scopeOf(this.removed, []));
+      if (raw.some((row) => isAbout(scope, row))) fresh = this.forgetChats(link, fresh);
+    }
     this.show(link, fresh, replay, link.drafts?.rows(raw.filter((e) => e.seq > cursor)) ? null : undefined);
+    // A chat that isn't in the list is new, or was deleted while this tab was away (`show` has asked already if Root started it).
+    if (link.root && !link.quiet && !fresh.some(changesTasks) && [...chatsIn(raw)].some((id) => !this.removed.has(id) && !this.byTask(id) && this.namedByRoot().has(id))) void this.refresh(false).catch(() => {});
     return fresh;
   }
 

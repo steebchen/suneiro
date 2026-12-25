@@ -1,6 +1,6 @@
 import { useLayoutEffect, useRef, useState } from "react";
 import clsx from "clsx";
-import { ArrowRight, Check, CircleAlert, CircleCheck, Loader2, MessageCircleQuestion, Network, Search, ShieldQuestion, X } from "lucide-react";
+import { ArrowRight, Check, CircleAlert, CircleCheck, Eraser, Loader2, MessageCircleQuestion, Network, Search, ShieldQuestion, X } from "lucide-react";
 import { IS_WEB } from "../lib/platform";
 import { actions, rootNeedsModel, useStore, workspaceActivity, type PendingQuestion } from "../lib/store";
 import { ROOT_ID, noteWords, type RootNote, type RootNoteRow, type RootRequest, type RootStep } from "../lib/root";
@@ -251,12 +251,12 @@ export function FromRootMessage({ text }: { text: string }) {
 
 /** One thing Root looked at or did. */
 export function RootStepRow({ step, running }: { step: RootStep; running: boolean }) {
-  const Icon = running ? Loader2 : step.tone === "read" ? Search : step.tone === "ask" ? ShieldQuestion : step.tone === "failed" ? X : Check;
+  const Icon = running ? Loader2 : step.tone === "read" ? Search : step.tone === "ask" ? ShieldQuestion : step.tone === "failed" ? X : step.tone === "removed" ? Eraser : Check;
   return (
-    <div className={clsx("rounded-md px-2.5 py-1.5 text-[12.5px]", step.tone === "read" ? "text-muted" : "border border-border bg-elevated/60")}>
+    <div className={clsx("rounded-md px-2.5 py-1.5 text-[12.5px]", step.tone === "read" || step.tone === "removed" ? "text-muted" : "border border-border bg-elevated/60")}>
       <div className="flex min-w-0 items-center gap-2">
         <Icon size={13} className={clsx("shrink-0", running && "animate-spin", step.tone === "done" && "text-add-fg", step.tone === "failed" && "text-del-fg", step.tone === "ask" && "text-warn")} />
-        <span className="shrink-0">{step.label}</span>
+        <span className={step.tone === "removed" ? "min-w-0" : "shrink-0"}>{step.label}</span>
         {step.chat && <OpenChat {...step.chat} />}
       </div>
       {step.detail && <div className="selectable mt-1 line-clamp-6 pl-5 whitespace-pre-wrap text-muted">{step.detail}</div>}
