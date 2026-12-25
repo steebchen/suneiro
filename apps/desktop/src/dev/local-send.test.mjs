@@ -21,14 +21,15 @@ globalThis.dispatchEvent ??= () => true;
 const server = await createServer({ root: fileURLToPath(new URL("../..", import.meta.url)), logLevel: "silent", appType: "custom", server: { middlewareMode: true, hmr: false, watch: null } });
 test.after(() => server.close());
 const { setTransport } = await server.ssrLoadModule("/src/lib/transport.ts");
-const core = { sent: [], keys: [], answered: [], givenUp: [], giveUp: async () => [], answer: async () => null, path: "", emit: null };
+const core = { sent: [], keys: [], answered: [], givenUp: [], giveUp: async () => [], answer: async () => null, path: "", history: [], usage: [], emit: null };
 const LISTS = {
   list_agents: () => [{ id: "claude", name: "Claude Code", installed: true, signedIn: true }],
   list_repos: () => [{ id: "repo", name: "octo/hello", path: "/Users/dev/hello", defaultBranch: "main" }],
   list_workspaces: () => [{ id: "ws", repoId: "repo", name: "Oslo", branch: "oslo", baseBranch: "main", path: core.path, status: "ready", title: "" }],
   list_sessions: () => [{ id: "chat", workspaceId: "ws", agentId: "claude", title: null, parentSessionId: null }],
   get_settings: () => ({ theme: "system", loadout: [] }),
-  session_events: () => [],
+  session_events: () => core.history,
+  usage: () => core.usage,
   chrome_info: () => ({ available: false, extensionUrl: null, status: null }),
 };
 setTransport({
@@ -55,8 +56,8 @@ const { actions, useStore } = await server.ssrLoadModule("/src/lib/store.ts");
 const { Chat } = await server.ssrLoadModule("/src/components/Chat.tsx");
 
 const first = useStore.getState();
-const open = async (path) => {
-  Object.assign(core, { sent: [], keys: [], answered: [], givenUp: [], giveUp: async () => [], answer: async () => null, path });
+const open = async (path, more) => {
+  Object.assign(core, { sent: [], keys: [], answered: [], givenUp: [], giveUp: async () => [], answer: async () => null, path, history: [], usage: [], ...more });
   useStore.setState(first, true);
   await actions.init();
   await actions.loadHistory("chat");
@@ -466,6 +467,22 @@ test("the desktop's Cloud chat: a message that turns out to have arrived is not 
   answer(null);
   await asking;
   assert.deepEqual([view().outgoing, users(), useStore.getState().drafts.chat ?? ""], [null, ["Look at this"], ""]);
+});
+
+test("the desktop's Cloud chat: what a chat used is the core's own count, also after a message was given up and its history is read again", async () => {
+  const row = (sessionId, cost) => ({ sessionId, workspaceId: "ws", repoId: "repo", agent: "claude", model: "m", ts: 1, inputTokens: 100, cachedTokens: 0, outputTokens: 10, costUsd: null, cost, estimated: cost !== null });
+  await openStuck();
+  await actions.giveUp("chat");
+  assert.deepEqual(useStore.getState().usage, [], "a given-up message used nothing");
+  await actions.send("chat", "Look at this", ["/data/c.png"]);
+  const turn = [theirs(1, "Look at this"), cloud(2, { type: "usage", usage: row("chat", 0.5) }), cloud(3, { type: "turnEnd", stopReason: "end_turn", ts: 2 })];
+  await events(...turn);
+  assert.deepEqual([view().outgoing, useStore.getState().usage.map((u) => u.cost)], [null, [0.5]]);
+  // The app starts again. The core estimates the price when it is asked, so its rows know more than the history does.
+  const usage = [row("elsewhere", 2), row("chat", 0.5)];
+  const history = turn.map(({ seq, event }) => ({ ...event, cloudSeq: seq, ...(event.usage ? { usage: row("chat", null) } : {}) }));
+  await open("phantom://task", { usage, history });
+  assert.deepEqual([users(), useStore.getState().usage], [["Look at this"], usage]);
 });
 
 test("a task that was stopped once says so once, with its time", async () => {

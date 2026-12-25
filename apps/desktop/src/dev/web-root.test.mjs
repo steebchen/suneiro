@@ -742,6 +742,39 @@ test("the tokens of a chat count once when a page of its history comes twice, or
     assert.equal(tokens(), 3 * ANSWER);
   }));
 
+test("a message without a clear answer: after a reload it is there with the chat's tokens, and sent again it adds its own once", () =>
+  run({}, async (r) => {
+    await asked("What needs me?");
+    await asked("And now?");
+    // The service has none of it, and can't say so either.
+    const { fetch } = r;
+    let down = false;
+    r.fetch = (url, init = {}) => (down && /\/v1\/(root\/messages|operations\/)/.test(String(url)) ? Promise.reject(new TypeError("Failed to fetch")) : fetch(url, init));
+    await app.close();
+    await app.open(r.p.endpoint, r.fetch);
+    await openRoot();
+    down = true;
+    await say("Anything else?");
+    const problem = () => $("main [data-send-problem]");
+    const unclear = async () => {
+      await until("told", () => problem());
+      assert.match(text(problem()), /^Not confirmed\. /);
+      assert.ok(button("Try again", problem()) && button("Edit", problem()), "both, on the web");
+      assert.deepEqual([tokens(), used()], [2 * ANSWER, "This chat: 4.6k tokens"]);
+    };
+    await unclear();
+    // As a browser on a reload: what isn't sent is kept.
+    await act(async () => void win.dispatchEvent(new win.Event("pagehide")));
+    await reload(r);
+    await unclear();
+    down = false;
+    await click(button("Try again", problem()));
+    await until("answered", () => items("turnEnd").length === 3);
+    assert.deepEqual([sent(r), tokens(), s().views.root.outgoing], [["What needs me?", "And now?", "Anything else?"], 3 * ANSWER, null]);
+    await reload(r);
+    assert.equal(tokens(), 3 * ANSWER);
+  }));
+
 test("a second tab has the same tokens as the first, for what was there and for what comes", () =>
   run({}, async (r) => {
     await asked("What needs me?");
