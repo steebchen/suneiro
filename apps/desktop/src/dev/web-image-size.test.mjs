@@ -86,6 +86,44 @@ const pick = async (...files) => {
     win.HTMLInputElement.prototype.click = open;
   }
 };
+/**
+ * What a drag over the page carries: files from the desktop, or text, or the types a browser lists for a link (`types`).
+ * A browser starts with "copy" for `effectAllowed: "all"`.
+ */
+const dragEvent = (name, { files = [], text, types } = {}) => {
+  const event = new win.Event(name, { bubbles: true, cancelable: true });
+  const listed = types ?? [...(files.length ? ["Files"] : []), ...(text ? ["text/plain"] : [])];
+  event.dataTransfer = { files, types: listed, getData: (type) => (listed.includes(type) ? (text ?? "") : ""), dropEffect: "copy", effectAllowed: "all" };
+  return event;
+};
+const LINK = "https://example.com/page";
+/** Dragged from another window or tab, with the types each browser lists for it. Safari and Firefox open a link let go on the page in place of the app; Firefox also a text that is an address. */
+const FOREIGN = [
+  ["a link from Safari", { types: ["text/uri-list", "text/plain"], text: LINK }],
+  ["a link from Firefox", { types: ["text/x-moz-url", "text/plain"], text: LINK }],
+  ["an address as plain text", { types: ["text/plain"], text: LINK }],
+  ["plain text", { types: ["text/plain"], text: "Hi" }],
+  ["HTML", { types: ["text/html", "text/plain"], text: "<b>Hi</b>" }],
+];
+/** The pointer the last drag showed: "none" says that nothing can be dropped there. */
+let pointer = null;
+/** Drags this over `target` and lets go. Whether the page stopped the browser: a file it doesn't stop, the browser opens in place of the app. */
+const dropOn = async (target, data) => {
+  const [over, dropped] = [dragEvent("dragover", data), dragEvent("drop", data)];
+  await act(async () => {
+    target.dispatchEvent(over);
+    target.dispatchEvent(dropped);
+  });
+  pointer = over.dataTransfer.dropEffect;
+  return { over: over.defaultPrevented, drop: dropped.defaultPrevented };
+};
+/** These files dropped on the text box. */
+const drop = async (...files) => {
+  calls.length = 0;
+  assert.deepEqual(await dropOn(composer(), { files }), { over: true, drop: true }, "the browser doesn't open them in place of the app");
+  assert.notEqual(pointer, "none", "the text box takes them");
+  await looked(files);
+};
 /** What the cloud got since: every request that writes. */
 const writes = (p) => p.requests.filter((r) => r.method === "POST" && r.path.startsWith("/v1/tasks")).map((r) => r.path.replace(/^\/v1\/tasks(\/[^/]+)?/, (_, id) => (id ? "" : "/tasks")).slice(1));
 const last = (p) => [...p.tasks.values()].at(-1);
@@ -121,12 +159,12 @@ const UNFIT = [
   ["2 MB", [file(2_000_000)], 0, TOO_LARGE],
   ["two of 0.6 MB", [file(600_000), file(600_000)], 1, TOO_LARGE],
   ["a ninth image", Array.from({ length: 9 }, () => file(1000)), 8, TOO_MANY],
-  ["a JPEG that says it is a PNG", [file(1000, { head: HEADS["image/jpeg"] })], 0, NO_IMAGE],
+
   ["text in a .png", [file(1000, { head: [...Buffer.from("Hello")] })], 0, NO_IMAGE],
   ["an empty .png", [file(0)], 0, NO_IMAGE],
 ];
 for (const started of [false, true])
-  for (const [how, attach] of [["pasted", paste], ["picked", pick]])
+  for (const [how, attach] of [["pasted", paste], ["picked", pick], ["dropped", drop]])
     for (const [what, files, fit, sentence] of UNFIT)
       test(`${what}, ${how} in a ${started ? "started" : "new"} task: not attached, said at once, and nothing is sent`, () =>
         run({}, async (p) => {
@@ -152,6 +190,186 @@ test("a file that is no image by its type, chosen in the file dialog all the sam
     await pick(new File([bytes(2_000_000, [1])], "notes.txt", { type: "text/plain" }), file(1000));
     assert.equal(toast(), NO_IMAGE);
     assert.equal(attached().length, 1, "the image beside it is attached");
+  }));
+
+// Pictures saved from a website often end in .png and are a JPEG or WebP: what they are is in their first bytes.
+for (const started of [false, true])
+  for (const [how, attach] of [["pasted", paste], ["picked", pick], ["dropped", drop]])
+  test(`a JPEG and a WebP named .png, ${how} in a ${started ? "started" : "new"} task: attached as what they are, and the cloud takes them`, () =>
+    run({}, async (p) => {
+      await chatIn(p, started);
+      await attach(file(1000, { head: HEADS["image/jpeg"] }), file(1000, { head: HEADS["image/webp"] }));
+      assert.deepEqual([toast(), attached().length], [null, 2]);
+      await enter();
+      await sent(p);
+      assert.equal(problem(), null);
+      assert.deepEqual(last(p).attachments.map((a) => a.mimeType), ["image/jpeg", "image/webp"]);
+    }));
+
+test("a PNG without a type, as a drop can bring it: attached as a PNG", () =>
+  run({}, async (p) => {
+  await chatIn(p, false);
+  await drop(file(1000, { type: "", name: "screen" }));
+  assert.deepEqual([toast(), attached().length], [null, 1]);
+  await enter();
+  await sent(p);
+  assert.deepEqual(last(p).attachments.map((a) => a.mimeType), ["image/png"]);
+  }));
+
+// ---- Dropped ----
+
+test("several files dropped at once, the last no image: the images are attached, the other one is named, the text stays", () =>
+  run({}, async (p) => {
+  await chatIn(p, false);
+  await type("Look");
+  await drop(file(1000), file(1000, { type: "image/gif" }), new File(["Hello"], "notes.txt", { type: "text/plain" }));
+  assert.equal(toast(), NO_IMAGE);
+  assert.equal(attached().length, 2);
+  assert.equal(thumbs().length, 2);
+  assert.equal(composer().value, "Look");
+  assert.deepEqual(writes(p), []);
+  }));
+
+test("text, an address, a link or HTML dropped in the text box: the browser puts it in, as before, and nothing is attached", () =>
+  run({}, async (p) => {
+  await chatIn(p, false);
+  calls.length = 0;
+  assert.deepEqual(await dropOn(composer(), { text: "Hello" }), { over: false, drop: false });
+  for (const [kind, data] of FOREIGN) {
+    assert.deepEqual(await dropOn(composer(), data), { over: false, drop: false }, `${kind}: left to the browser, which puts it in`);
+    assert.equal(pointer, "copy", `${kind}: the browser's own pointer`);
+  }
+  await settle(10);
+  assert.deepEqual([calls.length, attached().length, toast()], [0, 0, null]);
+  }));
+
+test("a file dropped anywhere beside the text box, or while no chat is open: the browser never opens it; nothing attached, nothing said, the images and text stay", () =>
+  run({}, async (p) => {
+  const stopped = { over: true, drop: true };
+  const beside = async (where, target) => {
+    assert.deepEqual(await dropOn(target, { files: [file(1000)] }), stopped, `${where}: the browser doesn't open it in place of the app`);
+    assert.equal(pointer, "none", `${where}: the pointer says that nothing can be dropped there`);
+    for (const [kind, data] of FOREIGN) {
+      assert.deepEqual(await dropOn(target, data), stopped, `${where}: ${kind} isn't left to the browser either`);
+      assert.equal(pointer, "none", `${where}: ${kind}, the pointer says that nothing can be dropped there`);
+    }
+  };
+  assert.equal(composer(), null, "no chat is open");
+  await beside("no chat open", doc.body);
+  await chatIn(p, false);
+  await paste(file(1000));
+  await type("Hello");
+  const ws = s().selectedWorkspace;
+  calls.length = 0;
+  await beside("beside the text box", $("main"));
+  await beside("on the sidebar", $("aside"));
+  await act(async () => actions.openHome());
+  await until("Home", () => s().page === "home" && !composer());
+  await beside("on Home", $("main"));
+  await act(async () => actions.openAccount());
+  await until("Account", () => s().page === "account");
+  await beside("on Account", $("main"));
+  await act(async () => actions.selectWorkspace(ws));
+  await until("the chat again", () => composer());
+  await settle(10);
+  assert.deepEqual([calls.length, attached().length, toast(), composer().value], [0, 1, null, "Hello"]);
+  assert.deepEqual(writes(p), []);
+  }));
+
+test("a link, text or HTML from another window on the chat box's buttons, on an attached picture or on a word of the page: the browser never opens it; nothing attached, the images and text stay", () =>
+  run({}, async (p) => {
+  await chatIn(p, false);
+  await paste(file(1000));
+  await type("Hello");
+  calls.length = 0;
+  const buttons = [...composer().parentElement.querySelectorAll("button")];
+  assert.ok(buttons.length >= 2, "the box's buttons");
+  const word = [...$("main").querySelectorAll("*")].flatMap((el) => [...el.childNodes]).find((n) => n.nodeType === 3 && n.textContent.trim() && !n.parentElement.closest("textarea"));
+  assert.ok(word, "a word of the page");
+  const places = [
+    ["on an attached picture", thumbs()[0]],
+    ["on a word of the page (a text node)", word],
+    ...buttons.map((b) => [`on the box's button "${b.title || text(b)}"`, b]),
+  ];
+  for (const [kind, data] of FOREIGN)
+    for (const [place, target] of places) {
+      assert.deepEqual(await dropOn(target, data), { over: true, drop: true }, `${kind} ${place}: the browser doesn't open it in place of the app`);
+      assert.equal(pointer, "none", `${kind} ${place}: the pointer says that nothing can be dropped there`);
+    }
+  await settle(10);
+  assert.deepEqual([calls.length, attached().length, toast(), composer().value], [0, 1, null, "Hello"]);
+  assert.deepEqual(writes(p), []);
+  }));
+
+test("fields outside the chat box: one that takes text gets a dropped link or text from the browser; a read-only or disabled one, a checkbox or a button input takes none, so the page stops it; a file is stopped on all of them", () =>
+  run({}, async () => {
+  const fields = doc.createElement("div");
+  fields.innerHTML = [
+    '<input data-k="a text field">', '<input type="search" data-k="a search field">', '<input type="url" data-k="an address field">', '<textarea data-k="a text area"></textarea>',
+    '<div contenteditable="true" data-k="an editable block"><p><b>bold</b> words</p></div>',
+    '<input readonly data-k="a read-only field">', '<input disabled data-k="a disabled field">', '<textarea readonly data-k="a read-only text area"></textarea>', '<textarea disabled data-k="a disabled text area"></textarea>',
+    '<input type="checkbox" data-k="a checkbox">', '<input type="button" value="Go" data-k="a button input">', '<div contenteditable="false" data-k="a block that is not editable">words</div>',
+  ].join("");
+  doc.body.appendChild(fields);
+  try {
+    const at = (k) => fields.querySelector(`[data-k="${k}"]`);
+    const bold = at("an editable block").querySelector("b");
+    const takes = [...["a text field", "a search field", "an address field", "a text area"].map((k) => [k, at(k)]), ["a child inside an editable block", bold], ["a word in an editable block (a text node)", bold.firstChild]];
+    const refuses = ["a read-only field", "a disabled field", "a read-only text area", "a disabled text area", "a checkbox", "a button input", "a block that is not editable"].map((k) => [k, at(k)]);
+    for (const [kind, data] of FOREIGN) {
+      for (const [place, target] of takes) {
+        assert.deepEqual(await dropOn(target, data), { over: false, drop: false }, `${kind} on ${place}: left to the browser, which puts it in`);
+        assert.equal(pointer, "copy", `${kind} on ${place}: the browser's own pointer`);
+      }
+      for (const [place, target] of refuses) {
+        assert.deepEqual(await dropOn(target, data), { over: true, drop: true }, `${kind} on ${place}: the browser doesn't open it in place of the app`);
+        assert.equal(pointer, "none", `${kind} on ${place}: nothing can be dropped there`);
+      }
+    }
+    for (const [place, target] of [...takes, ...refuses]) {
+      assert.deepEqual(await dropOn(target, { files: [file(1000)] }), { over: true, drop: true }, `a file on ${place}: stopped as before`);
+      assert.equal(pointer, "none", `a file on ${place}: nothing can be dropped there`);
+    }
+  } finally {
+    fields.remove();
+  }
+  }));
+
+test("drags inside the app: words from the chat go into the text box as before; a place that takes a drag itself keeps its own pointer", () =>
+  run({}, async (p) => {
+  await chatIn(p, false);
+  // Words selected in the chat and dragged into the text box: the browser lists them as text and HTML.
+  const words = { types: ["text/plain", "text/html"], text: "Hello" };
+  assert.deepEqual(await dropOn(composer(), words), { over: false, drop: false });
+  assert.equal(pointer, "copy");
+  // The app has no such place today (no `draggable`, `onDragStart` or `setData`; reordering uses the pointer); one that comes keeps working.
+  const place = doc.createElement("div");
+  place.addEventListener("dragover", (e) => {
+    e.preventDefault();
+    e.dataTransfer.dropEffect = "move";
+  });
+  place.addEventListener("drop", (e) => e.preventDefault());
+  doc.body.appendChild(place);
+  try {
+    for (const [kind, data] of [["words", words], ["a link", FOREIGN[0][1]], ["a file", { files: [file(1000)] }]]) {
+      assert.deepEqual(await dropOn(place, data), { over: true, drop: true }, `${kind}: taken by the place`);
+      assert.equal(pointer, "move", `${kind}: the place's own pointer`);
+    }
+  } finally {
+    place.remove();
+  }
+  }));
+
+test("files dropped on a chat that takes no images: said once, nothing attached, the browser stopped", () =>
+  run({ agents: [{ family: "claude", available: true, models: ["claude-cheap"], images: false }] }, async (p) => {
+  await app.newChat();
+  await until("no images", () => view()?.capabilities?.images === false && composer());
+  calls.length = 0;
+  assert.deepEqual(await dropOn(composer(), { files: [file(1000), file(1000)] }), { over: true, drop: true });
+  await settle(10);
+  assert.equal(toast(), "Images are not supported by this cloud task.");
+  assert.deepEqual([calls.length, attached().length], [0, 0]);
+  assert.deepEqual(writes(p), []);
   }));
 
 for (const started of [false, true])
