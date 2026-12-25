@@ -60,11 +60,12 @@ const STARTUP_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
 const WRITE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 const MAX_FRAME_BYTES: usize = 16 * 1024 * 1024;
 
-/// Ends the process group that `pid` leads.
+/// Ends the process group that `pid` leads. Without the `--`, procps on Linux takes `-123` for an option and ends group 1,
+/// which means every process it can reach.
 #[cfg(unix)]
 fn kill_group(pid: u32) -> std::process::Command {
     let mut kill = crate::env::std_command("kill");
-    kill.args(["-KILL", &format!("-{pid}")]);
+    kill.args(["-KILL", "--", &format!("-{pid}")]);
     kill
 }
 
@@ -567,7 +568,6 @@ mod group_tests {
 
     #[test]
     fn the_group_is_never_an_option() {
-        // Without the `--`, procps on Linux reads `-12345` as an option and ends group 1: every process it can reach.
         for pid in [12345, 7] {
             assert_eq!(args(pid), ["-KILL", "--", &format!("-{pid}")]);
         }
