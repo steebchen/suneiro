@@ -189,6 +189,42 @@ test("a change whose answer is lost, but that the service has, is no failure", (
     assert.equal(writes(r, "PATCH").length, 1);
   }));
 
+for (const made of [true, false])
+  test(`a change without any answer, and what holds can't be read (${made ? "the service made it" : "it never got there"}): nobody says that it wasn't changed`, () => {
+    let go;
+    let down = false;
+    const before = (r) => {
+      const { fetch } = r;
+      r.fetch = async (url, init) => {
+        const method = init?.method ?? "GET";
+        if (method === "PATCH") {
+          await new Promise((done) => (go = done));
+          down = true;
+          r.lose("PATCH", made ? "answer" : "request");
+        } else if (down && method === "GET" && new URL(String(url)).pathname === "/v1/root") throw new TypeError("Failed to fetch");
+        return fetch(url, init);
+      };
+    };
+    return run({ before }, async (r) => {
+      await pick(AIR.name);
+      await say("Is it you?");
+      await until("asked", () => go);
+      await act(async () => go());
+      await until("told", () => s().toast && $("main [data-send-problem]"));
+      assert.equal(s().toast.text, "Suneiro Cloud didn't confirm the change. Check which model Root has, then try again.");
+      const problem = text($("main [data-send-problem]"));
+      assert.match(problem, /^Not sent\. Suneiro Cloud didn't confirm the new model\. Check which one Root has, then send it again\./);
+      assert.doesNotMatch(main() + s().toast.text, /wasn't changed/);
+      assert.equal(r.cloud.model, made ? AIR.id : FLASH.id);
+      assert.deepEqual([sent(r), writes(r, "PATCH").length], [[], 1], "the message waits for the user, and nothing is asked twice");
+      // Once the service answers again, the app shows what holds, and the message goes out when the user says so.
+      down = false;
+      await click(button("Try again", $("main")));
+      await until("sent, and the model is the service's", () => sent(r).length === 1 && chosen() === (made ? AIR.name : FLASH.name));
+      assert.deepEqual(sent(r), ["Is it you?"]);
+    });
+  });
+
 test("changed on another device: this tab shows it", () =>
   run({}, async (r) => {
     await r.other("PATCH", "", { model: AIR.id });
