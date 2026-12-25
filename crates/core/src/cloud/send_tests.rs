@@ -21,6 +21,8 @@ struct Script {
     /// Whether the cloud can say what it did with a key.
     lookup: bool,
     taken: HashMap<String, Value>,
+    /// The tasks that the account's list has.
+    list: Vec<Value>,
     /// Whether the account still has the task's repository.
     repository: bool,
     /// Runs while a message with this key waits for its answer.
@@ -66,6 +68,7 @@ async fn fake_cloud() -> (Server, Shared) {
         post: Post::Take,
         lookup: true,
         taken: HashMap::new(),
+        list: vec![],
         repository: true,
         meanwhile: None,
     }));
@@ -86,7 +89,7 @@ async fn fake_cloud() -> (Server, Shared) {
             return Reply::ok(caps);
         }
         if r.path == "/v1/tasks?limit=100" {
-            return Reply::ok(json!({"tasks":[]}));
+            return Reply::ok(json!({"tasks":s.list}));
         }
         if let Some(key) = r.path.strip_prefix("/v1/operations/") {
             if !s.lookup {
@@ -667,6 +670,37 @@ struct Stuck {
     images: Vec<String>,
     key: String,
 }
+/// A task of a repository that this Mac doesn't have.
+fn elsewhere() -> Value {
+    let mut task = fixture_task(&uuid::Uuid::new_v4().to_string(), "idle", 0);
+    task["source"]["repositoryId"] = json!("another");
+    task
+}
+/// This Mac has the repository, so its tasks get a chat.
+fn clone_repository(s: &Stuck) {
+    let path = s.dir.path().join("clone");
+    for args in [
+        vec!["init", "-q", path.to_str().unwrap()],
+        vec![
+            "-C",
+            path.to_str().unwrap(),
+            "remote",
+            "add",
+            "origin",
+            "https://github.com/org/repo.git",
+        ],
+    ] {
+        let git = crate::env::std_command("git").args(args).status().unwrap();
+        assert!(git.success());
+    }
+    let repo = crate::Repo {
+        id: "clone".into(),
+        name: "Clone".into(),
+        path: path.to_str().unwrap().into(),
+        default_branch: "main".into(),
+    };
+    s.store.add_repo(&repo).unwrap();
+}
 /// A new task whose first message, with these images, got lost.
 async fn lost_with_images(names: &[&str]) -> Result<Stuck> {
     let (server, script) = fake_cloud().await;
@@ -721,6 +755,29 @@ impl Stuck {
     async fn turn_ends(&self) {
         self.script.lock().status(json!({"status":"idle"}));
         self.cloud.connect("session").await.unwrap();
+    }
+    /// An import of the account's tasks, and how often it asked the cloud for the message.
+    async fn import(&self) -> usize {
+        self.server.requests.lock().clear();
+        self.cloud.import_tasks().await.unwrap();
+        let path = format!("/v1/operations/{}", self.key);
+        let requests = self.server.requests.lock();
+        requests.iter().filter(|r| r.path == path).count()
+    }
+    /// The chats of the cloud's task.
+    fn chats(&self) -> Vec<String> {
+        let task = self.script.lock().id.clone();
+        let links = self.store.cloud_links().unwrap().into_iter();
+        links
+            .filter(|l| l.task_id.as_ref() == Some(&task))
+            .map(|l| l.workspace_id)
+            .collect()
+    }
+    /// The message arrives. Its task is in the account's list, with others of a repository that this Mac doesn't have.
+    fn arrives_late(&self) {
+        let mut s = self.script.lock();
+        s.take(&self.key, &json!({"prompt":"look"}));
+        s.list = vec![s.task.clone(), elsewhere(), elsewhere()];
     }
     /// How often the chat shows this message.
     fn shown(&self, text: &str) -> usize {
@@ -975,6 +1032,85 @@ async fn after_giving_up_the_user_can_choose_another_agent() -> Result<()> {
     s.script.lock().take(&s.key, &json!({"prompt":"look"}));
     s.cloud.connect("session").await?;
     assert_eq!(s.store.cloud_link("workspace")?.task_id, None);
+    s.cloud.detach();
+    Ok(())
+}
+
+/// A first message that was given up, on a Mac that has the repository.
+async fn given_up() -> Result<Stuck> {
+    let s = lost_with_images(&["a.png"]).await?;
+    clone_repository(&s);
+    Harm::Deleted.to(&s.images[0]);
+    s.long_ago();
+    assert_eq!(s.give_up().await?, Some(vec![]));
+    Ok(s)
+}
+
+#[tokio::test]
+async fn an_import_asks_once_for_a_message_given_up() -> Result<()> {
+    let s = given_up().await?;
+    s.script.lock().list = vec![elsewhere(), elsewhere(), elsewhere()];
+    assert_eq!(s.import().await, 1, "three tasks");
+    s.script.lock().list = vec![];
+    assert_eq!(s.import().await, 1, "no task");
+    s.arrives_late();
+    assert_eq!(s.import().await, 1, "it arrived");
+    assert_eq!((s.shown("look"), s.state()), (1, "accepted".into()));
+    assert_eq!(s.chats().len(), 1);
+    assert_eq!(s.import().await, 0, "it is there");
+    s.cloud.detach();
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_import_does_not_ask_for_an_archived_chat() -> Result<()> {
+    let s = given_up().await?;
+    s.cloud.archive("workspace").await?;
+    s.script.lock().list = vec![elsewhere()];
+    assert_eq!(s.import().await, 0);
+    // Back in the list, the chat may still get its task.
+    s.arrives_late();
+    s.cloud.restore("workspace").await?;
+    assert_eq!((s.shown("look"), s.state()), (1, "accepted".into()));
+    s.cloud.detach();
+    Ok(())
+}
+
+#[tokio::test]
+async fn nobody_asks_again_once_the_late_task_has_a_chat_of_its_own() -> Result<()> {
+    let s = given_up().await?;
+    s.cloud.archive("workspace").await?;
+    s.arrives_late();
+    s.import().await;
+    let own = s.chats();
+    assert_eq!(own.len(), 1);
+    assert_ne!(own[0], "workspace");
+    // The first chat learns it here.
+    s.cloud.restore("workspace").await?;
+    assert_eq!(s.import().await, 0);
+    assert_eq!(s.chats(), own);
+    // The message is still given up here: never sent again, and nothing waits for it.
+    assert_eq!((s.shown("look"), s.state()), (0, "given_up".into()));
+    assert_eq!(s.give_up().await?, Some(vec![]));
+    assert_eq!(send(&s.cloud, "look", &[], &s.key).await, Outcome::Refused);
+    assert!(!s.cloud.unconfirmed("workspace")?);
+    s.cloud.detach();
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_import_goes_on_when_the_cloud_can_not_say_what_came_of_a_message() -> Result<()> {
+    let s = given_up().await?;
+    s.arrives_late();
+    s.script.lock().lookup = false;
+    assert_eq!(s.import().await, 1);
+    let own = s.chats();
+    assert_eq!(own.len(), 1, "the tasks are there");
+    // Then the late one has a chat of its own, and stays there.
+    s.script.lock().lookup = true;
+    assert_eq!(s.import().await, 1, "once it can say so");
+    assert_eq!(s.import().await, 0);
+    assert_eq!(s.chats(), own);
     s.cloud.detach();
     Ok(())
 }
