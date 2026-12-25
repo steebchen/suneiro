@@ -383,6 +383,145 @@ test("events this app doesn't know break neither the chat nor the count", () =>
     assert.equal(items("user").length, 2);
   }));
 
+// ---- What tasks told Root ----
+
+const rows = () => [...doc.querySelectorAll("main [data-root-note]")];
+/** Root with one task, "Add a dark theme". `tell` is a note of it as the service writes it. */
+const withTask = (options, body) =>
+  run(options, async (r) => {
+    await until("the repository", () => s().repos.some((x) => !x.unavailable));
+    const id = await app.newChat("Add a dark theme");
+    await act(async () => actions.openRoot());
+    const tell = async (kind, words = "") => {
+      const taskId = [...r.p.tasks.keys()].at(-1);
+      const before = r.events.filter((e) => e.type === "note").length;
+      await act(() => r.notes([{ taskId, kind, text: words }]));
+      if (options.noteRows !== false) await until("the row", () => r.events.filter((e) => e.type === "note").length === before + 1 && items("rootNote").length === before + 1);
+    };
+    await body(r, tell, id);
+  });
+const limit = (r) => (r.cloud.refuse.message = { status: 429, code: "root_limit_reached", details: { scope: "account" } });
+const link = (row) => row.querySelector("button[title^='Open this chat']");
+/** A text of `n` lines is cut after three. There is no layout here. */
+const lines = (el) => 20 * el.textContent.split("\n").length;
+Object.defineProperty(win.HTMLElement.prototype, "scrollHeight", { configurable: true, get() { return this.matches("[data-note-text]") ? lines(this) : 0; } });
+Object.defineProperty(win.HTMLElement.prototype, "clientHeight", { configurable: true, get() { return this.matches("[data-note-text]") ? (/line-clamp-3/.test(this.className) ? Math.min(60, lines(this)) : lines(this)) : 0; } });
+
+test("each note says which task it is and what happened, and opens the task", () =>
+  withTask({}, async (r, tell, id) => {
+    limit(r);
+    await tell("finished", "The theme is there.");
+    await tell("failed", "The build is broken.");
+    await tell("waiting", "It wants to run a command");
+    await tell("question", "Blue or green?");
+    assert.deepEqual(rows().map((row) => text(row.querySelector("p"))), [
+      "octo/hello · Add a dark theme finished",
+      "octo/hello · Add a dark theme failed",
+      "octo/hello · Add a dark theme is waiting for you",
+      "octo/hello · Add a dark theme asks:",
+    ]);
+    assert.deepEqual(rows().map((row) => text(row.querySelector("[data-note-text]"))), ["The theme is there.", "The build is broken.", null, "Blue or green?"]);
+    assert.ok(rows().every((row) => text(link(row)) === "octo/hello · Add a dark theme"));
+    await click(link(rows()[0]), "the task's link");
+    await until("the task", () => s().page === "workspace" && s().selectedWorkspace === id);
+  }));
+
+test("a note without a turn is just the row: nothing works, nothing is unread", () =>
+  withTask({}, async (r, tell) => {
+    limit(r);
+    await tell("finished", "Done.");
+    const quiet = () => {
+      assert.equal(s().views.root.state, "idle");
+      assert.equal(s().views.root.unread, false);
+      assert.doesNotMatch(text(doc.body), /Working…|Waiting for|Sending…/);
+    };
+    quiet();
+    assert.equal(text($("main [data-cloud-status]")), "");
+    assert.doesNotMatch(main(), /One chat above all your projects/, "the chat isn't empty");
+    // Also for somebody who is elsewhere. Root's answer to a note is news, as before.
+    await act(async () => actions.openHome());
+    await tell("failed", "Broken.");
+    await settle(30);
+    quiet();
+    r.cloud.refuse = {};
+    await tell("finished", "Done again.");
+    await until("unread", () => s().views.root.unread);
+  }));
+
+test("what a task writes is text, never Markdown or HTML", () =>
+  withTask({}, async (r, tell) => {
+    limit(r);
+    const words = "**Done**, see [this](https://evil.test)\n<img src=x onerror=alert(1)>\n# Big";
+    await tell("finished", words);
+    const body = rows()[0].querySelector("[data-note-text]");
+    assert.equal(body.textContent, words);
+    assert.equal(body.children.length, 0);
+    r.cloud.emit("note", { noteId: "html", chatId: "t", project: "<i>p</i>", title: "**t**", kind: "failed", text: "" });
+    await until("the other one", () => rows().length === 2);
+    assert.equal(text(rows()[1].querySelector("p")), "<i>p</i> · **t** failed");
+    assert.ok(!rows()[1].querySelector("i, strong, [data-note-text]"));
+  }));
+
+test("a long text shows three lines, and the rest when the user asks", () =>
+  withTask({}, async (r, tell) => {
+    limit(r);
+    await tell("finished", "1\n2\n3");
+    await tell("finished", "1\n2\n3\n4\n5\n\n\n");
+    const [short, long] = rows();
+    assert.ok(!button("Show more", short), "nothing more to show");
+    const body = () => long.querySelector("[data-note-text]");
+    assert.match(body().className, /line-clamp-3/);
+    assert.equal(button("Show more", long).getAttribute("aria-expanded"), "false");
+    await click(button("Show more", long));
+    assert.doesNotMatch(body().className, /line-clamp/);
+    assert.equal(body().textContent, "1\n2\n3\n4\n5");
+    assert.equal(button("Show less", long).getAttribute("aria-expanded"), "true");
+    await click(button("Show less", long));
+    assert.match(body().className, /line-clamp-3/);
+    assert.ok(button("Show more", long));
+  }));
+
+test("a deleted chat's note has no name, no words and no link", () =>
+  withTask({}, async (r, tell, id) => {
+    limit(r);
+    await tell("question", "Which bank key?");
+    await act(() => app.api.deleteCloudChat(id));
+    await reload(r);
+    await until("the row", () => rows().length === 1);
+    assert.equal(text(rows()[0]), "A chat that was deleted");
+    assert.ok(!rows()[0].querySelector("button"));
+    assert.doesNotMatch(main(), /Removed|dark theme|bank key/);
+  }));
+
+test("a note that Root answers shows once, and an older cloud's as before", () =>
+  withTask({}, async (r, tell) => {
+    await tell("finished", "The theme is there.");
+    await until("answered", () => /Hello\./.test(main()));
+    const once = () => assert.equal(main().split("The theme is there.").length, 2);
+    once();
+    assert.equal(rows().length, 1);
+    assert.doesNotMatch(main(), /Notes from chats|chatId/);
+    // Find in chat counts what is there to see.
+    await act(async () => void win.dispatchEvent(new win.KeyboardEvent("keydown", { key: "f", metaKey: true })));
+    const find = $("[placeholder='Find in chat']");
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(win.HTMLInputElement.prototype, "value").set.call(find, "the theme is");
+      find.dispatchEvent(new win.Event("input", { bubbles: true }));
+    });
+    assert.match(text(find.parentElement), /1\/1/);
+    await reload(r);
+    await until("the row", () => rows().length === 1);
+    once();
+  }));
+
+test("an older cloud without the rows: the notes stand in the automatic message, as before", () =>
+  withTask({ noteRows: false }, async (r, tell) => {
+    await tell("finished", "The **theme** is there.");
+    await until("answered", () => /Hello\./.test(main()));
+    assert.equal(rows().length, 0);
+    assert.match(main(), /Add a dark theme\s?octo\/hello\s?finished\s?The theme is there\./);
+  }));
+
 // ---- Deleting the chat ----
 
 const options = () => button("Chat options: Root");
