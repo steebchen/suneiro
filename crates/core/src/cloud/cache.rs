@@ -371,10 +371,11 @@ impl Store {
         anyhow::ensure!(count == 1, "This cloud message can't be given up");
         Ok(())
     }
-    /// First messages given up in a chat that has no task yet: one that arrived after all is its task.
+    /// First messages given up in a chat that has no task yet: one that arrived after all is its task. Not in an archived
+    /// chat, and not those whose task has a chat of its own: the cloud's answer is stored with them.
     pub(super) fn cloud_given_up(&self, workspace_id: &str) -> Result<Vec<String>> {
         let conn = self.conn.lock();
-        let mut stmt = conn.prepare("SELECT c.id FROM cloud_commands c JOIN cloud_links l ON l.workspace_id=c.workspace_id WHERE c.workspace_id=?1 AND c.kind='create' AND c.state='given_up' AND l.task_id IS NULL ORDER BY c.created_at")?;
+        let mut stmt = conn.prepare("SELECT c.id FROM cloud_commands c JOIN cloud_links l ON l.workspace_id=c.workspace_id JOIN workspaces w ON w.id=c.workspace_id WHERE c.workspace_id=?1 AND c.kind='create' AND c.state='given_up' AND c.response IS NULL AND l.task_id IS NULL AND w.status!='archived' ORDER BY c.created_at")?;
         let ids = stmt
             .query_map([workspace_id], |r| r.get(0))?
             .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -382,7 +383,7 @@ impl Store {
     }
     /// A message that was given up has arrived. Its task becomes the chat's, unless another message is on its way there,
     /// the user has archived the chat or chosen another agent, or the task has a chat already. Then it is a task like
-    /// one from another device.
+    /// one from another device, and once it has a chat nobody asks for it again.
     pub(super) fn cloud_take_late(
         &self,
         workspace_id: &str,
@@ -406,6 +407,11 @@ impl Store {
             tx.execute(
                 "UPDATE cloud_commands SET state='accepted',response=?2 WHERE id=?1",
                 params![id, answer.to_string()],
+            )?;
+        } else {
+            tx.execute(
+                "UPDATE cloud_commands SET response=?2 WHERE id=?1 AND state='given_up' AND EXISTS(SELECT 1 FROM cloud_links WHERE task_id=?3)",
+                params![id, answer.to_string(), task],
             )?;
         }
         tx.commit()?;

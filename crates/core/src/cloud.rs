@@ -1379,6 +1379,12 @@ impl Cloud {
                 }
             }
         }
+        // Before the list, which gives a task without a chat one of its own.
+        for link in self.store.cloud_links()? {
+            if link.fingerprint == fingerprint && self.find_given_up(&link).await.is_err() {
+                log::warn!("Cloud could not say whether a given-up message arrived; importing tasks anyway");
+            }
+        }
         let mut cursor: Option<String> = None;
         loop {
             let path = cursor.as_ref().map_or_else(
@@ -1399,7 +1405,6 @@ impl Cloud {
                     .filter(|l| l.fingerprint == fingerprint)
                 {
                     self.reconcile_commands(link).await?;
-                    self.find_given_up(link).await?;
                 }
                 let existing = self
                     .store
