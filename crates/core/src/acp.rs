@@ -60,6 +60,15 @@ const STARTUP_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
 const WRITE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 const MAX_FRAME_BYTES: usize = 16 * 1024 * 1024;
 
+/// Ends the process group that `pid` leads. Without the `--`, procps on Linux takes `-123` for an option and ends group 1,
+/// which means every process it can reach.
+#[cfg(unix)]
+fn kill_group(pid: u32) -> std::process::Command {
+    let mut kill = crate::env::std_command("kill");
+    kill.args(["-KILL", "--", &format!("-{pid}")]);
+    kill
+}
+
 struct Transport {
     pending: Pending,
     alive: AtomicBool,
@@ -91,8 +100,7 @@ impl Transport {
         self.closed.send_replace(true);
         #[cfg(unix)]
         if let Some(pid) = self.pid {
-            let _ = crate::env::std_command("kill")
-                .args(["-KILL", &format!("-{pid}")])
+            let _ = kill_group(pid)
                 .stdout(Stdio::null())
                 .stderr(Stdio::null())
                 .status();
@@ -534,6 +542,102 @@ fn dispatch(msg: Value, pending: &Pending, tx: &mpsc::UnboundedSender<Incoming>)
     Ok(())
 }
 
+#[cfg(all(test, unix))]
+mod group_tests {
+    use super::kill_group;
+    use std::io::{BufRead, BufReader, Read};
+    use std::os::unix::process::CommandExt;
+    use std::process::{Child, Command, Stdio};
+    use std::time::Duration;
+
+    fn args(pid: u32) -> Vec<String> {
+        let kill = kill_group(pid);
+        assert_eq!(kill.get_program(), "kill");
+        kill.get_args()
+            .map(|a| a.to_str().unwrap().to_owned())
+            .collect()
+    }
+    /// Its own process group, so only a `kill` that goes too far ends it.
+    fn start(script: &str) -> Child {
+        let mut sh = Command::new("sh");
+        sh.args(["-c", script])
+            .stdout(Stdio::piped())
+            .process_group(0);
+        sh.spawn().unwrap()
+    }
+
+    #[test]
+    fn the_group_is_never_an_option() {
+        for pid in [12345, 7] {
+            assert_eq!(args(pid), ["-KILL", "--", &format!("-{pid}")]);
+        }
+    }
+
+    /// Kills for real. If it goes wrong it must reach nothing but its own processes, so on Linux it runs once more as the
+    /// first process of its own process space. Where that isn't possible, wrong arguments end the test before the kill.
+    #[test]
+    fn a_group_ends_and_another_process_stays() {
+        let own_space = std::process::id() == 1;
+        if !own_space {
+            let unshare = || {
+                let mut c = Command::new("unshare");
+                c.args(["--user", "--map-root-user", "--pid", "--fork"]);
+                c
+            };
+            let possible = cfg!(target_os = "linux")
+                && unshare()
+                    .arg("true")
+                    .output()
+                    .is_ok_and(|o| o.status.success());
+            if possible {
+                let test = std::thread::current().name().unwrap().to_owned();
+                let run = unshare()
+                    .arg(std::env::current_exe().unwrap())
+                    .args(["--exact", &test])
+                    .output()
+                    .unwrap();
+                let out = String::from_utf8_lossy(&run.stdout);
+                assert!(run.status.success() && out.contains("1 passed"), "{out}");
+                return;
+            }
+        }
+        let mut bystander = start("exec sleep 60");
+        if own_space {
+            // The first digit is what a wrong reading takes, and 1 is the one that ends everything.
+            loop {
+                let mut last = start("exit");
+                last.wait().unwrap();
+                if (last.id() + 1).to_string().starts_with('1') {
+                    break;
+                }
+            }
+        }
+        let mut group = start("sleep 60 & echo ready; wait");
+        let mut out = BufReader::new(group.stdout.take().unwrap());
+        out.read_line(&mut String::new()).unwrap();
+        if own_space {
+            assert!(group.id().to_string().starts_with('1'), "{}", group.id());
+        } else {
+            let safe = ["-KILL", "--", &format!("-{}", group.id())];
+            assert_eq!(args(group.id()), safe, "not run: it could end anything");
+        }
+        let killed = kill_group(group.id()).status().unwrap();
+        // The output ends with the last process of the group, not with the first.
+        let (done, ended) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = out.read_to_end(&mut vec![]);
+            let _ = done.send(());
+        });
+        let ended = ended.recv_timeout(Duration::from_secs(10));
+        std::thread::sleep(Duration::from_millis(200));
+        let stays = bystander.try_wait().unwrap().is_none();
+        let _ = (bystander.kill(), bystander.wait());
+        let _ = (group.kill(), group.wait());
+        assert!(stays, "another process was ended, too");
+        assert!(ended.is_ok(), "the group is still there");
+        assert!(killed.success());
+    }
+}
 #[cfg(test)]
 mod tests {
     use super::*;
