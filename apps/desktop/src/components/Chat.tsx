@@ -37,8 +37,8 @@ import { PlanGate } from "./WebBilling";
 import { isPlanLimitReached, isPlanRequired, planLimitReason, usePlanStore } from "../lib/plans";
 import { IS_WEB, platform } from "../lib/platform";
 import { AccountSwitch, ChatAccount } from "./ChatAccount";
-import { ROOT_ID, chatNotes, fromRoot, isAutomatic, rootStep } from "../lib/root";
-import { FromRootMessage, NoteCards, RootEmpty, RootRequestCard, RootStepRow } from "./RootChat";
+import { ROOT_ID, chatNotes, fromRoot, isAutomatic, noteWords, rootStep } from "../lib/root";
+import { FromRootMessage, NoteCards, NoteRow, RootEmpty, RootRequestCard, RootStepRow } from "./RootChat";
 import { RootFailure, RootModelGone, RootModelLine, RootModelPicker, rootModelText } from "./RootModel";
 
 export function Chat({ sessionId, workspaceId }: { sessionId: string; workspaceId: string }) {
@@ -51,6 +51,8 @@ export function Chat({ sessionId, workspaceId }: { sessionId: string; workspaceI
   const outgoing = useStore((s) => (s.views[sessionId] ? shownOutgoing(s.views[sessionId]) : null));
   const live = useStore(() => isLive(sessionId));
   const cloud = useStore(() => isCloudSession(sessionId));
+  // The cloud wrote a row for each note: the message that woke Root has nothing to add.
+  const noted = useMemo(() => sessionId === ROOT_ID && items.some((it) => it.kind === "rootNote"), [items, sessionId]);
   const asks = permissions.map((p) => <PermissionPrompt key={p.requestId} sessionId={sessionId} permission={p} />);
   const scrollRef = useRef<HTMLDivElement>(null);
   const stick = useRef(true);
@@ -113,8 +115,8 @@ export function Chat({ sessionId, workspaceId }: { sessionId: string; workspaceI
   const matches = useMemo(() => {
     const q = search?.trim().toLowerCase();
     if (!q) return [];
-    return items.flatMap((it, i) => (itemText(it).toLowerCase().includes(q) ? [i] : []));
-  }, [items, search]);
+    return items.flatMap((it, i) => ((noted && isNoteList(it) ? "" : itemText(it)).toLowerCase().includes(q) ? [i] : []));
+  }, [items, search, noted]);
   const current = matches.length ? matches[Math.min(matchIndex, matches.length - 1)] : null;
   useEffect(() => setMatchIndex(Math.max(0, matches.length - 1)), [search]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => {
@@ -188,7 +190,7 @@ export function Chat({ sessionId, workspaceId }: { sessionId: string; workspaceI
               className={clsx("absolute top-0 left-0 w-full px-5", row.index === current && "search-current")}
               style={{ transform: `translateY(${row.start}px)` }}
             >
-              <Row item={items[row.index]} sessionId={sessionId} />
+              <Row item={items[row.index]} sessionId={sessionId} noted={noted} />
             </div>
           ))}
         </div>
@@ -248,6 +250,9 @@ export function Chat({ sessionId, workspaceId }: { sessionId: string; workspaceI
 
 const EMPTY: Item[] = [];
 
+/** Root's automatic message with the notes of tasks. */
+const isNoteList = (it: Item) => it.kind === "user" && chatNotes(it.text) !== null;
+
 /** Searchable text of a transcript item. */
 function itemText(it: Item): string {
   switch (it.kind) {
@@ -262,6 +267,8 @@ function itemText(it: Item): string {
       return it.entries.map((e) => e.content).join("\n");
     case "rootModel":
       return rootModelText(it);
+    case "rootNote":
+      return Object.values(noteWords(it.note)).join(" ");
     default:
       return "";
   }
@@ -320,13 +327,13 @@ const UNANSWERED: Record<Asked, string> = {
   question: "The agent asked a question and got no answer.",
 };
 
-const Row = memo(function Row({ item: told, sessionId }: { item: Item; sessionId: string }) {
+const Row = memo(function Row({ item: told, sessionId, noted }: { item: Item; sessionId: string; noted: boolean }) {
   // Lost changes are read anew: their time gets a date once it isn't from today.
   const item = told.kind === "error" && told.unsaved ? { ...told, text: changesMissing(told.unsaved) } : told;
   switch (item.kind) {
     case "user": {
       const notes = sessionId === ROOT_ID ? chatNotes(item.text) : null;
-      if (notes) return <NoteCards notes={notes} />;
+      if (notes) return noted ? null : <NoteCards notes={notes} />;
       const root = fromRoot(item.text);
       if (root !== null) return <FromRootMessage text={root} />;
       return (
@@ -402,6 +409,8 @@ const Row = memo(function Row({ item: told, sessionId }: { item: Item; sessionId
       return <p className="py-2 text-xs text-muted">{UNANSWERED[item.asked]}</p>;
     case "rootModel":
       return <RootModelLine item={item} />;
+    case "rootNote":
+      return <NoteRow note={item.note} />;
     case "error":
       if (sessionId === ROOT_ID && item.failure) return <RootFailure text={item.text} />;
       return item.failure ? (

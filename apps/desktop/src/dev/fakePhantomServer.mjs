@@ -43,11 +43,14 @@
  * choice. It answers a message after a second, one that contains "slowly" after ten, and `Start a task in <project> to <what>` with a card.
  * `POST /__root?do=withdraw&model=<id>` (the model in use without `model`; `tell=1` says it in the chat at once), `do=fail&code=…&message=…` (the
  * next answer), `do=refuse&on=message|model|delete|answer&status=429&code=root_limit_reached&scope=account` (`do=allow` ends it),
- * `do=delete` (as on another device), `do=event&type=note`, `do=off`, `do=on`.
+ * `do=delete` (as on another device), `do=event&type=compacted`, `do=off`, `do=on`, and
+ * `do=note&kind=finished|failed|waiting|question&text=…` (of the newest task, or `task=<id>`). Root answers a note, unless its limit is
+ * reached (`do=refuse&code=root_limit_reached`), its model is gone or it is busy. FAKE_ROOT_NOTES=0 is a service from before the rows.
  */
 import { createServer } from "node:http";
 import { FAKE_REPO, PRIVATE_REPO, fakePhantom, plan } from "./fakePhantom.ts";
 import { fakeRoot, ROOT_MODELS } from "./fakeRoot.ts";
+import { FROM_CHATS } from "../lib/root.ts";
 
 const HOST = "127.0.0.1";
 const port = Number(process.env.PORT ?? 8787);
@@ -71,6 +74,7 @@ if (process.env.FAKE_PRIVATE_CONNECTED) phantom.repositories.push({ ...PRIVATE_R
 /** Root's model: a script that knows one command. */
 const answer = async (text, call) => {
   await new Promise((go) => setTimeout(go, /slowly/i.test(text) ? 10_000 : 1_000));
+  if (text.startsWith(FROM_CHATS)) return "One of your tasks has news. Open it to see more.";
   const [, project, prompt] = /^start a task in (\S+) to (.+)$/is.exec(text) ?? [];
   if (!prompt) return "Nothing needs you right now.";
   const { projects } = await call("list_projects", {});
@@ -80,8 +84,8 @@ const answer = async (text, call) => {
   return held.held ? "I'll start it once you allow it." : `That didn't work: ${held.error}`;
 };
 const offered = { 1: ROOT_MODELS.slice(0, 1), none: null }[process.env.FAKE_ROOT_MODELS];
-const root = process.env.FAKE_ROOT ? fakeRoot(phantom, answer, undefined, { atOnce: true, clock: Date.now, ...(offered === undefined ? {} : { models: offered }) }) : null;
-const controlRoot = ({ cloud }, q) => {
+const root = process.env.FAKE_ROOT ? fakeRoot(phantom, answer, undefined, { atOnce: true, clock: Date.now, noteRows: process.env.FAKE_ROOT_NOTES !== "0", ...(offered === undefined ? {} : { models: offered }) }) : null;
+const controlRoot = ({ cloud, notes }, q) => {
   switch (q.do) {
     case "withdraw":
       return cloud.withdraw(q.model ?? cloud.model, q.tell === "1");
@@ -94,7 +98,10 @@ const controlRoot = ({ cloud }, q) => {
     case "delete":
       return cloud.remove();
     case "event":
-      return void cloud.emit(q.type ?? "note", {});
+      return void cloud.emit(q.type ?? "compacted", {});
+    case "note":
+      // Its turn goes on after this answer.
+      return void notes([{ taskId: q.task ?? [...phantom.tasks.keys()].at(-1), kind: q.kind ?? "finished", text: q.text ?? "Done." }]).catch(console.error);
     case "off":
     case "on":
       return void (cloud.off = q.do === "off");

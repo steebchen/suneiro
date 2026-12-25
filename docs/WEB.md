@@ -754,7 +754,7 @@ Each deploy is a fast-forward of the Ploy repository's `main` from the new
   plan blocks, the way through a hosted page and back (wait, late, left, reload,
   signed out, another account), the account page, and the unchanged desktop paywall.
 - `src/dev/web-root.test.mjs`: the Root chat in the whole web app: its model, a model that is gone,
-  deleting the chat here and elsewhere, every refusal's sentence, failed answers, Root switched off.
+  the notes of tasks, deleting the chat here and elsewhere, every refusal's sentence, failed answers, Root switched off.
 - `src/dev/web-delete.test.mjs`: the whole web app in a DOM (clicks, keys, focus): the
   confirmation, refusals, errors, already deleted chats, what stays in the browser, reloads,
   archived chats and drafts, and the desktop without any of it.
@@ -822,7 +822,7 @@ curl -X POST '127.0.0.1:8787/__plan?status=active'                     # what a 
 curl -X POST '127.0.0.1:8787/__archive?unavailable=1'                  # histories can't be read; also /__sandbox?task=<id> (keeps=1: it keeps its state; reason=runner_stopped) and /__forget (repositories)
 # FAKE_LEGACY=1 (before the first command) is the Phantom without server titles
 # FAKE_ROOT=1 (before the first command) offers the Root chat; FAKE_ROOT_MODELS=1 with one model, none without a choice
-curl -X POST '127.0.0.1:8787/__root?do=withdraw&tell=1'                # Root's model is gone; also do=fail, refuse, allow, delete, off, on (the file's header)
+curl -X POST '127.0.0.1:8787/__root?do=withdraw&tell=1'                # Root's model is gone; also do=note, fail, refuse, allow, delete, off, on (the file's header)
 # a message starting with "fail:waits" stays queued; then:
 curl -X POST '127.0.0.1:8787/__status?status=provisioning&step=sandbox' # repository, agent; status=ready, running; /__say?text=Hello
 curl -X POST '127.0.0.1:8787/__usage?usd=0.42'                         # what a turn used, in the newest task; without usd only tokens; context=28500

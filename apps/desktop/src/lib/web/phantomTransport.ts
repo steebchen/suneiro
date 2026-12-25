@@ -1,6 +1,6 @@
 import type { AgentDef, CloudAccount, CoreEvent, Repo, RootModels, SavedChanges, Session, Settings, Workspace, Branch, OpenPr, PrivateRefs } from "../api";
 import { checkEnvelope, EventLog, eventTime, isAsk, isClosed, modelName, normalizeEvent, snapshotEvents, type RemoteEvent, type TaskSnapshot } from "../phantomEvents";
-import { fromRoot, ROOT_ID } from "../root";
+import { fromRoot, ROOT_ID, withoutChat } from "../root";
 import { UnsupportedCommand, type Transport } from "../transport";
 import { byActivity, isSafeCloudBrowserUrl, NO_REPOSITORY, NOT_RESTORABLE, TASKS_CLOSED, tasksClosed } from "../cloud";
 import { cloudPause } from "../cloudPause";
@@ -1378,6 +1378,21 @@ export class PhantomWebTransport implements Transport {
     for (const other of this.links.values()) if (other.session.parentSessionId === link.session.id) other.session = { ...other.session, parentSessionId: null };
     this.saveDrafts(false);
     this.emit({ type: "workspaceDeleted", workspaceId: link.workspace.id, sessionIds: [...new Set([link.session.id, link.taskId ?? link.session.id])], elsewhere: elsewhere && !link.deleting });
+    if (link.taskId) this.forgetNotes(link.taskId);
+  }
+
+  /** What a deleted task told Root goes with it, as in the cloud, which says so only to whoever reads the chat again. */
+  private forgetNotes(taskId: string) {
+    const root = this.root;
+    if (!root) return;
+    const gone: CoreEvent[] = [];
+    root.history = root.history.map((e) => {
+      if (e.type !== "rootNote" || e.note.chatId !== taskId || e.note.deleted) return e;
+      const note = withoutChat(e.note);
+      gone.push({ type: "rootNote", sessionId: ROOT_ID, note });
+      return { ...e, note };
+    });
+    if (gone.length) this.emit(...gone);
   }
 
   // ---- Event replay and live stream ----

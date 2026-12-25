@@ -5,7 +5,7 @@ import { fileURLToPath } from "node:url";
 import { createServer } from "vite";
 import { PhantomWebTransport } from "../lib/web/phantomTransport.ts";
 import { WebAuth } from "../lib/web/webAuth.ts";
-import { FROM_CHATS, FROM_ROOT, ROOT_ID, rootStep } from "../lib/root.ts";
+import { FROM_CHATS, FROM_ROOT, ROOT_ID, chatNotes, rootStep } from "../lib/root.ts";
 import { applyEvents, emptyTranscript } from "../lib/transcript.ts";
 import { FAKE_KEY, FAKE_REPO, PRIVATE_REPO, fakePhantom, fakeResolver } from "./fakePhantom.ts";
 import { fakeRoot, ROOT_MODELS } from "./fakeRoot.ts";
@@ -261,6 +261,148 @@ test("a chat's note can't act or read across projects", async () => {
   }
 });
 
+/** A Root chat with one task to tell of. */
+async function noted(options) {
+  const env = await app({}, options);
+  await env.t.invoke("root_chat");
+  await env.t.invoke("connect_session", { sessionId: ROOT_ID });
+  const { task, ws } = await env.start(FAKE_REPO.id, "Add a dark theme");
+  env.note = (kind, text) => env.root.notes([{ taskId: task.id, kind, text }]);
+  env.rows = async (t) => (await env.history(t)).filter((i) => i.kind === "rootNote").map((i) => i.note);
+  env.limit = (on) => (env.root.cloud.refuse = on ? { message: { status: 429, code: "root_limit_reached", details: { scope: "account" } } } : {});
+  return { env, task, ws };
+}
+const kinds = (items) => items.map((i) => i.kind);
+
+for (const kind of ["finished", "failed", "waiting", "question"])
+  test(`a task's note (${kind}) is a row before Root's turn about it, and a row alone when no turn follows`, async () => {
+    const { env, task } = await noted();
+    try {
+      await env.note(kind, "The words of the task");
+      const items = await env.history();
+      assert.deepEqual(kinds(items), ["rootNote", "user", "assistant", "turnEnd"]);
+      const { noteId, ...note } = items[0].note;
+      assert.deepEqual(note, { chatId: task.id, project: "octo/hello", title: "Add a dark theme", kind, text: "The words of the task" });
+      assert.ok(items[1].text.startsWith(FROM_CHATS), "for older apps");
+
+      env.limit(true);
+      await env.note(kind, "And once more");
+      const after = await env.history();
+      assert.deepEqual(kinds(after), [...kinds(items), "rootNote"]);
+      assert.deepEqual([after.at(-1).note.text, after.at(-1).note.noteId === noteId], ["And once more", false]);
+      assert.equal(env.events.findLast((e) => e.type === "sessionState" && e.sessionId === ROOT_ID).state, "idle");
+      env.limit(false);
+      await env.say("What is new?");
+      assert.deepEqual(kinds(await env.history()).slice(-4), ["rootNote", "user", "assistant", "turnEnd"], "the chat goes on");
+    } finally {
+      env.t.close();
+    }
+  });
+
+test("a note starts no turn while Root is busy, and none when its model is gone", async () => {
+  const { env } = await noted();
+  try {
+    let done;
+    env.model.turn = () => new Promise((go) => (done = go));
+    const answer = env.t.invoke("send_prompt", { sessionId: ROOT_ID, text: "Hi", images: [] });
+    await until("Root works", () => done);
+    await env.note("finished", "Done.");
+    done("Hello.");
+    await answer;
+    env.root.cloud.withdraw(ROOT_MODELS[0].id);
+    await env.note("failed", "Broken.");
+    assert.deepEqual(kinds(await env.history()), ["user", "rootNote", "assistant", "turnEnd", "rootNote"]);
+  } finally {
+    env.t.close();
+  }
+});
+
+test("a note comes once: live, after a reload, and in another tab", async () => {
+  const { env } = await noted();
+  try {
+    await env.note("finished", "Done.");
+    env.limit(true);
+    await env.note("question", "Blue or green?");
+    const live = () => env.events.flatMap((e) => (e.type === "cloudEvent" && e.event.type === "rootNote" ? [e.event.note.kind] : []));
+    await until("live", () => live().length === 2);
+    const other = await env.open();
+    await other.t.invoke("root_chat");
+    await other.t.invoke("connect_session", { sessionId: ROOT_ID });
+    for (const t of [env.t, other.t]) {
+      assert.deepEqual((await env.rows(t)).map((n) => [n.kind, n.text]), [["finished", "Done."], ["question", "Blue or green?"]]);
+      await t.invoke("connect_session", { sessionId: ROOT_ID });
+      assert.equal((await env.rows(t)).length, 2, "read again");
+    }
+    // Several streams later.
+    await new Promise((r) => setTimeout(r, 50));
+    assert.deepEqual(live(), ["finished", "question"]);
+    other.t.close();
+  } finally {
+    env.t.close();
+  }
+});
+
+test("a deleted chat's note keeps its place without name and words, and the open tab stays connected", async () => {
+  const { env, task, ws } = await noted();
+  try {
+    env.limit(true);
+    await env.note("finished", "The bank keys are rotated");
+    await until("live", async () => (await env.rows()).length === 1);
+    await env.t.invoke("delete_cloud_chat", { workspaceId: ws.id });
+    const other = await env.open();
+    await other.t.invoke("root_chat");
+    const [note] = await env.rows(other.t);
+    assert.deepEqual([note.deleted, note.title, note.text, note.kind, note.chatId], [true, "", "", "finished", task.id]);
+    assert.ok(!JSON.stringify(await env.history(other.t)).includes("bank keys"));
+    other.t.close();
+    // The changed event is the last one, which every new stream begins with.
+    await new Promise((r) => setTimeout(r, 50));
+    env.limit(false);
+    await env.say("Still there?");
+    assert.ok(!env.events.some((e) => e.type === "cloudConnection" && e.sessionId === ROOT_ID && !e.connected));
+    assert.equal((await env.history()).filter((i) => i.kind === "user").length, 1);
+  } finally {
+    env.t.close();
+  }
+});
+
+test("a long note comes whole up to 4 KB", async () => {
+  const { env } = await noted();
+  try {
+    env.limit(true);
+    await env.note("finished", "ä".repeat(3000));
+    assert.equal((await env.rows())[0].text, "ä".repeat(2048));
+  } finally {
+    env.t.close();
+  }
+});
+
+test("an older cloud without the rows: only the automatic message, as before", async () => {
+  const { env, task } = await noted({ noteRows: false });
+  try {
+    await env.note("finished", "Done.");
+    const items = await env.history();
+    assert.deepEqual(kinds(items), ["user", "assistant", "turnEnd"]);
+    assert.deepEqual(chatNotes(items[0].text), [{ chatId: task.id, workspaceId: task.id, project: "octo/hello", title: "Add a dark theme", kind: "finished", text: "Done." }]);
+  } finally {
+    env.t.close();
+  }
+});
+
+test("malformed notes break neither the chat nor the count", async () => {
+  const { env } = await noted();
+  try {
+    for (const payload of [{}, { noteId: "n", chatId: "t", project: "p", title: "t", kind: "merged", text: "" }, { noteId: "n", chatId: "t", project: "p", title: "t", kind: "finished", text: "x".repeat(4097) }]) env.root.cloud.emit("note", payload);
+    await env.note("finished", "Done.");
+    env.root.cloud.emit("note", { noteId: "n" });
+    await env.say("What is new?");
+    assert.deepEqual(kinds(await env.history()), ["rootNote", "user", "assistant", "turnEnd", "user", "assistant", "turnEnd"]);
+    assert.ok(!env.events.some((e) => e.type === "cloudConnection" && e.sessionId === ROOT_ID && !e.connected));
+  } finally {
+    env.t.close();
+  }
+});
+
 test("a reload replays the chat quietly", async () => {
   const env = await app();
   try {
@@ -413,8 +555,10 @@ test("the next account in the same tab never sees the previous one's Root chat",
       emit([{ type: "cloudAccount", account }]);
       assert.equal(state().drafts[ROOT_ID], undefined);
       const { session } = await env.t.invoke("root_chat");
-      const view = { ...Object.values(state().views)[0], transcript: { items: [{ kind: "user", key: "1", text: "Rotate the bank keys" }] }, questions: [], permissions: [], queued: [], loaded: true };
+      const view = { ...Object.values(state().views)[0], transcript: { items: [{ kind: "user", key: "1", text: "Rotate the bank keys" }], toolIndex: {}, planIndex: null, usage: null, seq: 1 }, questions: [], permissions: [], queued: [], loaded: true };
       useStore.setState({ sessions: { ...state().sessions, [ROOT_ID]: [session] }, views: { ...state().views, [ROOT_ID]: view }, page: "root" });
+      emit([{ type: "cloudEvent", sessionId: ROOT_ID, seq: 2, event: { type: "rootNote", sessionId: ROOT_ID, note: { noteId: "n", chatId: "t", project: "octo/bank", title: "Rotate them", kind: "finished", text: "The vault is open" } } }]);
+      assert.deepEqual(state().views[ROOT_ID].transcript.items.map((i) => i.kind), ["user", "rootNote"]);
       emit([{ type: "rootModels", state: { models: ROOT_MODELS, model: ROOT_MODELS[0], offered: true } }]);
       useStore.setState({ drafts: { [ROOT_ID]: "And tell nobody", other: "A task's" }, usage: [{ sessionId: ROOT_ID, inputTokens: 4711 }] });
     };
@@ -425,7 +569,7 @@ test("the next account in the same tab never sees the previous one's Root chat",
       assert.equal(state().rootModels.model.name, ROOT_MODELS[0].name);
       emit([{ type: "cloudAccount", account: next }]);
       assert.deepEqual([state().sessions[ROOT_ID], state().views[ROOT_ID], state().page], [undefined, undefined, "home"]);
-      assert.ok(!JSON.stringify(state()).includes("bank keys"));
+      assert.doesNotMatch(JSON.stringify(state()), /bank keys|octo\/bank|Rotate them|The vault is open/);
       assert.deepEqual(state().usage, [], "nor what it used");
       // An expired sign-in keeps the user's text for them; the next account doesn't get it.
       assert.equal(state().drafts[ROOT_ID], next.connected ? undefined : "And tell nobody");

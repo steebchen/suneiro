@@ -17,6 +17,9 @@ type Card = { id: string; tool: string; args: Json; repo: Json; tasks: Json[]; t
 const MAX_CARDS = 5;
 const MAX_CLEAR = 20;
 const MAX_PROMPT_BYTES = 32_768;
+const MAX_NOTE_BYTES = 4096;
+/** What stands in a note for the title and the text of a task that was deleted. */
+const REMOVED = "[Removed: this chat was deleted]";
 /** Root's first id. Deleting the chat gives it the next one. */
 const rootId = (n: number) => `00000000-0000-4000-9000-${String(n).padStart(12, "0")}`;
 export type FakeRootModel = { id: string; name: string };
@@ -35,10 +38,10 @@ const DECISION = { type: "string", oneOf: [{ const: "allow", title: "Allow" }, {
 export type RootLimits = { scopes: string[]; foreign: Set<string> };
 
 type Refusal = { status: number; code: string; message?: string; details?: Json };
-/** `models: null`: a service from before the choice of the model. `atOnce`: a message is answered before its turn, as the service does; without it a test knows that the turn is over. `clock`: the service's; one second per event by default. */
-export type RootOptions = { models?: FakeRootModel[] | null; atOnce?: boolean; clock?: () => number };
+/** `models: null`: a service from before the choice of the model. `atOnce`: a message is answered before its turn, as the service does; without it a test knows that the turn is over. `clock`: the service's; one second per event by default. `noteRows: false`: a service from before the `note` events. */
+export type RootOptions = { models?: FakeRootModel[] | null; atOnce?: boolean; clock?: () => number; noteRows?: boolean };
 
-export function fakeRoot(phantom: ReturnType<typeof fakePhantom>, model: RootModel, limits: RootLimits = { scopes: Object.values(SCOPES), foreign: new Set() }, { models = ROOT_MODELS, atOnce = false, clock }: RootOptions = {}) {
+export function fakeRoot(phantom: ReturnType<typeof fakePhantom>, model: RootModel, limits: RootLimits = { scopes: Object.values(SCOPES), foreign: new Set() }, { models = ROOT_MODELS, atOnce = false, clock, noteRows = true }: RootOptions = {}) {
   let ids = 0;
   let chats = 1;
   let turns = 0;
@@ -103,8 +106,8 @@ export function fakeRoot(phantom: ReturnType<typeof fakePhantom>, model: RootMod
   const json = (body: unknown, code = 200) => new Response(JSON.stringify(body), { status: code, headers: { "Content-Type": "application/json" } });
   const error = (code: number, name: string, message: string, details?: Json) => json({ error: { code: name, message, ...(details ? { details } : {}) } }, code);
   const refused = ({ status: code, code: name, message = "raw server words", details }: Refusal) => error(code, name, message, details);
-  /** Rows about the model belong to no turn, also while one runs. */
-  const push = (type: string, payload: Json) => events.push({ schemaVersion: 1, id: `root-e${events.length + 1}`, taskId: cloud.taskId, seq: events.length + 1, turnId: type.startsWith("model_") ? null : turnId, ts: new Date(clock?.() ?? Date.UTC(2026, 11, 1, 10, 0, events.length)).toISOString(), type, payload });
+  /** Rows about the model and notes belong to no turn, also while one runs. */
+  const push = (type: string, payload: Json) => events.push({ schemaVersion: 1, id: `root-e${events.length + 1}`, taskId: cloud.taskId, seq: events.length + 1, turnId: type.startsWith("model_") || type === "note" ? null : turnId, ts: new Date(clock?.() ?? Date.UTC(2026, 11, 1, 10, 0, events.length)).toISOString(), type, payload });
   const row = (toolCallId: string, tool: string, rawInput: Json, ok: boolean, text: string) =>
     push("acp", { update: { sessionUpdate: "tool_call", toolCallId, title: `mcp__suneiro-root__${tool}`, status: ok ? "completed" : "failed", rawInput, content: [{ type: "content", content: { type: "text", text } }] } });
   const snapshot = () => ({
@@ -291,9 +294,16 @@ export function fakeRoot(phantom: ReturnType<typeof fakePhantom>, model: RootMod
     push("status", { status });
   };
 
-  /** Chats finished or need the user, or Suneiro has results for Root: a turn without authority. */
+  /** Chats finished or need the user, or Suneiro has results for Root: a row for each note, then a turn without authority. */
   const notes = async (list: { taskId: string; kind: string; text: string }[]) => {
     const from = list.map((n) => ({ task: phantom.tasks.get(n.taskId) as Json, ...n }));
+    if (noteRows)
+      for (const { task, kind, text } of from) {
+        const { chatId, project, title } = about(task);
+        push("note", { noteId: id("e000"), chatId, project, title, kind, text: new TextDecoder().decode(new TextEncoder().encode(text).slice(0, MAX_NOTE_BYTES), { stream: true }) });
+      }
+    // Today's limit is reached, the chosen model is gone, or Root is busy: no turn, the row is all there is.
+    if (cloud.refuse.message?.code === "root_limit_reached" || (choice && !offered()) || status === "running") return;
     const facts = results.splice(0);
     turnId = `notes-${events.length}`;
     const body = [...facts, ...from.map(({ task, kind, text }) => ({ ...about(task), kind, text }))];
@@ -322,8 +332,14 @@ export function fakeRoot(phantom: ReturnType<typeof fakePhantom>, model: RootMod
     const operation = url.pathname.replace("/v1/operations/", "");
     // The service keeps only the command of a message to Root.
     if (accepted.has(operation)) return json({ result: { commandId: accepted.get(operation) } });
-    if (url.pathname !== "/v1/root" && !url.pathname.startsWith("/v1/root/")) return phantom.fetch(input, init);
     const method = (init.method ?? "GET").toUpperCase();
+    if (url.pathname !== "/v1/root" && !url.pathname.startsWith("/v1/root/")) {
+      const response = await phantom.fetch(input, init);
+      const [, deleted] = (method === "DELETE" && response.ok && /^\/v1\/tasks\/([^/]+)$/.exec(url.pathname)) || [];
+      // The event stays in its place; what it said of the task goes.
+      if (deleted) for (const e of events) if (e.type === "note" && e.payload.chatId === deleted) e.payload = { ...e.payload, title: REMOVED, text: REMOVED };
+      return response;
+    }
     const headers = Object.fromEntries(Object.entries((init.headers ?? {}) as Record<string, string>).map(([k, v]) => [k.toLowerCase(), v]));
     if (headers.authorization !== `Bearer ${FAKE_KEY}`) return error(401, "unauthorized", "Unauthorized");
     if (cloud.off) return error(404, "not_found", "Route not found");

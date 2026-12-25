@@ -1,5 +1,6 @@
 import type { CoreEvent } from "./api";
 import { type CommandResult, recordedStep } from "./commandResult";
+import type { RootNoteRow } from "./root";
 import { changesMissing, saysMore, type TaskFailure, type Unsaved } from "./taskFailure";
 
 export type ToolContent =
@@ -35,6 +36,8 @@ export type Item =
   | { kind: "turnEnd"; key: string; stopReason: string; ts: number; startedAt: number | null; /** how much of it the turn waited for the user */ waited?: number }
   /** Web, Root's chat: its model is another one now (`later`: only from the next message on, because an answer was running), or is no longer offered. */
   | { kind: "rootModel"; key: string; change: "changed" | "gone"; name: string | null; later?: true }
+  /** Web, Root's chat: what a task told Root, also when Root didn't answer. */
+  | { kind: "rootNote"; key: string; note: RootNoteRow }
   /** Web: a question that ended without an answer. */
   | { kind: "unanswered"; key: string; asked: Asked }
   | { kind: "error"; key: string; text: string; failure?: TaskFailure; /** Only about changes that were not saved: a later save takes it back. */ unsaved?: Unsaved };
@@ -51,8 +54,8 @@ export type Transcript = {
 
 export const emptyTranscript = (): Transcript => ({ items: [], toolIndex: {}, planIndex: null, usage: null, seq: 0 });
 
-/** Root's model can change in the middle of a turn, too. */
-const isAside = (item: Item | undefined) => isUnsaved(item) || item?.kind === "rootModel";
+/** Root's model can change in the middle of a turn, and a task can tell Root something then, too. */
+const isAside = (item: Item | undefined) => isUnsaved(item) || item?.kind === "rootModel" || item?.kind === "rootNote";
 const isUnsaved = (item: Item | undefined) => item?.kind === "error" && !!item.unsaved;
 
 /**
@@ -150,6 +153,13 @@ export function applyEvents(t: Transcript, events: CoreEvent[]): Transcript {
         while (at >= 0 && items[at].kind !== "user" && items[at].kind !== "turnEnd") at--;
         const running = e.change === "changed" && items[at]?.kind === "user";
         items.push({ kind: "rootModel", key: key(), change: e.change, name: e.model.name, ...(running ? { later: true as const } : {}) });
+        break;
+      }
+      case "rootNote": {
+        const at = items.findIndex((it) => it.kind === "rootNote" && it.note.noteId === e.note.noteId);
+        if (at < 0) items.push({ kind: "rootNote", key: key(), note: e.note });
+        // Its chat was deleted since.
+        else if (e.note.deleted) items[at] = { ...items[at], note: e.note } as Item;
         break;
       }
       case "changesMissing": {

@@ -111,6 +111,52 @@ test("a card of Root's that outlives its turn isn't called unanswered", () => {
   assert.ok(log.asked.has("p1"));
 });
 
+/** Root's log with these payloads as its `note` events, after each other. */
+const REMOVED = "[Removed: this chat was deleted]";
+const NOTE = { noteId: "n1", chatId: "t1", project: "octo/hello", title: "Add a dark theme", kind: "finished", text: "Done." };
+const noteEvents = (payloads, root = true) =>
+  new EventLog("t", "root", () => ({ root })).append(payloads.map((payload, i) => ({ schemaVersion: 1, id: `e${i}`, taskId: "t", seq: i + 1, turnId: null, ts: "2026-12-01T10:00:00.000Z", type: "note", payload })));
+
+test("a note is a row of Root's, with its kind, and nothing in a task's chat", () => {
+  for (const kind of ["finished", "failed", "waiting", "question"]) {
+    const payload = { ...NOTE, kind, later: "a field this app doesn't know" };
+    assert.deepEqual(noteEvents([payload]), [{ type: "rootNote", sessionId: "root", note: { ...NOTE, kind }, cloudSeq: 1 }]);
+    assert.equal(noteEvents([payload], false)[0].type, "cloudIgnored");
+  }
+});
+
+test("the note of a deleted chat has neither its name nor its words", () => {
+  const [event] = noteEvents([{ ...NOTE, title: REMOVED, text: REMOVED }]);
+  assert.deepEqual(event.note, { ...NOTE, title: "", text: "", deleted: true });
+  assert.equal(noteEvents([{ ...NOTE, text: REMOVED }])[0].note.deleted, undefined, "a task can write these words, too");
+});
+
+test("a malformed note only counts, and a text may have 4 KB in bytes", () => {
+  const without = Object.keys(NOTE).map((key) => ({ ...NOTE, [key]: undefined }));
+  const wrong = Object.keys(NOTE).flatMap((key) => [null, 7, ["finished"], {}].map((value) => ({ ...NOTE, [key]: value })));
+  const bad = [{}, ...without, ...wrong, { ...NOTE, noteId: "" }, { ...NOTE, chatId: "" }, { ...NOTE, kind: "merged" }, { ...NOTE, kind: "toString" }, { ...NOTE, text: "x".repeat(4097) }, { ...NOTE, text: "ä".repeat(2049) }];
+  const out = noteEvents([...bad, NOTE]);
+  assert.deepEqual(out.map((e) => e.cloudSeq), out.map((_, i) => i + 1), "each one counts");
+  assert.deepEqual([...new Set(out.slice(0, -1).map((e) => e.type))], ["cloudIgnored"]);
+  assert.equal(out.at(-1).type, "rootNote");
+  for (const text of ["x".repeat(4096), "ä".repeat(2048), ""]) assert.equal(noteEvents([{ ...NOTE, text }])[0].note.text, text);
+});
+
+test("a note has its place in the chat, once, and changes nothing around it", () => {
+  const chunk = (text) => ({ type: "sessionUpdate", sessionId: "root", update: { sessionUpdate: "agent_message_chunk", messageId: "m", content: { type: "text", text } } });
+  const note = (noteId) => ({ type: "rootNote", sessionId: "root", note: { ...NOTE, noteId } });
+  const events = [{ type: "userMessage", sessionId: "root", text: "Hi", ts: 1000 }, chunk("One "), note("n1"), chunk("sentence."), { type: "turnEnd", sessionId: "root", stopReason: "end_turn", ts: 5000 }, note("n2"), note("n1")];
+  // Together, and one after the other.
+  for (const batches of [[events], events.map((e) => [e])]) {
+    const { items } = batches.reduce(applyEvents, emptyTranscript());
+    assert.deepEqual(items.map((it) => it.note?.noteId ?? it.text ?? it.kind), ["Hi", "One sentence.", "n1", "turnEnd", "n2"]);
+    assert.equal(items[3].startedAt, 1000);
+    // Its chat is deleted later: the same row, without its words.
+    const after = applyEvents({ ...emptyTranscript(), items }, [{ type: "rootNote", sessionId: "root", note: { ...NOTE, title: "", text: "", deleted: true } }]).items;
+    assert.deepEqual([after.length, after[2].key, after[2].note.deleted, after[4] === items[4]], [5, items[2].key, true, true]);
+  }
+});
+
 test("a question is open while its turn runs and nothing has closed it, whatever order the events come in", () => {
   let seq = 0;
   const at = (type, turnId, payload = {}) => ({ ...events[0], id: `o${++seq}`, seq, type, payload, turnId });
