@@ -19,11 +19,11 @@ const HALF = "Two tasks";
 const chunk = (words, messageId = "m1") => ({ update: { sessionUpdate: "agent_message_chunk", messageId, content: { type: "text", text: words } } });
 const tool = (toolCallId) => ({ update: { sessionUpdate: "tool_call", toolCallId, title: "mcp__suneiro-root__list_chats", status: "completed", rawInput: {}, content: [{ type: "content", content: { type: "text", text: "{}" } }] } });
 const ENDS = {
-  usage: { model: "m", inputTokens: 1200, outputTokens: 80 },
   turn_completed: { stopReason: "end_turn" },
   turn_failed: { code: "root_turn_timeout", message: "Root's turn took too long and was stopped." },
   cancelled: { stopReason: "cancelled" },
 };
+const USAGE = { model: "m", inputTokens: 1200, outputTokens: 80 };
 let runs = 900;
 
 /** One stream of Root's events, as far as the test sends it. */
@@ -116,6 +116,18 @@ const asked = async (r) => {
   await r.wire().draft(1, HALF);
   assert.equal(draft(), HALF);
   r.frames.length = 0;
+};
+/** Sends rows one by one, as the stream does: each is an update of its own. */
+const store = async (r, ...rows) => {
+  for (const [type, payload] of rows) r.cloud.emit(type, payload);
+  await r.wire().rows();
+};
+/** What is on the screen now: the stored texts, then the draft. */
+const texts = () => [...said(), ...(draft() === null ? [] : [`(${draft()})`])];
+/** The same after every update since the last call, each state once. */
+const seen = (r) => {
+  const all = r.frames.splice(0).map((f) => [...f.said, ...(f.draft === null ? [] : [`(${f.draft})`])].join(" | "));
+  return all.filter((x, i) => x !== all[i - 1]);
 };
 /** From the first draft to the end there was always one text: never both, never none. */
 const never = (r) => {
@@ -230,6 +242,30 @@ test("the text grows where the answer will be, as Markdown, while the app says t
     never(r);
   }));
 
+test("the fake service: a look between two texts, each step with its own draft and usage", () =>
+  run({}, async (r) => {
+    let go;
+    r.model.turn = async (_said, call, write) => {
+      write("I'll");
+      await new Promise((next) => (go = next));
+      write("I'll look.");
+      await call("list_projects", {});
+      write(HALF);
+      await new Promise((next) => (go = next));
+      return ANSWER;
+    };
+    await act(async () => void actions.send("root", "What needs me?"));
+    await until("the first draft", () => shown() === "I'll");
+    await act(async () => go());
+    await until("the second draft", () => shown() === HALF);
+    assert.deepEqual(texts(), ["I'll look.", `(${HALF})`]);
+    await act(async () => go());
+    await until("answered", () => s().views.root.state === "idle");
+    assert.deepEqual(texts(), ["I'll look.", ANSWER]);
+    const kind = (e) => e.payload.update?.sessionUpdate ?? e.type;
+    assert.deepEqual(r.events.map(kind).filter((k) => k !== "status"), ["user_message", "usage", "agent_message_chunk", "tool_call", "usage", "agent_message_chunk", "turn_completed"]);
+  }));
+
 test("a draft is drawn by what draws the stored answer, which also makes its HTML safe", () =>
   run({ hand: true }, async (r) => {
     const words = "## Tasks\n\n1. **One** `npm test`\n\n```sh\nls\n```\n\n<b>bold</b>";
@@ -237,9 +273,7 @@ test("a draft is drawn by what draws the stored answer, which also makes its HTM
     await r.wire().draft(1, words);
     const { innerHTML } = $("main [data-root-draft] .md");
     assert.match(innerHTML, /<strong>One<\/strong> <code>npm test<\/code>/);
-    r.cloud.emit("acp", chunk(words));
-    r.cloud.emit("usage", ENDS.usage);
-    await r.wire().rows();
+    await store(r, ["usage", USAGE], ["acp", chunk(words)]);
     const stored = [...doc.querySelectorAll("main .md")];
     assert.deepEqual([stored.length, shown()], [1, null]);
     assert.ok(stored[0].innerHTML === innerHTML, "the same HTML");
@@ -261,40 +295,158 @@ test("a text of a later step takes the place of the earlier one, and an earlier 
 // ---- Its end ----
 
 for (const [end, payload] of Object.entries(ENDS))
-  test(`${end}: the stored answer takes the draft's place in one update, and its text alone doesn't`, () =>
+  test(`${end}: closes the turn, and the stored answer had taken the draft's place in one update`, () =>
     run({ hand: true }, async (r) => {
       await asked(r);
-      r.cloud.emit("acp", chunk(ANSWER));
-      await r.wire().rows();
-      assert.deepEqual([draft(), said()], [HALF, []], "the text alone is not the end");
+      await store(r, ["usage", USAGE]);
+      assert.deepEqual(texts(), [`(${HALF})`], "what it used is not its text");
       assert.equal(r.t.root.log.cursor, r.events.length, "it was read");
-      r.cloud.emit(end, payload);
-      await r.wire().rows();
-      assert.deepEqual([draft(), said(), shown()], [null, [ANSWER], null]);
+      await store(r, ["acp", chunk(ANSWER)]);
+      assert.deepEqual([texts(), shown()], [[ANSWER], null], "at once, and not only at the turn's end");
       assert.equal(main().split(ANSWER).length, 2, "once on the screen");
+      await store(r, [end, payload]);
       never(r);
-      if (end !== "usage") assert.ok(r.frames.filter((f) => f.said.length).every((f) => f.end), "with the turn's end");
-      // One that was on its way.
-      await r.wire().draft(1, HALF);
-      await r.wire().draft(2, HALF);
-      assert.equal(draft(), null);
+      // Of a turn that is over nothing is shown, whatever step it names.
+      for (const step of [1, 2, 9]) await r.wire().draft(step, HALF);
+      assert.deepEqual(texts(), [ANSWER]);
     }));
 
-test("an end without a text: the draft goes", () =>
+// ---- Real turns: for each call of the model `usage`, its text if there is any, then a row for each tool ----
+
+test("a look first, then the answer: the answer is there while it is written", () =>
   run({ hand: true }, async (r) => {
     await asked(r);
-    r.cloud.emit("turn_failed", ENDS.turn_failed);
-    await r.wire().rows();
-    assert.deepEqual([draft(), said()], [null, []]);
+    await store(r, ["usage", USAGE]);
+    assert.deepEqual(texts(), [`(${HALF})`]);
+    await store(r, ["acp", tool("call-1")]);
+    assert.deepEqual(texts(), [], "the step is over, and has no text");
+    await r.wire().draft(2, "One");
+    await r.wire().draft(2, "One task");
+    assert.equal(shown(), "One task");
+    await store(r, ["usage", USAGE], ["acp", chunk("One task waits.")], ["turn_completed", ENDS.turn_completed]);
+    assert.deepEqual(seen(r), [`(${HALF})`, "", "(One)", "(One task)", "One task waits."]);
+  }));
+
+test("a first step without a word: the answer after it is there while it is written", () =>
+  run({ hand: true }, async (r) => {
+    await say(r);
+    await store(r, ["usage", USAGE], ["acp", tool("call-1")], ["acp", tool("call-2")]);
+    await r.wire().draft(2, HALF);
+    assert.equal(shown(), HALF);
+    r.frames.length = 0;
+    await store(r, ["usage", USAGE], ["acp", chunk(ANSWER)], ["turn_completed", ENDS.turn_completed]);
+    never(r);
+    assert.deepEqual(texts(), [ANSWER]);
+  }));
+
+test("a text in the first step, too: each takes the place of its own draft", () =>
+  run({ hand: true }, async (r) => {
+    await asked(r);
+    await store(r, ["usage", USAGE], ["acp", chunk("Two tasks. I'll look.", "m1")], ["acp", tool("call-1")]);
+    await r.wire().draft(2, "One");
+    assert.deepEqual(items("tool").length, 1);
+    await store(r, ["usage", USAGE], ["acp", chunk("One is done.", "m2")], ["turn_completed", ENDS.turn_completed]);
+    assert.deepEqual(seen(r), [`(${HALF})`, "Two tasks. I'll look.", "Two tasks. I'll look. | (One)", "Two tasks. I'll look. | One is done."]);
+    assert.deepEqual(s().views.root.transcript.items.map((it) => it.kind).slice(0, 4), ["user", "assistant", "tool", "assistant"]);
+  }));
+
+test("eight steps: every one has its draft", () =>
+  run({ hand: true }, async (r) => {
+    await say(r);
+    for (let step = 1; step <= 8; step++) {
+      await r.wire().draft(step, `Step ${step}`);
+      assert.equal(shown(), `Step ${step}`);
+      await store(r, ["usage", USAGE], ["acp", chunk(`Step ${step} is done.`, `m${step}`)], ["acp", tool(`call-${step}`)]);
+      assert.deepEqual([draft(), said().length], [null, step]);
+    }
+  }));
+
+test("a cut-off answer and its second try: the partial text is stored, and the new one is written after it", () =>
+  run({ hand: true }, async (r) => {
+    await asked(r);
+    await store(r, ["usage", USAGE], ["acp", chunk("Two tasks wa", "m1")]);
+    assert.deepEqual(texts(), ["Two tasks wa"]);
+    await r.wire().draft(2, HALF);
+    assert.equal(shown(), HALF, "the newest row is a text, and the turn isn't over");
+    await store(r, ["usage", USAGE], ["acp", chunk(ANSWER, "m2")], ["turn_completed", ENDS.turn_completed]);
+    assert.deepEqual(seen(r), [`(${HALF})`, "Two tasks wa", `Two tasks wa | (${HALF})`, `Two tasks wa | ${ANSWER}`]);
+  }));
+
+test("a call that left no text and its second try: the new draft takes the place of the old one, or the end does", () =>
+  run({ hand: true }, async (r) => {
+    await asked(r);
+    await store(r, ["usage", USAGE]);
+    await r.wire().draft(2, "One");
+    assert.deepEqual(texts(), ["(One)"]);
+    await store(r, ["usage", USAGE], ["turn_failed", ENDS.turn_failed]);
+    assert.deepEqual(seen(r), [`(${HALF})`, "(One)", ""]);
+  }));
+
+test("the second call fails: its draft goes, the first text stays", () =>
+  run({ hand: true }, async (r) => {
+    await asked(r);
+    await store(r, ["usage", USAGE], ["acp", chunk("I'll look.", "m1")], ["acp", tool("call-1")]);
+    await r.wire().draft(2, "One");
+    await store(r, ["turn_failed", ENDS.turn_failed]);
+    assert.deepEqual(seen(r), [`(${HALF})`, "I'll look.", "I'll look. | (One)", "I'll look."]);
     assert.match(main(), /Root's turn took too long and was stopped\./);
   }));
 
-test("the end of another turn, a step and a note leave the draft, and show at once", () =>
+test("a late draft of a step that is stored: nothing of it shows, whichever row came last", () =>
+  run({ hand: true }, async (r) => {
+    await asked(r);
+    for (const row of [["usage", USAGE], ["acp", chunk(ANSWER)], ["acp", tool("call-1")]]) {
+      await store(r, row);
+      const before = texts();
+      await r.wire().draft(1, `${HALF} wait`);
+      assert.deepEqual(texts(), before);
+    }
+    // No draft of the second step came in time.
+    await store(r, ["usage", USAGE], ["acp", chunk("One is done.", "m2")]);
+    await r.wire().draft(2, "One");
+    assert.deepEqual(texts(), [ANSWER, "One is done."]);
+  }));
+
+test("a draft that is faster than the rows of the step before it stays, and so do the next ones", () =>
+  run({ hand: true }, async (r) => {
+    await asked(r);
+    await r.wire().draft(2, "One");
+    await store(r, ["usage", USAGE], ["acp", chunk("I'll look.", "m1")], ["acp", tool("call-1")]);
+    assert.deepEqual(texts(), ["I'll look.", "(One)"]);
+    await r.wire().draft(2, "One task");
+    assert.equal(shown(), "One task");
+  }));
+
+test("a service that counts the steps from 0", () =>
+  run({ hand: true }, async (r) => {
+    await say(r);
+    await r.wire().draft(0, HALF);
+    await store(r, ["usage", USAGE], ["acp", chunk("I'll look.", "m1")], ["acp", tool("call-1")]);
+    await r.wire().draft(0, HALF);
+    assert.deepEqual(texts(), ["I'll look."]);
+    await r.wire().draft(1, "One");
+    assert.deepEqual(texts(), ["I'll look.", "(One)"]);
+  }));
+
+for (const [end, payload] of Object.entries(ENDS))
+  test(`${end} during a draft: it goes, and a late one doesn't come back`, () =>
+    run({ hand: true }, async (r) => {
+      await asked(r);
+      await store(r, [end, payload]);
+      assert.deepEqual(texts(), []);
+      if (end === "turn_failed") assert.match(main(), /Root's turn took too long and was stopped\./);
+      await r.wire().draft(1, `${HALF} wait`);
+      await r.wire().draft(2, HALF);
+      assert.deepEqual(texts(), []);
+      assert.deepEqual(seen(r), [""]);
+    }));
+
+test("the rows of another turn, a tool of this step and a note leave the draft, and show at once", () =>
   run({ hand: true }, async (r) => {
     await asked(r);
     r.cloud.emit("acp", tool("call-1"));
     r.cloud.emit("note", { noteId: "n1", chatId: "c1", project: "octo/hello", title: "Fix it", kind: "finished", text: "Done." });
-    for (const [end, payload] of Object.entries(ENDS)) {
+    for (const [end, payload] of [["usage", USAGE], ...Object.entries(ENDS)]) {
       r.cloud.emit(end, payload);
       r.events.at(-1).turnId = "another-turn";
     }
@@ -302,46 +454,15 @@ test("the end of another turn, a step and a note leave the draft, and show at on
     assert.equal(draft(), HALF);
     assert.deepEqual([items("tool").length, items("rootNote").length], [1, 1]);
     assert.ok(items("turnEnd").length);
-  }));
-
-test("the text of an earlier step waits for the next step's draft, and keeps its place", () =>
-  run({ hand: true }, async (r) => {
-    await asked(r);
-    r.cloud.emit("acp", chunk("Two tasks. I'll look.", "m1"));
-    r.cloud.emit("acp", tool("call-1"));
-    await r.wire().rows();
-    assert.deepEqual([draft(), said()], [HALF, []]);
-    await r.wire().draft(2, "One");
-    assert.deepEqual([draft(), said()], ["One", ["Two tasks. I'll look."]]);
-    assert.deepEqual(s().views.root.transcript.items.map((it) => it.kind), ["user", "assistant", "tool"]);
-    r.cloud.emit("acp", chunk("One is done.", "m2"));
-    r.cloud.emit("usage", ENDS.usage);
-    await r.wire().rows();
-    assert.deepEqual([draft(), said()], [null, ["Two tasks. I'll look.", "One is done."]]);
-  }));
-
-test("a note that waits behind the answer loses its words when its task is deleted", () =>
-  run({ hand: true }, async (r) => {
-    await app.newChat("Add a dark theme");
-    const chatId = [...r.p.tasks.keys()].at(-1);
-    await openRoot();
-    await asked(r);
-    r.cloud.emit("acp", chunk(ANSWER));
-    r.cloud.emit("note", { noteId: "n1", chatId, project: "octo/hello", title: "Rotate the keys", kind: "finished", text: "The vault is open" });
-    await r.wire().rows();
-    assert.equal(items("rootNote").length, 0);
-    r.t.drop(r.t.byTask(chatId), true);
-    r.cloud.emit("usage", ENDS.usage);
-    await r.wire().rows();
-    assert.deepEqual([draft(), said(), items("rootNote").map((it) => it.note.deleted)], [null, [ANSWER], [true]]);
-    assert.doesNotMatch(JSON.stringify([s().views.root, r.t.root.history]), /Rotate the keys|The vault is open/);
+    // A note belongs to no turn, so it is not what follows the usage.
+    await store(r, ["usage", USAGE], ["note", { noteId: "n2", chatId: "c1", project: "octo/hello", title: "Fix it", kind: "finished", text: "Done." }]);
+    assert.equal(draft(), HALF);
   }));
 
 test("a draft that comes after the stored text is not shown next to it", () =>
   run({ hand: true }, async (r) => {
     await say(r);
-    r.cloud.emit("acp", chunk(ANSWER));
-    await r.wire().rows();
+    await store(r, ["usage", USAGE], ["acp", chunk(ANSWER)]);
     assert.deepEqual(said(), [ANSWER], "without a draft the text shows at once, as before");
     await r.wire().draft(1, HALF);
     assert.deepEqual([draft(), said()], [null, [ANSWER]]);
@@ -366,15 +487,13 @@ test("Root is idle and every row is read: no draft stays, whatever ended the tur
     await say(r);
     await act(async () => r.write(HALF));
     await until("the draft", () => draft() === HALF);
-    // The turn's own end names no turn.
+    // No text, and an end that names no turn.
     const { events } = r;
     const push = events.push.bind(events);
-    events.push = (e) => push({ ...e, ...(["usage", "turn_completed"].includes(e.type) ? { turnId: null } : {}) });
-    await r.think();
+    events.push = (e) => push({ ...e, ...(e.type === "turn_completed" ? { turnId: null } : {}) });
+    await r.think("");
     await until("idle", () => s().views.root.state === "idle" && draft() === null);
-    assert.deepEqual([said(), shown()], [[ANSWER], null]);
-    r.frames.splice(0, r.frames.findIndex((f) => f.draft));
-    never(r);
+    assert.deepEqual([said(), shown()], [[], null]);
   }));
 
 // ---- Between two connections ----
@@ -420,19 +539,45 @@ for (const how of ["end", "fail"])
       assert.equal(items("turnEnd").length, 1);
     }));
 
-test("Root is opened while it writes: the draft is there, and the answer comes once", () =>
+for (const how of ["end", "fail"])
+  test(`the stream breaks between the usage and the text (${how}): the draft stays until the text is there`, () =>
+    run({ hand: true }, async (r) => {
+      await asked(r);
+      await store(r, ["usage", USAGE]);
+      const { length } = r.wires;
+      await r.wire()[how]();
+      await until("a new stream", () => r.wires.length > length);
+      await settle(20);
+      assert.deepEqual(texts(), [`(${HALF})`]);
+      await r.wire().draft(1, `${HALF} wait`);
+      assert.deepEqual(texts(), [`(${HALF})`], "the step is closed on the next connection, too");
+      await store(r, ["acp", chunk(ANSWER)], ["turn_completed", ENDS.turn_completed]);
+      never(r);
+      assert.deepEqual(texts(), [ANSWER]);
+    }));
+
+test("nothing followed the usage: the next message removes the draft", () =>
+  run({ hand: true }, async (r) => {
+    await asked(r);
+    await store(r, ["usage", USAGE]);
+    r.cloud.emit("user_message", { text: "And now?" });
+    r.events.at(-1).turnId = "next-turn";
+    await r.wire().rows();
+    assert.deepEqual(texts(), []);
+    await r.wire().draft(1, "Nothing");
+    assert.deepEqual(texts(), ["(Nothing)"], "its steps count from the start");
+  }));
+
+test("Root is opened while it writes the second step: its draft is there, and the answer comes once", () =>
   run({ hand: true, open: false }, async (r) => {
     await until("it is connected", () => s().views.root.cloudConnection?.connected);
     r.fetch(`${r.p.endpoint}/v1/root/messages`, { method: "POST", headers: { Authorization: `Bearer ${fake.FAKE_KEY}`, "Idempotency-Key": crypto.randomUUID() }, body: JSON.stringify({ prompt: "From another tab" }) });
     await until("Root writes", () => r.write);
-    await r.wire().rows();
-    await r.wire().draft(1, HALF);
-    r.cloud.emit("acp", chunk(ANSWER));
-    await r.wire().rows();
+    await store(r, ["usage", USAGE], ["acp", tool("call-1")]);
+    await r.wire().draft(2, HALF);
     await openRoot();
     assert.deepEqual([shown(), said(), items("user").length], [HALF, [], 1]);
-    r.cloud.emit("usage", ENDS.usage);
-    await r.wire().rows();
+    await store(r, ["usage", USAGE], ["acp", chunk(ANSWER)]);
     assert.deepEqual([shown(), said()], [null, [ANSWER]]);
   }));
 

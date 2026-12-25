@@ -41,7 +41,7 @@
  *
  * Root: FAKE_ROOT=1 offers the Root chat (`fakeRoot.ts`), FAKE_ROOT_MODELS=1 with one model, `none` as a service from before the
  * choice. It answers a message after a second, one that contains "slowly" after ten, and one that contains "in detail" with a long
- * text over eight. What it writes meanwhile is there for whoever asks (`drafts=1`); FAKE_ROOT_DRAFTS=0 is a service from before that. `Start a task in <project> to <what>` with a card.
+ * text over eight, after a look at the projects. What it writes meanwhile is there for whoever asks (`drafts=1`); FAKE_ROOT_DRAFTS=0 is a service from before that. `Start a task in <project> to <what>` with a card.
  * `POST /__root?do=withdraw&model=<id>` (the model in use without `model`; `tell=1` says it in the chat at once), `do=fail&code=…&message=…` (the
  * next answer), `do=refuse&on=message|model|delete|answer&status=429&code=root_limit_reached&scope=account` (`do=allow` ends it),
  * `do=delete` (as on another device), `do=event&type=compacted`, `do=off`, `do=on`, and
@@ -98,7 +98,12 @@ const write = async (words, ms, show) => {
 /** Root's model: a script that knows one command. */
 const answer = async (text, call, show) => {
   await pause(1_000);
-  if (/in detail/i.test(text)) return write(LONG, 7_000, show);
+  if (/in detail/i.test(text)) {
+    await write("I'll look at your projects first.", 1_000, show);
+    await call("list_projects", {});
+    await pause(500);
+    return write(LONG, 6_000, show);
+  }
   if (/slowly/i.test(text)) await pause(9_000);
   if (text.startsWith(FROM_CHATS)) return "One of your tasks has news. Open it to see more.";
   const [, project, prompt] = /^start a task in (\S+) to (.+)$/is.exec(text) ?? [];

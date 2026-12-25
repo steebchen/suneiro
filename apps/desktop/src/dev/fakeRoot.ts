@@ -9,7 +9,7 @@ import { FAKE_KEY, REVISION, type fakePhantom } from "./fakePhantom";
 import { decide, scope, type Name, type Origin } from "./rootPolicy";
 
 type Json = Record<string, any>;
-/** Plays the model for one turn: calls tools, returns what Root says. `write`: the whole text of this step so far, which nobody stores. */
+/** Plays the model for one turn: calls tools, returns what Root says. Each tool call ends a step, and so does the answer. `write`: the whole text of this step so far; a draft until the step is over, and stored then. */
 export type RootModel = (text: string, call: (tool: string, args: Json) => Promise<Json>, write: (text: string) => void) => Promise<string>;
 /** A held action. Everything Allow will do is fixed here. */
 type Card = { id: string; tool: string; args: Json; repo: Json; tasks: Json[]; text: string };
@@ -270,6 +270,16 @@ export function fakeRoot(phantom: ReturnType<typeof fakePhantom>, model: RootMod
     const mine = ++turns;
     const runs = cloud.model;
     let step = 1;
+    let written = "";
+    /** One call of the model, as the service stores it: what it used, its text if there is any, then a row for each tool. */
+    const commit = (said: string) => {
+      push("usage", { model: runs, inputTokens: 1200, outputTokens: 80, cachedReadTokens: 1000 });
+      if (said.trim()) push("acp", { update: { sessionUpdate: "agent_message_chunk", messageId: id("c000"), content: { type: "text", text: said } } });
+      step++;
+      written = "";
+      draft = null;
+    };
+    const running = () => status === "running" && mine === turns;
     if (cloud.fail) {
       const failed = cloud.fail;
       cloud.fail = null;
@@ -280,24 +290,22 @@ export function fakeRoot(phantom: ReturnType<typeof fakePhantom>, model: RootMod
     }
     const reply = await model(text, async (tool, args) => {
       const call = id("b000");
-      // The next text belongs to the answer after this call. Until there is one, the old text stands.
-      step++;
       try {
         const result = await (tools[tool]?.(args) ?? act(tool, args));
+        if (running()) commit(written);
         row(call, tool, args, true, JSON.stringify(result));
         return result;
       } catch (e) {
+        if (running()) commit(written);
         row(call, tool, args, false, (e as Error).message);
         return { error: (e as Error).message };
       }
-    }, (written) => {
-      if (status === "running" && mine === turns) draft = { turnId, step, text: written };
+    }, (text) => {
+      if (running()) draft = { turnId, step, text: (written = text) };
     });
     // Stopped meanwhile.
-    if (status !== "running" || mine !== turns) return;
-    draft = null;
-    push("acp", { update: { sessionUpdate: "agent_message_chunk", messageId: id("c000"), content: { type: "text", text: reply } } });
-    push("usage", { model: runs, inputTokens: 1200, outputTokens: 80, cachedReadTokens: 1000 });
+    if (!running()) return;
+    commit(reply);
     status = "idle";
     push("turn_completed", { stopReason: "end_turn" });
     push("status", { status });
