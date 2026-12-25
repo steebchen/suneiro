@@ -86,6 +86,27 @@ const pick = async (...files) => {
     win.HTMLInputElement.prototype.click = open;
   }
 };
+/** What a drag over the page carries: files from the desktop, or text. */
+const dragEvent = (name, { files = [], text } = {}) => {
+  const event = new win.Event(name, { bubbles: true, cancelable: true });
+  event.dataTransfer = { files, types: [...(files.length ? ["Files"] : []), ...(text ? ["text/plain"] : [])], getData: (type) => (type === "text/plain" ? (text ?? "") : ""), dropEffect: "none", effectAllowed: "all" };
+  return event;
+};
+/** Drags this over `target` and lets go. Whether the page stopped the browser: a file it doesn't stop, the browser opens in place of the app. */
+const dropOn = async (target, data) => {
+  const [over, dropped] = [dragEvent("dragover", data), dragEvent("drop", data)];
+  await act(async () => {
+    target.dispatchEvent(over);
+    target.dispatchEvent(dropped);
+  });
+  return { over: over.defaultPrevented, drop: dropped.defaultPrevented };
+};
+/** These files dropped on the text box. */
+const drop = async (...files) => {
+  calls.length = 0;
+  assert.deepEqual(await dropOn(composer(), { files }), { over: true, drop: true }, "the browser doesn't open them in place of the app");
+  await looked(files);
+};
 /** What the cloud got since: every request that writes. */
 const writes = (p) => p.requests.filter((r) => r.method === "POST" && r.path.startsWith("/v1/tasks")).map((r) => r.path.replace(/^\/v1\/tasks(\/[^/]+)?/, (_, id) => (id ? "" : "/tasks")).slice(1));
 const last = (p) => [...p.tasks.values()].at(-1);
@@ -121,12 +142,12 @@ const UNFIT = [
   ["2 MB", [file(2_000_000)], 0, TOO_LARGE],
   ["two of 0.6 MB", [file(600_000), file(600_000)], 1, TOO_LARGE],
   ["a ninth image", Array.from({ length: 9 }, () => file(1000)), 8, TOO_MANY],
-  ["a JPEG that says it is a PNG", [file(1000, { head: HEADS["image/jpeg"] })], 0, NO_IMAGE],
+
   ["text in a .png", [file(1000, { head: [...Buffer.from("Hello")] })], 0, NO_IMAGE],
   ["an empty .png", [file(0)], 0, NO_IMAGE],
 ];
 for (const started of [false, true])
-  for (const [how, attach] of [["pasted", paste], ["picked", pick]])
+  for (const [how, attach] of [["pasted", paste], ["picked", pick], ["dropped", drop]])
     for (const [what, files, fit, sentence] of UNFIT)
       test(`${what}, ${how} in a ${started ? "started" : "new"} task: not attached, said at once, and nothing is sent`, () =>
         run({}, async (p) => {
@@ -152,6 +173,76 @@ test("a file that is no image by its type, chosen in the file dialog all the sam
     await pick(new File([bytes(2_000_000, [1])], "notes.txt", { type: "text/plain" }), file(1000));
     assert.equal(toast(), NO_IMAGE);
     assert.equal(attached().length, 1, "the image beside it is attached");
+  }));
+
+// Pictures saved from a website often end in .png and are a JPEG or WebP: what they are is in their first bytes.
+for (const started of [false, true])
+  for (const [how, attach] of [["pasted", paste], ["picked", pick], ["dropped", drop]])
+  test(`a JPEG and a WebP named .png, ${how} in a ${started ? "started" : "new"} task: attached as what they are, and the cloud takes them`, () =>
+    run({}, async (p) => {
+      await chatIn(p, started);
+      await attach(file(1000, { head: HEADS["image/jpeg"] }), file(1000, { head: HEADS["image/webp"] }));
+      assert.deepEqual([toast(), attached().length], [null, 2]);
+      await enter();
+      await sent(p);
+      assert.equal(problem(), null);
+      assert.deepEqual(last(p).attachments.map((a) => a.mimeType), ["image/jpeg", "image/webp"]);
+    }));
+
+test("a PNG without a type, as a drop can bring it: attached as a PNG", () =>
+  run({}, async (p) => {
+  await chatIn(p, false);
+  await drop(file(1000, { type: "", name: "screen" }));
+  assert.deepEqual([toast(), attached().length], [null, 1]);
+  await enter();
+  await sent(p);
+  assert.deepEqual(last(p).attachments.map((a) => a.mimeType), ["image/png"]);
+  }));
+
+// ---- Dropped ----
+
+test("several files dropped at once, the last no image: the images are attached, the other one is named, the text stays", () =>
+  run({}, async (p) => {
+  await chatIn(p, false);
+  await type("Look");
+  await drop(file(1000), file(1000, { type: "image/gif" }), new File(["Hello"], "notes.txt", { type: "text/plain" }));
+  assert.equal(toast(), NO_IMAGE);
+  assert.equal(attached().length, 2);
+  assert.equal(thumbs().length, 2);
+  assert.equal(composer().value, "Look");
+  assert.deepEqual(writes(p), []);
+  }));
+
+test("text dropped on the text box: the browser puts it in, as before, and nothing is attached", () =>
+  run({}, async (p) => {
+  await chatIn(p, false);
+  calls.length = 0;
+  assert.deepEqual(await dropOn(composer(), { text: "Hello" }), { over: false, drop: false });
+  await settle(10);
+  assert.deepEqual([calls.length, attached().length, toast()], [0, 0, null]);
+  }));
+
+test("a file dropped beside the text box, or while no chat is open: the app does nothing with it, as before", () =>
+  run({}, async (p) => {
+  calls.length = 0;
+  assert.equal(composer(), null, "no chat is open");
+  assert.deepEqual(await dropOn(doc.body, { files: [file(1000)] }), { over: false, drop: false });
+  await chatIn(p, false);
+  assert.deepEqual(await dropOn($("main"), { files: [file(1000)] }), { over: false, drop: false });
+  await settle(10);
+  assert.deepEqual([calls.length, attached().length, toast()], [0, 0, null]);
+  }));
+
+test("files dropped on a chat that takes no images: said once, nothing attached, the browser stopped", () =>
+  run({ agents: [{ family: "claude", available: true, models: ["claude-cheap"], images: false }] }, async (p) => {
+  await app.newChat();
+  await until("no images", () => view()?.capabilities?.images === false && composer());
+  calls.length = 0;
+  assert.deepEqual(await dropOn(composer(), { files: [file(1000), file(1000)] }), { over: true, drop: true });
+  await settle(10);
+  assert.equal(toast(), "Images are not supported by this cloud task.");
+  assert.deepEqual([calls.length, attached().length], [0, 0]);
+  assert.deepEqual(writes(p), []);
   }));
 
 for (const started of [false, true])
