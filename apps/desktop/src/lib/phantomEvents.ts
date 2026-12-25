@@ -10,9 +10,10 @@
  * for the Changes panel, starts nothing in the chat, and a turn says how long it waited for the user (`waited`). The web also says when a
  * task takes no more messages (`ended`), and a question is over once the cloud has its answer (`request_answered`),
  * where the desktop waits until the runner took it (`resolved`). It also says how long a question waits and which
- * ones ended without an answer. Which questions are open is `EventLog`'s to say (`isOpen`): also a turn's end closes them,
- * where the desktop goes only by the task's own copy. Root's chat (`root` in the context) exists only here: a failed answer says the
- * cloud's own sentence and ends nothing, and its model can change.
+ * ones ended without an answer. Which questions are open is `EventLog`'s to say (`isOpen`). A turn's end closes
+ * them on both (`end_requests` in `cloud/cache.rs`); what the task's own copy still lists after that, only the desktop shows.
+ * Root's chat (`root` in the context) exists only here: a failed answer says the cloud's own sentence and ends nothing, and
+ * its model can change.
  */
 import type { CoreEvent, Usage } from "./api";
 import { phaseOf, type Phase } from "./cloudStatus";

@@ -21,7 +21,7 @@ globalThis.dispatchEvent ??= () => true;
 const server = await createServer({ root: fileURLToPath(new URL("../..", import.meta.url)), logLevel: "silent", appType: "custom", server: { middlewareMode: true, hmr: false, watch: null } });
 test.after(() => server.close());
 const { setTransport } = await server.ssrLoadModule("/src/lib/transport.ts");
-const core = { sent: [], keys: [], answered: [], answer: async () => null, path: "", emit: null };
+const core = { sent: [], keys: [], answered: [], givenUp: [], giveUp: async () => [], answer: async () => null, path: "", emit: null };
 const LISTS = {
   list_agents: () => [{ id: "claude", name: "Claude Code", installed: true, signedIn: true }],
   list_repos: () => [{ id: "repo", name: "octo/hello", path: "/Users/dev/hello", defaultBranch: "main" }],
@@ -41,6 +41,10 @@ setTransport({
       core.answered.push([args.requestId, args.optionId]);
       return core.answer();
     }
+    if (command === "cloud_give_up") {
+      core.givenUp.push([args.sessionId, args.operation]);
+      return core.giveUp();
+    }
     if (command !== "send_prompt") throw new Error(`unscripted command ${command}`);
     core.sent.push([args.text, args.images]);
     core.keys.push(args.operation);
@@ -52,7 +56,7 @@ const { Chat } = await server.ssrLoadModule("/src/components/Chat.tsx");
 
 const first = useStore.getState();
 const open = async (path) => {
-  Object.assign(core, { sent: [], keys: [], answered: [], answer: async () => null, path });
+  Object.assign(core, { sent: [], keys: [], answered: [], givenUp: [], giveUp: async () => [], answer: async () => null, path });
   useStore.setState(first, true);
   await actions.init();
   await actions.loadHistory("chat");
@@ -380,6 +384,100 @@ test("the desktop's Cloud chat: after a restart an unclear message is there agai
   // Said again by the core, it doesn't undo what came of it.
   await events(shown);
   assert.equal(view().outgoing.state, "accepted");
+});
+
+// ---- A message whose image was changed or deleted after it was sent: it can't go out again as it was ----
+
+const IMAGE_LOST = /Not confirmed\.\s+Suneiro Cloud doesn't have this message, and it can't be sent again: an image in it was changed or deleted\. Choose Edit to get the text back, then attach the image again\./;
+const button = (name) => new RegExp(`<button[^>]*>(?:<svg.*?</svg>)?\\s*${name}</button>`);
+const imageLost = async () => Promise.reject({ outcome: "unclear", message: "raw", operation: core.keys.at(-1), missing: true, imageLost: true });
+/** A new task whose first message got lost, and whose image is another one by now. */
+const openStuck = async () => {
+  await openCloud();
+  await events({ type: "sessionCapabilities", capabilities: { steering: false, images: true, resume: false, load: false } });
+  core.answer = unclear(true);
+  await actions.send("chat", "Look at this", ["/data/a.png", "/data/b.png"]);
+  assert.doesNotMatch(markup(), button("Edit"), "it can still be sent");
+  core.answer = imageLost;
+  await actions.sendAgain("chat");
+  core.answer = async () => null;
+};
+
+test("the desktop's Cloud chat: a message whose image is gone can be edited, and the chat takes new messages", async () => {
+  await openStuck();
+  assert.match(screen(), IMAGE_LOST);
+  assert.match(markup(), button("Edit"));
+  // The core looks for it every second and says so.
+  await events(lookup("missing", 0));
+  assert.match(screen(), IMAGE_LOST);
+  await actions.send("chat", "And docs", []);
+  assert.deepEqual([core.sent.length, view().queued.map((q) => q.text)], [2, ["And docs"]], "nothing goes past it");
+  actions.setDraft("chat", "typed meanwhile");
+  // Only what is as it was comes back.
+  core.giveUp = async () => ["/data/b.png"];
+  await actions.giveUp("chat");
+  assert.deepEqual(core.givenUp, [["chat", core.keys[0]]]);
+  const s = useStore.getState();
+  assert.deepEqual([view().outgoing, s.drafts.chat, s.attachments.chat], [null, "Look at this\n\ntyped meanwhile", ["/data/b.png"]]);
+  assert.doesNotMatch(screen(), /Not confirmed|Try again|didn't confirm/);
+  assert.equal(core.sent.length, 2, "nothing was sent for that");
+  await events(at("idle"));
+  assert.deepEqual([core.sent.length, view().queued.length], [2, 1], "what waited behind it waits for the user");
+  await actions.send("chat", "Look at this", ["/data/c.png"]);
+  assert.deepEqual(core.sent[2], ["Look at this", ["/data/c.png"]]);
+  assert.notEqual(core.keys[2], core.keys[0], "a new message");
+});
+
+test("the desktop's Cloud chat: without a connection nothing is given up, and the chat says what is needed", async () => {
+  await openStuck();
+  const why = "Suneiro Cloud can't be reached, so nobody can say whether it has this message. Check your internet connection, then try again.";
+  let answer;
+  core.giveUp = () => new Promise((_, reject) => (answer = reject));
+  const asking = actions.giveUp("chat");
+  assert.match(screen(), /Checking whether Suneiro Cloud has your message…/);
+  await actions.giveUp("chat");
+  assert.equal(core.givenUp.length, 1, "asked once");
+  answer(why);
+  await asking;
+  assert.ok(screen().includes(why), screen());
+  assert.match(markup(), button("Edit"));
+  assert.match(markup(), button("Try again"));
+  assert.deepEqual([view().outgoing.state, useStore.getState().drafts.chat ?? ""], ["unsure", ""], "the text is in one place");
+  // The same without a try: this chat knows already that it is offline.
+  await events({ type: "cloudConnection", connected: false, error: "offline" });
+  await actions.sendAgain("chat");
+  assert.ok(screen().includes(why), screen());
+  await events({ type: "cloudConnection", connected: true, error: null });
+});
+
+test("the desktop's Cloud chat: a message that turns out to have arrived is not put back", async () => {
+  await openStuck();
+  core.giveUp = async () => null;
+  await actions.giveUp("chat");
+  assert.deepEqual([view().outgoing.state, useStore.getState().drafts.chat ?? ""], ["accepted", ""]);
+  await events(theirs(1, "Look at this"), cloud(2, at("running")));
+  assert.deepEqual([view().outgoing, users()], [null, ["Look at this"]]);
+  // The events were faster than the answer.
+  await openStuck();
+  let answer;
+  core.giveUp = () => new Promise((resolve) => (answer = resolve));
+  const asking = actions.giveUp("chat");
+  await events(lookup("found", 0), theirs(1, "Look at this"), cloud(2, at("running")));
+  answer(null);
+  await asking;
+  assert.deepEqual([view().outgoing, users(), useStore.getState().drafts.chat ?? ""], [null, ["Look at this"], ""]);
+});
+
+test("a task that was stopped once says so once, with its time", async () => {
+  await openCloud();
+  const stopped = (seq, ts) => cloud(seq, { type: "turnEnd", stopReason: "cancelled", ts });
+  await events(cloud(1, { type: "userMessage", text: "Fix the login", images: [], ts: 1000 }), stopped(2, 70_000));
+  await events(cloud(3, { type: "sessionState", state: "idle", error: null }), stopped(4, 70_500));
+  const ends = () => view().transcript.items.filter((it) => it.kind === "turnEnd").map((it) => [it.ts, it.startedAt]);
+  assert.deepEqual(ends(), [[70_000, 1000]]);
+  // The next message has an end of its own.
+  await events(cloud(5, { type: "userMessage", text: "Again", images: [], ts: 80_000 }), stopped(6, 90_000));
+  assert.deepEqual(ends(), [[70_000, 1000], [90_000, 80_000]]);
 });
 
 test("a local chat has no message without a clear answer", async () => {

@@ -332,16 +332,17 @@ export type InboxItem = { id: string; sessionId: string; workspaceId: string; re
 export type RepoControls = { maxConcurrent: number; paused: boolean; warningUsd: number | null; stopUsd: number | null; spendSince: number };
 export type ResourceUsage = { sessions: number; running: number; turns: number; inputTokens: number; cachedTokens: number; outputTokens: number; reportedUsd: number; estimatedUsd: number; unknownTurns: number };
 
-type Unsent = { outcome: "refused" | "unclear"; message: string; operation?: string; missing?: boolean };
+type Unsent = { outcome: "refused" | "unclear"; message: string; operation?: string; missing?: boolean; /** an image of it was changed or deleted, so it can't be sent again */ imageLost?: boolean };
 /** Desktop: a cloud message that the core couldn't send (`cloud/send.rs`). Without an `operation` it was refused, otherwise only the cloud can say, asked by that key. */
 class UnsentError extends Error {
   readonly definite: boolean;
   readonly operation?: string;
   readonly missing?: boolean;
-  constructor({ outcome, message, operation, missing }: Unsent) {
+  readonly imageLost?: boolean;
+  constructor({ outcome, message, operation, missing, imageLost }: Unsent) {
     super(message);
     this.definite = outcome === "refused";
-    Object.assign(this, outcome === "unclear" ? { operation, missing } : {});
+    Object.assign(this, outcome === "unclear" ? { operation, missing, imageLost } : {});
   }
   /** Toasts show the core's sentence. */
   toString() {
@@ -356,6 +357,11 @@ export const api = {
   cloudRecoveryPreview: (workspaceId: string) => invoke<RecoveryPreview>("cloud_recovery_preview", { workspaceId }),
   cloudRequestRecovery: (workspaceId: string, request: RecoveryNativeConfirmation) => invoke<RecoveryMetadata>("cloud_request_recovery", { workspaceId, request }),
   cloudRecoveryStatus: (workspaceId: string) => invoke<RecoveryMetadata>("cloud_recovery_status", { workspaceId }),
+  /**
+   * Desktop: gives up a message without a clear answer that can't be sent again, after asking the cloud for it. Returns its images that are
+   * still as they were, or null when the cloud has the message. Throws the reason, for the user, when it can't be given up.
+   */
+  cloudGiveUp: (sessionId: string, operation: string) => invoke<string[] | null>("cloud_give_up", { sessionId, operation }),
   cloudCommand: (workspaceId: string, commandId: string) => invoke<unknown>("cloud_command", { workspaceId, commandId }),
   cloudWorkspaceState: (workspaceId: string) => invoke<unknown>("cloud_workspace_state", { workspaceId }),
   /** Web: null when Suneiro Cloud has none (or doesn't save any). */

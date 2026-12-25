@@ -11,6 +11,7 @@ const recoveryFixture = createRecoveryMock({ enabled: new URLSearchParams(locati
 
 
 const previewCloudDrafts = new Set<string>();
+let lostOffline = false;
 const previewCloudModels: Record<string, string[]> = { claude: ["claude-sonnet-4-6", "claude-opus-4-6"], codex: ["gpt-5-codex"], opencode: ["anthropic/claude-sonnet-4-6", "openai/gpt-5-codex"] };
 
 const repositoryPreview = createRepositoryConsentMock({ enabled: new URLSearchParams(location.search).has("cloud-repositories"), publish: new URLSearchParams(location.search).has("cloud-repository-publish"), status: new URLSearchParams(location.search).get("cloud-consent") === "active" ? "active" : new URLSearchParams(location.search).get("cloud-consent") === "revoked" ? "revoked" : "pending", loseAcknowledgement: new URLSearchParams(location.search).get("cloud-consent") === "lost" });
@@ -375,6 +376,10 @@ const handlers: Record<string, (a: any) => any> = {
       { id: "opencode", name: "OpenCode", installed: false, version: null, loggedIn: false, account: null, installCommand: "curl -fsSL https://opencode.ai/install | bash", loginCommand: "opencode auth login", logoutCommand: "opencode auth logout" },
     ];
   },
+  cloud_give_up: () => {
+    if (lostOffline) return Promise.reject("Suneiro Cloud can't be reached, so nobody can say whether it has this message. Check your internet connection, then try again.");
+    return [];
+  },
   answer_question: (a) => {
     if (a.sessionId === "root") return rootPreview.decide(a.requestId, a.response);
     emit(
@@ -386,8 +391,13 @@ const handlers: Record<string, (a: any) => any> = {
   },
   send_prompt: (a) => {
     if (a.sessionId === "root") return rootPreview.send(a.text);
-    supervision.admit(a.sessionId);
     const recoveryWorkspace = workspaces.find((workspace) => sessions[workspace.id]?.some((session) => session.id === a.sessionId));
+    // A Cloud message that got lost, and whose image was changed since ("lost image offline": nobody can ask the cloud).
+    if (a.text.startsWith("lost image") && recoveryWorkspace && isCloudWorkspace(recoveryWorkspace)) {
+      lostOffline = a.text.includes("offline");
+      return Promise.reject({ outcome: "unclear", message: "Preview", operation: a.operation, missing: true, imageLost: true });
+    }
+    supervision.admit(a.sessionId);
     if (recoveryWorkspace && isCloudWorkspace(recoveryWorkspace)) recoveryFixture.acknowledgeSend(recoveryWorkspace.id);
     previewCloudDrafts.delete(a.sessionId);
     if (a.text.startsWith("ask")) {

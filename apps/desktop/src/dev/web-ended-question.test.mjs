@@ -327,8 +327,11 @@ test("events that come twice or late bring nothing back, and leave one line", ()
     // Its turn has ended before anyone could see it.
     ask(p, id, "q-late", { listed: false });
     p.tasks.get(id).status = "cancelled";
-    await until("the last event", () => app.useStore.getState().views[id].transcript.items.filter((it) => it.kind === "turnEnd").length === 2);
+    step(p, id, "last", { title: "The last event" });
+    const items = (kind) => app.useStore.getState().views[id].transcript.items.filter((it) => it.kind === kind);
+    await until("the last event", () => items("tool").some((it) => it.call.title === "The last event"));
     await app.settle(30);
+    assert.equal(items("turnEnd").length, 1, "one turn has one end");
     asksNothing("live");
     assert.equal(times(NO_ANSWER), 1);
     await reload(p);

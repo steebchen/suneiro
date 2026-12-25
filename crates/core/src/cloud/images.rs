@@ -146,6 +146,22 @@ impl Cloud {
         );
         Ok(request)
     }
+    /// Those images of a stored request that the app's folder still has as they were sent.
+    pub(super) async fn intact_images(&self, request: &Value) -> Vec<String> {
+        let dir = self.attachment_dir.lock().clone().unwrap_or_default();
+        let mut intact = Vec::new();
+        for image in request["attachments"].as_array().into_iter().flatten() {
+            let Some(name) = image["name"].as_str() else {
+                continue;
+            };
+            let path = dir.join(name).to_string_lossy().into_owned();
+            let now = self.selected_images(std::slice::from_ref(&path)).await;
+            if now.is_ok_and(|now| durable_image(&now[0]).is_ok_and(|now| now == *image)) {
+                intact.push(path);
+            }
+        }
+        intact
+    }
     pub(super) async fn upload_images(&self, link: &Link, images: &[Value]) -> Result<Vec<String>> {
         let task = link
             .task_id

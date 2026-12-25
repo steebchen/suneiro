@@ -13,7 +13,7 @@ AND EXISTS(SELECT 1 FROM cloud_links l JOIN workspaces w ON w.id=l.workspace_id
  AND l.task_id IS NULL AND l.fingerprint=:fingerprint AND w.status!='archived')
 AND NOT EXISTS(SELECT 1 FROM cloud_events e WHERE e.workspace_id=sessions.workspace_id)
 AND NOT EXISTS(SELECT 1 FROM cloud_commands c WHERE c.workspace_id=sessions.workspace_id
- AND c.kind IN ('create','message') AND c.state!='rejected')
+ AND c.kind IN ('create','message') AND c.state NOT IN ('rejected','given_up'))
 AND NOT EXISTS(SELECT 1 FROM settings WHERE key='review_session:'||sessions.id)
 "#;
 impl Cloud {

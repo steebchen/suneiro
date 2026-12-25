@@ -128,15 +128,20 @@ export function applyEvents(t: Transcript, events: CoreEvent[]): Transcript {
         {
           // Pair with the prompt that started this turn, for "Worked for …".
           let startedAt: number | null = null;
+          // Old cloud chats have two ends for one stop: without a message in between it is the same turn, and its first end has the time.
+          let again = false;
           for (let i = items.length - 1; i >= 0; i--) {
             const it = items[i];
-            if (it.kind === "turnEnd") break;
+            if (it.kind === "turnEnd") {
+              again = startedAt === null;
+              break;
+            }
             // Earliest prompt of the turn (steered messages come later).
             if (it.kind === "user") startedAt = it.ts;
           }
           if (e.cloudSeq !== undefined) stop();
           unanswered(e.unanswered);
-          items.push({ kind: "turnEnd", key: key(), stopReason: e.stopReason, ts: e.ts, startedAt, ...(e.waited ? { waited: e.waited } : {}) });
+          if (!again) items.push({ kind: "turnEnd", key: key(), stopReason: e.stopReason, ts: e.ts, startedAt, ...(e.waited ? { waited: e.waited } : {}) });
           if (e.failure) fail(e.failure);
         }
         break;
