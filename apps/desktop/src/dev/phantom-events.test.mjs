@@ -18,6 +18,11 @@ function replay() {
   return { log, out };
 }
 
+test("tokens read from the cache count under the cloud's new name and the old one", () => {
+  const cached = (payload) => normalizeEvent(session, { schemaVersion: 1, id: "e", taskId: fixture.taskId, seq: 1, ts: "2026-12-01T10:00:00.000Z", type: "usage", payload: { inputTokens: 100, outputTokens: 5, ...payload } }, 0).usage.cachedTokens;
+  assert.deepEqual([cached({ cachedReadTokens: 40 }), cached({ cachedTokens: 30 }), cached({ cachedReadTokens: 0, cachedTokens: 30 }), cached({ cachedReadTokens: "40" }), cached({})], [40, 30, 0, 0, 0]);
+});
+
 test("every Phantom event type maps to the core event the desktop emits", () => {
   const { out } = replay();
   assert.equal(out.length, 16);

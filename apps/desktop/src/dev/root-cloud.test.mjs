@@ -8,7 +8,7 @@ import { WebAuth } from "../lib/web/webAuth.ts";
 import { FROM_CHATS, FROM_ROOT, ROOT_ID, rootStep } from "../lib/root.ts";
 import { applyEvents, emptyTranscript } from "../lib/transcript.ts";
 import { FAKE_KEY, FAKE_REPO, PRIVATE_REPO, fakePhantom, fakeResolver } from "./fakePhantom.ts";
-import { fakeRoot } from "./fakeRoot.ts";
+import { fakeRoot, ROOT_MODELS } from "./fakeRoot.ts";
 import { decide, scope } from "./rootPolicy.ts";
 
 const cases = JSON.parse(readFileSync(new URL("../../../../crates/core/tests/fixtures/root-policy.json", import.meta.url), "utf8"));
@@ -25,12 +25,12 @@ test("the cloud's copy of the policy decides every case like the desktop", () =>
 });
 
 /** The web app on a cloud with Root. `script` is what the model does, however unwise. */
-async function app(script = {}) {
+async function app(script = {}, options = {}) {
   const limits = { scopes: ["tasks:create", "tasks:write", "tasks:cancel", "tasks:archive"], foreign: new Set() };
   const phantom = fakePhantom();
   phantom.repositories.push({ ...PRIVATE_REPO });
   const model = { turn: async () => "Hello.", ...script };
-  const root = fakeRoot(phantom, (text, call) => model.turn(text, call), limits);
+  const root = fakeRoot(phantom, (text, call) => model.turn(text, call), limits, options);
   const open = async () => {
     const auth = new WebAuth({ endpoint: phantom.endpoint, redirectUri: "https://app.test/", fetch: root.fetch });
     const t = new PhantomWebTransport({ endpoint: phantom.endpoint, auth, fetch: root.fetch, resolveRevision: fakeResolver, reconnectMs: 5 });
@@ -277,6 +277,106 @@ test("a reload replays the chat quietly", async () => {
   }
 });
 
+/** Two browsers of one account, both with Root open. */
+async function two(options) {
+  const env = await app({}, options);
+  await env.t.invoke("root_chat");
+  await env.t.invoke("connect_session", { sessionId: ROOT_ID });
+  const other = await env.open();
+  await other.t.invoke("root_chat");
+  await other.t.invoke("connect_session", { sessionId: ROOT_ID });
+  return { env, other, close: () => (env.t.close(), other.t.close()) };
+}
+const modelsOf = (events) => events.findLast((e) => e.type === "rootModels")?.state;
+
+test("the models are the service's list, and a choice in one browser shows in the other", async () => {
+  const { env, other, close } = await two();
+  try {
+    const [flash, air] = ROOT_MODELS;
+    for (const { events } of [env, other]) assert.deepEqual(modelsOf(events), { models: ROOT_MODELS, model: flash, offered: true });
+    await env.t.invoke("set_root_model", { model: air.id });
+    assert.deepEqual(modelsOf(env.events).model, air);
+    await until("the other one", () => modelsOf(other.events).model.id === air.id);
+    for (const t of [env.t, other.t]) assert.deepEqual((await env.history(t)).filter((i) => i.kind === "rootModel").map((i) => [i.change, i.name]), [["changed", air.name]]);
+    // Gone: both know which one it was, and what is left.
+    env.root.cloud.withdraw(air.id);
+    await assert.rejects(env.t.invoke("send_prompt", { sessionId: ROOT_ID, text: "Hi", images: [] }), (e) => e.code === "root_model_not_offered" && e.operation === undefined);
+    const left = ROOT_MODELS.filter((m) => m !== air);
+    for (const { events } of [env, other]) await until("gone", () => modelsOf(events)?.offered === false && modelsOf(events).models.length === left.length);
+    assert.deepEqual(modelsOf(other.events), { models: left, model: air, offered: false });
+  } finally {
+    close();
+  }
+});
+
+test("no choice of the model where the service doesn't offer one, or offers it without a list", async () => {
+  const old = await app({}, { models: null });
+  try {
+    await old.t.invoke("root_chat");
+    assert.ok(!old.events.some((e) => e.type === "rootModels" && e.state));
+    await assert.rejects(old.t.invoke("set_root_model", { model: "x" }));
+    await old.say("What is going on?");
+    assert.equal((await old.history()).filter((i) => i.kind === "user").length, 1);
+  } finally {
+    old.t.close();
+  }
+});
+
+test("deleted in one browser, the other one follows to the new chat, and nothing of the old one comes back", async () => {
+  const { env, other, close } = await two();
+  try {
+    await env.say("Rotate the bank keys");
+    await until("both have it", async () => (await env.history(other.t)).some((i) => i.kind === "user"));
+    const old = env.root.cloud.taskId;
+    const place = env.events.findLast((e) => e.type === "cloudConnection").taskId;
+    assert.equal(place, old);
+    assert.equal(await other.t.invoke("cloud_sent_message", { taskId: `${ROOT_ID}/${old}`, seq: 1 }), "Rotate the bank keys");
+    await env.t.invoke("delete_root_chat");
+    assert.notEqual(env.root.cloud.taskId, old);
+    await env.say("A new start");
+    for (const { t, events } of [env, other]) {
+      await until("the new chat", () => events.findLast((e) => e.type === "cloudConnection").taskId === env.root.cloud.taskId);
+      await until("its message", async () => (await env.history(t)).some((i) => i.kind === "user" && i.text === "A new start"));
+      assert.ok(!JSON.stringify(await env.history(t)).includes("bank keys"));
+      assert.equal(events.filter((e) => e.type === "rootReplaced").length, 1);
+    }
+    assert.deepEqual([env, other].map(({ events }) => events.find((e) => e.type === "rootReplaced").elsewhere), [false, true]);
+    // The place of an old message is another message's now.
+    assert.equal(await other.t.invoke("cloud_sent_message", { taskId: `${ROOT_ID}/${old}`, seq: 1 }), null);
+  } finally {
+    close();
+  }
+});
+
+test("the chat was deleted on another device just before: asked to delete it here, the new one stays", async () => {
+  const env = await app();
+  try {
+    await env.t.invoke("root_chat");
+    await env.say("Rotate the bank keys");
+    env.root.cloud.remove();
+    await env.root.fetch(`${env.phantom.endpoint}/v1/root/messages`, { method: "POST", headers: { Authorization: `Bearer ${FAKE_KEY}`, "Idempotency-Key": "other-device" }, body: JSON.stringify({ prompt: "A new start" }) });
+    const { taskId } = env.root.cloud;
+    await env.t.invoke("delete_root_chat");
+    assert.equal(env.root.cloud.taskId, taskId, "the user confirmed the old one");
+    assert.deepEqual((await env.history()).filter((i) => i.kind === "user").map((i) => i.text), ["A new start"]);
+  } finally {
+    env.t.close();
+  }
+});
+
+test("Root's tokens count what was read from the cache", async () => {
+  const env = await app();
+  try {
+    await env.t.invoke("root_chat");
+    await env.t.invoke("connect_session", { sessionId: ROOT_ID });
+    await env.say("What is going on?");
+    const { usage } = env.events.map((e) => (e.type === "cloudEvent" ? e.event : e)).find((e) => e.type === "usage");
+    assert.deepEqual([usage.inputTokens, usage.cachedTokens, usage.outputTokens, usage.model], [1200, 1000, 80, ROOT_MODELS[0].id]);
+  } finally {
+    env.t.close();
+  }
+});
+
 test("the next account in the same tab never sees the previous one's Root chat", { timeout: 60_000 }, async () => {
   const memory = new Map();
   globalThis.window ??= globalThis;
@@ -303,14 +403,18 @@ test("the next account in the same tab never sees the previous one's Root chat",
       const { session } = await env.t.invoke("root_chat");
       const view = { ...Object.values(state().views)[0], transcript: { items: [{ kind: "user", key: "1", text: "Rotate the bank keys" }] }, questions: [], permissions: [], queued: [], loaded: true };
       useStore.setState({ sessions: { ...state().sessions, [ROOT_ID]: [session] }, views: { ...state().views, [ROOT_ID]: view }, page: "root" });
+      emit([{ type: "rootModels", state: { models: ROOT_MODELS, model: ROOT_MODELS[0], offered: true } }]);
     };
     for (const next of [{ ...account, subject: "someone-else" }, { ...account, connected: false }]) {
       await show();
       emit([{ type: "cloudAccount", account }]);
       assert.ok(state().views[ROOT_ID], "the same account keeps it");
+      assert.equal(state().rootModels.model.name, ROOT_MODELS[0].name);
       emit([{ type: "cloudAccount", account: next }]);
       assert.deepEqual([state().sessions[ROOT_ID], state().views[ROOT_ID], state().page], [undefined, undefined, "home"]);
       assert.ok(!JSON.stringify(state()).includes("bank keys"));
+      assert.equal(state().rootModels, null);
+      assert.ok(!JSON.stringify(state()).includes(ROOT_MODELS[0].name), "nor its model");
     }
   } finally {
     env.t.close();
