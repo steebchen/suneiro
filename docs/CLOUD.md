@@ -81,6 +81,8 @@ The cloud cache commits normalized events and their remote cursor atomically bef
 
 Pending questions and permissions, session state/configuration, usage and results are cloud state, not ephemeral desktop callbacks. Explicit answers reference the pending request/version. They survive reconnection and can be submitted by another authorized client. Questions are never auto-answered by Suneiro.
 
+A `usage` event becomes one stored row per finished turn, counted like a local turn: `inputTokens`; `cachedReadTokens` + `cachedWriteTokens` (the older `cachedTokens` only when both are missing); `outputTokens` + `thoughtTokens`; and `cost` when its currency is USD, else the older `costUsd`. Without a reported cost in dollars it is estimated from the price list, as for local agents. Rows are not recounted: those stored before the app read the newer names stay too low. Tests: `cloud/tests.rs`.
+
 The runner is a detached, pinned ACP supervisor, not an HTTP request kept open by the desktop. Ploy scheduling reconciles desired/observed state. A workflow retry is not permission to replay a prompt. A lost runner or host can interrupt a turn; the service must show that outcome and preserve acknowledged history rather than claiming exactly-once shell execution.
 
 Signing out and app shutdown detach event readers only. Cancellation is a separate durable server action. A desktop restart therefore does not wait for cloud-only turns through the updater's local `Activity` calculation. Shared admission observation still accounts for known active cloud turns when deciding whether to admit more local/cloud work.
