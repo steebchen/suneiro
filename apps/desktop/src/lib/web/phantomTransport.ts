@@ -1230,7 +1230,7 @@ export class PhantomWebTransport implements Transport {
   }
 
   private ensureLog(link: Link) {
-    link.log ??= new EventLog(link.taskId!, link.session.id, () => ({ root: link.root, agent: link.session.agentId, model: link.session.model, workspaceId: link.workspace.id, repoId: link.repositoryId, retention: this.retention, timeLimit: timeLimit(link.times, this.maxSeconds), availabilityReason: link.times?.availabilityReason, executionExpiresAt: link.times?.executionExpiresAt }));
+    link.log ??= new EventLog(link.taskId!, link.session.id, () => ({ root: link.root, agent: link.session.agentId, model: link.session.model, workspaceId: link.workspace.id, repoId: link.repositoryId, retention: this.retention, timeLimit: timeLimit(link.times, this.maxSeconds), maxDiffBytes: this.known?.caps?.limits?.maxArtifactBytes, availabilityReason: link.times?.availabilityReason, executionExpiresAt: link.times?.executionExpiresAt }));
     return link.log;
   }
 

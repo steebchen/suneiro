@@ -81,10 +81,15 @@ browser shows the same.
   it was saved during the turn and that later changes may be missing. No action and no line comment is offered
   there. Needs `features.savedChanges`; the runner's own `<commandId>.diff` lacks new files and is never used.
 - **Changes that could not be saved**: `diff_unavailable` says so in the chat, with the event's `since` in
-  the person's own time (`changesMissing` in `lib/taskFailure.ts`), or without a time when the cloud names none. It says
-  nothing about the task: a turn goes on, with *Stop*. A `status` event with the reason `changes_saved`
-  takes the sentence back, live and in the history, because every save has the changes of the whole task.
-  The desktop's Cloud chats do the same (`cloud/cache.rs`), as plain text without the task's details.
+  the person's own time (`changesMissing` in `lib/taskFailure.ts`), with its date once that isn't today, or without a time
+  when the cloud names none. From the event's `reason` (`too_large`, `too_many_files`, `symbolic_link`; steebchen/phantom#77)
+  it says why and what helps, never in the event's words: the saved diff is the whole task against its start commit, so
+  to commit or push doesn't help. The size is `limits.maxArtifactBytes`. The chat has one such sentence: a second event
+  with the same `since` names the cause in its place, another `since` is a newer loss and replaces it, and the runner's
+  event without a time never replaces one with a time. It says nothing about the task: a turn goes on, with *Stop*.
+  A `status` event with the reason `changes_saved` takes the sentence back, live and in the history, because every save
+  has the changes of the whole task.
+  The desktop's Cloud chats do the same (`cloud/cache.rs`), as plain text without the task's details and the size.
 - **Repository lost**: a signed-in owner keeps reading such a chat. Its repository is listed as
   *Repository not connected* (`Repo.unavailable`; the task carries only an id), the composer is
   replaced by the reason (`ReadOnlyNotice`), and every action except *Delete chat* is off without

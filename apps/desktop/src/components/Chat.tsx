@@ -30,6 +30,7 @@ import { CommandPermission } from "./CommandPermission";
 import { EditPermission } from "./EditPermission";
 import { editPermission } from "../lib/editPermission";
 import { commandPermission } from "../lib/permission";
+import { changesMissing } from "../lib/taskFailure";
 import { CloudTaskFailure } from "./CloudTaskFailure";
 import { CloudAccessPendingNotice, PlanLimitNotice, PlanRequiredNotice } from "./Paywall";
 import { PlanGate } from "./WebBilling";
@@ -316,7 +317,9 @@ const UNANSWERED: Record<Asked, string> = {
   question: "The agent asked a question and got no answer.",
 };
 
-const Row = memo(function Row({ item, sessionId }: { item: Item; sessionId: string }) {
+const Row = memo(function Row({ item: told, sessionId }: { item: Item; sessionId: string }) {
+  // Lost changes are read anew: their time gets a date once it isn't from today.
+  const item = told.kind === "error" && told.unsaved ? { ...told, text: changesMissing(told.unsaved) } : told;
   switch (item.kind) {
     case "user": {
       const notes = sessionId === ROOT_ID ? chatNotes(item.text) : null;
@@ -396,7 +399,7 @@ const Row = memo(function Row({ item, sessionId }: { item: Item; sessionId: stri
       return <p className="py-2 text-xs text-muted">{UNANSWERED[item.asked]}</p>;
     case "error":
       return item.failure ? (
-        <CloudTaskFailure sessionId={sessionId} failure={item.failure} />
+        <CloudTaskFailure sessionId={sessionId} failure={{ ...item.failure, message: item.text }} />
       ) : (
         <SessionError sessionId={sessionId} text={item.text} />
       );
