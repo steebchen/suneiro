@@ -446,8 +446,12 @@ export class EventLog {
     return out;
   }
 
-  /** Root's rows, and only they, lose their text once a chat is deleted: here at once, in the cloud later. */
-  private lostText = (event: RemoteEvent) => !!this.context()?.root && JSON.stringify(withoutText(event)) === JSON.stringify(withoutText(JSON.parse(this.raw.get(event.seq)!)));
+  /** Root's rows, and only they, lose their text once a chat is deleted: here at once, in the cloud later. So one of the two has none. */
+  private lostText(event: RemoteEvent) {
+    const [now, was] = [JSON.stringify(event), this.raw.get(event.seq)!];
+    const bare = JSON.stringify(withoutText(event));
+    return !!this.context()?.root && bare === JSON.stringify(withoutText(JSON.parse(was))) && (now === bare || was === bare);
+  }
   /** Every event so far, as the cloud sent it. */
   rows = () => [...this.raw.values()].map((raw) => JSON.parse(raw) as RemoteEvent);
   /** Takes the text out of these events. Returns those that had any, normalized. */

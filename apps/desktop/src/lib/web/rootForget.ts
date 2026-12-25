@@ -3,7 +3,7 @@ import { FROM_CHATS, REMOVED } from "../root";
 
 /**
  * What a deleted chat takes out of Root's rows. The rule is the server's (steebchen/phantom, `apps/api/src/root/forget.ts`; its copy for
- * the tests is dev/rootForget.ts) and needs nothing but the rows: each one with text of a chat names that chat. The server applies it once
+ * the tests is dev/rootForget.ts) and needs nothing but the rows: each one with text of a chat, or another one of its turn, names that chat. The server applies it once
  * the chat is erased, seconds or minutes after the deletion, and no event says so. The app applies it as soon as it knows of the deletion.
  */
 export type Scope = { chats: ReadonlySet<string>; cards: Set<string>; turns: Set<string> };
@@ -18,9 +18,12 @@ function names({ chats, cards }: Scope, row: unknown): boolean {
   return [...chats, ...cards].some((id) => text.includes(id));
 }
 
-/** The cards and turns that are about these chats. */
-export function scopeOf(chats: ReadonlySet<string>, rows: readonly RemoteEvent[]): Scope {
-  const scope: Scope = { chats, cards: new Set(), turns: new Set() };
+const isAnswer = (row: RemoteEvent) => row.payload.update?.sessionUpdate === "agent_message_chunk";
+const written = (update: any): string => list(update?.content).map((c: any) => c?.content?.text ?? "").join("");
+
+/** The cards and turns that are about these chats. `before`: those already found; their rows don't say so any more. */
+export function scopeOf(chats: ReadonlySet<string>, rows: readonly RemoteEvent[], before?: Scope): Scope {
+  const scope: Scope = { chats, cards: new Set(before?.cards), turns: new Set(before?.turns) };
   if (!chats.size) return scope;
   const cards = rows.flatMap((row) => {
     const id = row.type === "question" ? row.payload.request?.id : row.payload.update?.toolCallId;
@@ -28,10 +31,10 @@ export function scopeOf(chats: ReadonlySet<string>, rows: readonly RemoteEvent[]
   });
   for (const id of cards) scope.cards.add(id);
   for (const row of rows) {
-    // A list names nearly every chat: only the list itself goes. An answer from memory (`chats`) goes alone, too.
+    // A list names nearly every chat: only the list itself goes. So does an answer from memory (`chats`), but not the row of a memory tool: the answer repeats what that shows.
     if (!row.turnId || row.payload.update?.title === "mcp__suneiro-root__list_chats") continue;
     const { chats: _, ...payload } = row.payload;
-    if (names(scope, { ...row, payload })) scope.turns.add(row.turnId);
+    if (names(scope, isAnswer(row) ? { ...row, payload } : row)) scope.turns.add(row.turnId);
   }
   return scope;
 }
@@ -48,6 +51,7 @@ export function withoutText(row: RemoteEvent): RemoteEvent {
   const { update } = payload;
   if (row.type === "user_message") return String(payload.text ?? "").startsWith(FROM_CHATS) ? { ...row, payload: { text: `${FROM_CHATS}\n[]` } } : row;
   if (row.type === "note") return { ...row, payload: { ...payload, title: REMOVED, text: REMOVED } };
+  if (row.type === "memory_saved") return { ...row, payload: { id: payload.id, text: REMOVED } };
   if (row.type === "question") {
     const { id, kind, version, deadline } = payload.request ?? {};
     return { ...row, payload: { request: { id, kind, version, message: REMOVED, schema: {}, acpRequest: null, deadline } } };
@@ -60,16 +64,22 @@ export function withoutText(row: RemoteEvent): RemoteEvent {
   return { ...row, payload: { update: { ...update, rawInput, content: [{ type: "content", content: text }] } } };
 }
 
-/** The chats whose text these rows still have. Not from a failed call, where the ID can be the model's invention, and not from inside a chat's own words, where the quotes are escaped. */
+/**
+ * The chats whose text these rows still have. `chats` is the server's own word, and can have a card that has started nothing yet. What else
+ * names one doesn't count in a failed call, where the ID can be the model's invention, nor inside a chat's own words, where the quotes are escaped.
+ */
 export function chatsIn(rows: readonly RemoteEvent[]): Set<string> {
-  const ids = new Set<string>();
+  const ids = new Set<unknown>();
   for (const { type, payload } of rows) {
     const { update } = payload;
     const call = update?.sessionUpdate === "tool_call";
-    const text = type === "note" ? payload.title : type === "user_message" ? payload.text : call ? list(update.content).map((c: any) => c?.content?.text ?? "").join("") : update?.content?.text;
-    if (typeof text !== "string" || text === REMOVED || (call ? update.status !== "completed" : type === "user_message" && !text.startsWith(FROM_CHATS))) continue;
-    const written = call || type === "user_message" ? [...text.matchAll(/(?<!\\)"chatId":"([^"\\]+)"/g)].map((m) => m[1]) : [];
-    for (const id of [payload.chatId, ...list(payload.chats), ...(call ? [update.rawInput?.chatId, ...list(update.rawInput?.chatIds)] : []), ...written]) if (isUuid(id)) ids.add(id);
+    const text = type === "note" ? payload.title : type === "user_message" || type === "memory_saved" ? payload.text : call ? written(update) : update?.content?.text;
+    if (typeof text !== "string" || text === REMOVED || (type === "user_message" && !text.startsWith(FROM_CHATS))) continue;
+    for (const id of list(payload.chats)) ids.add(id);
+    if (call && update.status !== "completed") continue;
+    if (call || type === "user_message") for (const [, id] of text.matchAll(/(?<!\\)"chatId":"([^"\\]+)"/g)) ids.add(id);
+    for (const id of [payload.chatId, ...(call ? [update.rawInput?.chatId, ...list(update.rawInput?.chatIds)] : [])]) ids.add(id);
   }
-  return ids;
+  for (const { type, payload } of rows) if (type === "question") ids.delete(payload.request?.id);
+  return new Set([...ids].filter(isUuid));
 }

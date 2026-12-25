@@ -955,7 +955,8 @@ export class PhantomWebTransport implements Transport {
       if (this.removed.has(id) || this.byTask(id)) continue;
       const gone = await this.read(`/v1/tasks/${encodeURIComponent(id)}`).then(
         (snapshot) => snapshot?.task?.status === "expired",
-        (e) => e instanceof PhantomError && (e.status === 404 || e.status === 410),
+        // Not 404: a deleted task is still known there, so that ID was never a task.
+        (e) => e instanceof PhantomError && e.status === 410,
       );
       if (this.root !== root) return;
       if (gone) this.removed.add(id);
@@ -1417,7 +1418,7 @@ export class PhantomWebTransport implements Transport {
   private forgetChats(root: Link, fresh: CoreEvent[] = []): CoreEvent[] {
     const log = this.ensureLog(root);
     const rows = log.rows();
-    const scope = (root.forgotten = scopeOf(this.removed, rows));
+    const scope = (root.forgotten = scopeOf(this.removed, rows, root.forgotten));
     const bare = new Map(log.forget(rows.filter((row) => losesText(scope, row, log.isOpen))).map((e) => [e.cloudSeq, e]));
     const without = (e: CoreEvent) => bare.get(e.cloudSeq) ?? e;
     root.history = root.history.map(without);
@@ -1460,7 +1461,7 @@ export class PhantomWebTransport implements Transport {
     }
     this.show(link, fresh, replay, link.drafts?.rows(raw.filter((e) => e.seq > cursor)) ? null : undefined);
     // A chat that isn't in the list is new, or was deleted while this tab was away (`show` has asked already if Root started it).
-    if (link.root && !link.quiet && !fresh.some(changesTasks) && [...chatsIn(raw)].some((id) => !this.removed.has(id) && !this.byTask(id))) void this.refresh(false).catch(() => {});
+    if (link.root && !link.quiet && !fresh.some(changesTasks) && [...chatsIn(raw)].some((id) => !this.removed.has(id) && !this.byTask(id) && this.namedByRoot().has(id))) void this.refresh(false).catch(() => {});
     return fresh;
   }
 
