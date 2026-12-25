@@ -1514,7 +1514,9 @@ export const actions = {
       if (highwater >= 0) cloudHighwater.set(sessionId, highwater);
       historyLive.delete(sessionId);
       const here = arrived({ ...v, transcript });
-      set({ views: { ...get().views, [sessionId]: { ...v, transcript, loaded: true, historyError: null, ...(here ? { outgoing: null } : {}) } } });
+      // Web: a history can be read without being announced. It has every turn, also those counted before, so its rows take their place.
+      const spent = merged.flatMap((e) => (e.type === "usage" ? [e.usage] : []));
+      set({ ...(IS_WEB ? { usage: [...get().usage.filter((u) => u.sessionId !== sessionId), ...spent] } : {}), views: { ...get().views, [sessionId]: { ...v, transcript, loaded: true, historyError: null, ...(here ? { outgoing: null } : {}) } } });
       if (retried) void actions.reconnectCloud(sessionId);
     })();
     historyLoads.set(sessionId, load);
