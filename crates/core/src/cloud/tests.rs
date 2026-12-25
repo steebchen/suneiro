@@ -3262,7 +3262,7 @@ async fn admission_refusals_are_definite_and_free_the_chat() -> Result<()> {
         (
             429,
             "concurrency_limit",
-            "You hold the most cloud tasks you can (5), running and finished together. A finished task counts until its time is over, up to 30 minutes after you created it. Continue in one of them, or try again later (Phantom concurrency_limit, HTTP 429)",
+            "You hold the most cloud tasks you can (5), running and finished together. A finished task counts until its time is over, up to an hour after you created it. Continue in one of them, or try again later (Phantom concurrency_limit, HTTP 429)",
         ),
         (409, "admission_paused", "paused"),
         (403, "cloud_invite_required", "not open for this account yet"),

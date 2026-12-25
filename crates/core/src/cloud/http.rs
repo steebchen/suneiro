@@ -161,7 +161,7 @@ fn concurrency_message(details: Option<&Value>) -> String {
         .filter(|n| (1..=1000).contains(n))
         .map(|n| format!(" ({n})"))
         .unwrap_or_default();
-    format!("You hold the most cloud tasks you can{most}, running and finished together. A finished task counts until its time is over, up to 30 minutes after you created it. Continue in one of them, or try again later")
+    format!("You hold the most cloud tasks you can{most}, running and finished together. A finished task counts until its time is over, up to an hour after you created it. Continue in one of them, or try again later")
 }
 
 /// 429 `account_changes_rate_limited`, in the server's words (Phantom `http.ts`). The wait

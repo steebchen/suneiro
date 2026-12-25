@@ -464,6 +464,13 @@ test("a task that reached its time limit says so, with the limit only as the clo
     ["30 minutes", { limits: { maxExecutionSeconds: 1800 } }, { expires: 1800 }, LIMIT_IS("30 minutes")],
     ["counted from the start of the workspace", { limits: { maxExecutionSeconds: 600 } }, { expires: 640 }, LIMIT_IS("10 minutes")],
     ["the limit is another one by now", { limits: { maxExecutionSeconds: 1800 } }, { expires: 600 }, LIMIT],
+    // Above 600 seconds Phantom ends a task 120 seconds after its limit, and reads the clock for the end a moment after the one for the creation.
+    ["an old task on the old server", { limits: { maxExecutionSeconds: 600 } }, { expires: 600 }, LIMIT_IS("10 minutes")],
+    ["58 minutes, with the allowance for the start", { limits: { maxExecutionSeconds: 3480 } }, { expires: 3600 }, LIMIT_IS("58 minutes")],
+    ["58 minutes, the clock read a moment later", { limits: { maxExecutionSeconds: 3480 } }, { expires: 3600.004 }, LIMIT_IS("58 minutes")],
+    ["an old task that ends after the limit was raised", { limits: { maxExecutionSeconds: 3480 } }, { expires: 600 }, LIMIT],
+    ["the plan's limit isn't raised yet", { limits: { maxExecutionSeconds: 1800 } }, { expires: 1920 }, LIMIT_IS("30 minutes")],
+    ["far off", { limits: { maxExecutionSeconds: 3480 } }, { expires: 3700 }, LIMIT],
     ["another reason", { limits: { maxExecutionSeconds: 1800 } }, { expires: 1800, reason: "runner_lease_expired" }, OVER],
   ])
     await run(options, async (p) => {
@@ -489,6 +496,16 @@ test("a task that reached its time limit says so, with the limit only as the clo
     p.endSandbox(id);
     await until("cut off", () => $("main [role=alert]"));
     assert.match(text($("main [role=alert]")), /^This task reached its time limit before the agent was done, so it was stopped\. Your message was not sent again\./);
+  });
+  await run({ launch: () => "keeps-running", limits: { maxExecutionSeconds: 3480 } }, async (p) => {
+    const id = await p.start("Long job");
+    const task = p.tasks.get(id);
+    task.executionExpiresAt = Date.parse(task.createdAt) + 3_600_003;
+    await app.open(p.endpoint, stays(p));
+    await app.openChat("Long job");
+    p.endSandbox(id);
+    await until("cut off", () => $("main [role=alert]"));
+    assert.match(text($("main [role=alert]")), /^This task reached its time limit of 58 minutes before the agent was done, so it was stopped\. Your message was not sent again\./);
   });
 });
 

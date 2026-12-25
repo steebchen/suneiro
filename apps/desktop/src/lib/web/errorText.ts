@@ -1,4 +1,4 @@
-import { CLOUD_FULL, planLimitReason, taskTime } from "../plans";
+import { cloudFullText, planLimitReason, taskTime } from "../plans";
 
 export const CLOUD_NOT_OPEN = "Suneiro Cloud isn't open for your account yet.";
 export const CLOUD_UNREACHABLE = "Suneiro Cloud can't be reached right now.";
@@ -19,7 +19,6 @@ const SENTENCES: Record<string, string> = {
   answer_unconfirmed: "Suneiro Cloud didn't confirm your answer. If the question stays here, answer it again: only one answer counts.",
   cloud_invite_required: CLOUD_NOT_OPEN,
   unauthorized: "Your sign-in has expired. Sign in again.",
-  project_budget_exhausted: CLOUD_FULL,
   source_verification_rate_limited: GITHUB_LIMITED,
   source_verification_unavailable: GITHUB_FAILED,
   github_rate_limited: GITHUB_LIMITED,
@@ -44,6 +43,7 @@ export function errorText(error: unknown): string {
     const seconds = (error as { details?: { retryAfterSeconds?: unknown } }).details?.retryAfterSeconds;
     if (Number.isSafeInteger(seconds) && (seconds as number) > 0 && (seconds as number) <= 86_400) return `GitHub is limiting requests right now. Try again in ${taskTime(Math.ceil((seconds as number) / 60) * 60)}.`;
   }
+  if (code === "project_budget_exhausted") return cloudFullText();
   if (typeof code === "string" && Object.hasOwn(SENTENCES, code)) return SENTENCES[code];
   const status = (error as { status?: unknown } | null | undefined)?.status;
   if (typeof status === "number" && status >= 500) return NOT_ANSWERING;
