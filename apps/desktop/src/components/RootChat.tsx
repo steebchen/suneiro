@@ -1,8 +1,9 @@
+import { useLayoutEffect, useRef, useState } from "react";
 import clsx from "clsx";
 import { ArrowRight, Check, CircleAlert, CircleCheck, Loader2, MessageCircleQuestion, Network, Search, ShieldQuestion, X } from "lucide-react";
 import { IS_WEB } from "../lib/platform";
 import { actions, rootNeedsModel, useStore, workspaceActivity, type PendingQuestion } from "../lib/store";
-import { ROOT_ID, type RootNote, type RootRequest, type RootStep } from "../lib/root";
+import { ROOT_ID, noteWords, type RootNote, type RootNoteRow, type RootRequest, type RootStep } from "../lib/root";
 import { Chat } from "./Chat";
 import { ChatMenu } from "./DeleteChat";
 import { Markdown } from "./Markdown";
@@ -179,6 +180,58 @@ export function NoteCards({ notes }: { notes: RootNote[] }) {
         );
       })}
     </div>
+  );
+}
+
+/** Web: what one task told Root. All of it comes from the task, so it is shown as text and never formatted. */
+export function NoteRow({ note }: { note: RootNoteRow }) {
+  const { chat, says, text } = noteWords(note);
+  const kind = KIND[note.kind];
+  return (
+    <div data-root-note={note.kind} className="my-1.5 rounded-lg border border-border bg-panel px-3 py-2">
+      <div className="flex items-start gap-1.5 text-xs leading-5">
+        <kind.icon size={13} aria-hidden className={clsx("mt-[3.5px] shrink-0", note.deleted ? "text-faint" : kind.tone)} />
+        <p className="min-w-0 wrap-anywhere text-muted">
+          {note.deleted ? (
+            chat
+          ) : (
+            <>
+              <button onClick={() => actions.openChat(note.chatId, note.chatId)} title={`Open this chat in ${note.project}`} className="text-left font-medium text-accent underline-offset-2 hover:underline">
+                {chat}
+              </button>{" "}
+              {says}
+            </>
+          )}
+        </p>
+      </div>
+      {text && <NoteText text={text} />}
+    </div>
+  );
+}
+
+/** The first three lines, as they are drawn, until the user asks for the rest. */
+function NoteText({ text }: { text: string }) {
+  const [open, setOpen] = useState(false);
+  const [cut, setCut] = useState(false);
+  const body = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const el = body.current!;
+    if (open) return;
+    const measure = () => setCut(el.scrollHeight > el.clientHeight + 1);
+    measure();
+    const sizes = new ResizeObserver(measure);
+    sizes.observe(el);
+    return () => sizes.disconnect();
+  }, [open, text]);
+  return (
+    <>
+      <div ref={body} data-note-text className={clsx("selectable mt-1 pl-5 text-[12.5px] leading-relaxed whitespace-pre-wrap wrap-anywhere text-fg/85", !open && "line-clamp-3")}>{text}</div>
+      {(cut || open) && (
+        <button aria-expanded={open} onClick={() => setOpen(!open)} className="mt-0.5 ml-5 py-1 text-xs text-muted hover:text-fg hover:underline">
+          {open ? "Show less" : "Show more"}
+        </button>
+      )}
+    </>
   );
 }
 

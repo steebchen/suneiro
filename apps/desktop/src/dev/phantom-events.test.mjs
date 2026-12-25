@@ -151,6 +151,9 @@ test("a note has its place in the chat, once, and changes nothing around it", ()
     const { items } = batches.reduce(applyEvents, emptyTranscript());
     assert.deepEqual(items.map((it) => it.note?.noteId ?? it.text ?? it.kind), ["Hi", "One sentence.", "n1", "turnEnd", "n2"]);
     assert.equal(items[3].startedAt, 1000);
+    // Its chat is deleted later: the same row, without its words.
+    const after = applyEvents({ ...emptyTranscript(), items }, [{ type: "rootNote", sessionId: "root", note: { ...NOTE, title: "", text: "", deleted: true } }]).items;
+    assert.deepEqual([after.length, after[2].key, after[2].note.deleted, after[4] === items[4]], [5, items[2].key, true, true]);
   }
 });
 

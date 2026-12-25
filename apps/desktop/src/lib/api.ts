@@ -3,6 +3,7 @@ import { transport } from "./transport";
 import type { TaskFailure, Unsaved } from "./taskFailure";
 import type { Phase } from "./cloudStatus";
 import type { Asked } from "./transcript";
+import type { RootNoteRow } from "./root";
 
 /** Every command goes through the current transport (Tauri on desktop, Phantom on web). */
 const invoke = <T,>(command: string, args?: Record<string, unknown>) => transport().invoke<T>(command, args);
@@ -248,6 +249,8 @@ export type CoreEvent = (| { type: "cloudRecoveryState"; sessionId: string; stat
   | { type: "messageLookup"; sessionId: string; operation: string; state: "unsure"; seen: number; text: string; images: string[] }
   /** Web, Root's chat: its model is another one now, or is no longer offered. */
   | { type: "rootModel"; sessionId: string; change: "changed" | "gone"; model: RootModel }
+  /** Web, Root's chat: what a task told Root. */
+  | { type: "rootNote"; sessionId: string; note: RootNoteRow }
   /** Web: the models Root can use and the one it has; null where the cloud offers no choice. */
   | { type: "rootModels"; state: RootModels | null }
   /** Web: Root's chat was deleted, and this is the new, empty one. `elsewhere`: this tab didn't ask for it. */

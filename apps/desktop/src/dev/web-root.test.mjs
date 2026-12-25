@@ -485,12 +485,20 @@ test("a deleted chat's note has no name, no words and no link", () =>
   withTask({}, async (r, tell, id) => {
     limit(r);
     await tell("question", "Which bank key?");
+    const gone = () => {
+      assert.equal(text(rows()[0]), "A chat that was deleted");
+      assert.ok(!rows()[0].querySelector("button"));
+      assert.doesNotMatch(main(), /Removed|dark theme|bank key/);
+      assert.equal(rows().length, 1);
+    };
     await act(() => app.api.deleteCloudChat(id));
+    await until("the open chat knows", () => !link(rows()[0]));
+    gone();
+    // What the page has read before is read again without a request.
+    assert.doesNotMatch(JSON.stringify(await app.api.sessionEvents("root")), /bank key/);
     await reload(r);
     await until("the row", () => rows().length === 1);
-    assert.equal(text(rows()[0]), "A chat that was deleted");
-    assert.ok(!rows()[0].querySelector("button"));
-    assert.doesNotMatch(main(), /Removed|dark theme|bank key/);
+    gone();
   }));
 
 test("a note that Root answers shows once, and an older cloud's as before", () =>

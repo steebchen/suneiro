@@ -13,13 +13,14 @@
  * ones ended without an answer. Which questions are open is `EventLog`'s to say (`isOpen`). A turn's end closes
  * them on both (`end_requests` in `cloud/cache.rs`); what the task's own copy still lists after that, only the desktop shows.
  * Root's chat (`root` in the context) exists only here: a failed answer says the cloud's own sentence and ends nothing, and
- * its model can change.
+ * its model can change, and it has a row for every note of a task.
  */
 import type { CoreEvent, Usage } from "./api";
 import { phaseOf, type Phase } from "./cloudStatus";
 import { editPermission } from "./editPermission";
 import { commandPermission } from "./permission";
 import type { Retention } from "./retention";
+import { noteRow } from "./root";
 import type { Asked } from "./transcript";
 import { afterFinish, allocationMessage, endedWell, endedByTimeLimit, eventCause, hasEnded, hasExpired, settledStatus, snapshotFailure, type TaskFailure, withTimeLimit } from "./taskFailure";
 export { allocationMessage, SOURCE_REVISION_UNAVAILABLE } from "./taskFailure";
@@ -227,6 +228,11 @@ export function normalizeEvent(session: string, event: RemoteEvent, ts: number, 
     case "model_unavailable": {
       const model = event.type === "model_changed" ? p.to : p.model;
       value = str(model?.id) ? { type: "rootModel", sessionId: session, change: event.type === "model_changed" ? "changed" : "gone", model: { id: model.id, name: modelName(model) } } : { type: "cloudIgnored", sessionId: session };
+      break;
+    }
+    case "note": {
+      const note = context.root ? noteRow(p) : null;
+      value = note ? { type: "rootNote", sessionId: session, note } : { type: "cloudIgnored", sessionId: session };
       break;
     }
     // Phantom adds types; one this app doesn't know only counts.

@@ -25,6 +25,36 @@ export function chatNotes(text: string): RootNote[] | null {
   }
 }
 
+/** Web: a note as a row of its own (the cloud's `note` event). `deleted`: its chat is gone, and with it the name and the text. */
+export type RootNoteRow = Omit<RootNote, "workspaceId"> & { noteId: string; deleted?: true };
+
+const NOTE_KINDS: readonly unknown[] = ["finished", "failed", "waiting", "question"] satisfies RootNote["kind"][];
+const MAX_NOTE_BYTES = 4096;
+/** Stands for the title and the text once the chat is deleted. */
+const REMOVED = "[Removed: this chat was deleted]";
+
+/** The payload of a `note` event, or null when it isn't what the contract says. */
+export function noteRow(p: Record<string, unknown>): RootNoteRow | null {
+  const { noteId, chatId, project, title, kind, text } = p;
+  if (typeof noteId !== "string" || !noteId || typeof chatId !== "string" || !chatId || typeof project !== "string" || typeof title !== "string" || typeof text !== "string") return null;
+  if (!NOTE_KINDS.includes(kind) || new TextEncoder().encode(text).length > MAX_NOTE_BYTES) return null;
+  const row = { noteId, chatId, project, title, kind: kind as RootNote["kind"], text };
+  return title === REMOVED && text === REMOVED ? withoutChat(row) : row;
+}
+
+/** A note whose chat was deleted: its place stays, what it said goes. */
+export const withoutChat = (note: RootNoteRow): RootNoteRow => ({ ...note, title: "", text: "", deleted: true });
+
+const SAYS: Record<RootNote["kind"], string> = { finished: "finished", failed: "failed", waiting: "is waiting for you", question: "asks:" };
+
+/** What a note's row says: the chat, what happened there, and the chat's own words. */
+export function noteWords({ project, title, kind, text, deleted }: RootNoteRow): { chat: string; says: string; text: string } {
+  if (deleted) return { chat: "A chat that was deleted", says: "", text: "" };
+  const chat = [project, title].map((s) => s.trim()).filter(Boolean).join(" · ") || "A chat";
+  // Empty lines around it would take the place of the first ones that say something.
+  return { chat, says: SAYS[kind], text: kind === "waiting" ? "" : text.replace(/^\s*\n/, "").trimEnd() };
+}
+
 /** A message nobody typed: never recalled in the composer or offered for retry. */
 export const isAutomatic = (text: string) => text.startsWith(FROM_CHATS) || text.startsWith(FROM_ROOT);
 
