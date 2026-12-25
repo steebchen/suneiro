@@ -22,6 +22,8 @@ test.after(() => server.close());
 const mod = (path) => server.ssrLoadModule(path);
 
 const UNREACHABLE = "Suneiro Cloud can't be reached right now.";
+/** Midnight UTC, when the day of the turns everybody shares ends, as the browser shows it. */
+const renews = () => new Date(Math.ceil(Date.now() / 86_400_000) * 86_400_000).toLocaleString(undefined, { hour: "numeric", minute: "2-digit" });
 const suffixed = (message, code, status) => `${message} (Phantom ${code}, HTTP ${status})`;
 
 test("each code of the cloud has one sentence", async (t) => {
@@ -34,7 +36,7 @@ test("each code of the cloud has one sentence", async (t) => {
     [402, "plan_limit_reached", "Sandbox minutes of your plan used up for this billing period", "Sandbox minutes of your plan used up for this billing period."],
     [429, "daily_limit", "You've used all your cloud turns of the last 24 hours", "You've used all your cloud turns of the last 24 hours."],
     [429, "concurrency_limit", "You already run as many cloud tasks as you can at once", "You already run as many cloud tasks as you can at once."],
-    [429, "project_budget_exhausted", "Project-wide beta capacity exhausted", "Suneiro Cloud is full right now. Try again later."],
+    [429, "project_budget_exhausted", "Project-wide beta capacity exhausted", `Suneiro Cloud is full right now. Try again in a few minutes. If it stays full for more than an hour, try again after ${renews()}.`],
     [503, "storage_pressure", "Upstream storage pressure", `${UNREACHABLE} Try again in a moment.`],
     [503, "source_verification_rate_limited", "GitHub is rate limiting source verification; retry in 1800 seconds", "GitHub is limiting requests right now. Try again in a few minutes."],
     [503, "source_verification_unavailable", "Could not reach GitHub to verify public source access; retry shortly", "GitHub can't be reached right now. Try again in a few minutes."],

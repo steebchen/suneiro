@@ -1,6 +1,6 @@
 import type { CoreEvent } from "./api";
 import { type CommandResult, recordedStep } from "./commandResult";
-import { saysMore, type TaskFailure } from "./taskFailure";
+import { changesMissing, saysMore, type TaskFailure, type Unsaved } from "./taskFailure";
 
 export type ToolContent =
   | { type: "content"; content: { type: string; text?: string } }
@@ -32,10 +32,10 @@ export type Item =
   | { kind: "thought"; key: string; messageId?: string; text: string }
   | { kind: "tool"; key: string; call: ToolCall }
   | { kind: "plan"; key: string; entries: PlanEntry[] }
-  | { kind: "turnEnd"; key: string; stopReason: string; ts: number; startedAt: number | null }
+  | { kind: "turnEnd"; key: string; stopReason: string; ts: number; startedAt: number | null; /** how much of it the turn waited for the user */ waited?: number }
   /** Web: a question that ended without an answer. */
   | { kind: "unanswered"; key: string; asked: Asked }
-  | { kind: "error"; key: string; text: string; failure?: TaskFailure };
+  | { kind: "error"; key: string; text: string; failure?: TaskFailure; /** Only about changes that were not saved: a later save takes it back. */ unsaved?: Unsaved };
 
 export type Transcript = {
   items: Item[];
@@ -48,6 +48,8 @@ export type Transcript = {
 };
 
 export const emptyTranscript = (): Transcript => ({ items: [], toolIndex: {}, planIndex: null, usage: null, seq: 0 });
+
+const isUnsaved = (item: Item | undefined) => item?.kind === "error" && !!item.unsaved;
 
 /**
  * Fold a batch of events into a transcript. Copies the items array once per
@@ -74,7 +76,23 @@ export function applyEvents(t: Transcript, events: CoreEvent[]): Transcript {
     items.push({ kind: "error", key: key(), text: failure.message, failure });
   };
 
+  // A step of a turn that has ended doesn't run any more, and nobody knows how it went: like one that names no status. In local chats the agent says it.
+  const unfinished = (call: ToolCall) => call.status === "in_progress" || call.status === "pending";
+  const stop = () => {
+    for (let i = items.length - 1; i >= 0 && items[i].kind !== "turnEnd"; i--) {
+      const it = items[i];
+      if (it.kind === "tool" && unfinished(it.call)) items[i] = { ...it, call: { ...it.call, status: undefined } };
+    }
+  };
+  /** News of a step after its turn ended: only its result counts. */
+  const late = (at: number, call: ToolCall, { cloudSeq }: CoreEvent) => (cloudSeq !== undefined && unfinished(call) && items.slice(at).some((it) => it.kind === "turnEnd") ? { ...call, status: undefined } : call);
   const unanswered = (asked: Asked[] = []) => items.push(...asked.map((a) => ({ kind: "unanswered" as const, key: key(), asked: a })));
+
+  const remove = (i: number) => {
+    items.splice(i, 1);
+    toolIndex = Object.fromEntries(Object.entries(toolIndex).map(([id, at]) => [id, at > i ? at - 1 : at]));
+    if (planIndex !== null && planIndex > i) planIndex--;
+  };
 
   for (const e of events) {
     // The note that the task is finished stays the last thing, also when the last events come after it. Taken out first, it doesn't split a text.
@@ -112,12 +130,35 @@ export function applyEvents(t: Transcript, events: CoreEvent[]): Transcript {
             // Earliest prompt of the turn (steered messages come later).
             if (it.kind === "user") startedAt = it.ts;
           }
+          if (e.cloudSeq !== undefined) stop();
           unanswered(e.unanswered);
-          items.push({ kind: "turnEnd", key: key(), stopReason: e.stopReason, ts: e.ts, startedAt });
+          items.push({ kind: "turnEnd", key: key(), stopReason: e.stopReason, ts: e.ts, startedAt, ...(e.waited ? { waited: e.waited } : {}) });
           if (e.failure) fail(e.failure);
         }
         break;
+      case "changesMissing": {
+        const { since, reason, maxBytes } = e;
+        // One sentence in the chat: the cloud names another time only after a save that worked, so the newest is all that is missing.
+        const at = items.findIndex(isUnsaved);
+        const before = (items[at] as Extract<Item, { kind: "error" }> | undefined)?.unsaved?.since;
+        // Without a time it is the runner, about its own diff of the turn: that says less.
+        if (before && !since) break;
+        const text = changesMissing(e);
+        const told = { kind: "error" as const, text, unsaved: { since, reason, maxBytes }, ...(e.failure ? { failure: { ...e.failure, message: text } } : {}) };
+        // The same loss, and now its cause.
+        if (before && before === since) items[at] = { ...told, key: items[at].key };
+        else {
+          if (at >= 0) remove(at);
+          items.push({ ...told, key: key() });
+        }
+        break;
+      }
+      case "changesSaved":
+        // Every save has the changes of the whole task, so nothing said before it is true any more.
+        for (let i = items.length - 1; i >= 0; i--) if (isUnsaved(items[i])) remove(i);
+        break;
       case "sessionState":
+        if (e.ended && e.state !== "running") stop();
         unanswered(e.unanswered);
         if (e.failure && (e.state === "error" || e.failure.finished)) fail(e.failure);
         else if (e.state === "error" && e.error) items.push({ kind: "error", key: key(), text: e.error });
@@ -129,9 +170,12 @@ export function applyEvents(t: Transcript, events: CoreEvent[]): Transcript {
           case "agent_thought_chunk": {
             if (u.content?.type !== "text") break;
             const kind = u.sessionUpdate === "agent_message_chunk" ? "assistant" : "thought";
-            const last = items[items.length - 1];
+            // That changes were not saved can come in the middle of a text, and doesn't split it.
+            let at = items.length - 1;
+            while (isUnsaved(items[at])) at--;
+            const last = items[at];
             if (last && last.kind === kind && (!u.messageId || !last.messageId || last.messageId === u.messageId)) {
-              items[items.length - 1] = { ...last, text: last.text + u.content.text };
+              items[at] = { ...last, text: last.text + u.content.text };
             } else {
               items.push({ kind, key: key(), messageId: u.messageId ?? undefined, text: u.content.text });
             }
@@ -143,7 +187,7 @@ export function applyEvents(t: Transcript, events: CoreEvent[]): Transcript {
             if (e.cloudSeq !== undefined) Object.assign(call, recordedStep(u.content, u.rawOutput, idx === undefined ? undefined : (items[idx] as Extract<Item, { kind: "tool" }>).call.recorded));
             if (idx !== undefined) {
               const prev = items[idx] as Extract<Item, { kind: "tool" }>;
-              items[idx] = { ...prev, call: { ...prev.call, ...call } as ToolCall };
+              items[idx] = { ...prev, call: late(idx, { ...prev.call, ...call } as ToolCall, e) };
             } else {
               if (toolIndex === t.toolIndex) toolIndex = { ...toolIndex };
               toolIndex[u.toolCallId] = items.length;
@@ -160,7 +204,7 @@ export function applyEvents(t: Transcript, events: CoreEvent[]): Transcript {
               if (u[k] !== undefined && u[k] !== null) (patch as any)[k] = u[k];
             }
             if (e.cloudSeq !== undefined) Object.assign(patch, recordedStep(u.content, u.rawOutput, prev.call.recorded));
-            items[idx] = { ...prev, call: { ...prev.call, ...patch } };
+            items[idx] = { ...prev, call: late(idx, { ...prev.call, ...patch }, e) };
             break;
           }
           case "plan": {

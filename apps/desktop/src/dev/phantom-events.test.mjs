@@ -47,7 +47,7 @@ test("every Phantom event type maps to the core event the desktop emits", () => 
     { sessionId: session, workspaceId: "ws", repoId: "github_123", agent: "claude", model: "claude-sonnet", ts: Date.parse("2026-12-01T10:00:06.000Z"), inputTokens: 1200, cachedTokens: 300, outputTokens: 250, costUsd: 0.0123, cost: 0.0123, estimated: false },
   );
   assert.deepEqual(bySeq[12], { type: "checkpoint", sessionId: session, commit: "0123456789abcdef0123456789abcdef01234567", cloudSeq: 12 });
-  assert.deepEqual(bySeq[13], { type: "turnEnd", sessionId: session, stopReason: "end_turn", ts: Date.parse("2026-12-01T10:00:08.000Z"), cloudSeq: 13, unanswered: ["permission"] }, "p1 got no answer, and q1 did");
+  assert.deepEqual(bySeq[13], { type: "turnEnd", sessionId: session, stopReason: "end_turn", ts: Date.parse("2026-12-01T10:00:08.000Z"), cloudSeq: 13, unanswered: ["permission"], waited: 4000 }, "p1 got no answer, and q1 did; the turn waited for both");
   assert.equal(bySeq[14].type, "cloudIgnored");
   // A turn-less interruption with an allocation reason is a state change, not a turn end.
   assert.deepEqual(bySeq[15], {
@@ -69,6 +69,33 @@ test("a card of Root's that outlives its turn isn't called unanswered", () => {
   const out = log.append(events);
   assert.ok(out.every((e) => e.unanswered === undefined));
   assert.ok(log.asked.has("p1"));
+});
+
+test("a question is open while its turn runs and nothing has closed it, whatever order the events come in", () => {
+  let seq = 0;
+  const at = (type, turnId, payload = {}) => ({ ...events[0], id: `o${++seq}`, seq, type, payload, turnId });
+  const ask = (id, turnId) => at("permission", turnId, { request: { id, options: [] } });
+  const expired = { status: "cancelled", reason: "execution_allocation_expired" };
+  for (const [what, build, open, lines] of [
+    ["asked", () => [ask("a", "t1")], ["a"], 0],
+    ["its turn ended", () => [ask("a", "t1"), at("cancelled", "t1")], [], 1],
+    ["ended without naming the turn", () => [ask("a", "t1"), at("cancelled", null)], [], 1],
+    ["the end of the turn before", () => [ask("a", "t1"), at("user_message", "t2"), ask("b", "t2"), at("cancelled", "t1")], ["b"], 1],
+    ["a status of the turn before", () => [ask("a", "t1"), at("cancelled", "t1"), at("user_message", "t2"), ask("b", "t2"), at("status", "t1", { status: "failed" })], ["b"], 1],
+    ["asked before its turn's message", () => [at("cancelled", "t1"), ask("b", "t2"), at("user_message", "t2")], ["b"], 0],
+    ["late, after its turn", () => [at("cancelled", "t1"), at("user_message", "t2"), ask("a", "t1")], [], 0],
+    ["late, after the task", () => [at("cancelled", "t1"), at("status", null, expired), ask("b", "t2")], [], 0],
+    ["the task ended first", () => [ask("a", "t1"), at("status", null, expired), at("cancelled", "t1")], [], 1],
+    ["twice", () => [ask("a", "t1"), ask("a", "t1"), at("cancelled", "t1"), ask("a", "t1"), at("cancelled", "t1")], [], 1],
+    ["answered, then asked again", () => [ask("a", "t1"), at("request_answered", "t1", { requestId: "a", kind: "permission" }), ask("a", "t1")], [], 0],
+    ["two, one answered", () => [ask("a", "t1"), ask("b", "t1"), at("request_answered", "t1", { requestId: "a", kind: "permission" })], ["b"], 0],
+  ]) {
+    seq = 0;
+    const log = new EventLog(fixture.taskId, session);
+    const out = log.append(build());
+    assert.deepEqual(log.open().map((e) => e.requestId), open, what);
+    assert.equal(out.flatMap((e) => e.unanswered ?? []).length, lines, `${what}: a line for each without an answer, once`);
+  }
 });
 
 test("only a turn that ended well makes the end of the workspace a calm one", () => {
@@ -226,4 +253,28 @@ test("status mapping and invalid checkpoints follow the core", () => {
   assert.equal(projectEvent({}, bad).task.checkpoints, undefined);
   const restored = { ...events[11], type: "checkpoint_restored", payload: { checkpoint: "0123456789abcdef0123456789abcdef01234567", undoCheckpoint: { version: 1, sha: "89abcdef0123456789abcdef0123456789abcdef" } } };
   assert.deepEqual(normalizeEvent(session, restored, 5), { type: "checkpointRestored", sessionId: session, commit: restored.payload.checkpoint, undo: restored.payload.undoCheckpoint.sha, ts: 5, cloudSeq: 12 });
+});
+
+test("a read of the task that is newer than its events keeps what they said of the start, and can be of a new prompt", () => {
+  const log = new EventLog(fixture.taskId, session);
+  const add = (type, payload, turnId = "t1") => log.append([{ ...events[0], id: `x${log.cursor + 1}`, seq: log.cursor + 1, type, payload, turnId }]);
+  const read = (status, lastSeq = log.cursor) => {
+    const { state, phase } = snapshotEvents(session, { task: { status }, lastSeq }, null, {}, null, undefined, undefined, log.start(lastSeq))[0];
+    return [state, phase];
+  };
+  add("user_message", { text: "Hi" });
+  add("status", { status: "provisioning", step: "agent" });
+  assert.deepEqual(read("provisioning"), ["connecting", { status: "provisioning" }]);
+  add("status", { status: "ready" });
+  assert.deepEqual([read("provisioning"), read("provisioning", 9)], Array(2).fill(["connecting", { status: "ready" }]));
+  assert.deepEqual(read("running"), ["running", { status: "running" }], "the task is further");
+  add("error", { code: "launch_uncertain" });
+  assert.deepEqual([read("provisioning"), read("provisioning", 9)], Array(2).fill(["connecting", { status: "provisioning", late: true }]));
+  add("turn_completed", { stopReason: "end_turn" });
+  assert.deepEqual([read("provisioning"), read("queued")], Array(2).fill(["idle", { status: "idle" }]), "its workspace wakes up for something else");
+  assert.deepEqual(read("queued", 9), ["connecting", { status: "queued" }], "another browser's prompt, whose event is still to come");
+  assert.deepEqual(read("running"), ["running", { status: "running" }]);
+  assert.deepEqual(add("status", { status: "ready" })[0].type, "cloudIgnored");
+  add("user_message", { text: "And?" }, "t2");
+  assert.deepEqual(add("status", { status: "queued" }, "t2")[0].state, "connecting");
 });

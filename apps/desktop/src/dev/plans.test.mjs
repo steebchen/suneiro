@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { createElement } from "react";
+import React, { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import {
   checkoutUrl,
@@ -16,6 +16,10 @@ import {
   usePlanStore,
 } from "../lib/plans.ts";
 import { Paywall, PlanLimitNotice, PlanRequiredHint, PlanStatus } from "../components/Paywall.tsx";
+
+// The stores as they are now, not as they started.
+const useSyncExternalStore = React.useSyncExternalStore;
+React.useSyncExternalStore = (subscribe, getSnapshot) => useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
 
 // Exactly what crates/core/src/cloud/http.rs reports for Phantom's 402.
 const PLAN_ERROR =
@@ -36,8 +40,8 @@ test("catalog has no free plan and only placeholder prices", () => {
 });
 
 // What Phantom's production gives every account today, whatever its plan (`scripts/provision-production.ts`).
-// Change it only together with steebchen/phantom#39 and steebchen/suneiro-waitlist#6.
-const PRODUCTION = { maxConcurrentTasks: 2, dailyTurns: 50, maxTurnSeconds: 600, maxModelRequests: 20 };
+// Change it only together with steebchen/phantom#68 and steebchen/suneiro-waitlist#7.
+const PRODUCTION = { maxConcurrentTasks: 2, dailyTurns: 50, maxTurnSeconds: 3480, maxModelRequests: 100 };
 
 test("catalog mirrors production's limits", () => {
   assert.deepEqual(Object.fromEntries(PLANS.map((p) => [p.id, p.entitlements])), {
@@ -77,6 +81,36 @@ test("every plan's text names its limits as upper limits, and only what Cloud ha
       ],
       id,
     );
+});
+
+const PER_TASK = "Up to 58 minutes per task, or 100 model requests if sooner";
+
+test("the time per task and its model requests are one sentence, the same on every plan", () => {
+  for (const { id, features } of PLANS) assert.equal(features[2], PER_TASK, id);
+});
+
+test("without a plan the card says the server's minutes, and only then", () => {
+  const caps = (status, maxExecutionSeconds) => ({
+    plan: { planId: status === "none" ? null : "cloud-starter", status, currentPeriodEnd: null, entitled: status === "active", plansUrl: PLANS_URL },
+    ...(maxExecutionSeconds === undefined ? {} : { limits: { maxExecutionSeconds } }),
+  });
+  for (const [what, capabilities, expected] of [
+    ["the same as the copy", caps("none", 3480), PER_TASK],
+    ["not reported", caps("none"), PER_TASK],
+    ["reported as nonsense", caps("none", -1), PER_TASK],
+    ["another number: nothing about the requests, which the server doesn't report", caps("none", 1800), "Up to 30 minutes per task"],
+    ["an ended plan", caps("canceled", 600), "Up to 10 minutes per task"],
+    ["the present plan's number is not the offered one's", caps("active", 1800), PER_TASK],
+    ["the plan can't be read", { plan: { status: "unknown" }, limits: { maxExecutionSeconds: 1800 } }, PER_TASK],
+    ["nothing read yet", null, PER_TASK],
+  ]) {
+    const store = usePlanStore.getState();
+    store.reset();
+    if (capabilities) store.setFromCapabilities(capabilities);
+    const lines = [...renderToStaticMarkup(createElement(Paywall, {})).matchAll(/<li[^>]*>.*?<\/li>/gs)].map(([li]) => li.replace(/<[^>]+>/g, ""));
+    assert.deepEqual(lines, ["Up to 2 cloud tasks at once", "Up to 50 turns per day", expected, "The model gpt-6-luna included", "Web app"], what);
+  }
+  usePlanStore.getState().reset();
 });
 
 test("recognizes plan_limit_reached and keeps only the core's explanation", () => {

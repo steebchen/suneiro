@@ -3,7 +3,7 @@ import { setTransport } from "../transport";
 import { PhantomWebTransport } from "./phantomTransport";
 import { webPlatform } from "./platformWeb";
 import { openOtherAccount } from "./accountChange";
-import { returnFromSignIn, startAddress, waitingTask } from "./address";
+import { forgetPlace, returnFromSignIn, startAddress, waitingTask } from "./address";
 import { noteReturn } from "./billing";
 import { isUnanswered } from "./errorText";
 import { followNotice, noticeOf, storedNotice } from "./signInNotice";
@@ -17,7 +17,7 @@ export let webSignInError: unknown = null;
 
 /** Installs the web platform and Phantom transport, then finishes a sign-in redirect or resumes a session. */
 export async function bootWeb() {
-  const auth = new WebAuth({ endpoint: WEB_CLOUD_ENDPOINT, redirectUri: `${location.origin}/`, storage: sessionStorage, linkStorage: localStorage, tabs: typeof BroadcastChannel === "undefined" ? undefined : new BroadcastChannel("suneiro.webAuth"), onAccountChange: openOtherAccount, destination: waitingTask });
+  const auth = new WebAuth({ endpoint: WEB_CLOUD_ENDPOINT, redirectUri: `${location.origin}/`, storage: sessionStorage, linkStorage: localStorage, tabs: typeof BroadcastChannel === "undefined" ? undefined : new BroadcastChannel("suneiro.webAuth"), onAccountChange: openOtherAccount, onSignedOut: forgetPlace, destination: waitingTask });
   webAuth = auth;
   setPlatform(webPlatform);
   setTransport(new PhantomWebTransport({ endpoint: WEB_CLOUD_ENDPOINT, auth, storage: localStorage, draftStorage: sessionStorage }));

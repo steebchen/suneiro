@@ -210,18 +210,21 @@ impl Core {
         }
     }
 
+    /// `operation`: the key a message to a cloud task has each time it is sent; without one it gets its own.
+    /// There the error is a `cloud::Unsent`, which tells a refused message from one without a clear answer.
     pub async fn send_prompt(
         self: &Arc<Self>,
         session_id: &str,
         text: String,
         images: Vec<String>,
+        operation: Option<String>,
     ) -> Result<()> {
         if crate::root::is_root(session_id) {
             return self.root_prompt(text, images).await;
         }
         if self.is_cloud_session(session_id)? {
             self.ensure_cloud_session_unrestricted(session_id)?;
-            self.cloud.prompt(session_id, text, images).await
+            self.cloud.send(session_id, text, images, operation).await
         } else {
             self.agents.prompt_with(session_id, text, images)
         }
@@ -356,7 +359,7 @@ fn supervision_event(event: &Event) -> Option<Event> {
         },
         "questionResolved" => Event::QuestionResolved { session_id: session_id.clone(), request_id: text("requestId")? },
         "permissionResolved" => Event::PermissionResolved { session_id: session_id.clone(), request_id: text("requestId")? },
-        "sessionState" => Event::SessionState { session_id: session_id.clone(), state: text("state")?, error: text("error") },
+        "sessionState" => Event::SessionState { session_id: session_id.clone(), state: text("state")?, error: text("error"), phase: None },
         "turnEnd" => Event::TurnEnd { session_id: session_id.clone(), stop_reason: text("stopReason").unwrap_or_else(|| "end_turn".into()), ts: value["ts"].as_i64().unwrap_or(0) },
         "userMessage" => Event::UserMessage { session_id: session_id.clone(), text: text("text").unwrap_or_default(), ts: value["ts"].as_i64().unwrap_or(0), images: vec![] },
         "usage" => {

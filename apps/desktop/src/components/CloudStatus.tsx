@@ -3,6 +3,7 @@ import clsx from "clsx";
 import { CreditCard, GitBranch, Pencil, Plus, RotateCw } from "lucide-react";
 import { chatStatus, elapsed, lastTurn } from "../lib/cloudStatus";
 import { usePlanStore } from "../lib/plans";
+import { IS_WEB } from "../lib/platform";
 import type { Outgoing } from "../lib/sentDraft";
 import { actions, shownOutgoing, useStore } from "../lib/store";
 
@@ -12,7 +13,10 @@ const button = "flex items-center gap-1.5 rounded-md border border-border bg-ele
 export function CloudStatus({ sessionId }: { sessionId: string }) {
   const status = useStore((s) => {
     const view = s.views[sessionId];
-    return view ? chatStatus(view, shownOutgoing(view)) : null;
+    if (!view) return null;
+    const outgoing = shownOutgoing(view);
+    // Before the chat is read, nobody knows what the agent is at.
+    return view.loaded || view.historyError || outgoing ? chatStatus(view, outgoing) : null;
   });
   const since = useStore((s) => {
     const view = s.views[sessionId];
@@ -45,7 +49,7 @@ function Elapsed({ since }: { since: number }) {
   );
 }
 
-/** Web: below a message that was not sent, or isn't confirmed: why, and what the user can do. */
+/** Below a message that was not sent (web), or isn't confirmed: why, and what the user can do. */
 export function SendProblem({ sessionId, message, readOnly }: { sessionId: string; message: Outgoing; readOnly: boolean }) {
   const billing = useStore((s) => s.cloudFeatures.billing === true);
   const planNeeded = usePlanStore((s) => s.required);
@@ -59,9 +63,9 @@ export function SendProblem({ sessionId, message, readOnly }: { sessionId: strin
         {images}
       </p>
       {!readOnly && <div className="flex flex-wrap justify-end gap-2">
-        {action === "plans" && planNeeded && billing && (
+        {action === "plans" && planNeeded && (
           <button type="button" onClick={() => actions.openBilling()} className={button}>
-            <CreditCard size={12} /> See plans
+            <CreditCard size={12} /> {billing ? "See plans" : "Billing"}
           </button>
         )}
         {action === "start" && (
@@ -79,9 +83,10 @@ export function SendProblem({ sessionId, message, readOnly }: { sessionId: strin
             <RotateCw size={12} /> Try again
           </button>
         )}
-        <button type="button" onClick={() => actions.editFailed(sessionId)} title="Moves the message back to the text box" className={button}>
+        {/* The desktop core takes no other message before the cloud has an answer to this one. */}
+        {IS_WEB && <button type="button" onClick={() => actions.editFailed(sessionId)} title="Moves the message back to the text box" className={button}>
           <Pencil size={12} /> Edit
-        </button>
+        </button>}
       </div>}
     </div>
   );

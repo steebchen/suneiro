@@ -66,7 +66,7 @@ browserTest("another account while text is typed: in the chat, for a new task, a
   const chat = await openChat(b);
   const { actions, s, sessionId, api } = chat;
   actions.setDraft(sessionId, "Ada's unsent words");
-  actions.setAttachments(sessionId, [await api.saveAttachment("image/png", "aW1hZ2U=")]);
+  actions.setAttachments(sessionId, [await api.saveAttachment("image/png", "iVBORw0KGgo=")]);
   // As kept for a reload or a hosted page.
   chat.p.doc.defaultView.dispatchEvent(new chat.p.doc.defaultView.Event("pagehide"));
   await settled();

@@ -368,6 +368,47 @@ test("a browser that can't show notifications from a page is never asked", () =>
     }
   }, { launch: () => undefined }));
 
+test("a browser that allows notifications but can't show one isn't called On in Settings any more", () =>
+  run(async (p) => {
+    const id = await one(p);
+    const setting = async () => (await act(async () => actions.openSettings(true)), text($("main")));
+    assert.match(await setting(), /On in this browser/);
+    globalThis.Notification = win.Notification = class {
+      static permission = "granted";
+      constructor() {
+        throw new TypeError("Illegal constructor");
+      }
+    };
+    await goes("hidden");
+    ask(p, id, "q1");
+    await waits();
+    await until("the truth, also in the open page", () => /This browser can't show notifications from Suneiro/.test(text($("main"))));
+    assert.doesNotMatch(text($("main")), /On in this browser/);
+    // Also for the next page.
+    await app.open(p.endpoint, stays(p));
+    assert.match(await setting(), /This browser can't show notifications from Suneiro/);
+    // Another version of the browser may.
+    const { userAgent } = navigator;
+    Object.defineProperty(navigator, "userAgent", { configurable: true, value: "Another/2.0" });
+    try {
+      await act(async () => app.useStore.setState({ page: "home" }));
+      assert.match(await setting(), /On in this browser/);
+    } finally {
+      Object.defineProperty(navigator, "userAgent", { configurable: true, value: userAgent });
+    }
+  }));
+
+test("a notification goes with its page: after a reload nothing could take it away or open its question", () =>
+  run(async (p) => {
+    const [, second] = await two(p);
+    await goes("hidden");
+    ask(p, second, "q1");
+    await until("told", () => os.shown.length);
+    assert.equal(os.shown[0].closed, false);
+    win.dispatchEvent(new win.Event("pagehide"));
+    assert.equal(os.shown[0].closed, true);
+  }));
+
 // ---- 3. The permission ----
 
 const type = async (value) => {

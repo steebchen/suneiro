@@ -28,6 +28,14 @@ fn err(e: anyhow::Error) -> String {
     format!("{e:#}")
 }
 
+/// A message that wasn't sent: text, or for a cloud task whether it was refused or is unclear (`cloud::Unsent`).
+fn unsent(e: anyhow::Error) -> Value {
+    match e.downcast_ref::<suneiro_core::cloud::Unsent>() {
+        Some(unsent) => serde_json::to_value(unsent).unwrap_or_else(|_| Value::String(unsent.to_string())),
+        None => Value::String(err(e)),
+    }
+}
+
 /// Events are buffered and flushed to the UI as one batch per frame, so a
 /// dozen streaming agents cost one IPC message every ~16ms instead of thousands.
 #[derive(Default)]
@@ -269,13 +277,13 @@ fn session_events(app: State<'_, App>, session_id: String) -> Res<Vec<Value>> {
 }
 
 #[tauri::command]
-async fn send_prompt(app: State<'_, App>, session_id: String, text: String, images: Option<Vec<String>>) -> Res<()> {
-    app.core.send_prompt(&session_id, text, images.unwrap_or_default()).await.map_err(err)
+async fn send_prompt(app: State<'_, App>, session_id: String, text: String, images: Option<Vec<String>>, operation: Option<String>) -> Result<(), Value> {
+    app.core.send_prompt(&session_id, text, images.unwrap_or_default(), operation).await.map_err(unsent)
 }
 
 #[tauri::command]
-async fn steer(app: State<'_, App>, session_id: String, text: String, images: Option<Vec<String>>) -> Res<String> {
-    app.core.steer(&session_id, text, images.unwrap_or_default()).await.map_err(err)
+async fn steer(app: State<'_, App>, session_id: String, text: String, images: Option<Vec<String>>) -> Result<String, Value> {
+    app.core.steer(&session_id, text, images.unwrap_or_default()).await.map_err(unsent)
 }
 
 #[tauri::command]
@@ -773,4 +781,24 @@ pub fn run() {
             error_reports::shutdown();
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::unsent;
+    use serde_json::json;
+    use suneiro_core::cloud::Unsent;
+
+    #[test]
+    fn a_cloud_message_that_was_not_sent_says_whether_it_was_refused() {
+        let refused = Unsent::Refused { message: "No plan".into() };
+        assert_eq!(unsent(refused.into()), json!({"outcome": "refused", "message": "No plan"}));
+        let unclear = Unsent::Unclear { message: "Lost".into(), operation: "key".into(), missing: true };
+        assert_eq!(
+            unsent(unclear.into()),
+            json!({"outcome": "unclear", "message": "Lost", "operation": "key", "missing": true})
+        );
+        // A local chat's error stays the text it was.
+        assert_eq!(unsent(anyhow::anyhow!("inner").context("outer")), json!("outer: inner"));
+    }
 }

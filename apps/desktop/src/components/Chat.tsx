@@ -17,6 +17,7 @@ import { canPlan, cloudMode } from "../lib/web/agentMode";
 import { mentionAt, rankFiles, workspaceFiles } from "../lib/mentions";
 import { DelegationPanel } from "./DelegationPanel";
 import { isCloudWorkspace, CLOUD_IMAGE_REASON, TASKS_CLOSED } from "../lib/cloud";
+import { imagesOver } from "../lib/cloudImages";
 import { CloudRecoveryNotice } from "./CloudRecoveryNotice";
 import { recoveryBlocksSend } from "../lib/cloudRecovery";
 import { AgentError } from "./AgentError";
@@ -29,6 +30,7 @@ import { CommandPermission } from "./CommandPermission";
 import { EditPermission } from "./EditPermission";
 import { editPermission } from "../lib/editPermission";
 import { commandPermission } from "../lib/permission";
+import { changesMissing } from "../lib/taskFailure";
 import { CloudTaskFailure } from "./CloudTaskFailure";
 import { CloudAccessPendingNotice, PlanLimitNotice, PlanRequiredNotice } from "./Paywall";
 import { PlanGate } from "./WebBilling";
@@ -80,6 +82,18 @@ export function Chat({ sessionId, workspaceId }: { sessionId: string; workspaceI
     stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 40;
     if (stick.current !== atBottom) setAtBottom(stick.current);
   };
+  // What is below the chat grows and shrinks, like the plan notice: the end stays in view, or there is a way to it.
+  const resized = useRef(onScroll);
+  resized.current = () => {
+    const el = scrollRef.current;
+    if (el && stick.current) el.scrollTop = el.scrollHeight;
+    else onScroll();
+  };
+  useLayoutEffect(() => {
+    const observer = new ResizeObserver(() => resized.current());
+    observer.observe(scrollRef.current!);
+    return () => observer.disconnect();
+  }, []);
   // ⌘F: find in this chat.
   const [search, setSearch] = useState<string | null>(null);
   const [matchIndex, setMatchIndex] = useState(0);
@@ -155,15 +169,6 @@ export function Chat({ sessionId, workspaceId }: { sessionId: string; workspaceI
           </button>
         </div>
       )}
-      {/* It would cover a part of the question. */}
-      {!atBottom && items.length > 0 && !(cloud && permissions.length > 0) && (
-        <button
-          onClick={jumpToLatest}
-          className="absolute bottom-40 left-1/2 z-20 flex -translate-x-1/2 items-center gap-1 rounded-full border border-border bg-elevated px-3 py-1 text-xs text-muted shadow-md hover:text-fg"
-        >
-          <ArrowDown size={12} /> Jump to latest
-        </button>
-      )}
       <div
         ref={scrollRef}
         onScroll={() => {
@@ -205,6 +210,17 @@ export function Chat({ sessionId, workspaceId }: { sessionId: string; workspaceI
           </div>
         )}
       </div>
+      {/* Above whatever is below the chat, however tall. It would cover a part of the question. */}
+      {!atBottom && items.length > 0 && !(cloud && permissions.length > 0) && (
+        <div className="relative z-20">
+          <button
+            onClick={jumpToLatest}
+            className="absolute bottom-4 left-1/2 flex -translate-x-1/2 items-center gap-1 rounded-full border border-border bg-elevated px-3 py-1 text-xs whitespace-nowrap text-muted shadow-md hover:text-fg"
+          >
+            <ArrowDown size={12} /> Jump to latest
+          </button>
+        </div>
+      )}
       {readOnly ? <div className="mx-auto w-full max-w-3xl px-5 pb-4"><ReadOnlyNotice sessionId={sessionId} workspaceId={workspaceId} reason={readOnly} /></div> : <div className="mx-auto w-full max-w-3xl px-5 pb-4 max-md:flex max-md:min-h-0 max-md:flex-col">
         {/* On a phone a question gets the room that the text box and Stop leave. Alone, it scrolls inside, above its answers. */}
         <div className={clsx("max-md:min-h-0 max-md:overflow-y-auto", questions.length + permissions.length === 1 && "max-md:flex max-md:flex-col")}>
@@ -301,7 +317,9 @@ const UNANSWERED: Record<Asked, string> = {
   question: "The agent asked a question and got no answer.",
 };
 
-const Row = memo(function Row({ item, sessionId }: { item: Item; sessionId: string }) {
+const Row = memo(function Row({ item: told, sessionId }: { item: Item; sessionId: string }) {
+  // Lost changes are read anew: their time gets a date once it isn't from today.
+  const item = told.kind === "error" && told.unsaved ? { ...told, text: changesMissing(told.unsaved) } : told;
   switch (item.kind) {
     case "user": {
       const notes = sessionId === ROOT_ID ? chatNotes(item.text) : null;
@@ -365,12 +383,13 @@ const Row = memo(function Row({ item, sessionId }: { item: Item; sessionId: stri
         </div>
       );
     case "turnEnd": {
-      const took = item.startedAt ? duration(item.ts - item.startedAt) : null;
+      const { ts, startedAt, waited = 0 } = item;
+      const took = startedAt ? duration(ts - startedAt) : null;
       return (
         <div className="flex items-center gap-2 py-2 text-[11px] text-faint">
           <span className="h-px flex-1 bg-border" />
           {item.stopReason === "end_turn"
-            ? took && `Worked for ${took}`
+            ? startedAt && `Worked for ${duration(ts - startedAt - waited)}`
             : `Stopped (${item.stopReason.replace(/_/g, " ")})${took ? ` after ${took}` : ""}`}
           <span className="h-px flex-1 bg-border" />
         </div>
@@ -380,7 +399,7 @@ const Row = memo(function Row({ item, sessionId }: { item: Item; sessionId: stri
       return <p className="py-2 text-xs text-muted">{UNANSWERED[item.asked]}</p>;
     case "error":
       return item.failure ? (
-        <CloudTaskFailure sessionId={sessionId} failure={item.failure} />
+        <CloudTaskFailure sessionId={sessionId} failure={{ ...item.failure, message: item.text }} />
       ) : (
         <SessionError sessionId={sessionId} text={item.text} />
       );
@@ -713,7 +732,9 @@ function Composer({ sessionId, workspaceId }: { sessionId: string; workspaceId: 
   const closed = useStore((s) => IS_WEB && s.cloudTasksClosed) && cloud;
   // The task says so before any message is refused; the text stays, and "Start a new task" takes it along.
   const ended = useStore((s) => IS_WEB && (s.views[sessionId]?.ended ?? false)) && cloud;
-  const canSend = !ended && !planNeeded && !(closed && !started) && !recoveryBlocked && (!cloud || imageInput === true || images.length === 0) && (!!draft.trim() || images.length > 0);
+  // A message that was put back can have more images than fit: they stay, and it goes out once enough are removed.
+  const { over, reason: noRoom } = useMemo(() => (IS_WEB && cloud ? imagesOver(images) : imagesOver([])), [images, cloud]);
+  const canSend = !ended && !planNeeded && !(closed && !started) && !recoveryBlocked && (!cloud || imageInput === true || images.length === 0) && !over.length && (!!draft.trim() || images.length > 0);
   const send = () => {
     const text = draft.trim();
     // Sent already: a second click can come before the empty text box is drawn.
@@ -867,10 +888,11 @@ function Composer({ sessionId, workspaceId }: { sessionId: string; workspaceId: 
         </div>
       )}
       {cloud && imageInput !== true && images.length > 0 && <p className="px-3 pt-2 text-xs text-warn">{CLOUD_IMAGE_REASON} Remove attached images to send.</p>}
+      {noRoom && <p role="alert" data-image-problem className="px-3 pt-2 text-xs text-warn">{noRoom}</p>}
       {images.length > 0 && (
         <div className="flex flex-wrap gap-2 px-3 pt-3">
           {images.map((p) => (
-            <ImageThumb key={p} path={p} size={56} onRemove={() => actions.setAttachments(sessionId, images.filter((x) => x !== p))} />
+            <ImageThumb key={p} path={p} size={56} over={over.includes(p)} onRemove={() => actions.setAttachments(sessionId, images.filter((x) => x !== p))} />
           ))}
         </div>
       )}

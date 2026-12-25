@@ -70,6 +70,18 @@ pub enum Event {
         session_id: String,
         state: String,
         error: Option<String>,
+        /// Cloud tasks only: what the cloud says about the start and the turn.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        phase: Option<crate::cloud::Phase>,
+    },
+    /// Cloud tasks only: what is known about a message that got no clear answer, by its key.
+    /// `seen`: the last event in the chat that can't be this message.
+    MessageLookup {
+        session_id: String,
+        operation: String,
+        seen: u64,
+        #[serde(flatten)]
+        lookup: crate::cloud::Lookup,
     },
     SessionConfig {
         session_id: String,

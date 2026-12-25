@@ -1,6 +1,6 @@
 import type { RecoveryMetadata, RecoveryPreview, RecoveryNativeConfirmation } from "./cloudRecovery";
 import { transport } from "./transport";
-import type { TaskFailure } from "./taskFailure";
+import type { TaskFailure, Unsaved } from "./taskFailure";
 import type { Phase } from "./cloudStatus";
 import type { Asked } from "./transcript";
 
@@ -157,8 +157,11 @@ export type AgentStatus = {
   logoutCommand: string;
 };
 
-/** Web: the whole task's diff that Suneiro Cloud saved after a turn. `afterLastTurn`: no later turn is missing from it. */
-export type SavedChanges = { diff: string; savedAt: number; afterLastTurn: boolean };
+/**
+ * Web: the whole task's diff that Suneiro Cloud saved during or after a turn. `afterLastTurn`: it is the last turn's, so no later turn is
+ * missing from it. `duringTurn`: its turn was not over yet.
+ */
+export type SavedChanges = { diff: string; savedAt: number; afterLastTurn: boolean; duringTurn: boolean };
 
 export type ChangedFile = { path: string; status: string; additions: number | null; deletions: number | null };
 
@@ -228,12 +231,17 @@ export type CoreEvent = (| { type: "cloudRecoveryState"; sessionId: string; stat
   | { type: "checkpoint"; sessionId: string; commit: string }
   | { type: "checkpointRestored"; sessionId: string; commit: string; undo: string | null; ts: number }
   /** `failure`: why a cloud task stopped (web only; the desktop core sends plain text). `unanswered`: web, what the agent had asked and got no answer to. */
-  | { type: "turnEnd"; sessionId: string; stopReason: string; ts: number; failure?: TaskFailure; unanswered?: Asked[] }
+  | { type: "turnEnd"; sessionId: string; stopReason: string; ts: number; failure?: TaskFailure; unanswered?: Asked[]; /** Web: how long the turn waited for the user, in milliseconds. */ waited?: number }
   /** `ended`: web, whether the cloud task takes no more messages; left out when this event doesn't say. */
-  /** `phase`: web, what the cloud says about the task, for the line below the last message (lib/cloudStatus.ts). */
+  /** `phase`: cloud chats, what the cloud says about the task, for the line below the last message (lib/cloudStatus.ts). */
   | { type: "sessionState"; sessionId: string; state: string; error: string | null; failure?: TaskFailure; ended?: boolean; phase?: Phase; unanswered?: Asked[] }
-  /** Web: a message without a clear answer. `checking`: the cloud is asked for it by its key. `missing`: the cloud doesn't have it (yet). */
-  | { type: "messageLookup"; sessionId: string; operation: string; state: "checking" | "missing" }
+  /**
+   * Cloud chats: a message without a clear answer. `checking`: the cloud is asked for it by its key. `missing`: the cloud doesn't have it (yet).
+   * From the desktop core also `found`: the cloud has it, and `unsure`: nobody can say, with the message itself for a chat that doesn't show it
+   * any more (after a restart). `seen`: desktop, the last event that can't be this message.
+   */
+  | { type: "messageLookup"; sessionId: string; operation: string; state: "checking" | "missing" | "found"; seen?: number; /** Web: it can't arrive any more. */ final?: true }
+  | { type: "messageLookup"; sessionId: string; operation: string; state: "unsure"; seen: number; text: string; images: string[] }
   | { type: "sessionConfig"; sessionId: string; configOptions: ConfigOption[] }
   | { type: "sessionCapabilities"; sessionId: string; capabilities: SessionCapabilities }
   | { type: "sessionTitle"; sessionId: string; title: string }
@@ -258,6 +266,9 @@ export type CoreEvent = (| { type: "cloudRecoveryState"; sessionId: string; stat
       expiresAt?: number;
     }
   | { type: "questionResolved"; sessionId: string; requestId: string }
+  /** Cloud chats: the changes made after `since` could not be saved (null: the cloud names no time), and why; a later save worked, so none are missing. `failure`: web, with the task ID for support. */
+  | ({ type: "changesMissing"; sessionId: string; failure?: TaskFailure } & Unsaved)
+  | { type: "changesSaved"; sessionId: string }
   | { type: "verificationChanged"; workspaceId: string; run: CheckRun }
   | { type: "workspaceStatus"; workspaceId: string; status: string }
   /** Web: the chat no longer exists in Suneiro Cloud. `elsewhere`: this tab didn't ask for it. */
@@ -309,6 +320,26 @@ export type InboxItem = { id: string; sessionId: string; workspaceId: string; re
 export type RepoControls = { maxConcurrent: number; paused: boolean; warningUsd: number | null; stopUsd: number | null; spendSince: number };
 export type ResourceUsage = { sessions: number; running: number; turns: number; inputTokens: number; cachedTokens: number; outputTokens: number; reportedUsd: number; estimatedUsd: number; unknownTurns: number };
 
+type Unsent = { outcome: "refused" | "unclear"; message: string; operation?: string; missing?: boolean };
+/** Desktop: a cloud message that the core couldn't send (`cloud/send.rs`). Without an `operation` it was refused, otherwise only the cloud can say, asked by that key. */
+class UnsentError extends Error {
+  readonly definite: boolean;
+  readonly operation?: string;
+  readonly missing?: boolean;
+  constructor({ outcome, message, operation, missing }: Unsent) {
+    super(message);
+    this.definite = outcome === "refused";
+    Object.assign(this, outcome === "unclear" ? { operation, missing } : {});
+  }
+  /** Toasts show the core's sentence. */
+  toString() {
+    return this.message;
+  }
+}
+const unsent = (e: unknown): never => {
+  throw typeof (e as Unsent | null)?.outcome === "string" ? new UnsentError(e as Unsent) : e;
+};
+
 export const api = {
   cloudRecoveryPreview: (workspaceId: string) => invoke<RecoveryPreview>("cloud_recovery_preview", { workspaceId }),
   cloudRequestRecovery: (workspaceId: string, request: RecoveryNativeConfirmation) => invoke<RecoveryMetadata>("cloud_request_recovery", { workspaceId, request }),
@@ -350,8 +381,11 @@ export const api = {
   cloudBillingPortal: () => invoke<string>("cloud_billing_portal"),
   /** Web: the text of a message already sent, or null when it can't be read any more. */
   cloudSentMessage: (taskId: string, seq: number) => invoke<string | null>("cloud_sent_message", { taskId, seq }),
-  /** Web, after a reload: whether the cloud has the message that was sent under this key without a clear answer. Throws when it can't say. */
-  cloudMessageSent: (sessionId: string, operation: string, text?: string) => invoke<boolean>("cloud_message_sent", { sessionId, operation, text }),
+  /**
+   * Web, after a reload: whether the cloud has the message that was sent under this key without a clear answer, its request open until `at`.
+   * `not-yet`: it can still arrive, and `messageLookup` says when it can't any more. Throws when the cloud can't say.
+   */
+  cloudMessageSent: (sessionId: string, operation: string, text?: string, at?: number) => invoke<boolean | "not-yet">("cloud_message_sent", { sessionId, operation, text, at }),
   /** Web: keep (or stop keeping) this tab's unsent drafts while the user is on a hosted page. */
   cloudKeepDrafts: (keep: boolean) => invoke<void>("cloud_keep_drafts", { keep }),
   /**
@@ -420,13 +454,15 @@ export const api = {
   detachSession: (sessionId: string) => invoke<Session>("detach_session", { sessionId }),
   deleteSession: (sessionId: string) => invoke<void>("delete_session", { sessionId }),
   sessionEvents: (sessionId: string) => invoke<CoreEvent[]>("session_events", { sessionId }),
-  /** `operation`: web, the message's Idempotency-Key. */
-  sendPrompt: (sessionId: string, text: string, images: string[] = [], operation?: string) => invoke<void>("send_prompt", { sessionId, text, images, ...(operation ? { operation } : {}) }),
+  /** `operation`: cloud chats, the message's Idempotency-Key, the same each time it is sent. */
+  sendPrompt: (sessionId: string, text: string, images: string[] = [], operation?: string) => invoke<void>("send_prompt", { sessionId, text, images, ...(operation ? { operation } : {}) }).catch(unsent),
   steer: (sessionId: string, text: string, images: string[] = []) =>
-    invoke<"injected" | "interrupted" | "sent">("steer", { sessionId, text, images }),
+    invoke<"injected" | "interrupted" | "sent">("steer", { sessionId, text, images }).catch(unsent),
   saveAttachment: (mimeType: string, data: string) => invoke<string>("save_attachment", { mimeType, data }),
   importAttachment: (path: string) => invoke<string>("import_attachment", { path }),
   attachmentDataUrl: (path: string) => invoke<string>("attachment_data_url", { path }),
+  /** Web: an image for a message of this chat that has `beside` images already. */
+  saveCloudImage: (sessionId: string, beside: number, mimeType: string, data: string) => invoke<string>("save_attachment", { mimeType, data, sessionId, beside }),
   cancelPrompt: (sessionId: string) => invoke<void>("cancel_prompt", { sessionId }),
   respondPermission: (sessionId: string, requestId: string, optionId: string | null) =>
     invoke<void>("respond_permission", { sessionId, requestId, optionId }),

@@ -73,6 +73,39 @@ export const saysMore = (before: TaskFailure, now: TaskFailure) =>
 /** Names the limit, for a task that reached it. */
 export const withTimeLimit = (failure: TaskFailure, limit: string | undefined): TaskFailure => (failure.code === TIME_UP ? { ...failure, message: timeUp(failure.finished === true, limit) } : failure);
 
+/** Changes that the cloud could not save. `maxBytes`: the largest diff it saves, if it is known here. */
+export type Unsaved = { since: string | null; reason?: string | null; maxBytes?: number };
+
+const IGNORE = "Add uncommitted folders that don't belong in the repository to .gitignore";
+const SPLIT = "or split the work into smaller tasks";
+/**
+ * Why they could not be saved, by the cloud's `reason`, and what helps. The saved diff is the whole task against its start
+ * commit: to commit or push doesn't make it smaller, .gitignore says nothing about committed files, and a deleted file
+ * of the repository is in it, too.
+ */
+const UNSAVED: Record<string, (maxBytes?: number) => string> = {
+  too_large: (max) =>
+    `the changes of this task are ${typeof max === "number" && max > 0 ? `larger than ${(max / 1_000_000).toLocaleString("en-US", { maximumSignificantDigits: 3 })} MB` : "too large"}. ${IGNORE}, remove large new files, ${SPLIT}.`,
+  too_many_files: () => `this task changed more than 1,000 files. ${IGNORE}, remove new files that aren't needed, ${SPLIT}.`,
+  symbolic_link: () => "one of the new or changed files is a symbolic link. Remove the link, or add it to .gitignore if it isn't committed.",
+};
+
+/**
+ * The cloud could not save the changes (`diff_unavailable`). `since`: the time after which they are missing, shown in the
+ * person's own time, with its date once that isn't today. An older cloud, and the runner about its own diff, name none.
+ * A later save takes it back (`changes_saved`).
+ */
+export function changesMissing({ since, reason, maxBytes }: Unsaved, now = Date.now()): string {
+  const at = new Date(since ?? NaN);
+  const today = new Date(now);
+  const date: Intl.DateTimeFormatOptions =
+    at.toDateString() === today.toDateString() ? {} : { month: "short", day: "numeric", ...(at.getFullYear() === today.getFullYear() ? {} : { year: "numeric" }) };
+  const lost = Number.isNaN(at.getTime())
+    ? "Suneiro Cloud could not collect the changes of this turn"
+    : `Suneiro Cloud could not save the changes made after ${at.toLocaleString(undefined, { ...date, hour: "numeric", minute: "2-digit" })}`;
+  return reason && Object.hasOwn(UNSAVED, reason) ? `${lost}: ${UNSAVED[reason](maxBytes)}` : `${lost}.`;
+}
+
 type Known = { message: string; next: TaskFailure["next"]; ends: boolean };
 const over = (message: string): Known => ({ message, next: "new-task", ends: true });
 const notice = (message: string): Known => ({ message, next: null, ends: false });
@@ -95,7 +128,7 @@ const CAUSES: Record<string, Known> = {
   // The web chat shows this one as a status (lib/cloudStatus.ts), never as a failure.
   launch_uncertain: notice("Suneiro Cloud could not confirm yet that this task started. It keeps checking and does not send your message twice."),
   config_rejected: notice("The agent did not accept this setting. The task keeps the previous one."),
-  diff_unavailable: notice("Suneiro Cloud could not collect the changes of this turn."),
+  diff_unavailable: notice(changesMissing({ since: null })),
   container_user_unmapped: notice("A container this task started uses a user ID that cloud workspaces don't support."),
 };
 

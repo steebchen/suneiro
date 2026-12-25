@@ -76,8 +76,20 @@ browser shows the same.
   an empty chat; neither does one that failed to load for another reason.
 - **Saved diff**: once the sandbox is gone (410 `workspace_unavailable` and the like), Changes shows
   the newest `<commandId>.changes.diff` artifact, checked against its SHA-256, with its time and
-  whether a later turn is missing from it. No action and no line comment is offered there. Needs
-  `features.savedChanges`; the runner's own `<commandId>.diff` lacks new files and is never used.
+  whether a later turn is missing from it. The cloud also saves while a turn runs (steebchen/phantom#76):
+  when the artifact's `createdAt` is before its turn's `completedAt`, or there is none yet, Changes says that
+  it was saved during the turn and that later changes may be missing. No action and no line comment is offered
+  there. Needs `features.savedChanges`; the runner's own `<commandId>.diff` lacks new files and is never used.
+- **Changes that could not be saved**: `diff_unavailable` says so in the chat, with the event's `since` in
+  the person's own time (`changesMissing` in `lib/taskFailure.ts`), with its date once that isn't today, or without a time
+  when the cloud names none. From the event's `reason` (`too_large`, `too_many_files`, `symbolic_link`; steebchen/phantom#77)
+  it says why and what helps, never in the event's words: the saved diff is the whole task against its start commit, so
+  to commit or push doesn't help. The size is `limits.maxArtifactBytes`. The chat has one such sentence: a second event
+  with the same `since` names the cause in its place, another `since` is a newer loss and replaces it, and the runner's
+  event without a time never replaces one with a time. It says nothing about the task: a turn goes on, with *Stop*.
+  A `status` event with the reason `changes_saved` takes the sentence back, live and in the history, because every save
+  has the changes of the whole task.
+  The desktop's Cloud chats do the same (`cloud/cache.rs`), as plain text without the task's details and the size.
 - **Repository lost**: a signed-in owner keeps reading such a chat. Its repository is listed as
   *Repository not connected* (`Repo.unavailable`; the task carries only an id), the composer is
   replaced by the reason (`ReadOnlyNotice`), and every action except *Delete chat* is off without
@@ -101,6 +113,13 @@ browser shows the same.
   afterwards the message is read again. Changes to it are lost, and a message that is gone leaves the composer empty; a line
   above the composer says so. What the user wrote is kept until it is sent, also over an ordinary
   reload (`pagehide` in `lib/web/billing.ts`) and in chats that aren't open; attached images are not.
+- **Images** are checked when they are attached (`whyNotAttached` in `lib/cloudImages.ts`), against the cloud's own
+  limits: 1 MiB together and 8 in one message, 32 in one task as far as this page knows, and only files that are
+  a PNG, JPEG, GIF or WebP by their first bytes, as their type says. One that doesn't fit is not attached; a
+  toast says why, and the text and the other images stay. Images that come back into the text box with a
+  message can be more than fit together: the composer marks those (`imagesOver`), and the message can't be sent
+  until enough are removed. The transport checks once more before the first upload (`prepareImages`), so
+  nothing goes up for a message that would be refused. Nothing is made smaller. The desktop checks at Send, in the core.
 - **A sent message** is in the chat from the click on Send (`outgoing` in `lib/store.ts`), in a new
   task, a follow-up and in Root. The app chooses its Idempotency-Key and keeps it for every further
   try. Its event takes its place, matched by that key (its turn's `commandId`), never by its words.
@@ -119,11 +138,13 @@ browser shows the same.
   stream shows a message, on every refresh or reconnect, and before anything else is sent there. Once
   the cloud has it, the text leaves the composer, the queue and sessionStorage; only what the user
   changed or added stays. If the task a first message started is in the list already, that goes to
-  the task's composer (`moveUnsent`), and the task's chat opens if the draft was the open one. After a reload the cloud is asked first, and the message is called not sent
-  only if it isn't there. Sent again unchanged by the user it
+  the task's composer (`moveUnsent`), and the task's chat opens if the draft was the open one. After a reload the cloud is asked first. A request that was
+  still open when the page went can arrive a little later, so for a minute (`ARRIVES_WITHIN_MS` in `lib/sentDraft.ts`) the chat says that the cloud
+  doesn't have the message *yet*; then the cloud is asked once more, and only now the message is called not sent. Sent again unchanged by the user it
   goes out under the same key, also after a reload, so the cloud has it once even if the first request
   arrives later. A 409 `idempotency_conflict` means that it did (uploaded images get new IDs) and is
-  looked up like a lost answer. A changed message is not sent while the first one is open. Signing out
+  looked up like a lost answer. A changed message is not sent while the first one is open, after a reload for that minute at most (also after another
+  reload: `edits` is stored with it), so never both run. Signing out
   drops all of it, and a send that fails after that puts nothing back.
 
 ### Addresses
@@ -252,8 +273,8 @@ credential check still goes through Ploy Auth (Phantom `docs/WEB-CLIENTS.md`).
    or failed sign-in. The ID is checked again then. If the session of an account
    ended in this page, its task opens only for that account, and is not in the
    shared list; for another account it is dropped without a word. A link opened
-   while signed out opens for whoever signs in. Signing out sets the address to `/`,
-   and so does a tab before it loads again as another account.
+   while signed out opens for whoever signs in. Signing out sets the address to `/`
+   in every tab of the browser once Suneiro Cloud has confirmed it, in this one at once, and so does a tab before it loads again as another account.
 2. Phantom's hosted page signs in with Ploy Auth and redirects back with a
    short-lived code bound to the challenge, client and redirect URI. The code
    expires after 60 s and is strictly single-use: Phantom records each redeemed
@@ -398,8 +419,8 @@ store) plus about 1,260 web-only lines (`lib/web/*`, `WebSignIn`,
   follow-ups to such a task, so the step is *Start a new task with this message*
   (a new draft with the message in the composer, nothing is sent); for a missing start commit it is
   another start. An unconfirmed start (`launch_uncertain`) is no failure: Phantom looks again by
-  itself, so the status line says that it takes longer, without a button. The desktop keeps its messages
-  (`cloud/cache.rs`).
+  itself, so the status line says that it takes longer, without a button (the same on the desktop, which
+  otherwise keeps its messages, `cloud/cache.rs`).
 - **Finished tasks**: when the last turn had completed (or the user stopped it) before the
   task's workspace ended, nothing failed (`afterFinish` in `lib/taskFailure.ts`): the chat
   stays idle and a note says that the task can't go on, with *Start a new task* (an empty
@@ -449,11 +470,17 @@ store) plus about 1,260 web-only lines (`lib/web/*`, `WebSignIn`,
   drives everything below, so an answer in any browser, the end of the task, a sign-out or another account ends it all.
   - The tab's title is "Question waiting · Suneiro", never with the task's title (it would stay in the
     browser's history), and its icon has a mark.
+  - One rule says which questions are open, for the stream, the replay after a reload, the task's own copy and the list
+    (`EventLog.isOpen`, `settle`): one is open while its turn runs and nothing has closed it. It is closed by an answer, by `response` or
+    `resolvedAt` in `pendingRequests` (or when a newer copy doesn't list it), by the end of its own turn and by the end of the task. A
+    replay shows no question until all events and the task were read, so one that is over doesn't flash and isn't told again.
+    When the list says that a task no longer waits while a question of it is shown here, the task is read once more.
   - A notification (`lib/web/notifications.ts`) while the tab is hidden or another window is in front, once per
     question in this browser. None comes while the user looks at Suneiro in another tab (Web Locks, where the
     browser has them). The browser's own prompt opens only at *Turn on*, offered once after the first Send and in Settings;
     Settings also says when the browser blocks them. Chrome on Android shows none, because a page there
-    needs a service worker for it, and Safari on iOS has them only for apps on the home screen.
+    needs a service worker for it, and Safari on iOS has them only for apps on the home screen. Any other browser that allows them
+    and then can't show one is known after the first try: Settings then says so. A notification goes with its page.
   - `WaitingLine` (`components/TaskLine.tsx`) is a line above every page while the question isn't on the screen; on a phone also
     when the Changes panel covers it.
   - The question's box says how long it waits, from the `deadline` of the task's own copy (`pendingRequests`) or the end of the
@@ -475,8 +502,18 @@ store) plus about 1,260 web-only lines (`lib/web/*`, `WebSignIn`,
   working. The time beside it counts from the message's own time in the cloud, so a reload doesn't
   reset it; a screen reader hears the text once per change, not the counter. While the connection is
   lost the line is gone and the notice above the composer says so. The sidebar's dot has the same words.
-  The desktop core forwards neither the status nor the step, so there all of a start is "Starting the
-  cloud workspace…", and a follow-up is "Sending…" until the agent runs.
+  Without a running turn there is no line: not between the end of a turn and the task's `idle`, not while the chat is
+  read after a reload, and not when the workspace only wakes up for the Changes panel (`EventLog` leaves such a start out, so
+  a message typed meanwhile goes out and doesn't wait for a turn). Phantom's `ready` is only an event; the task itself stays
+  `provisioning` until the first message runs, so a read of the task doesn't take "The agent is ready…" back (`EventLog.start`, `cloud_start` in the desktop core).
+  The desktop core passes on the same `phase` (status, step, late) with `SessionState`. History that an older app saved has
+  none until the task is read again: then all of a start is "Starting the cloud workspace…", and a follow-up is "Sending…".
+- **"Worked for"** at the end of a turn leaves out the time in which a question waited for the user (`waited`, from the
+  times of the questions' own events). The desktop and Root's chat count all of it.
+- **A lost connection**: when the browser is back online the open chat asks at once, instead of waiting for the end of its
+  pause (up to 30 seconds). A stream that the cloud refused keeps its pause.
+- **A step that never got its end** (also in the desktop's Cloud chats): once its turn has ended it has the plain circle of a step
+  without a status, neither a spinner nor a result. A result that comes later still counts.
 - **The note of a finished task** is the last thing in the chat: when the status says that the task has
   ended, the events are read once more first, and events that still come later stand before the note.
 - **Mode**: the composer says *Plan* when the task plans, *Auto* while the agent reports a mode
@@ -490,7 +527,7 @@ store) plus about 1,260 web-only lines (`lib/web/*`, `WebSignIn`,
   agent reports it.
 - **Default branch**: capabilities don't name it. The app asks once per repository when a chat
   of it is opened (GitHub for a public one, the ref lookup for a private one); until it knows,
-  the header names no target branch.
+  the header names no target branch. It also names none that is the branch shown before it.
 - **Codex's notice** that it has no metadata for a model is left out of the chat
   (`lib/phantomEvents.ts`): only a piece of a Codex answer that is exactly that sentence. Every
   other warning is shown.
@@ -609,19 +646,27 @@ sidebar, Settings → Cloud and the command palette. State and wording live in
 - **Without an active plan** nothing is started: `PlanGate` above a new task's
   composer, in the private-repository dialog and on the empty start screen says so
   and leads to Billing; the send button is off, in a new draft and in a chat that already ran, and a refusal
-  (402 `plan_required`) leaves the message in the chat with *See plans*. What happens to existing chats is
+  (402 `plan_required`) leaves the message in the chat with *See plans*, or *Billing* while nothing is on sale; both open the
+  Billing page. What happens to existing chats is
   said only as `lib/retention.ts` knows it. Phantom refuses new messages to existing tasks as well, so their composer
   says that.
 - **Suneiro Cloud full** (429 `project_budget_exhausted`, web and desktop): the message stays in the
   chat with its images (on the desktop it goes back to the composer), and the app says that Suneiro Cloud is full right now
-  and to try again later. No paywall, since no plan helps, and nothing is resent
-  by itself. Phantom sends the same code when the requests of all customers for the day are
-  used up; the app can't tell the two apart, so it names no time.
+  and what helps. No paywall, since no plan helps, and nothing is resent
+  by itself. Phantom sends this code when all places are taken, when too many turns run at once and when the turns
+  of all customers for the day are used up (they renew at midnight UTC). All sentences are in `cloudFullText` (`lib/plans.ts`):
+  - A refused **new task** on the web: the app reads the task list once, for 5 seconds at most, and says which places the
+    user's own tasks hold, until when, and that deleting a finished task's chat or stopping a running task frees one. A task holds a place
+    until its `executionExpiresAt`, finished or archived too, unless it was stopped, failed or lost its sandbox.
+    Neither the tasks' titles nor other customers' tasks are ever named.
+  - Everything else (a follow-up, which needs no new place, the desktop, no own task, no answer from the list): try again in a few minutes, or after midnight UTC, in the browser's time.
+  - `details.limit`, which Phantom doesn't send yet, is read strictly: `sandboxes` means the places, `dailyTurns` the day's turns
+    (`details.resetsAt`, else midnight UTC). Anything else counts as not said.
 - **Account limits** (429, the same on every plan, so no paywall): `daily_limit` counts the turns
   of the last 24 hours, not of a UTC day; 402 `plan_limit_reached` with `dailyTurns` reads the
   same, because the 24 hours still apply after its reset at 00:00 UTC. `concurrency_limit` means
   too many running turns, or with `details.limit: "sandboxes"` too many held tasks: a finished
-  one counts until its time is over. `account_changes_rate_limited` means too many added
+  one counts until its time is over, up to an hour after it was created. `account_changes_rate_limited` means too many added
   repositories or changed connections; it says when to try again. The words are in `accountLimitText` (`lib/plans.ts`) and,
   for the desktop, in `cloud/http.rs`.
 
@@ -692,6 +737,8 @@ Each deploy is a fast-forward of the Ploy repository's `main` from the new
   web transport against an in-memory Phantom (`src/dev/fakePhantom.ts`): drafts,
   task creation, replay + SSE, answers with versions, uncertain sends, images,
   public repositories, PKCE sign-in.
+- `src/dev/web-image-size.test.mjs`: the limits for images, at the text box and in the transport, against the
+  fake's own ones, which are Phantom's.
 - `src/dev/web-gaps.test.mjs`: review, per-file diffs and the mention index;
   revision-bound commands; push/PR on the task branch only with a bound PR URL;
   private-repository consent (owner only, no ticket kept, no GitHub lookups) and
@@ -729,6 +776,8 @@ Each deploy is a fast-forward of the Ploy repository's `main` from the new
   reload, permission granted, denied, never asked), the line on every page, the time left, the line
   after an end without an answer, questions without choices, a long question on a phone, the task list,
   sign-out and another account.
+- `src/dev/web-ended-question.test.mjs`: a question or a step whose turn or task has ended: live, after a reload, in
+  parts, late or twice, in the archive and by its address; and an open question that comes back.
 - `src/dev/web-two-browsers.test.mjs`: one account in two browsers (a process each, over HTTP).
 - `src/dev/web-start.test.mjs`: the whole app when the start is refused or gets no answer (try
   again, sign out, also during a try), and what it says where a task is started: no plan, a plan
