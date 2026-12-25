@@ -35,6 +35,10 @@
  * A message starting with `fail:waits` starts a task that stays queued. `POST /__status?status=provisioning&step=sandbox`
  * (then `repository`, `agent`; `status=ready`, `running`) moves the newest task on, and `POST /__say?text=Hello` lets its agent speak.
  *
+ * What a turn used: `POST /__usage?usd=0.42&tokens=12000` reports it in the newest task (or `task=<id>`); without `usd` only the
+ * tokens, and `context=28500` fills the context window, too. FAKE_PAYER=api_key makes new tasks run on the user's own key
+ * (default: `ploy_ai`, the included model); any other word is a payer the app doesn't know, `none` leaves it out.
+ *
  * Root: FAKE_ROOT=1 offers the Root chat (`fakeRoot.ts`), FAKE_ROOT_MODELS=1 with one model, `none` as a service from before the
  * choice. It answers a message after a second, one that contains "slowly" after ten, and `Start a task in <project> to <what>` with a card.
  * `POST /__root?do=withdraw&model=<id>` (the model in use without `model`; `tell=1` says it in the chat at once), `do=fail&code=…&message=…` (the
@@ -57,6 +61,7 @@ const phantom = fakePhantom({
   launch: (body) => /^fail:([a-z-]+)/.exec(body.prompt)?.[1],
   plan: process.env.FAKE_PLAN === "off" ? undefined : plan(process.env.FAKE_PLAN ?? "active"),
   billing: !!process.env.FAKE_BILLING,
+  ...(process.env.FAKE_PAYER ? { credentialSource: process.env.FAKE_PAYER === "none" ? undefined : process.env.FAKE_PAYER } : {}),
   session: process.env.FAKE_SESSION ? { subject: "user_2f6c1b7e90d44a5f" } : undefined,
 });
 phantom.repositories[0] = { ...FAKE_REPO, url: process.env.FAKE_PUBLIC_REPO ?? "https://github.com/octocat/Hello-World", label: "octocat/Hello-World", permissions: ["read", "publish"] };
@@ -139,11 +144,14 @@ createServer(async (req, res) => {
     else phantom.repositories.splice(0, Infinity, ...phantom.repositories.filter((r) => query.has("repo") && r.id !== query.get("repo")));
     return res.writeHead(204, cors).end();
   }
-  if (req.method === "POST" && ["/__status", "/__say"].includes(control.pathname)) {
+  if (req.method === "POST" && ["/__status", "/__say", "/__usage"].includes(control.pathname)) {
     const query = Object.fromEntries(control.searchParams);
     const id = query.task ?? [...phantom.tasks.keys()].at(-1);
     if (control.pathname === "/__say") phantom.say(id, query.text ?? "Hello");
-    else phantom.emit(id, "status", { status: query.status ?? "running", ...(query.step ? { step: query.step } : {}) });
+    else if (control.pathname === "/__usage") {
+      if (query.context) phantom.emit(id, "acp", { update: { sessionUpdate: "usage_update", used: Number(query.context), size: 1_000_000 } });
+      phantom.emit(id, "usage", { inputTokens: Number(query.tokens ?? 12_000), outputTokens: 0, ...(query.usd ? { cost: { amount: Number(query.usd), currency: "USD" } } : {}) });
+    } else phantom.emit(id, "status", { status: query.status ?? "running", ...(query.step ? { step: query.step } : {}) });
     return res.writeHead(204, cors).end();
   }
   if (root && req.method === "POST" && control.pathname === "/__root") {
