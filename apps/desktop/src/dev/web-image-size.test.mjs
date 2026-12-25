@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import test from "node:test";
 import { webApp } from "./webApp.mjs";
 
@@ -358,6 +359,129 @@ test("drags inside the app: words from the chat go into the text box as before; 
   } finally {
     place.remove();
   }
+  }));
+
+// ---- Firefox: let go on a greyed-out control ----
+
+// Firefox gives the page no real drag event whose target is a disabled control or lies inside one, a disabled fieldset
+// included (nsGenericHTMLElement.cpp:2139-2201, HTMLButtonElement.cpp:209-214, EventDispatcher.cpp:1268-1290): no
+// listener of the page runs, and the browser opens what was let go in place of the app. Events made by a script are
+// exempt, so these tests play Firefox's part: the element the pointer hits (passing through what has
+// `pointer-events: none`, by the page's own rules from styles.css), and no event for the page when that element is or
+// lies in a disabled control.
+const DRAG_RULES = readFileSync(new URL("../styles.css", import.meta.url), "utf8").match(/[^{}]*\[data-dragging\][^{}]*\{[^}]*\}/g) ?? [];
+const rules = doc.createElement("style");
+rules.textContent = DRAG_RULES.join("\n");
+doc.head.appendChild(rules);
+const SEND = 'button[title="Send (Enter)"]';
+/** `pointer-events` is inherited: nothing inside an element the pointer passes through stops it either. */
+const passesThrough = (el) => {
+  for (let e = el; e?.nodeType === 1; e = e.parentElement) if (win.getComputedStyle(e).pointerEvents === "none") return true;
+  return false;
+};
+/** What the pointer hits over `el`: `el`, or what lies below it if the pointer passes through (in this app its parent, the box around the button). */
+const hit = (el) => {
+  let e = el.nodeType === 1 ? el : el.parentElement;
+  while (e && passesThrough(e)) e = e.parentElement;
+  return e;
+};
+const drag = (name, data, related) => {
+  const event = dragEvent(name, data);
+  if (related !== undefined) Object.defineProperty(event, "relatedTarget", { value: related });
+  return event;
+};
+/** Dragged in Firefox from another window, across the chat, and let go over `el`. Whether the page stopped the browser: if the page gets no event, it opens what was let go. */
+const firefoxDrop = async (el, data) => {
+  await act(async () => void chat().dispatchEvent(drag("dragenter", data, null)));
+  const at = hit(el);
+  if (at.closest(":disabled")) return { over: false, drop: false };
+  return dropOn(at, data);
+};
+
+test("Firefox: a link, text or file let go on the greyed-out Send button of an empty box, or on its icon: the browser never opens it; a picture is attached", () =>
+  run({}, async (p) => {
+  await chatIn(p, false);
+  const send = $(SEND);
+  assert.ok(send?.disabled, "Send is grey in an empty box");
+  for (const [where, el] of [["on Send", send], ["on Send's icon", send.firstElementChild]]) {
+    for (const [kind, data] of FOREIGN) {
+      assert.deepEqual(await firefoxDrop(el, data), { over: true, drop: true }, `${kind} ${where}: the browser doesn't open it in place of the app`);
+      assert.equal(pointer, "none", `${kind} ${where}: nothing can be dropped there`);
+    }
+    calls.length = 0;
+    assert.deepEqual(await firefoxDrop(el, { files: [file(1000)] }), { over: true, drop: true }, `a picture ${where}: the browser doesn't open it`);
+    await looked([1]);
+  }
+  assert.equal(attached().length, 2, "the box took both pictures as if dropped on it");
+  assert.equal(toast(), null);
+  assert.deepEqual(writes(p), [], "nothing sent");
+  }));
+
+test("Firefox: a disabled field, a disabled fieldset and a button in it: a dropped link, text or file is stopped there too", () =>
+  run({}, async (p) => {
+  await chatIn(p, false);
+  const box = doc.createElement("div");
+  box.innerHTML = '<input disabled data-k="a disabled field"><textarea disabled data-k="a disabled text area"></textarea><fieldset disabled data-k="a disabled fieldset"><button data-k="a button in it">Go</button><span data-k="words in it">words</span></fieldset>';
+  $("main").appendChild(box);
+  try {
+    for (const el of box.querySelectorAll("[data-k]")) {
+      const place = el.dataset.k;
+      for (const [kind, data] of [...FOREIGN, ["a file", { files: [file(1000)] }]]) {
+        assert.deepEqual(await firefoxDrop(el, data), { over: true, drop: true }, `${kind} on ${place}: the browser doesn't open it in place of the app`);
+        assert.equal(pointer, "none", `${kind} on ${place}: nothing can be dropped there`);
+      }
+    }
+  } finally {
+    box.remove();
+  }
+  }));
+
+test("greyed-out controls let the pointer through only while something is dragged over the page: through nested elements until the drag is let go, ends, leaves the window, is cancelled, the tab is left or the mouse moves again; their hover text stays otherwise, and a click on them does nothing", () =>
+  run({}, async (p) => {
+  await chatIn(p, false);
+  const send = $(SEND);
+  const icon = send.firstElementChild;
+  const link = FOREIGN[0][1];
+  const grey = (why) => {
+    assert.equal(passesThrough(send), false, `${why}: Send takes the pointer again, so its hover text shows`);
+    assert.equal(send.title, "Send (Enter)");
+  };
+  const through = (why) => assert.deepEqual([passesThrough(send), passesThrough(icon), hit(send) === send.parentElement], [true, true, true], `${why}: the drag passes through Send to the box`);
+  const fire = (target, event) => act(async () => void target.dispatchEvent(event));
+  grey("before any drag");
+  // Into the window over the chat, then over the box, the text box and back: the browser enters the new element before it leaves the old one.
+  await fire(chat(), drag("dragenter", link, null));
+  through("entered");
+  await fire(composer(), drag("dragenter", link, chat()));
+  await fire(chat(), drag("dragleave", link, composer()));
+  through("from the chat into the text box");
+  await fire(chat(), drag("dragenter", link, composer()));
+  await fire(composer(), drag("dragleave", link, chat()));
+  through("back into the chat");
+  await fire(chat(), drag("dragover", link));
+  through("over the chat");
+  const ends = [
+    ["let go", () => fire(chat(), drag("drop", link))],
+    ["a drag that started on the page ended", () => fire(chat(), drag("dragend", link))],
+    ["left the window, or cancelled with Escape (the browser leaves the element under the pointer, with nothing to go to)", () => fire(chat(), drag("dragleave", link, null))],
+    ["the tab was left", async () => {
+      Object.defineProperty(doc, "visibilityState", { configurable: true, get: () => "hidden" });
+      try { await fire(doc, new win.Event("visibilitychange")); } finally { delete doc.visibilityState; }
+    }],
+    ["the window lost focus", () => fire(win, new win.Event("blur"))],
+    ["the mouse moved again (no browser sends that during a drag)", () => fire(chat(), new win.Event("pointermove", { bubbles: true }))],
+    ["the mouse moved again, older browser", () => fire(chat(), new win.MouseEvent("mousemove", { bubbles: true }))],
+  ];
+  for (const [why, end] of ends) {
+    // Only a dragover reached the page (the drag came in straight over something that ate its dragenter).
+    await fire(chat(), drag("dragover", link));
+    through(`before "${why}"`);
+    await end();
+    grey(why);
+  }
+  await click(send);
+  await settle(10);
+  assert.deepEqual([send.disabled, writes(p)], [true, []], "a click on the greyed-out Send does nothing");
   }));
 
 test("files dropped on a chat that takes no images: said once, nothing attached, the browser stopped", () =>
