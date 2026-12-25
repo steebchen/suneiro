@@ -320,7 +320,9 @@ for (const first of [true, false]) {
       await until("back", () => Object.values(s().drafts).includes(SENT));
       const [id] = Object.entries(s().drafts).find(([, words]) => words === SENT);
       await act(async () => actions.selectWorkspace(s().workspaces.find((w) => app.sessionOf(w.id) === id).id));
-      assert.match(main(), /Suneiro Cloud doesn't have this message\. It was not sent\./);
+      assert.match(main(), /didn't confirm this message, so it may have been sent\./, "it can still be on its way");
+      await app.minute();
+      await until("not there", () => /Suneiro Cloud doesn't have this message\. It was not sent\./.test(main()));
       const sent = posts(p);
       await key("Enter");
       await until("sent", () => app.messages().includes(`user: ${SENT}`));
@@ -505,11 +507,10 @@ test("so does one that was held and sent by hand", () =>
     p.network.noLookup = true;
     await act(async () => actions.queue(sessionId(), SENT));
     await act(() => actions.sendHeldCloudQueued(sessionId(), 0));
-    const queued = () => s().views[sessionId()].queued.map((q) => q.text);
-    assert.deepEqual(queued(), [SENT]);
+    assert.deepEqual([failed().text, queued()], [SENT, []], "it has its place in the chat");
     p.network.noLookup = false;
     await act(() => actions.reconnectCloud(sessionId()));
-    await until("taken out", () => queued().length === 0);
+    await until("taken out", () => !s().views[sessionId()].outgoing);
   }));
 
 test("a message called back and sent again without a clear answer is stored neither way", () =>
@@ -626,7 +627,7 @@ const enter = async () => {
 };
 const attach = async () => {
   await until("images allowed", () => s().views[sessionId()]?.capabilities?.images);
-  const path = await api.saveAttachment("image/png", "AAAA");
+  const path = await api.saveAttachment("image/png", "iVBORw0KGgo=");
   await act(async () => actions.setAttachments(sessionId(), [path]));
   return path;
 };
@@ -673,7 +674,7 @@ for (const first of [true, false]) {
       assert.ok(!/Secret/.test(sessionStorage.getItem("suneiro.web.drafts") ?? ""));
       await reload(p);
       await until("back", () => draft() === SENT);
-      assert.match(main(), /Suneiro Cloud doesn't have this message\. It was not sent\./);
+      assert.match(main(), /Sending it again unchanged is safe: it is never sent twice\./);
       const before = posts(p);
       await enter();
       assert.equal(posts(p), before + 1);
@@ -887,6 +888,9 @@ test("changed since it was sent without a clear answer, it is not sent, and stay
     await leavePage();
     await reload(p);
     await until("back", () => draft() === `${SENT}, but blue`);
+    assert.match(await enter(), /Suneiro Cloud hasn't confirmed your earlier message, so this one was not sent\. Try again in a minute\. Your text is kept\.$/);
+    assert.equal(posts(p), before, "the first request can still be on its way");
+    await app.minute();
     await enter();
     await until("sent", () => app.messages().includes(`user: ${SENT}, but blue`));
     assert.equal(posts(p), before + 1);

@@ -273,8 +273,8 @@ export function CloudChangesPanel({
       {saved && (
         <div role="note" className="border-b border-border bg-hover/50 px-3 py-2 text-xs">
           <p>
-            Saved after {saved.afterLastTurn ? "the last turn" : "an earlier turn"}, {new Date(saved.savedAt).toLocaleString()}.
-            {!saved.afterLastTurn && " Later changes are not in it."}
+            Saved {saved.duringTurn ? "during" : "after"} {saved.afterLastTurn ? "the last turn" : "an earlier turn"}, {new Date(saved.savedAt).toLocaleString()}.
+            {saved.duringTurn ? " Later changes may be missing." : !saved.afterLastTurn && " Later changes are not in it."}
           </p>
           <p className="mt-0.5 text-muted">
             {why}, so its files can't be changed here.

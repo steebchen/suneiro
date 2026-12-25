@@ -12,6 +12,15 @@ test.after(() => app.stop());
 for (const [name, large, small] of [["offsetHeight", 5000, 40], ["offsetWidth", 390, 390]])
   Object.defineProperty(win.HTMLElement.prototype, name, { configurable: true, get() { return /overflow/.test(this.className) ? large : small; } });
 
+/** The chat as the browser would lay it out: how tall its messages are, and the room they have. The rest has no size here. */
+const room = { content: 1000, visible: 600, resized: new Set() };
+for (const [name, value] of [["scrollHeight", () => room.content], ["clientHeight", () => room.visible]])
+  Object.defineProperty(win.HTMLElement.prototype, name, { configurable: true, get() { return /overflow-x-hidden overflow-y-auto/.test(this.className) ? value() : 0; } });
+globalThis.ResizeObserver = class {
+  constructor(tell) { this.tell = () => tell([]); }
+  observe() { room.resized.add(this.tell); }
+  disconnect() { room.resized.delete(this.tell); }
+};
 let runs = 900;
 const POSTS = /^\/v1\/(tasks(\/[^/]+\/messages)?|root\/messages)$/;
 /** One Phantom behind a line that the test holds, cuts and opens. The event stream stays open, as the real one. */
@@ -230,7 +239,7 @@ test("the same words twice are two messages; Enter twice, and a double click, ar
 test("a message with an image, in a new task and as a follow-up", () =>
   run({}, async (p) => {
     const image = async () => {
-      const path = await app.api.saveAttachment("image/png", "AQID");
+      const path = await app.api.saveAttachment("image/png", "iVBORw0KGgo=");
       await act(async () => actions.setAttachments(app.sessionOf(s().selectedWorkspace), [path]));
     };
     await app.newChat();
@@ -568,7 +577,7 @@ test("the task list says what a starting task is doing, and that a message was n
 
 // ---- Reload in each phase ----
 
-test("a reload while the request is on its way, and the cloud never got it: Not sent, then sent once", () =>
+test("a reload while the request is on its way, and the cloud never got it: not there yet, after a minute Not sent, then sent once", () =>
   run({}, async (p) => {
     await app.newChat();
     p.line.hold = "request";
@@ -577,7 +586,9 @@ test("a reload while the request is on its way, and the cloud never got it: Not 
     await type("Typed since");
     await reload(p);
     await until("told", problem);
-    assert.match(problem(), /^Not sent\. Suneiro Cloud doesn't have this message\./);
+    assert.match(problem(), /^Not confirmed\. Suneiro Cloud didn't confirm this message and doesn't have it yet\./, "the request can still be on its way");
+    await app.minute();
+    await until("told again", () => /^Not sent\. Suneiro Cloud doesn't have this message\./.test(problem()));
     assert.equal(shown("Greet by name"), 1);
     assert.equal(composer().value, "Typed since");
     await click(button("Try again", chat()));
@@ -811,3 +822,254 @@ for (const again of ["the stream goes on", "after a failed stream", "opened a se
       await settle(30);
       atTheEnd();
     }));
+
+// ---- 5. What came out of real tasks ----
+
+/** Every text of the status line from now on, over a reload too. */
+const statuses = () => {
+  const seen = [];
+  const look = () => status() && seen.at(-1) !== status() && seen.push(status());
+  const observer = new win.MutationObserver(look);
+  observer.observe(doc.body, { childList: true, subtree: true, characterData: true });
+  return () => (observer.disconnect(), look(), seen);
+};
+const header = () => text($("main header"));
+
+test("the agent is ready, and stays it when the task is read again: the task itself says so only once a message runs", () =>
+  run({}, async (p) => {
+    await app.newChat();
+    await say("Greet by name");
+    await until("queued", () => status() === "Waiting to start…");
+    const id = last(p);
+    p.emit(id, "status", { status: "provisioning", step: "agent" });
+    p.emit(id, "status", { status: "ready" });
+    p.emit(id, "session", { sessionId: "acp", runtimeCapabilities: { images: true } });
+    await until("ready", () => status() === "The agent is ready…");
+    assert.equal(p.tasks.get(id).status, "provisioning", "as Phantom does");
+    const seen = statuses();
+    await act(() => app.api.connectSession(app.sessionOf(s().selectedWorkspace)));
+    await reload(p);
+    await until("ready", () => status() === "The agent is ready…");
+    assert.deepEqual(seen(), ["The agent is ready…"]);
+    // The start begins again, and is not taken for ready.
+    p.emit(id, "status", { status: "provisioning", step: "sandbox" });
+    await until("again", () => status() === "Starting the sandbox…");
+    await act(() => app.api.connectSession(app.sessionOf(s().selectedWorkspace)));
+    assert.equal(status(), "Starting the sandbox…");
+  }));
+
+/** After a reload the message sent before it is not confirmed; its first request is still on its way (`arrive`). */
+const cutOff = async (p, first) => {
+  if (first) await app.newChat();
+  else await ran(p);
+  const before = posts(p).length;
+  p.network.lose = "request";
+  p.network.noLookup = true;
+  await say("Greet by name");
+  await until("unsure", () => view().outgoing?.state === "unsure");
+  p.network.noLookup = false;
+  await reload(p);
+  await until("not there yet", () => /doesn't have it yet/.test(problem() ?? ""));
+  return before;
+};
+const taken = (p) => [...p.tasks.values()].flatMap((t) => t.events.filter((e) => e.type === "user_message").map((e) => e.payload.text)).filter((words) => words !== "Blueprint");
+
+for (const first of [true, false]) {
+  const which = first ? "a new task" : "a follow-up";
+  test(`${which}, edited right after a reload: the first request that arrives late and the edited one never both run`, () =>
+    run({}, async (p) => {
+      const before = await cutOff(p, first);
+      await click(button("Edit", chat()));
+      assert.equal(composer().value, "Greet by name");
+      await say("Greet by first name");
+      await until("held back", () => /^Not sent\. Suneiro Cloud hasn't confirmed your earlier message, so this one was not sent\. Try again in a minute\./.test(problem() ?? ""));
+      // Not even after another reload.
+      await reload(p);
+      await until("back", problem);
+      await click(button("Try again", chat()));
+      await until("held back", () => /Try again in a minute\./.test(problem() ?? ""));
+      assert.equal(posts(p).length, before);
+      await p.network.arrive();
+      await click(button("Try again", chat()));
+      await until("told", () => /had reached Suneiro Cloud/.test(problem() ?? ""));
+      assert.deepEqual(taken(p), ["Greet by name"]);
+    }));
+
+  test(`${which}, edited a minute after a reload, goes out as a new message`, () =>
+    run({}, async (p) => {
+      await cutOff(p, first);
+      await app.minute();
+      await until("not there", () => /^Not sent\. Suneiro Cloud doesn't have this message\./.test(problem()));
+      await click(button("Edit", chat()));
+      await say("Greet by first name");
+      await until("sent", () => !$("main [data-outgoing]") && shown("Greet by first name") === 1);
+      assert.deepEqual(taken(p), ["Greet by first name"]);
+      assert.equal(problem(), null);
+    }));
+
+  test(`${which}: Try again right after a reload keeps the key, so the late first request changes nothing`, () =>
+    run({}, async (p) => {
+      await cutOff(p, first);
+      await click(button("Try again", chat()));
+      await until("sent", () => !$("main [data-outgoing]") && shown("Greet by name") === 1);
+      await p.network.arrive();
+      await app.minute();
+      await settle(20);
+      assert.deepEqual(taken(p), ["Greet by name"]);
+      assert.equal(problem(), null);
+      assert.equal(s().workspaces.length, 1);
+    }));
+}
+
+test("a first request that arrives within the minute after a reload: the message is in the chat, once", () =>
+  run({}, async (p) => {
+    await cutOff(p, false);
+    p.line.until = p.tasks.get(last(p)).lastSeq;
+    await p.network.arrive();
+    await app.minute();
+    await until("confirmed", () => problem() === null);
+    p.line.until = Infinity;
+    await until("its event", () => !$("main [data-outgoing]"));
+    assert.equal(shown("Greet by name"), 1);
+    assert.deepEqual(taken(p), ["Greet by name"]);
+  }));
+
+test("a turn that ended waits for nothing, also before the task says that it is idle", () =>
+  run({}, async (p) => {
+    const id = await ran(p);
+    await say("And in French");
+    await until("queued", () => !$("main [data-outgoing]"));
+    p.emit(id, "status", { status: "running" });
+    p.say(id, "Oui.");
+    await until("working", () => status() === "Working…");
+    const seen = statuses();
+    p.emit(id, "turn_completed", { stopReason: "end_turn" });
+    await until("ended", () => view().turnEnds === 2);
+    await settle(30);
+    assert.equal(view().state, "running", "the task's status comes later");
+    assert.equal(status(), null);
+    p.emit(id, "status", { status: "idle" });
+    await until("idle", () => view().state === "idle");
+    assert.deepEqual(seen(), []);
+  }));
+
+test("a workspace that wakes up in an idle chat starts nothing, and a message goes out as ever", () =>
+  run({}, async (p) => {
+    const id = await ran(p);
+    const seen = statuses();
+    // Opening Changes.
+    for (const payload of [{ status: "provisioning", step: "sandbox" }, { status: "ready" }]) p.emit(id, "status", payload);
+    const { lastSeq } = p.tasks.get(id);
+    p.tasks.get(id).status = "idle";
+    await until("heard", () => p.requests.length && app.useStore.getState() && view().transcript && lastSeq);
+    await settle(30);
+    assert.deepEqual(seen(), []);
+    const before = posts(p).length;
+    await say("And in French");
+    await until("sent", () => posts(p).length === before + 1);
+    assert.deepEqual(view().queued, []);
+  }));
+
+test("a reload while the model thinks says that from the start, and never Working… first", () =>
+  run({}, async (p) => {
+    await app.newChat();
+    await say("Greet by name");
+    await until("queued", () => status() === "Waiting to start…");
+    p.emit(last(p), "status", { status: "running" });
+    await until("running", () => status() === "Waiting for the model…");
+    const seen = statuses();
+    await reload(p);
+    await until("loaded", () => view().loaded && status());
+    await settle(20);
+    assert.deepEqual(seen(), ["Waiting for the model…"]);
+  }));
+
+test("the end of the chat stays in view when something takes its room, and what is out of view can be reached", () =>
+  run({}, async (p) => {
+    await ran(p);
+    const el = [...doc.querySelectorAll("main .overflow-y-auto")].find((e) => /overflow-x-hidden/.test(e.className));
+    const jump = () => button("Jump to latest", chat());
+    const resize = (visible) => act(async () => ((room.visible = visible), [...room.resized].forEach((tell) => tell())));
+    const scroll = (top) => act(async () => ((el.scrollTop = top), el.dispatchEvent(new win.Event("scroll"))));
+    await scroll(400);
+    assert.ok(!jump());
+    p.accounts.plan = fake.plan("none");
+    await act(async () => void win.dispatchEvent(new win.Event("focus")));
+    await resize(450);
+    assert.ok(el.scrollTop + room.visible >= room.content, "the last answer is above the notice, not behind it");
+    assert.ok(!jump());
+    // Reading further up: nothing moves, and there is a way down.
+    await scroll(300);
+    assert.ok(jump());
+    await resize(400);
+    assert.equal(el.scrollTop, 300);
+    assert.ok(jump());
+    await resize(700);
+    assert.ok(!jump(), "all of it is in view again");
+    room.visible = 600;
+  }));
+
+test("\"Worked for\" leaves out the time a question waited for the person", () => {
+  let clock = Date.UTC(2026, 11, 1, 10);
+  return run({ clock: () => clock }, async (p) => {
+    await app.newChat();
+    await say("Greet by name");
+    await until("queued", () => status() === "Waiting to start…");
+    const id = last(p);
+    p.emit(id, "status", { status: "running" });
+    clock += 5_000;
+    // Two at once wait together, not twice.
+    p.ask(id, "permission", "r1");
+    clock += 10_000;
+    p.ask(id, "permission", "r2");
+    await until("asked", () => view().permissions.length === 2);
+    clock += 50_000;
+    await act(() => actions.respondPermission(app.sessionOf(s().selectedWorkspace), "r1", "allow"));
+    clock += 60_000;
+    await act(() => actions.respondPermission(app.sessionOf(s().selectedWorkspace), "r2", "allow"));
+    clock += 7_000;
+    p.say(id, "Done.");
+    p.emit(id, "turn_completed", { stopReason: "end_turn" });
+    p.emit(id, "status", { status: "idle" });
+    await until("ended", () => /Worked for/.test(main()));
+    assert.match(main(), /Worked for 12s/);
+    await reload(p);
+    await until("the same after a reload", () => /Worked for 12s/.test(main()));
+    // The next turn starts at nothing.
+    await say("And in French");
+    await until("queued", () => status() === "Waiting to start…" || status() === "Sending…");
+    p.emit(id, "status", { status: "running" });
+    clock += 9_000;
+    p.emit(id, "turn_completed", { stopReason: "end_turn" });
+    p.emit(id, "status", { status: "idle" });
+    await until("ended", () => /Worked for 9s/.test(main()));
+  });
+});
+
+test("the header never names one branch twice, and the first message brings no name that nobody chose", () =>
+  run({}, async (p) => {
+    await app.newChat();
+    assert.match(header(), /\bmain\b/);
+    assert.doesNotMatch(header(), /→/, "a draft that starts at the default branch goes nowhere yet");
+    await say("Greet by name");
+    await until("queued", () => status() === "Waiting to start…");
+    assert.match(header(), /\bmain\b/);
+    assert.doesNotMatch(header(), /→/, "nor does its task");
+    assert.doesNotMatch(text(doc.body), /phantom/i, "neither in the header nor in the task list");
+  }));
+
+test("refused without a plan while nothing is on sale: the way to Billing instead of plans, beside Edit", () =>
+  run({ billing: false }, async (p) => {
+    await app.newChat();
+    p.capacity.refuse = { status: 402, code: "plan_required", message: "raw server words", details: {} };
+    p.accounts.plan = fake.plan("none");
+    await say("Greet by name");
+    await until("told", problem);
+    await until("the plan is known", () => /Running tasks needs a Cloud plan/.test(main()));
+    const actions_ = [...$("main [data-send-problem]").querySelectorAll("button")].map((b) => text(b));
+    assert.deepEqual(actions_, ["Billing", "Edit"]);
+    await click(button("Billing", $("main [data-send-problem]")));
+    assert.equal(s().page, "billing");
+    await act(async () => actions.selectWorkspace(s().selectedWorkspace));
+    assert.equal(shown("Greet by name"), 1, "the message is still there");
+  }));

@@ -171,6 +171,7 @@ fn inbox_requests_resolve_and_failures_are_deduplicated_per_turn() {
         session_id: "s".into(),
         state: "error".into(),
         error: Some("boom".into()),
+        phase: None,
     };
     assert_eq!(store.observe_supervision(&fail).unwrap().len(), 1);
     assert!(store.observe_supervision(&fail).unwrap().is_empty());

@@ -248,7 +248,7 @@ async fn real_adapter_can_use_local_mcp_tools() {
                     eprintln!("ACP method=session/update update={update}");
                 }
             }
-            suneiro_core::Event::SessionState { session_id, state, error } if session_id == &session.id => {
+            suneiro_core::Event::SessionState { session_id, state, error, .. } if session_id == &session.id => {
                 eprintln!("state={state} error={error:?}")
             }
             _ => {}

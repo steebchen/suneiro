@@ -336,6 +336,28 @@ test("a local chat's steps stay as they were", async () => {
 
 // ---- 4. The Changes panel ----
 
+test("a step counts the lines of a file as the Changes panel does, and hides no change at its end", async () => {
+  const { renderToStaticMarkup } = await import("react-dom/server");
+  const { ToolCallCard } = await app.load("/src/components/ToolCallCard.tsx");
+  const { fileDiff } = await app.load("/src/lib/diff.ts").then((m) => ({ fileDiff: m.fileDiff ?? m.lineDiff }));
+  for (const [oldText, newText, stat] of [
+    [null, "one\ntwo\nthree\n", "+3 −0"],
+    [null, "one\ntwo\nthree", "+3 −0"],
+    [null, "one\n\n", "+2 −0"],
+    ["", "", "+0 −0"],
+    ["one\ntwo\n", "one\n2\n", "+1 −1"],
+    ["one\ntwo\n", "", "+0 −2"],
+    ["\n", "", "+0 −1"],
+    ["one", "one\n", "+1 −0"],
+    ["one\n", "one", "+0 −1"],
+  ]) {
+    const call = { toolCallId: "t", title: "Edit a.md", kind: "edit", status: "completed", content: [{ type: "diff", path: "a.md", oldText, newText }] };
+    assert.match(text(new win.DOMParser().parseFromString(renderToStaticMarkup(createElement(ToolCallCard, { call })), "text/html").body), new RegExp(`${stat.replace("+", "\\+")}$`), JSON.stringify([oldText, newText]));
+  }
+  // Opened, it shows as many lines as it counts.
+  assert.deepEqual(fileDiff("", "one\ntwo\n").map((l) => [l.type, l.text]), [["add", "one"], ["add", "two"]]);
+});
+
 test("an open Changes panel reads the changes again when a turn ends, and offers no action after the task's end", () =>
   run({}, async (p) => {
     (await app.load("/src/components/CloudChangesPanel.tsx")).timing.busyMs = 5;

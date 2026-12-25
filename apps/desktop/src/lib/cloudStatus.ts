@@ -42,7 +42,9 @@ export function chatStatus(view: Chat, outgoing: Pick<Outgoing, "state"> | null)
   if (outgoing?.state === "checking") return "No clear answer. Checking whether Suneiro Cloud has your message…";
   if (outgoing && outgoing.state !== "accepted") return null;
   if (view.cloudConnection?.connected === false || view.permissions.length || view.questions.length) return null;
-  const { output, first } = lastTurn(view.transcript);
+  const { since, output, first } = lastTurn(view.transcript);
+  // The last turn is over, and no other began: there is nothing to wait for, whatever the task or its workspace does.
+  if (!outgoing && !first && since === null && !output) return null;
   // Its workspace runs already: being queued is only the way there.
   const queued = first ? "Waiting to start…" : "Sending…";
   if (view.state === "running") return output || !view.loaded || view.phase?.status === "cancelling" || view.phase?.status === "waiting_for_input" ? "Working…" : "Waiting for the model…";
@@ -54,7 +56,7 @@ export function chatStatus(view: Chat, outgoing: Pick<Outgoing, "state"> | null)
     case "ready":
       return "The agent is ready…";
     default:
-      // The desktop core doesn't say which part of the way it is: a follow-up's workspace runs already.
+      // Nothing is known of the way (a chat saved by an older app): a follow-up's workspace runs already.
       if (!view.phase && !first) return queued;
       return STEPS[view.phase?.step ?? ""] ?? `${STARTING} This usually takes about a minute.`;
   }

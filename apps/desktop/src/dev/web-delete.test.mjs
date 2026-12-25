@@ -245,7 +245,7 @@ test("nothing of the chat stays in this browser, and other chats keep theirs", (
     await act(async () => {
       actions.setDraft(other.sessionId, "Keep me");
       actions.setDraft(sessionId, "Secret plan");
-      const [mine, theirs] = await Promise.all([api.saveAttachment("image/png", "AAAA"), api.saveAttachment("image/png", "BBBB")]);
+      const [mine, theirs] = await Promise.all([api.saveAttachment("image/png", "iVBORw0KGgo="), api.saveAttachment("image/png", "iVBORw0KGgoA")]);
       actions.setAttachments(sessionId, [mine]);
       actions.setAttachments(other.sessionId, [theirs]);
       actions.setDiffStats(workspaceId, [{ path: "src/secret.ts", status: "M", additions: 1, deletions: 0 }]);
