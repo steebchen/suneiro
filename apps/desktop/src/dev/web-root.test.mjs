@@ -669,6 +669,126 @@ for (const [code, message] of [
       assert.equal(doc.querySelectorAll("main [role=alert]").length, 1);
     }));
 
+// ---- What the chat used ----
+
+/** What fakeRoot's every answer uses: new, cached and written tokens. */
+const ANSWER = 1200 + 1000 + 80;
+/** Root's total, from what the text box shows. `$` is this page's own. */
+const used = (page = app) => page.$("main [title^='This chat:']")?.getAttribute("title").split("\n")[0] ?? null;
+/** The same to the token: the hint rounds. */
+const tokens = (page = app) => page.s().usage.filter((u) => u.sessionId === "root").reduce((sum, u) => sum + u.inputTokens + u.cachedTokens + u.outputTokens, 0);
+const asked = async (words) => {
+  const before = items("turnEnd").length;
+  await say(words);
+  await until(`an answer to ${words}`, () => items("turnEnd").length === before + 1);
+};
+/** The service gives the history in pages of three, and each page has the last two events of the one before it again. */
+const overlapping = (r) => {
+  const { fetch } = r;
+  r.pages = 0;
+  r.fetch = async (url, init = {}) => {
+    const answer = await fetch(url, init);
+    const { pathname, searchParams } = new URL(String(url));
+    if (!pathname.endsWith("/events") || String(init.headers?.Accept).includes("event-stream") || !answer.ok) return answer;
+    r.pages++;
+    if (r.pages === r.breaks) throw new TypeError("Failed to fetch");
+    const after = Number(searchParams.get("after"));
+    const events = r.events.filter((e) => e.seq > after - 2).slice(0, after ? 5 : 3);
+    const lastSeq = events.at(-1)?.seq ?? 0;
+    return Response.json({ events, lastSeq, hasMore: lastSeq < r.events.length });
+  };
+};
+
+test("the tokens of a chat are the same after a reload, and another answer adds only its own", () =>
+  run({}, async (r) => {
+    assert.equal(used(), null);
+    await asked("What needs me?");
+    await asked("And now?");
+    assert.deepEqual([tokens(), used()], [2 * ANSWER, "This chat: 4.6k tokens"]);
+    for (const again of [1, 2]) {
+      await reload(r);
+      assert.deepEqual([tokens(), used()], [2 * ANSWER, "This chat: 4.6k tokens"], `reload ${again}`);
+    }
+    await asked("Anything else?");
+    assert.deepEqual([tokens(), used()], [3 * ANSWER, "This chat: 6.8k tokens"]);
+    // The chat is read again when the user comes back, and when it is opened again.
+    await app.look();
+    await act(async () => actions.openHome());
+    await openRoot();
+    await settle(30);
+    assert.equal(tokens(), 3 * ANSWER);
+    await reload(r);
+    assert.equal(tokens(), 3 * ANSWER);
+  }));
+
+test("the tokens of a chat count once when a page of its history comes twice, or is lost on the way", () =>
+  run({}, async (r) => {
+    await asked("What needs me?");
+    await asked("And now?");
+    overlapping(r);
+    await reload(r);
+    assert.ok(r.pages > 3, "more than one page");
+    assert.equal(tokens(), 2 * ANSWER);
+    // The next page loses its fourth one, after an answer's tokens were read.
+    Object.assign(r, { pages: 0, breaks: 4 });
+    await app.close();
+    await app.open(r.p.endpoint, r.fetch);
+    await until("lost", () => r.pages >= 4);
+    await settle(20);
+    await act(() => actions.loadCloudRoot());
+    await openRoot();
+    assert.equal(tokens(), 2 * ANSWER);
+    await asked("Anything else?");
+    assert.equal(tokens(), 3 * ANSWER);
+  }));
+
+test("a second tab has the same tokens as the first, for what was there and for what comes", () =>
+  run({}, async (r) => {
+    await asked("What needs me?");
+    await asked("And now?");
+    const tab = await webApp({ width: 390, height: 844 });
+    try {
+      await tab.open(r.p.endpoint, r.fetch);
+      await tab.until("Root", () => tab.s().sessions.root);
+      await tab.act(async () => tab.actions.openRoot());
+      await tab.until("its chat", () => tab.s().views.root?.loaded && tab.s().views.root.cloudConnection?.taskId);
+      assert.deepEqual([tokens(tab), used(tab)], [2 * ANSWER, "This chat: 4.6k tokens"]);
+      await r.other("POST", "/messages", { prompt: "From a phone" });
+      for (const page of [app, tab]) {
+        await page.until("the third answer", () => page.s().views.root.transcript.items.filter((it) => it.kind === "turnEnd").length === 3);
+        await page.settle(20);
+        assert.deepEqual([tokens(page), used(page)], [3 * ANSWER, "This chat: 6.8k tokens"]);
+      }
+    } finally {
+      await tab.stop();
+      for (const name of ["document", "localStorage", "sessionStorage"]) Object.defineProperty(globalThis, name, { value: win[name], configurable: true, writable: true });
+      globalThis.window = win;
+    }
+  }));
+
+for (const [where, remove] of [
+  ["here", async () => (await ask(), await confirmDelete())],
+  ["on another device", (r) => r.other("DELETE", "", { confirm: r.cloud.taskId })],
+])
+  test(`a Root chat deleted ${where} takes its tokens along: the next one starts at zero`, () =>
+    run({}, async (r) => {
+      await asked("What needs me?");
+      await asked("And now?");
+      await reload(r);
+      const old = r.cloud.taskId;
+      assert.equal(tokens(), 2 * ANSWER);
+      await remove(r);
+      await until("the new chat", () => r.cloud.taskId !== old && s().views.root?.cloudConnection?.taskId === r.cloud.taskId);
+      await settle(20);
+      assert.deepEqual([tokens(), used()], [0, null]);
+      await reload(r);
+      assert.deepEqual([tokens(), used()], [0, null]);
+      await asked("Hello again");
+      assert.equal(tokens(), ANSWER);
+      await reload(r);
+      assert.equal(tokens(), ANSWER);
+    }));
+
 // ---- Root goes away ----
 
 test("Root is switched off while it is open: the entry goes quietly, and the user is on Home", () =>
