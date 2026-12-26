@@ -2,7 +2,7 @@
 
 A chat can read one Chrome tab the user shares and act in it, with the user approving every action. It works the same with Claude Code, Codex and OpenCode, on the Mac, in Google Chrome.
 
-Status: built and proven locally. Release builds don't offer it until the extension is in the Chrome Web Store (`EXTENSION_URL` in `computer_use/bridge.rs`); debug builds do.
+Status: built and proven locally. Release builds offer it with [the extension from the Chrome Web Store](https://chromewebstore.google.com/detail/klejncpipagdmepgngpeklbmhmkjkbfg) (`EXTENSION_URL` in `computer_use/bridge.rs`); debug builds also accept the one in this repository.
 
 ## What it does and doesn't do
 
@@ -49,7 +49,7 @@ flowchart LR
 - An action runs within 2 seconds of Allow, and within 50 seconds of the request, or not at all. The page checks that itself, because Chrome keeps a script for a busy page and runs it later. It checks again before every step: if the page opens a dialog in between, the action stops there.
 - Enter on a link or button is a click on it, under the same rules. Enter in a field presses the first submit button that belongs to its form.
 - If the page points a link or form elsewhere during the action, it isn't followed.
-- Turning the switch on writes `com.suneiro.computer_use.json` into Chrome's `NativeMessagingHosts` folder, for our extension id only.
+- Turning the switch on writes `com.suneiro.computer_use.json` into Chrome's `NativeMessagingHosts` folder, for our extension only.
 
 ## Security
 
@@ -80,7 +80,7 @@ node --test scripts/computer-smoke/check.mjs                        # no model, 
 node scripts/computer-smoke/run.mjs codex gpt-6-luna --out /tmp/cu  # a real agent on its own login; pick a cheap model
 ```
 
-To use it by hand: `pnpm dev`, then load `extensions/chrome` in `chrome://extensions` (Developer mode, Load unpacked). The `key` in its manifest fixes the id that `EXTENSION_IDS` allows.
+To use it by hand: `pnpm dev`, then load `extensions/chrome` in `chrome://extensions` (Developer mode, Load unpacked). The `key` in its manifest fixes its id. `EXTENSION_IDS` allows that id only in debug builds, because the `key` is public; release builds allow only the store's id.
 
 Real agents, 23 December 2026, through the app core, on a small task app with a seeded counter bug (4 approvals). The task text told them to use only these tools:
 

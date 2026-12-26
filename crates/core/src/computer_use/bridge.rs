@@ -27,10 +27,15 @@ use tokio::{
 };
 
 pub const HOST: &str = "com.suneiro.computer_use";
-/// Ids of our extension: loaded from `extensions/chrome` (its manifest `key`).
-pub const EXTENSION_IDS: &[&str] = &["bajeknnlhpehkmpggbbmeekidgpechjd"];
+/// Ids of our extension: from the Chrome Web Store, and in debug builds also loaded
+/// from `extensions/chrome`. That id comes from the public `key` in its manifest, so
+/// anyone can make an extension with it: release builds must not trust it.
+#[cfg(not(debug_assertions))]
+pub const EXTENSION_IDS: &[&str] = &["klejncpipagdmepgngpeklbmhmkjkbfg"];
+#[cfg(debug_assertions)]
+pub const EXTENSION_IDS: &[&str] = &["klejncpipagdmepgngpeklbmhmkjkbfg", "bajeknnlhpehkmpggbbmeekidgpechjd"];
 /// Where users get the extension. Release builds don't offer Chrome without it.
-pub const EXTENSION_URL: Option<&str> = None;
+pub const EXTENSION_URL: Option<&str> = Some("https://chromewebstore.google.com/detail/klejncpipagdmepgngpeklbmhmkjkbfg");
 const HELLO_TIMEOUT: Duration = Duration::from_secs(5);
 const NO_TAB: &str = "No Chrome tab is shared with this chat. Ask the user to open the page in Chrome, click the Suneiro extension and share the tab, and to tell you when that's done.";
 const ENDED: &str = "Sharing ended before an answer arrived. Nothing is repeated. Tell the user; they can share the tab again, then observe before you assume anything happened.";
