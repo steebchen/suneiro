@@ -38,6 +38,10 @@ export type Item =
   | { kind: "rootModel"; key: string; change: "changed" | "gone"; name: string | null; later?: true }
   /** Web, Root's chat: what a task told Root, also when Root didn't answer. */
   | { kind: "rootNote"; key: string; note: RootNoteRow }
+  /** Web, Root's chat: an entry of its memory, at the place where it was saved first. `text` null: it went with a deleted chat; `removed`: the entry is gone. `seq`: the event that the text is from. */
+  | { kind: "rootMemory"; key: string; id: string; text: string | null; removed?: true; seq?: number }
+  /** Web, Root's chat: Root works from a summary of what is above, or without it. */
+  | { kind: "rootSummary"; key: string; change: "compacted" | "reset" }
   /** Web: a question that ended without an answer. */
   | { kind: "unanswered"; key: string; asked: Asked }
   | { kind: "error"; key: string; text: string; failure?: TaskFailure; /** Only about changes that were not saved: a later save takes it back. */ unsaved?: Unsaved };
@@ -54,8 +58,8 @@ export type Transcript = {
 
 export const emptyTranscript = (): Transcript => ({ items: [], toolIndex: {}, planIndex: null, usage: null, seq: 0 });
 
-/** Root's model can change in the middle of a turn, and a task can tell Root something then, too. */
-const isAside = (item: Item | undefined) => isUnsaved(item) || item?.kind === "rootModel" || item?.kind === "rootNote";
+/** What can come in the middle of a turn and is no part of it: Root's model can change then, a task can tell Root something, and so on. */
+const isAside = (item: Item | undefined) => isUnsaved(item) || (!!item && ["rootModel", "rootNote", "rootMemory", "rootSummary"].includes(item.kind));
 const isUnsaved = (item: Item | undefined) => item?.kind === "error" && !!item.unsaved;
 
 /**
@@ -162,8 +166,27 @@ export function applyEvents(t: Transcript, events: CoreEvent[]): Transcript {
         else if (e.note.deleted) items[at] = { ...items[at], note: e.note } as Item;
         break;
       }
+      case "rootMemory": {
+        const at = items.findIndex((it) => it.kind === "rootMemory" && it.id === e.id);
+        const it = items[at] as Extract<Item, { kind: "rootMemory" }> | undefined;
+        // An ID is never used again. One that isn't here was saved in a chat with Root that is gone.
+        if (it?.removed || (!it && e.change === "removed")) break;
+        const now = e.change === "removed" ? { text: null, removed: true as const } : { text: e.text, seq: e.cloudSeq };
+        if (it) items[at] = { ...it, ...now };
+        else items.push({ kind: "rootMemory", key: key(), id: e.id, ...now });
+        break;
+      }
+      case "rootSummary":
+        items.push({ kind: "rootSummary", key: key(), change: e.change });
+        break;
       case "rootRemoved":
         for (const row of e.rows) {
+          if (row.type === "rootMemory") {
+            // The entry can have other words since, which have nothing to do with that chat.
+            const at = items.findIndex((it) => it.kind === "rootMemory" && it.id === row.id && it.seq === row.cloudSeq);
+            if (at >= 0) items[at] = { ...items[at], text: null } as Item;
+            continue;
+          }
           const u = row.type === "sessionUpdate" ? row.update : null;
           const at = u?.sessionUpdate === "tool_call" ? (toolIndex[u.toolCallId] ?? -1) : items.findIndex((it) => (it.kind === "assistant" ? !!u?.messageId && it.messageId === u.messageId : it.kind === "rootNote" ? row.type === "rootNote" && it.note.noteId === row.note.noteId : it.kind === "user" && row.type === "userMessage" && it.seq === row.cloudSeq));
           const it = items[at];

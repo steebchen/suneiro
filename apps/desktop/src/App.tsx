@@ -16,6 +16,7 @@ import { Settings } from "./components/Settings";
 import { Welcome } from "./components/Welcome";
 import { Home } from "./components/Home";
 import { RootView } from "./components/RootChat";
+import { RootMemoryPage } from "./components/RootMemory";
 import { Insights } from "./components/Insights";
 import { NewWorkspaceDialog } from "./components/NewWorkspaceDialog";
 import { ConductorHint, ConductorImportDialog } from "./components/ConductorImport";
@@ -238,6 +239,8 @@ export function App() {
           <BillingPage />
         ) : IS_WEB && page === "account" ? (
           <AccountPage />
+        ) : IS_WEB && page === "rootMemory" ? (
+          <RootMemoryPage />
         ) : page === "root" ? (
           <RootView />
         ) : page === "insights" ? (

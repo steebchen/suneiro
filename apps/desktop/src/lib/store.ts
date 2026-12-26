@@ -15,6 +15,7 @@ import { type Retention, chatRetention } from "./retention";
 import { useRepoAccess } from "./taskLocation";
 import { ROOT_ID, type RootDraft } from "./root";
 import { errorText, isAnswerUnconfirmed, isUnanswered, startProblem } from "./web/errorText";
+import { memoryProblem } from "./web/rootMemory";
 import { forgetCaches, onMoved, onSent } from "./forgetChat";
 import { cloudPause } from "./cloudPause";
 import { afterEdit, inComposer, NEW_TASK, withoutSent, type Outgoing, type SentDraft, type SentRef, type StoredMessage, type StoredSentDraft } from "./sentDraft";
@@ -216,14 +217,16 @@ type State = {
   attachments: Record<string, string[]>;
   settings: Settings | null;
   agentStatus: AgentStatus[] | null;
-  /** "account", "billing" and "task" exist on the web only. */
-  page: "workspace" | "settings" | "home" | "insights" | "root" | "account" | "billing" | "task";
+  /** "rootMemory", "account", "billing" and "task" exist on the web only. */
+  page: "workspace" | "settings" | "home" | "insights" | "root" | "rootMemory" | "account" | "billing" | "task";
   /** Web, page "task": the task of the address, which isn't open (lib/web/address.ts). `taskId` null: not an ID. */
   wantedTask: { taskId: string | null; state: "looking" | "missing" | "unanswered" } | null;
   /** notes to Root waiting until the user writes to it */
   rootHeld: number;
   /** Web: the models of Suneiro Cloud's Root; null where there is nothing to choose. `choosing`: the user's choice, until the cloud has it. */
   rootModels: (RootModels & { choosing?: string }) | null;
+  /** Web, for the page of what Root remembers: `revision` goes up when it may have changed, `deletions` when a chat was deleted, whose entries go with it. */
+  rootMemory: { revision: number; deletions: number };
   /** latest PR per workspace; missing = not fetched yet, null = no PR */
   prs: Record<string, PrStatus | null>;
   /** models/efforts per agent, discovered from the agents themselves */
@@ -277,6 +280,7 @@ export const useStore = create<State>(() => ({
   wantedTask: null,
   rootHeld: 0,
   rootModels: null,
+  rootMemory: { revision: 0, deletions: 0 },
   prs: {},
   catalogs: {},
   recents: [],
@@ -366,6 +370,8 @@ function handleEvents(events: CoreEvent[]) {
   let sessions = s.sessions;
   let selectedSession = s.selectedSession;
   const bySession = new Map<string, CoreEvent[]>();
+  const deleted = events.some((e) => e.type === "workspaceDeleted" || e.type === "rootRemoved");
+  if (deleted || events.some((e) => e.type === "rootMemory" || e.type === "rootReplaced")) memoryChanged(deleted);
   /** Web: this account's Root, all of it. */
   const dropRoot = () => {
     set({ rootModels: null, usage: get().usage.filter((u) => u.sessionId !== ROOT_ID) });
@@ -376,7 +382,7 @@ function handleEvents(events: CoreEvent[]) {
     delete views[ROOT_ID];
     viewsChanged = true;
     forgetCaches({ workspaceId: ROOT_ID, sessionIds: [], images: [] });
-    if (get().page === "root") set({ page: "home" });
+    if (["root", "rootMemory"].includes(get().page)) set({ page: "home" });
   };
 
   for (const e of events) {
@@ -722,6 +728,12 @@ const unlessRootGone = <T,>(sessionId: string, call: Promise<T>) =>
   call.catch((e): undefined => {
     if (!IS_WEB || sessionId !== ROOT_ID || get().sessions[ROOT_ID]) throw e;
   });
+
+/** Web: what the page shows of Root's memory may be out of date. */
+function memoryChanged(deleted = false) {
+  const { revision, deletions } = get().rootMemory;
+  set({ rootMemory: { revision: revision + 1, deletions: deletions + (deleted ? 1 : 0) } });
+}
 
 /** Web: what is kept outside the store for the Root chat that was there. */
 function forgetRoot() {
@@ -1084,6 +1096,29 @@ export const actions = {
     if (!get().sessions[ROOT_ID]) { toast("Root could not be opened. Restart Suneiro and try again."); return; }
     set({ page: "root" });
     actions.selectSession(ROOT_ID, ROOT_ID);
+  },
+
+  /** Web: the page of what Root remembers. */
+  openRootMemory() {
+    if (get().sessions[ROOT_ID]) set({ page: "rootMemory" });
+  },
+
+  /** Web: the page reads it again if it is open. Nobody asked for it. */
+  readRootMemoryAgain() {
+    if (get().page === "rootMemory") memoryChanged();
+  },
+
+  /** Web: Undo in the chat. Its row says when the entry is gone; true then. */
+  async undoRootMemory(id: string): Promise<boolean> {
+    const { epoch } = usePlanStore.getState();
+    try {
+      await unlessRootGone(ROOT_ID, api.removeRootMemory(id));
+      return true;
+    } catch (e) {
+      // Not to the next account.
+      if (usePlanStore.getState().epoch === epoch) toast(memoryProblem(e));
+      return false;
+    }
   },
 
   /** Open one chat of a workspace (from Root's links). */

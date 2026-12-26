@@ -21,7 +21,7 @@ export function RootMark({ size = 20 }: { size?: number }) {
 
 /** Pinned above the projects. */
 export function RootButton() {
-  const active = useStore((s) => s.page === "root");
+  const active = useStore((s) => s.page === "root" || s.page === "rootMemory");
   const view = useStore((s) => s.views[ROOT_ID]);
   const waiting = useStore((s) => s.workspaces.filter((w) => workspaceActivity(s, w.id) === "needs-input").length);
   const asks = view?.questions.length ?? 0;
@@ -81,7 +81,7 @@ export function RootView() {
         <span className="truncate text-xs text-muted" data-tauri-drag-region>
           {IS_WEB ? "Sees all your Cloud tasks." : "Sees all your chats, on this Mac and in Suneiro Cloud."}
         </span>
-        {IS_WEB && session && <div className="ml-auto"><ChatMenu workspaceId={ROOT_ID} title="Root" /></div>}
+        {IS_WEB && session && <div className="ml-auto"><ChatMenu workspaceId={ROOT_ID} title="Root" onMemory={actions.openRootMemory} /></div>}
       </header>
       {blocked && (
         <div className="flex flex-wrap items-center gap-3 border-b border-border bg-warn/10 px-4 py-2.5 text-xs">
