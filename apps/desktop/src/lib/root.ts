@@ -76,8 +76,8 @@ export type RootStep = {
   tone: "read" | "done" | "ask" | "failed" | "removed";
 };
 
-const DONE: Record<string, string> = { started: "Started", "message sent": "Wrote to", stopped: "Stopped", "stop requested": "Asked to stop", answered: "Answered", cleared: "Cleared", following: "Following", "not following": "No longer following" };
-const FAILED: Record<string, string> = { start_chat: "Didn't start a chat", message_chat: "Didn't send the message", stop_chat: "Didn't stop the chat", clear_chats: "Didn't clear anything", answer_question: "Didn't answer the question" };
+const DONE: Record<string, string> = { started: "Started", "message sent": "Wrote to", stopped: "Stopped", "stop requested": "Asked to stop", answered: "Answered", cleared: "Cleared", following: "Following", "not following": "No longer following", remembered: "Remembered", forgotten: "Removed from memory" };
+const FAILED: Record<string, string> = { start_chat: "Didn't start a chat", message_chat: "Didn't send the message", stop_chat: "Didn't stop the chat", clear_chats: "Didn't clear anything", answer_question: "Didn't answer the question", remember: "Didn't save it to memory", forget: "Didn't remove it from memory", recall: "Couldn't look in Root's memory" };
 
 /** One of Root's tool calls in words, or null for any other tool. */
 export function rootStep(call: ToolCall): RootStep | null {
@@ -101,6 +101,7 @@ export function rootStep(call: ToolCall): RootStep | null {
   if (tool === "clear_chats" && out?.done && !chat) return step(`Cleared ${out.title}`, "done");
   if (out?.executed === "partial") return step("Chat created, but it didn't get its message", "failed", out.problem ?? null);
   if (out?.executed === "unknown") return step("Not confirmed, check the chat", "failed", out.problem ?? null);
+  if (tool === "remember" && out?.done && out.executed === false) return step("Already in Root's memory", "read");
   if (out?.done) return step(DONE[out.done] ?? out.done, "done", typeof sent === "string" ? sent : null);
   const count = (n: unknown, one: string) => (typeof n === "number" ? ` (${n} ${one}${n === 1 ? "" : "s"})` : "");
   switch (tool) {
@@ -112,7 +113,9 @@ export function rootStep(call: ToolCall): RootStep | null {
       return step("Read", "read");
     case "search_chats":
       return step(`Searched chats for “${input.query ?? ""}”${count(out?.chats?.length, "match").replace("matchs", "matches")}`, "read");
+    case "recall":
+      return step(`Looked in Root's memory${count(out?.entries?.length, "entry").replace("entrys", "entries")}`, "read");
     default:
-      return step({ start_chat: "Starting a chat", message_chat: "Writing to a chat", stop_chat: "Stopping a chat", clear_chats: "Clearing chats", answer_question: "Answering a question" }[tool] ?? tool, "read");
+      return step({ remember: "Saving to memory", forget: "Removing from memory", start_chat: "Starting a chat", message_chat: "Writing to a chat", stop_chat: "Stopping a chat", clear_chats: "Clearing chats", answer_question: "Answering a question" }[tool] ?? tool, "read");
   }
 }

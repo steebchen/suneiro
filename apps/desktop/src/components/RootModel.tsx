@@ -112,8 +112,15 @@ export function rootModelText({ change, name, later }: Extract<Item, { kind: "ro
 
 export function RootModelLine({ item }: { item: Extract<Item, { kind: "rootModel" }> }) {
   return (
+    <RootLine>{rootModelText(item)}</RootLine>
+  );
+}
+
+/** What happened to Root's chat, between its messages. */
+export function RootLine({ children }: { children: string }) {
+  return (
     <p data-root-line className="py-2 text-center text-xs text-muted">
-      {rootModelText(item)}
+      {children}
     </p>
   );
 }

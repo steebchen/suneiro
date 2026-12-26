@@ -57,6 +57,7 @@ browser shows the same.
 | Sign-in: PKCE verifier and state, and the ID of the task to open after it | sessionStorage, and for other tabs localStorage (24 h, at most 10; below). If an account was open in the page, the task's ID is kept with that account's ID, and in sessionStorage only | No chat |
 | Message about a sign-in that was not used | sessionStorage, until it is closed or its session ends (below) | Account ID, no chat |
 | Chat list, titles, history, questions, diffs, file names | memory | Copy of what the cloud last said; read again on every load |
+| What Root remembers | memory, while its page is open; in Root's chat, its rows | Copy of what the cloud last said |
 | `suneiro.web.notified`, `suneiro.web.notifyOffer` | localStorage | IDs of the last 200 questions a notification was shown for, so that no other tab or reload shows it again; whether notifications were offered. No chat |
 
 `src/dev/web-two-browsers.test.mjs` holds this up with two separate browsers on one account.
@@ -160,7 +161,7 @@ the store, and `address.ts` writes the address from there.
 | A task: running, ended, archived or without its repository | `/tasks/<task id>` (Phantom's `task.id`) |
 | A new task before its first message | `/new` |
 | Home, the list of all tasks | `/tasks` |
-| Settings, Billing, Account, Insights, Root, the empty start page | `/` |
+| Settings, Billing, Account, Insights, Root, Root's memory, the empty start page | `/` |
 
 - **History**: opening something else is a new entry. The first address of a page load, corrections
   (capitals, a slash at the end, a query), the first message of a new task and the deletion of the
@@ -760,6 +761,8 @@ Each deploy is a fast-forward of the Ploy repository's `main` from the new
   signed out, another account), the account page, and the unchanged desktop paywall.
 - `src/dev/web-root.test.mjs`: the Root chat in the whole web app: its model, a model that is gone,
   the notes of tasks, deleting the chat here and elsewhere, every refusal's sentence, failed answers, Root switched off.
+- `src/dev/web-root-memory.test.mjs`: what Root remembers: its rows in the chat with Undo, the page, every refusal, other tabs and accounts,
+  and the choice when Root's chat is deleted.
 - `src/dev/web-root-drafts.test.mjs`: Root's answer while it is written, frame by frame in the order the cloud stores a turn's rows: what
   replaces it and when, several steps, a cut-off answer, reconnects, Stop, sign-out, an older cloud.
 - `src/dev/web-delete.test.mjs`: the whole web app in a DOM (clicks, keys, focus): the
@@ -829,7 +832,7 @@ curl -X POST '127.0.0.1:8787/__plan?status=active'                     # what a 
 curl -X POST '127.0.0.1:8787/__archive?unavailable=1'                  # histories can't be read; also /__sandbox?task=<id> (keeps=1: it keeps its state; reason=runner_stopped) and /__forget (repositories)
 # FAKE_LEGACY=1 (before the first command) is the Phantom without server titles
 # FAKE_ROOT=1 (before the first command) offers the Root chat; FAKE_ROOT_MODELS=1 with one model, none without a choice; FAKE_ROOT_DRAFTS=0 without the text while Root writes
-curl -X POST '127.0.0.1:8787/__root?do=withdraw&tell=1'                # Root's model is gone; also do=note, fail, refuse, allow, delete, off, on (the file's header)
+curl -X POST '127.0.0.1:8787/__root?do=withdraw&tell=1'                # Root's model is gone; also do=note, save, fail, refuse, allow, delete, off, on (the file's header)
 # a message starting with "fail:waits" stays queued; then:
 curl -X POST '127.0.0.1:8787/__status?status=provisioning&step=sandbox' # repository, agent; status=ready, running; /__say?text=Hello
 curl -X POST '127.0.0.1:8787/__usage?usd=0.42'                         # what a turn used, in the newest task; without usd only tokens; context=28500

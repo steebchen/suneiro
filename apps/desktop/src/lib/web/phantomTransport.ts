@@ -1,4 +1,4 @@
-import type { AgentDef, CloudAccount, CoreEvent, Repo, RootModels, SavedChanges, Session, Settings, Workspace, Branch, OpenPr, PrivateRefs } from "../api";
+import type { AgentDef, CloudAccount, CoreEvent, Repo, RootMemory, RootMemoryChange, RootModels, SavedChanges, Session, Settings, Workspace, Branch, OpenPr, PrivateRefs } from "../api";
 import { checkEnvelope, cloudState, EventLog, eventTime, isAsk, isClosed, modelName, normalizeEvent, snapshotEvents, type RemoteEvent, type TaskSnapshot } from "../phantomEvents";
 import { fromRoot, ROOT_ID, type RootDraft } from "../root";
 import { UnsupportedCommand, type Transport } from "../transport";
@@ -16,6 +16,7 @@ import { type Retention, chatRetention, isDeletedTask } from "../retention";
 import { hasEnded } from "../taskFailure";
 import { forgetPlace } from "./address";
 import { readDraft, RootDrafts } from "./rootDrafts";
+import { checkText, readMemory } from "./rootMemory";
 import { chatsIn, isAbout, losesText, type Scope, scopeOf } from "./rootForget";
 import { forgetUnsent } from "./consentReturn";
 import { CLOUD_NOT_OPEN } from "./errorText";
@@ -269,6 +270,13 @@ const EMPTY: Record<string, () => unknown> = {
   repo_controls: () => ({ maxConcurrent: 0, paused: false, warningUsd: null, stopUsd: null, spendSince: 0 }),
 };
 
+/** The entry in the answer to a write. Without it nobody knows what the cloud has. */
+function savedMemory(answer: any): RootMemory {
+  const entry = readMemory(answer?.memory);
+  if (!entry) throw cloudUnreachable();
+  return entry;
+}
+
 const linkPath = (link: Link) => (link.root ? "/v1/root" : `/v1/tasks/${encodeURIComponent(link.taskId!)}`);
 /** Root did something to the task list: show it without a reload. */
 const changesTasks = (event: CoreEvent) => event.type === "sessionUpdate" && event.update?.sessionUpdate === "tool_call" && /__(start_chat|clear_chats)$/.test(event.update.title ?? "") && /"executed":\s*(true|"partial"|"unknown")/.test(event.update.content?.[0]?.content?.text ?? "");
@@ -278,6 +286,8 @@ export class PhantomWebTransport implements Transport {
   private listeners = new Set<(events: CoreEvent[]) => void>();
   private links = new Map<string, Link>();
   private root: Link | null = null;
+  /** Entries for Root's memory that were sent without a clear answer, by what was sent -> Idempotency-Key: the same once more is the same entry. */
+  private memoryKeys = new Map<string, string>();
   private repos = new Map<string, CloudRepo>();
   private attachments = new Map<string, Attachment>();
   /** Task and chat ids of deleted chats: an answer still in flight must not bring one back. */
@@ -371,6 +381,16 @@ export class PhantomWebTransport implements Transport {
     root_chat: () => this.rootChat(),
     set_root_model: ({ model }: { model: string }) => this.setRootModel(model),
     delete_root_chat: () => this.deleteRoot(),
+    root_memories: async (): Promise<RootMemory[]> => {
+      const entries = (await this.memory("GET"))?.memories;
+      if (!Array.isArray(entries)) throw cloudUnreachable();
+      return entries.flatMap((entry: unknown) => readMemory(entry) ?? []);
+    },
+    add_root_memory: ({ text, projectId }: { text: string; projectId: string | null }) => this.addMemory(text, projectId),
+    change_root_memory: async ({ id, change }: { id: string; change: RootMemoryChange }) => savedMemory(await this.memory("PATCH", id, { ...change, ...(change.text === undefined ? {} : { text: checkText(change.text) }) })),
+    remove_root_memory: ({ id }: { id: string }) => this.removeMemory(id),
+    // Never with a key from before: the cloud would only repeat that answer, and entries saved since would stay.
+    clear_root_memory: async () => void (await this.memory("DELETE", "", { confirm: "all" })),
     find_task: ({ taskId }: { taskId: string }) => this.findTask(taskId),
     claim_notification: () => true,
     set_workspace_unread: ({ workspaceId, unread }: { workspaceId: string; unread: boolean }) => {
@@ -585,6 +605,7 @@ export class PhantomWebTransport implements Transport {
       clearTimeout(link?.again);
     }
     this.root = null;
+    this.memoryKeys.clear();
     this.retention = undefined;
     this.maxSeconds = undefined;
     this.privateAvailable = false;
@@ -1220,6 +1241,59 @@ export class PhantomWebTransport implements Transport {
     } finally {
       link.deleting = false;
     }
+  }
+
+  /** What Root remembers belongs to the account, not to the chat: it stays when that is deleted. A write has a fresh key unless `key` says otherwise. */
+  private async memory(method: "GET" | "POST" | "PATCH" | "DELETE", id = "", body?: unknown, key?: string): Promise<any> {
+    const { accounts, root } = this;
+    const path = `/v1/root/memories${id && `/${encodeURIComponent(id)}`}`;
+    try {
+      if (!root) throw new PhantomError(404, "not_found", "Root is off");
+      const answer = await (method === "GET" ? this.read(path) : this.write(method, path, body, key));
+      // Signed out meanwhile: it is another account's.
+      if (accounts !== this.accounts) throw new PhantomError(0, "root_memory_unavailable", "Signed out");
+      return answer;
+    } catch (e) {
+      if (accounts !== this.accounts || !this.root || !isRootOff(e)) throw e;
+      // Root is off, or this is a cloud from before these routes.
+      const off = await this.read("/v1/root").then(() => false, isRootOff);
+      if (accounts !== this.accounts) throw e;
+      if (!off) throw new PhantomError(404, "root_memory_unavailable", "This cloud has no memory routes");
+      this.rootOff(this.root);
+      throw e;
+    }
+  }
+
+  private async addMemory(words: string, projectId: string | null) {
+    const body = { text: checkText(words), kind: projectId ? "project" : "preference", ...(projectId ? { projectId } : {}) };
+    const sent = JSON.stringify(body);
+    const before = this.memoryKeys.get(sent);
+    const { accounts } = this;
+    const add = async (key: string) => {
+      this.memoryKeys.set(sent, key);
+      try {
+        const entry = savedMemory(await this.memory("POST", "", body, key));
+        this.memoryKeys.delete(sent);
+        return entry;
+      } catch (e) {
+        if (accounts !== this.accounts || (e instanceof PhantomError && e.definite)) this.memoryKeys.delete(sent);
+        throw e;
+      }
+    };
+    return add(before ?? this.uuid()).catch((e) => {
+      // The first try had arrived, and its entry was removed since.
+      if (before && accounts === this.accounts && e instanceof PhantomError && e.code === "memory_not_found") return add(this.uuid());
+      throw e;
+    });
+  }
+
+  private async removeMemory(id: string) {
+    const { accounts } = this;
+    await this.memory("DELETE", id).catch((e) => {
+      if (!(e instanceof PhantomError && e.code === "memory_not_found")) throw e;
+    });
+    // Its event comes, too, but perhaps not now, and not in a chat that is newer than the entry.
+    if (accounts === this.accounts && this.root && !this.root.quiet) this.emit({ type: "rootMemory", sessionId: ROOT_ID, id, change: "removed" });
   }
 
   /** Where this app shows a task: Root's links carry task ids, and a task started here has other ones. */

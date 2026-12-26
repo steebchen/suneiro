@@ -1,16 +1,18 @@
 import { useEffect, useId, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import clsx from "clsx";
-import { Archive, Loader2, MoreHorizontal, Pencil, Trash2 } from "lucide-react";
+import { Archive, Brain, Loader2, MoreHorizontal, Pencil, Trash2 } from "lucide-react";
 import { api } from "../lib/api";
 import { NO_REPOSITORY_HINT } from "../lib/cloud";
 import { ROOT_ID } from "../lib/root";
 import { toast, useStore } from "../lib/store";
+import { usePlanStore } from "../lib/plans";
 import { askDeleteChat, deleteBlocked, deleteProblem, type DeleteTarget, useDeleteChat } from "../lib/web/deleteChat";
+import { isRefusedMemory, memoryProblem } from "../lib/web/rootMemory";
 import { useMenu } from "./useMenu";
 
 /** Web: what can be done with a Cloud chat, for mouse, touch and keyboard. */
-export function ChatMenu({ workspaceId, title, readOnly = false, onRename, onArchive }: { workspaceId: string; title: string; /** The account lost its repository: no renaming, no archiving. Deleting stays possible. */ readOnly?: boolean; onRename?: () => void; onArchive?: () => void }) {
+export function ChatMenu({ workspaceId, title, readOnly = false, onRename, onArchive, onMemory }: { workspaceId: string; title: string; /** The account lost its repository: no renaming, no archiving. Deleting stays possible. */ readOnly?: boolean; onRename?: () => void; onArchive?: () => void; /** Root's chat: the page of what it remembers. */ onMemory?: () => void }) {
   const blocked = useStore((s) => deleteBlocked(s, workspaceId));
   const reason = useId();
   const { open, triggerProps, menuProps, close } = useMenu("below");
@@ -40,6 +42,7 @@ export function ChatMenu({ workspaceId, title, readOnly = false, onRename, onArc
               [
                 ["Rename…", Pencil, onRename],
                 ["Archive", Archive, onArchive],
+                ["Memory", Brain, onMemory],
               ] as const
             ).map(
               ([label, Icon, run], i) =>
@@ -107,7 +110,10 @@ export function DeleteChatDialog({ target }: { target: DeleteTarget }) {
   const id = useId();
   const box = useRef<HTMLDivElement>(null);
   const cancel = useRef<HTMLButtonElement>(null);
-  const blocked = useStore((s) => deleteBlocked(s, workspaceId));
+  /** Root's chat: also what it remembers. `left`: the chat is gone, and only that is still to do. */
+  const [memory, setMemory] = useState(false);
+  const [left, setLeft] = useState(false);
+  const blocked = useStore((s) => (left ? null : deleteBlocked(s, workspaceId)));
   // A draft that was never sent exists only in this tab.
   const draft = useStore((s) => (s.sessions[workspaceId] ?? []).some((x) => s.views[x.id]?.cloudConnection?.connected === true && !s.views[x.id].cloudConnection?.taskId && !s.views[x.id].transcript.items.length));
   // As long as the app has Root's entry.
@@ -129,20 +135,26 @@ export function DeleteChatDialog({ target }: { target: DeleteTarget }) {
   const close = () => useDeleteChat.setState({ target: null });
   const remove = async () => {
     if (busy || blocked) return;
+    const { epoch } = usePlanStore.getState();
     setBusy(true);
     setProblem(null);
+    // `done`: never a second time. The chat that Root has now is a new one.
+    let done = left;
     try {
-      await (root ? api.deleteRootChat() : api.deleteCloudChat(workspaceId));
+      if (!done) await (root ? api.deleteRootChat() : api.deleteCloudChat(workspaceId));
+      done = true;
+      if (root && memory) await api.clearRootMemory();
     } catch (e) {
-      // Root is off meanwhile: there is nothing left to say.
-      if (root && !useStore.getState().sessions[ROOT_ID]) return close();
-      const text = deleteProblem(e, root);
+      // Root is off meanwhile, or this is another account's page: there is nothing left to say.
+      if (root && (!useStore.getState().sessions[ROOT_ID] || usePlanStore.getState().epoch !== epoch)) return close();
+      const text = done ? `The chat is deleted, but what Root remembers ${isRefusedMemory(e) ? "is" : "may"} still ${isRefusedMemory(e) ? "" : "be "}there. ${memoryProblem(e)}` : deleteProblem(e, root);
+      setLeft(done);
       setBusy(false);
       if (open.current) setProblem(text);
       else toast(text);
       return;
     }
-    toast("Chat deleted.", "info");
+    toast(root && memory ? "Chat deleted. Root remembers nothing now." : "Chat deleted.", "info");
     close();
     // The chat's own button is gone or about to go.
     setTimeout(() => {
@@ -163,8 +175,8 @@ export function DeleteChatDialog({ target }: { target: DeleteTarget }) {
         if (e.key === "Escape") close();
         if (e.key !== "Tab") return;
         e.preventDefault();
-        const buttons = [...box.current!.querySelectorAll<HTMLElement>("button")];
-        buttons[(buttons.indexOf(document.activeElement as HTMLElement) + (e.shiftKey ? -1 : 1) + buttons.length) % buttons.length]?.focus();
+        const buttons = [...box.current!.querySelectorAll<HTMLButtonElement | HTMLInputElement>("button, input")].filter((el) => !el.disabled);
+        buttons[(buttons.indexOf(document.activeElement as HTMLButtonElement) + (e.shiftKey ? -1 : 1) + buttons.length) % buttons.length]?.focus();
       }}
     >
       <div
@@ -178,11 +190,11 @@ export function DeleteChatDialog({ target }: { target: DeleteTarget }) {
         onMouseDown={(e) => e.stopPropagation()}
       >
         <h2 id={`${id}t`} className="text-sm font-medium">
-          {root ? "Delete this Root chat?" : "Delete this chat?"}
+          {left ? "Remove what Root remembers?" : root ? "Delete this Root chat?" : "Delete this chat?"}
         </h2>
         <div id={`${id}d`} className="space-y-2 text-muted">
           {!root && <p className="line-clamp-2 break-words text-fg">{title}</p>}
-          {root ? (
+          {left ? null : root ? (
             <p>Its messages and open requests are deleted. Your tasks stay.</p>
           ) : draft ? (
             <p>This chat was not started. Its unsent text and images are deleted for good and can't be restored.</p>
@@ -194,12 +206,18 @@ export function DeleteChatDialog({ target }: { target: DeleteTarget }) {
             </>
           )}
         </div>
+        {root && !left && (
+          <label className="flex items-center gap-2 py-1">
+            <input type="checkbox" checked={memory} disabled={busy} onChange={(e) => setMemory(e.target.checked)} className="size-4 shrink-0 accent-accent" />
+            Also remove what Root remembers
+          </label>
+        )}
         <p role="alert" className={clsx("rounded-md bg-del-bg px-3 py-2 text-del-fg", !text && "hidden")}>
           {text}
         </p>
         <div className="flex flex-wrap justify-end gap-2">
           <button ref={cancel} type="button" onClick={close} className="rounded-md border border-border px-3 py-2.5 hover:bg-hover md:py-1.5">
-            {busy ? "Close" : "Cancel"}
+            {busy || left ? "Close" : "Cancel"}
           </button>
           <button
             type="button"

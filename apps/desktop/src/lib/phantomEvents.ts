@@ -13,14 +13,14 @@
  * ones ended without an answer. Which questions are open is `EventLog`'s to say (`isOpen`). A turn's end closes
  * them on both (`end_requests` in `cloud/cache.rs`); what the task's own copy still lists after that, only the desktop shows.
  * Root's chat (`root` in the context) exists only here: a failed answer says the cloud's own sentence and ends nothing, and
- * its model can change, and it has a row for every note of a task.
+ * its model can change, and it has a row for every note of a task, for what Root remembers, and for each summary of the chat.
  */
 import type { CoreEvent, Usage } from "./api";
 import { phaseOf, type Phase } from "./cloudStatus";
 import { editPermission } from "./editPermission";
 import { commandPermission } from "./permission";
 import type { Retention } from "./retention";
-import { noteRow } from "./root";
+import { noteRow, REMOVED } from "./root";
 import type { Asked } from "./transcript";
 import { withoutText } from "./web/rootForget";
 import { afterFinish, allocationMessage, endedWell, endedByTimeLimit, eventCause, hasEnded, hasExpired, settledStatus, snapshotFailure, type TaskFailure, withTimeLimit } from "./taskFailure";
@@ -236,6 +236,21 @@ export function normalizeEvent(session: string, event: RemoteEvent, ts: number, 
       value = note ? { type: "rootNote", sessionId: session, note } : { type: "cloudIgnored", sessionId: session };
       break;
     }
+    case "memory_saved":
+    case "memory_removed": {
+      const entry = context.root ? str(p.id) : null;
+      const saved = event.type === "memory_saved";
+      value =
+        !entry || (saved && !str(p.text)?.trim())
+          ? { type: "cloudIgnored", sessionId: session }
+          : { type: "rootMemory", sessionId: session, id: entry, ...(saved ? { change: "saved", text: p.text === REMOVED ? null : p.text } : { change: "removed" }) };
+      break;
+    }
+    // Never with a text of the summary, whatever else is in the row.
+    case "compacted":
+    case "memory_reset":
+      value = context.root ? { type: "rootSummary", sessionId: session, change: event.type === "compacted" ? "compacted" : "reset" } : { type: "cloudIgnored", sessionId: session };
+      break;
     // Phantom adds types; one this app doesn't know only counts.
     default:
       value = { type: "cloudIgnored", sessionId: session };

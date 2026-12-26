@@ -216,6 +216,10 @@ export type PermissionOption = { optionId: string; name: string; kind: string };
 
 /** `name`: how the cloud calls it; null until it said so. */
 export type RootModel = { id: string; name: string | null };
+/** Web: one thing Root remembers. `source`: the user's own words, or what they allowed on a card; null when the cloud says something else. */
+export type RootMemory = { id: string; text: string; kind: "preference" | "project"; projectId: string | null; source: "user" | "task" | null; /** as text */ updatedAt: string };
+/** Web: what changes in an entry; `projectId` null is every project. */
+export type RootMemoryChange = Partial<Pick<RootMemory, "text" | "kind" | "projectId">>;
 export type RootModels = { models: { id: string; name: string }[]; model: RootModel; /** The cloud still offers `model`; without it Root takes no message. */ offered: boolean };
 
 // Raw ACP session/update payload; the transcript reducer interprets it.
@@ -251,6 +255,11 @@ export type CoreEvent = (| { type: "cloudRecoveryState"; sessionId: string; stat
   | { type: "rootModel"; sessionId: string; change: "changed" | "gone"; model: RootModel }
   /** Web, Root's chat: what a task told Root. */
   | { type: "rootNote"; sessionId: string; note: RootNoteRow }
+  /** Web, Root's chat: Root remembers this from now on, or no longer. `text` null: it went with a chat that was deleted. */
+  | { type: "rootMemory"; sessionId: string; id: string; change: "saved"; text: string | null }
+  | { type: "rootMemory"; sessionId: string; id: string; change: "removed" }
+  /** Web, Root's chat: from here on Root works from a summary of the rows above (`compacted`), or without them (`reset`). */
+  | { type: "rootSummary"; sessionId: string; change: "compacted" | "reset" }
   /** Web, Root's chat: a chat was deleted, and these rows of the past stand without its text from now on. */
   | { type: "rootRemoved"; sessionId: string; rows: CoreEvent[] }
   /** Web, Root's chat: what it is writing, the whole text so far; null when that is over. Never stored: only the rows of the turn count. */
@@ -442,6 +451,14 @@ export const api = {
   setRootModel: (model: string) => invoke<void>("set_root_model", { model }),
   /** Web: deletes Root's chat for good; resolves once it is gone and the new one is there (`rootReplaced`). */
   deleteRootChat: () => invoke<void>("delete_root_chat"),
+  /** Web: what Root remembers, the newest first. */
+  rootMemories: () => invoke<RootMemory[]>("root_memories"),
+  addRootMemory: (text: string, projectId: string | null) => invoke<RootMemory>("add_root_memory", { text, projectId }),
+  changeRootMemory: (id: string, change: RootMemoryChange) => invoke<RootMemory>("change_root_memory", { id, change }),
+  /** Resolves once the entry is gone, also if it was before. */
+  removeRootMemory: (id: string) => invoke<void>("remove_root_memory", { id }),
+  /** All of them. Chats stay. */
+  clearRootMemory: () => invoke<void>("clear_root_memory"),
   /** Web: the workspace and chat that show a cloud task, or null when it is gone. The chat may be archived. */
   findTask: (taskId: string) => invoke<{ workspaceId: string; sessionId: string } | null>("find_task", { taskId }),
   listRepos: () => invoke<Repo[]>("list_repos"),

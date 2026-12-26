@@ -194,7 +194,7 @@ export function fakeRoot(phantom: ReturnType<typeof fakePhantom>, model: RootMod
     const entry = saved.find((x) => x.id === entryId);
     if (entryId && !entry) return error(404, "memory_not_found", "Memory entry not found");
     const allowed = { POST: ["text", "kind", "projectId"], PATCH: ["text", "kind", "projectId"], DELETE: ["confirm"] }[method];
-    if (!allowed || (method === "POST") === !!entryId || Object.keys(body).some((name) => !allowed.includes(name))) return error(400, "invalid_request", "Unknown field");
+    if (!allowed || (method === "POST" && entryId) || (method === "PATCH" && !entryId) || Object.keys(body).some((name) => !allowed.includes(name))) return error(400, "invalid_request", "Unknown field");
     const done = (about: string | null) => {
       seen.set(key, request);
       memoryWrites.set(key, about);

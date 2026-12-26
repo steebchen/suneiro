@@ -548,7 +548,7 @@ test("deleted after a question: an empty chat with a new id, without a reload, a
     await until("answered", () => /Hello\./.test(main()));
     await type("Not sent yet");
     await click(options(), "Root's menu");
-    assert.equal([...doc.querySelectorAll("[role=menuitem]")].length, 1, "no renaming, no archiving");
+    assert.deepEqual([...doc.querySelectorAll("[role=menuitem]")].map(text), ["Memory", "Delete Root chat"], "no renaming, no archiving");
     await click(remove());
     assert.equal([...dialog().querySelectorAll("h2, p:not([role])")].map(text).join(" "), "Delete this Root chat? Its messages and open requests are deleted. Your tasks stay.");
     await click(button("Cancel", dialog()));

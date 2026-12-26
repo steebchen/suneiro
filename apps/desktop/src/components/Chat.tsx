@@ -39,7 +39,8 @@ import { IS_WEB, platform } from "../lib/platform";
 import { AccountSwitch, ChatAccount } from "./ChatAccount";
 import { REMOVED, REMOVED_STEP, ROOT_ID, chatNotes, fromRoot, isAutomatic, noteWords, rootStep } from "../lib/root";
 import { FromRootMessage, NoteCards, NoteRow, RootEmpty, RootRequestCard, RootStepRow } from "./RootChat";
-import { RootFailure, RootModelGone, RootModelLine, RootModelPicker, rootModelText } from "./RootModel";
+import { ROOT_SUMMARY, RootMemoryRow, rootMemoryText } from "./RootMemory";
+import { RootFailure, RootLine, RootModelGone, RootModelLine, RootModelPicker, rootModelText } from "./RootModel";
 
 export function Chat({ sessionId, workspaceId }: { sessionId: string; workspaceId: string }) {
   const items = useStore((s) => s.views[sessionId]?.transcript.items) ?? EMPTY;
@@ -180,7 +181,7 @@ export function Chat({ sessionId, workspaceId }: { sessionId: string; workspaceI
           if (search) requestAnimationFrame(highlight);
         }}
         className="min-h-0 flex-1 overflow-x-hidden overflow-y-auto">
-        {loaded && items.every((it) => it.kind === "rootModel") && !outgoing && !draft && (sessionId === ROOT_ID ? <RootEmpty /> : <EmptyChat state={state} />)}
+        {loaded && items.every((it) => BESIDE.includes(it.kind)) && !outgoing && !draft && (sessionId === ROOT_ID ? <RootEmpty /> : <EmptyChat state={state} />)}
         {IS_WEB && !loaded && items.length === 0 && <HistoryNotice sessionId={sessionId} />}
         <div className="relative mx-auto w-full max-w-3xl" style={{ height: virtualizer.getTotalSize() }}>
           {virtualizer.getVirtualItems().map((row) => (
@@ -258,6 +259,8 @@ export function Chat({ sessionId, workspaceId }: { sessionId: string; workspaceI
 }
 
 const EMPTY: Item[] = [];
+/** Rows in Root's chat that nobody said: with only these it has no conversation yet. */
+const BESIDE: Item["kind"][] = ["rootModel", "rootMemory", "rootSummary"];
 
 /** Root's automatic message with the notes of tasks. */
 const isNoteList = (it: Item) => it.kind === "user" && chatNotes(it.text) !== null;
@@ -276,6 +279,10 @@ function itemText(it: Item): string {
       return it.entries.map((e) => e.content).join("\n");
     case "rootModel":
       return rootModelText(it);
+    case "rootMemory":
+      return rootMemoryText(it);
+    case "rootSummary":
+      return ROOT_SUMMARY[it.change];
     case "rootNote":
       return Object.values(noteWords(it.note)).join(" ");
     default:
@@ -379,6 +386,8 @@ const Row = memo(function Row({ item: told, sessionId, noted }: { item: Item; se
       return <Thought text={item.text} />;
     case "tool": {
       const step = sessionId === ROOT_ID ? rootStep(item.call) : null;
+      // The row of the entry says it, and also when it is gone again.
+      if (step?.tool === "remember" && step.tone === "done") return null;
       return (
         <div className="py-1">
           {step ? <RootStepRow step={step} running={item.call.status === "in_progress" || item.call.status === "pending"} /> : <ToolCallCard call={item.call} />}
@@ -419,6 +428,10 @@ const Row = memo(function Row({ item: told, sessionId, noted }: { item: Item; se
       return <p className="py-2 text-xs text-muted">{UNANSWERED[item.asked]}</p>;
     case "rootModel":
       return <RootModelLine item={item} />;
+    case "rootMemory":
+      return <RootMemoryRow item={item} />;
+    case "rootSummary":
+      return <RootLine>{ROOT_SUMMARY[item.change]}</RootLine>;
     case "rootNote":
       return <NoteRow note={item.note} />;
     case "error":

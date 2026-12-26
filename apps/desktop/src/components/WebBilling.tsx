@@ -9,20 +9,22 @@ import { day, openCheckout, openPortal, planWords, useBilling, waitForPlan } fro
 import { PlanStatus } from "./Paywall";
 
 export const webButton = "flex items-center justify-center gap-1.5 rounded-md border border-border px-3 py-1.5 text-fg hover:bg-hover disabled:opacity-50 max-md:min-h-10";
-const primary = "flex items-center justify-center gap-1.5 rounded-md bg-accent px-3 py-1.5 font-medium text-accent-fg disabled:opacity-50 max-md:min-h-10";
+export const webPrimary = "flex items-center justify-center gap-1.5 rounded-md bg-accent px-3 py-1.5 font-medium text-accent-fg disabled:opacity-50 max-md:min-h-10";
+
+const closePage = () => actions.openSettings(false);
 
 /** A full page beside the sidebar, like Settings. */
-export function WebPage({ title, children }: { title: string; children: ReactNode }) {
+export function WebPage({ title, onClose = closePage, children }: { title: string; /** Where it was opened from; must not change between renders. */ onClose?: () => void; children: ReactNode }) {
   useEffect(() => {
-    const onKey = (e: KeyboardEvent) => e.key === "Escape" && !e.defaultPrevented && actions.openSettings(false);
+    const onKey = (e: KeyboardEvent) => e.key === "Escape" && !e.defaultPrevented && onClose();
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, []);
+  }, [onClose]);
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       <header className="flex h-13 shrink-0 items-center border-b border-border px-5 max-md:px-4">
         <h1 className="flex-1 font-medium">{title}</h1>
-        <button type="button" onClick={() => actions.openSettings(false)} className="rounded p-1.5 text-muted hover:bg-hover hover:text-fg max-md:p-2.5" title="Close (Esc)" aria-label="Close">
+        <button type="button" onClick={onClose} className="rounded p-1.5 text-muted hover:bg-hover hover:text-fg max-md:p-2.5" title="Close (Esc)" aria-label="Close">
           <X size={14} />
         </button>
       </header>
@@ -178,7 +180,7 @@ function BillingActions({ next, ended, again }: { next: "subscribe" | "manage" |
             {PLANS_ON_SALE.map((id) => (
               <li key={id} className="flex items-center gap-3 px-4 py-2.5">
                 <span className="min-w-0 flex-1 font-medium">{planName(id)}</span>
-                <button type="button" disabled={leaving !== null} onClick={() => void openCheckout(id)} aria-label={`Subscribe to ${planName(id)}`} className={primary}>
+                <button type="button" disabled={leaving !== null} onClick={() => void openCheckout(id)} aria-label={`Subscribe to ${planName(id)}`} className={webPrimary}>
                   Subscribe
                 </button>
               </li>
@@ -195,7 +197,7 @@ function BillingActions({ next, ended, again }: { next: "subscribe" | "manage" |
       {images && (subscribe || manage) && <p className="text-muted">Images attached to an unsent draft are not kept. Attach them again when you are back.</p>}
       <div className="flex flex-wrap items-center gap-2">
         {manage && (
-          <button type="button" disabled={leaving !== null} onClick={() => void openPortal()} className={next === "manage" || existing ? primary : webButton}>
+          <button type="button" disabled={leaving !== null} onClick={() => void openPortal()} className={next === "manage" || existing ? webPrimary : webButton}>
             <CreditCard size={12} /> Manage billing
           </button>
         )}
@@ -288,7 +290,7 @@ export function PlanGate({ where, className }: { where: "draft" | "dialog" | "ta
         {detail && <p className="text-muted">{detail}</p>}
       </div>
       {offered && (
-        <button type="button" onClick={() => actions.openBilling()} className={primary}>
+        <button type="button" onClick={() => actions.openBilling()} className={webPrimary}>
           {next === "manage" ? "Manage billing" : "Subscribe"}
         </button>
       )}

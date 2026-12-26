@@ -173,7 +173,10 @@ test("an entry changed twice is one row with its last words, and Undo takes that
 
 test("changed for an entry from a chat with Root that was deleted: the row is a new one", () =>
   run({}, async (r) => {
+    await say("What needs me?");
+    await until("answered", () => /Hello\./.test(main()));
     const { id } = r.cloud.save("Use tabs");
+    await until("its row", () => rows().length === 1);
     r.cloud.remove();
     await until("the new chat", () => s().views.root?.cloudConnection?.taskId === r.cloud.taskId && !rows().length);
     await r.other("DELETE", `root/memories/${r.cloud.save("Later").id}`);
@@ -564,6 +567,25 @@ test("the list can't be read: the page says so instead of showing an empty one, 
     assert.equal(alertIn(page()), null);
   }));
 
+test("one change at a time: while an entry is added, nothing else is sent", () =>
+  run({}, async (r) => {
+    r.cloud.save("Use tabs");
+    await openPage();
+    await click(button("Edit", entries()[0]));
+    await type(field(CHANGE), "Use spaces");
+    let go;
+    r.hold = new Promise((done) => (go = done));
+    await add("Slow one");
+    await click(button("Save", form(CHANGE)));
+    assert.equal(r.writes("PATCH").length, 0);
+    r.hold = null;
+    go();
+    await until("added", () => shown().includes("Slow one"));
+    assert.equal(field(CHANGE).value, "Use spaces", "still there to save");
+    await click(button("Save", form(CHANGE)));
+    await until("saved", () => shown()[0] === "Use spaces");
+  }));
+
 test("changes in another tab show here: an entry added, changed and removed, also the one being changed", () =>
   run({}, async (r) => {
     const { id } = r.cloud.save("Use tabs");
@@ -589,6 +611,13 @@ test("saving an entry that is gone says so", () =>
     r.cloud.refuse.memory = { status: 404, code: "memory_not_found" };
     await click(button("Save", form(CHANGE)));
     await until("why", () => alertIn(form(CHANGE)) === "This entry is no longer there.");
+    // Really gone, and no event said so: the list is read again.
+    r.cloud.refuse = {};
+    app.transport().root.stream.abort();
+    r.cloud.unsave(r.cloud.saved[0].id);
+    await click(button("Save", form(CHANGE)));
+    await until("the form is gone", () => !form(CHANGE) && main().includes(EMPTY));
+    assert.match(main(), /The entry you were changing was removed\./);
   }));
 
 test("without the events, coming back to the tab reads the list again", () =>
@@ -735,12 +764,15 @@ test("the chat is deleted, but the memory isn't: the question says exactly that,
     await confirm();
     await until("why", () => alertIn(dialog()) === "The chat is deleted, but what Root remembers is still there. Your sign-in isn't allowed to do that.");
     const chat = r.cloud.taskId;
+    r.cloud.refuse.memory = { status: 500, code: "internal" };
+    await confirm();
+    await until("nobody knows", () => alertIn(dialog()) === `The chat is deleted, but what Root remembers may still be there. ${UNCONFIRMED}`);
     r.cloud.refuse = {};
     await confirm();
     await until("done", () => !dialog());
     assert.equal(r.cloud.saved.length, 0);
     assert.equal(r.cloud.taskId, chat, "the new chat stays");
-    assert.deepEqual(r.writes("DELETE").map(({ path }) => path), ["/v1/root", "/v1/root/memories", "/v1/root/memories"]);
+    assert.deepEqual(r.writes("DELETE").map(({ path }) => path), ["/v1/root", ...Array(3).fill("/v1/root/memories")]);
   }));
 
 test("the choice is there for the keyboard, and only in the question about Root's chat", () =>
