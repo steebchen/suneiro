@@ -342,7 +342,7 @@ for (const [name, refuse, said] of [
   ["50 turns in 24 hours", { status: 429, code: "daily_limit", message: "Tenant daily admission limit reached" }, `You've used all your cloud turns of the last 24 hours. ${TURNS}`],
   ["the plan's turns", { status: 402, code: "plan_limit_reached", message: "Your plan's daily turn limit is reached", details: { limit: "dailyTurns", used: 50, allowed: 50, resetsAt: "2027-01-16T00:00:00.000Z", plan: "cloud-pro" } }, `You've used all 50 cloud turns of the last 24 hours. ${TURNS}`],
   ["3 running tasks", { status: 429, code: "concurrency_limit", message: "Tenant concurrency limit reached" }, "You already run as many cloud tasks as you can at once. Wait for one to finish, or stop one."],
-  ["5 held tasks, all finished", { status: 429, code: "concurrency_limit", message: "Your cloud tasks already hold 5 of 5 sandboxes.", details: { limit: "sandboxes", used: 5, allowed: 5 } }, "You hold the most cloud tasks you can (5), running and finished together. A finished task counts until its time is over, up to an hour after you created it. Continue in one of them, or try again later."],
+  ["5 held tasks, all finished", { status: 429, code: "concurrency_limit", message: "Your cloud tasks already hold 5 of 5 sandboxes.", details: { limit: "sandboxes", used: 5, allowed: 5 } }, "You hold the most cloud tasks you can (5), running and finished together. A finished task counts until its time is over, up to about two and a half hours after you created it. Continue in one of them, or try again later."],
 ])
   test(`an account limit is said as it is, without a paywall: ${name}`, async () => {
     const p = phantom({ plan: fake.plan("active") });
@@ -371,7 +371,7 @@ test("Suneiro Cloud is full: said in plain words, the message and image stay, no
     p.capacity.full = true;
     await actions.send(sessionId, "Fix the login", [image]);
     const html = page("workspace");
-    assert.match(html, /role="alert"[^>]*><p[^>]*><span[^>]*>Not sent\.<\/span> Suneiro Cloud is full right now\. Try again in a few minutes\. If it stays full for more than an hour, try again after [^.<]+\.</);
+    assert.match(html, /role="alert"[^>]*><p[^>]*><span[^>]*>Not sent\.<\/span> Suneiro Cloud is full right now\. Try again in a few minutes\. If it stays full for several hours, try again after [^.<]+\.</);
     assert.doesNotMatch(html.replace(/<[^>]+>/g, " "), /beta|budget|exhausted|HTTP|Phantom|Subscribe|Upgrade|needs an active|limit reached/i);
     const { outgoing } = useStore.getState().views[sessionId];
     assert.deepEqual([outgoing.text, outgoing.images], ["Fix the login", [image]]);
