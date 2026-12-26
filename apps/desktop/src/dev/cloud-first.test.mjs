@@ -373,7 +373,7 @@ test("Suneiro Cloud is full: said in plain words, the message and image stay, an
     cloud.refuse = "Suneiro Cloud is full right now; try again later (Phantom project_budget_exhausted, HTTP 429); the command was not accepted.";
     await actions.send("full-1", "Fix the login", ["/data/shot.png"]);
     const { toast, drafts, attachments } = useStore.getState();
-    assert.match(toast.text, /^Suneiro Cloud is full right now\. Try again in a few minutes\. If it stays full for more than an hour, try again after \d[^.]+\.$/);
+    assert.match(toast.text, /^Suneiro Cloud is full right now\. Try again in a few minutes\. If it stays full for several hours, try again after \d[^.]+\.$/);
     assert.equal(toast.kind, "error");
     assert.equal(drafts["full-1"], "Fix the login");
     assert.deepEqual(attachments["full-1"], ["/data/shot.png"]);

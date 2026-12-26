@@ -46,7 +46,7 @@ function mockCloudPlan() {
           periodStart: "2027-01-01T00:00:00.000Z",
           periodEnd: "2027-02-01T00:00:00.000Z",
           // Production's limits today, as in `lib/plans.ts`; the minutes are only an example of a server's number.
-          limits: { maxConcurrentTasks: 2, monthlySandboxMinutes: 3000, dailyTurns: 50, maxTurnSeconds: 3480 },
+          limits: { maxConcurrentTasks: 2, monthlySandboxMinutes: 3000, dailyTurns: 50, maxTurnSeconds: 9000 },
         },
       };
 }

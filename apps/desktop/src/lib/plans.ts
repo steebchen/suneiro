@@ -13,9 +13,9 @@ import { create } from "zustand";
  *
  * The limits, in `entitlements` and in the words of `features`, mirror what Phantom's
  * production gives every account today (`scripts/provision-production.ts`: 2 tasks at once,
- * 50 turns in 24 hours, 58 minutes and 100 model requests per task), also where the accounts
- * service says more. Change them only together with steebchen/phantom#68 and
- * steebchen/suneiro-waitlist#7. Minutes per month are not decided, so no number is named here;
+ * 50 turns in 24 hours, 150 minutes and 100 model requests per task), also where the accounts
+ * service says more. Change them only together with steebchen/phantom#92 and
+ * steebchen/suneiro-waitlist#10. Minutes per month are not decided, so no number is named here;
  * the apps show the server's (`usageLabel`).
  */
 export type PlanId = "cloud-starter" | "cloud-pro" | "cloud-team";
@@ -36,7 +36,7 @@ export interface Plan {
   features: string[];
 }
 /** Every plan's time and model requests per task: one number each, in `entitlements` and in the words. */
-const TASK = { maxTurnSeconds: 3480, maxModelRequests: 100 };
+const TASK = { maxTurnSeconds: 9000, maxModelRequests: 100 };
 const perTask = ({ maxTurnSeconds, maxModelRequests }: Pick<PlanLimits, "maxTurnSeconds" | "maxModelRequests">) =>
   `Up to ${taskTime(maxTurnSeconds)} per task, or ${maxModelRequests} model requests if sooner`;
 const PER_TASK = perTask(TASK);
@@ -165,8 +165,8 @@ export function cloudFullText(details: Record<string, unknown> = {}, places: rea
     return n === 1
       ? `${FULL} Your running task holds a place until about ${until}, even if it finishes sooner. Wait until then, or stop it to free the place, then try again. Stopping ends the task, and ${LOST}`
       : `${FULL} Your ${n} running tasks hold places, the first until about ${until}, even if they finish sooner. Wait until then, or stop one to free its place, then try again. Stopping ends that task, and ${LOST}`;
-  if (details.limit === "sandboxes") return "All places in Suneiro Cloud are taken right now. A task holds its place for up to an hour. Try again in a few minutes.";
-  return `${FULL} Try again in a few minutes. If it stays full for more than an hour, try again after ${timeOfDay(nextMidnight(now))}.`;
+  if (details.limit === "sandboxes") return "All places in Suneiro Cloud are taken right now. A task holds its place for up to about two and a half hours. Try again in a few minutes.";
+  return `${FULL} Try again in a few minutes. If it stays full for several hours, try again after ${timeOfDay(nextMidnight(now))}.`;
 }
 
 /** The next midnight UTC, when the turns everybody shares count from zero again. */
@@ -248,7 +248,7 @@ export function accountLimitText(code: string, details: Record<string, unknown>)
   if (code === "plan_limit_reached") return planLimitText(details);
   if (code !== "concurrency_limit") return null;
   if (details.limit !== "sandboxes") return "You already run as many cloud tasks as you can at once. Wait for one to finish, or stop one";
-  return `You hold the most cloud tasks you can${allowed ? ` (${allowed})` : ""}, running and finished together. A finished task counts until its time is over, up to an hour after you created it. Continue in one of them, or try again later`;
+  return `You hold the most cloud tasks you can${allowed ? ` (${allowed})` : ""}, running and finished together. A finished task counts until its time is over, up to about two and a half hours after you created it. Continue in one of them, or try again later`;
 }
 
 /** Whether a limit's `reason` is the one for turns, which is the same on every plan. */

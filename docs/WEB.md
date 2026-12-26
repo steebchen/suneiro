@@ -673,7 +673,7 @@ sidebar, Settings → Cloud and the command palette. State and wording live in
   of the last 24 hours, not of a UTC day; 402 `plan_limit_reached` with `dailyTurns` reads the
   same, because the 24 hours still apply after its reset at 00:00 UTC. `concurrency_limit` means
   too many running turns, or with `details.limit: "sandboxes"` too many held tasks: a finished
-  one counts until its time is over, up to an hour after it was created. `account_changes_rate_limited` means too many added
+  one counts until its time is over, up to about two and a half hours after it was created. `account_changes_rate_limited` means too many added
   repositories or changed connections; it says when to try again. The words are in `accountLimitText` (`lib/plans.ts`) and,
   for the desktop, in `cloud/http.rs`.
 

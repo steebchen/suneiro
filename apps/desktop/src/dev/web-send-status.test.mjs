@@ -669,7 +669,7 @@ for (const [status_, code, details, said, action] of [
   [402, "plan_limit_reached", { limit: "maxConcurrentTasks", used: 1, allowed: 1, resetsAt: null, plan: "cloud-starter" }, /Not sent\. .*(task|once)/, "Try again"],
   [429, "daily_limit", { allowed: 5 }, /Not sent\. You've used all 5 cloud turns of the last 24 hours\. Each turn comes back 24 hours after you used it\./, "Try again"],
   [429, "concurrency_limit", {}, /Not sent\. You already run as many cloud tasks as you can at once\./, "Try again"],
-  [429, "project_budget_exhausted", {}, /Not sent\. Suneiro Cloud is full right now\. Try again in a few minutes\. If it stays full for more than an hour, try again after [^.]+\./, "Try again"],
+  [429, "project_budget_exhausted", {}, /Not sent\. Suneiro Cloud is full right now\. Try again in a few minutes\. If it stays full for several hours, try again after [^.]+\./, "Try again"],
   [503, "source_verification_rate_limited", { retryAfterSeconds: 1500 }, /Not sent\. GitHub is limiting requests right now\. Try again in 25 minutes\./, "Try again"],
   [503, "source_verification_unavailable", {}, /Not sent\. GitHub can't be reached right now\. Try again in a few minutes\./, "Try again"],
   [409, "revision_unavailable", {}, /Not sent\. Suneiro Cloud can't find this task's start commit in the repository\. Choose another branch or repository\./, "Choose another start"],

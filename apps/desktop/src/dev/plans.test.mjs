@@ -40,8 +40,8 @@ test("catalog has no free plan and only placeholder prices", () => {
 });
 
 // What Phantom's production gives every account today, whatever its plan (`scripts/provision-production.ts`).
-// Change it only together with steebchen/phantom#68 and steebchen/suneiro-waitlist#7.
-const PRODUCTION = { maxConcurrentTasks: 2, dailyTurns: 50, maxTurnSeconds: 3480, maxModelRequests: 100 };
+// Change it only together with steebchen/phantom#92 and steebchen/suneiro-waitlist#10.
+const PRODUCTION = { maxConcurrentTasks: 2, dailyTurns: 50, maxTurnSeconds: 9000, maxModelRequests: 100 };
 
 test("catalog mirrors production's limits", () => {
   assert.deepEqual(Object.fromEntries(PLANS.map((p) => [p.id, p.entitlements])), {
@@ -83,7 +83,7 @@ test("every plan's text names its limits as upper limits, and only what Cloud ha
     );
 });
 
-const PER_TASK = "Up to 58 minutes per task, or 100 model requests if sooner";
+const PER_TASK = "Up to 150 minutes per task, or 100 model requests if sooner";
 
 test("the time per task and its model requests are one sentence, the same on every plan", () => {
   for (const { id, features } of PLANS) assert.equal(features[2], PER_TASK, id);
@@ -95,7 +95,7 @@ test("without a plan the card says the server's minutes, and only then", () => {
     ...(maxExecutionSeconds === undefined ? {} : { limits: { maxExecutionSeconds } }),
   });
   for (const [what, capabilities, expected] of [
-    ["the same as the copy", caps("none", 3480), PER_TASK],
+    ["the same as the copy", caps("none", 9000), PER_TASK],
     ["not reported", caps("none"), PER_TASK],
     ["reported as nonsense", caps("none", -1), PER_TASK],
     ["another number: nothing about the requests, which the server doesn't report", caps("none", 1800), "Up to 30 minutes per task"],

@@ -471,6 +471,9 @@ test("a task that reached its time limit says so, with the limit only as the clo
     ["an old task that ends after the limit was raised", { limits: { maxExecutionSeconds: 3480 } }, { expires: 600 }, LIMIT],
     ["the plan's limit isn't raised yet", { limits: { maxExecutionSeconds: 1800 } }, { expires: 1920 }, LIMIT_IS("30 minutes")],
     ["far off", { limits: { maxExecutionSeconds: 3480 } }, { expires: 3700 }, LIMIT],
+    ["150 minutes, with the allowance for the start", { limits: { maxExecutionSeconds: 9000 } }, { expires: 9120 }, LIMIT_IS("150 minutes")],
+    ["150 minutes, the clock read a moment later", { limits: { maxExecutionSeconds: 9000 } }, { expires: 9120.004 }, LIMIT_IS("150 minutes")],
+    ["a 58-minute task that ends after the limit was raised", { limits: { maxExecutionSeconds: 9000 } }, { expires: 3600 }, LIMIT],
     ["another reason", { limits: { maxExecutionSeconds: 1800 } }, { expires: 1800, reason: "runner_lease_expired" }, OVER],
   ])
     await run(options, async (p) => {
