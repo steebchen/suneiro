@@ -19,6 +19,13 @@ const MAX_CARDS = 5;
 const MAX_CLEAR = 20;
 const MAX_PROMPT_BYTES = 32_768;
 const MAX_NOTE_BYTES = 4096;
+/** What Root remembers: how many entries, and the bytes of one and of all together. */
+const MAX_SAVED = 200;
+const MAX_SAVED_TEXT = 1024;
+const MAX_SAVED_BYTES = 64 * 1024;
+/** A short stand-in for the service's list. */
+const SECRET = /\b[sp]k-[\w-]{8,}|\bgh[ops]_\w{16,}|(?:password|api key|token)\s*[:=]\s*\S{4,}/i;
+const bytes = (text: string) => new TextEncoder().encode(text).length;
 /** Root's first id. Deleting the chat gives it the next one. */
 const rootId = (n: number) => `00000000-0000-4000-9000-${String(n).padStart(12, "0")}`;
 export type FakeRootModel = { id: string; name: string };
@@ -35,12 +42,14 @@ const DECISION = { type: "string", oneOf: [{ const: "allow", title: "Allow" }, {
 
 /** `foreign`: ids of tasks and repositories in the database that belong to another account. */
 export type RootLimits = { scopes: string[]; foreign: Set<string> };
+/** An entry of Root's memory. `chats`: those it came from through a card; the service never shows them. */
+type Entry = { id: string; text: string; kind: "preference" | "project"; projectId?: string; source: "user" | "task"; createdAt: string; updatedAt: string; chats: string[] };
 
 type Refusal = { status: number; code: string; message?: string; details?: Json };
 /** `models: null`: a service from before the choice of the model. `atOnce`: a message is answered before its turn, as the service does; without it a test knows that the turn is over. `clock`: the service's; one second per event by default. `noteRows: false`: a service from before the `note` events. `drafts: false`: one from before the text could be read while Root writes it. `purgeLater`: Root's rows about a deleted task keep its text until `cloud.purge()`, as in the service, which first waits for the sandbox to end (about 9 s on staging); without it they lose the text with the deletion. */
-export type RootOptions = { models?: FakeRootModel[] | null; atOnce?: boolean; clock?: () => number; noteRows?: boolean; drafts?: boolean; purgeLater?: boolean };
+export type RootOptions = { models?: FakeRootModel[] | null; atOnce?: boolean; clock?: () => number; noteRows?: boolean; drafts?: boolean; purgeLater?: boolean; /** `false`: a service from before the routes for what Root remembers. */ memories?: boolean };
 
-export function fakeRoot(phantom: ReturnType<typeof fakePhantom>, model: RootModel, limits: RootLimits = { scopes: Object.values(SCOPES), foreign: new Set() }, { models = ROOT_MODELS, atOnce = false, clock, noteRows = true, drafts = true, purgeLater = false }: RootOptions = {}) {
+export function fakeRoot(phantom: ReturnType<typeof fakePhantom>, model: RootModel, limits: RootLimits = { scopes: [...Object.values(SCOPES), "tasks:delete"], foreign: new Set() }, { models = ROOT_MODELS, atOnce = false, clock, noteRows = true, drafts = true, purgeLater = false, memories = true }: RootOptions = {}) {
   let ids = 0;
   let chats = 1;
   let turns = 0;
@@ -53,7 +62,7 @@ export function fakeRoot(phantom: ReturnType<typeof fakePhantom>, model: RootMod
     /** Root is off for this account. */
     off: false,
     /** The next writes of this kind are refused, until it is taken back. */
-    refuse: {} as Partial<Record<"message" | "model" | "delete" | "answer", Refusal>>,
+    refuse: {} as Partial<Record<"message" | "model" | "delete" | "answer" | /** every write to what Root remembers */ "memory" | /** reading it */ "memories", Refusal>>,
     /** The next turn fails like this. */
     fail: null as { code: string; message: string } | null,
     /** Something the user allowed still runs. */
@@ -74,7 +83,15 @@ export function fakeRoot(phantom: ReturnType<typeof fakePhantom>, model: RootMod
       for (const [taskId, about] of deleted) events.splice(0, Infinity, ...purgeRows(events as any[], taskId, about, waits));
       deleted.clear();
     },
-    /** The chat is deleted, here or on another device. */
+    /** Root remembers something: the user's own words, or (`source: "task"`) what they allowed on a card, from these chats. */
+    save: (text: string, { source = "user", projectId, chats: from = [], turn }: { source?: Entry["source"]; projectId?: string; chats?: string[]; turn?: string } = {}) => saveEntry({ text, kind: projectId ? "project" : "preference", ...(projectId ? { projectId } : {}) }, source, from, turn),
+    /** Root forgets an entry on the user's word. */
+    unsave: (entryId: string) => removeEntries((entry) => entry.id === entryId),
+    /** What Root remembers, the oldest first. */
+    get saved(): readonly Entry[] {
+      return saved;
+    },
+    /** The chat is deleted, here or on another device. What Root remembers stays. */
     remove() {
       chats++;
       events.length = 0;
@@ -97,6 +114,9 @@ export function fakeRoot(phantom: ReturnType<typeof fakePhantom>, model: RootMod
     push("model_unavailable", { model: known(cloud.model) });
   };
   const offered = () => cloud.models.some((m) => m.id === cloud.model);
+  let saved: Entry[] = [];
+  /** Which entry a write was about, or null for all of them. */
+  const memoryWrites = new Map<string, string | null>();
   const accepted = new Map<string, string>();
   const removals = new Map<string, Json>();
   /** As in Phantom, a turn's ID is the command its message was accepted as. */
@@ -120,8 +140,10 @@ export function fakeRoot(phantom: ReturnType<typeof fakePhantom>, model: RootMod
   const json = (body: unknown, code = 200) => new Response(JSON.stringify(body), { status: code, headers: { "Content-Type": "application/json" } });
   const error = (code: number, name: string, message: string, details?: Json) => json({ error: { code: name, message, ...(details ? { details } : {}) } }, code);
   const refused = ({ status: code, code: name, message = "raw server words", details }: Refusal) => error(code, name, message, details);
-  /** Rows about the model and notes belong to no turn, also while one runs. */
-  const push = (type: string, payload: Json, turn = turnId) => events.push({ schemaVersion: 1, id: `root-e${events.length + 1}`, taskId: cloud.taskId, seq: events.length + 1, turnId: type.startsWith("model_") || type === "note" ? null : turn, ts: new Date(clock?.() ?? Date.UTC(2026, 11, 1, 10, 0, events.length)).toISOString(), type, payload });
+  /** These rows belong to no turn, also while one runs. */
+  const WITHOUT_TURN = ["model_changed", "model_unavailable", "note", "compacted", "memory_reset"];
+  const now = () => new Date(clock?.() ?? Date.UTC(2026, 11, 1, 10, 0, events.length)).toISOString();
+  const push = (type: string, payload: Json, turn = turnId) => events.push({ schemaVersion: 1, id: `root-e${events.length + 1}`, taskId: cloud.taskId, seq: events.length + 1, turnId: WITHOUT_TURN.includes(type) ? null : turn, ts: now(), type, payload });
   const row = (toolCallId: string, tool: string, rawInput: Json, ok: boolean, text: string, turn = turnId) =>
     push("acp", { update: { sessionUpdate: "tool_call", toolCallId, title: `mcp__suneiro-root__${tool}`, status: ok ? "completed" : "failed", rawInput, content: [{ type: "content", content: { type: "text", text } }] } }, turn);
   const snapshot = () => ({
@@ -130,6 +152,71 @@ export function fakeRoot(phantom: ReturnType<typeof fakePhantom>, model: RootMod
     pendingRequests: [...pending],
     ...(choice ? { models: cloud.models, modelOffered: offered() } : {}),
   });
+
+  // ---- What Root remembers ----
+
+  const saveEntry = (draft: Pick<Entry, "text" | "kind" | "projectId">, source: Entry["source"], from: string[], turn: string | null = null): Entry => {
+    const entry: Entry = { id: crypto.randomUUID(), ...draft, source, createdAt: now(), updatedAt: now(), chats: from };
+    saved.push(entry);
+    push("memory_saved", { id: entry.id, text: entry.text }, turn as string);
+    return entry;
+  };
+  const removeEntries = (which: (entry: Entry) => boolean) => {
+    const gone = saved.filter(which);
+    saved = saved.filter((entry) => !gone.includes(entry));
+    for (const entry of gone) push("memory_removed", { id: entry.id }, null as unknown as string);
+  };
+  const shown = ({ chats: _, ...entry }: Entry) => entry;
+  const newestFirst = () => [...saved].reverse().sort((a, b) => (a.updatedAt === b.updatedAt ? 0 : a.updatedAt < b.updatedAt ? 1 : -1));
+  /** The refusal of such an entry, or null. */
+  const checkEntry = ({ text, kind, projectId }: Json, instead?: Entry) => {
+    if (typeof text !== "string" || !text.trim() || bytes(text.trim()) > MAX_SAVED_TEXT) return error(400, "invalid_memory", "The text of an entry is 1 to 1024 bytes");
+    if (kind !== "preference" && (kind !== "project" || !projectId)) return error(400, "invalid_memory", "A fact about a project needs its projectId");
+    if (SECRET.test(text)) return error(400, "root_memory_secret", "This looks like a key, a token or a password. Nothing was saved.");
+    if (projectId && projectId !== instead?.projectId && !repos().some((r) => r.id === projectId)) return error(403, "repository_forbidden", "Repository is not available");
+    const others = saved.filter((entry) => entry !== instead);
+    if (others.length >= MAX_SAVED || others.reduce((sum, entry) => sum + bytes(entry.text), bytes(text)) > MAX_SAVED_BYTES) return error(507, "root_memory_full", "Root's memory is full. Remove an entry first.");
+    return null;
+  };
+  const memoryRoute = (method: string, entryId: string | undefined, key: string | undefined, init: RequestInit): Response => {
+    if (method === "GET" && !entryId) return cloud.refuse.memories ? refused(cloud.refuse.memories) : json({ memories: newestFirst().map(shown) });
+    const request = `${method} memories/${entryId ?? ""} ${init.body}`;
+    const body = JSON.parse(String(init.body ?? "{}"));
+    const answer = (about: string | null) => {
+      if (method === "DELETE") return json({ deleted: true, ...(about ? { id: about } : {}) });
+      const entry = saved.find((x) => x.id === about);
+      return entry ? json({ memory: shown(entry) }, method === "POST" ? 201 : 200) : error(404, "memory_not_found", "Memory entry not found");
+    };
+    if (!key) return error(400, "idempotency_key_required", "Valid Idempotency-Key required");
+    if (seen.has(key)) return seen.get(key) === request ? answer(memoryWrites.get(key)!) : error(409, "idempotency_conflict", "Key was used for another request");
+    if (method === "DELETE" && !limits.scopes.includes("tasks:delete")) return error(403, "forbidden", "Missing capability tasks:delete");
+    if (cloud.refuse.memory) return refused(cloud.refuse.memory);
+    const entry = saved.find((x) => x.id === entryId);
+    if (entryId && !entry) return error(404, "memory_not_found", "Memory entry not found");
+    const allowed = { POST: ["text", "kind", "projectId"], PATCH: ["text", "kind", "projectId"], DELETE: ["confirm"] }[method];
+    if (!allowed || (method === "POST") === !!entryId || Object.keys(body).some((name) => !allowed.includes(name))) return error(400, "invalid_request", "Unknown field");
+    const done = (about: string | null) => {
+      seen.set(key, request);
+      memoryWrites.set(key, about);
+      return answer(about);
+    };
+    if (method === "DELETE") {
+      if (!entryId && body.confirm !== "all") return error(400, "confirmation_required", 'confirm must be "all"');
+      removeEntries((x) => !entryId || x === entry);
+      return done(entryId ?? null);
+    }
+    const next = { text: body.text ?? entry?.text, kind: body.kind ?? entry?.kind, projectId: body.projectId === undefined ? entry?.projectId : (body.projectId ?? undefined) };
+    const refusal = checkEntry(next, entry);
+    if (refusal) return refusal;
+    next.text = next.text.trim();
+    if (!entry) return done(saveEntry({ text: next.text, kind: next.kind, ...(next.projectId ? { projectId: next.projectId } : {}) }, "user", []).id);
+    if (next.text !== entry.text || next.kind !== entry.kind || next.projectId !== entry.projectId) {
+      delete entry.projectId;
+      Object.assign(entry, { text: next.text, kind: next.kind, updatedAt: now() }, next.projectId ? { projectId: next.projectId } : {});
+      push("memory_saved", { id: entry.id, text: entry.text, ...(entry.chats.length ? { chats: entry.chats } : {}) }, null as unknown as string);
+    }
+    return done(entry.id);
+  };
 
   // ---- The account's projects and tasks, through the API's own operations ----
 
@@ -274,6 +361,13 @@ export function fakeRoot(phantom: ReturnType<typeof fakePhantom>, model: RootMod
     },
   };
 
+  /** Only what the user typed, word for word; the service has a card for anything else. */
+  tools.remember = ({ text, kind = "preference", projectId }) => {
+    if (!origin || !("user" in origin) || !origin.user.includes(text)) throw new Error("This needs the user's own words.");
+    if (SECRET.test(text)) throw new Error("This looks like a key, a token or a password. Nothing was saved.");
+    return { done: "remembered", executed: true, id: saveEntry({ text, kind, ...(projectId ? { projectId } : {}) }, "user", [], turnId).id };
+  };
+
   const turn = async (text: string, from: Origin) => {
     origin = from;
     status = "running";
@@ -370,6 +464,7 @@ export function fakeRoot(phantom: ReturnType<typeof fakePhantom>, model: RootMod
       pending.splice(pending.findIndex((r) => r.id === cardId), 1);
       push("resolved", { id: cardId, kind: "question" }, open.turnId);
     }
+    removeEntries((entry) => entry.chats.includes(taskId));
     deleted.set(taskId, mine);
     if (!purgeLater) cloud.purge();
   };
@@ -396,6 +491,7 @@ export function fakeRoot(phantom: ReturnType<typeof fakePhantom>, model: RootMod
     if (headers.authorization !== `Bearer ${FAKE_KEY}`) return error(401, "unauthorized", "Unauthorized");
     if (cloud.off) return error(404, "not_found", "Route not found");
     const [action, sub, verb] = url.pathname.split("/").slice(3);
+    if (action === "memories" && memories) return memoryRoute(method, sub, headers["idempotency-key"], init);
     if (method === "GET") {
       if (!action) return json(snapshot());
       if (action !== "events") return error(404, "not_found", "Not found");

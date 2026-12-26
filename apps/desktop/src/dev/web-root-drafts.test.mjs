@@ -198,7 +198,7 @@ test("a draft reaches neither the log nor the cursor nor what the browser keeps,
     assert.equal(s().views.root.cloudConnection.connected, true);
     assert.ok(!app.stored().includes(HALF));
     // A name this app doesn't know, with a row: it counts, as before.
-    r.cloud.emit("compacted", {});
+    r.cloud.emit("not_yet_known", {});
     await r.wire().rows();
     assert.deepEqual([r.t.root.log.cursor, draft(), r.wires.length], [before[0] + 1, HALF, before[2]]);
   }));

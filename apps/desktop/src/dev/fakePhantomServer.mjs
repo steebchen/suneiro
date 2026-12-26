@@ -43,10 +43,14 @@
  * choice. It answers a message after a second, one that contains "slowly" after ten, and one that contains "in detail" with a long
  * text over eight, after a look at the projects. What it writes meanwhile is there for whoever asks (`drafts=1`); FAKE_ROOT_DRAFTS=0 is a service from before that. It answers `Start a task in <project> to <what>` with a card.
  * `POST /__root?do=withdraw&model=<id>` (the model in use without `model`; `tell=1` says it in the chat at once), `do=fail&code=…&message=…` (the
- * next answer), `do=refuse&on=message|model|delete|answer&status=429&code=root_limit_reached&scope=account` (`do=allow` ends it),
+ * next answer), `do=refuse&on=message|model|delete|answer|memory|memories&status=429&code=root_limit_reached&scope=account` (`do=allow` ends it),
  * `do=delete` (as on another device), `do=event&type=compacted`, `do=off`, `do=on`, and
  * `do=note&kind=finished|failed|waiting|question&text=…` (of the newest task, or `task=<id>`). Root answers a note, unless its limit is
  * reached (`do=refuse&code=root_limit_reached`), its model is gone or it is busy. FAKE_ROOT_NOTES=0 is a service from before the rows.
+ * What Root remembers: it saves the words after "Remember that". `do=save&text=…&project=1&source=task&task=<id>` adds an entry (all but the
+ * text optional; `task` is the chat it came from, and deleting that takes it along), `do=event&type=compacted` and
+ * `do=event&type=memory_reset` are the rows about Root's own memory, `do=refuse&on=memory&status=507&code=root_memory_full` refuses every
+ * change of an entry, and `on=memories` the list.
  */
 import { createServer } from "node:http";
 import { FAKE_REPO, PRIVATE_REPO, fakePhantom, plan } from "./fakePhantom.ts";
@@ -106,6 +110,11 @@ const answer = async (text, call, show) => {
   }
   if (/slowly/i.test(text)) await pause(9_000);
   if (text.startsWith(FROM_CHATS)) return "One of your tasks has news. Open it to see more.";
+  const [, fact] = /^remember that (.+)$/is.exec(text) ?? [];
+  if (fact) {
+    const kept = await call("remember", { text: fact, kind: "preference" });
+    return kept.error ? `I didn't save that: ${kept.error}` : "I'll keep that in mind.";
+  }
   const [, project, prompt] = /^start a task in (\S+) to (.+)$/is.exec(text) ?? [];
   if (!prompt) return "Nothing needs you right now.";
   const { projects } = await call("list_projects", {});
@@ -130,6 +139,8 @@ const controlRoot = ({ cloud, notes }, q) => {
       return cloud.remove();
     case "event":
       return void cloud.emit(q.type ?? "compacted", {});
+    case "save":
+      return void cloud.save(q.text ?? "Use tabs, not spaces.", { source: q.source, ...(q.project ? { projectId: phantom.repositories[0].id } : {}), chats: q.task ? [q.task] : [] });
     case "note":
       // Its turn goes on after this answer.
       return void notes([{ taskId: q.task ?? [...phantom.tasks.keys()].at(-1), kind: q.kind ?? "finished", text: q.text ?? "Done." }]).catch(console.error);

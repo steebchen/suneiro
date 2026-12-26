@@ -369,7 +369,7 @@ test("a change in the middle of an answer doesn't cut its text in two", async ()
 test("events this app doesn't know break neither the chat nor the count", () =>
   run({}, async (r) => {
     r.cloud.emit("note", { from: "chats", text: "raw" });
-    r.cloud.emit("compacted", {});
+    r.cloud.emit("not_yet_known", {});
     await say("What needs me?");
     r.cloud.emit("something_else", { list: [1, 2], status: "failed", message: "raw" });
     await until("answered", () => /Hello\./.test(main()));
