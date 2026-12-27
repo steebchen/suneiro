@@ -115,7 +115,7 @@ export function WorkspaceView({ workspaceId }: { workspaceId: string }) {
           <ChatMenu workspaceId={ws.id} title={title} readOnly={readOnly === "repository"} onRename={renamable ? () => setRenaming(true) : undefined} onArchive={ws.status === "archived" ? undefined : () => void actions.archiveWorkspace(ws.id)} />
         ) : (
           <button
-            title={cloud ? "Archive cloud task" : "Archive workspace (removes the worktree, keeps the branch)"}
+            title={cloud ? "Archive cloud task" : "Archive workspace (its folder stays as it is)"}
             onClick={() => actions.archiveWorkspace(ws.id)}
             className="rounded p-1.5 text-muted hover:bg-hover hover:text-fg"
           >

@@ -70,7 +70,7 @@ Optional, committed at the repo root:
 }
 ```
 
-`setup` runs in each new worktree (output appears in the Setup tab). `copy` brings gitignored files over from the main checkout. Scripts and workspace terminals get `SUNEIRO_ROOT_PATH`, `SUNEIRO_WORKSPACE_NAME`, `SUNEIRO_WORKSPACE_PATH` and `SUNEIRO_PORT` (the first of 10 ports reserved for the workspace, so dev servers of parallel workspaces don't collide).
+`setup` runs in each new worktree (output appears in the Setup tab). `archive` runs when a workspace is archived, for example to stop its services; the workspace's folder stays as it is, with uncommitted and ignored files, and restoring shows it again. `copy` brings gitignored files over from the main checkout. Scripts and workspace terminals get `SUNEIRO_ROOT_PATH`, `SUNEIRO_WORKSPACE_NAME`, `SUNEIRO_WORKSPACE_PATH` and `SUNEIRO_PORT` (the first of 10 ports reserved for the workspace, so dev servers of parallel workspaces don't collide).
 
 Configuration is read from `suneiro.json`, then legacy `runner.json`, then `conductor.json` (first readable, valid file wins), then Conductor's `.conductor/settings.toml` (with `.conductor/settings.local.toml` overriding it per script). `RUNNER_*` and `CONDUCTOR_*` remain aliases for the `SUNEIRO_*` script variables. The same settings can also be made per repository in Settings → Repositories; a committed file takes precedence per script.
 
