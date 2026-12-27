@@ -1238,7 +1238,7 @@ mod tests {
                 "error",
                 json!({"code":"diff_unavailable","message":"raw","since":since})
             ),
-            json!({"type":"changesMissing","sessionId":"s","since":since,"reason":null,"cloudSeq":1})
+            json!({"type":"changesMissing","sessionId":"s","since":since,"reason":null,"saved":null,"cloudSeq":1})
         );
         // The app has its own words for the cause.
         assert_eq!(
@@ -1246,13 +1246,27 @@ mod tests {
                 "error",
                 json!({"code":"diff_unavailable","message":"raw","since":since,"reason":"too_large"})
             ),
-            json!({"type":"changesMissing","sessionId":"s","since":since,"reason":"too_large","cloudSeq":1})
+            json!({"type":"changesMissing","sessionId":"s","since":since,"reason":"too_large","saved":null,"cloudSeq":1})
         );
         // An older cloud names no time.
         assert_eq!(
             read("error", json!({"code":"diff_unavailable","message":"raw"})),
-            json!({"type":"changesMissing","sessionId":"s","since":null,"reason":null,"cloudSeq":1})
+            json!({"type":"changesMissing","sessionId":"s","since":null,"reason":null,"saved":null,"cloudSeq":1})
         );
+        // Whether any changed files of the task are saved; anything but a yes or no counts as not said.
+        for (saved, passed) in [
+            (json!(true), json!(true)),
+            (json!(false), json!(false)),
+            (json!("false"), json!(null)),
+        ] {
+            assert_eq!(
+                read(
+                    "error",
+                    json!({"code":"diff_unavailable","message":"raw","since":since,"saved":saved})
+                ),
+                json!({"type":"changesMissing","sessionId":"s","since":since,"reason":null,"saved":passed,"cloudSeq":1})
+            );
+        }
         assert_eq!(
             read(
                 "status",

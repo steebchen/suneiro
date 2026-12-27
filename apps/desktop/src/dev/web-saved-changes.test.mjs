@@ -206,6 +206,36 @@ test("the desktop's cloud chats show the same sentence as plain text; a local ch
   assert.deepEqual(items(applyEvents(desktop, [{ type: "changesSaved", ...session, cloudSeq: 4 }])), items(local));
 });
 
+const NOTHING = "No changed files were saved in this task.";
+const nothing = (since, reason) => ({ ...missing(since, reason), saved: false });
+
+test("`saved: false`: nothing was saved, without a time or a word about earlier changes; otherwise today's sentence", () => {
+  const said = (...events) => lost(chat([...start, ...events.map((e) => (e.status ? ["status", e] : ["error", e]))]).transcript);
+  assert.deepEqual(said(nothing(SINCE)), [NOTHING]);
+  assert.deepEqual(said({ ...OLDER, saved: false }), [NOTHING], "also without a time");
+  for (const reason of Object.keys(WHY)) assert.deepEqual(said(nothing(SINCE, reason)), [because(reason, NOTHING)]);
+  for (const reason of [null, "", "sandbox_gone", "constructor"]) assert.deepEqual(said(nothing(SINCE, reason)), [NOTHING], String(reason));
+  for (const other of [true, undefined, null, "false", 0]) assert.deepEqual(said({ ...missing(SINCE), saved: other }), [PLAIN], String(other));
+  // The web's red box has the same words.
+  assert.equal(chat([...start, ["error", nothing(SINCE)]]).transcript.items.at(-1).failure.message, NOTHING);
+
+  // One row, by the same rules: the cause of the same loss, and another loss.
+  assert.deepEqual(said(nothing(SINCE), nothing(SINCE, "too_large")), [because("too_large", NOTHING)]);
+  assert.deepEqual(said(nothing(SINCE), nothing(LATER)), [NOTHING]);
+  assert.deepEqual(said(nothing(SINCE), { ...OLDER, saved: false }), [NOTHING]);
+  // The newest is right.
+  assert.deepEqual(said(missing(SINCE), nothing(SINCE)), [NOTHING]);
+  // A later save takes it back, and then something is saved.
+  assert.deepEqual(said(nothing(SINCE), saved("running")), []);
+  assert.deepEqual(said(nothing(SINCE), saved("running"), { ...missing(LATER), saved: true }), [PLAIN.replace("3:35", "3:50")]);
+});
+
+test("the desktop's cloud chats say it, too, as the core passes it on", () => {
+  const says = (event) => lost(applyEvents(emptyTranscript(), [{ type: "changesMissing", sessionId: "chat", since: SINCE, reason: null, cloudSeq: 3, ...event }]));
+  assert.deepEqual(says({ saved: false }), [NOTHING]);
+  for (const other of [true, null]) assert.deepEqual(says({ saved: other }), [PLAIN], String(other));
+});
+
 // ---- The app ----
 
 let runs = 900;
@@ -323,6 +353,30 @@ test("the cause that a later try finds replaces the sentence, once, also after a
     p.emit(id, "status", saved("running"));
     await until("taken back", () => !/could not save/.test(main()));
     assert.ok(stop());
+  }));
+
+test("a task that never saved anything says so until a save works; the next loss is then told with its time", () =>
+  run({ launch: () => "keeps-running" }, async (p) => {
+    const id = await p.start("Fix it");
+    await app.open(p.endpoint, stays(p));
+    await app.openChat("Fix it");
+    const once = (words) => main().split(words).length === 2;
+    p.missSave(id, { since: SINCE });
+    await until("nothing saved", () => once(NOTHING));
+    assert.doesNotMatch(main(), /could not (save|collect)|3:35/);
+    p.missSave(id, { since: SINCE, reason: "too_many_files" });
+    await until("the cause", () => once(because("too_many_files", NOTHING)));
+    await app.open(p.endpoint, stays(p));
+    await app.openChat("Fix it");
+    await until("after a reload", () => once(because("too_many_files", NOTHING)));
+    assert.ok(stop(), "the turn goes on");
+    p.saveChanges(p.tasks.get(id));
+    p.emit(id, "status", saved("running"));
+    await until("taken back", () => !main().includes("No changed files"));
+    p.missSave(id, { since: LATER });
+    await until("a new loss", () => main().includes("could not save the changes made after"));
+    assert.match(spaced(main()), /made after 3:50 PM\./);
+    assert.ok(!main().includes("No changed files"));
   }));
 
 test("a save that failed after the turn's end leaves the chat ready for the next message", () =>

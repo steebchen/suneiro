@@ -621,3 +621,260 @@ test("the desktop keeps its words for the mode", async () => {
     await server.close();
   }
 });
+
+// ---- The machine of a task is lost ----
+
+const LOST = "The connection to the cloud computer was lost, so the task was stopped. Your message was not sent again.";
+const lostWhile = (command) => `The connection to the cloud computer was lost while ${command} was running, so the task was stopped. Your message was not sent again.`;
+const NOTHING_SAVED = "No changed files were saved in this task.";
+/** What each red box says, without its task, code and time. */
+const said = () => [...doc.querySelectorAll("main [role=alert] > p:first-child")].map(text);
+const step = (p, id, toolCallId, update) => p.emit(id, "acp", { update: { sessionUpdate: update.status === "completed" || update.status === "failed" ? "tool_call_update" : "tool_call", toolCallId, ...update } });
+const running = (command, more) => ({ kind: "execute", status: "in_progress", title: command, rawInput: { command: ["/bin/bash", "-lc", command] }, ...more });
+const lose = (p, id, how) => p.endSandbox(id, { reason: "runner_lease_expired", ...how });
+const longJob = { launch: () => "keeps-running" };
+/** The chat of a task whose machine was lost after `before`, read from its events. */
+const lostChat = (before, body, options = longJob) =>
+  run(options, async (p) => {
+    const id = await p.start("Long job");
+    await before(p, id);
+    lose(p, id);
+    await app.open(p.endpoint, stays(p));
+    await app.openChat("Long job");
+    await until("told", () => said().length > 0);
+    await body(p, id);
+  });
+
+test("a lost machine: the chat names the command that ran and says that nothing was saved, once each, live, after status checks and after a reload", () =>
+  run(longJob, async (p) => {
+    const id = await p.start("Long job");
+    await app.open(p.endpoint, stays(p));
+    await app.openChat("Long job");
+    step(p, id, "s1", running("pnpm install"));
+    step(p, id, "s1", { status: "completed" });
+    step(p, id, "s2", running("pnpm build"));
+    p.missSave(id);
+    await until("nothing saved", () => said().length === 1);
+    lose(p, id);
+    await until("the end", () => said().length === 2);
+    const says = async (when) => {
+      await app.settle(20);
+      assert.deepEqual(said(), [NOTHING_SAVED, lostWhile("pnpm build")], when);
+      assert.equal(text($("main [role=alert] > p:first-child code")), "pnpm build", `${when}: in the code font`);
+      for (const sentence of said()) assert.doesNotMatch(sentence, /\d:\d\d|[Mm]emory/, when);
+      assert.ok(button("Start a new task with this message", $("main")), when);
+      assert.ok(button("Copy support details", $("main")), when);
+      assert.match(alerts()[1], new RegExp(`${id} · runner_lease_expired · `), when);
+    };
+    await says("live");
+    for (const check of ["one status check", "two status checks"]) {
+      await act(() => actions.reconnectCloud(app.sessionOf(id)));
+      await says(check);
+    }
+    await app.open(p.endpoint, stays(p));
+    await app.openChat("Long job");
+    await until("read again", () => said().length === 2);
+    await says("after a reload");
+    await act(() => actions.reconnectCloud(app.sessionOf(id)));
+    await says("after a reload and a status check");
+    // The support details have the task, the code and the time, and nothing of what ran.
+    let copied = "";
+    Object.defineProperty(win.navigator, "clipboard", { configurable: true, value: { writeText: async (words) => void (copied = words) } });
+    Object.defineProperty(globalThis, "navigator", { configurable: true, value: win.navigator });
+    await click(button("Copy support details", $("main [role=alert]:has(code)")));
+    assert.match(copied, /Error: runner_lease_expired/);
+    assert.doesNotMatch(copied, /pnpm/);
+  }));
+
+for (const [what, after, expected] of [
+  ["it still runs", () => {}, lostWhile("pnpm build")],
+  ["it had ended just before", (p, id) => step(p, id, "s1", { status: "completed" }), LOST],
+  ["another had started just before", (p, id) => step(p, id, "s2", running("pnpm test")), lostWhile("pnpm test")],
+])
+  test(`a status check tells the end before the events do (${what}): the same as from the history`, () =>
+    run(longJob, async (p) => {
+      const id = await p.start("Long job");
+      step(p, id, "s1", running("pnpm build"));
+      const net = stays(p);
+      const held = { check: false, events: false };
+      const page = async (url, init) => {
+        const { pathname } = new URL(url);
+        if (held.events && pathname === `/v1/tasks/${id}/events`) throw new TypeError("Failed to fetch");
+        if (held.check && pathname === `/v1/tasks/${id}`) {
+          Object.assign(held, { check: false, events: true });
+          after(p, id);
+          lose(p, id, { keeps: true });
+        }
+        return net(url, init);
+      };
+      // Without the stream: it would bring the events.
+      let cut = true;
+      await app.open(p.endpoint, (url, init) => (cut && String(init?.headers?.Accept).includes("event-stream") ? Promise.reject(new TypeError("Failed to fetch")) : page(url, init)));
+      await app.openChat("Long job");
+      held.check = true;
+      await act(() => actions.reconnectCloud(app.sessionOf(id)).catch(() => {}));
+      await until("the status check", () => said().length > 0);
+      assert.ok(!view().transcript.items.some((it) => it.kind === "turnEnd"), "its events are not here yet");
+      held.events = cut = false;
+      await act(() => actions.reconnectCloud(app.sessionOf(id)));
+      await until("the events", () => view().transcript.items.some((it) => it.kind === "turnEnd"));
+      await app.settle(20);
+      assert.deepEqual(said(), [expected]);
+      await app.open(p.endpoint, net);
+      await app.openChat("Long job");
+      await until("read again", () => said().length > 0);
+      assert.deepEqual(said(), [expected], "from the history");
+    }));
+
+test("only a command that still ran in this turn is named, and the newest of several", async () => {
+  const edit = { kind: "edit", status: "in_progress", title: "Edit src/app.ts", rawInput: { file_path: "src/app.ts" } };
+  const waits = (p, id, toolCallId, command) => {
+    p.emit(id, "permission", { request: { id: `ask-${toolCallId}`, version: 1, kind: "permission", options: [], acpRequest: { toolCall: { toolCallId, ...running(command) } } } });
+  };
+  for (const [what, before, expected] of [
+    ["no step", () => {}, LOST],
+    ["only words of the agent", (p, id) => p.say(id, "Now I run `pnpm build`."), LOST],
+    ["a step with a result", (p, id) => (step(p, id, "s1", running("pnpm build")), step(p, id, "s1", { status: "completed" })), LOST],
+    ["a failed one", (p, id) => (step(p, id, "s1", running("pnpm build")), step(p, id, "s1", { status: "failed" })), LOST],
+    ["an exit code without a status", (p, id) => (step(p, id, "s1", running("pnpm build")), p.emit(id, "acp", { update: { sessionUpdate: "tool_call_update", toolCallId: "s1", rawOutput: { exit_code: 1, formatted_output: "" } } })), LOST],
+    ["two that run", (p, id) => (step(p, id, "s1", running("pnpm dev")), step(p, id, "s2", running("pnpm build"))), lostWhile("pnpm build")],
+    ["the newer one has ended", (p, id) => (step(p, id, "s1", running("pnpm dev")), step(p, id, "s2", running("pnpm build")), step(p, id, "s2", { status: "completed" })), lostWhile("pnpm dev")],
+    ["a file edit after it", (p, id) => (step(p, id, "s1", running("pnpm build")), step(p, id, "s2", edit)), lostWhile("pnpm build")],
+    ["only a file edit", (p, id) => step(p, id, "s1", edit), LOST],
+    // Claude's adapter says `pending` until the result is there.
+    ["one that is called pending", (p, id) => step(p, id, "s1", running("pnpm build", { status: "pending" })), lostWhile("pnpm build")],
+    // It never started.
+    ["one that waited for the user's permission", (p, id) => (step(p, id, "s1", running("pnpm dev")), step(p, id, "s2", running("rm -r dist", { status: "pending" })), waits(p, id, "s2", "rm -r dist")), lostWhile("pnpm dev")],
+    ["a message sent while it runs", (p, id) => (step(p, id, "s1", running("pnpm build")), p.emit(id, "user_message", { text: "And the docs", steering: true })), lostWhile("pnpm build")],
+  ])
+    await lostChat(before, () => assert.deepEqual(said(), [expected], what));
+});
+
+test("a command of an earlier turn is not named", () =>
+  run({ ...longJob, repliesRun: true }, async (p) => {
+    const id = await p.start("Long job");
+    step(p, id, "s1", running("pnpm dev"));
+    p.finish(id, "It runs in the background.");
+    await p.fetch(`${p.endpoint}/v1/tasks/${id}/messages`, { method: "POST", headers: { Authorization: `Bearer ${fake.FAKE_KEY}`, "Idempotency-Key": crypto.randomUUID() }, body: JSON.stringify({ prompt: "Go on" }) });
+    assert.equal(p.tasks.get(id).turns.length, 2);
+    lose(p, id);
+    await app.open(p.endpoint, stays(p));
+    await app.openChat("Long job");
+    await until("told", () => said().length > 0);
+    assert.deepEqual(said(), [LOST]);
+  }));
+
+test("the command is shown as one short line of plain text, and nothing in it is hidden, secret or HTML", async () => {
+  const long = `pnpm exec eslint ${"src/components/ ".repeat(20)}`.slice(0, 300);
+  const key = "sk-ant-api03-FAKEfake0123456789abcdef";
+  for (const [what, call, shown] of [
+    ["a list", { rawInput: { command: ["pnpm", "build", "--filter", "my app"] } }, "pnpm build --filter 'my app'"],
+    ["a shell's script", { rawInput: { command: ["bash", "-lc", "pnpm build && pnpm test"] } }, "pnpm build && pnpm test"],
+    ["a text", { rawInput: { command: "pnpm build" } }, "pnpm build"],
+    ["only a title", { title: "pnpm build" }, "pnpm build"],
+    ["a title in backticks", { title: "`pnpm build`" }, "pnpm build"],
+    ["several lines", { rawInput: { command: "pnpm build\nrm -r dist\n" } }, "pnpm build"],
+    ["an empty first line", { rawInput: { command: "\n  pnpm build\npnpm test" } }, "pnpm build"],
+    ["300 characters", { rawInput: { command: long } }, `${long.slice(0, 80)}…`],
+    ["80 characters", { rawInput: { command: long.slice(0, 80).replace(/ $/, "x") } }, long.slice(0, 80).replace(/ $/, "x")],
+    ["a key", { rawInput: { command: `API_KEY=${key} pnpm build` } }, "API_KEY=[key] pnpm build"],
+    // Cut first, half of it would stay.
+    ["a key at the end of the 80 characters", { rawInput: { command: `pnpm exec deploy --environment production --region eu-west-1 --auth ${key}` } }, "pnpm exec deploy --environment production --region eu-west-1 --auth [key]"],
+    ["characters that hide or turn the text", { rawInput: { command: "pnpm\u200b build \u202egnp.exe" } }, "pnpm⟨U+200B⟩ build ⟨U+202E⟩gnp.exe"],
+    ["HTML", { rawInput: { command: "echo <img src=x onerror=alert(1)> **b**" } }, "echo <img src=x onerror=alert(1)> **b**"],
+    ["an empty command and title", { title: " ", rawInput: { command: " \n " } }, null],
+    ["a name that is no command yet", { title: "Terminal", rawInput: {} }, null],
+  ])
+    await lostChat(
+      (p, id) => step(p, id, "s1", { kind: "execute", status: "in_progress", title: "Terminal", ...call }),
+      () => {
+        assert.deepEqual(said(), [shown === null ? LOST : lostWhile(shown)], what);
+        assert.equal($("main [role=alert] code")?.textContent ?? null, shown, what);
+        assert.ok(!$("main [role=alert] img, main [role=alert] strong"), what);
+        // Found by what is on the screen.
+        assert.doesNotMatch(JSON.stringify(view().transcript.items.find((it) => it.failure).failure), /pnpm|echo/, `${what}: not a part of the failure`);
+      },
+    );
+});
+
+test("no text says that memory was the reason, whatever the events could suggest", () =>
+  run(longJob, async (p) => {
+    const id = await p.start("Long job");
+    step(p, id, "s1", running("pnpm build"));
+    p.emit(id, "acp", { update: { sessionUpdate: "tool_call_update", toolCallId: "s1", status: "failed", rawOutput: { exit_code: 137, formatted_output: "", status: "failed" } } });
+    step(p, id, "s2", running("pnpm test"));
+    p.missSave(id);
+    p.emit(id, "interrupted", { code: "runner_lease_expired", message: "Runner lease expired", outOfMemory: true });
+    await app.open(p.endpoint, stays(p));
+    await app.openChat("Long job");
+    await until("told", () => said().length === 2);
+    assert.deepEqual(said(), [NOTHING_SAVED, lostWhile("pnpm test")]);
+    assert.doesNotMatch(main(), /memory/i);
+  }));
+
+test("every other end keeps its words, and names no command", async () => {
+  for (const [end, expected] of [
+    [(p, id) => p.endSandbox(id), "This task reached its time limit before the agent was done, so it was stopped. Your message was not sent again."],
+    [(p, id) => p.endSandbox(id, { reason: "runner_stopped" }), "The cloud workspace for this task stopped, or never started. Your message was not sent again."],
+    [(p, id) => p.emit(id, "interrupted", { code: "execution_ended" }), "The cloud workspace for this task ended before the agent was done. Your message was not sent again."],
+    [(p, id) => p.emit(id, "interrupted", { code: "runner_restarted" }), "The cloud workspace restarted while it worked on your message. The message was not sent again."],
+    [(p, id) => p.emit(id, "interrupted", {}), "This task was interrupted, and Suneiro Cloud gave no further reason. Your message was not sent again."],
+    [(p, id) => p.emit(id, "turn_failed", { message: "overloaded" }), "The agent stopped with an error: overloaded"],
+  ])
+    await run(longJob, async (p) => {
+      const id = await p.start("Long job");
+      step(p, id, "s1", running("pnpm build"));
+      end(p, id);
+      await app.open(p.endpoint, stays(p));
+      await app.openChat("Long job");
+      await until(expected, () => said().length > 0);
+      assert.deepEqual(said(), [expected]);
+    });
+  // A turn that had ended before its machine was lost: finished, or stopped by the person.
+  for (const before of [(p, id) => p.finish(id), (p, id) => (p.emit(id, "cancelled", { stopReason: "cancelled" }), p.emit(id, "status", { status: "cancelled" }))])
+    await run(longJob, async (p) => {
+      const id = await p.start("Long job");
+      step(p, id, "s1", running("pnpm dev"));
+      before(p, id);
+      p.emit(id, "status", { status: p.tasks.get(id).status, reason: "runner_lease_expired" });
+      await app.open(p.endpoint, stays(p));
+      await app.openChat("Long job");
+      await until("told", () => main().includes(OVER));
+      assert.deepEqual(said(), []);
+      assert.doesNotMatch(main(), /was running/);
+    });
+});
+
+test("the events can name the lost machine in another order: the same row; and nothing ran any more in a turn that had failed before", async () => {
+  const code = "runner_lease_expired";
+  const GAVE_NO_REASON = "This task failed, and Suneiro Cloud gave no further reason. Your message was not sent again.";
+  for (const [what, events, expected] of [
+    ["the task, then the turn", [["status", { status: "interrupted", reason: code }], ["interrupted", { code }]], [lostWhile("pnpm build")]],
+    ["the turn, then the task", [["interrupted", { code }], ["status", { status: "interrupted", reason: code }]], [lostWhile("pnpm build")]],
+    ["the turn without a reason, then the task", [["interrupted", {}], ["status", { status: "interrupted", reason: code }]], [lostWhile("pnpm build")]],
+    ["two ends", [["interrupted", { code }], ["interrupted", { code }]], [lostWhile("pnpm build")]],
+    ["a turn that had failed", [["turn_failed", {}], ["status", { status: "failed", reason: code }]], [GAVE_NO_REASON, LOST]],
+  ])
+    await run(longJob, async (p) => {
+      const id = await p.start("Long job");
+      step(p, id, "s1", running("pnpm build"));
+      for (const [type, payload] of events) p.emit(id, type, payload);
+      await app.open(p.endpoint, stays(p));
+      await app.openChat("Long job");
+      await until(what, () => said().length > 0);
+      assert.deepEqual(said(), expected, what);
+    });
+});
+
+test("without saved changes the Changes panel says so, and speaks of pushed branches only where a task can push", async () => {
+  for (const gitPublish of [true, false])
+    await run({ ...longJob, features: { gitPublish } }, async (p) => {
+      const id = await p.start("Long job");
+      lose(p, id);
+      await app.open(p.endpoint, p.fetch);
+      await app.openChat("Long job");
+      const panel = await openPanel();
+      await until("said", () => /No changed files/.test(panel()));
+      assert.equal(text([...doc.querySelectorAll("#workspace-details p")].find((el) => /No changed files/.test(text(el)))), `The task's sandbox has ended. ${NOTHING_SAVED}${gitPublish ? " Pushed branches are on GitHub." : ""}`);
+    });
+});
