@@ -140,14 +140,14 @@ const run = async (more, body) => {
 test("without a list nothing is shown and nothing asked", () =>
   run({ sizes: null }, async () => {
     assert.equal(IS_WEB, false, "the Mac app's build");
-    assert.equal($("[data-cloud-machine]"), null);
+    assert.equal(text($("[data-cloud-machine]")), null);
     await type("Fix it");
     await enter();
     await until("sent", () => calls("send_prompt").length);
     assert.deepEqual([calls("cloud_pick_machine"), calls("cloud_set_machine_size")], [[], []]);
     await render(createElement(CloudSettings), async () => {
       await settle(10);
-      assert.equal($("[data-machine-size]"), null);
+      assert.equal(text($("[data-machine-size]")), null);
     });
   }));
 
@@ -252,6 +252,6 @@ for (const [runsOn, expected] of [["large", "8 CPUs · 16 GB"], [undefined, null
     run({ started: true, runsOn }, async () => {
       await settle(20);
       assert.equal(shown(), expected);
-      assert.equal(picker(), null);
+      assert.equal(text(picker()), null);
       if (expected) assert.equal($("main [data-cloud-machine]").title, "A task keeps its machine. Start a new task to use another one.");
     }));

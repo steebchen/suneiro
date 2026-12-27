@@ -80,8 +80,8 @@ const pick = async (size) => {
 };
 /** What a person reads or hears of machines, anywhere. */
 const nothing = (where) => {
-  assert.equal(setting(), null, where);
-  assert.equal($("[data-cloud-machine]"), null, where);
+  assert.equal(text(setting()), null, where);
+  assert.equal(text($("[data-cloud-machine]")), null, where);
   assert.equal(notice(), null, where);
   assert.doesNotMatch(`${text(doc.body)} ${[...doc.querySelectorAll("[aria-label],[title]")].map((e) => `${e.getAttribute("aria-label")} ${e.title}`)}`, /CPU|Machine size|machine for this task/, where);
 };
@@ -551,9 +551,9 @@ test("the settings by keyboard and for a screen reader", () =>
     for (const [key, size] of [["ArrowDown", MEDIUM], ["ArrowRight", LARGE], ["ArrowDown", SMALL], ["ArrowUp", LARGE], ["ArrowLeft", MEDIUM]]) {
       if (!radios().includes(doc.activeElement)) radios()[0].focus();
       await press(doc.activeElement, key);
-      assert.equal(doc.activeElement, radio(size), key);
+      assert.ok(doc.activeElement === radio(size), key);
       await until(`${key} saved`, () => checked()[0] === spoken(size));
-      assert.equal(doc.activeElement, radio(size), `${key} keeps the focus`);
+      assert.ok(doc.activeElement === radio(size), `${key} keeps the focus`);
     }
     assert.equal(saves(p).length, 5);
     assert.deepEqual(radios().map((r) => r.tabIndex), [-1, 0, -1]);
@@ -578,14 +578,14 @@ test("the menu by keyboard and for a screen reader, on a narrow screen", () =>
     for (const i of items()) assert.match(i.className, /\bmin-h-10\b/);
     assert.match(picker().className, /\bmin-h-10\b/);
     await press(doc.activeElement, "Escape");
-    assert.equal($("[role=menu]"), null);
-    assert.equal(doc.activeElement, picker());
+    assert.equal(text($("[role=menu]")), null);
+    assert.ok(doc.activeElement === picker());
     // The button goes with the first message, and the focus is where one writes.
     await type("Fix it");
     picker().focus();
     await act(() => actions.send(app.sessionOf(s().selectedWorkspace), "Fix it"));
     await answered("Fix it");
-    assert.equal(doc.activeElement, composer());
+    assert.ok(doc.activeElement === composer());
   }));
 
 test("no internal name, ID or price is on any of the screens", () =>
