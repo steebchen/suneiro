@@ -553,6 +553,42 @@ async fn a_refused_try_frees_the_chat_and_its_key() -> Result<()> {
     Ok(())
 }
 
+/// The cloud took the model off its list after this app had read it. The UI knows the refusal by its code
+/// (`isModelRefusal` in cloudModel.ts), so the words are the ones in desktop-cloud-model.test.mjs.
+#[tokio::test]
+async fn a_model_that_is_not_offered_any_more_is_named_by_its_code_and_nothing_else_is_tried() -> Result<()>
+{
+    for started in [false, true] {
+        let (server, script) = fake_cloud().await;
+        let (_dir, store, cloud, _, _) = setup(&server.endpoint);
+        cloud.connect_key("tenant-secret").await?;
+        let id = script.lock().id.clone();
+        attach(&store, &cloud, started.then_some(id.as_str()));
+        script.lock().post = Post::Refuse(400, "unsupported_model");
+        let error = cloud
+            .send("session", "do work".into(), vec![], Some(new_key()))
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(error.downcast_ref(), Some(Unsent::Refused { .. })),
+            "started: {started}"
+        );
+        assert_eq!(
+            error.to_string(),
+            "Suneiro Cloud refused this (unsupported_model, HTTP 400); it was not retried."
+        );
+        assert_eq!(posts(&server).len(), 1, "never sent again by itself");
+        assert!(!cloud.unconfirmed("workspace")?);
+        let model = store.session("session")?.model;
+        assert_eq!(model.as_deref(), Some("fixture/model"));
+        // The chat is free: what doesn't need the model goes on.
+        script.lock().post = Post::Take;
+        assert_eq!(cloud.cancel("session").await.is_ok(), started);
+        cloud.detach();
+    }
+    Ok(())
+}
+
 /// Otherwise it is back in the text box, and the user sends it once more under another key.
 #[tokio::test]
 async fn a_refused_try_does_not_take_back_what_the_reader_found_meanwhile() -> Result<()> {

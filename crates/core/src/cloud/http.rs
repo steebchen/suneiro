@@ -311,6 +311,7 @@ pub async fn response(
                         | "provider_unavailable"
                         | "capability_unavailable"
                         | "unsupported_agent"
+                        | "unsupported_model"
                         | "resume_unavailable"
                         | "revision_unavailable"
                         | "repository_forbidden"
