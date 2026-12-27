@@ -404,6 +404,8 @@ export const useStore = create<State>(() => ({
 const set = useStore.setState;
 const get = useStore.getState;
 
+const agentOf = (sessions: Record<string, Session[]>, id: string) => Object.values(sessions).flat().find((x) => x.id === id)?.agentId;
+
 export function toast(text: string, kind: "error" | "info" = "error") {
   set({ toast: { text, kind } });
   setTimeout(() => {
@@ -843,7 +845,7 @@ function handleEvents(events: CoreEvent[]) {
       }
     }
     // Transcript events, including the ones handled above that also render.
-    v.transcript = applyEvents(v.transcript, list);
+    v.transcript = applyEvents(v.transcript, list, agentOf(sessions, sessionId));
     const finished = list.find((e) => e.type === "turnEnd");
     if (finished) v.turnEnds++;
     if (list.some((e) => e.type === "changesStored")) v.changesStored++;
@@ -1841,7 +1843,7 @@ export const actions = {
       const merged = mergeCloudHistory(events, pending);
       // Why the task ended, or that it is only paused, can be known only from the task itself, whose answer may have come first.
       const ended = pending.filter((e) => e.type === "sessionState" && e.cloudSeq === undefined && (!!e.failure || !!e.pause)).slice(-1);
-      const transcript = applyEvents(emptyTranscript(), [...merged, ...ended]);
+      const transcript = applyEvents(emptyTranscript(), [...merged, ...ended], agentOf(get().sessions, sessionId));
       const highwater = merged.reduce((max, event) => Math.max(max, event.cloudSeq ?? -1), cloudHighwater.get(sessionId) ?? -1);
       if (highwater >= 0) cloudHighwater.set(sessionId, highwater);
       historyLive.delete(sessionId);
