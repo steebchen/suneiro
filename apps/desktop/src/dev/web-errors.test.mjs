@@ -24,7 +24,8 @@ const mod = (path) => server.ssrLoadModule(path);
 const UNREACHABLE = "Suneiro Cloud can't be reached right now.";
 /** Midnight UTC, when the day of the turns everybody shares ends, as the browser shows it. */
 const renews = () => new Date(Math.ceil(Date.now() / 86_400_000) * 86_400_000).toLocaleString(undefined, { hour: "numeric", minute: "2-digit" });
-const suffixed = (message, code, status) => `${message} (Phantom ${code}, HTTP ${status})`;
+/** As the web client says it, and as it did until 0.12.1. */
+const suffixed = (message, code, status) => ["Suneiro Cloud", "Phantom"].map((name) => `${message} (${name} ${code}, HTTP ${status})`);
 
 test("each code of the cloud has one sentence", async (t) => {
   const { errorText } = await mod("/src/lib/web/errorText.ts");
@@ -43,8 +44,11 @@ test("each code of the cloud has one sentence", async (t) => {
     [502, "http_error", "Suneiro Cloud request failed (HTTP 502)", `${UNREACHABLE} Try again in a moment.`],
     [418, "http_error", "Suneiro Cloud request failed (HTTP 418)", "Suneiro Cloud couldn't do that. Try again."],
     [409, "turn_active", "Cancel the active turn first", "Cancel the active turn first."],
+    [403, "native_sign_in_required", "Cloud growth requires a verified Ploy Auth sign-in or a configured operator key", "Sign in with your Suneiro account to do this."],
   ])
-    await t.test(`${status} ${code}`, () => assert.equal(errorText(new PhantomError(status, code, message.includes("HTTP") ? message : suffixed(message, code, status))), said));
+    await t.test(`${status} ${code}`, () => {
+      for (const full of message.includes("HTTP") ? [message] : suffixed(message, code, status)) assert.equal(errorText(new PhantomError(status, code, full)), said);
+    });
 });
 
 test("errors without a code: no network, a missing command, a bug, and the app's own sentences", async () => {

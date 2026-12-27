@@ -39,7 +39,7 @@ import { changesMissing, LOST_WHILE } from "../lib/taskFailure";
 import { CloudTaskFailure } from "./CloudTaskFailure";
 import { CloudAccessPendingNotice, PlanLimitNotice, PlanRequiredNotice } from "./Paywall";
 import { PlanGate } from "./WebBilling";
-import { isPlanLimitReached, isPlanRequired, planLimitReason, usePlanStore } from "../lib/plans";
+import { customerText, isInviteRequired, isPlanLimitReached, isPlanRequired, planLimitReason, usePlanStore } from "../lib/plans";
 import { IS_WEB, platform } from "../lib/platform";
 import { AccountSwitch, ChatAccount } from "./ChatAccount";
 import { REMOVED, REMOVED_STEP, ROOT_ID, chatNotes, fromRoot, isAutomatic, noteWords, rootStep } from "../lib/root";
@@ -1206,7 +1206,7 @@ function CloudConnectionNotice({ sessionId }: { sessionId: string }) {
   const working = useStore((s) => ["running", "connecting"].includes(s.views[sessionId]?.state ?? ""));
   const [busy, setBusy] = useState(false);
   if (!connection || connection.connected) return null;
-  return <div role="status" className="mx-auto flex w-full max-w-3xl flex-wrap items-center gap-2 px-5 pb-3 text-xs text-warn"><span title={connection.error ?? undefined}>{IS_WEB ? `The connection to Suneiro Cloud is lost.${working ? " Your task goes on in the cloud." : ""} Reconnecting…` : "Cloud connection interrupted; task may still be running."}</span><button disabled={busy} onClick={async () => { setBusy(true); try { await actions.reconnectCloud(sessionId); } finally { setBusy(false); } }} className="flex items-center gap-1 rounded border border-border px-2 py-1 text-muted hover:bg-hover hover:text-fg disabled:opacity-50"><RotateCw size={11} />Reconnect cloud task</button></div>;
+  return <div role="status" className="mx-auto flex w-full max-w-3xl flex-wrap items-center gap-2 px-5 pb-3 text-xs text-warn"><span title={connection.error ? customerText(connection.error) : undefined}>{IS_WEB ? `The connection to Suneiro Cloud is lost.${working ? " Your task goes on in the cloud." : ""} Reconnecting…` : "Cloud connection interrupted; task may still be running."}</span><button disabled={busy} onClick={async () => { setBusy(true); try { await actions.reconnectCloud(sessionId); } finally { setBusy(false); } }} className="flex items-center gap-1 rounded border border-border px-2 py-1 text-muted hover:bg-hover hover:text-fg disabled:opacity-50"><RotateCw size={11} />Reconnect cloud task</button></div>;
 }
 function SessionError({ sessionId, text }: { sessionId: string; text: string }) {
   const agentId = useStore((s) => Object.values(s.sessions).flat().find((session) => session.id === sessionId)?.agentId);
@@ -1217,6 +1217,6 @@ function SessionError({ sessionId, text }: { sessionId: string; text: string }) 
   // The web explains a missing plan above the composer (PlanGate).
   if (cloud && isPlanRequired(text)) return IS_WEB ? null : <PlanRequiredNotice />;
   if (cloud && isPlanLimitReached(text)) return IS_WEB ? <AgentError text={planLimitReason(text)} agentId={agentId} cloud onOpenSettings={() => {}} /> : <PlanLimitNotice text={text} />;
-  if (cloud && text.includes("(Phantom cloud_invite_required, ")) return <CloudAccessPendingNotice />;
-  return <AgentError text={text} agentId={agentId} cloud={cloud} onOpenSettings={() => actions.openSettings(true)} />;
+  if (cloud && isInviteRequired(text)) return <CloudAccessPendingNotice />;
+  return <AgentError text={cloud ? customerText(text) : text} agentId={agentId} cloud={cloud} onOpenSettings={() => actions.openSettings(true)} />;
 }

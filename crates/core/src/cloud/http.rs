@@ -103,7 +103,7 @@ fn utc_label(value: &str) -> Option<String> {
 /// much was used and when it resets. Only validated numbers, a known limit
 /// name and a strict UTC timestamp from `error.details` are used; server text
 /// and the server's upgrade URL are never shown. The UI matches
-/// "(Phantom plan_limit_reached, " and offers the plans that raise the limit, if any.
+/// "(Suneiro Cloud plan_limit_reached, " (and the old form) and offers the plans that raise the limit, if any.
 pub(super) fn plan_limit_message(details: Option<&Value>) -> String {
     let field = |key: &str| details.and_then(|d| d.get(key));
     let number = |key: &str| {
@@ -181,11 +181,29 @@ fn account_changes_message(details: Option<&Value>) -> String {
     format!("You've added repositories or changed connections too often. Try again {when}")
 }
 
+/// Whether an error is this refusal of the cloud. The suffix said "Phantom" until 0.12.1, and
+/// chats keep the errors they got, so both names count (`cloudMarker` in apps/desktop/src/lib/plans.ts).
+fn has_marker(text: &str, code: &str) -> bool {
+    ["Phantom", "Suneiro Cloud"]
+        .iter()
+        .any(|name| text.contains(&format!("({name} {code}, HTTP ")))
+}
+
+/// Whether the cloud answered with this code, for the codes without words of their own here. Both forms, as above.
+pub(super) fn refused_with(error: &anyhow::Error, code: &str) -> bool {
+    let text = error.to_string();
+    text.contains(&format!("Phantom {code} (HTTP "))
+        || text.contains(&format!("Suneiro Cloud refused this ({code}, HTTP "))
+}
+
+/// Whether the cloud answered with this status: "(HTTP 404)", or "(not_found, HTTP 404)" with a code.
+pub(super) fn has_status(error: &anyhow::Error, status: u16) -> bool {
+    error.to_string().contains(&format!("HTTP {status})"))
+}
+
 /// The server refused an account change over its limit, so nothing happened there.
 pub(super) fn account_changes_limited(error: &anyhow::Error) -> bool {
-    error
-        .to_string()
-        .contains(&format!("(Phantom {ACCOUNT_CHANGES_LIMITED}, HTTP "))
+    has_marker(&error.to_string(), ACCOUNT_CHANGES_LIMITED)
 }
 
 fn admission_message(code: &str, details: Option<&Value>) -> Option<String> {
@@ -199,9 +217,9 @@ fn admission_message(code: &str, details: Option<&Value>) -> Option<String> {
         // Only deployments still in invite mode send this; sign-up is open behind the plan gate.
         "cloud_invite_required" => "Suneiro Cloud access is not open for this account yet",
         "email_verification_required" => {
-            "Verify your email address (check your inbox for the Ploy link), then sign in again"
+            "Verify your email address (check your inbox for the link), then sign in again"
         }
-        // The UI matches "(Phantom plan_required, " to show the plan paywall.
+        // The UI matches "(Suneiro Cloud plan_required, " (and the old form) to show the plan paywall.
         "plan_required" => "Suneiro Cloud needs an active plan; choose one to run cloud tasks",
         "repository_refs_rate_limited" => "Too many repository checks. Try again in a minute.",
         _ => return None,
@@ -214,10 +232,10 @@ pub(super) fn definite_rejection(error: &anyhow::Error) -> bool {
     let text = error.to_string();
     ADMISSION_REJECTIONS
         .iter()
-        .any(|code| text.contains(&format!("(Phantom {code}, HTTP ")))
+        .any(|code| has_marker(&text, code))
         || (400..500)
             .filter(|n| !matches!(n, 408 | 425 | 429))
-            .any(|n| text.contains(&format!("(HTTP {n})")))
+            .any(|n| has_status(error, n))
 }
 
 pub async fn response(
@@ -303,25 +321,25 @@ pub async fn response(
             .unwrap_or("http_error");
         if code == "plan_limit_reached" {
             bail!(
-                "{} (Phantom {code}, HTTP {}); the command was not accepted.",
+                "{} (Suneiro Cloud {code}, HTTP {}); the command was not accepted.",
                 plan_limit_message(data.pointer("/error/details")),
                 status.as_u16()
             );
         }
         if let Some(message) = admission_message(code, data.pointer("/error/details")) {
             bail!(
-                "{message} (Phantom {code}, HTTP {}); the command was not accepted.",
+                "{message} (Suneiro Cloud {code}, HTTP {}); the command was not accepted.",
                 status.as_u16()
             );
         }
         if let Some(message) = super::cache::allocation_message(Some(code)) {
             bail!(
-                "Phantom {code} (HTTP {}); {message} Command was not retried.",
+                "Suneiro Cloud refused this ({code}, HTTP {}); {message} It was not retried.",
                 status.as_u16()
             );
         }
         bail!(
-            "Phantom {code} (HTTP {}); command was not retried",
+            "Suneiro Cloud refused this ({code}, HTTP {}); it was not retried.",
             status.as_u16()
         );
     }

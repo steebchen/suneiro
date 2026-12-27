@@ -9,12 +9,12 @@ Run Claude Code, Codex and OpenCode in parallel workspaces, review their changes
   <img src="docs/screenshots/workspace-light.png" alt="A Suneiro workspace: the agent chat on the left, the diff of its changes on the right" />
 </picture>
 
-Local tasks use the agent CLIs you already have and the subscriptions you're already signed in to (Claude Pro/Max, ChatGPT), without uploading those logins. Local execution remains free and account-free. Optional cloud tasks connect explicitly to a configured [Phantom service on Ploy](docs/CLOUD.md); desktop cloud tokens stay in the OS credential store. A public hosted cloud service is not provisioned by this repository.
+Local tasks use the agent CLIs you already have and the subscriptions you're already signed in to (Claude Pro/Max, ChatGPT), without uploading those logins. Local execution remains free and account-free. Optional cloud tasks connect explicitly to [Suneiro Cloud](docs/CLOUD.md); desktop cloud tokens stay in the OS credential store. A public hosted cloud service is not provisioned by this repository.
 
 ## Features
 
 - **Workspaces**: every task gets its own git worktree and branch, created from the latest upstream base branch. The branch is renamed after the task (`suneiro/fix-login-bug`) until it's pushed. Start from scratch, from an existing branch, or from a pull request (⇧⌘N).
-- **Optional cloud backend**: choose Local or Cloud for a new task. With a configured Phantom service, cloud work and pending questions live on the server and do not stop when the desktop disconnects. Available agents/models and remote review actions follow server capabilities; local terminals and editor paths are never substituted for cloud execution. [Setup and safety contract](docs/CLOUD.md).
+- **Optional cloud backend**: choose Local or Cloud for a new task. With Suneiro Cloud, cloud work and pending questions live on the server and do not stop when the desktop disconnects. Available agents/models and remote review actions follow server capabilities; local terminals and editor paths are never substituted for cloud execution. [Setup and safety contract](docs/CLOUD.md).
 - **Agents over ACP**: Claude Code, Codex and OpenCode share one interface through the [Agent Client Protocol](https://agentclientprotocol.com). Available models, tools and controls depend on the connected agent and its version. Live steering follows negotiated capabilities; otherwise “Send now” interrupts the current turn. Image input also depends on the selected model.
 - **Chat**: attach screenshots (paste, pick or drop), `@`-mention files, `/` commands, queue or steer follow-ups, recall earlier prompts with ↑, find in chat (⌘F), and restore the workspace's files to how they were before any message (checkpoints, with undo).
 - **Related chats**: persistent parent, child and sibling conversations, collapsible trees, breadcrumbs and descendant activity. Related chats can use different workspaces in the same repository; shared-workspace chats share files. Nesting defaults to four levels and can be configured.
@@ -100,7 +100,7 @@ apps/desktop/src-tauri    Thin Tauri 2 bindings: commands + event channel
 crates/core               Everything else, UI-agnostic:
   acp.rs                  JSON-RPC/ACP client over agent stdio
   agent.rs                Local sessions: spawn, resume, prompt, permissions, config
-  backend.rs / cloud/     Task dispatch, Phantom HTTP, native auth, sequenced cache
+  backend.rs / cloud/     Task dispatch, cloud HTTP client, native auth, sequenced cache
   git.rs / forge.rs       git worktrees & diffs / GitHub via `gh`
   pty.rs                  Terminals (portable-pty)
   store.rs                SQLite (WAL), batched append-only transcript log

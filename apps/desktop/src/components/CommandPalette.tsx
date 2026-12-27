@@ -41,7 +41,7 @@ export function CommandPalette({ onClose, onShortcuts }: { onClose: () => void; 
       out.push({
         id: `ws:${w.id}`,
         label: title,
-        hint: `${repo} · ${w.branch}`,
+        hint: [repo, w.branch].filter(Boolean).join(" · "),
         icon: <GitBranch size={13} />,
         group: "Workspaces",
         run: () => actions.selectWorkspace(w.id),

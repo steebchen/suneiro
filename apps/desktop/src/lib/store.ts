@@ -10,7 +10,7 @@ import { isCloudWorkspace, cloudCatalogs, mergeCloudHistory, cloudFeatures, CLOU
 import { noRepositoryPolicy, repositoryPolicy, RepositoryPolicy } from "./repositoryConsent";
 import { acknowledgeRecoverySend, foldRecoveryMetadata, parseRecoveryMetadata, parseRecoveryPreview, recoveryBlocksSend, recoveryIdentityMatches, recoveryPausesQueue, recoveryResourcesMatch, RecoveryConfirmation, RecoveryIdentity, RecoveryMetadata } from "./cloudRecovery";
 import { IS_WEB, platform } from "./platform";
-import { cloudFullText, isAccountLimit, isCloudFull, isPlanLimitReached, isPlanRequired, planKnown, planLimitReason, usePlanStore } from "./plans";
+import { cloudFullText, customerText, isAccountLimit, isCloudFull, isPlanLimitReached, isPlanRequired, planKnown, planLimitReason, usePlanStore } from "./plans";
 import { type Retention, chatRetention } from "./retention";
 import { useRepoAccess } from "./taskLocation";
 import { ROOT_ID, type RootDraft } from "./root";
@@ -367,6 +367,9 @@ export function toast(text: string, kind: "error" | "info" = "error") {
   }, 5000);
 }
 
+/** An error for the user. */
+const problemText = (e: unknown) => (IS_WEB ? errorText(e) : customerText(String(e)));
+
 async function guard<T>(p: Promise<T>): Promise<T | undefined> {
   // The account the call was made for: a refusal that arrives after sign-out or an
   // account switch belongs to the previous account and must not block this one.
@@ -376,7 +379,7 @@ async function guard<T>(p: Promise<T>): Promise<T | undefined> {
   } catch (e) {
     // A Cloud refusal (no plan, not invited) also steers where the next task defaults to.
     usePlanStore.getState().noteError(e, epoch);
-    toast(IS_WEB ? errorText(e) : String(e));
+    toast(problemText(e));
     return undefined;
   }
 }
@@ -396,7 +399,7 @@ function reportUnsent(e: unknown) {
     if (isPlanRequired(text)) return void actions.explainPlanRefusal();
     if (isPlanLimitReached(text)) return toast(planLimitReason(text));
   }
-  toast(IS_WEB ? errorText(e) : String(e));
+  toast(problemText(e));
 }
 
 /** Web: what waits in a chat and never went out. A message that may have arrived isn't part of it. */
@@ -1922,7 +1925,7 @@ export const actions = {
     const out = get().views[sessionId]?.outgoing;
     if (out?.state !== "unsure" || out.action !== "edit") return;
     showOutgoing(sessionId, { ...out, state: "checking" });
-    const [images, problem] = await api.cloudGiveUp(sessionId, out.operation).then((left) => [left, null] as const, (e) => [null, String(e)] as const);
+    const [images, problem] = await api.cloudGiveUp(sessionId, out.operation).then((left) => [left, null] as const, (e) => [null, problemText(e)] as const);
     const now = erased === then ? get().views[sessionId]?.outgoing : undefined;
     // Its event was faster.
     if (now?.operation !== out.operation || now.state !== "checking") return;
@@ -1999,7 +2002,7 @@ export const actions = {
       await api.respondPermission(sessionId, requestId, optionId);
     } catch (e) {
       usePlanStore.getState().noteError(e, epoch);
-      const reason = IS_WEB ? errorText(e) : String(e);
+      const reason = problemText(e);
       const unconfirmed = isAnswerUnconfirmed(e);
       if (asked()) note({ problem: unconfirmed ? reason : `Sending your answer failed. ${reason}` });
       // Gone meanwhile: without a clear reply it is this answer that the cloud has.
@@ -2284,7 +2287,8 @@ async function turnRuns(sessionId: string, e: unknown): Promise<boolean> {
   if (IS_WEB) return (e as { code?: string } | null)?.code === "turn_active";
   const text = String(e);
   if (/\bturn_active\b/.test(text)) return true;
-  if (!/Phantom http_error \(HTTP 409\)/.test(text)) return false;
+  // Either way that the core has said it (`refused_with` in cloud/http.rs).
+  if (!/Phantom http_error \(HTTP 409\)|Suneiro Cloud refused this \(http_error, HTTP 409\)/.test(text)) return false;
   await api.connectSession(sessionId).catch(() => {});
   // Its events come on their own way.
   await new Promise((done) => setTimeout(done, 0));

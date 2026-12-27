@@ -5,7 +5,7 @@ const URL: &str = "https://github.com/org/repo";
 
 /// What the app gets for `time`, such as "in 3 minutes".
 fn refusal(time: &str) -> String {
-    format!("You've added repositories or changed connections too often. Try again {time} (Phantom account_changes_rate_limited, HTTP 429); the command was not accepted.")
+    format!("You've added repositories or changed connections too often. Try again {time} (Suneiro Cloud account_changes_rate_limited, HTTP 429); the command was not accepted.")
 }
 
 /// A signed-in owner whose account changes are refused with these `error.details`;

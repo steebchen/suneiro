@@ -3,6 +3,8 @@ use super::*;
 mod account_changes_tests;
 #[path = "endpoint_tests.rs"]
 mod endpoint_tests;
+#[path = "product_name_tests.rs"]
+mod product_name_tests;
 #[path = "send_tests.rs"]
 mod send_tests;
 include!("recovery_tests.rs");
@@ -1611,7 +1613,7 @@ async fn publish_transport_requires_explicit_scope_pins_and_repository_bound_pr_
     let fixture=server(move|r|{
         if r.path=="/v1/capabilities" {let mut caps=capabilities();caps["features"]=json!({"workspaceCommands":true,"gitPublish":available.load(Ordering::SeqCst)});caps["auth"]["capabilities"]=json!(["tasks:read","git:publish"]);caps["repositories"][0]["permissions"]=if permissions.load(Ordering::SeqCst){json!(["read","publish"])}else{json!(["read"])};return Reply::ok(caps);}
         if r.path=="/v1/tasks?limit=100" {return Reply::ok(json!({"tasks":[]}));}
-        if r.method=="POST" && r.path.ends_with("/workspace") {assert_eq!(r.body["operation"],"pr");assert_eq!(r.body["expectedRevision"],"a".repeat(40));assert_eq!(r.body["confirm"],true);assert_eq!(r.body["branch"],format!("phantom/task-{remote}"));return Reply::ok(json!({"task":fixture_task(&remote,"idle",0),"commandId":cmd}));}
+        if r.method=="POST" && r.path.ends_with("/workspace") {assert_eq!(r.body["operation"],"pr");assert_eq!(r.body["expectedRevision"],"a".repeat(40));assert_eq!(r.body["confirm"],true);assert!(r.body.get("branch").is_none());return Reply::ok(json!({"task":fixture_task(&remote,"idle",0),"commandId":cmd}));}
         if r.path.ends_with(&format!("/commands/{cmd}")) {return Reply::ok(json!({"command":{"id":cmd,"taskId":remote,"kind":"workspace","status":"completed","result":{"result":{"operation":"pr","revision":"a".repeat(40),"branch":format!("phantom/task-{remote}"),"url":"https://github.com/org/repo/pull/7","number":7}}}}));}Reply::error(404)
     }).await;
     let (_dir, store, cloud, _, _) = setup(&fixture.endpoint);
@@ -3476,35 +3478,35 @@ async fn admission_refusals_are_definite_and_free_the_chat() -> Result<()> {
         (
             429,
             "project_budget_exhausted",
-            "Suneiro Cloud is full right now; try again later (Phantom project_budget_exhausted, HTTP 429)",
+            "Suneiro Cloud is full right now; try again later (Suneiro Cloud project_budget_exhausted, HTTP 429)",
         ),
         (
             429,
             "daily_limit",
-            "You've used all your cloud turns of the last 24 hours. Each turn comes back 24 hours after you used it. No plan has more turns (Phantom daily_limit, HTTP 429)",
+            "You've used all your cloud turns of the last 24 hours. Each turn comes back 24 hours after you used it. No plan has more turns (Suneiro Cloud daily_limit, HTTP 429)",
         ),
         (
             429,
             "concurrency_limit",
-            "You already run as many cloud tasks as you can at once. Wait for one to finish, or stop one (Phantom concurrency_limit, HTTP 429)",
+            "You already run as many cloud tasks as you can at once. Wait for one to finish, or stop one (Suneiro Cloud concurrency_limit, HTTP 429)",
         ),
         (
             429,
             "concurrency_limit",
-            "You hold the most cloud tasks you can (5), running and finished together. A finished task counts until its time is over, up to about two and a half hours after you created it. Continue in one of them, or try again later (Phantom concurrency_limit, HTTP 429)",
+            "You hold the most cloud tasks you can (5), running and finished together. A finished task counts until its time is over, up to about two and a half hours after you created it. Continue in one of them, or try again later (Suneiro Cloud concurrency_limit, HTTP 429)",
         ),
         (409, "admission_paused", "paused"),
         (403, "cloud_invite_required", "not open for this account yet"),
         (
             403,
             "email_verification_required",
-            "Verify your email address (check your inbox for the Ploy link), then sign in again (Phantom email_verification_required, HTTP 403)",
+            "Verify your email address (check your inbox for the link), then sign in again (Suneiro Cloud email_verification_required, HTTP 403)",
         ),
-        (402, "plan_required", "(Phantom plan_required, HTTP 402)"),
+        (402, "plan_required", "(Suneiro Cloud plan_required, HTTP 402)"),
         (
             402,
             "plan_limit_reached",
-            "A limit of your Suneiro Cloud plan is reached (Phantom plan_limit_reached, HTTP 402)",
+            "A limit of your Suneiro Cloud plan is reached (Suneiro Cloud plan_limit_reached, HTTP 402)",
         ),
         (
             429,
@@ -3618,7 +3620,7 @@ async fn first_message_refused_by_the_repository_check_limit_leaves_the_chat_usa
     assert!(!cloud.is_running(&session.id));
     assert_eq!(
         error,
-        "Too many repository checks. Try again in a minute. (Phantom repository_refs_rate_limited, HTTP 429); the command was not accepted."
+        "Too many repository checks. Try again in a minute. (Suneiro Cloud repository_refs_rate_limited, HTTP 429); the command was not accepted."
     );
 
     cloud.prompt(&session.id, "second".into(), vec![]).await?;

@@ -41,7 +41,7 @@ setTransport({
       case "cloud_config":
         return { endpoint: cloud.account.endpoint };
       case "cloud_capabilities": {
-        if (!cloud.account.connected) throw new Error("Connect to Phantom first.");
+        if (!cloud.account.connected) throw new Error("Connect to Suneiro Cloud first.");
         // The answer (or refusal) for the account signed in when the read was sent.
         const refuse = cloud.capabilitiesRefuse;
         const answer = { schemaVersion: 1, agents: [], features: {}, repositoryAccess: {}, ...cloud.onboarding, ...(cloud.plan ? { plan: cloud.plan } : {}) };

@@ -308,7 +308,7 @@ impl Auth {
     pub async fn connect_key(&self, token: &str) -> Result<()> {
         let _guard = self.gate.lock().await;
         if token.trim().is_empty() || token.contains(['\r', '\n']) {
-            bail!("A tenant-scoped Phantom key is required");
+            bail!("A tenant-scoped Suneiro Cloud key is required");
         }
         let config = self.config();
         validate_url(&config.endpoint)?;
@@ -322,7 +322,7 @@ impl Auth {
             .context("Cloud key verification failed")?;
         if !response.status().is_success() {
             bail!(
-                "Phantom rejected this tenant key (HTTP {})",
+                "Suneiro Cloud rejected this key (HTTP {})",
                 response.status().as_u16()
             );
         }

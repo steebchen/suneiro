@@ -128,7 +128,9 @@ test("push/PR requests never choose a destination branch and PRs send typed titl
     { message: "x".repeat(201), base: "main" },
     { message: "Title", base: "--force" },
     { message: "Title", base: "a/../main" },
+    // A task's own branch, by its old and by its new name.
     { message: "Title", base: "phantom/task-self" },
+    { message: "Title", base: "suneiro/task-self" },
   ])
     assert.throws(() => reviewedCloudRequest(review, "pr", input, true));
 });

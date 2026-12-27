@@ -537,7 +537,7 @@ export class WebAuth {
 
   /** Development/testing: a tenant-scoped Phantom key, kept in memory for this tab only. */
   connectKey(token: string, subject: string) {
-    if (!token.trim() || /[\r\n]/.test(token)) throw new Error("A tenant-scoped Phantom key is required");
+    if (!token.trim() || /[\r\n]/.test(token)) throw new Error("A tenant-scoped Suneiro Cloud key is required");
     this.key = { token: token.trim(), subject };
     this.unanswered = null;
     this.changed();

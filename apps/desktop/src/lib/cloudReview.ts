@@ -29,7 +29,8 @@ const branchSafe = (value: string) =>
   !value.endsWith("/") &&
   !value.endsWith(".") &&
   !value.endsWith(".lock") &&
-  !value.startsWith("phantom/task-");
+  // No cloud task's own branch, by its old or its new name.
+  !/^(?:phantom|suneiro)\/task-/.test(value);
 const count = (value: unknown) =>
   typeof value === "number" && Number.isSafeInteger(value) && value >= 0
     ? value
@@ -173,7 +174,7 @@ export function reviewedCloudRequest(
     request.message = message;
   }
   // Push/PR never choose the destination branch: the cloud task publishes only its
-  // own generated branch, which the core fills in and the server enforces.
+  // own generated branch, which the server fills in and enforces.
   if (operation === "pr") {
     const title = input.message?.trim();
     if (!title || title.length > 200 || /[\u0000-\u001f\u007f]/.test(title))
