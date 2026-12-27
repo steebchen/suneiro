@@ -313,8 +313,10 @@ export function fakePhantom(options: { legacy?: boolean; /** Reads without the r
   };
   /** An editor said nothing for two minutes. */
   const holdRanOut = (taskId: string) => {
-    for (const item of queueOf(tasks.get(taskId)!)) item.edit = undefined;
-    advance(tasks.get(taskId)!);
+    const task = tasks.get(taskId)!;
+    for (const item of queueOf(task)) item.edit = undefined;
+    queueChanged(task);
+    advance(task);
   };
   /** A `stop` message or a waiting one goes next: behind those that do already, and without stopping the turn of the first. */
   const goesNow = (task: Task, item: FakeQueued) => {
@@ -335,7 +337,10 @@ export function fakePhantom(options: { legacy?: boolean; /** Reads without the r
     const others = editing(item) && item.edit!.id !== body?.editId;
     if (method === "POST" && sub === "editing") {
       if (body.done === true) {
-        if (!others) item.edit = undefined;
+        if (item.edit && !others) {
+          item.edit = undefined;
+          queueChanged(task);
+        }
         advance(task);
         return { editingUntil: null };
       }

@@ -157,15 +157,15 @@ test("Send on such a message while another turn runs: it waits for that one's en
     assert.deepEqual(messages(p), ["Something else", "One"]);
   }));
 
-test("after a failed turn the waiting messages are not sent either", () =>
+test("after a failed turn the waiting messages are not sent either: that ends a cloud task", () =>
   run(async (p, id) => {
     await enter("One");
     await act(async () => p.finish(id, "", "failed"));
-    await until("not sent", () => list()[0][1] === "Not sent.");
+    await until("not sent", () => list()[0][1] === "Not sent: the task has ended.");
     await settle(30);
     assert.deepEqual(messages(p), []);
-    await click(inRow(0, "Send"));
-    await until("sent", () => messages(p).length === 1);
+    assert.ok(!inRow(0, "Send"));
+    assert.ok(inRow(0, "Start a new task with it"));
   }));
 
 for (const save of [true, false])

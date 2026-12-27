@@ -38,6 +38,10 @@
  * Models: FAKE_MODELS=1 offers one named model, as production, 2 two of one agent, 3 also another agent's. `POST /__models?gone=<id>`
  * withdraws one (`back=<id>` offers it again). Without FAKE_MODELS they are two agents with one model each and without names, as from an older service.
  *
+ * Messages while a turn runs: FAKE_RUNS=1 lets every turn run until `POST /__turn?do=finish` (or `fail`), and FAKE_QUEUE=1 does that and keeps
+ * the waiting messages in the cloud (`features.messageQueue`). `do=stopSlowly` makes a stop take until `do=stopped`, `do=noPlace` leaves the next message without a place
+ * (`limit=dailyTurns`: refused for the day) until `do=place`, `do=holdRanOut` ends every editor's hold, and `do=ask` asks a question. All are about the newest task, or `task=<id>`.
+ *
  * What a turn used: `POST /__usage?usd=0.42&tokens=12000` reports it in the newest task (or `task=<id>`); without `usd` only the
  * tokens, and `context=28500` fills the context window, too. FAKE_PAYER=api_key makes new tasks run on the user's own key
  * (default: `ploy_ai`, the included model); any other word is a payer the app doesn't know, `none` leaves it out.
@@ -70,6 +74,7 @@ const named = (family, ...models) => ({ family, available: true, images: true, m
 const LUNA = ["gpt-6-luna", "GPT-6 Luna"];
 const ASTRA = ["gpt-6-astra", "GPT-6 Astra"];
 const agents = { 1: [named("codex", LUNA)], 2: [named("codex", LUNA, ASTRA)], 3: [named("codex", LUNA, ASTRA), named("claude", ["claude-haiku-5", "Claude Haiku 5"])] }[process.env.FAKE_MODELS];
+const runs = !!(process.env.FAKE_RUNS || process.env.FAKE_QUEUE);
 const phantom = fakePhantom({
   ...(agents ? { agents } : {}),
   endpoint,
@@ -77,7 +82,9 @@ const phantom = fakePhantom({
   legacy: !!process.env.FAKE_LEGACY,
   privateAvailable: process.env.FAKE_PRIVATE !== "off",
   ...(process.env.FAKE_RETENTION ? { retentionDays: process.env.FAKE_RETENTION === "forever" ? null : Number(process.env.FAKE_RETENTION) } : {}),
-  launch: (body) => /^fail:([a-z-]+)/.exec(body.prompt)?.[1],
+  launch: (body) => /^fail:([a-z-]+)/.exec(body.prompt)?.[1] ?? (runs ? "keeps-running" : undefined),
+  ...(runs ? { repliesRun: true } : {}),
+  ...(process.env.FAKE_QUEUE ? { features: { messageQueue: true }, limits: { maxQueuedMessages: 5 } } : {}),
   plan: process.env.FAKE_PLAN === "off" ? undefined : plan(process.env.FAKE_PLAN ?? "active"),
   billing: !!process.env.FAKE_BILLING,
   ...(process.env.FAKE_PAYER ? { credentialSource: process.env.FAKE_PAYER === "none" ? undefined : process.env.FAKE_PAYER } : {}),
@@ -216,6 +223,21 @@ createServer(async (req, res) => {
       if (query.context) phantom.emit(id, "acp", { update: { sessionUpdate: "usage_update", used: Number(query.context), size: 1_000_000 } });
       phantom.emit(id, "usage", { inputTokens: Number(query.tokens ?? 12_000), outputTokens: 0, ...(query.usd ? { cost: { amount: Number(query.usd), currency: "USD" } } : {}) });
     } else phantom.emit(id, "status", { status: query.status ?? "running", ...(query.step ? { step: query.step } : {}) });
+    return res.writeHead(204, cors).end();
+  }
+  if (req.method === "POST" && control.pathname === "/__turn") {
+    const q = Object.fromEntries(control.searchParams);
+    const id = q.task ?? [...phantom.tasks.keys()].at(-1);
+    ({
+      finish: () => phantom.finish(id, q.text),
+      fail: () => phantom.finish(id, "", "failed"),
+      stopSlowly: () => (phantom.stops.slow = true),
+      stopped: () => phantom.stopped(id),
+      noPlace: () => (phantom.places.refuse = { code: "plan_limit_reached", limit: q.limit ?? "maxConcurrentTasks" }),
+      place: () => phantom.placeFree(id),
+      holdRanOut: () => phantom.holdRanOut(id),
+      ask: () => phantom.ask(id, crypto.randomUUID(), "question"),
+    })[q.do]?.();
     return res.writeHead(204, cors).end();
   }
   if (agents && req.method === "POST" && control.pathname === "/__models") {

@@ -30,7 +30,7 @@ export function queuePage(app) {
     /** What the list says besides its rows. */
     said: () => text($("[data-queue]")) ?? "",
     editor: () => $("[data-queue-editor]"),
-    note: () => text($("[data-queue-note]")),
+    note: () => text($("[data-queue-note]")) || null,
     /** The user of another window, or of another device. */
     elsewhere: async (p, id, method, path, body, key = crypto.randomUUID()) => {
       const answer = await p.fetch(`${p.endpoint}/v1/tasks/${id}/${path}`, { method, headers: { ...auth, ...(key ? { "Idempotency-Key": key } : {}) }, body: JSON.stringify(body ?? {}) });

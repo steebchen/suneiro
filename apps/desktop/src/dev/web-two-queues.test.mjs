@@ -14,7 +14,7 @@ const waitFor = async (what, done) => {
   }
   assert.fail(`timed out: ${what}`);
 };
-const list = (b) => b.run((app) => app.settle().then(() => app.page.list()));
+const list = (b) => b.run(async (app) => (await app.settle(), app.page.list()));
 const shows = (b, expected) => waitFor(`the list ${JSON.stringify(expected)}`, async () => JSON.stringify(await list(b)) === JSON.stringify(expected)).catch(async (e) => assert.deepEqual(await list(b), expected, e.message));
 const enter = (b, words, meta = false) => b.run((app, [words, metaKey]) => app.page.enter(words, { metaKey }), [words, meta]);
 const click = (b, words, name) => b.run((app, [words, name]) => app.click(words ? app.page.inRow(words, name) : app.button(name)), [words, name]);
@@ -23,10 +23,10 @@ const edit = async (b, words, text) => {
   await b.run((app) => app.until("the editor", app.page.editor));
   if (text) await b.run((app, text) => app.page.set(app.page.editor(), text), text);
 };
-const said = (b) => b.run((app) => app.settle().then(() => app.page.said()));
-const chat = (b) => b.run((app) => app.settle().then(() => app.messages()));
+const said = (b) => b.run(async (app) => (await app.settle(), app.page.said()));
+const chat = (b) => b.run(async (app) => (await app.settle(), app.messages()));
 const box = (b) => b.run((app) => app.page.composer().value);
-const note = (b) => b.run((app) => app.settle().then(() => app.page.note()));
+const note = (b) => b.run(async (app) => (await app.settle(), app.page.note()));
 
 /** Both windows show the same task, whose turns run until `p.finish(id)`. */
 const run = async (body) => {
@@ -82,12 +82,13 @@ for (const end of ["cancels", "saves", "lets it go out"])
       if (end === "cancels") {
         await click(two, null, "Cancel");
         await again();
-        await waitFor("Save is on", () => one.run((app) => app.settle().then(() => !app.button("Save").disabled)));
+        await waitFor("Save is on", () => one.run(async (app) => (await app.settle(), !app.button("Save").disabled)));
         await click(one, null, "Save");
         await shows(two, [["Mine", "Waiting · 1 of 1"]]);
       } else if (end === "saves") {
         await click(two, null, "Save");
-        await shows(two, [["Theirs", "Waiting · 1 of 1"]]);
+        // The first window's editor is still open, and holds the message again as soon as it can.
+        await shows(two, [["Theirs", "Being edited in another window."]]);
         await again();
         await waitFor("told", async () => (await said(one)).includes("This message was changed in another window. Save again to use your text."));
         assert.equal(await one.run((app) => app.page.editor().value), "Mine");

@@ -1,3 +1,6 @@
+import { MessageQueue, nowOffered, SendWays, sendNow } from "./MessageQueue";
+import { canStop, refusesMore } from "../lib/web/queueActions";
+import { isStopping } from "../lib/web/messageQueue";
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import clsx from "clsx";
@@ -500,16 +503,11 @@ function RestoreButton({ sessionId, commit }: { sessionId: string; commit: strin
   );
 }
 
-/** A queued follow-up: dismiss it, or edit it (which holds the queue until saved). */
-function QueuedMessage({ sessionId, index, item }: { sessionId: string; index: number; item: Queued }) {
+/** A follow-up that waits for Root: dismiss it, or edit it (which holds the queue until saved). Every other chat has `MessageQueue`. */
+function RootQueued({ sessionId, index, item }: { sessionId: string; index: number; item: Queued }) {
   const { text, images } = item;
   const running = useStore((s) => s.views[sessionId]?.state === "running");
   const canSteer = useStore((s) => s.views[sessionId]?.capabilities?.steering);
-  const recoveryHeld = useStore((state) => state.views[sessionId]?.cloudRecoveryHold ?? false);
-  const recoveryBlocked = useStore((state) => recoveryBlocksSend(state.views[sessionId] ?? {}));
-  const cloud = useStore((s) => isCloudWorkspace(s.workspaces.find((w) => s.sessions[w.id]?.some((session) => session.id === sessionId))));
-  // One without a clear answer may still be sent again: it could have arrived while there was a plan.
-  const planNeeded = usePlanStore((s) => IS_WEB && s.required) && cloud && !item.returned;
   const [editing, setEditing] = useState(false);
   const [value, setValue] = useState(text);
   const ref = useRef<HTMLTextAreaElement>(null);
@@ -583,18 +581,13 @@ function QueuedMessage({ sessionId, index, item }: { sessionId: string; index: n
         )}
         {text}
       </span>
-      {(running || recoveryHeld || item.returned) && (
+      {(running || item.returned) && (
         <button
-          disabled={recoveryBlocked || planNeeded || cloud && running && canSteer !== true}
-          onClick={() => { if (recoveryHeld && !running) void actions.sendHeldCloudQueued(sessionId, index); else if (item.returned && !running) void actions.sendCloudQueued(sessionId, index); else void actions.steerQueued(sessionId, index); }}
+          onClick={() => void (item.returned && !running ? actions.sendCloudQueued(sessionId, index) : actions.steerQueued(sessionId, index))}
           className="flex shrink-0 items-center gap-1 rounded px-1 py-0.5 text-[11px] text-faint hover:bg-hover hover:text-fg"
           title={
-            recoveryHeld && !running
-              ? "Explicitly send this held follow-up after verified resource recovery. No automatic queue replay."
-              : item.returned && !running
+            item.returned && !running
               ? "Suneiro Cloud didn't confirm this message. Sending it again is safe: it is never sent twice."
-              : cloud && canSteer !== true
-              ? "Live steering is unavailable for this cloud task; this message waits for the turn to finish"
               : canSteer === true
               ? "Send now: the agent picks it up immediately, without stopping"
               : canSteer === false
@@ -602,7 +595,7 @@ function QueuedMessage({ sessionId, index, item }: { sessionId: string; index: n
                 : "Send now: may stop the current turn if live steering is unavailable"
           }
         >
-          <CornerDownLeft size={11} /> {recoveryHeld ? "Send explicitly" : item.returned && !running ? "Send again" : "Send now"}
+          <CornerDownLeft size={11} /> {item.returned && !running ? "Send again" : "Send now"}
         </button>
       )}
       <button onClick={start} className="shrink-0 rounded p-0.5 text-faint hover:bg-hover hover:text-fg" title="Edit">
@@ -757,13 +750,18 @@ function Composer({ sessionId, workspaceId }: { sessionId: string; workspaceId: 
   }, [draft]);
 
   const queued = useStore((s) => s.views[sessionId]?.queued) ?? EMPTY_QUEUE;
-  const queueHeld = useStore((s) => s.views[sessionId]?.queueHeld ?? false);
+  const images = useStore((s) => s.attachments[sessionId]) ?? EMPTY_IMAGES;
+  // The chat is at work: a turn runs, or a message goes next. Both can be stopped.
+  const busy = useStore((s) => (root ? running : canStop(s.views[sessionId])));
+  // Where a message can go out in place of the running turn, or into it. Everywhere else it waits.
+  const ways = useStore((s) => nowOffered(s, sessionId));
+  const stopping = useStore((s) => !!s.views[sessionId]?.cloudQueue && isStopping(s.views[sessionId].cloudQueue!));
+  const steers = useStore((s) => s.views[sessionId]?.capabilities?.steering === true) && !(cloud && images.length);
   const commands = useStore((s) => s.views[sessionId]?.commands) ?? EMPTY_COMMANDS;
   // @file mentions anywhere, /commands at the start of the message.
   const [suggest, setSuggest] = useState<{ start: number; kind: "file" | "command"; items: Suggestion[] } | null>(null);
   const [suggestIndex, setSuggestIndex] = useState(0);
 
-  const images = useStore((s) => s.attachments[sessionId]) ?? EMPTY_IMAGES;
   const imageInput = useStore((s) => s.views[sessionId]?.capabilities?.images);
   const recoveryBlocked = useStore((state) => recoveryBlocksSend(state.views[sessionId] ?? {}));
   // Web: without a plan neither a task starts nor a message goes to one that ran. It stays here instead of being sent and refused.
@@ -782,18 +780,25 @@ function Composer({ sessionId, workspaceId }: { sessionId: string; workspaceId: 
   // The user sent while a choice of the model was being stored (`held`): once it is ("stored"), the message goes out.
   const waiting = useStore((s) => heldInComposer(s, sessionId));
   const canSend = !modelGone && !cloudGone && !ended && !planNeeded && !(closed && !started) && !recoveryBlocked && (!cloud || imageInput === true || images.length === 0) && !over.length && (!!draft.trim() || images.length > 0);
-  const send = () => {
+  /** `soon`: now, where that is offered, and otherwise after this turn like any other. */
+  const send = (soon = false) => {
     const text = draft.trim();
     // Sent already: a second click can come before the empty text box is drawn.
     const now = useStore.getState();
     if (!canSend || !(now.drafts[sessionId]?.trim() || now.attachments[sessionId]?.length)) return;
     if (actions.holdForModel(sessionId)) return;
+    const right = soon && ways;
+    // Another message is stopping the turn: until that is answered, this one stays here.
+    if (right && isStoppingNow(sessionId)) return;
+    if (!(right && steers) && refusesMore(sessionId)) return;
     if (IS_WEB) offerNotifications();
     actions.takeDraft(sessionId);
     actions.setAttachments(sessionId, []);
     // While the agent works, follow-ups wait and go out when the turn ends.
-    if (running) actions.queue(sessionId, text, images);
+    if (right) sendNow(sessionId, text, images);
+    else if (running) actions.queue(sessionId, text, images);
     else void actions.send(sessionId, text, images);
+    ref.current?.focus();
   };
   useEffect(() => {
     if (waiting !== "stored") return;
@@ -950,14 +955,14 @@ function Composer({ sessionId, workspaceId }: { sessionId: string; workspaceId: 
         </div>
       )}
       {!root && !cloud && <ChromeBar sessionId={sessionId} />}
-      {queued.length > 0 && (
+      {root && queued.length > 0 && (
         <div className="space-y-1 border-b border-border px-3 pt-2 pb-2">
-          {cloud && queueHeld && <div className="flex items-center gap-2 text-xs text-muted"><span>Cloud follow-ups paused. Check status before sending again.</span><button type="button" onClick={() => void actions.reconnectCloud(sessionId)} className="rounded border border-border px-2 py-1 hover:bg-hover">Reconnect</button></div>}
           {queued.map((q, i) => (
-            <QueuedMessage key={`${i}:${q.text}`} sessionId={sessionId} index={i} item={q} />
+            <RootQueued key={`${i}:${q.text}`} sessionId={sessionId} index={i} item={q} />
           ))}
         </div>
       )}
+      {!root && <MessageQueue sessionId={sessionId} cloud={cloud} planNeeded={planNeeded} />}
       {cloud && imageInput !== true && images.length > 0 && <p className="px-3 pt-2 text-xs text-warn">{CLOUD_IMAGE_REASON} Remove attached images to send.</p>}
       {noRoom && <p role="alert" data-image-problem className="px-3 pt-2 text-xs text-warn">{noRoom}</p>}
       {images.length > 0 && (
@@ -1005,13 +1010,13 @@ function Composer({ sessionId, workspaceId }: { sessionId: string; workspaceId: 
             if (!root) void actions.togglePlan(sessionId);
           } else if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
             e.preventDefault();
-            send();
-          } else if (e.key === "Escape" && running) {
+            send(!root && (e.metaKey || e.ctrlKey));
+          } else if (e.key === "Escape" && busy) {
             void actions.cancel(sessionId);
           }
         }}
         rows={1}
-        placeholder={ended ? `This task has ended.${planNeeded ? "" : " Start a new task to go on."}` : running ? "Queue a follow-up… (Esc to stop)" : root ? "Ask about your chats, or say what to start" : `Ask the agent to do something · @ to mention a file${commands.length ? " · / for commands" : ""}`}
+        placeholder={ended ? `This task has ended.${planNeeded ? "" : " Start a new task to go on."}` : running ? (root ? "Queue a follow-up… (Esc to stop)" : "Add a message for after this turn…") : root ? "Ask about your chats, or say what to start" : `Ask the agent to do something · @ to mention a file${commands.length ? " · / for commands" : ""}`}
         className="selectable block max-h-72 w-full resize-none bg-transparent px-3.5 pt-3 pb-1 text-[13.5px] leading-relaxed outline-none placeholder:text-faint"
       />
       <div className="flex flex-wrap items-center gap-1 px-2 pb-2 whitespace-nowrap">
@@ -1048,17 +1053,20 @@ function Composer({ sessionId, workspaceId }: { sessionId: string; workspaceId: 
         {!cloud && <ChatAccount sessionId={sessionId} agentId={agentId} />}
         <SessionCost sessionId={sessionId} />
         {usage && usage.size > 0 && <ContextUsage used={usage.used} size={usage.size} />}
-        {running ? (
-          <button onClick={() => actions.cancel(sessionId)} title="Stop (Esc)" className="rounded-md bg-fg p-1.5 text-bg">
+        {busy && !root && (!!draft.trim() || images.length > 0) && (
+          <SendWays disabled={!canSend || !!waiting} waiting={!!waiting} now={ways ? (stopping ? "stopping" : steers ? "steer" : "stop") : null} onSend={send} />
+        )}
+        {busy ? (
+          <button onClick={() => actions.cancel(sessionId)} aria-label="Stop" title="Stop (Esc)" className="flex items-center justify-center rounded-md bg-fg p-1.5 text-bg max-md:size-10">
             <Square size={12} fill="currentColor" />
           </button>
         ) : (
           <button
-            onClick={send}
+            onClick={() => send()}
             disabled={!canSend || !!waiting}
             aria-busy={!!waiting}
             title={modelGone ? "Choose another model to go on" : cloudGone && !ended ? cloudGone : ended ? `This task has ended${planNeeded ? "" : ". Start a new task to go on"}` : planNeeded ? (started ? "New messages need an active Cloud plan" : "Starting a Cloud task needs an active plan") : closed && !started ? TASKS_CLOSED : "Send (Enter)"}
-            className="rounded-md bg-accent p-1.5 text-accent-fg disabled:opacity-40"
+            className="flex items-center justify-center rounded-md bg-accent p-1.5 text-accent-fg disabled:opacity-40 max-md:size-10"
           >
             {waiting ? <Loader2 size={14} className="animate-spin" /> : <ArrowUp size={14} />}
           </button>
@@ -1068,6 +1076,12 @@ function Composer({ sessionId, workspaceId }: { sessionId: string; workspaceId: 
     </>
   );
 }
+
+/** As of this moment: a second key press can come before the first one is drawn. */
+const isStoppingNow = (sessionId: string) => {
+  const queue = useStore.getState().views[sessionId]?.cloudQueue;
+  return !!queue && isStopping(queue);
+};
 
 const EMPTY_CONFIG: ConfigOption[] = [];
 const EMPTY_QUEUE: Queued[] = [];

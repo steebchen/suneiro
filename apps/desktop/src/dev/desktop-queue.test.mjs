@@ -31,6 +31,7 @@ const COMMANDS = {
   cloud_account: () => ({ configured: true, endpoint: "https://cloud.test", connected: true, subject: "user_1", notice: null }),
   // The Mac app has no part in the cloud's own queue, whatever the cloud offers.
   cloud_capabilities: () => ({ schemaVersion: 1, agents: [], features: { events: true, messageQueue: true } }),
+  supervision_inbox: () => [],
   connect_session: () => core.connect(),
   send_prompt: (args) => core.send(args),
   steer: (args) => core.steer(args),
@@ -236,6 +237,23 @@ for (const save of [true, false])
       await until("sent", () => sent().length === 1);
       assert.deepEqual(sent(), [save ? "One, changed" : "One"]);
     }));
+
+test("the message above is deleted, or the turn is stopped, while one is edited: the new text stays", () =>
+  run(LOCAL, async () => {
+    await act(async () => composer().focus());
+    for (const words of ["One", "Two"]) {
+      await type(words);
+      await press("Enter");
+    }
+    await click(button("Edit this message", rows()[1]));
+    await set($("[data-queue-editor]"), "Two, changed");
+    await click(button("Delete this message", rows()[0]));
+    assert.equal($("[data-queue-editor]")?.value, "Two, changed");
+    await events(...end("cancelled"));
+    assert.equal($("[data-queue-editor]")?.value, "Two, changed");
+    await click(button("Save"));
+    assert.deepEqual([list(), sent()], [[["Two, changed", "Not sent: the task was stopped."]], []]);
+  }));
 
 test("the Mac app's cloud chat: every way of Enter waits, and nothing is stopped", () =>
   run(CLOUD, async () => {

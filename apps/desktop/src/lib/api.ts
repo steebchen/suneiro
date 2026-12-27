@@ -4,6 +4,7 @@ import type { TaskFailure, Unsaved } from "./taskFailure";
 import type { Phase } from "./cloudStatus";
 import type { Asked } from "./transcript";
 import type { RootDraft, RootNoteRow } from "./root";
+import type { QueueChange, QueueItem } from "./web/messageQueue";
 
 /** Every command goes through the current transport (Tauri on desktop, Phantom on web). */
 const invoke = <T,>(command: string, args?: Record<string, unknown>) => transport().invoke<T>(command, args);
@@ -240,7 +241,10 @@ export type CoreEvent = (| { type: "cloudRecoveryState"; sessionId: string; stat
   | { type: "workspaceAdded"; workspace: Workspace }
   | { type: "delegationChanged"; sessionId: string; task: DelegatedTask }
   | { type: "sessionUpdate"; sessionId: string; update: AcpUpdate }
-  | { type: "userMessage"; sessionId: string; text: string; ts: number; images?: string[] }
+  /** `queuedId`: web, the entry of the cloud's list (`cloudQueue`) that became this message. */
+  | { type: "userMessage"; sessionId: string; text: string; ts: number; images?: string[]; queuedId?: string }
+  /** Web: the messages that wait in Suneiro Cloud, and how many it takes; `items` null where it keeps none itself. */
+  | { type: "cloudQueue"; sessionId: string; items: QueueItem[] | null; limit: number | null }
   | { type: "checkpoint"; sessionId: string; commit: string }
   | { type: "checkpointRestored"; sessionId: string; commit: string; undo: string | null; ts: number }
   /** `failure`: why a cloud task stopped (web only; the desktop core sends plain text). `unanswered`: web, what the agent had asked and got no answer to. */
@@ -511,9 +515,15 @@ export const api = {
   deleteSession: (sessionId: string) => invoke<void>("delete_session", { sessionId }),
   sessionEvents: (sessionId: string) => invoke<CoreEvent[]>("session_events", { sessionId }),
   /** `operation`: cloud chats, the message's Idempotency-Key, the same each time it is sent. */
-  sendPrompt: (sessionId: string, text: string, images: string[] = [], operation?: string) => invoke<void>("send_prompt", { sessionId, text, images, ...(operation ? { operation } : {}) }).catch(unsent),
+  sendPrompt: (sessionId: string, text: string, images: string[] = [], operation?: string) => invoke<{ queued: boolean } | undefined | void>("send_prompt", { sessionId, text, images, ...(operation ? { operation } : {}) }).catch(unsent),
   steer: (sessionId: string, text: string, images: string[] = []) =>
     invoke<"injected" | "interrupted" | "sent">("steer", { sessionId, text, images }).catch(unsent),
+  /** Web, a cloud with `features.messageQueue` (lib/web/queueActions.ts). `again`: it was sent before, without a clear answer. */
+  queueMessage: (sessionId: string, text: string, images: string[], whenBusy: "queue" | "stop", operation: string, again: boolean) => invoke<{ queued: boolean }>("queue_message", { sessionId, text, images, whenBusy, operation, again }),
+  queueChange: (sessionId: string, itemId: string, change: QueueChange, operation: string, again: boolean) => invoke<{ sent: boolean }>("queue_change", { sessionId, itemId, change, operation, again }),
+  queueEditing: (sessionId: string, itemId: string, editId: string, hold: { expectedVersion: number } | { done: true }) => invoke<void>("queue_editing", { sessionId, itemId, editId, ...hold }),
+  queueLookup: (sessionId: string, operation: string) => invoke<boolean>("queue_lookup", { sessionId, operation }),
+  queueRefresh: (sessionId: string) => invoke<void>("queue_refresh", { sessionId }),
   saveAttachment: (mimeType: string, data: string) => invoke<string>("save_attachment", { mimeType, data }),
   importAttachment: (path: string) => invoke<string>("import_attachment", { path }),
   attachmentDataUrl: (path: string) => invoke<string>("attachment_data_url", { path }),

@@ -411,9 +411,11 @@ test("a failed turn holds the messages behind it; a question and a permission co
       await until("answered", () => !/Answer the question/.test(said()));
     }
     await finish(p, id, "", "failed");
-    await until("held", () => list()[0]?.[1] === "Not sent.");
-    await click(inRow("One", "Send"));
-    await until("sent", () => app.messages().includes("user: One"));
+    // A failed turn ends a cloud task.
+    await until("held", () => list()[0]?.[1] === "Not sent: the task has ended.");
+    assert.ok(!inRow("One", "Send"));
+    assert.ok(inRow("One", "Start a new task with it"));
+    assert.ok(!app.messages().includes("user: One"));
   }));
 
 for (const [name, method] of [[DELETE, "DELETE"], [NOW, "POST"]])
@@ -438,9 +440,9 @@ for (const lost of ["answer", "request"])
     run(async (p, id) => {
       Object.assign(p.network, { lose: lost, noLookup: true });
       await enter("One");
-      await until("unclear", () => /^Not confirmed\./.test(list()[0]?.[1] ?? ""));
+      await until("unclear", () => list().some(([, state]) => /^Not confirmed\./.test(state)));
       p.network.noLookup = false;
-      await click(inRow(0, "Try again"));
+      await click(button("Try again"));
       await until("waiting", () => list().length === 1 && list()[0][1] === "Waiting · 1 of 1");
       if (lost === "request") assert.equal(new Set(keys(posts(p))).size, 1);
       await act(async () => void (await p.network.arrive?.()));
@@ -514,7 +516,7 @@ test("a reload: what waits is the cloud's; an unconfirmed message comes back and
     assert.ok(rows()[0].querySelector("[data-queued-images]"));
     Object.assign(p.network, { lose: "answer", noLookup: true });
     await enter("Only here");
-    await until("unclear", () => /^Not confirmed\./.test(list()[1]?.[1] ?? ""));
+    await until("unclear", () => list().some(([, state]) => /^Not confirmed\./.test(state)));
     await act(async () => void win.dispatchEvent(new win.Event("pagehide")));
     assert.match(app.stored(), /Only here/);
     assert.doesNotMatch(app.stored(), /With a picture/);
@@ -735,6 +737,53 @@ for (const lost of ["answer", "request"])
     }));
 
 // ---- The account ----
+
+test("the user leaves the chat while Save has no answer: the hold ends, and the text is there when they are back", () =>
+  run(async (p, id) => {
+    await enter("One");
+    await until("waiting", () => list()[0]?.[1] === "Waiting · 1 of 1");
+    await edit("One");
+    await set(editor(), "One, changed");
+    const wait = hold();
+    Object.assign(p.network, { on: /^PATCH/, hold: wait.hold, lose: "request", noLookup: true });
+    await click(button("Save"));
+    const chat = s().selectedWorkspace;
+    await act(async () => actions.openHome());
+    await wait.go();
+    await until("ended", () => holds(p).at(-1).body.done === true);
+    p.network.noLookup = false;
+    await act(async () => actions.selectWorkspace(chat));
+    await until("back", editor);
+    assert.equal(editor().value, "One, changed");
+    await click(button("Try again"));
+    await until("saved", () => !editor() && queued(p, id)[0] === "One, changed");
+    assert.equal(new Set(keys(saves(p))).size, 1);
+  }));
+
+test("taken, but the list can't be read: the message stays in it as Sending… until it can", () =>
+  run(async (p, id) => {
+    const t = app.transport();
+    const read = t.syncOnce;
+    t.syncOnce = async () => Promise.reject(new TypeError("Failed to fetch"));
+    await enter("One");
+    await until("taken", () => queued(p, id).length === 1);
+    await settle(20);
+    assert.deepEqual(list(), [["One", "Sending…"]]);
+    t.syncOnce = read;
+    await elsewhere(p, id, "POST", "messages", { prompt: "Two", whenBusy: "queue" });
+    await until("both", () => list().length === 2);
+    assert.deepEqual(list(), [["One", "Waiting · 1 of 2"], ["Two", "Waiting · 2 of 2"]]);
+  }));
+
+test("without a connection no editor opens, and the row says so", () =>
+  run(async (p) => {
+    await enter("One");
+    await until("waiting", () => list()[0]?.[1] === "Waiting · 1 of 1");
+    await act(async () => app.useStore.setState({ views: { ...s().views, [sessionId()]: { ...view(), cloudConnection: { ...view().cloudConnection, connected: false } } } }));
+    await click(inRow("One", "Edit this message"));
+    assert.match(text(rows()[0]), /This message can't be edited right now\. Try again\./);
+    assert.deepEqual([editor(), holds(p)], [null, []]);
+  }));
 
 test("signing out, and another account: nothing of the old one stays, and nothing goes out as the new one", () =>
   run(async (p, id) => {
