@@ -2,8 +2,11 @@ import { create } from "zustand";
 import type { Note, Opened, Step } from "./cloudPublish";
 import type { CloudReview } from "./cloudReview";
 
-/** One step on its way. `commandId`: only watched here, because another page or device asked for it, or this one before a reload. */
-export type Run = { step: Step; update: boolean; since: number; commandId?: string };
+/**
+ * One step on its way. `commandId`: only watched here, because another page or device asked for it, or this one before a reload.
+ * `unfinished`: for longer than `UNFINISHED_MS`. It is still watched and nothing else is sent, but the chat doesn't wait for it any more.
+ */
+export type Run = { step: Step; update: boolean; since: number; commandId?: string; unfinished?: true };
 export type PublishChat = {
   /** The form is open. Its texts stay until the pull request is open, only here and never in storage. */
   open: boolean;
@@ -31,12 +34,18 @@ export function setPublish(sessionId: string, change: Partial<PublishChat>) {
   const { chats } = usePublishStore.getState();
   usePublishStore.setState({ chats: { ...chats, [sessionId]: { ...(chats[sessionId] ?? newPublish), ...change } } });
 }
-/** While it is made, this chat sends nothing. */
-export const publishing = (sessionId: string) => !!publishChat(sessionId).run;
+/** While it is made, this chat sends nothing; null as well once a step has taken too long. */
+export const waitsFor = ({ run }: Pick<PublishChat, "run">) => (run && !run.unfinished ? run : null);
+export const publishing = (sessionId: string) => !!waitsFor(publishChat(sessionId));
+const forgotten = new Map<string, number>();
+/** Another number once the chat was forgotten: what still ran for it then says nothing to the one that is here now. */
+export const lifeOf = (sessionId: string) => forgotten.get(sessionId) ?? 0;
 /** Signed out, another account, or the chat is gone. */
 export function forgetPublish(sessionIds?: Iterable<string>) {
-  if (!sessionIds) return usePublishStore.setState({ chats: {} });
   const chats = { ...usePublishStore.getState().chats };
-  for (const id of sessionIds) delete chats[id];
+  for (const id of sessionIds ?? Object.keys(chats)) {
+    if (chats[id]) forgotten.set(id, lifeOf(id) + 1);
+    delete chats[id];
+  }
   usePublishStore.setState({ chats });
 }

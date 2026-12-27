@@ -32,7 +32,7 @@ export function createPublishMock({ on, fails, emit, review, chatOf }: { on: boo
         if (!on || request.expectedRevision !== state.revision || request.expectedContentHash !== state.contentHash) return { outcome: "refused", code: "workspace_changed" };
         const commandId = crypto.randomUUID();
         const sessionId = chatOf(workspaceId);
-        commands.set(commandId, { status: "completed", workspaceId, ...(operation === "pr" ? { base: request.base, title: request.title, body: request.body } : {}) });
+        commands.set(commandId, { status: "completed", workspaceId, createdAt: new Date().toISOString(), expectedRevision: request.expectedRevision, expectedContentHash: request.expectedContentHash, ...(operation === "pr" ? { base: request.base, title: request.title, body: request.body } : {}) });
         tell(workspaceId, { type: "workspaceCommand", sessionId, commandId, operation, phase: "queued" });
         await new Promise((go) => setTimeout(go, 1_200));
         if (failing === operation) {

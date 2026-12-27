@@ -5,9 +5,14 @@ import { webApp } from "./webApp.mjs";
 
 // The Mac app's build of the same button. The core's half, with the ledger that outlives a restart, is in crates/core/src/cloud/publish_tests.rs.
 const app = await webApp({ mac: true });
-const { until, click, text, doc } = app;
+const { until, click, text, doc, $ } = app;
 const p = pullRequestPage(app);
-test.after(() => app.stop());
+// The page forgets its chats a frame later: until then a step that never ends keeps this file alive.
+test.after(async () => {
+  await app.close();
+  await app.settle(50);
+  await app.stop();
+});
 
 const ROW = "Pull request #7 opened · Open on GitHub";
 
@@ -56,6 +61,12 @@ test("Mac: a pull request that the cloud never finishes: the chat can be written
   await until("it says so", said);
   await p.again();
   await until("at once after a restart", said);
+  const composer = $("[data-composer]");
+  await p.setValue(composer, "And add docs");
+  await p.press("Enter", {}, composer);
+  const messages = () => phantom.requests.filter((r) => r.method === "POST" && r.path.endsWith("/messages")).length;
+  await until("the message goes to the cloud", () => messages() === 1);
+  await until("which doesn't take it yet: it is back in the text box", () => composer.value === "And add docs");
   phantom.finishStep([...phantom.commands.values()].at(-1).id);
   await until("its row", () => p.rows().length === 1);
   assert.deepEqual(p.pulls(), ["Greet → develop"]);

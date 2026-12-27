@@ -632,7 +632,8 @@ export type PublishOutcome =
   | { outcome: "refused" | "failed" | "missing" | "interrupted" | "lost"; code?: string };
 /** `events`: the task's `workspaceCommand` and `turnEnd` events. `waiting`: a request for a pull request can still arrive, into this branch. `step`: the last one this device asked for, if nothing came after it. */
 export type PublishCheck = { events: CoreEvent[]; waiting?: { base: string }; step?: "commit" | "push" };
-export type PublishCommand = { status: "running" | "completed" | "interrupted" | "lost"; base?: string; title?: string; body?: string; code?: string };
+/** `createdAt`: when the cloud took it. `expected…`: the files it was sent for. */
+export type PublishCommand = { status: "running" | "completed" | "interrupted" | "lost"; createdAt?: string; base?: string; title?: string; body?: string; expectedRevision?: string; expectedContentHash?: string; code?: string };
 export type CloudRepositoryPermission = "read" | "publish";
 
 

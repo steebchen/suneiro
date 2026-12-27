@@ -860,7 +860,7 @@ export function fakePhantom(options: { /** Offers pull requests (A1, A4 to A6 of
         if (payload.branch !== publishing.branch(task.id)) return error(403, "branch_scope_mismatch", "internal publish detail");
         if (body.operation === "pr" && !(body.title?.trim() && body.title.length <= 256 && body.base && body.base !== payload.branch && (body.body ?? "").length <= 65_536 && !(body.body ?? "").includes("\0"))) return error(400, "invalid_publish", "internal publish detail");
       }
-      const command: Record<string, any> = { id: uuid(), taskId: task.id, kind: "workspace", status: "dispatched", payload, createdAt: new Date().toISOString() };
+      const command: Record<string, any> = { id: uuid(), taskId: task.id, kind: "workspace", status: "dispatched", payload, createdAt: new Date(Date.now()).toISOString() };
       commands.set(command.id, command);
       operations.set(key, { task, commandId: command.id });
       push(task, "workspace_queued", { commandId: command.id, operation: body.operation });

@@ -8,7 +8,12 @@ import { webApp } from "./webApp.mjs";
 const app = await webApp();
 const { act, until, text, $, click, doc, settle } = app;
 const p = pullRequestPage(app);
-test.after(() => app.stop());
+// Also when a test failed in between: the page forgets its chats a frame later, and until then a step that never ends keeps this file alive.
+test.after(async () => {
+  await app.close();
+  await settle(50);
+  await app.stop();
+});
 
 const MINUTES = 60_000;
 const UNFINISHED = /Suneiro Cloud hasn't finished this step after 5 minutes\. It may still do so, so nothing is sent a second time\. You can write in the chat again\./;
@@ -131,7 +136,9 @@ test("the branch of an update that never ends, and a chat that is left meanwhile
   await p.pass(5.5 * MINUTES);
   await settle(1_100);
   await act(async () => app.actions.selectWorkspace(first));
-  await until("it says so", () => UNFINISHED.test(text(p.section() ?? doc.body)));
+  await until("the chat says so", () => CAN_WRITE.test(text(doc.body)));
+  await p.panel();
+  await until("the panel says so", () => UNFINISHED.test(text(p.section())));
   p.phantom.finishStep(last().id);
   await until("it is up to date", () => !p.step() && !p.button("Update pull request"));
   assert.equal(p.pulls().length, 1);
