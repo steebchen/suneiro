@@ -94,6 +94,17 @@ export function pullRequestPage(app) {
       }
       await p.ended();
     },
+    /** Another device asks for one more of these commands, for the files as they are now. Not in `asked`. */
+    async elsewhere(operation, more = {}) {
+      const { phantom, taskId, task } = p;
+      const answer = await phantom.fetch(`${phantom.endpoint}/v1/tasks/${taskId}/workspace`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${fake.FAKE_KEY}`, "Idempotency-Key": crypto.randomUUID() },
+        body: JSON.stringify({ operation, expectedRevision: task.head ?? task.source.revision, expectedContentHash: task.tree.contentHash, confirm: true, ...more }),
+      });
+      assert.equal(answer.status, 202);
+      phantom.requests.splice(phantom.requests.findLastIndex((r) => r.method === "POST" && r.path.endsWith("/workspace")), 1);
+    },
     /** What the cloud was asked to do, in order. */
     asked: () => commands(p.phantom).map((r) => r.body.operation),
     bodies: () => commands(p.phantom).map((r) => r.body),

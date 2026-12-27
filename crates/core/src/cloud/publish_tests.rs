@@ -275,7 +275,7 @@ impl Remote {
             event[name] = value.clone();
         }
         self.event("workspace_result", event);
-        self.commands.push(json!({"id":id,"taskId":self.task,"kind":"workspace","status":"completed","payload":payload,"result":outcome}));
+        self.commands.push(json!({"id":id,"taskId":self.task,"kind":"workspace","status":"completed","createdAt":"2026-12-27T00:00:00.000Z","payload":payload,"result":outcome}));
         id
     }
     fn task(&self) -> Value {
@@ -494,10 +494,13 @@ async fn after_a_restart_the_target_of_the_first_request_is_the_only_one() -> Re
         json!({"code":"workspace_failed"})
     );
     let id = events[0]["commandId"].as_str().unwrap();
+    let sent = step("pr");
+    assert!(sent["expectedRevision"].is_string() && sent["expectedContentHash"].is_string());
     for wait in [false, true] {
         assert_eq!(
             p.cloud.publish_command(&p.workspace, id, wait).await?,
-            json!({"status":"completed","base":"main","title":"Greet","body":"Why","code":"workspace_failed"})
+            json!({"status":"completed","createdAt":"2026-12-27T00:00:00.000Z","base":"main","title":"Greet","body":"Why","expectedRevision":sent["expectedRevision"],"expectedContentHash":sent["expectedContentHash"],"code":"workspace_failed"}),
+            "with when it began, and the files it was sent for"
         );
     }
     p.cloud.detach();

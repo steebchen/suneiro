@@ -767,6 +767,8 @@ export function fakePhantom(options: { /** Offers pull requests (A1, A4 to A6 of
       const key = headers["idempotency-key"];
       if (whenBusy && (turnRuns(task) || queueOf(task).some((i) => i.state === "waiting"))) return queueMessage(task, key, asked, whenBusy, body.prompt, attached);
       if (turnRuns(task)) return error(409, "turn_active", "Task already has an active turn");
+      // `pendingControl`: for as long as the command hasn't ended, however long that is.
+      if ([...commands.values()].some((c) => c.taskId === task.id && c.status === "dispatched")) return error(409, "workspace_busy", "Await pending workspace/config command");
       const commandId = begin(task, body.prompt, attached);
       operations.set(key, { task, commandId });
       return accepted(key, asked, task, commandId);
@@ -858,7 +860,7 @@ export function fakePhantom(options: { /** Offers pull requests (A1, A4 to A6 of
         if (payload.branch !== publishing.branch(task.id)) return error(403, "branch_scope_mismatch", "internal publish detail");
         if (body.operation === "pr" && !(body.title?.trim() && body.title.length <= 256 && body.base && body.base !== payload.branch && (body.body ?? "").length <= 65_536 && !(body.body ?? "").includes("\0"))) return error(400, "invalid_publish", "internal publish detail");
       }
-      const command: Record<string, any> = { id: uuid(), taskId: task.id, kind: "workspace", status: "dispatched", payload };
+      const command: Record<string, any> = { id: uuid(), taskId: task.id, kind: "workspace", status: "dispatched", payload, createdAt: new Date().toISOString() };
       commands.set(command.id, command);
       operations.set(key, { task, commandId: command.id });
       push(task, "workspace_queued", { commandId: command.id, operation: body.operation });
