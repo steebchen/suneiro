@@ -7,7 +7,7 @@ import { webApp } from "./webApp.mjs";
 // Compare elements with ===: printing one in a failed assertion takes minutes.
 const app = await webApp({ width: 390, height: 844 });
 const { s, act, actions, api, fake, settle, until, text, $, button, doc, win } = app;
-const { fakeRoot, ROOT_MODELS, CLAUDE_MODELS } = await app.load("/src/dev/fakeRoot.ts");
+const { fakeRoot, ROOT_MODELS, CLAUDE_MODELS, CONNECT_CLAUDE } = await app.load("/src/dev/fakeRoot.ts");
 test.after(() => app.stop());
 // Without a size the virtual transcript has no rows.
 for (const [name, large, small] of [["offsetHeight", 5000, 40], ["offsetWidth", 390, 390]])
@@ -246,7 +246,7 @@ for (const [name, kind, secret, help, payer] of [
       assert.equal(r.asked("DELETE").length, 1);
       assert.ok(!$("[data-claude]"));
       assert.ok(!field(), "nothing is chosen for the user");
-      await until("the models", () => s().rootModels.models.find((m) => m.id === LARGE.id)?.connect);
+      await until("the models", () => s().rootModels.models.at(-1).connect);
       nowhere(r);
     }));
 
@@ -529,14 +529,14 @@ const choices = () => [...$("[role=menu][aria-label=\"Choose Root's model\"]").q
 /** What the message box says about the model. */
 const box = () => text($("main [data-root-model]")?.parentElement);
 
-test("before a connection: Claude's models lead to the page, and nothing is chosen", () =>
+test("before a connection: Claude leads to the page, and nothing is chosen", () =>
   run({}, async (r) => {
     await openRoot();
     assert.equal(box(), `${FLASH.name} · included in Suneiro Cloud`);
     assert.equal(picker().getAttribute("aria-label"), `Model: ${FLASH.name} · included in Suneiro Cloud`);
     await click(picker());
-    assert.deepEqual(choices().map(text), [...ROOT_MODELS.map((m) => `${m.name} · included in Suneiro Cloud`), ...CLAUDE_MODELS.map((m) => `${m.name} · connect Claude`)]);
-    await click(choices().find((c) => text(c).startsWith(LARGE.name)));
+    assert.deepEqual(choices().map(text), [...ROOT_MODELS.map((m) => `${m.name} · included in Suneiro Cloud`), `${CONNECT_CLAUDE.name} · connect Claude`]);
+    await click(choices().at(-1));
     await until("the page", () => s().page === "settings" && page());
     await until("the keyboard is there", () => doc.activeElement === page().querySelector("h3"));
     assert.equal(r.log.filter((x) => x.method === "PATCH").length, 0);
@@ -636,6 +636,69 @@ for (const state of ["ended", "not_accepted", "disconnected"])
       await until("the line", () => lines().length === 1 && s().rootModels);
       assert.deepEqual(lines(), [NEEDS]);
     }));
+
+/** The app from the start, with what the service has by now. */
+const reload = async (r) => {
+  await app.close();
+  await app.open(r.p.endpoint, r.fetch);
+  await openRoot();
+  await until("the lines", () => lines().length && s().rootModels);
+};
+/** Another model, from the notice. */
+const goOnWith = async (model) => {
+  await click(button(`${model.name} · included in Suneiro Cloud`, $("[data-model-gone]")), model.name);
+  await until("chosen", () => !$("[data-model-gone]") && box() === `${model.name} · included in Suneiro Cloud`);
+};
+const CHANGED = `Model changed to ${FLASH.name}.`;
+
+for (const state of ["ended", "not_accepted", "disconnected"])
+  test(`Claude is ${state}, and the user goes on with another model: the line still says that the model needed the connection`, () =>
+    run({ before: (r) => (connected()(r), (r.cloud.model = LARGE.id)) }, async (r) => {
+      await openRoot();
+      if (state === "disconnected") r.cloud.claude = null;
+      else r.cloud.claude.state = state;
+      await sayWithout(r);
+      assert.deepEqual(lines(), [NEEDS]);
+      await goOnWith(FLASH);
+      await until("the change", () => lines().length === 2);
+      assert.deepEqual(lines(), [NEEDS, CHANGED]);
+      await reload(r);
+      assert.deepEqual(lines(), [NEEDS, CHANGED]);
+      // Off the list, nothing of Claude is in Root's models at all.
+      r.cloud.claudeAllowed = false;
+      await reload(r);
+      assert.deepEqual(lines(), [NEEDS, CHANGED]);
+      await act(async () => void win.dispatchEvent(new win.KeyboardEvent("keydown", { key: "f", metaKey: true, bubbles: true })));
+      await type($("[placeholder='Find in chat']"), "needs your claude");
+      assert.match(text($("[placeholder='Find in chat']").parentElement), /1\/1/);
+    }));
+
+test("a Claude model that was no longer offered, and is back: the line doesn't turn into one about the connection", () =>
+  run({ before: (r) => (connected()(r), (r.cloud.model = LARGE.id)) }, async (r) => {
+    await openRoot();
+    r.cloud.claudeModels = false;
+    await sayWithout(r);
+    assert.equal(r.events.find((e) => e.type === "model_unavailable").payload.model.payer, "claude_plan", "the payer alone doesn't say why");
+    assert.deepEqual(lines(), [NOT_OFFERED]);
+    r.cloud.claudeModels = true;
+    await reload(r);
+    assert.deepEqual(lines(), [NOT_OFFERED]);
+  }));
+
+test("a service that doesn't say who paid: the line goes by the list, as before", () =>
+  run({ before: (r) => ((r.cloud.claudeReasons = false), connected()(r), (r.cloud.model = LARGE.id)) }, async (r) => {
+    await openRoot();
+    r.cloud.claude.state = "ended";
+    await sayWithout(r);
+    assert.deepEqual(r.events.find((e) => e.type === "model_unavailable").payload, { model: LARGE });
+    assert.deepEqual(lines(), [NEEDS]);
+    connected()(r);
+    await reload(r);
+    assert.deepEqual(lines(), [NEEDS]);
+    r.cloud.claudeModels = false;
+    await reload(r);
+    assert.deepEqual(lines(), [NOT_OFFERED]);
+  }));
 
 test("a Claude model that is really no longer offered: the line and the notice say that", () =>
   run({ before: (r) => (connected()(r), (r.cloud.model = LARGE.id)) }, async (r) => {

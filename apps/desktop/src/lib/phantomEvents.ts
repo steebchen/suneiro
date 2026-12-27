@@ -227,10 +227,15 @@ export function normalizeEvent(session: string, event: RemoteEvent, ts: number, 
       value = { type: "usage", sessionId: session, usage };
       break;
     }
-    case "model_changed":
+    case "model_changed": {
+      value = str(p.to?.id) ? { type: "rootModel", sessionId: session, change: "changed", model: { id: p.to.id, name: modelName(p.to) } } : { type: "cloudIgnored", sessionId: session };
+      break;
+    }
     case "model_unavailable": {
-      const model = event.type === "model_changed" ? p.to : p.model;
-      value = str(model?.id) ? { type: "rootModel", sessionId: session, change: event.type === "model_changed" ? "changed" : "gone", model: { id: model.id, name: modelName(model) } } : { type: "cloudIgnored", sessionId: session };
+      const { model } = p;
+      // The user's own Claude also has a payer when the model isn't offered any more: only the reason says that it was the connection.
+      const own = model?.payer === "claude_plan" || model?.payer === "anthropic_key";
+      value = str(model?.id) ? { type: "rootModel", sessionId: session, change: "gone", model: { id: model.id, name: modelName(model) }, ...(own ? { needsClaude: !!str(p.reason) } : {}) } : { type: "cloudIgnored", sessionId: session };
       break;
     }
     case "note": {
