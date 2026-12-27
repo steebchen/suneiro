@@ -12,25 +12,28 @@ import {
 } from "../lib/cloudReview";
 import { ARCHIVED_HINT, NO_REPOSITORY_HINT, type ReadOnly } from "../lib/cloud";
 import { filesInDiff } from "../lib/cloudReview";
+import { WORKSPACE_GONE } from "../lib/cloudPublish";
+import { errorCode } from "../lib/cloudError";
+import { publishChat, setPublish, usePublishStore } from "../lib/publishStore";
+import { CloudPullRequest, usePublishOffer } from "./CloudPullRequest";
 import { IS_WEB } from "../lib/platform";
 import { actions, toast, useStore } from "../lib/store";
 import { NOTHING_SAVED } from "../lib/taskFailure";
 
-/** Phantom's answers when a task has no workspace to read any more. */
-const WORKSPACE_GONE = new Set(["workspace_unavailable", "resume_unavailable", "execution_allocation_expired", "execution_allocation_ending", "repository_unavailable"]);
 /** A turn's end is told before everything of it is done; then the changes are read again a little later. */
-const isBusy = (e: any) => e?.code === "workspace_busy" || String(e).includes("(Phantom workspace_busy, ");
+const isBusy = (e: unknown) => errorCode(e) === "workspace_busy";
+/** The files are more than the cloud sends, or than this app takes. */
+const isTooLarge = (e: unknown) => errorCode(e) === "workspace_result_too_large" || /exceeded the (?:inline )?result budget/.test(String(e));
 const BUSY_RETRIES = 5;
 export const timing = { busyMs: 2_000 };
 const readsSaved = () => IS_WEB && useStore.getState().cloudFeatures.savedChanges === true;
 
-const labels: Record<CloudWorkspaceOperation, string> = {
+type Operation = Exclude<CloudWorkspaceOperation, "push" | "pr">;
+const labels: Record<Operation, string> = {
   checkpoint: "Take checkpoint",
   restore_checkpoint: "Restore checkpoint",
   revert_file: "Discard file changes",
   commit: "Commit changes",
-  push: "Push branch",
-  pr: "Create PR",
 };
 
 export function CloudChangesPanel({
@@ -47,7 +50,6 @@ export function CloudChangesPanel({
   const checkpoints = useStore((s) => s.cloudFeatures.checkpoints === true);
   const restore = useStore((s) => s.cloudFeatures.checkpointRestore === true);
   const canPush = useStore((s) => s.cloudFeatures.gitPublish === true);
-  const publish = useStore((s) => s.cloudScopes.includes("git:publish")) && canPush;
   const [review, setReview] = useState<CloudReview | null>(null);
   /** Web: the task's sandbox is gone. What the cloud saved of its changes, or null when it saved nothing. */
   const [saved, setSaved] = useState<SavedChanges | null | undefined>();
@@ -56,7 +58,13 @@ export function CloudChangesPanel({
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [blocked, setBlocked] = useState(false);
-  const [operation, setOperation] = useState<CloudWorkspaceOperation | null>(
+  const [large, setLarge] = useState(false);
+  const offer = usePublishOffer(sessionId);
+  /** A pull request is being made, bound to the files as they are: nothing else touches them meanwhile. */
+  const publishes = usePublishStore((s) => !!(sessionId && s.chats[sessionId]?.run));
+  /** The files as its steps read or left them. */
+  const reviewed = usePublishStore((s) => (sessionId ? (s.chats[sessionId]?.review ?? null) : null));
+  const [operation, setOperation] = useState<Operation | null>(
     null,
   );
   const [commentLine, setCommentLine] = useState<number | null>(null);
@@ -85,6 +93,7 @@ export function CloudChangesPanel({
       const upTo = progressNow.current;
       setBusy(true);
       setError(null);
+      setLarge(false);
       setUnclear(false);
       try {
         if (reconnect && sessionId) await actions.reconnectCloud(sessionId);
@@ -116,6 +125,12 @@ export function CloudChangesPanel({
         const snapshot = parseCloudReview(live);
         if (current !== epoch.current || (byItself && inUseNow.current)) return;
         setSaved(undefined);
+        if (sessionId) {
+          const { open, run } = publishChat(sessionId);
+          // Somebody writes about what is shown, and that is something else now.
+          if (open && !run && shown.current && shown.current.diff !== snapshot.diff) setPublish(sessionId, { note: { kind: "changed", at: Date.now() } });
+          setPublish(sessionId, { review: null });
+        }
         setReview(snapshot);
         setBlocked(false);
         setCommentLine(null);
@@ -134,6 +149,7 @@ export function CloudChangesPanel({
           }
           setRead(upTo);
           setRetries(0);
+          setLarge(isTooLarge(e));
           setError(String(e));
           setBlocked(true);
         }
@@ -143,21 +159,41 @@ export function CloudChangesPanel({
     },
     [workspaceId, sessionId, readOnly],
   );
+  const shown = useRef(review);
+  shown.current = review;
   useEffect(() => {
-    void refresh();
+    // A step is under way: its files come from there, or are read when it has ended.
+    if (!(sessionId && publishChat(sessionId).run)) void refresh();
     return () => {
       epoch.current++;
     };
-  }, [refresh]);
+  }, [refresh, sessionId]);
+  useEffect(() => {
+    if (!reviewed) return;
+    epoch.current++;
+    setBusy(false);
+    setSaved(undefined);
+    setError(null);
+    setBlocked(false);
+    setReview(reviewed);
+    setRead(progressNow.current);
+    hash.current = reviewed.contentHash;
+    actions.setDiffStats(workspaceId, reviewed.files);
+  }, [reviewed, workspaceId]);
+  const published = useRef(publishes);
+  useEffect(() => {
+    if (published.current && !publishes && !shown.current) void refresh();
+    published.current = publishes;
+  }, [publishes, refresh]);
   // Read again when a turn or the task ends, but not under the user's hands.
   useEffect(() => {
-    if (read === progress || busy || working || inUse || unclear || readOnly) return;
+    if (read === progress || busy || working || inUse || unclear || readOnly || publishes) return;
     // Nothing is left to read there; what is shown stays.
     if (ended && !readsSaved()) return;
     if (!retries) return void refresh(false, true);
     const timer = setTimeout(() => void refresh(false, true, retries), timing.busyMs);
     return () => clearTimeout(timer);
-  }, [read, progress, busy, working, inUse, unclear, readOnly, ended, retries, refresh]);
+  }, [read, progress, busy, working, inUse, unclear, readOnly, ended, retries, refresh, publishes]);
   useEffect(() => {
     if (ended) setOperation(null);
   }, [ended]);
@@ -186,7 +222,6 @@ export function CloudChangesPanel({
       path?: string;
       message?: string;
       checkpoint?: string;
-      base?: string;
     },
     confirmed: boolean,
   ) => {
@@ -196,8 +231,8 @@ export function CloudChangesPanel({
     setError(null);
     setOperation(null);
     try {
-      const result = (await api.cloudWorkspaceOperation(workspaceId, request)) as { url?: unknown } | null;
-      toast(request.operation === "pr" && typeof result?.url === "string" ? `Pull request opened: ${result.url}` : "Cloud action completed", "info");
+      await api.cloudWorkspaceOperation(workspaceId, request);
+      toast("Cloud action completed", "info");
       await refresh();
     } catch (e) {
       setError(String(e));
@@ -207,13 +242,12 @@ export function CloudChangesPanel({
       setBusy(false);
     }
   };
-  const operations: CloudWorkspaceOperation[] = canWrite && saved === undefined && !readOnly && !ended
+  const operations: Operation[] = canWrite && saved === undefined && !readOnly && !ended
     ? [
         "commit",
         "revert_file",
         ...(checkpoints ? ["checkpoint" as const] : []),
         ...(checkpoints && restore ? ["restore_checkpoint" as const] : []),
-        ...(publish ? ["push" as const, "pr" as const] : []),
       ]
     : [];
   return (
@@ -231,7 +265,7 @@ export function CloudChangesPanel({
         <span className="flex-1" />
         <button
           aria-label="Refresh cloud review"
-          disabled={busy || !!operation}
+          disabled={busy || !!operation || publishes}
           onClick={() => void refresh(blocked)}
           className="rounded p-1 text-muted hover:bg-hover disabled:opacity-50"
         >
@@ -242,12 +276,13 @@ export function CloudChangesPanel({
           )}
         </button>
       </div>
+      {sessionId && offer && !readOnly && <CloudPullRequest sessionId={sessionId} offer={offer} review={review} large={large} />}
       {operations.length > 0 && (
         <div className="flex flex-wrap gap-1 border-b border-border px-2 py-1">
           {operations.map((item) => (
             <button
               key={item}
-              disabled={!review || busy || blocked}
+              disabled={!review || busy || blocked || publishes}
               onClick={() => setOperation(item)}
               className="rounded px-2 py-1 text-xs text-muted hover:bg-hover hover:text-fg disabled:opacity-40"
             >
@@ -256,7 +291,7 @@ export function CloudChangesPanel({
           ))}
         </div>
       )}
-      {error && (
+      {error && !(large && offer?.kind === "button") && (
         <div
           role="alert"
           className="selectable border-b border-border px-3 py-2 text-xs text-danger"
@@ -284,7 +319,7 @@ export function CloudChangesPanel({
           {expired ? "The changes of this task are no longer stored." : `${why}. ${NOTHING_SAVED}.${canPush ? " Pushed branches are on GitHub." : ""}`}
         </p>
       )}
-      {!review && saved === undefined && (
+      {!review && saved === undefined && !(large && offer?.kind === "button") && (
         <p className="p-4 text-xs text-muted">
           {busy
             ? "Loading a revision-bound review…"
@@ -410,7 +445,7 @@ function CloudOperationDialog({
   onClose,
   onApply,
 }: {
-  operation: CloudWorkspaceOperation;
+  operation: Operation;
   workspaceId: string;
   review: CloudReview;
   onClose: () => void;
@@ -419,16 +454,11 @@ function CloudOperationDialog({
         path?: string;
         message?: string;
         checkpoint?: string;
-        base?: string;
     },
     confirmed: boolean,
   ) => Promise<void>;
   }) {
   const [message, setMessage] = useState("");
-  const defaultBase = useStore(
-    (s) => s.workspaces.find((w) => w.id === workspaceId)?.baseBranch ?? "",
-  );
-  const [base, setBase] = useState(defaultBase);
   const [path, setPath] = useState("");
   const [checkpoint, setCheckpoint] = useState("");
   const [manifests, setManifests] = useState<CloudCheckpoint[]>([]);
@@ -458,8 +488,7 @@ function CloudOperationDialog({
   }, [onClose]);
   const valid =
     confirmed &&
-    (!(["commit", "pr"] as string[]).includes(operation) || !!message.trim()) &&
-    (operation !== "pr" || !!base.trim()) &&
+    (operation !== "commit" || !!message.trim()) &&
     (operation !== "revert_file" || !!path) &&
     (operation !== "restore_checkpoint" || !!checkpoint);
   return (
@@ -476,7 +505,7 @@ function CloudOperationDialog({
         onSubmit={(e) => {
           e.preventDefault();
           if (!valid) return;
-          void onApply({ path, message, checkpoint, base }, confirmed).catch((e) =>
+          void onApply({ path, message, checkpoint }, confirmed).catch((e) =>
             setError(String(e)),
           );
         }}
@@ -487,33 +516,14 @@ function CloudOperationDialog({
           <code>{review.revision.slice(0, 12)}</code>. If its contents changed,
           the server must reject this action.
         </p>
-        {(["commit", "pr"] as string[]).includes(operation) && (
+        {operation === "commit" && (
           <label className="block text-xs text-muted">
-            {operation === "pr" ? "Pull request title" : "Commit message"}
+            Commit message
             <input
               autoFocus
               value={message}
               onChange={(e) => setMessage(e.target.value)}
-              maxLength={operation === "pr" ? 200 : 10000}
-              className="selectable mt-1 w-full rounded border border-border bg-bg p-2 text-fg"
-            />
-          </label>
-        )}
-        {(operation === "push" || operation === "pr") && (
-          <p className="text-xs text-muted">
-            Pushes only this cloud task's own branch, never the default or a
-            chosen branch. Uses a single-use, repository-scoped credential that
-            the agent never sees.
-            {operation === "pr" && " Push the branch before creating the PR."}
-          </p>
-        )}
-        {operation === "pr" && (
-          <label className="block text-xs text-muted">
-            Base branch
-            <input
-              value={base}
-              onChange={(e) => setBase(e.target.value)}
-              maxLength={250}
+              maxLength={10000}
               className="selectable mt-1 w-full rounded border border-border bg-bg p-2 text-fg"
             />
           </label>

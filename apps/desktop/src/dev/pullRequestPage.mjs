@@ -40,7 +40,7 @@ export function pullRequestPage(app) {
     },
     async panel() {
       if (!$('[aria-label="Hide changes and terminal"]')) await click($('[aria-label="Show changes and terminal"]'));
-      await until("the changes", () => /changed files?|saved no diff|saved diff/.test(text(doc.body)) || $('[role="alert"]'));
+      await until("the changes", () => /changed files?|saved no diff|saved diff/.test(text(doc.body)) || p.reason() || $('[role="alert"]'));
       await settle(20);
     },
     closePanel: () => click($('[aria-label="Hide changes and terminal"]')),
@@ -76,7 +76,7 @@ export function pullRequestPage(app) {
       await click(p.submit());
     },
     /** Until the run ended: there is a link, or a message. */
-    ended: () => until("the end of the run", () => !p.step() && (p.note() || p.button(`Open pull request #${p.phantom.publishing.pulls.at(-1)?.number}`))),
+    ended: () => until("the end of the run", () => !p.step() && (p.note() || p.button(`Open pull request #${p.phantom.publishing.pulls.at(-1)?.number}`) || /^This task has ended/.test(text(p.section())))),
     async create(texts = {}) {
       await p.open();
       await p.fill(texts);
@@ -85,9 +85,10 @@ export function pullRequestPage(app) {
     },
     /** Try again: after a reload it is the form that comes back, and only its button sends. */
     async retry() {
+      const sent = commands(p.phantom).length;
       await click(p.noteButton("Try again"));
       await settle(20);
-      if (!p.step() && p.submit()) {
+      if (!p.step() && p.submit() && commands(p.phantom).length === sent) {
         await until("the target was read", () => p.field("Into branch").value || p.note());
         if (p.submit() && !p.submit().disabled) await click(p.submit());
       }

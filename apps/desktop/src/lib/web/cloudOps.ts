@@ -4,6 +4,7 @@
  * repository credential: push/PR are server commands on the task's own branch.
  */
 import type { ChangedFile } from "../api";
+import { MAX_BODY, taskBranch } from "../cloudPublish";
 import { MAX_TICKET_WINDOW_MS } from "../repositoryConsent";
 
 export const WORKSPACE_OPERATIONS = ["checkpoint", "restore_checkpoint", "revert_file", "commit", "file_diff", "list", "read", "review", "source_snapshot", "push", "pr"] as const;
@@ -81,8 +82,6 @@ export function checkConsentUrl(value: unknown, id: string, origin: string, expi
   if (typeof expires !== "number" || !Number.isSafeInteger(expires) || expires <= now || expires > now + MAX_TICKET_WINDOW_MS) throw new Error("Repository browser ticket is expired or exceeds the short consent window");
 }
 
-/** Phantom's generated per-task publish branch: the only branch a cloud task may push. */
-export const taskPublishBranch = (taskId: string) => `phantom/task-${taskId}`;
 
 export type WorkspaceRequest = Record<string, unknown> & { operation: WorkspaceOperation };
 
@@ -106,14 +105,14 @@ export function checkWorkspaceRequest(input: unknown, taskId: string): { request
   }
   if (publish) {
     // Installation tokens are repository-scoped, not branch-scoped: only the task's own branch is ever pushed.
-    const branch = taskPublishBranch(taskId);
-    if (request.branch !== undefined && request.branch !== branch) throw new Error(`Cloud publishing only pushes this task's own branch ${branch}, never a default or chosen branch`);
-    request.branch = branch;
+    // The cloud fills it in, so no request names it.
+    if (request.branch !== undefined && request.branch !== taskBranch(taskId)) throw new Error("Cloud publishing only pushes this task's own branch, never a default or chosen branch");
+    delete request.branch;
     if (operation === "pr") {
-      if (request.base === request.branch) throw new Error("Cloud PR base must differ from the task branch");
+      if (typeof request.base === "string" && /^(?:phantom|suneiro)\/task-/.test(request.base)) throw new Error("Cloud PR base must differ from the task branch");
       if (!validBranch(request.base) || typeof request.title !== "string" || !request.title.trim() || request.title.length > 200) throw new Error("Cloud PR requires an explicit base branch and title");
     }
-    if (request.body !== undefined && (typeof request.body !== "string" || request.body.length > 100000)) throw new Error("Cloud PR body exceeds safe limit");
+    if (request.body !== undefined && (typeof request.body !== "string" || request.body.length > MAX_BODY)) throw new Error("Cloud PR body exceeds safe limit");
   } else if (request.branch !== undefined || request.base !== undefined || request.title !== undefined || request.body !== undefined) {
     throw new Error("Publish parameters are not valid for this cloud operation");
   }

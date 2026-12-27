@@ -215,6 +215,7 @@ test("the texts last until the pull request is open or the account changes", { t
   const first = s().selectedWorkspace;
   await app.newChat();
   await act(async () => actions.selectWorkspace(first));
+  await p.panel();
   await until("the form is still there", () => p.form());
   assert.equal(p.field("Title").value, "Mine");
   await p.closePanel();

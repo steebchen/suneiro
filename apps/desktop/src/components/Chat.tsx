@@ -1,3 +1,6 @@
+import { PullRequestRow } from "./CloudPullRequest";
+import { MESSAGE_WAITS } from "../lib/cloudPublish";
+import { usePublishStore } from "../lib/publishStore";
 import { MessageQueue, nowOffered, SendWays, sendNow } from "./MessageQueue";
 import { canStop, refusesMore } from "../lib/web/queueActions";
 import { isStopping } from "../lib/web/messageQueue";
@@ -285,6 +288,8 @@ function itemText(it: Item, rootModels: RootModels | null): string {
       return it.call.title ?? "";
     case "plan":
       return it.entries.map((e) => e.content).join("\n");
+    case "pullRequest":
+      return `Pull request #${it.number} opened`;
     case "rootModel":
       return rootModelText(it, rootModels);
     case "rootMemory":
@@ -434,6 +439,8 @@ const Row = memo(function Row({ item: told, sessionId, noted }: { item: Item; se
     }
     case "unanswered":
       return <p className="py-2 text-xs text-muted">{UNANSWERED[item.asked]}</p>;
+    case "pullRequest":
+      return <PullRequestRow number={item.number} url={item.url} />;
     case "rootModel":
       return <RootModelLine item={item} />;
     case "rootMemory":
@@ -780,7 +787,9 @@ function Composer({ sessionId, workspaceId }: { sessionId: string; workspaceId: 
   const cloudGone = useStore((s) => { const { gone, name } = cloudModel(s, workspaceId, sessionId); return cloud && gone ? modelGoneText(name, taskStarted(s.views[sessionId])) : null; });
   // The user sent while a choice of the model was being stored (`held`): once it is ("stored"), the message goes out.
   const waiting = useStore((s) => heldInComposer(s, sessionId));
-  const canSend = !modelGone && !cloudGone && !ended && !planNeeded && !(closed && !started) && !recoveryBlocked && (!cloud || imageInput === true || images.length === 0) && !over.length && (!!draft.trim() || images.length > 0);
+  /** Cloud: a pull request is being made ("create") or updated. Until that has ended, what is written stays here. */
+  const publishes = usePublishStore((s) => { const run = s.chats[sessionId]?.run; return run ? (run.update ? "update" : "create") : null; });
+  const canSend = !publishes && !modelGone && !cloudGone && !ended && !planNeeded && !(closed && !started) && !recoveryBlocked && (!cloud || imageInput === true || images.length === 0) && !over.length && (!!draft.trim() || images.length > 0);
   /** `soon`: now, where that is offered, and otherwise after this turn like any other. */
   const send = (soon = false) => {
     const text = draft.trim();
@@ -1020,6 +1029,7 @@ function Composer({ sessionId, workspaceId }: { sessionId: string; workspaceId: 
         placeholder={ended ? `This task has ended.${planNeeded ? "" : " Start a new task to go on."}` : running ? (root ? "Queue a follow-up… (Esc to stop)" : "Add a message for after this turn…") : root ? "Ask about your chats, or say what to start" : `Ask the agent to do something · @ to mention a file${commands.length ? " · / for commands" : ""}`}
         className="selectable block max-h-72 w-full resize-none bg-transparent px-3.5 pt-3 pb-1 text-[13.5px] leading-relaxed outline-none placeholder:text-faint"
       />
+      {publishes && <p role="status" className="px-3.5 pb-1 text-xs text-muted">{MESSAGE_WAITS[publishes]}</p>}
       <div className="flex flex-wrap items-center gap-1 px-2 pb-2 whitespace-nowrap">
         {!root && !planOffered && mode && <span title={mode.title} className="flex shrink-0 items-center gap-1 px-1.5 py-1 text-xs font-medium text-muted"><ChevronsRight size={12} />{mode.label}</span>}
         {!root && planOffered && <button
@@ -1066,7 +1076,7 @@ function Composer({ sessionId, workspaceId }: { sessionId: string; workspaceId: 
             onClick={() => send()}
             disabled={!canSend || !!waiting}
             aria-busy={!!waiting}
-            title={modelGone ? "Choose another model to go on" : cloudGone && !ended ? cloudGone : ended ? `This task has ended${planNeeded ? "" : ". Start a new task to go on"}` : planNeeded ? (started ? "New messages need an active Cloud plan" : "Starting a Cloud task needs an active plan") : closed && !started ? TASKS_CLOSED : "Send (Enter)"}
+            title={publishes ? MESSAGE_WAITS[publishes] : modelGone ? "Choose another model to go on" : cloudGone && !ended ? cloudGone : ended ? `This task has ended${planNeeded ? "" : ". Start a new task to go on"}` : planNeeded ? (started ? "New messages need an active Cloud plan" : "Starting a Cloud task needs an active plan") : closed && !started ? TASKS_CLOSED : "Send (Enter)"}
             className="flex items-center justify-center rounded-md bg-accent p-1.5 text-accent-fg disabled:opacity-40 max-md:size-10"
           >
             {waiting ? <Loader2 size={14} className="animate-spin" /> : <ArrowUp size={14} />}
