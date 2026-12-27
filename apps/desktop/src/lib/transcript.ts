@@ -34,8 +34,8 @@ export type Item =
   | { kind: "tool"; key: string; call: ToolCall }
   | { kind: "plan"; key: string; entries: PlanEntry[] }
   | { kind: "turnEnd"; key: string; stopReason: string; ts: number; startedAt: number | null; /** how much of it the turn waited for the user */ waited?: number }
-  /** Web, Root's chat: its model is another one now (`later`: only from the next message on, because an answer was running), or is no longer offered. */
-  | { kind: "rootModel"; key: string; change: "changed" | "gone"; name: string | null; later?: true }
+  /** Web, Root's chat: its model is another one now (`later`: only from the next message on, because an answer was running), or can't answer any more. */
+  | { kind: "rootModel"; key: string; change: "changed" | "gone"; id: string; name: string | null; later?: true }
   /** Web, Root's chat: what a task told Root, also when Root didn't answer. */
   | { kind: "rootNote"; key: string; note: RootNoteRow }
   /** Web, Root's chat: an entry of its memory, at the place where it was saved first. `text` null: it went with a deleted chat; `removed`: the entry is gone. `seq`: the event that the text is from. */
@@ -156,7 +156,7 @@ export function applyEvents(t: Transcript, events: CoreEvent[]): Transcript {
         let at = items.length - 1;
         while (at >= 0 && items[at].kind !== "user" && items[at].kind !== "turnEnd") at--;
         const running = e.change === "changed" && items[at]?.kind === "user";
-        items.push({ kind: "rootModel", key: key(), change: e.change, name: e.model.name, ...(running ? { later: true as const } : {}) });
+        items.push({ kind: "rootModel", key: key(), change: e.change, id: e.model.id, name: e.model.name, ...(running ? { later: true as const } : {}) });
         break;
       }
       case "rootNote": {
