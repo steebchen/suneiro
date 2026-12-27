@@ -166,24 +166,30 @@ failed turn the others are `held`: they have *Send*, and nothing else sends them
 (another device was first) puts the message back in its place, for the end of that turn. The desktop core doesn't pass this
 code on: there any 409 makes the app read the task again, and the message waits only if a turn runs.
 
-**With it** the cloud's list (`task.queue`, read again at the event `queue_changed`) is the only one. The app sends nothing at the end of a turn there.
+**With it** the cloud's list (`task.queue`, missing while nothing waits) is the only one. The app sends nothing at the end of a turn there. It is read again after each of the app's own
+writes and at the event `queue_changed`, never taken from that event's numbers. The server is steebchen/phantom#131 (its `docs/API.md`, "Messages while a turn runs").
 `lib/web/messageQueue.ts` has the types and the sentences, `lib/web/queueActions.ts` what the user does, `phantomTransport.ts` the requests.
 
 - **A new message** (`POST messages` with `whenBusy`) is in the list at once as "Sending…", one request after the other, in
   the order they were written. Without a clear answer the cloud is asked for its key, then it reads "Not confirmed", and *Try again* asks first and uses the same
-  key. If one fails, those written behind it aren't sent past it. `queue_full` puts the text back in the text box.
+  key. If one fails, those written behind it aren't sent past it. `queue_full` puts the text back in the text box:
+  with `details.allowed` too many wait, without it their texts are too long together (200,000 bytes; a *Save* can be refused for that, too).
+  `queue_unavailable` makes the app read the capabilities again.
 - **A sent one** leaves the list in the update that brings its `user_message`, matched by `queuedId`. An answer from before that can't bring it back (`sent`).
 - **Stop and send now** is `whenBusy: "stop"`, for a waiting message `POST …/send`. One at a time: until it is answered every such button is off
-  and ⌘Enter leaves the text in the text box. Not offered while the task starts, without a connection, or once it has ended.
+  and ⌘Enter leaves the text in the text box. Not offered while the task starts, without a connection, or once it has ended. A 409 `turn_not_running` says that the turn has not
+  begun yet, which the page didn't know: the message is not sent another way, and its row says to try again.
 - **Stop** works while a turn runs and as long as a message goes next (`canStop`). Each press is a `cancel` with a new key; a message
-  that reaches the cloud after it is stopped again. Held messages say why (`itemState`), from the cloud's `code` and `limit`.
+  that reaches the cloud after it is stopped again. Held messages say why (`itemState`), from the cloud's `code` and `limit`:
+  `task_stopped` after a Stop, `task_ended` after a failed turn, at the end of the task's time and after archiving. A restored chat goes on, so only a task that has ended (`view.ended`) is called that.
 - **A limit that frees by itself** (`plan_limit_reached`, `concurrency_limit`, `project_budget_exhausted` of a waiting message) is no error: "Goes out when a place is free."
 - **Editing** holds the message first (`…/editing`, 120 s) and opens after the cloud's yes. The hold is asked for again every 30 s, and at once when the page
   is seen, online or connected again; it ends on *Cancel*, *Save* and on leaving the chat (a changed text is there when the user comes back). Too late: the changed text
   goes into the text box, and nothing is sent. Changed or being edited in another window: the editor stays with its text.
+  No event says that another window's hold went on or ran out, so the list is read again when its time is over (`editingOver`).
 - **A machine that offers steering** (none today) takes text into the running turn; a waiting message is deleted from the list first, so it can't go out twice.
 
-Tests: `src/dev/{web-queue,desktop-queue,web-message-queue,web-two-queues}.test.mjs`. By hand: `FAKE_QUEUE=1 npx tsx src/dev/fakePhantomServer.mjs`.
+Tests: `src/dev/{web-queue,desktop-queue,web-message-queue,web-two-queues}.test.mjs`; `fake-queue.test.mjs` pins the fake server's answers to the real ones. By hand: `FAKE_QUEUE=1 npx tsx src/dev/fakePhantomServer.mjs`.
 
 ### Addresses
 
@@ -808,7 +814,7 @@ Each deploy is a fast-forward of the Ploy repository's `main` from the new
 - `src/dev/web-root-memory.test.mjs`: what Root remembers: its rows in the chat with Undo, the page, every refusal, other tabs and accounts,
   and the choice when Root's chat is deleted.
 - `src/dev/web-root-claude.test.mjs`: the user's own Claude for Root: who sees *Your AI plans*, saving and disconnecting, that the token or key
-  stays nowhere, every state and refusal, lost answers, and who pays for each model.
+  stays nowhere, every state and refusal, lost answers, a stored connection without Root, and who pays for each model.
 - `src/dev/web-root-drafts.test.mjs`: Root's answer while it is written, frame by frame in the order the cloud stores a turn's rows: what
   replaces it and when, several steps, a cut-off answer, reconnects, Stop, sign-out, an older cloud.
 - `src/dev/web-delete.test.mjs`: the whole web app in a DOM (clicks, keys, focus): the

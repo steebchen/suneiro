@@ -31,8 +31,8 @@ const UNAVAILABLE = "Claude connections are not available right now. Try again l
 const UNCONFIRMED = "Suneiro Cloud didn't confirm this. Check your connection and try again.";
 let runs = 1300;
 
-/** The app with Root open. `allowed`: the account may connect Claude. */
-async function run({ allowed = true, before }, body) {
+/** The app with Root open. `allowed`: the account may connect Claude. `root` false: it starts without Root. */
+async function run({ allowed = true, root = true, before }, body) {
   app.clearStorage();
   const p = fake.fakePhantom({ ids: ++runs, session: { subject: "user_1" }, plan: fake.plan("active") });
   const service = fakeRoot(p, () => "Hello.", undefined, { atOnce: true, claude: allowed });
@@ -68,7 +68,8 @@ async function run({ allowed = true, before }, body) {
   for (const level of ["log", "info", "warn", "error", "debug"]) (real[level] = console[level]), (console[level] = (...args) => void said.push(args.map(String).join(" ")));
   try {
     await app.open(p.endpoint, r.fetch);
-    await until("Root", () => s().sessions.root && s().rootModels);
+    if (root) await until("Root", () => s().sessions.root && s().rootModels);
+    else assert.ok(!s().sessions.root);
     await body(r);
     assert.ok(!said.join("\n").includes(SECRET), "the console never has it");
   } finally {
@@ -146,16 +147,18 @@ test("an account that may not connect Claude sees nothing of it", () =>
     assert.doesNotMatch(text($("main")), /Claude|Anthropic/);
   }));
 
-test("without Root nobody even asks", () =>
-  run({}, async (r) => {
-    r.cloud.off = true;
-    await app.close();
-    r.log.length = 0;
-    await app.open(r.p.endpoint, r.fetch);
+test("without Root and without a connection nothing shows, also when it can't be read", () =>
+  run({ root: false, before: (r) => (r.cloud.off = true) }, async (r) => {
     await openSettings();
-    await settle(30);
+    await settle(60);
     assert.ok(!page());
-    assert.equal(r.asked("GET").length, 0);
+    await act(async () => actions.openSettings(false));
+    r.cloud.refuse.claudeRead = { status: 503, code: "cloud_unavailable" };
+    await openSettings();
+    await settle(60);
+    assert.ok(!page());
+    assert.equal(s().toast, null);
+    assert.doesNotMatch(text($("main")), /AI plans|Claude|Anthropic/);
   }));
 
 test("not known whether the account may: nothing shows, unless Root's models say so", async () => {
@@ -396,6 +399,114 @@ test("the account may no longer: the page goes", () =>
     assert.equal(s().page, "settings");
     nowhere(r);
   }));
+
+// ---- Root isn't there for it ----
+
+const NOT_IN_USE = "This connection is stored but not used, and you can remove it.";
+const ADDED = "2026-12-20T10:00:00.000Z";
+/** The page has the connection, that nobody uses it, and the way to remove it. Nothing else. */
+const isOutOfUse = (kind) => {
+  assert.equal(text(page()), `Your AI plans${kind} Added ${date(ADDED)}${NOT_IN_USE}Disconnect`);
+  assert.ok(!page().querySelector("form, input, [role=alert]"), "nothing to connect again with");
+};
+const OUT_OF_USE = {
+  "Root is off for the account": { root: false, before: (r) => (r.cloud.off = true) },
+  "the account is off the list": { allowed: false },
+  "the service has no key": { before: (r) => (r.cloud.claudeKey = false) },
+};
+for (const [what, { before, ...options }] of Object.entries(OUT_OF_USE))
+  for (const [state, kind, name] of [["connected", "api_key", "Anthropic API key"], ["not_accepted", "plan_token", "Claude plan token"], ["ended", "plan_token", "Claude plan token"]])
+    test(`${what}, and a connection is stored (${state}): it says that nobody uses it, and it can be removed`, () =>
+      run({ ...options, before: (r) => (before?.(r), connected(kind, state)(r)) }, async (r) => {
+        await openPage();
+        isOutOfUse(name);
+        await click(button("Disconnect", page()));
+        await until("gone", () => !page());
+        assert.equal(r.cloud.claude, null);
+        assert.equal(r.asked("DELETE").length, 1);
+        assert.equal(s().toast, null, "without an error");
+        assert.equal(s().page, "settings");
+        assert.doesNotMatch(text($("main")), /AI plans|Claude|Anthropic/);
+      }));
+
+test("out of use, and disconnecting it: refused, lost, and gone already", () =>
+  run({ root: false, before: (r) => ((r.cloud.off = true), connected("api_key")(r)) }, async (r) => {
+    await openPage();
+    r.cloud.refuse.claude = { status: 429, code: "rate_limited" };
+    await click(button("Disconnect", page()));
+    await until("told", () => alertIn(page()) === "Too many requests. Wait a minute, then try again.");
+    r.cloud.refuse = {};
+    r.lose("DELETE", "request");
+    await click(button("Disconnect", page()));
+    await until("told", () => alertIn(page()) === UNCONFIRMED);
+    assert.ok($("[data-claude]"), "it is still there");
+    r.lose("DELETE", "answer");
+    await click(button("Disconnect", page()));
+    await until("gone", () => !page());
+    assert.equal(s().toast, null);
+    // Another tab was faster: the service answers 404 then.
+    connected("api_key")(r);
+    await act(async () => actions.openSettings(false));
+    await openPage();
+    r.cloud.claude = null;
+    await click(button("Disconnect", page()));
+    await until("gone", () => !page());
+    assert.equal(s().toast, null);
+  }));
+
+test("Root goes and comes back while the page is open: the page follows", () =>
+  run({ before: connected("plan_token", "ended") }, async (r) => {
+    await openPage();
+    assert.ok(text(page()).includes(ENDED) && field());
+    r.cloud.off = true;
+    await until("no Root", () => !s().sessions.root);
+    await until("out of use", () => page() && text(page()).includes(NOT_IN_USE));
+    isOutOfUse("Claude plan token");
+    r.cloud.off = false;
+    await act(async () => actions.loadCloudRoot());
+    await until("Root", () => s().sessions.root);
+    await until("in use", () => page() && text(page()).includes(ENDED));
+    assert.ok(field());
+    assert.ok(!text(page()).includes(NOT_IN_USE));
+  }));
+
+test("off the list while it is connected again: what is stored stays removable", () =>
+  run({ before: connected("plan_token", "ended") }, async (r) => {
+    await openPage();
+    r.cloud.claudeAllowed = false;
+    // Refused, and nobody can say what is stored now: the page keeps what it knows.
+    r.cloud.refuse.claudeRead = { status: 503, code: "cloud_unavailable" };
+    await save();
+    await until("told", () => s().toast?.text === "Connecting Claude isn't available for your account.");
+    assert.ok(button("Disconnect", page()));
+    nowhere(r);
+    r.cloud.refuse = {};
+    await save("Claude plan token", OTHER);
+    await until("out of use", () => page() && text(page()).includes(NOT_IN_USE));
+    isOutOfUse("Claude plan token");
+    assert.equal(s().toast.text, "Connecting Claude isn't available for your account.");
+    nowhere(r, OTHER);
+  }));
+
+test("a service from before `inUse`: without Root, or off the list, there is no page", async () => {
+  const old = (r) => ((r.cloud.claudeAnytime = false), connected()(r));
+  for (const options of [{ root: false, before: (r) => ((r.cloud.off = true), old(r)) }, { allowed: false, before: old }])
+    await run(options, async () => {
+      await openSettings();
+      await settle(60);
+      assert.ok(!page());
+      assert.equal(s().toast, null);
+    });
+  await run({ before: old }, async (r) => {
+    await openPage();
+    assert.match(text($("[data-claude]")), /Connected$/);
+    // Taken off the list while the page is open.
+    r.cloud.claudeAllowed = false;
+    await click(button("Disconnect", page()));
+    await until("gone", () => !page());
+    assert.equal(s().toast.text, "Connecting Claude isn't available for your account.");
+  });
+});
 
 test("signed out while it is saved: the next account sees nothing of it", () =>
   run({}, async (r) => {

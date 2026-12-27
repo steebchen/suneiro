@@ -175,14 +175,14 @@ function LocalRow({ sessionId, view, now, planNeeded, cloud, index, item }: RowP
 
 /** Suneiro Cloud's list, and after it what is on its way there. */
 function CloudRows({ sessionId, view, queue, adding, now, planNeeded }: RowProps & { queue: Queue; adding: Adding[] }) {
-  // Another window's editing ends by itself, without a word.
+  // Another window's editing ends, or goes on, without a word.
   const [, draw] = useState(0);
   const until = Math.min(...queue.items.filter(cloudQueue.isEdited).map((i) => i.editingUntil!));
   useEffect(() => {
     if (!Number.isFinite(until)) return;
-    const timer = setTimeout(() => draw((n) => n + 1), Math.max(0, until - Date.now()) + 50);
+    const timer = setTimeout(() => (draw((n) => n + 1), cloudQueue.editingOver(sessionId)), Math.max(0, until - Date.now()) + 50);
     return () => clearTimeout(timer);
-  }, [until]);
+  }, [sessionId, until]);
   const all = queue.items.filter((i) => i.state === "waiting");
   const first = all.find((i) => i.now);
   return (

@@ -5,9 +5,9 @@ import { errorText } from "./errorText";
 
 /** The connection in the cloud's answer, or null when it isn't one. */
 export function readClaude(value: any): RootClaude | null {
-  const { kind, addedAt, state } = value ?? {};
+  const { kind, addedAt, state, inUse } = value ?? {};
   if ((kind !== "api_key" && kind !== "plan_token") || !["connected", "not_accepted", "ended"].includes(state)) return null;
-  return { kind, addedAt: String(addedAt ?? ""), state };
+  return { kind, addedAt: String(addedAt ?? ""), state, ...(inUse === false ? { inUse } : {}) };
 }
 
 /** What a model of the cloud's list says about who pays. */

@@ -56,6 +56,7 @@
  * reached (`do=refuse&code=root_limit_reached`), its model is gone or it is busy. FAKE_ROOT_NOTES=0 is a service from before the rows.
  * FAKE_ROOT_CLAUDE=1 lets the account connect its own Claude: a made-up text does, `sk-ant-api` or `sk-ant-oat` and
  * 20 characters more, and nothing is sent to Anthropic. Never paste a real token or key. `do=claude&state=connected|not_accepted|ended` (`kind=api_key`; `state=none` takes it away, `next=not_accepted` is for the next one),
+ * and `listed=0` takes the account off the list (`listed=1`: back on it). A stored one can still be removed then, and with `do=off`.
  * `do=refuse&on=claude&code=claude_refused` refuses a change, and `on=claudeRead` the page.
  * What Root remembers: it saves the words after "Remember that". `do=save&text=…&project=1&source=task&task=<id>` adds an entry (all but the
  * text optional; `task` is the chat it came from, and deleting that takes it along), `do=event&type=compacted` and
@@ -161,6 +162,7 @@ const controlRoot = ({ cloud, notes }, q) => {
       return void cloud.save(q.text ?? "Use tabs, not spaces.", { source: q.source, ...(q.project ? { projectId: phantom.repositories[0].id } : {}), chats: q.task ? [q.task] : [] });
     case "claude":
       if (q.next) cloud.claudeState = q.next;
+      if (q.listed) cloud.claudeAllowed = q.listed === "1";
       if (q.state) cloud.claude = q.state === "none" ? null : { kind: q.kind ?? "plan_token", addedAt: new Date().toISOString(), state: q.state };
       return;
     case "note":

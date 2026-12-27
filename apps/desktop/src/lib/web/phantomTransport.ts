@@ -1334,15 +1334,15 @@ export class PhantomWebTransport implements Transport {
     if (accounts === this.accounts && this.root && !this.root.quiet) this.emit({ type: "rootMemory", sessionId: ROOT_ID, id, change: "removed" });
   }
 
-  /** `/v1/root/claude`, for this account only. A write also changes Root's list of models. */
+  /** `/v1/root/claude`, for this account only, and also without Root: what is stored can always be removed. A write also changes Root's list of models. */
   private async claude(method: "GET" | "PUT" | "DELETE", body?: unknown): Promise<any> {
     const { accounts, root } = this;
-    if (!root) throw new PhantomError(404, "not_found", "Root is off");
+    const write = () => this.write(method, CLAUDE_PATH, body);
     try {
-      return await (method === "GET" ? this.read(CLAUDE_PATH) : this.holding(root, () => this.write(method, CLAUDE_PATH, body)));
+      return await (method === "GET" ? this.read(CLAUDE_PATH) : root ? this.holding(root, write) : write());
     } finally {
       // Also when nobody knows whether it arrived. A read on its way can be from before.
-      if (method !== "GET" && accounts === this.accounts) void this.syncAgain(root);
+      if (root && method !== "GET" && accounts === this.accounts) void this.syncAgain(root);
       // Signed out meanwhile: it is another account's.
       if (accounts !== this.accounts) throw new PhantomError(0, "signed_out", "Signed out");
     }
@@ -1970,7 +1970,7 @@ export class PhantomWebTransport implements Transport {
         if (prepared.length) body.attachmentIds = await this.upload(link, prepared);
         // Another device can be first with a turn: then it waits, instead of being refused.
         if (link.queue) body.whenBusy = "queue";
-        queued = await this.deliver(link, text, images, again, (key) => this.mutate(link, "POST", "messages", body, key));
+        queued = await this.deliver(link, text, images, again, (key) => this.mutate(link, "POST", "messages", body, key).catch((e) => this.noQueue(link, e)));
       } else {
         const agentConfig: Record<string, unknown> = { family: link.session.agentId, plan: link.plan && canPlan(link.session.agentId) };
         if (link.session.model) agentConfig.model = link.session.model;
@@ -2056,7 +2056,16 @@ export class PhantomWebTransport implements Transport {
 
   /** A write to the queue ends after `startLimit`: the list shows that it is on its way, and a stop can't be pressed twice meanwhile. */
   private queueWrite(link: Link, method: string, path: string, body: unknown, key?: string) {
-    return this.json(method, `${linkPath(link)}/${path}`, body, key, startLimit()).catch((e) => (String((e as PhantomError)?.code).startsWith("queue_") ? Promise.reject(e) : this.explainRefusal(link, e)));
+    return this.json(method, `${linkPath(link)}/${path}`, body, key, startLimit()).catch((e) => (String((e as PhantomError)?.code).startsWith("queue_") ? this.noQueue(link, e) : this.explainRefusal(link, e)));
+  }
+
+  /** `queue_unavailable`: perhaps the cloud keeps no messages any more, which only its capabilities say. Nothing is sent again. */
+  private noQueue(link: Link, e: unknown): never {
+    if ((e as PhantomError)?.code === "queue_unavailable") {
+      this.caps = null;
+      void this.connectedCaps().then(() => this.syncAgain(link), () => {});
+    }
+    throw e;
   }
 
   /** A message for after this turn, or (`stop`) instead of it. `queued`: it is in the cloud's list; otherwise it is a turn. */

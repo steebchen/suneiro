@@ -74,6 +74,10 @@ export function fakeRoot(phantom: ReturnType<typeof fakePhantom>, model: RootMod
     claude: null as FakeClaude | null,
     /** Whether the account may connect Claude. */
     claudeAllowed: claude,
+    /** The service has its key for these secrets. */
+    claudeKey: true,
+    /** Whoever has a connection can always see and delete it, also without Root. `false`: a service from before that. */
+    claudeAnytime: true,
     /** Root's list has Claude's models; `false` is a service that only keeps the connection. */
     claudeModels: true,
     /** What becomes of the next connection. */
@@ -240,12 +244,19 @@ export function fakeRoot(phantom: ReturnType<typeof fakePhantom>, model: RootMod
 
   // ---- The user's own Claude ----
 
-  /** `GET`, `PUT {kind, secret}` and `DELETE /v1/root/claude`. Two 404s: `not_found` for an account that may not, and one that says there is none. */
+  /**
+   * `GET`, `PUT {kind, secret}` and `DELETE /v1/root/claude`. Two 404s: `not_found` for an account that may not, and one that says there is none.
+   * A stored one is there for `GET` and `DELETE` whatever else is on (steebchen/phantom#130): `inUse: false` while Root can't use it.
+   */
   const claudeRoute = (method: string, init: RequestInit): Response => {
-    if (!cloud.claudeAllowed) return error(404, "not_found", "Route not found");
-    const answer = () => (cloud.claude ? json(cloud.claude) : error(404, "claude_not_connected", "raw server words"));
-    if (method === "GET") return cloud.refuse.claudeRead ? refused(cloud.refuse.claudeRead) : answer();
-    if (cloud.refuse.claude) return refused(cloud.refuse.claude);
+    const usable = !cloud.off && cloud.claudeAllowed && cloud.claudeKey;
+    const anyway = !!cloud.claude && cloud.claudeAnytime && (method === "GET" || method === "DELETE");
+    if (!anyway && (cloud.off || !cloud.claudeAllowed)) return error(404, "not_found", "Route not found");
+    const answer = () => (cloud.claude ? json(usable ? cloud.claude : { ...cloud.claude, inUse: false }) : error(404, "claude_not_connected", "raw server words"));
+    if (method === "GET" && cloud.refuse.claudeRead) return refused(cloud.refuse.claudeRead);
+    if (method !== "GET" && cloud.refuse.claude) return refused(cloud.refuse.claude);
+    if (!anyway && !cloud.claudeKey && method !== "DELETE") return error(503, "root_claude_unavailable", "raw server words");
+    if (method === "GET") return answer();
     if (method === "PUT") {
       const { kind, secret, ...more } = JSON.parse(String(init.body ?? "{}"));
       const form = { api_key: /^sk-ant-(?!oat)[\x21-\x7e]{20,500}$/, plan_token: /^sk-ant-oat[\x21-\x7e]{20,500}$/ }[kind as string];
@@ -529,10 +540,10 @@ export function fakeRoot(phantom: ReturnType<typeof fakePhantom>, model: RootMod
     }
     const headers = Object.fromEntries(Object.entries((init.headers ?? {}) as Record<string, string>).map(([k, v]) => [k.toLowerCase(), v]));
     if (headers.authorization !== `Bearer ${FAKE_KEY}`) return error(401, "unauthorized", "Unauthorized");
-    if (cloud.off) return error(404, "not_found", "Route not found");
     const [action, sub, verb] = url.pathname.split("/").slice(3);
-    if (action === "memories" && memories) return memoryRoute(method, sub, headers["idempotency-key"], init);
     if (action === "claude" && !sub) return claudeRoute(method, init);
+    if (cloud.off) return error(404, "not_found", "Route not found");
+    if (action === "memories" && memories) return memoryRoute(method, sub, headers["idempotency-key"], init);
     if (method === "GET") {
       if (!action) return json(snapshot());
       if (action !== "events") return error(404, "not_found", "Not found");
