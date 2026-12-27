@@ -185,7 +185,7 @@ function Row({ ws, busy, onRun }: { ws: Workspace; busy: boolean; onRun: (fn: ()
               if (restored) actions.selectWorkspace(restored.id);
             });
           }}
-          title="Check the branch out into a new worktree and continue where you left off"
+          title="Bring the workspace back and continue where you left off"
           className="flex items-center gap-1.5 rounded-md border border-border px-2.5 py-1 text-xs hover:bg-hover"
         >
           <ArchiveRestore size={12} /> Restore
@@ -197,7 +197,7 @@ function Row({ ws, busy, onRun }: { ws: Workspace; busy: boolean; onRun: (fn: ()
               e.stopPropagation();
               onRun(() => actions.archiveWorkspace(ws.id));
             }}
-            title="Remove the worktree (the branch is kept, so it can be restored)"
+            title="Hide the workspace. Its folder stays as it is, so it can be restored"
             className="invisible flex items-center gap-1.5 rounded-md px-2 py-1 text-xs text-muted group-hover:visible hover:bg-bg hover:text-fg"
           >
             <Archive size={12} /> Archive

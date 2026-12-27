@@ -313,13 +313,10 @@ const handlers: Record<string, (a: any) => any> = {
   },
   restore_workspace: (a) => {
     const i = archived.findIndex((w) => w.id === a.workspaceId);
-    const ws = { ...archived.splice(i, 1)[0], status: "creating", archivedAt: null };
+    // Its folder is still there, so nothing is checked out.
+    const ws = { ...archived.splice(i, 1)[0], status: "ready", archivedAt: null };
     workspaces.unshift(ws);
     sessions[ws.id] ??= [];
-    setTimeout(() => {
-      ws.status = "ready";
-      emit({ type: "workspaceStatus", workspaceId: ws.id, status: "ready" });
-    }, 1500);
     return { ...ws };
   },
   list_sessions: (a) => structuredClone(sessions[a.workspaceId] ?? []),

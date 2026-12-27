@@ -79,7 +79,7 @@ export function WorkspaceView({ workspaceId }: { workspaceId: string }) {
           ]}
         />}
         <button
-          title={cloud ? "Archive cloud task" : "Archive workspace (removes the worktree, keeps the branch)"}
+          title={cloud ? "Archive cloud task" : "Archive workspace (its folder stays as it is)"}
           onClick={() => actions.archiveWorkspace(ws.id)}
           className="rounded p-1.5 text-muted hover:bg-hover hover:text-fg"
         >

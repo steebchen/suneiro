@@ -287,7 +287,8 @@ export const api = {
   openPrs: (repoId: string) => invoke<OpenPr[]>("open_prs", { repoId }),
   listAllWorkspaces: () => invoke<Workspace[]>("list_all_workspaces"),
   restoreWorkspace: (workspaceId: string) => invoke<Workspace>("restore_workspace", { workspaceId }),
-  archiveWorkspace: (workspaceId: string) => invoke<void>("archive_workspace", { workspaceId }),
+  /** `scriptFailed`: the project's archive script failed, with the last thing it said. The workspace is archived anyway. */
+  archiveWorkspace: (workspaceId: string) => invoke<{ scriptFailed?: string | null } | void>("archive_workspace", { workspaceId }),
   repoConfig: (workspaceId: string) => invoke<RepoConfig>("repo_config", { workspaceId }),
   repoSettings: (repoId: string) =>
     invoke<{ config: RepoConfig; file: { name: string; config: RepoConfig } | null }>("repo_settings", { repoId }),
