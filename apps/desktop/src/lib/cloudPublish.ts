@@ -11,7 +11,7 @@ export type Step = "commit" | "push" | "pr";
 export type Opened = { number: number; url: string };
 export type PublishState = {
   /** The last commit that worked: what the files are bound to since. */
-  commit?: { revision: string; contentHash: string };
+  commit?: { id: string; revision: string; contentHash: string };
   /** The revision that is on GitHub. */
   pushed?: string;
   /** The newest of these commands. A turn has ended since: `stale`. */
@@ -53,7 +53,7 @@ export function foldPublish(state: PublishState | undefined, e: CoreEvent): Publ
   const known = !!revision && SHA.test(revision);
   const done = step === "pr" ? !!opened : step === "push" ? known : known && !!contentHash && HASH.test(contentHash);
   const next: PublishState = { ...state };
-  if (done && step === "commit") next.commit = { revision: revision!, contentHash: contentHash! };
+  if (done && step === "commit") next.commit = { id: e.commandId, revision: revision!, contentHash: contentHash! };
   if (done && step === "push") {
     next.pushed = revision!;
     delete next.update;
@@ -174,10 +174,15 @@ export const CONNECT_WHY = {
 export const stepText = (step: Step, update: boolean) =>
   ({ commit: `Saving the changes (1 of ${update ? 2 : 3})…`, push: `Sending the branch to GitHub (2 of ${update ? 2 : 3})…`, pr: "Opening the pull request (3 of 3)…" })[step];
 export const STILL_WAITING = "Still waiting for an answer. Nothing is sent twice.";
+/** So long the chat waits for a step. The cloud sets no end to a command, and the text box is not to be closed until the task's. */
+export const UNFINISHED_MS = 5 * 60_000;
+export const UNFINISHED = `Suneiro Cloud hasn't finished this step after ${UNFINISHED_MS / 60_000} minutes. It may still do so, so nothing is sent a second time. You can write in the chat again.`;
 export const isOver = "This task has ended, so it can't open a pull request any more.";
 export const isOverSent = "This task has ended. Its branch is on GitHub, so you can open the pull request there.";
 export const lockedText = (base: string) => `The target can't be changed any more, because a pull request into ${base} may already be open.`;
 export const MESSAGE_WAITS = { create: "The pull request is being created. Your message stays here until then.", update: "The pull request is being updated. Your message stays here until then." };
+/** The cloud takes no message while a command is pending. */
+export const CAN_WRITE = `The pull request isn't finished after ${UNFINISHED_MS / 60_000} minutes. You can write again, but Suneiro Cloud may not take a message before this step has ended.`;
 
 /** Why a run stopped. `code` is for support, never for the sentence. */
 export type NoteKind = Step | "changed" | "busy" | "access" | "base" | "unread" | "target" | "over";

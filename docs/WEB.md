@@ -672,7 +672,9 @@ components (`CloudPullRequest.tsx`), words and rules (`lib/cloudPublish.ts`), an
 - **The steps** are commit, push and `pr`, each bound to the revision and content hash the one before
   returned. No request has a `branch`: the cloud fills in its own, and only `task.publish.branch` is
   accepted in the answer. Before the first one the review is read again; if the files aren't the ones
-  that were shown, nothing is sent. Closing the panel stops nothing; a reload ends after the running
+  that were shown, nothing is sent. Of a picture the diff says only that it changed, so another
+  revision is taken only when it is the task's last commit, with this content hash, and that commit was
+  asked for with exactly the revision and content hash that were shown. Closing the panel stops nothing; a reload ends after the running
   command, and nothing is tried again without a click. Meanwhile this chat sends no message.
 - **Never twice**: GitHub refuses a second pull request for the same branch and target, and accepts
   one for another target. So as soon as the task has a `pr` command, its target is locked, whatever
@@ -683,6 +685,11 @@ components (`CloudPullRequest.tsx`), words and rules (`lib/cloudPublish.ts`), an
   out (`lib/web/publishMemory.ts`, on the Mac `cloud_commands`). What only the cloud can close: two
   devices with different targets, where the first pull request is finished between the other one's
   last read and its request.
+- **A step that never ends**: the cloud sets no end to a command. After `UNFINISHED_MS` (5 minutes,
+  counted from the command's `createdAt`, so a reload doesn't start it again) the chat's text box is open
+  again. The step is still watched, nothing else is sent, and the target stays locked. When it does end,
+  the page says how; the next step waits for a click. The cloud itself refuses messages while a command is
+  pending (`workspace_busy`): such a message stays in the chat with *Try again*, on the Mac in the text box.
 - **What is done** comes from the task's events `workspace_queued` and `workspace_result`
   (`workspaceCommand` in `lib/phantomEvents.ts` and `cloud/cache.rs`), so the row with the link is there
   after a reload, on another device and when the machine is gone. A result with `url` **and** an error
@@ -889,7 +896,8 @@ Each deploy is a fast-forward of the Ploy repository's `main` from the new
   hierarchy after a reload.
 - `src/dev/web-pull-request.test.mjs`: the whole way, each step failing before and after its work, no answer, a slow one, a reload, two
   tabs, changed files, a message meanwhile, *Update*; `web-pull-request-target.test.mjs`: the locked target against a GitHub that takes a
-  second pull request for another one; `web-pull-request-offer.test.mjs`: when nothing is shown or asked for, time, texts, keyboard;
+  second pull request for another one; `web-pull-request-unfinished.test.mjs`: a step that never ends, with a reload in between and a
+  late end; `web-pull-request-offer.test.mjs`: when nothing is shown or asked for, time, texts, keyboard;
   `desktop-pull-request.test.mjs`: the Mac's side, with `cloud/publish_tests.rs` for its core.
 - `src/dev/{web,desktop}-saved-fallback.test.mjs`: the saved changes in place of the live view: every way it can fail, while the agent works
   and over several turns, a late answer, a replaced and a damaged save, no action, and the patch against a real Git repository; the same

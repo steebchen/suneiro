@@ -220,6 +220,42 @@ test("another version of a picture: the diff has the same words, and still nothi
   assert.deepEqual(p.asked(), []);
 });
 
+test("another revision with the same words and another picture: nothing is sent, whoever committed it", { timeout: 60_000 }, async () => {
+  for (const who of ["the agent", "another device"]) {
+    const phantom = await p.start();
+    await p.open();
+    phantom.change(p.taskId, { diff: p.task.tree.diff });
+    if (who === "another device") await p.elsewhere("commit", { message: "From the phone" });
+    else Object.assign(p.task, { head: "a".repeat(40) });
+    await p.send();
+    await p.ended();
+    assert.equal(p.note(), "The files have changed since you looked. Nothing was sent. Look at them again.", who);
+    assert.deepEqual(p.asked(), [], who);
+    // Looked at again: now they are the ones that were shown.
+    await p.send();
+    await p.ended();
+    assert.equal(p.pulls().length, 1, who);
+  }
+});
+
+test("another revision that is only the commit of what was shown goes on, without a second commit", { timeout: 60_000 }, async () => {
+  await p.start();
+  await p.open();
+  await p.elsewhere("commit", { message: "From the phone" });
+  await p.send();
+  await p.ended();
+  assert.deepEqual(p.asked(), ["push", "pr"]);
+  assert.equal(p.pulls().length, 1);
+
+  // This page's own one, after a step that failed.
+  const phantom = await p.start();
+  phantom.publishing.next.push = { fails: "before" };
+  await p.create();
+  assert.ok(p.note().startsWith(T18), p.note());
+  await p.retry();
+  assert.deepEqual(p.asked(), ["commit", "push", "push", "pr"]);
+});
+
 test("each step and each message comes into view, below a long form too", { timeout: 60_000 }, async () => {
   const phantom = await p.start();
   phantom.publishing.next.push = { fails: "before" };

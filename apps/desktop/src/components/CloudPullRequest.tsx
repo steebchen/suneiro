@@ -4,12 +4,12 @@ import clsx from "clsx";
 import { useShallow } from "zustand/react/shallow";
 import {
   changesWorkflows, cleanBody, cleanTitle, compareUrl, CONNECT_WHY, isCommitted, isOver, isOverSent, isTarget, lockedText, lookUrl, minutes, minutesLeft,
-  noteText, OFF, type Offer, publishOffer, type PublishState, STILL_WAITING, stepText, timeText, titleInput,
+  noteText, OFF, type Offer, publishOffer, type PublishState, STILL_WAITING, stepText, timeText, titleInput, UNFINISHED,
 } from "../lib/cloudPublish";
 import type { CloudReview } from "../lib/cloudReview";
 import { IS_WEB, platform } from "../lib/platform";
 import { chatTitle, closeForm, openForm, publish, resume } from "../lib/publishRun";
-import { newPublish, setPublish, usePublishStore } from "../lib/publishStore";
+import { newPublish, type Run, setPublish, usePublishStore } from "../lib/publishStore";
 import { actions, toast, useStore } from "../lib/store";
 import { ConnectionProgress } from "./ConnectRepository";
 import { connectRepository, useConnection } from "../lib/repositoryConnect";
@@ -157,7 +157,7 @@ export function CloudPullRequest({ sessionId, offer, review, large, hidden }: { 
       {formShown && review && (
         <PullRequestForm sessionId={sessionId} review={review} chat={chat} update={!!opened} name={name} ready={ready} isPublic={offer.repository.visibility !== "private"} onSend={send} />
       )}
-      <div role="status">{run && <Progress step={run.step} update={run.update} since={run.since} />}</div>
+      <div role="status">{run && <Progress {...run} />}</div>
       {note && !run && (
         <div ref={outcome} className="space-y-2">
           <div ref={message} data-pr-note role={note.kind === "target" ? "status" : "alert"} tabIndex={-1} className="rounded-md bg-hover px-2 py-1.5 outline-none focus-visible:ring-1 focus-visible:ring-accent">
@@ -206,7 +206,7 @@ function TimeSaid({ left }: { left: number }) {
   return <span data-pr-time-said role="status" className="sr-only">{said}</span>;
 }
 
-function Progress({ step, update, since }: { step: Parameters<typeof stepText>[0]; update: boolean; since: number }) {
+function Progress({ step, update, since, unfinished }: Run) {
   const [slow, setSlow] = useState(false);
   useEffect(() => {
     const look = () => setSlow(Date.now() - since > SLOW_MS);
@@ -220,13 +220,13 @@ function Progress({ step, update, since }: { step: Parameters<typeof stepText>[0
   }, [since]);
   const line = useRef<HTMLDivElement>(null);
   // On a phone it is below the edge of the form.
-  useEffect(() => void line.current?.scrollIntoView?.({ block: "nearest" }), [step, slow]);
+  useEffect(() => void line.current?.scrollIntoView?.({ block: "nearest" }), [step, slow, unfinished]);
   return (
     <div ref={line} className="flex items-start gap-2">
       <Loader2 size={12} className="mt-0.5 shrink-0 animate-spin text-muted" />
       <div>
         <span data-pr-step>{stepText(step, update)}</span>
-        {slow && <p className="text-muted">{STILL_WAITING}</p>}
+        {unfinished ? <p>{UNFINISHED}</p> : slow && <p className="text-muted">{STILL_WAITING}</p>}
       </div>
     </div>
   );
