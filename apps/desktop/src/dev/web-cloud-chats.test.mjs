@@ -184,6 +184,103 @@ test("a history that can't be read right now says so, is asked for again and nev
     assert.deepEqual(app.messages().filter((m) => m.startsWith("user")), ["user: Long story", "user: Two", "user: Three", "user: Four"]);
   }));
 
+/** The cloud with a fault (500) in the reads that `broken` names, as long as `left` lasts. `asked`: how often one of them came. */
+const faulty = (p, broken) => {
+  const fault = { left: Infinity, asked: 0 };
+  fault.fetch = async (url, init) => {
+    if ((init?.method ?? "GET") !== "GET" || !broken.test(String(url))) return p.fetch(url, init);
+    fault.asked++;
+    return fault.left-- > 0 ? Response.json({ error: { code: "internal_error", message: "raw server words" } }, { status: 500 }) : p.fetch(url, init);
+  };
+  return fault;
+};
+
+for (const [what, path] of [["its events", "/events"], ["the task itself", ""]])
+  test(`one server error for ${what} while a chat loads: it loads by itself and is connected`, () =>
+    run({}, async (p) => {
+      const id = await p.start("Long story");
+      const fault = faulty(p, new RegExp(`/v1/tasks/${id}${path}(\\?|$)`));
+      fault.left = 1;
+      const toasts = [];
+      const stop = app.useStore.subscribe((now) => now.toast && toasts.push(now.toast));
+      try {
+        await app.open(p.endpoint, fault.fetch);
+        await until("there", () => s().views[app.sessionOf(s().selectedWorkspace)]?.loaded);
+        assert.equal(app.messages().length, 2);
+        assert.ok(fault.left < 0, "it was refused, and asked for again");
+        assert.doesNotMatch(main(), /can't read|couldn't be loaded/);
+        // The stream runs: what another device writes arrives.
+        await p.call("POST", `/tasks/${id}/messages`, { prompt: "Two" });
+        await until("live", () => app.messages().at(-1) === "assistant: Reply: Two");
+        assert.deepEqual(toasts, []);
+      } finally {
+        stop();
+      }
+    }));
+
+test("a chat that always gets a server error is asked for four more times, then only by hand", () =>
+  run({}, async (p) => {
+    await p.start("Broken row");
+    const fault = faulty(p, /\/events/);
+    await app.open(p.endpoint, fault.fetch);
+    await until("told", () => /can't read this chat's history right now/.test(main()));
+    assert.ok(button("Try again", $("main")));
+    const given = async () => {
+      await until("given up", () => /This chat couldn't be loaded/.test(main()));
+      await settle(150);
+      assert.match(main(), /This chat couldn't be loaded/);
+      assert.doesNotMatch(main(), /raw server words|internal_error/);
+      assert.equal(s().toast, null, "no raw error");
+    };
+    await given();
+    // The history and the connection fail together, with one read: that is one try.
+    assert.equal(fault.asked, 1 + 4);
+    // The user's own try starts a new row.
+    await click(button("Try again", $("main")));
+    await given();
+    assert.equal(fault.asked, 2 * (1 + 4));
+    fault.left = 0;
+    await click(button("Try again", $("main")));
+    await until("there", () => app.messages().length === 2);
+  }));
+
+test("an archive that can't be read is asked for without an end, and a server error after it still has its own tries", () =>
+  run({}, async (p) => {
+    await p.start("Long story");
+    p.archive.unavailable = true;
+    const fault = faulty(p, /\/events/);
+    fault.left = 0;
+    await app.open(p.endpoint, fault.fetch);
+    await until("asked more than four times", () => fault.asked > 7);
+    assert.match(main(), /can't read this chat's history right now/);
+    p.archive.unavailable = false;
+    fault.left = 2;
+    await until("there", () => app.messages().length === 2);
+  }));
+
+test("a chat with a server error is not asked for while another one is open", () =>
+  run({}, async (p) => {
+    await p.start("Whole");
+    const id = await p.start("Broken row");
+    const fault = faulty(p, new RegExp(`/v1/tasks/${id}/events`));
+    const { historyRetryMs } = await app.load("/src/lib/store.ts");
+    const pauses = historyRetryMs.splice(0, Infinity, 300);
+    try {
+      await app.open(p.endpoint, fault.fetch);
+      await until("told", () => /can't read this chat's history right now/.test(main()));
+      await app.openChat("Whole");
+      const { asked } = fault;
+      await settle(700);
+      assert.equal(fault.asked, asked);
+      // Opened again, it is asked for at once.
+      fault.left = 0;
+      await app.openChat("Broken row");
+      assert.equal(app.messages().length, 2);
+    } finally {
+      historyRetryMs.splice(0, Infinity, ...pauses);
+    }
+  }));
+
 test("a chat that can't be loaded for another reason can be asked for again by hand", () =>
   run({}, async (p) => {
     await p.start("Broken line");

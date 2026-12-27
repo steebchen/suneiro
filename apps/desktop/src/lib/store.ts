@@ -60,10 +60,12 @@ const cloudHighwater = new Map<string, number>();
 const startupEvents: CoreEvent[] = [];
 const historyLive = new Map<string, CoreEvent[]>();
 const historyLoads = new Map<string, Promise<void>>();
-/** Web: the next try for a chat whose history the cloud couldn't read. */
-const historyRetries = new Map<string, { tries: number; timer?: ReturnType<typeof setTimeout> }>();
+/** Web: the next try for a chat whose history the cloud couldn't read. `tries`: automatic ones since the user asked. `errors`: those in a row after a server error. */
+const historyRetries = new Map<string, { tries: number; errors: number; timer?: ReturnType<typeof setTimeout> }>();
 /** Pauses between those tries; the last one repeats. */
 export const historyRetryMs = [2_000, 5_000, 10_000, 30_000];
+/** A chat that always gets a server error is not asked for without an end. */
+const HISTORY_ERROR_TRIES = 4;
 
 /** Web: Suneiro Cloud's order. Elsewhere the list stays as it is. */
 const inOrder = (workspaces: Workspace[]) => (IS_WEB ? [...workspaces].sort(byActivity) : workspaces);
@@ -1171,7 +1173,7 @@ export const actions = {
     if (existing) return existing;
     const connection = guard(api.connectSession(sessionId).catch((e) => {
       // The chat says so itself and tries again; it reconnects once its history is there.
-      if (IS_WEB && isArchiveUnavailable(e) && get().views[sessionId]?.loaded === false) return void historyFailed(sessionId, e);
+      if (IS_WEB && isTemporary(e) && get().views[sessionId]?.loaded === false) return void historyFailed(sessionId, e);
       throw e;
     })).then(() => {});
     cloudConnections.set(sessionId, connection);
@@ -1839,7 +1841,10 @@ export const actions = {
     if (v && !v.loaded) void actions.loadHistory(sessionId);
   },
 
-  async loadHistory(sessionId: string) {
+  /** `automatic`: a try of `historyFailed`. Asked for by the user, a new row of them starts. */
+  async loadHistory(sessionId: string, automatic = false) {
+    const retry = historyRetries.get(sessionId);
+    if (retry && !automatic) retry.tries = retry.errors = 0;
     const existing = historyLoads.get(sessionId);
     if (existing) return existing;
     if (get().views[sessionId]?.loaded) return;
@@ -2713,22 +2718,35 @@ async function showWorkspace(ws: Workspace) {
 
 /** Phantom couldn't read a stored chat just now (503): nothing is lost, and asking again helps. */
 const isArchiveUnavailable = (e: unknown) => (e as { code?: unknown } | null)?.code === "chat_archive_unavailable";
+/** The cloud had a fault of its own (5xx), which can be over with the next read. */
+const isTemporary = (e: unknown) => isArchiveUnavailable(e) || Number((e as { status?: unknown } | null)?.status) >= 500;
 
-/** Web: the chat's history could not be read. The chat says so; an unavailable archive is asked again while the chat is open. */
+/**
+ * Web: the chat's history could not be read. The chat says so, and after a temporary error it is asked for again while it is open: for an
+ * unavailable archive without an end, after any other server error `HISTORY_ERROR_TRIES` times in a row. The history and the connection
+ * share one read, so its failure can come twice; a try counts when it starts, never when one fails.
+ */
 function historyFailed(sessionId: string, e: unknown) {
   const view = get().views[sessionId];
   if (!view || view.loaded) return;
-  const unavailable = isArchiveUnavailable(e);
-  if (!unavailable) usePlanStore.getState().noteError(e, usePlanStore.getState().epoch);
-  set({ views: { ...get().views, [sessionId]: { ...view, historyError: unavailable ? "unavailable" : "failed" } } });
-  const retry = historyRetries.get(sessionId) ?? { tries: 0 };
+  const retry = historyRetries.get(sessionId) ?? { tries: 0, errors: 0 };
   clearTimeout(retry.timer);
   historyRetries.set(sessionId, retry);
-  if (!unavailable) return;
+  const archive = isArchiveUnavailable(e);
+  if (archive) retry.errors = 0;
+  const again = isTemporary(e) && retry.errors < HISTORY_ERROR_TRIES;
+  if (!archive) usePlanStore.getState().noteError(e, usePlanStore.getState().epoch);
+  set({ views: { ...get().views, [sessionId]: { ...view, historyError: again ? "unavailable" : "failed" } } });
+  if (!again) return;
   retry.timer = setTimeout(() => {
     const s = get();
-    if (Object.values(s.selectedSession).includes(sessionId) && (sessionId === ROOT_ID ? s.page === "root" : s.sessions[s.selectedWorkspace ?? ""]?.some((x) => x.id === sessionId))) void actions.loadHistory(sessionId);
-  }, historyRetryMs[Math.min(retry.tries++, historyRetryMs.length - 1)]);
+    const open = Object.values(s.selectedSession).includes(sessionId) && (sessionId === ROOT_ID ? s.page === "root" : s.sessions[s.selectedWorkspace ?? ""]?.some((x) => x.id === sessionId));
+    // A read that is under way says itself how it ends.
+    if (!open || historyLoads.has(sessionId)) return;
+    retry.tries++;
+    if (!archive) retry.errors++;
+    void actions.loadHistory(sessionId, true);
+  }, historyRetryMs[Math.min(retry.tries, historyRetryMs.length - 1)]);
 }
 
 function upsertSession(sessions: Record<string, Session[]>, session: Session): Record<string, Session[]> {

@@ -78,8 +78,10 @@ browser shows the same.
   before its first message is sent along with it. An answer that was asked for before a rename,
   archive or restore finished never overwrites it (`asOf`).
 - **History that can't be read** (503 `chat_archive_unavailable`): the chat says so and asks again
-  after 2, 5, 10 and then every 30 seconds while it is open (`HistoryNotice`). It never looks like
-  an empty chat; neither does one that failed to load for another reason.
+  after 2, 5, 10 and then every 30 seconds while it is open (`HistoryNotice`). Any other server error (5xx) while
+  the chat loads gets the same words and pauses, but only four automatic tries in a row; then the chat couldn't be
+  loaded. *Try again*, or opening the chat again, starts a new row. It never looks like an empty chat; neither does
+  one that failed to load for another reason (a network error, a refusal), which is asked for again only by hand.
 - **Saved diff** (web and Mac, one panel): the cloud saves the changes of the whole task about every five minutes of a
   turn and once after it, by another way than the live view (`operation: "review"`, a command to the machine). Needs
   `features.savedChanges`. Changes shows that last saved state in place of the live view
