@@ -126,24 +126,23 @@ export const TEXTS = {
   cantEdit: "This message can't be edited right now. Try again.",
   editing: "This message and those below wait while you edit.",
   keepOpen: "Keep this page open, or these won't be sent.",
+  tooLong: "The waiting messages are too long together. Send or delete one first, or shorten this one.",
   full: (n: number) => `${n} ${n === 1 ? "message is" : "messages are"} waiting already. Send or delete one first.`,
 };
 
 /** A place for the task isn't free. The cloud tries again by itself. */
 const NO_PLACE = new Set(["plan_limit_reached", "concurrency_limit", "project_budget_exhausted"]);
-/** The user, or another of their windows, stopped the task. */
-const STOPPED = new Set(["stopped", "cancelled", "task_stopped", "turn_cancelled", "turn_stopped"]);
-const ENDED = new Set(["task_ended", "execution_allocation_ending", "execution_allocation_expired", "resume_unavailable", "task_unavailable"]);
-const FAILED = new Set(["turn_failed", "task_failed", "failed", "interrupted"]);
 
 /** What the row of a message in the cloud's list says. `at` and `of` count the waiting ones. */
 export function itemState(item: QueueItem, { at, of, next, ended }: { at: number; of: number; /** it is the first of those that go now */ next: boolean; ended: boolean }): string {
   if (ended) return TEXTS.ended;
   const { code, limit } = item;
   if (item.state === "held") {
-    if (!code || STOPPED.has(code)) return TEXTS.stopped;
-    if (ENDED.has(code)) return TEXTS.ended;
-    if (FAILED.has(code)) return "Not sent.";
+    // The user, or another of their windows, stopped the task.
+    if (code === "task_stopped") return TEXTS.stopped;
+    // Also after the chat was archived; restored, it takes messages again.
+    if (!code || code === "task_ended") return "Not sent.";
+    if (code === "native_sign_in_required") return "Not sent. It waited too long. Send it again.";
     return `Not sent. ${sendProblem({ name: "PhantomError", code, details: limit ? { limit } : {} }).reason}`;
   }
   if (code && NO_PLACE.has(code)) return TEXTS.place;
