@@ -315,6 +315,7 @@ export function cloudTask(sessionId: string, task: Record<string, any>, ended: b
     publish: str(publish?.branch) !== null && typeof publish.available === "boolean" ? { branch: publish.branch, available: publish.available, ...(str(publish.reason) ? { reason: publish.reason } : {}) } : null,
     executionExpiresAt: Number.isSafeInteger(end) && end > 0 ? end : null,
     ended,
+    ...(str(task.machineSize) ? { machineSize: task.machineSize } : {}),
   };
 }
 

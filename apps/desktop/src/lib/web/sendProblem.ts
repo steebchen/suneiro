@@ -1,5 +1,6 @@
 import { NO_ROOM, OVER_COUNT, TASK_FULL } from "../cloudImages";
 import { CLOUD_NOT_OPEN, errorText, rootLimitText } from "./errorText";
+import { MACHINE_REFUSED, MACHINE_UNAVAILABLE } from "../cloudMachine";
 import { accountLimitText, cloudFullText, type OwnPlace } from "../plans";
 
 /** What helps besides sending the message again. `plans`: the plan page. `start`: another branch or repository. `new-task`: this task takes nothing any more. `edit`: only another message can go out. */
@@ -31,6 +32,7 @@ const REFUSALS: Record<string, SendProblem> = {
   source_revision_unavailable: NO_START,
   provider_unavailable: { reason: "This model isn't available in Suneiro Cloud right now. Choose another one." },
   unsupported_model: { reason: "This model isn't available in Suneiro Cloud right now. Choose another one." },
+  [MACHINE_UNAVAILABLE]: { reason: MACHINE_REFUSED },
   images_unavailable: { reason: "This model can't read images. Remove them, or choose another model." },
   attachment_too_large: IMAGE_TOO_LARGE,
   // The app's own checks, before anything goes up (`prepareImages` in phantomTransport.ts).

@@ -48,6 +48,7 @@
  *
  * Models: FAKE_MODELS=1 offers one named model, as production, 2 two of one agent, 3 also another agent's. `POST /__models?gone=<id>`
  * withdraws one (`back=<id>` offers it again). Without FAKE_MODELS they are two agents with one model each and without names, as from an older service.
+ * Machines: FAKE_MACHINES=1 offers three for the user's tasks, with the smallest as the default. Without it there is nothing to choose, as from an older service.
  *
  * Messages while a turn runs: FAKE_RUNS=1 lets every turn run until `POST /__turn?do=finish` (or `fail`), and FAKE_QUEUE=1 does that and keeps
  * the waiting messages in the cloud (`features.messageQueue`). `do=stopSlowly` makes a stop take until `do=stopped`, `do=noPlace` leaves the next message without a place
@@ -104,6 +105,7 @@ const phantom = fakePhantom({
   ...(process.env.FAKE_QUEUE ? { features: Object.assign(features, publish ? { privateRepositories: false } : {}), limits: { maxQueuedMessages: 5 } } : {}),
   plan: process.env.FAKE_PLAN === "off" ? undefined : plan(process.env.FAKE_PLAN ?? "active"),
   billing: !!process.env.FAKE_BILLING,
+  ...(process.env.FAKE_MACHINES ? { machineSizes: { selected: "small", options: [{ id: "small", cpus: 2, memoryGb: 4, goodFor: "Small changes, docs and light scripts" }, { id: "medium", cpus: 4, memoryGb: 8, goodFor: "Most projects: installs, tests and normal builds" }, { id: "large", cpus: 8, memoryGb: 16, goodFor: "Big builds, large monorepos and several services at once" }] } } : {}),
   ...(process.env.FAKE_PAYER ? { credentialSource: process.env.FAKE_PAYER === "none" ? undefined : process.env.FAKE_PAYER } : {}),
   session: process.env.FAKE_SESSION ? { subject: "user_2f6c1b7e90d44a5f" } : undefined,
 });

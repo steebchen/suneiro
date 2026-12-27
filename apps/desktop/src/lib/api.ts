@@ -251,7 +251,9 @@ export type CoreEvent = (| { type: "cloudRecoveryState"; sessionId: string; stat
   /** Cloud: one of the commands that end in a pull request was taken, or has finished. A result can come with an error: then its work is done and only something after it failed. */
   | { type: "workspaceCommand"; sessionId: string; commandId: string; operation: "commit" | "push" | "pr"; phase: "queued" | "done"; result?: { revision?: string; contentHash?: string; branch?: string; url?: string; number?: number }; error?: { code: string; url?: string; number?: number } }
   /** Cloud: what the task says of its pull request, and until when its machine is there at the latest (ms). */
-  | { type: "cloudTask"; sessionId: string; taskId: string; repositoryId: string; publish: { branch: string; available: boolean; reason?: string } | null; executionExpiresAt: number | null; /** Nothing runs in it any more. */ ended: boolean }
+  | { type: "cloudTask"; sessionId: string; taskId: string; repositoryId: string; publish: { branch: string; available: boolean; reason?: string } | null; executionExpiresAt: number | null; /** Nothing runs in it any more. */ ended: boolean; /** The machine it runs on, by the ID in the capabilities. Not there: the cloud doesn't say. */ machineSize?: string }
+  /** Cloud, a chat that hasn't started: the machine picked for its task; null: the account's default. */
+  | { type: "cloudMachine"; sessionId: string; size: string | null }
   | { type: "checkpoint"; sessionId: string; commit: string }
   | { type: "checkpointRestored"; sessionId: string; commit: string; undo: string | null; ts: number }
   /** `failure`: why a cloud task stopped (web only; the desktop core sends plain text). `unanswered`: web, what the agent had asked and got no answer to. `waiting`: web, the steps that waited for a permission. */
@@ -326,7 +328,7 @@ export type CoreEvent = (| { type: "cloudRecoveryState"; sessionId: string; stat
   /** Web: the account's repositories changed, or which of them it can still use. */
   | { type: "cloudRepositories"; repos: Repo[] }
   /** Web: whether Suneiro Cloud runs tasks at all right now, each time it says what it offers. */
-  | { type: "cloudTasks"; closed: boolean; /** what capabilities say about the agents and their models */ agents?: unknown; /** and about the deletion of archived chats */ archiveDays?: number | null }
+  | { type: "cloudTasks"; closed: boolean; /** what capabilities say about the agents and their models */ agents?: unknown; /** and about the deletion of archived chats */ archiveDays?: number | null; /** and about the machines */ machineSizes?: unknown }
   /** `baseBranch`: web, once the repository's default branch is known. */
   | { type: "workspaceBranch"; workspaceId: string; branch: string; baseBranch?: string }
   | { type: "workspacePr"; workspaceId: string; pr: PrStatus | null }
@@ -413,6 +415,10 @@ export const api = {
   cloudPublishCommand: (workspaceId: string, commandId: string, wait = false) => invoke<PublishCommand>("cloud_publish_command", { workspaceId, commandId, wait }),
   cloudCheckpoints: (workspaceId: string) => invoke<unknown>("cloud_checkpoints", { workspaceId }),
   configureCloudSession: (sessionId: string, agentId: string, model: string | null = null, effort: string | null = null) => invoke<Session>("configure_cloud_session", { sessionId, agentId, model, effort }),
+  /** The machine new cloud tasks get; the answer has `machineSizes` as the capabilities do. */
+  cloudSetMachineSize: (size: string) => invoke<unknown>("cloud_set_machine_size", { size }),
+  /** The machine for this chat's task only, before it starts; null: the default. The cloud isn't asked. */
+  cloudPickMachine: (sessionId: string, size: string | null) => invoke<void>("cloud_pick_machine", { sessionId, size }),
   cloudBootstrap: () => invoke<CloudConfig>("cloud_bootstrap"),
   cloudBeginRepositoryConnection: (permissions: CloudRepositoryPermission[], ttlSeconds: number | null = null) => invoke<unknown>("cloud_begin_repository_connection", { permissions, ttlSeconds }),
   cloudRepositoryConnection: (consentId: string) => invoke<unknown>("cloud_repository_connection", { consentId }),
