@@ -215,6 +215,8 @@ of the Mac itself is never deleted by it, and no sentence says so.
 - **On the Mac** the archived mark in SQLite is only a copy. It is never sent: only the user's click
   archives or restores, and whatever the cloud says replaces the copy (`take_archive` in `cloud/archive.rs`).
 
+The archive of workspaces on the Mac has rules of its own: [ARCHIVE.md](ARCHIVE.md).
+
 Tests: `src/dev/{web,desktop}-archive.test.mjs`, `cloud/archive_tests.rs`. In the browser preview
 (`dev/mock.ts`) three archived chats have dates; `?archive-days=off` is a cloud that deletes none.
 
