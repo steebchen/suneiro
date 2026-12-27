@@ -1,18 +1,16 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Loader2 } from "lucide-react";
 import { api } from "../lib/api";
-import { openCloudBrowser } from "../lib/cloudBrowser";
+import { ConnectRepository } from "./ConnectRepository";
+import { resumeStored } from "../lib/repositoryConnect";
 import {
-  createRepositoryConsent,
   noRepositoryPolicy,
   registerPublicRepository,
-  type ConsentState,
   type RepositorySelection,
 } from "../lib/repositoryConsent";
 import { accountChangesLimit } from "../lib/plans";
 import { actions, useStore } from "../lib/store";
 import { IS_WEB } from "../lib/platform";
-import { stop as stopConsentReturn, waitForConsent } from "../lib/web/consentReturn";
 import { errorText, isGithubLimited } from "../lib/web/errorText";
 import { PRIVATE_REPOSITORIES_UNAVAILABLE } from "../lib/web/github";
 
@@ -28,10 +26,6 @@ export function CloudRepositoryAccess({ repoId }: { repoId?: string }) {
   const endpoint = useStore((s) => s.cloudAccount?.endpoint);
   const subject = useStore((s) => s.cloudAccount?.subject);
   const [access, setAccess] = useState<Access | null>(null);
-  const [consent, setConsent] = useState<ConsentState | null>(null);
-  const [read, setRead] = useState(false);
-  const [publish, setPublish] = useState(false);
-  const [ttl, setTtl] = useState("");
   // null until the user edits it: the field then shows the selected repository's URL.
   const [editedUrl, setEditedUrl] = useState<string | null>(null);
   const [publicConfirmed, setPublicConfirmed] = useState(false);
@@ -42,29 +36,6 @@ export function CloudRepositoryAccess({ repoId }: { repoId?: string }) {
   const [error, setError] = useState<string | null>(null);
   const epoch = useRef(0);
   const identity = useRef(0);
-  const controller = useMemo(
-    () =>
-      createRepositoryConsent(
-        policy,
-        {
-          begin: (permissions, lifetime) =>
-            api.cloudBeginRepositoryConnection(permissions, lifetime),
-          status: (id) => api.cloudRepositoryConnection(id),
-          open: openCloudBrowser,
-        },
-        setConsent,
-      ),
-    [
-      policy.nativeOwner,
-      policy.publicRegistration,
-      policy.connections,
-      policy.publish,
-      policy.brokerOrigin,
-      endpoint,
-      subject,
-    ],
-  );
-  const current = consent ?? controller.getState();
   const publicUrl = editedUrl ?? access?.repositoryUrl ?? "";
   // Registering it as public is the only way forward for the selected repository.
   const publicOnly =
@@ -89,7 +60,7 @@ export function CloudRepositoryAccess({ repoId }: { repoId?: string }) {
             ? result.repositoryUrl
             : null,
       });
-      controller.restore(result.pendingConnection);
+      if (!IS_WEB) resumeStored(result.pendingConnection);
     } catch {
       if (request === epoch.current) {
         setError(
@@ -100,15 +71,11 @@ export function CloudRepositoryAccess({ repoId }: { repoId?: string }) {
     } finally {
       if (request === epoch.current) setBusy(false);
     }
-  }, [repoId, controller]);
+  }, [repoId]);
   useEffect(() => {
-    setConsent(controller.getState());
-    setRead(false);
-    setPublish(false);
     setRegistered(null);
     setEditedUrl(null);
     setPublicConfirmed(false);
-    setTtl("");
     setAccess(null);
     setBusy(false);
     setError(null);
@@ -116,27 +83,9 @@ export function CloudRepositoryAccess({ repoId }: { repoId?: string }) {
     return () => {
       epoch.current++;
       identity.current++;
-      controller.stop();
     };
-  }, [controller, repoId, refresh]);
-  // Web: keep watching from here on, so the approval brings the user back to their draft.
-  useEffect(() => {
-    if (IS_WEB && current.status === "pending" && current.consentId) waitForConsent(current.consentId, current.ticketExpiresAt);
-  }, [current.status, current.consentId, current.ticketExpiresAt]);
-  const begin = async () => {
-    if (!read || current.busy || !policy.connections) return;
-    setError(null);
-    try {
-      await controller.begin(
-        publish && policy.publish ? ["read", "publish"] : ["read"],
-        ttl ? Number(ttl) : null,
-      );
-    } catch {
-      setError(
-        "The requested repository permissions are not available. No request was replayed.",
-      );
-    }
-  };
+    // By its values: every read of the catalogs makes a new policy, and `refresh` reads them.
+  }, [policy.nativeOwner, policy.publicRegistration, policy.connections, policy.publish, policy.brokerOrigin, endpoint, subject, repoId, refresh]);
   return (
     <section
       className="space-y-2 text-xs text-muted"
@@ -151,7 +100,7 @@ export function CloudRepositoryAccess({ repoId }: { repoId?: string }) {
           {publicOnly && " If this repository is public, register it below."}
         </p>
       )}
-      {IS_WEB && known && !policy.privateAvailable && (
+      {IS_WEB && known && !policy.privateAvailable && !policy.connections && (
         <p>{PRIVATE_REPOSITORIES_UNAVAILABLE}</p>
       )}
       {!policy.nativeOwner && (
@@ -246,155 +195,22 @@ export function CloudRepositoryAccess({ repoId }: { repoId?: string }) {
           access was granted.
         </p>
       )}
-      {policy.connections && (
-        <p>
-          To give access, open your browser and choose the repository on GitHub,
-          installing the GitHub App if needed.{" "}
-          {IS_WEB
-            ? "Then come back to this tab: the repository list refreshes by itself and the task you were writing opens again."
-            : "Then come back and press Refresh repository access."}
-        </p>
-      )}
-      {policy.connections && (
-        <details>
-          <summary className="cursor-pointer">
-            Give access on GitHub in your browser
-          </summary>
-          <div className="mt-2 space-y-2">
-            <label className="flex items-start gap-2">
-              <input
-                type="checkbox"
-                checked={read}
-                onChange={(event) => setRead(event.target.checked)}
-                className="mt-0.5"
-              />
-              <span>
-                Request read access to repositories I select for cloud tasks.
-              </span>
-            </label>
-            <label className="flex items-start gap-2">
-              <input
-                type="checkbox"
-                checked={publish && policy.publish}
-                disabled={!policy.publish}
-                onChange={(event) => setPublish(event.target.checked)}
-                className="mt-0.5"
-              />
-              <span>
-                Separately request publishing access for push and pull requests
-                {!policy.publish ? " (not advertised by this service)" : ""}.
-              </span>
-            </label>
-            <label className="block">
-              Requested repository access lifetime
-              <select
-                aria-label="Requested repository grant lifetime"
-                value={ttl}
-                onChange={(event) => setTtl(event.target.value)}
-                className="ml-2 rounded border border-border bg-bg px-2 py-1 text-fg"
-              >
-                <option value="">Service default</option>
-                <option value="3600">1 hour</option>
-                <option value="86400">1 day</option>
-                <option value="604800">7 days</option>
-              </select>
-            </label>
-            <p>
-              The one-time browser link lasts at most 30 minutes. It is
-              separate from the requested access lifetime and is never saved.
-            </p>
-            <button
-              type="button"
-              disabled={!read || current.busy || busy}
-              onClick={() => void begin()}
-              className="rounded border border-border px-2 py-1 hover:bg-hover disabled:opacity-50"
-            >
-              {current.status === "unconfirmed" ||
-              current.status === "cancelled"
-                ? "Start a new explicit browser consent"
-                : "Open browser to give access on GitHub"}
-            </button>
-          </div>
-        </details>
-      )}
-      {current.status !== "idle" && (
-        <div role="status" className="space-y-1 border-l border-border pl-2">
-          <p>
-            {current.status === "pending"
-              ? "Consent pending; browser opening is not proof of approval."
-              : current.status === "unconfirmed"
-                ? "Consent acknowledgement unconfirmed. No POST request was replayed."
-                : current.status === "cancelled"
-                  ? "Stopped waiting locally. No approved repository grant was revoked."
-                  : current.status === "revoked"
-                    ? "The service reports this consent is revoked."
-                    : "The service reports consent is active; source and publish access depend on the returned selection."}
-          </p>
-          {current.ticketExpiresAt && (
-            <p>
-              Browser ticket expires:{" "}
-              {new Date(current.ticketExpiresAt).toLocaleTimeString()}.
-              Requested grant lifetime:{" "}
-              {current.requestedGrantTtlSeconds === null
-                ? "service default"
-                : current.requestedGrantTtlSeconds + " seconds"}
-              .
-            </p>
-          )}
-          {current.repository && (
-            <p className="selectable">
-              Selected: {current.repository.url}. Confirmed permissions:{" "}
-              {current.repository.permissions.length
-                ? current.repository.permissions.join(", ")
-                : "none returned; access was not assumed"}
-              .
-            </p>
-          )}
-          {current.consentId && (
-            <button
-              type="button"
-              disabled={current.busy}
-              onClick={() => {
-                void controller.refresh().then(() => {
-                  if (controller.getState().status === "active" && repoId)
-                    void refresh();
-                });
-              }}
-              className="mr-2 rounded border border-border px-2 py-1 hover:bg-hover disabled:opacity-50"
-            >
-              Check consent status
-            </button>
-          )}
-          {(current.status === "pending" ||
-            current.status === "unconfirmed") && (
-            <button
-              type="button"
-              onClick={() => {
-                controller.cancel();
-                if (IS_WEB) stopConsentReturn();
-              }}
-              className="rounded border border-border px-2 py-1 hover:bg-hover"
-            >
-              Cancel waiting
-            </button>
-          )}
-        </div>
-      )}
-      {(error || current.error) && (
+      <ConnectRepository />
+      {error && (
         <p role="alert" className="text-danger">
-          {error || current.error}
+          {error}
         </p>
       )}
       <div className="flex items-center gap-2">
         <button
           type="button"
-          disabled={busy || current.busy}
+          disabled={busy}
           onClick={() => void refresh()}
           className="rounded border border-border px-2 py-1 hover:bg-hover disabled:opacity-50"
         >
           Refresh repository access
         </button>
-        {(busy || current.busy) && (
+        {busy && (
           <Loader2 size={12} className="animate-spin" />
         )}
       </div>

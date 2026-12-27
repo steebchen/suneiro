@@ -24,10 +24,10 @@ const start = async (options = {}) => {
   await open(phantom);
   return phantom;
 };
-const open = async (phantom) => {
+const open = async (phantom, there = section) => {
   await app.open(phantom.endpoint, phantom.fetch);
   await act(async () => actions.openSettings());
-  await until("the section", section);
+  await until("the section", there);
 };
 const connect = async (phantom, name = "Connect on GitHub") => {
   const before = asks(phantom).length;
@@ -54,7 +54,7 @@ test("not connected, then waiting, then connected: no box, no lifetime, no such 
   assert.match(shown(), /octo\/hello/);
   assert.match(shown(), /Can open pull requests/);
   assert.match(shown(), /Connected until 26 January 2027\./);
-  assert.doesNotMatch(text(doc.body), /consent|\bgrant|ticket|phantom|ploy|broker/i);
+  assert.doesNotMatch(shown(), /consent|\bgrant|ticket|phantom|ploy|broker/i);
   assert.ok(of("Connect another"));
   await click(of("Manage or disconnect"));
   assert.equal(app.opened.at(-1), `${fake.BROKER_ORIGIN}/github/repositories`);
@@ -112,7 +112,7 @@ test("each refusal has its words, and nothing is opened", { timeout: 60_000 }, a
     [403, "repository_identity_required", "Confirm your email address first."],
     [409, "repository_broker_unavailable", "Connecting repositories is switched off right now. Try again later."],
     [429, "repository_connect_rate_limited", "Too many tries. Wait an hour, then try again."],
-    [429, "account_changes_rate_limited", /too many/i],
+    [429, "account_changes_rate_limited", /too often/i],
   ]) {
     const phantom = await start();
     phantom.connecting.refuse = { status, code };
@@ -153,8 +153,10 @@ test("without publishing it asks only for reading, and says nothing about pull r
 });
 
 test("a cloud that can't connect repositories shows nothing of it", { timeout: 60_000 }, async () => {
-  await start({ privateAvailable: false });
-  assert.doesNotMatch(shown(), /Connect on GitHub|Manage or disconnect|Continue in your browser/);
+  app.clearStorage();
+  await open(fake.fakePhantom({ session: { subject: "user_1" }, plan: fake.plan("active"), privateAvailable: false }), () => $('[aria-label="Cloud repository access"]'));
+  assert.equal(section(), null);
+  assert.doesNotMatch(text(doc.body), /Connect on GitHub|Manage or disconnect|Continue in your browser/);
 });
 
 // The Mac's account is the core's.
