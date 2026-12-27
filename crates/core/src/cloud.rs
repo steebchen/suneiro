@@ -1,5 +1,6 @@
 //! Optional Phantom cloud backend. Accepted work never depends on this process staying alive.
 //! SQLite holds a deduplicated cache; only the OS vault holds account credentials.
+mod archive;
 mod auth;
 mod bootstrap;
 mod cache;
@@ -92,6 +93,10 @@ pub struct Cloud {
     attachment_dir: Mutex<Option<std::path::PathBuf>>,
     permits: Mutex<HashMap<String, Permit>>,
     recovery_emitted: Mutex<HashMap<String, Value>>,
+    /// After how many days the cloud deletes an archived chat for good. None: it deletes none, or hasn't said yet.
+    archive_days: Mutex<Option<u64>>,
+    /// When the cloud was last asked whether a chat it can't find still exists, by workspace.
+    missing_since: Mutex<HashMap<String, std::time::Instant>>,
 }
 impl Cloud {
     pub fn new(store: Arc<Store>, emitter: Emitter, admissions: Admissions) -> Result<Arc<Self>> {
@@ -145,6 +150,8 @@ impl Cloud {
             attachment_dir: Mutex::new(None),
             permits: Mutex::new(HashMap::new()),
             recovery_emitted: Mutex::new(HashMap::new()),
+            archive_days: Mutex::new(None),
+            missing_since: Mutex::new(HashMap::new()),
         }))
     }
     pub fn config(&self) -> CloudConfig {
@@ -351,6 +358,7 @@ impl Cloud {
         if path == "/v1/capabilities" {
             if let Ok(value) = &result {
                 *self.features.lock() = value["features"].clone();
+                *self.archive_days.lock() = archive::days(value);
             }
         }
         if result.is_err() {
@@ -481,6 +489,7 @@ impl Cloud {
             created_at: crate::store::now(),
             title: String::new(),
             archived_at: None,
+            delete_at: None,
             unread: false,
         };
         let settings: crate::setup::Settings = self
@@ -1015,6 +1024,20 @@ impl Cloud {
             .context("Cloud chat not attached")?;
         let lock = self.lock(session);
         let _guard = lock.lock().await;
+        let result = self.sync_task(link, task, session, force_snapshot).await;
+        match result {
+            // The cloud may have deleted it: then there is nothing left to read, and nothing to report.
+            Err(error) if archive::may_be_gone(&error) && self.forget_if_gone_now(link).await? => Ok(()),
+            result => result,
+        }
+    }
+    async fn sync_task(
+        &self,
+        link: &Link,
+        task: &str,
+        session: &str,
+        force_snapshot: bool,
+    ) -> Result<()> {
         let mut link = self.store.cloud_link(&link.workspace_id)?;
         loop {
             let page = self
@@ -1075,6 +1098,9 @@ impl Cloud {
             snapshot["task"]["id"].as_str() == Some(task),
             "Cloud snapshot task mismatch"
         );
+        if self.is_gone(&link, &snapshot["task"])? {
+            return self.forget(&link);
+        }
         ensure!(
             snapshot["task"]["source"]["repositoryId"] == link.repository_id
                 && snapshot["task"]["source"]["revision"] == link.revision,
@@ -1134,28 +1160,8 @@ impl Cloud {
         let status = task["status"].as_str().unwrap_or("interrupted");
         let local_session = self.store.session(session)?;
         let workspace = self.store.workspace(&local_session.workspace_id)?;
-        let local_status = if status == "archived" {
-            "archived"
-        } else {
-            "ready"
-        };
-        if persist_metadata && workspace.status != local_status {
-            self.store.conn.lock().execute(
-                "UPDATE workspaces SET status=?2,archived_at=?3 WHERE id=?1",
-                rusqlite::params![
-                    workspace.id,
-                    local_status,
-                    if status == "archived" {
-                        Some(crate::store::now())
-                    } else {
-                        None
-                    }
-                ],
-            )?;
-            self.emitter.emit_remote(Event::WorkspaceStatus {
-                workspace_id: workspace.id,
-                status: local_status.into(),
-            });
+        if persist_metadata {
+            self.take_archive(&workspace, task)?;
         }
         self.emitter.emit_remote(Event::SessionState {
             session_id: session.into(),
@@ -1321,52 +1327,6 @@ impl Cloud {
         Ok(paths)
     }
 
-    pub async fn archive(&self, workspace_id: &str) -> Result<()> {
-        let link = self.store.cloud_link(workspace_id)?;
-        ensure!(
-            self.auth.fingerprint()? == link.fingerprint,
-            "Reconnect the cloud account that owns this workspace"
-        );
-        self.reconcile_commands(&link).await?;
-        let link = self.store.cloud_link(workspace_id)?;
-        ensure!(!self.store.cloud_unconfirmed(workspace_id)?,"Cloud prompt acknowledgement is uncertain; reconnect to reconcile before archiving. Work was not cancelled.");
-        if link.task_id.is_some() {
-            self.mutate(&link, "archive", "archive", Method::POST, json!({}))
-                .await?;
-        }
-        self.store.conn.lock().execute(
-            "UPDATE workspaces SET status='archived',archived_at=?2 WHERE id=?1",
-            rusqlite::params![workspace_id, crate::store::now()],
-        )?;
-        self.emitter.emit_remote(Event::WorkspaceStatus {
-            workspace_id: workspace_id.into(),
-            status: "archived".into(),
-        });
-        Ok(())
-    }
-    pub async fn restore(self: &Arc<Self>, workspace_id: &str) -> Result<()> {
-        let link = self.store.cloud_link(workspace_id)?;
-        ensure!(
-            self.auth.fingerprint()? == link.fingerprint,
-            "Reconnect the cloud account that owns this workspace"
-        );
-        if link.task_id.is_some() {
-            self.mutate(&link, "restore", "restore", Method::POST, json!({}))
-                .await?;
-        }
-        self.store.conn.lock().execute(
-            "UPDATE workspaces SET status='ready',archived_at=NULL WHERE id=?1",
-            [workspace_id],
-        )?;
-        self.emitter.emit_remote(Event::WorkspaceStatus {
-            workspace_id: workspace_id.into(),
-            status: "ready".into(),
-        });
-        if let Some(session) = link.session_id {
-            self.connect(&session).await?;
-        }
-        Ok(())
-    }
     pub async fn import_tasks(self: &Arc<Self>) -> Result<()> {
         let _import = self.import_gate.lock().await;
         let caps = self.capabilities().await?;
@@ -1389,6 +1349,8 @@ impl Cloud {
                 log::warn!("Cloud could not say whether a given-up message arrived; importing tasks anyway");
             }
         }
+        let mut listed = std::collections::HashSet::new();
+        let mut refused = None;
         let mut cursor: Option<String> = None;
         loop {
             let path = cursor.as_ref().map_or_else(
@@ -1402,6 +1364,7 @@ impl Cloud {
             for task in tasks {
                 let id = task["id"].as_str().context("Cloud task omitted ID")?;
                 uuid::Uuid::parse_str(id)?;
+                listed.insert(id.to_owned());
                 for link in self
                     .store
                     .cloud_links()?
@@ -1417,8 +1380,18 @@ impl Cloud {
                     .find(|l| l.fingerprint == fingerprint && l.task_id.as_deref() == Some(id));
                 if let Some(existing) = existing {
                     if let Some(session) = existing.session_id {
-                        self.connect(&session).await?;
+                        match self.connect(&session).await {
+                            // Only this chat can't be read: the others still can.
+                            Err(error) if http::code(&error).is_some() => {
+                                refused.get_or_insert(error);
+                            }
+                            result => result?,
+                        }
                     }
+                    continue;
+                }
+                // Deleted already: some clouds go on listing it until its data is erased.
+                if archive::is_deleted(task, crate::store::now()) {
                     continue;
                 }
                 let repository = repositories
@@ -1436,6 +1409,7 @@ impl Cloud {
                     .filter(|s| valid_sha(s))
                     .context("Invalid imported cloud revision")?;
                 let wid = uuid::Uuid::new_v4().to_string();
+                let state = archive::State::of(task, None);
                 let workspace = Workspace {
                     id: wid.clone(),
                     repo_id: repo.id.clone(),
@@ -1448,19 +1422,11 @@ impl Cloud {
                         .to_owned(),
                     base_branch: repo.default_branch.clone(),
                     path: format!("phantom://{wid}"),
-                    status: if task["status"] == "archived" {
-                        "archived"
-                    } else {
-                        "ready"
-                    }
-                    .into(),
+                    status: state.status.into(),
                     created_at: crate::store::now(),
                     title: String::new(),
-                    archived_at: if task["status"] == "archived" {
-                        Some(crate::store::now())
-                    } else {
-                        None
-                    },
+                    archived_at: state.archived_at,
+                    delete_at: state.delete_at,
                     unread: false,
                 };
                 let session = Session {
@@ -1507,7 +1473,8 @@ impl Cloud {
             ensure!(next != cursor, "Cloud task pagination made no progress");
             cursor = next;
         }
-        Ok(())
+        self.look_for_missing(&fingerprint, &listed).await?;
+        refused.map_or(Ok(()), Err)
     }
 }
 fn safe_relative_path(path: &str) -> bool {

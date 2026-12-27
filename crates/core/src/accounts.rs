@@ -23,7 +23,7 @@ use crate::events::Event;
 use crate::store::Store;
 use crate::Core;
 
-mod limits;
+pub(crate) mod limits;
 pub use limits::{Limit, Limits};
 use limits::Hold;
 

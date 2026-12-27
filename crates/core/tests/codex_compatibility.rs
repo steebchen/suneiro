@@ -54,6 +54,7 @@ impl Harness {
                 created_at: 0,
                 title: "Codex test".into(),
                 archived_at: None,
+                delete_at: None,
                 unread: false,
             })
             .unwrap();

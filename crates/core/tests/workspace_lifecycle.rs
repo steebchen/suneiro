@@ -106,6 +106,7 @@ async fn workspace_from_an_existing_branch() {
             created_at: 0,
             title: String::new(),
             archived_at: None,
+            delete_at: None,
             unread: false,
         })
         .unwrap();

@@ -234,6 +234,7 @@ fn a_stored_cloud_task_loses_the_made_up_branch_and_nothing_else_does() -> Resul
             created_at: 0,
             title: String::new(),
             archived_at: None,
+            delete_at: None,
             unread: false,
         })?;
     }

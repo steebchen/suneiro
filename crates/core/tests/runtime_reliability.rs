@@ -72,6 +72,7 @@ fn core(mode: &str) -> (tempfile::TempDir, Arc<Core>, Log, String) {
             created_at: 0,
             title: String::new(),
             archived_at: None,
+            delete_at: None,
             unread: false,
         })
         .unwrap();

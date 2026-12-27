@@ -172,6 +172,21 @@ pub enum Event {
         workspace_id: String,
         status: String,
     },
+    /// What the cloud says about an archived cloud chat. No `delete_at`: it names no date.
+    WorkspaceArchive {
+        workspace_id: String,
+        archived_at: Option<i64>,
+        delete_at: Option<i64>,
+    },
+    /// The cloud has deleted this cloud chat, and nothing of it is left on this device.
+    WorkspaceDeleted {
+        workspace_id: String,
+        session_ids: Vec<String>,
+        /// Not at this app's request.
+        elsewhere: bool,
+        /// It was archived, and its deletion date has come.
+        from_archive: bool,
+    },
     WorkspaceTitle {
         workspace_id: String,
         title: String,

@@ -145,6 +145,7 @@ impl Cloud {
             created_at: crate::store::now(),
             title: String::new(),
             archived_at: None,
+            delete_at: None,
             unread: false,
         };
         let session = Session {

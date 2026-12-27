@@ -258,6 +258,7 @@ async fn skips_worktrees_already_open_in_suneiro() {
         created_at: 0,
         title: "Mine".into(),
         archived_at: None,
+        delete_at: None,
         unread: false,
     };
     f.core.store.add_workspace(&ws).unwrap();

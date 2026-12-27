@@ -51,7 +51,7 @@ async fn run(args: Vec<String>) -> Result<()> {
     core.store.add_repo(&Repo { id: "r".into(), name: "smoke".into(), path: path.clone(), default_branch: "main".into() })?;
     core.store.add_workspace(&Workspace {
         id: "w".into(), repo_id: "r".into(), name: "smoke".into(), branch: "main".into(), base_branch: "main".into(),
-        path, status: "ready".into(), created_at: 0, title: "Computer smoke".into(), archived_at: None, unread: false,
+        path, status: "ready".into(), created_at: 0, title: "Computer smoke".into(), archived_at: None, delete_at: None, unread: false,
     })?;
     core.store.add_session(&Session {
         id: CHAT.into(), workspace_id: "w".into(), agent_id: if tools { "tools".into() } else { args[0].clone() }, acp_session_id: None,

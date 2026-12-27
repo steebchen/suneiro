@@ -201,6 +201,12 @@ pub(super) fn has_status(error: &anyhow::Error, status: u16) -> bool {
     error.to_string().contains(&format!("HTTP {status})"))
 }
 
+const UNREACHABLE: &str = "Cloud request failed; reconnect to retry reading server state";
+/// Whether a read got no answer at all.
+pub(super) fn unreachable(error: &anyhow::Error) -> bool {
+    error.to_string() == UNREACHABLE
+}
+
 /// The server refused an account change over its limit, so nothing happened there.
 pub(super) fn account_changes_limited(error: &anyhow::Error) -> bool {
     has_marker(&error.to_string(), ACCOUNT_CHANGES_LIMITED)
@@ -285,7 +291,7 @@ pub async fn response(
     if let Some(body) = body {
         request = request.json(body);
     }
-    let response = request.send().await.map_err(|_| anyhow::anyhow!(if mutation { "Cloud request acknowledgement uncertain; reconnect to reconcile server state. The command was not retried." } else { "Cloud request failed; reconnect to retry reading server state" }))?;
+    let response = request.send().await.map_err(|_| anyhow::anyhow!(if mutation { "Cloud request acknowledgement uncertain; reconnect to reconcile server state. The command was not retried." } else { UNREACHABLE }))?;
     let status = response.status();
     if !status.is_success() {
         // Do not surface untrusted server text, tokens or echoed request bodies.

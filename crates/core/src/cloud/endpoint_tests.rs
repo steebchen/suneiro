@@ -16,6 +16,7 @@ fn local_workspace(store: &Store) -> Result<()> {
         created_at: 1,
         title: String::new(),
         archived_at: None,
+        delete_at: None,
         unread: false,
     })?;
     store.add_session(&Session {
