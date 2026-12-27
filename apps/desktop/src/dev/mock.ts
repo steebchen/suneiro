@@ -116,8 +116,11 @@ const archiveDays = new URLSearchParams(location.search).get("archive-days") ===
 function deletedAfter(archivedAt: number) {
   return archiveDays === null ? null : archivedAt + archiveDays * 86400e3;
 }
+/** What the core knows about archived workspaces of this Mac. */
+const archiveHere: Record<string, { kept: string | null; bytes: number | null }> = { w9: { kept: null, bytes: 1.24e9 }, w8: { kept: "commits", bytes: 386e6 } };
 const archived: any[] = fresh ? [] : [
-  { id: "w9", repoId: "r1", name: "oslo", branch: "suneiro/oslo", baseBranch: "main", path: "/tmp/oslo", status: "archived", createdAt: Date.now() - 9 * 86400e3, title: "Migrate to Postgres 17", archivedAt: Date.now() - 2 * 86400e3 },
+  { id: "w9", repoId: "r1", name: "oslo", branch: "suneiro/oslo", baseBranch: "main", path: "/tmp/oslo", status: "archived", createdAt: Date.now() - 9 * 86400e3, title: "Migrate to Postgres 17", archivedAt: Date.now() - 2 * 86400e3, deleteAt: Date.now() + 28 * 86400e3 },
+  { id: "w8", repoId: "r1", name: "porto", branch: "suneiro/porto", baseBranch: "main", path: "/Users/dev/suneiro/workspaces/acme-web/porto", status: "archived", createdAt: Date.now() - 40 * 86400e3, title: "Try a new date picker", archivedAt: Date.now() - 33 * 86400e3 },
   // Archived Cloud chats with the dates the service gives them; `?archive-days=off`: it deletes none.
   ...([["wc1", "r1", "Try the new checkout copy", 27], ["wc2", "r2", "Investigate slow invoice export", 12], ["wc3", "r1", "Remove the old feature flags", 4]] as const).map(([id, repoId, title, days]) => ({
     id, repoId, name: "Cloud", branch: "", baseBranch: "main", path: `phantom://preview/${id}`, status: "archived", createdAt: Date.now() - (days + 2) * 86400e3, title, archivedAt: Date.now() - days * 86400e3, deleteAt: deletedAfter(Date.now() - days * 86400e3), unread: false,
@@ -373,6 +376,10 @@ const handlers: Record<string, (a: any) => any> = {
   ],
   root_chat: () => ({ session: { ...rootPreview.session }, held: 0 }),
   list_repos: () => repos.map((r) => ({ ...r })),
+  remove_repo: (a) => {
+    repos.splice(repos.findIndex((r) => r.id === a.repoId), 1);
+    for (let i = archived.length; i--; ) if (archived[i].repoId === a.repoId) archived.splice(i, 1);
+  },
   reorder_repos: (a) => void repos.sort((x, y) => a.repoIds.indexOf(x.id) - a.repoIds.indexOf(y.id)),
   list_workspaces: () => workspaces.map((w) => ({ ...w })),
   list_all_workspaces: () => [...workspaces, ...archived].map((w) => ({ ...w })),
@@ -380,10 +387,15 @@ const handlers: Record<string, (a: any) => any> = {
     await sleep(500);
     const i = workspaces.findIndex((w) => w.id === a.workspaceId);
     if (i < 0) return {};
-    const deleteAt = isCloudWorkspace(workspaces[i]) ? deletedAfter(Date.now()) : null;
+    // The second one has work that isn't in the main branch.
+    const kept = workspaces[i].id === "w2" ? "commits" : null;
+    const deleteAt = isCloudWorkspace(workspaces[i]) ? deletedAfter(Date.now()) : kept ? null : Date.now() + 30 * 86400e3;
     archived.unshift({ ...workspaces.splice(i, 1)[0], status: "archived", archivedAt: Date.now(), deleteAt });
-    return { deleteAt };
+    archiveHere[a.workspaceId] = { kept, bytes: 412e6 };
+    return { deleteAt, kept };
   },
+  kept_in_archive: () => archived.flatMap((w) => (archiveHere[w.id] ? [{ workspaceId: w.id, ...archiveHere[w.id] }] : [])),
+  archived_folders: (a) => archived.filter((w) => w.repoId === a.repoId && !isCloudWorkspace(w)).map((w) => w.path),
   restore_workspace: (a) => {
     const i = archived.findIndex((w) => w.id === a.workspaceId);
     // Its folder is still there, so nothing is checked out.

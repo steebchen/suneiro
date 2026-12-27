@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import clsx from "clsx";
 import { Archive, ArchiveRestore, GitBranch, GitPullRequest, Loader2, Search } from "lucide-react";
 import { prAppearance } from "../lib/pr";
-import { api, type Workspace } from "../lib/api";
+import { api, type KeptInArchive, type Workspace } from "../lib/api";
 import { actions, canRename, type HomeFilter, repositoryLost, useStore } from "../lib/store";
 import { ago } from "../lib/time";
 import { useNow } from "../lib/useNow";
@@ -11,7 +11,7 @@ import { LocationTag } from "./LocationTag";
 import { IS_WEB } from "../lib/platform";
 import { byActivity, isCloudWorkspace } from "../lib/cloud";
 import { useDeleteChat } from "../lib/web/deleteChat";
-import { ARCHIVE_RULE, byDeletion, deletionLabel, goesSoon, SOON_DAYS, shownDeletion } from "../lib/archive";
+import { ARCHIVE_RULE, ARCHIVE_RULE_HERE, byDeletion, deletionLabel, diskSpace, goesSoon, keptLabel, SOON_DAYS, shownDeletion } from "../lib/archive";
 import { ChatMenu } from "./DeleteChat";
 import { RenameInput } from "./RenameInput";
 
@@ -20,6 +20,7 @@ export function Home() {
   const repos = useStore((s) => s.repos);
   const active = useStore((s) => s.workspaces);
   const [all, setAll] = useState<Workspace[] | null>(null);
+  const [kept, setKept] = useState<Record<string, KeptInArchive>>({});
   const filter = useStore((s) => s.homeFilter);
   const setFilter = (homeFilter: HomeFilter) => useStore.setState({ homeFilter });
   const days = useStore((s) => s.archiveDays);
@@ -34,6 +35,11 @@ export function Home() {
       .listAllWorkspaces()
       .then(setAll)
       .catch(() => setAll([]));
+    if (!IS_WEB)
+      api
+        .keptInArchive()
+        .then((list) => setKept(Object.fromEntries(list.map((k) => [k.workspaceId, k]))))
+        .catch(() => setKept({}));
   }, []);
 
   // An archived chat is not among the active ones: read the list again once its deletion was answered.
@@ -134,13 +140,14 @@ export function Home() {
             </div>
           ) : (
             <>
-              {inArchive && typeof days === "number" && visible.some((w) => deletion(w) !== null) && <p className="mb-5 px-1 text-xs text-muted">{ARCHIVE_RULE}</p>}
+              {inArchive && typeof days === "number" && visible.some((w) => isCloudWorkspace(w) && deletion(w) !== null) && <p className="mb-5 px-1 text-xs text-muted">{ARCHIVE_RULE}</p>}
+              {inArchive && visible.some((w) => !isCloudWorkspace(w) && deletion(w) !== null) && <p className="mb-5 px-1 text-xs text-muted">{ARCHIVE_RULE_HERE}</p>}
               {soon.length > 0 && (
                 <section className="mb-8">
                   <h2 className="mb-2 px-1 text-[11px] font-semibold tracking-wide text-muted uppercase">Deleted in the next {SOON_DAYS} days</h2>
                   <div className="overflow-hidden rounded-lg border border-border">
                     {soon.map((w) => (
-                      <Row key={w.id} ws={w} now={now} repo={repos.find((r) => r.id === w.repoId)?.name} busy={busy === w.id} onRun={(fn) => run(w.id, fn)} />
+                      <Row key={w.id} ws={w} now={now} repo={repos.find((r) => r.id === w.repoId)?.name} kept={kept[w.id]} busy={busy === w.id} onRun={(fn) => run(w.id, fn)} />
                     ))}
                   </div>
                 </section>
@@ -154,7 +161,7 @@ export function Home() {
                     {rest
                       .filter((w) => w.repoId === r.id)
                       .map((w) => (
-                        <Row key={w.id} ws={w} now={now} busy={busy === w.id} onRun={(fn) => run(w.id, fn)} />
+                        <Row key={w.id} ws={w} now={now} kept={kept[w.id]} busy={busy === w.id} onRun={(fn) => run(w.id, fn)} />
                       ))}
                   </div>
                 </section>
@@ -167,7 +174,7 @@ export function Home() {
   );
 }
 
-function Row({ ws, now, repo, busy, onRun }: { ws: Workspace; now: number; /** where the list has no heading for it */ repo?: string; busy: boolean; onRun: (fn: () => Promise<unknown>) => void }) {
+function Row({ ws, now, repo, kept, busy, onRun }: { ws: Workspace; now: number; /** archived, of this Mac */ kept?: KeptInArchive; /** where the list has no heading for it */ repo?: string; busy: boolean; onRun: (fn: () => Promise<unknown>) => void }) {
   const archived = ws.status === "archived";
   const sessionTitle = useStore((s) => (s.sessions[ws.id] ?? []).find((x) => x.title)?.title ?? "");
   const pr = useStore((s) => (archived ? undefined : s.prs[ws.id]));
@@ -224,6 +231,12 @@ function Row({ ws, now, repo, busy, onRun }: { ws: Workspace; now: number; /** w
           <span className="shrink-0">
             {archived && ws.archivedAt ? `archived ${ago(ws.archivedAt)}` : ws.lastActivityAt ? `active ${ago(ws.lastActivityAt)}` : `created ${ago(ws.createdAt)}`}
           </span>
+          {archived && !!kept?.bytes && (
+            <>
+              <span className="text-faint">·</span>
+              <span className="shrink-0" title="What its folder takes on this Mac">{diskSpace(kept.bytes)}</span>
+            </>
+          )}
           {stats && stats.files > 0 && (
             <>
               <span className="text-faint">·</span>
@@ -242,6 +255,7 @@ function Row({ ws, now, repo, busy, onRun }: { ws: Workspace; now: number; /** w
           )}
         </div>
         {deleteAt !== null && <div className={clsx("mt-0.5 text-[11px]", goesSoon(deleteAt, now) ? "font-medium text-fg" : "text-muted")}>{deletionLabel(deleteAt, now)}</div>}
+        {archived && deleteAt === null && keptLabel(kept?.kept) && <div className="mt-0.5 text-[11px] text-muted">{keptLabel(kept?.kept)}</div>}
       </div>
       {busy ? (
         <Loader2 size={13} className="animate-spin text-muted" />
@@ -273,7 +287,7 @@ function Row({ ws, now, repo, busy, onRun }: { ws: Workspace; now: number; /** w
                 e.stopPropagation();
                 onRun(() => actions.archiveWorkspace(ws.id));
               }}
-              title={cloud ? "Hide the chat in the archive, where it can be restored" : "Hide the workspace. Its folder stays as it is, so it can be restored"}
+              title={cloud ? "Hide the chat in the archive, where it can be restored" : "Hide the workspace in the archive, where it can be restored"}
               className="invisible flex items-center gap-1.5 rounded-md px-2 py-1 text-xs text-muted group-hover:visible hover:bg-bg hover:text-fg"
             >
               <Archive size={12} /> Archive

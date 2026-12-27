@@ -28,11 +28,13 @@ export type Workspace = {
   unread: boolean;
   /** Web: when the Cloud chat last did something, as Suneiro Cloud says; its list is sorted by it. */
   lastActivityAt?: number;
-  /** Archived Cloud chats: when Suneiro Cloud will delete it for good, as it says itself. Null: it names no date. */
+  /** Archived: when it will be deleted for good. A Cloud chat by Suneiro Cloud, as it says itself; a workspace of this Mac by Suneiro. Null: there is no date. */
   deleteAt?: number | null;
   /** Web, archived chats: false when a Suneiro Cloud that says nothing about its archive won't restore it any more. It can only be read. */
   restorable?: boolean;
 };
+
+export type KeptInArchive = { workspaceId: string; kept: string | null; bytes: number | null };
 
 /** A Conductor worktree that can be imported (see core `conductor.rs`). */
 export type ConductorWorkspace = {
@@ -501,6 +503,10 @@ export const api = {
   conductorScan: () => invoke<ConductorScan>("conductor_scan"),
   conductorImport: (keys: string[], history: boolean) => invoke<ConductorImportReport>("conductor_import", { keys, history }),
   cloneRepo: (spec: string) => invoke<Repo>("clone_repo", { spec }),
+  /** Mac: why archived workspaces of this Mac stay, and how many bytes their folders take. */
+  keptInArchive: () => invoke<KeptInArchive[]>("kept_in_archive"),
+  /** Mac: the folders of a repository's archived workspaces, which stay when it is removed. */
+  archivedFolders: (repoId: string) => invoke<string[]>("archived_folders", { repoId }),
   removeRepo: (repoId: string) => invoke<void>("remove_repo", { repoId }),
   reorderRepos: (repoIds: string[]) => invoke<void>("reorder_repos", { repoIds }),
   listWorkspaces: () => invoke<Workspace[]>("list_workspaces"),
@@ -513,9 +519,9 @@ export const api = {
   restoreWorkspace: (workspaceId: string) => invoke<Workspace>("restore_workspace", { workspaceId }),
   /**
    * `scriptFailed`: the project's archive script failed, with the last thing it said. The workspace is archived anyway.
-   * `deleteAt`: when Suneiro Cloud will delete this Cloud chat, as it answered. `restorable`: web, as in `Workspace`.
+   * `deleteAt`: as in `Workspace`. `kept`: why a workspace of this Mac isn't deleted (lib/archive.ts). `restorable`: web, as in `Workspace`.
    */
-  archiveWorkspace: (workspaceId: string) => invoke<{ scriptFailed?: string | null; deleteAt?: number | null; restorable?: boolean } | null>("archive_workspace", { workspaceId }),
+  archiveWorkspace: (workspaceId: string) => invoke<{ scriptFailed?: string | null; deleteAt?: number | null; kept?: string | null; restorable?: boolean } | null>("archive_workspace", { workspaceId }),
   /** Web: deletes the Cloud chat for good; resolves only once it is gone. */
   deleteCloudChat: (workspaceId: string) => invoke<void>("delete_cloud_chat", { workspaceId }),
   /** Web: drops attached images that will not be sent. */
