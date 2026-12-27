@@ -92,6 +92,10 @@ browser shows the same.
   to commit or push doesn't help. The size is `limits.maxArtifactBytes`. The chat has one such sentence: a second event
   with the same `since` names the cause in its place, another `since` is a newer loss and replaces it, and the runner's
   event without a time never replaces one with a time. It says nothing about the task: a turn goes on, with *Stop*.
+  With `saved: false` in the event no changed files of the task are saved, and the sentence is "No changed files were saved
+  in this task", with the cause but without a time or a word about earlier changes; `true`, or an older cloud that says
+  nothing, leaves the sentence above. Changes says the same when there is no diff, and names pushed branches only with
+  `features.gitPublish`.
   A `status` event with the reason `changes_saved` takes the sentence back, live and in the history, because every save
   has the changes of the whole task.
   The desktop's Cloud chats do the same (`cloud/cache.rs`), as plain text without the task's details and the size.
@@ -465,6 +469,14 @@ store) plus about 1,260 web-only lines (`lib/web/*`, `WebSignIn`,
   another start. An unconfirmed start (`launch_uncertain`) is no failure: Phantom looks again by
   itself, so the status line says that it takes longer, without a button (the same on the desktop, which
   otherwise keeps its messages, `cloud/cache.rs`).
+- **Lost machine**: `runner_lease_expired` reads "The connection to the cloud computer was lost", with the command that ran:
+  the newest step of kind `execute` without a result when the turn ended (`cutCommand` in `lib/transcript.ts`), and not one that
+  waited for a permission. Claude's adapter calls a step `pending` while it runs. The command stands beside the failure
+  (`command`), not in its message, by which a later status check finds the same failure again; the turn's end decides, also when
+  a status check told the end before. It is shown as its first line, up to 80 characters, through `visible` and `redact`
+  (`shortCommand` in `lib/taskFailure.ts`), and is not in the support details. Without one the sentence names none. Why a machine
+  was lost is not known, so no text gives or suggests a reason, whatever an exit code or an unknown field may look like. The desktop
+  has no sentence of its own for it.
 - **Finished tasks**: when the last turn had completed (or the user stopped it) before the
   task's workspace ended, nothing failed (`afterFinish` in `lib/taskFailure.ts`): the chat
   stays idle and a note says that the task can't go on, with *Start a new task* (an empty

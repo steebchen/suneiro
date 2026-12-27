@@ -30,8 +30,18 @@ export const visible = (text: string) => text.replace(/[\u0000-\u0008\u000b-\u00
 export const visibleText = (text: string) => text.split(/([\u200c\u200d])/).map((part, i) => (i % 2 ? part : visible(part))).join("");
 
 const quoted = (arg: string) => (/^[\w@%+=:,./-]+$/.test(arg) ? arg : `'${arg.replaceAll("'", "'\\''")}'`);
+const unticked = (title: string) => title.trim().replace(/^`([\s\S]*)`$/, "$1");
 /** `bash -lc <script>` is the script; any other program is shown with all its arguments. */
 const commandLine = (argv: string[]) => (argv.length === 3 && SHELL.test(argv[0]) && /^-l?c$/.test(argv[1]) ? argv[2] : argv.map(quoted).join(" "));
+
+/** What a step runs: its command, or else its title. Claude's adapter calls a step `Terminal` until it knows the command. */
+export function stepCommand(call: { title?: unknown; rawInput?: any }): string {
+  const argv = strings(call.rawInput?.command);
+  const command = argv ? commandLine(argv) : str(call.rawInput?.command);
+  if (command.trim()) return command;
+  const title = unticked(str(call.title));
+  return title === "Terminal" ? "" : title;
+}
 
 /** The text before a label that starts a word, and what follows it. */
 function split(text: string, label: string): [string, string] | null {
@@ -90,7 +100,7 @@ export function commandPermission(toolCall: any): CommandPermission | null {
   const onlyThis = proposed && commandLine(proposed) === proposed[2] && proposed[2] === command && (!argv || String(argv) === String(proposed));
   const rule = proposed && !onlyThis ? proposed.map(quoted).join(" ") : null;
 
-  const named = title.trim().replace(/^`([\s\S]*)`$/, "$1");
+  const named = unticked(title);
   const same = !named || collapsed(named) === collapsed(command) || (!!argv && [argv.join(" "), argv.map(quoted).join(" ")].some((whole) => collapsed(whole) === collapsed(named)));
   return {
     question: visibleText(text || str(input?.reason).trim() || "The agent asks to run this command."),

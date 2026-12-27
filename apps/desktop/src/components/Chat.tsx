@@ -35,7 +35,7 @@ import { CommandPermission } from "./CommandPermission";
 import { EditPermission } from "./EditPermission";
 import { editPermission } from "../lib/editPermission";
 import { commandPermission } from "../lib/permission";
-import { changesMissing } from "../lib/taskFailure";
+import { changesMissing, LOST_WHILE } from "../lib/taskFailure";
 import { CloudTaskFailure } from "./CloudTaskFailure";
 import { CloudAccessPendingNotice, PlanLimitNotice, PlanRequiredNotice } from "./Paywall";
 import { PlanGate } from "./WebBilling";
@@ -278,8 +278,9 @@ function itemText(it: Item, rootModels: RootModels | null): string {
     case "user":
     case "assistant":
     case "thought":
-    case "error":
       return it.text;
+    case "error":
+      return it.command ? LOST_WHILE.join(it.command) : it.text;
     case "tool":
       return it.call.title ?? "";
     case "plan":
@@ -444,7 +445,7 @@ const Row = memo(function Row({ item: told, sessionId, noted }: { item: Item; se
     case "error":
       if (sessionId === ROOT_ID && item.failure) return <RootFailure text={item.text} />;
       return item.failure ? (
-        <CloudTaskFailure sessionId={sessionId} failure={{ ...item.failure, message: item.text }} />
+        <CloudTaskFailure sessionId={sessionId} failure={{ ...item.failure, message: item.text }} command={item.command} />
       ) : (
         <SessionError sessionId={sessionId} text={item.text} />
       );

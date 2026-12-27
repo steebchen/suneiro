@@ -1,7 +1,8 @@
 import type { CoreEvent } from "./api";
 import { type CommandResult, recordedStep } from "./commandResult";
+import { stepCommand } from "./permission";
 import type { RootNoteRow } from "./root";
-import { changesMissing, saysMore, type TaskFailure, type Unsaved } from "./taskFailure";
+import { changesMissing, CONNECTION_LOST, saysMore, shortCommand, type TaskFailure, type Unsaved } from "./taskFailure";
 
 export type ToolContent =
   | { type: "content"; content: { type: string; text?: string } }
@@ -31,7 +32,7 @@ export type Item =
   | { kind: "account"; key: string; from: string | null; to: string; limit: string | null; resetsAt: number | null; modelFrom: string | null; modelTo: string | null; ts: number }
   | { kind: "assistant"; key: string; messageId?: string; text: string }
   | { kind: "thought"; key: string; messageId?: string; text: string }
-  | { kind: "tool"; key: string; call: ToolCall }
+  | { kind: "tool"; key: string; call: ToolCall; /** It still ran when its turn ended. */ cut?: boolean }
   | { kind: "plan"; key: string; entries: PlanEntry[] }
   | { kind: "turnEnd"; key: string; stopReason: string; ts: number; startedAt: number | null; /** how much of it the turn waited for the user */ waited?: number }
   /** Web, Root's chat: its model is another one now (`later`: only from the next message on, because an answer was running), or can't answer any more. */
@@ -44,7 +45,7 @@ export type Item =
   | { kind: "rootSummary"; key: string; change: "compacted" | "reset" }
   /** Web: a question that ended without an answer. */
   | { kind: "unanswered"; key: string; asked: Asked }
-  | { kind: "error"; key: string; text: string; failure?: TaskFailure; /** Only about changes that were not saved: a later save takes it back. */ unsaved?: Unsaved };
+  | { kind: "error"; key: string; text: string; failure?: TaskFailure; /** Only about changes that were not saved: a later save takes it back. */ unsaved?: Unsaved; /** What ran when the connection to the task's machine was lost, ready to be shown. Not in `text`, by which the same failure is found again. */ command?: string };
 
 export type Transcript = {
   items: Item[];
@@ -72,27 +73,49 @@ export function applyEvents(t: Transcript, events: CoreEvent[]): Transcript {
   let toolIndex = t.toolIndex;
   let { planIndex, usage, seq } = t;
   const key = () => `i${++seq}`;
-  // The same cause arrives with the turn's end and with every later status check: show it once.
-  const fail = (failure: TaskFailure) => {
+  /** The newest command that ran when the turn ended, whose end is the last item if `ends`. An end without a reason can come before the one that has it; a turn that failed by itself ran nothing any more. */
+  const cutCommand = (ends: boolean) => {
+    let asked = false;
+    for (let i = items.length - (ends ? 2 : 1); i >= 0; i--) {
+      const it = items[i];
+      if (it.kind === "turnEnd" && (asked || it.stopReason !== "interrupted")) return null;
+      if (it.kind === "user") asked = true;
+      if (it.kind === "tool" && it.cut && it.call.kind === "execute" && !it.call.status && it.call.recorded?.exitCode === undefined) return shortCommand(stepCommand(it.call));
+    }
+    return null;
+  };
+  // The same cause arrives with the turn's end and with every later status check: show it once. `ends`: this is the turn's end.
+  const fail = (failure: TaskFailure, ends = false) => {
+    const lost = failure.code === CONNECTION_LOST && !failure.finished;
     for (let i = items.length - 1; i >= 0 && items[i].kind !== "user"; i--) {
       const it = items[i];
       if (it.kind !== "error" || !it.failure) continue;
-      if (it.text === failure.message) return;
+      // A status check can come before the last events of the turn: only its end knows what still ran.
+      if (lost && (it.text === failure.message ? ends : it.failure.code === "interrupted")) {
+        remove(i);
+        break;
+      }
+      if (it.text === failure.message || (it.failure.code === CONNECTION_LOST && failure.code === "interrupted")) return;
       // First expired, then its history was deleted: only the latter is still true.
       if ((it.failure.code === "expired" && failure.code === "expired") || saysMore(it.failure, failure)) {
         items[i] = { ...it, text: failure.message, failure };
         return;
       }
     }
-    items.push({ kind: "error", key: key(), text: failure.message, failure });
+    const command = lost ? cutCommand(ends) : null;
+    items.push({ kind: "error", key: key(), text: failure.message, failure, ...(command ? { command } : {}) });
   };
 
   // A step of a turn that has ended doesn't run any more, and nobody knows how it went: like one that names no status. In local chats the agent says it.
   const unfinished = (call: ToolCall) => call.status === "in_progress" || call.status === "pending";
-  const stop = () => {
+  // `waiting`: those that waited for a permission had not begun.
+  const stop = (waiting: string[] = []) => {
     for (let i = items.length - 1; i >= 0 && items[i].kind !== "turnEnd"; i--) {
       const it = items[i];
-      if (it.kind === "tool" && unfinished(it.call)) items[i] = { ...it, call: { ...it.call, status: undefined } };
+      if (it.kind !== "tool") continue;
+      const cut = !waiting.includes(it.call.toolCallId);
+      if (unfinished(it.call)) items[i] = { ...it, call: { ...it.call, status: undefined }, cut };
+      else if (it.cut && !cut) items[i] = { ...it, cut };
     }
   };
   /** News of a step after its turn ended: only its result counts. */
@@ -146,10 +169,10 @@ export function applyEvents(t: Transcript, events: CoreEvent[]): Transcript {
             // Earliest prompt of the turn (steered messages come later).
             if (it.kind === "user") startedAt = it.ts;
           }
-          if (e.cloudSeq !== undefined) stop();
+          if (e.cloudSeq !== undefined) stop(e.waiting);
           unanswered(e.unanswered);
           if (!again) items.push({ kind: "turnEnd", key: key(), stopReason: e.stopReason, ts: e.ts, startedAt, ...(e.waited ? { waited: e.waited } : {}) });
-          if (e.failure) fail(e.failure);
+          if (e.failure) fail(e.failure, !again);
         }
         break;
       case "rootModel": {
@@ -197,14 +220,14 @@ export function applyEvents(t: Transcript, events: CoreEvent[]): Transcript {
         }
         break;
       case "changesMissing": {
-        const { since, reason, maxBytes } = e;
+        const { since, reason, saved, maxBytes } = e;
         // One sentence in the chat: the cloud names another time only after a save that worked, so the newest is all that is missing.
         const at = items.findIndex(isUnsaved);
         const before = (items[at] as Extract<Item, { kind: "error" }> | undefined)?.unsaved?.since;
         // Without a time it is the runner, about its own diff of the turn: that says less.
         if (before && !since) break;
         const text = changesMissing(e);
-        const told = { kind: "error" as const, text, unsaved: { since, reason, maxBytes }, ...(e.failure ? { failure: { ...e.failure, message: text } } : {}) };
+        const told = { kind: "error" as const, text, unsaved: { since, reason, saved, maxBytes }, ...(e.failure ? { failure: { ...e.failure, message: text } } : {}) };
         // The same loss, and now its cause.
         if (before && before === since) items[at] = { ...told, key: items[at].key };
         else {
@@ -218,7 +241,7 @@ export function applyEvents(t: Transcript, events: CoreEvent[]): Transcript {
         for (let i = items.length - 1; i >= 0; i--) if (isUnsaved(items[i])) remove(i);
         break;
       case "sessionState":
-        if (e.ended && e.state !== "running") stop();
+        if (e.ended && e.state !== "running") stop(e.waiting);
         unanswered(e.unanswered);
         if (e.failure && (e.state === "error" || e.failure.finished)) fail(e.failure);
         else if (e.state === "error" && e.error) items.push({ kind: "error", key: key(), text: e.error });

@@ -663,7 +663,7 @@ test("a lost machine: the chat names the command that ran and says that nothing 
       assert.equal(text($("main [role=alert] > p:first-child code")), "pnpm build", `${when}: in the code font`);
       for (const sentence of said()) assert.doesNotMatch(sentence, /\d:\d\d|[Mm]emory/, when);
       assert.ok(button("Start a new task with this message", $("main")), when);
-      assert.ok(button("Copy support details", $("main")), when);
+      assert.ok(button("Copy details", $("main")), when);
       assert.match(alerts()[1], new RegExp(`${id} · runner_lease_expired · `), when);
     };
     await says("live");
@@ -681,7 +681,7 @@ test("a lost machine: the chat names the command that ran and says that nothing 
     let copied = "";
     Object.defineProperty(win.navigator, "clipboard", { configurable: true, value: { writeText: async (words) => void (copied = words) } });
     Object.defineProperty(globalThis, "navigator", { configurable: true, value: win.navigator });
-    await click(button("Copy support details", $("main [role=alert]:has(code)")));
+    await click(button("Copy details", $("main [role=alert] code").closest("[role=alert]")));
     assert.match(copied, /Error: runner_lease_expired/);
     assert.doesNotMatch(copied, /pnpm/);
   }));
@@ -852,6 +852,7 @@ test("the events can name the lost machine in another order: the same row; and n
     ["the task, then the turn", [["status", { status: "interrupted", reason: code }], ["interrupted", { code }]], [lostWhile("pnpm build")]],
     ["the turn, then the task", [["interrupted", { code }], ["status", { status: "interrupted", reason: code }]], [lostWhile("pnpm build")]],
     ["the turn without a reason, then the task", [["interrupted", {}], ["status", { status: "interrupted", reason: code }]], [lostWhile("pnpm build")]],
+    ["an end with a word of its own", [["interrupted", { code, stopReason: "runner_lost" }]], [lostWhile("pnpm build")]],
     ["two ends", [["interrupted", { code }], ["interrupted", { code }]], [lostWhile("pnpm build")]],
     ["a turn that had failed", [["turn_failed", {}], ["status", { status: "failed", reason: code }]], [GAVE_NO_REASON, LOST]],
   ])
@@ -864,6 +865,22 @@ test("the events can name the lost machine in another order: the same row; and n
       await until(what, () => said().length > 0);
       assert.deepEqual(said(), expected, what);
     });
+});
+
+test("a status check from before the events, told after them, adds nothing", async () => {
+  const { applyEvents, emptyTranscript } = await app.load("/src/lib/transcript.ts");
+  const event = (cloudSeq, more) => ({ sessionId: "chat", cloudSeq, ...more });
+  const failure = (code, message) => ({ taskId: "task", code, at: 1, message, next: "new-task" });
+  const history = [
+    event(1, { type: "userMessage", text: "Go", ts: 1, images: [] }),
+    event(2, { type: "sessionUpdate", update: { sessionUpdate: "tool_call", toolCallId: "s1", ...running("pnpm build") } }),
+    event(3, { type: "turnEnd", stopReason: "interrupted", ts: 2, failure: failure("runner_lease_expired", LOST) }),
+  ];
+  const { items } = applyEvents(emptyTranscript(), history);
+  assert.equal(items.at(-1).command, "pnpm build");
+  // As the store does when a chat is opened: the task was read first, and named no reason.
+  const check = { type: "sessionState", sessionId: "chat", state: "error", error: "raw", ended: true, failure: failure("interrupted", "This task was interrupted") };
+  assert.deepEqual(applyEvents(emptyTranscript(), [...history, check]).items, items);
 });
 
 test("without saved changes the Changes panel says so, and speaks of pushed branches only where a task can push", async () => {

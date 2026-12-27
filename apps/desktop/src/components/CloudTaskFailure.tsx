@@ -2,14 +2,14 @@ import { useState } from "react";
 import { ExternalLink, Loader2, Plus, RotateCw } from "lucide-react";
 import { actions, repositoryLost, unsentText, useStore } from "../lib/store";
 import { usePlanStore } from "../lib/plans";
-import { type TaskFailure, withoutWayOn } from "../lib/taskFailure";
+import { LOST_WHILE, type TaskFailure, withoutWayOn } from "../lib/taskFailure";
 import { DISCORD_URL } from "../lib/web/support";
 import { CopySupportDetails } from "./WebSupport";
 
 const button = "flex items-center gap-1.5 rounded-md border border-border bg-elevated px-2.5 py-1.5 text-fg hover:bg-hover disabled:opacity-50";
 
-/** Web: why a cloud task stopped, which task it was, and the step that fits; only a note when its last turn had finished. Nothing here resends a message. */
-export function CloudTaskFailure({ sessionId, failure }: { sessionId: string; failure: TaskFailure }) {
+/** Web: why a cloud task stopped, which task it was, and the step that fits; only a note when its last turn had finished. `command`: what ran when the connection to its machine was lost. Nothing here resends a message. */
+export function CloudTaskFailure({ sessionId, failure, command }: { sessionId: string; failure: TaskFailure; command?: string }) {
   const [busy, setBusy] = useState(false);
   // An expired task's messages may be gone.
   const message = useStore((s) => s.views[sessionId]?.transcript.items.some((it) => it.kind === "user") ?? false);
@@ -40,7 +40,7 @@ export function CloudTaskFailure({ sessionId, failure }: { sessionId: string; fa
     );
   return (
     <div role="alert" className="my-2 space-y-2 rounded-md border border-del-fg/30 bg-del-bg px-3 py-2.5 text-xs">
-      <p className="selectable text-[13px] leading-relaxed wrap-anywhere text-del-fg">{failure.message}</p>
+      <p className="selectable text-[13px] leading-relaxed wrap-anywhere text-del-fg">{command ? <>{LOST_WHILE[0]}<code className="font-mono text-xs">{command}</code>{LOST_WHILE[1]}</> : failure.message}</p>
       <p className="selectable text-[11px] wrap-anywhere text-muted">
         Task <span className="font-mono">{failure.taskId}</span> · <span className="font-mono">{failure.code}</span>
         {failure.at !== null && <> · {new Date(failure.at).toLocaleString()}</>}

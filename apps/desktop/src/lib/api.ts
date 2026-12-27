@@ -247,11 +247,11 @@ export type CoreEvent = (| { type: "cloudRecoveryState"; sessionId: string; stat
   | { type: "cloudQueue"; sessionId: string; items: QueueItem[] | null; limit: number | null }
   | { type: "checkpoint"; sessionId: string; commit: string }
   | { type: "checkpointRestored"; sessionId: string; commit: string; undo: string | null; ts: number }
-  /** `failure`: why a cloud task stopped (web only; the desktop core sends plain text). `unanswered`: web, what the agent had asked and got no answer to. */
-  | { type: "turnEnd"; sessionId: string; stopReason: string; ts: number; failure?: TaskFailure; unanswered?: Asked[]; /** Chats on this Mac: the core stopped the turn for a message that goes out in its place, and the user pressed no Stop. */ forMessage?: boolean; /** Web: how long the turn waited for the user, in milliseconds. */ waited?: number }
+  /** `failure`: why a cloud task stopped (web only; the desktop core sends plain text). `unanswered`: web, what the agent had asked and got no answer to. `waiting`: web, the steps that waited for a permission. */
+  | { type: "turnEnd"; sessionId: string; stopReason: string; ts: number; failure?: TaskFailure; unanswered?: Asked[]; waiting?: string[]; /** Chats on this Mac: the core stopped the turn for a message that goes out in its place, and the user pressed no Stop. */ forMessage?: boolean; /** Web: how long the turn waited for the user, in milliseconds. */ waited?: number }
   /** `ended`: web, whether the cloud task takes no more messages; left out when this event doesn't say. */
   /** `phase`: cloud chats, what the cloud says about the task, for the line below the last message (lib/cloudStatus.ts). */
-  | { type: "sessionState"; sessionId: string; state: string; error: string | null; failure?: TaskFailure; ended?: boolean; phase?: Phase; unanswered?: Asked[] }
+  | { type: "sessionState"; sessionId: string; state: string; error: string | null; failure?: TaskFailure; ended?: boolean; phase?: Phase; unanswered?: Asked[]; waiting?: string[] }
   /**
    * Cloud chats: a message without a clear answer. `checking`: the cloud is asked for it by its key. `missing`: the cloud doesn't have it (yet).
    * From the desktop core also `found`: the cloud has it, and `unsure`: nobody can say, with the message itself for a chat that doesn't show it
