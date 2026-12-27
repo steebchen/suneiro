@@ -905,6 +905,7 @@ export function fakePhantom(options: { /** Offers pull requests (A1, A4 to A6 of
     const done = step.fails === "before" ? failure! : perform(task, command.payload, named);
     const result: Record<string, any> = "error" in done ? done : (failure ?? { ...done, ...(step.cleanup ? { error: { code: "publish_revocation_pending", message: "internal clean-up detail" } } : {}) });
     Object.assign(command, { status: "completed", result });
+    delete command.step;
     push(task, "workspace_result", { commandId, operation, ...result });
     if (!step.cleanup) return;
     task.status = "interrupted";
