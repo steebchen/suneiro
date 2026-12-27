@@ -31,22 +31,23 @@ for (const where of ["on the same page", "after a reload", "in a second browser"
       await p.create({ title: "Greet", body: "Why", base: "develop" });
       assert.ok(p.note().startsWith(T19), p.note());
       assert.deepEqual(p.pulls(), ["Greet → develop"]);
-      if (where === "on the same page") await locked();
-      else {
+      if (where !== "on the same page") {
         await p.again({ empty: where === "in a second browser" });
         assert.ok(p.note().startsWith(T19), p.note());
         await click(p.noteButton("Try again"));
         await until("the form", () => p.form());
-        await locked();
-        assert.equal(p.field("Title").value, "Greet", "what the cloud was sent");
-        assert.equal(p.field("Description").value, "Why");
       }
+      await until("the target", () => p.field("Into branch").value);
+      const base = p.field("Into branch");
+      const form = [base.value, base.readOnly, p.field("Title").value, p.field("Description").value, text(p.section()).includes(T27)];
       if (where === "on the same page") await p.retry();
       else {
         await p.send();
         await p.ended();
       }
+      // First of all: without the rule about the target there are two.
       assert.deepEqual(p.pulls(), ["Greet → develop"], "one pull request");
+      assert.deepEqual(form, ["develop", true, "Greet", "Why", true], "locked, and as the cloud was sent it");
       assert.deepEqual(requests(), ["develop", "develop"]);
       if (codes) assert.deepEqual(p.rows(), ["Pull request #7 opened · Open on GitHub"], "GitHub said that it exists");
       else assert.ok(p.note().startsWith(T19), p.note());

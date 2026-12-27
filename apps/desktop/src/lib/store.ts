@@ -728,7 +728,9 @@ function handleEvents(events: CoreEvent[]) {
           break;
         case "cloudTask": {
           const { taskId, repositoryId, publish, executionExpiresAt, ended } = e;
-          v.cloudTask = { taskId, repositoryId, publish, executionExpiresAt, ended };
+          const cloudTask = { taskId, repositoryId, publish, executionExpiresAt, ended };
+          // It comes with every read of the task: the same one renders nothing again.
+          if (JSON.stringify(v.cloudTask) !== JSON.stringify(cloudTask)) v.cloudTask = cloudTask;
           break;
         }
         case "sessionState":

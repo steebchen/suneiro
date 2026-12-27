@@ -210,6 +210,38 @@ test("the files changed after they were looked at: nothing is sent, and the new 
   assert.equal(p.pulls().length, 1);
 });
 
+test("another version of a picture: the diff has the same words, and still nothing is sent", { timeout: 60_000 }, async () => {
+  const phantom = await p.start();
+  await p.open();
+  phantom.change(p.taskId, { diff: p.task.tree.diff });
+  await p.send();
+  await p.ended();
+  assert.equal(p.note(), "The files have changed since you looked. Nothing was sent. Look at them again.");
+  assert.deepEqual(p.asked(), []);
+});
+
+test("two tabs of one browser: while the other one makes it, this one sends nothing", { timeout: 60_000 }, async () => {
+  await p.start();
+  const before = Object.getOwnPropertyDescriptor(globalThis.navigator, "locks");
+  let held = true;
+  const names = [];
+  Object.defineProperty(globalThis.navigator, "locks", { configurable: true, value: { request: async (name, { ifAvailable }, run) => (names.push([name, ifAvailable]), run(held ? null : {})) } });
+  try {
+    await p.open();
+    await p.send();
+    await settle(50);
+    assert.deepEqual([p.asked(), p.step()], [[], null]);
+    held = false;
+    await p.send();
+    await p.ended();
+    assert.deepEqual(p.asked(), ["commit", "push", "pr"]);
+    assert.ok(names.every(([name, ifAvailable]) => name === names[0][0] && ifAvailable === true));
+  } finally {
+    if (before) Object.defineProperty(globalThis.navigator, "locks", before);
+    else delete globalThis.navigator.locks;
+  }
+});
+
 test("a message from another device between two steps: the next one waits for the person", { timeout: 60_000 }, async () => {
   const phantom = await p.start({ repliesRun: true, launch: () => undefined });
   phantom.publishing.next.push = { silent: true };

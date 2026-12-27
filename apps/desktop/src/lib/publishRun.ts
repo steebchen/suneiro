@@ -225,7 +225,8 @@ async function run({ workspaceId, sessionId, shown, update, title, body, base }:
   let review = parseCloudReview(await api.cloudWorkspaceState(workspaceId));
   alive();
   // A commit changes the revision and not what was looked at.
-  if (review.diff !== shown.diff) throw new Stop(note("changed"), { review });
+  // Of a file that isn't text the diff says no more than that it is another one.
+  if (review.diff !== shown.diff || (review.revision === shown.revision && review.contentHash !== shown.contentHash)) throw new Stop(note("changed"), { review });
   setPublish(sessionId, { review });
 
   const take = async (step: Step, request: CloudWorkspaceRequest) => {
