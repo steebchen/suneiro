@@ -195,7 +195,7 @@ pub(super) async fn read(program: &str, env: &AccountEnv) -> Option<Limits> {
 }
 
 /// `2026-12-27T04:00:00.123+00:00` as milliseconds since 1970.
-fn epoch_ms(text: &str) -> Option<i64> {
+pub(crate) fn epoch_ms(text: &str) -> Option<i64> {
     let (date, time) = text.split_once('T')?;
     let mut date = date.split('-').map(|n| n.parse::<i64>().ok());
     let (year, month, day) = (date.next()??, date.next()??, date.next()??);

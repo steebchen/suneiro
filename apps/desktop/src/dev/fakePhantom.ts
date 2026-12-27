@@ -141,7 +141,7 @@ export function chatTitle(prompt: string, attachments: { name: string }[] = []):
 export type FakeStep = { fails?: "before" | "after"; code?: string; message?: string; cleanup?: boolean; /** never says that it finished, until `finishStep` */ silent?: boolean; /** lost with its runner: no result, and no event */ interrupted?: boolean; /** comes back in place of its result */ result?: unknown };
 export type FakePull = { repo: string; head: string; base: string; title: string; body: string; number: number; url: string };
 
-export function fakePhantom(options: { /** Offers pull requests (A1, A4 to A6 of the task that added them). */ publish?: boolean; legacy?: boolean; /** Reads without the repository, but doesn't delete without it: a build between `legacy` and the fixed steebchen/phantom#38. */ deleteNeedsRepository?: boolean; /** Keeps the task ids of several clouds in one test file apart. */ ids?: number; /** Events per page. */ eventPage?: number; /** The server's clock; a counter by default. */ clock?: () => number; endpoint?: string; agents?: any[]; features?: Record<string, boolean>; nativeOwner?: boolean; scopes?: string[]; plan?: Record<string, unknown>; listFiles?: string[]; launch?: (body: any) => "bad-commit" | "revision-missing" | "uncertain-then-runs" | "runs-then-stops" | "allocation-expired" | "turn-fails" | "turn-fails-silently" | "turn-leaks" | "connection-revoked" | "unnamed" | "keeps-running" | "machine-lost" | "waits" | undefined; /** A reply is accepted and queued, and nothing else happens by itself (`emit`). */ repliesWait?: boolean; /** A reply runs until the test ends its turn (`finish`). */ repliesRun?: boolean; /** What the cloud fills in as the payer of a task's model when the app sends none; `undefined` leaves it out. */ credentialSource?: unknown; refs?: boolean; privateAvailable?: boolean; retentionDays?: number | null; /** More of capabilities `limits`. */ limits?: Record<string, unknown>; billing?: boolean; /** What the one branch of a task that may be pushed starts with: `phantom` as on Phantom's `main`, `suneiro` as from steebchen/phantom#138; `suneiro` with `publish`. */ publishes?: "phantom" | "suneiro"; deleteChat?: { status: number; code: string }; session?: { subject: string; email?: string } } = {}) {
+export function fakePhantom(options: { /** Archived chats are deleted this many days after they were archived; null: the server knows about it, but it is off. Left out: a server from before that. */ archiveDays?: number | null; /** Offers pull requests (A1, A4 to A6 of the task that added them). */ publish?: boolean; legacy?: boolean; /** Reads without the repository, but doesn't delete without it: a build between `legacy` and the fixed steebchen/phantom#38. */ deleteNeedsRepository?: boolean; /** Keeps the task ids of several clouds in one test file apart. */ ids?: number; /** Events per page. */ eventPage?: number; /** The server's clock; a counter by default. */ clock?: () => number; endpoint?: string; agents?: any[]; features?: Record<string, boolean>; nativeOwner?: boolean; scopes?: string[]; plan?: Record<string, unknown>; listFiles?: string[]; launch?: (body: any) => "bad-commit" | "revision-missing" | "uncertain-then-runs" | "runs-then-stops" | "allocation-expired" | "turn-fails" | "turn-fails-silently" | "turn-leaks" | "connection-revoked" | "unnamed" | "keeps-running" | "machine-lost" | "waits" | undefined; /** A reply is accepted and queued, and nothing else happens by itself (`emit`). */ repliesWait?: boolean; /** A reply runs until the test ends its turn (`finish`). */ repliesRun?: boolean; /** What the cloud fills in as the payer of a task's model when the app sends none; `undefined` leaves it out. */ credentialSource?: unknown; refs?: boolean; privateAvailable?: boolean; retentionDays?: number | null; /** More of capabilities `limits`. */ limits?: Record<string, unknown>; billing?: boolean; /** What the one branch of a task that may be pushed starts with: `phantom` as on Phantom's `main`, `suneiro` as from steebchen/phantom#138; `suneiro` with `publish`. */ publishes?: "phantom" | "suneiro"; deleteChat?: { status: number; code: string }; session?: { subject: string; email?: string } } = {}) {
   /** What the accounts service answers; change it as a payment, a webhook or an outage would. `refuse` answers the next billing calls. */
   const accounts: { plan?: Record<string, unknown>; billing: boolean; refuse?: { status: number; code: string; details?: Record<string, unknown> } } = { plan: options.plan, billing: options.billing === true };
   /** `refuse` answers the next deletions with an error; `drop` deletes, but the answer is lost. */
@@ -182,8 +182,11 @@ export function fakePhantom(options: { /** Offers pull requests (A1, A4 to A6 of
   let ids = 0;
   let ticks = 0;
   const legacy = options.legacy === true;
-  /** `unavailable`: stored histories can't be read right now (503 chat_archive_unavailable). */
-  const archive = { unavailable: false };
+  /**
+   * `unavailable`: stored histories can't be read right now (503 chat_archive_unavailable). `days`: the option `archiveDays`. The deletion
+   * begins `lateMs` after the date, and takes a chat out of the list; `erased`: the task itself is gone then, too (404).
+   */
+  const archive: { unavailable: boolean; days: number | null | undefined; lateMs: number; erased: boolean } = { unavailable: false, days: options.archiveDays, lateMs: 3 * 3_600_000, erased: false };
   const artifacts = new Map<string, string>();
   const uuid = () => `${String(options.ids ?? 0).padStart(8, "0")}-0000-4000-8000-${String(++ids).padStart(12, "0")}`;
   const now = () => new Date(options.clock?.() ?? Date.UTC(2026, 11, 1, 10, 0, ++ticks)).toISOString();
@@ -207,11 +210,22 @@ export function fakePhantom(options: { /** Offers pull requests (A1, A4 to A6 of
     const last = task.turns.at(-1);
     return !last ? task.createdAt : TERMINAL.includes(last.outcome) ? (last.completedAt ?? last.createdAt) : task.updatedAt;
   };
+  const deleteAt = (task: Task) => (task.status === "archived" && typeof archive.days === "number" ? task.archivedAt + archive.days * DAY : null);
+  /** The server's own deletion of archived chats. Never before the date, and never one that isn't archived now. */
+  const sweep = () => {
+    for (const [id, task] of tasks) {
+      const at = deleteAt(task);
+      if (at === null || Date.parse(now()) < at + archive.lateMs) continue;
+      Object.assign(task, { status: "expired", retentionUntil: Date.parse(now()), events: [], purgedAt: now() });
+      if (archive.erased) tasks.delete(id);
+    }
+  };
   // A turn never carries its prompt, and nothing says that the sandbox is gone.
   const publicTask = (task: Task) => {
-    const { events: _events, sandboxDeleted: _gone, tree: _tree, title, queue: _queue, ...rest } = task;
+    const { events: _events, sandboxDeleted: _gone, tree: _tree, title, queue: _queue, archivedAt: _archived, ...rest } = task;
+    const kept = archive.days !== undefined && task.status === "archived" ? { archive: { archivedAt: new Date(task.archivedAt).toISOString(), deleteAt: archive.days === null ? null : new Date(deleteAt(task)!).toISOString() } } : {};
     const { offered, available, reason } = publishing;
-    return { ...rest, ...(offered ? { publish: { branch: publishing.branch(task.id), available, ...(reason ? { reason } : {}) } } : {}), turns: task.turns.map(({ prompt: _prompt, stopId: _stop, ...turn }: any) => turn), ...(legacy ? {} : { ...(title ? { title } : {}), lastActivityAt: lastActivityAt(task) }) };
+    return { ...rest, ...kept, ...(offered ? { publish: { branch: publishing.branch(task.id), available, ...(reason ? { reason } : {}) } } : {}), turns: task.turns.map(({ prompt: _prompt, stopId: _stop, ...turn }: any) => turn), ...(legacy ? {} : { ...(title ? { title } : {}), lastActivityAt: lastActivityAt(task) }) };
   };
   /** Only the look at one chat and the answers of the queue show what waits, and only when something does. */
   const withQueue = (task: Task) => ({ ...publicTask(task), ...(task.queue?.length ? { queue: task.queue.map(({ edit, ...item }: FakeQueued) => ({ ...item, ...(edit && edit.until > Date.now() ? { editingUntil: edit.until } : {}) })) } : {}) });
@@ -520,6 +534,7 @@ export function fakePhantom(options: { /** Offers pull requests (A1, A4 to A6 of
       return github.down.some((name) => url.pathname === `/repos/${name}`) ? json({ message: "Server Error" }, 500) : /^\/repos\/[^/]+\/[^/]+$/.test(url.pathname) ? json({ private: false, default_branch: github.defaultBranch }) : json({ message: "Not Found" }, 404);
     }
     requests.push({ method, path, headers, body });
+    sweep();
     if (!url.href.startsWith(endpoint)) return error(404, "not_found", "unknown host");
     if (url.pathname === "/.well-known/phantom")
       return json({ schemaVersion: 1, authentication: { mode: "bearer", ployAuth: { path: "/_ploy/auth", signup: true }, web: { clientId: "suneiro-web", authorizePath: "/v1/web-auth/authorize", tokenPath: "/v1/web-auth/token", refreshPath: "/v1/web-auth/refresh", signOutPath: "/v1/web-auth/signout" } } });
@@ -553,7 +568,7 @@ export function fakePhantom(options: { /** Offers pull requests (A1, A4 to A6 of
         repositories,
         repositoryAccess: { publicRegistration: true, privateRepositories: true, connect: options.privateAvailable === false ? { available: false } : { available: true, origin: BROKER_ORIGIN }, refs: options.refs !== false && (options.nativeOwner ?? true) },
         features: features(),
-        limits: { maxWorkspaceResultBytes: 1_000_000, ...options.limits, ...("retentionDays" in options ? { retentionDays: options.retentionDays } : {}) },
+        limits: { maxWorkspaceResultBytes: 1_000_000, ...options.limits, ...("retentionDays" in options ? { retentionDays: options.retentionDays } : {}), ...(archive.days === undefined ? {} : { archiveDeleteAfterDays: archive.days }) },
         auth: { mode: "bearer", tenantId: "tenant-1", keyId: "key-1", capabilities: scopes, nativeOwner: options.nativeOwner ?? true },
         ...(accounts.plan ? { plan: accounts.plan } : {}),
       });
@@ -841,12 +856,13 @@ export function fakePhantom(options: { /** Offers pull requests (A1, A4 to A6 of
       return json({ task: publicTask(task), commandId: uuid() });
     }
     if ((action === "archive" || action === "restore") && method === "POST") {
-      // service.ts `lifecycle`: neither during a turn; no restore once the sandbox was given back.
+      // service.ts `lifecycle`: neither during a turn; before `archiveDays` no restore once the sandbox was given back.
       if (["queued", "provisioning", "running", "cancelling", "waiting_for_input"].includes(task.status)) return error(409, "turn_active", "Cancel and acknowledge the active turn first");
-      if (action === "restore" && task.sandboxDeleted) return error(409, "resume_unavailable", "Retained conversation unavailable");
+      if (action === "restore" && task.sandboxDeleted && archive.days === undefined) return error(409, "resume_unavailable", "Retained conversation unavailable");
       if (action === "archive" && task.status !== "archived") {
         holdAll(task, "task_ended");
         task.archivedStatus = task.status;
+        task.archivedAt = Date.parse(now());
         task.status = "archived";
       } else if (action === "restore" && task.status === "archived") task.status = task.archivedStatus ?? "idle";
       push(task, "status", { status: task.status });

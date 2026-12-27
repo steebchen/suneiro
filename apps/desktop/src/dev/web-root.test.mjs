@@ -1048,6 +1048,12 @@ test("the card of a task to start has its model, branch and short commit, and th
     await say("Clear everything");
     await until("another card", card);
     assert.ok(!card().querySelector("dl"));
+    assert.doesNotMatch(text(card()), /delete/i, "this service has said nothing about its archive");
+    r.p.archive.days = 30;
+    await reload(r);
+    await until("the card once more", card);
+    assert.match(text(card()), /Cleared chats go to the archive\. You can restore them there until Suneiro Cloud deletes them for good after 30 days\./);
+    assert.doesNotMatch(text(card()), /may not be restorable once/);
   }));
 
 // ---- Deleting another chat: what Root forgets with it ----

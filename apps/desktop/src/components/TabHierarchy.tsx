@@ -2,7 +2,7 @@ import { memo, useEffect, useMemo, useRef, useState, type KeyboardEvent } from "
 import clsx from "clsx";
 import { ChevronDown, ChevronRight, GitPullRequest, Plus, Unlink, X } from "lucide-react";
 import type { Session, Workspace } from "../lib/api";
-import { actions, readOnlyReason, useStore } from "../lib/store";
+import { actions, inList, readOnlyReason, useStore } from "../lib/store";
 import { AgentIcon } from "../lib/models";
 import { Menu } from "./Menu";
 import { PR_TAB } from "./PrView";
@@ -87,8 +87,13 @@ function navigate(session: Session) {
 }
 
 export const TabHierarchy = memo(function TabHierarchy({ workspaceId, activeId }: { workspaceId: string; activeId?: string }) {
-  const lists = useStore((s) => s.sessions) ?? EMPTY;
+  const sessions = useStore((s) => s.sessions) ?? EMPTY;
   const workspaces = useStore((s) => s.workspaces);
+  // Archived chats are in no list but the archive; the one that is open to be read keeps its own tab.
+  const lists = useMemo(() => {
+    const shown = new Set(workspaces.filter(inList).map((w) => w.id));
+    return Object.fromEntries(Object.entries(sessions).filter(([id]) => id === workspaceId || shown.has(id)));
+  }, [sessions, workspaces, workspaceId]);
   const maxDepth = useStore((s) => s.settings?.maxTabDepth ?? 4);
   const horizontal = useStore((s) => s.settings?.chatTabLayout !== "tree");
   const relatedCloudTasks = useStore((s) => s.cloudFeatures.relatedTasks === true && !readOnlyReason(s, workspaceId));

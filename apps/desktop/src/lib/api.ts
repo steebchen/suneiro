@@ -28,7 +28,9 @@ export type Workspace = {
   unread: boolean;
   /** Web: when the Cloud chat last did something, as Suneiro Cloud says; its list is sorted by it. */
   lastActivityAt?: number;
-  /** Web, archived chats: Suneiro Cloud would still restore it. One it won't can only be read. */
+  /** Archived Cloud chats: when Suneiro Cloud will delete it for good, as it says itself. Null: it names no date. */
+  deleteAt?: number | null;
+  /** Web, archived chats: false when a Suneiro Cloud that says nothing about its archive won't restore it any more. It can only be read. */
   restorable?: boolean;
 };
 
@@ -314,17 +316,17 @@ export type CoreEvent = (| { type: "cloudRecoveryState"; sessionId: string; stat
   | { type: "changesStored"; sessionId: string }
   | { type: "verificationChanged"; workspaceId: string; run: CheckRun }
   | { type: "workspaceStatus"; workspaceId: string; status: string }
-  /** Web: the chat no longer exists in Suneiro Cloud. `elsewhere`: this tab didn't ask for it. */
-  | { type: "workspaceDeleted"; workspaceId: string; sessionIds: string[]; elsewhere: boolean }
+  /** The chat no longer exists in Suneiro Cloud. `elsewhere`: this tab didn't ask for it. */
+  | { type: "workspaceDeleted"; workspaceId: string; sessionIds: string[]; elsewhere: boolean; /** it was archived, and its deletion date has passed */ fromArchive?: boolean }
   | { type: "workspaceTitle"; workspaceId: string; title: string }
   /** Web: the Cloud chat's new place in the list. */
   | { type: "workspaceActivity"; workspaceId: string; at: number }
-  /** Web: whether Suneiro Cloud would still restore this archived chat. */
-  | { type: "workspaceRestorable"; workspaceId: string; restorable: boolean }
+  /** What Suneiro Cloud says about an archived chat. `restorable`: web. */
+  | { type: "workspaceArchive"; workspaceId: string; archivedAt: number | null; deleteAt: number | null; restorable?: boolean }
   /** Web: the account's repositories changed, or which of them it can still use. */
   | { type: "cloudRepositories"; repos: Repo[] }
   /** Web: whether Suneiro Cloud runs tasks at all right now, each time it says what it offers. */
-  | { type: "cloudTasks"; closed: boolean; /** what capabilities say about the agents and their models */ agents?: unknown }
+  | { type: "cloudTasks"; closed: boolean; /** what capabilities say about the agents and their models */ agents?: unknown; /** and about the deletion of archived chats */ archiveDays?: number | null }
   /** `baseBranch`: web, once the repository's default branch is known. */
   | { type: "workspaceBranch"; workspaceId: string; branch: string; baseBranch?: string }
   | { type: "workspacePr"; workspaceId: string; pr: PrStatus | null }
@@ -509,8 +511,11 @@ export const api = {
   openPrs: (repoId: string) => invoke<OpenPr[]>("open_prs", { repoId }),
   listAllWorkspaces: () => invoke<Workspace[]>("list_all_workspaces"),
   restoreWorkspace: (workspaceId: string) => invoke<Workspace>("restore_workspace", { workspaceId }),
-  /** `scriptFailed`: the project's archive script failed, with the last thing it said. The workspace is archived anyway. */
-  archiveWorkspace: (workspaceId: string) => invoke<{ scriptFailed?: string | null } | void>("archive_workspace", { workspaceId }),
+  /**
+   * `scriptFailed`: the project's archive script failed, with the last thing it said. The workspace is archived anyway.
+   * `deleteAt`: when Suneiro Cloud will delete this Cloud chat, as it answered. `restorable`: web, as in `Workspace`.
+   */
+  archiveWorkspace: (workspaceId: string) => invoke<{ scriptFailed?: string | null; deleteAt?: number | null; restorable?: boolean } | null>("archive_workspace", { workspaceId }),
   /** Web: deletes the Cloud chat for good; resolves only once it is gone. */
   deleteCloudChat: (workspaceId: string) => invoke<void>("delete_cloud_chat", { workspaceId }),
   /** Web: drops attached images that will not be sent. */

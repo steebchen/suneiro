@@ -2,8 +2,9 @@ import { useLayoutEffect, useRef, useState } from "react";
 import clsx from "clsx";
 import { ArrowRight, Check, CircleAlert, CircleCheck, Eraser, Loader2, MessageCircleQuestion, Network, Search, ShieldQuestion, X } from "lucide-react";
 import { useNarrow } from "../lib/narrow";
+import { clearedInCloud } from "../lib/archive";
 import { IS_WEB } from "../lib/platform";
-import { actions, rootNeedsModel, useStore, workspaceActivity, type PendingQuestion } from "../lib/store";
+import { actions, inList, rootNeedsModel, useStore, workspaceActivity, type PendingQuestion } from "../lib/store";
 import { ROOT_ID, noteWords, type RootNote, type RootNoteRow, type RootRequest, type RootStep } from "../lib/root";
 import { Chat } from "./Chat";
 import { ChatMenu } from "./DeleteChat";
@@ -24,7 +25,7 @@ export function RootMark({ size = 20 }: { size?: number }) {
 export function RootButton() {
   const active = useStore((s) => s.page === "root" || s.page === "rootMemory");
   const view = useStore((s) => s.views[ROOT_ID]);
-  const waiting = useStore((s) => s.workspaces.filter((w) => workspaceActivity(s, w.id) === "needs-input").length);
+  const waiting = useStore((s) => s.workspaces.filter((w) => inList(w) && workspaceActivity(s, w.id) === "needs-input").length);
   const asks = view?.questions.length ?? 0;
   const narrow = useNarrow();
   // Only where the cloud deployment has a Root.
@@ -274,7 +275,12 @@ export function RootStepRow({ step, running }: { step: RootStep; running: boolea
 }
 
 /** Root asks before doing something the user didn't clearly ask for. */
+const MAYBE_NOT_RESTORABLE = "A Suneiro Cloud task may not be restorable once it is cleared.";
+
 export function RootRequestCard({ question, request }: { question: PendingQuestion; request: RootRequest }) {
+  // On the Mac the core's reason says it.
+  const days = useStore((s) => s.archiveDays) ?? 0;
+  const archives = IS_WEB && days > 0 && /^clear /.test(request.verb);
   // By the name that the picker has for it.
   const model = useStore((s) => s.rootModels?.models.find((m) => m.id === request.model)?.name) ?? request.model;
   const about = ([["Model", model], ["Branch", request.branch], ["Commit", request.revision?.slice(0, 7)]] as const).filter(([, value]) => !!value);
@@ -286,7 +292,9 @@ export function RootRequestCard({ question, request }: { question: PendingQuesti
         <span>Root wants to {request.verb} in {request.project}</span>
         {request.chatId && request.workspaceId && <OpenChat workspaceId={request.workspaceId} sessionId={request.chatId} title={request.chat || "chat"} project="" />}
       </div>
-      <p className="mt-1 text-xs text-muted">{request.reason}</p>
+      {/* The cloud's older reason knows nothing of its archive, and would contradict it. */}
+      {!(archives && request.reason === MAYBE_NOT_RESTORABLE) && <p className="mt-1 text-xs text-muted">{request.reason}</p>}
+      {archives && !request.reason.includes(`${days} day`) && <p className="mt-1 text-xs">{clearedInCloud(days)}</p>}
       {about.length > 0 && (
         <dl className="selectable mt-2 flex flex-wrap gap-x-4 gap-y-1 text-xs">
           {about.map(([label, value]) => (

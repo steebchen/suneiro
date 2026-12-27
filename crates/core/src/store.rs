@@ -30,6 +30,8 @@ pub struct Workspace {
     /// Short summary of the task, generated from the first prompt.
     pub title: String,
     pub archived_at: Option<i64>,
+    /// Archived cloud chats: when the cloud will delete it for good, as it said itself.
+    pub delete_at: Option<i64>,
     /// Manually marked unread; cleared when the workspace is opened.
     pub unread: bool,
 }
@@ -87,6 +89,8 @@ pub fn now() -> i64 {
 const SCHEMA: &str = r#"
 PRAGMA journal_mode = WAL;
 PRAGMA synchronous = NORMAL;
+-- What is changed or deleted is overwritten where that costs no extra writing (`cloud_forget` does the rest).
+PRAGMA secure_delete = FAST;
 CREATE TABLE IF NOT EXISTS repos (
     id TEXT PRIMARY KEY,
     name TEXT NOT NULL,
@@ -105,6 +109,7 @@ CREATE TABLE IF NOT EXISTS workspaces (
     created_at INTEGER NOT NULL,
     title TEXT NOT NULL DEFAULT '',
     archived_at INTEGER,
+    delete_at INTEGER,
     unread INTEGER NOT NULL DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS sessions (
@@ -310,7 +315,7 @@ impl Store {
 
     pub fn workspace(&self, id: &str) -> Result<Workspace> {
         Ok(self.conn.lock().query_row(
-            "SELECT id, repo_id, name, branch, base_branch, path, status, created_at, title, archived_at, unread FROM workspaces WHERE id = ?1",
+            "SELECT id, repo_id, name, branch, base_branch, path, status, created_at, title, archived_at, delete_at, unread FROM workspaces WHERE id = ?1",
             [id],
             row_to_workspace,
         )?)
@@ -320,7 +325,7 @@ impl Store {
     pub fn workspaces(&self) -> Result<Vec<Workspace>> {
         let conn = self.conn.lock();
         let mut stmt = conn.prepare(
-            "SELECT id, repo_id, name, branch, base_branch, path, status, created_at, title, archived_at, unread FROM workspaces WHERE status != 'archived' AND id != 'root' AND id NOT IN (SELECT workspace_id FROM cloud_hidden) ORDER BY created_at DESC",
+            "SELECT id, repo_id, name, branch, base_branch, path, status, created_at, title, archived_at, delete_at, unread FROM workspaces WHERE status != 'archived' AND id != 'root' AND id NOT IN (SELECT workspace_id FROM cloud_hidden) ORDER BY created_at DESC",
         )?;
         let rows = stmt.query_map([], row_to_workspace)?;
         Ok(rows.collect::<Result<_, _>>()?)
@@ -330,7 +335,7 @@ impl Store {
     pub fn all_workspaces(&self) -> Result<Vec<Workspace>> {
         let conn = self.conn.lock();
         let mut stmt = conn.prepare(
-            "SELECT id, repo_id, name, branch, base_branch, path, status, created_at, title, archived_at, unread FROM workspaces WHERE id != 'root' AND id NOT IN (SELECT workspace_id FROM cloud_hidden) ORDER BY COALESCE(archived_at, created_at) DESC",
+            "SELECT id, repo_id, name, branch, base_branch, path, status, created_at, title, archived_at, delete_at, unread FROM workspaces WHERE id != 'root' AND id NOT IN (SELECT workspace_id FROM cloud_hidden) ORDER BY COALESCE(archived_at, created_at) DESC",
         )?;
         let rows = stmt.query_map([], row_to_workspace)?;
         Ok(rows.collect::<Result<_, _>>()?)
@@ -565,6 +570,7 @@ fn migrate(conn: &Connection) -> Result<()> {
     };
     add_column("workspaces", "title", "TEXT NOT NULL DEFAULT ''")?;
     add_column("workspaces", "archived_at", "INTEGER")?;
+    add_column("workspaces", "delete_at", "INTEGER")?;
     add_column("workspaces", "unread", "INTEGER NOT NULL DEFAULT 0")?;
     add_column("sessions", "model", "TEXT")?;
     add_column("sessions", "effort", "TEXT")?;
@@ -679,7 +685,8 @@ fn row_to_workspace(r: &rusqlite::Row) -> rusqlite::Result<Workspace> {
         created_at: r.get(7)?,
         title: r.get(8)?,
         archived_at: r.get(9)?,
-        unread: r.get(10)?,
+        delete_at: r.get(10)?,
+        unread: r.get(11)?,
     };
     if workspace.has_made_up_branch() {
         workspace.branch.clone_from(&workspace.base_branch);

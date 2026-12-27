@@ -176,6 +176,7 @@ export function Sidebar({ drawer = false, onNavigate }: { drawer?: boolean; onNa
       <div className="space-y-0.5 px-2 pb-2">
         <RootButton />
         <HomeButton />
+        <ArchiveButton />
                   {!IS_WEB && <InsightsButton />}
       </div>
       {/* On a low screen it keeps a repository's header and three chats, and the whole drawer scrolls. */}
@@ -236,8 +237,23 @@ function UpdateButton() {
   );
 }
 
+function ArchiveButton() {
+  const active = useStore((s) => s.page === "home" && s.homeFilter === "archived");
+  return (
+    <button
+      data-navigates
+      onClick={() => actions.openHome("archived")}
+      aria-current={active ? "page" : undefined}
+      className={clsx("flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left", ROW, active ? "bg-hover font-medium text-fg" : "text-fg/90 hover:bg-hover/60")}
+    >
+      <Archive size={14} className="shrink-0 text-muted" />
+      <span className="flex-1">Archive</span>
+    </button>
+  );
+}
+
 function HomeButton() {
-  const active = useStore((s) => s.page === "home");
+  const active = useStore((s) => s.page === "home" && s.homeFilter !== "archived");
   const count = useStore((s) => s.workspaces.filter(inList).length);
   return (
     <button

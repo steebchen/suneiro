@@ -31,3 +31,5 @@ keyring = { version = "3.6", features = ["apple-native", "windows-native", "linu
 
 [dev-dependencies]
 tempfile = "3"
+# The tests write UUIDs into JSON. Without this they build only together with a crate that turns the feature on.
+uuid = { workspace = true, features = ["serde"] }

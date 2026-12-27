@@ -6,7 +6,7 @@
  */
 import { visible } from "./permission";
 import { redact } from "./redact";
-import { expiredMessage, type Retention, STORAGE_ENDED, withChatsKept } from "./retention";
+import { expiredMessage, type Retention, STORAGE_ENDED, withChatKept } from "./retention";
 
 export type TaskFailure = {
   taskId: string;
@@ -297,7 +297,7 @@ export function eventCause(event: FailedEvent, availabilityReason?: unknown, ret
   const code = (p.code === CONTINUE_FAILED || p.reason === CONTINUE_FAILED ? CONTINUE_FAILED : null) ?? (ended && allocationMessage(ended) ? ended : null) ?? named(p.message) ?? named(p.code, p.reason);
   if (code) {
     const known = CAUSES[code];
-    return { failure: { ...base, code, message: code === "resume_unavailable" ? withChatsKept(known.message, retention) : known.message, next: known.next }, named: true, ends: known.ends };
+    return { failure: { ...base, code, message: code === "resume_unavailable" ? withChatKept(known.message, retention) : known.message, next: known.next }, named: true, ends: known.ends };
   }
   if (event.type === "turn_failed") {
     const shown = readable(p.message);

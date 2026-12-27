@@ -5,7 +5,7 @@ import { Archive, Brain, Loader2, MoreHorizontal, Pencil, Trash2 } from "lucide-
 import { api } from "../lib/api";
 import { NO_REPOSITORY_HINT } from "../lib/cloud";
 import { ROOT_ID } from "../lib/root";
-import { toast, useStore } from "../lib/store";
+import { neverSent, toast, useStore } from "../lib/store";
 import { usePlanStore } from "../lib/plans";
 import { askDeleteChat, deleteBlocked, deleteProblem, type DeleteTarget, useDeleteChat } from "../lib/web/deleteChat";
 import { isRefusedMemory, memoryProblem } from "../lib/web/rootMemory";
@@ -115,7 +115,7 @@ export function DeleteChatDialog({ target }: { target: DeleteTarget }) {
   const [left, setLeft] = useState(false);
   const blocked = useStore((s) => (left ? null : deleteBlocked(s, workspaceId)));
   // A draft that was never sent exists only in this tab.
-  const draft = useStore((s) => (s.sessions[workspaceId] ?? []).some((x) => s.views[x.id]?.cloudConnection?.connected === true && !s.views[x.id].cloudConnection?.taskId && !s.views[x.id].transcript.items.length));
+  const draft = useStore((s) => neverSent(s, workspaceId));
   // As long as the app has Root's entry.
   const hasRoot = useStore((s) => !!s.sessions[ROOT_ID]);
   const [busy, setBusy] = useState(false);

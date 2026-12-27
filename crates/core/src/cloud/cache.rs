@@ -226,7 +226,7 @@ impl Store {
     ) -> Result<()> {
         let mut conn = self.conn.lock();
         let tx = conn.transaction()?;
-        tx.execute("INSERT INTO workspaces(id,repo_id,name,branch,base_branch,path,status,created_at,title,archived_at,unread) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)", params![workspace.id,workspace.repo_id,workspace.name,workspace.branch,workspace.base_branch,workspace.path,workspace.status,workspace.created_at,workspace.title,workspace.archived_at,workspace.unread])?;
+        tx.execute("INSERT INTO workspaces(id,repo_id,name,branch,base_branch,path,status,created_at,title,archived_at,delete_at,unread) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12)", params![workspace.id,workspace.repo_id,workspace.name,workspace.branch,workspace.base_branch,workspace.path,workspace.status,workspace.created_at,workspace.title,workspace.archived_at,workspace.delete_at,workspace.unread])?;
         if let Some(session) = session {
             if let Some(binding) = related {
                 let (repo,parent,status):(String,Option<String>,String)=tx.query_row("SELECT w.repo_id,s.parent_session_id,w.status FROM sessions s JOIN workspaces w ON w.id=s.workspace_id WHERE s.id=?1",[binding.source_session_id],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?)))?;
@@ -1221,6 +1221,7 @@ mod tests {
             created_at: 0,
             title: String::new(),
             archived_at: None,
+            delete_at: None,
             unread: false,
         };
         let link = Link {

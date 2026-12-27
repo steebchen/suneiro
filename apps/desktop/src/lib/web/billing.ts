@@ -2,6 +2,7 @@ import { create } from "zustand";
 import { api } from "../api";
 import { onAdded, onForgetChat, onMoved, onSent } from "../forgetChat";
 import { type CurrentPlan, type PlanId, planKnown, usePlanStore } from "../plans";
+import type { ArchiveDays } from "../archive";
 import { type Retention, withChatsKept } from "../retention";
 import { ROOT_ID } from "../root";
 import { afterConfirmed, NEW_TASK, openUntil, storable, type StoredSentDraft, withQueued } from "../sentDraft";
@@ -68,9 +69,9 @@ export type PlanWords = {
 
 export const day = (iso: string) => new Date(iso).toLocaleDateString(undefined, { year: "numeric", month: "long", day: "numeric" });
 
-/** The plan's state in plain words, from what Suneiro Cloud reports and nothing else; `retention` is how long it keeps chats. */
-export function planWords(plan: CurrentPlan | null, required: boolean, retention: Retention): PlanWords {
-  const kept = (text: string) => withChatsKept(text, retention);
+/** The plan's state in plain words, from what Suneiro Cloud reports and nothing else; `retention` and `archive` are how long it keeps chats. */
+export function planWords(plan: CurrentPlan | null, required: boolean, retention: Retention, archive?: ArchiveDays): PlanWords {
+  const kept = (text: string) => withChatsKept(text, retention, archive);
   if (!plan)
     return required
       ? { title: "You don't have an active Cloud plan.", detail: kept("Starting a Cloud task needs one."), next: "subscribe", warn: true }

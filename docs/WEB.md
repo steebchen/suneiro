@@ -133,11 +133,13 @@ browser shows the same.
 - **Archived chats** open from Home (and from Root's links) as they are: read from the API, with
   `ReadOnlyNotice` instead of the composer and the saved diff in Changes. They are not in the sidebar.
   A chat that another device or Root archives while it is open here stays open and turns read-only.
-  *Restore* is offered only where Phantom still allows it. It refuses once the sandbox was given
+  See *The archive* for what happens to them. With a Phantom that says nothing about its archive
+  *Restore* is offered only where it still allows it: it refuses once the sandbox was given
   back, and does not publish that, so `restorableUntil` (`phantomTransport.ts`) reads it from
   `archivedStatus`, `availabilityReason`, `executionExpiresAt` and `retentionUntil`; a 409
   `resume_unavailable` counts too, and the chat then says so. The repository must be connected, as
-  for renaming, but not for deleting. The desktop still has to restore a chat to open it.
+  for renaming, but not for deleting. On the Mac an archived Cloud chat opens the same way; an
+  archived workspace of the Mac itself has to be restored first.
 - **Rename** is in the chat's menu (*Chat options*, in the header and in Home) and in the sidebar's
   right-click menu. An archived chat can be renamed and deleted too, but not continued.
 - **A sent message that is back in the composer** (*Start a new task with this message*, ↑, or a
@@ -179,6 +181,42 @@ browser shows the same.
   looked up like a lost answer. A changed message is not sent while the first one is open, after a reload for that minute at most (also after another
   reload: `edits` is stored with it), so never both run. Signing out
   drops all of it, and a send that fails after that puts nothing back.
+
+### The archive
+
+Archiving a Cloud chat hides it and deletes nothing. Where the cloud says so, it deletes an archived
+chat for good some days later. This holds for the web app and for Cloud chats on the Mac; a workspace
+of the Mac itself is never deleted by it, and no sentence says so.
+
+- **What the cloud says.** `limits.archiveDeleteAfterDays` in capabilities is the number of days, or
+  `null`/missing when archived chats are not deleted. An archived task has
+  `archive: { archivedAt, deleteAt }`; `deleteAt` is `null` while no date counts. `POST …/archive` and
+  `/restore` answer with the task. The apps work out nothing: no date is ever calculated from the days,
+  and without a date from the cloud no text says anything about a deletion. If the answer to
+  archiving is lost, the task is read again before anything is said; the command is not sent twice.
+- **Words**: every sentence and every date is in `lib/archive.ts`. A date is the day in the user's own time
+  zone, rounded up to the next minute, so it is never before the real one. The first archiving on a
+  device asks once with the whole rule (`FirstArchiveDialog`, `suneiro.archiveTold`); after that, and each
+  time, a message names the date and offers *Undo* and *Open archive* (`ArchiveMessage`). Several at
+  once are asked and told once. All ways to archive go through `actions.archiveWorkspaces`.
+- **Where archived chats are**: *Archive* below Home in the sidebar, in the command palette and as
+  *Archived* in Home. The next to go come first, those of the next 7 days in a part of their own. They
+  are nowhere else: not in the sidebar, the palette's chats, the tabs of related chats, the counts,
+  the notifications, the badge or the lists of the Mac's Root (the cloud's Root lists what the cloud gives it).
+- **Restore** never depends on a plan, on free places or on Cloud being open; only the next message
+  does. It stays until the cloud says that the chat is gone, also after its date, because the cloud
+  begins some time later ("Deleted any time now"). The one thing it needs is the repository, as before.
+- **After the deletion** nothing of the chat stays on the device: history, title, drafts, queued
+  messages, images and, on the Mac, its rows in SQLite (`Store::cloud_forget`, overwritten in the file).
+  Only the numbers of its usage stay. A chat counts as deleted if its task is `expired` and either was
+  deleted by the user or was archived with its date passed, or if the cloud answers 410, or 404 for a
+  repository that the account still has. Any other failed read leaves everything as it is. A chat that
+  was open says so (`DELETED_FROM_ARCHIVE`).
+- **On the Mac** the archived mark in SQLite is only a copy. It is never sent: only the user's click
+  archives or restores, and whatever the cloud says replaces the copy (`take_archive` in `cloud/archive.rs`).
+
+Tests: `src/dev/{web,desktop}-archive.test.mjs`, `cloud/archive_tests.rs`. In the browser preview
+(`dev/mock.ts`) three archived chats have dates; `?archive-days=off` is a cloud that deletes none.
 
 ### Messages that wait
 
@@ -635,6 +673,7 @@ store) plus about 1,260 web-only lines (`lib/web/*`, `WebSignIn`,
 - **Codex's notice** that it has no metadata for a model is left out of the chat
   (`lib/phantomEvents.ts`): only a piece of a Codex answer that is exactly that sentence. Every
   other warning is shown.
+- **How long archived chats are kept**: see *The archive*.
 - **How long chats are kept** is only said as far as `limits.retentionDays` says it
   (`lib/retention.ts`, the one place for these sentences): a number of days from the
   task's creation, `null` for "until you delete them", and nothing when it is missing.

@@ -65,7 +65,7 @@ impl App {
         core.store
             .add_workspace(&Workspace {
                 id: "w".into(), repo_id: "r".into(), name: "w".into(), branch: "b".into(), base_branch: "main".into(), path,
-                status: "ready".into(), created_at: 0, title: "t".into(), archived_at: None, unread: false,
+                status: "ready".into(), created_at: 0, title: "t".into(), archived_at: None, delete_at: None, unread: false,
             })
             .unwrap();
         Self { core, log, executable, runtime: runtime.clone(), dir }

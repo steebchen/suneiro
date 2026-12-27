@@ -97,7 +97,8 @@ export function BillingPage() {
     };
   }, []);
   const retention = useStore((s) => s.cloudRetention);
-  const words = planWords(current, required, retention);
+  const archive = useStore((s) => s.archiveDays);
+  const words = planWords(current, required, retention, archive);
   const plan = current && current.status !== "unknown" ? current : null;
   const usage = plan?.usage ? usageLabel(plan.usage) : "";
   const tasks = plan?.entitled ? plan.tasks : undefined;
@@ -145,7 +146,7 @@ export function BillingPage() {
       {known && (offered ? <BillingActions next={words.next} ended={plan?.status === "canceled"} again={again} /> : (
         <section aria-label="Subscription" className="space-y-2 rounded-lg border border-border px-4 py-3">
           <p>{apiKey ? "Billing belongs to a Suneiro account. You are signed in with an API key." : "Billing isn't available right now, so you can't subscribe or change a plan here."}</p>
-          {chatsKept(retention) && !words.detail?.includes(chatsKept(retention)) && <p className="text-muted">{chatsKept(retention)}</p>}
+          {chatsKept(retention, archive) && !words.detail?.includes(chatsKept(retention, archive)) && <p className="text-muted">{chatsKept(retention, archive)}</p>}
           {!apiKey && again}
         </section>
       ))}
@@ -246,6 +247,7 @@ export function PlanGate({ where, className }: { where: "draft" | "dialog" | "ta
   const required = usePlanStore((s) => s.required);
   const offered = useStore((s) => s.cloudFeatures.billing === true);
   const retention = useStore((s) => s.cloudRetention);
+  const archive = useStore((s) => s.archiveDays);
   const unread = usePlanStore(planUnread);
   const closed = useStore((s) => s.cloudTasksClosed);
   const apiKey = useStore((s) => s.cloudAccount?.subject?.startsWith("key:") ?? false);
@@ -268,14 +270,14 @@ export function PlanGate({ where, className }: { where: "draft" | "dialog" | "ta
           <p className="font-medium">
             {where === "task" ? "New messages need a Cloud plan." : "Running tasks needs a Cloud plan."} Plans aren't on sale yet. You can already add public repositories.
           </p>
-          {ran && chatsKept(retention) && <p className="text-muted">{chatsKept(retention)}</p>}
+          {ran && chatsKept(retention, archive) && <p className="text-muted">{chatsKept(retention, archive)}</p>}
         </div>
       </StartNotice>
     );
-  const { next } = planWords(current, required, retention);
+  const { next } = planWords(current, required, retention, archive);
   const failed = current?.status === "past_due";
   const detail = [
-    ran ? chatsKept(retention) : where === "dialog" ? "You can still choose where to start and write your message." : "Your draft stays here until you can send it.",
+    ran ? chatsKept(retention, archive) : where === "dialog" ? "You can still choose where to start and write your message." : "Your draft stays here until you can send it.",
     offered ? "" : failed ? "Billing isn't available right now." : "Subscribing isn't available right now.",
   ]
     .filter(Boolean)
