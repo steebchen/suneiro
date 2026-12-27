@@ -600,7 +600,7 @@ pub fn convert_messages(session_id: &str, rows: &[(String, String, Option<i64>)]
                     continue;
                 }
                 if open_turn {
-                    events.push(Event::TurnEnd { session_id: session_id.into(), stop_reason: "end_turn".into(), ts });
+                    events.push(Event::TurnEnd { session_id: session_id.into(), stop_reason: "end_turn".into(), ts, for_message: false });
                 }
                 events.push(Event::UserMessage { session_id: session_id.into(), text: text.into(), ts, images: Vec::new() });
                 open_turn = true;
@@ -651,12 +651,12 @@ pub fn convert_messages(session_id: &str, rows: &[(String, String, Option<i64>)]
                         }
                     }
                     Some("result") if open_turn => {
-                        events.push(Event::TurnEnd { session_id: session_id.into(), stop_reason: "end_turn".into(), ts });
+                        events.push(Event::TurnEnd { session_id: session_id.into(), stop_reason: "end_turn".into(), ts, for_message: false });
                         open_turn = false;
                     }
                     Some("error") => {
                         let text = msg["error"]["message"].as_str().or(msg["message"].as_str()).or(msg["error"].as_str()).unwrap_or("The agent reported an error");
-                        events.push(Event::SessionState { session_id: session_id.into(), state: "error".into(), error: Some(truncate(text, 2000)) });
+                        events.push(Event::SessionState { session_id: session_id.into(), state: "error".into(), error: Some(truncate(text, 2000)), phase: None });
                     }
                     _ => {}
                 }
@@ -665,7 +665,7 @@ pub fn convert_messages(session_id: &str, rows: &[(String, String, Option<i64>)]
         }
     }
     if open_turn {
-        events.push(Event::TurnEnd { session_id: session_id.into(), stop_reason: "end_turn".into(), ts: last_ts });
+        events.push(Event::TurnEnd { session_id: session_id.into(), stop_reason: "end_turn".into(), ts: last_ts, for_message: false });
     }
     let mut values: Vec<Value> = events.into_iter().filter_map(|e| serde_json::to_value(e).ok()).collect();
     if values.len() > MAX_EVENTS {

@@ -102,10 +102,11 @@ test("accounts: create account and reset password open the hosted pages and lead
   now += 86_400_001;
   await assert.rejects(newTab().complete(new URL(`https://app.test/?code=c&state=${state}`)), /Sign in again/, "a day-old link is refused");
 
-  // A plain sign-in stays in its tab.
+  // A plain sign-in is shared between tabs too: it can turn into an account flow on the hosted page (web-signin-tabs.test.mjs).
+  assert.equal(shared.map.size, 0, "the day-old one is gone");
   await newTab().begin();
   assert.equal(new URL(navigated).pathname, "/v1/web-auth/authorize");
-  assert.equal(shared.map.size, 0);
+  assert.deepEqual(JSON.parse(shared.map.get("suneiro.webAuth.pendingLink")).map((started) => started.state), [new URL(navigated).searchParams.get("state")]);
   assert.ok(!requests.some((p) => p.startsWith("/_ploy/")), "the app itself never calls the account endpoints");
 
   const without = new WebAuth({ endpoint: phantom.endpoint, redirectUri: "https://app.test/", fetch: async () => Response.json({ schemaVersion: 1, authentication: { mode: "bearer", web: { clientId: "c", authorizePath: "/a", tokenPath: "/t", refreshPath: "/r", signOutPath: "/s" } } }) });
@@ -150,11 +151,10 @@ test("failed cloud tasks show the cause once, with the task ID and a step that f
   try {
     for (const [scenario, code, message] of [
       ["revision-missing", "source_revision_unavailable", /start commit is not in the repository/],
-      ["allocation-expired", "execution_allocation_expired", /allocation has expired/],
+      ["allocation-expired", "execution_allocation_expired", /reached its time limit before/],
       ["turn-fails", "turn_failed", /^The agent stopped with an error: Internal error: model gpt-cheap is overloaded/],
       ["turn-leaks", "turn_failed", /^The agent stopped with an error: Internal error: can't read \[path\], connect ECONNREFUSED \[address\] \(\[address\]\), key \[key\]$/],
       ["connection-revoked", "connection_revoked", /provider connection this task used was removed/],
-      ["runs-then-stops", "runner_lease_expired", /stopped responding/],
       ["unnamed", "interrupted", /gave no further reason/],
     ]) {
       const { sessionId, taskId, shown } = await fail(scenario);
@@ -169,9 +169,20 @@ test("failed cloud tasks show the cause once, with the task ID and a step that f
       assert.match(html, /Start a new task with this message/);
       assert.doesNotMatch(html, /reconnect|internal detail/i);
     }
+    // The turn was finished before its workspace stopped: a note without an alarm, and nothing to send again.
+    const finished = await fail("runs-then-stops");
+    assert.deepEqual(finished.shown.map((f) => [f.code, f.finished]), [["runner_lease_expired", true]]);
+    const note = renderToStaticMarkup(createElement(CloudTaskFailure, { sessionId: finished.sessionId, failure: finished.shown[0] }));
+    assert.match(note, /^<div role="note".*This task is finished.*Start a new task<\/button>/s);
+    assert.doesNotMatch(note, /role="alert"|runner_lease_expired|with this message/);
+    const lost = await fail("machine-lost");
+    assert.deepEqual(failures().map((it) => [it.failure.code, it.text, it.command]), [
+      ["diff_unavailable", "No changed files were saved in this task.", undefined],
+      ["runner_lease_expired", "The connection to the cloud computer was lost, so the task was stopped. Your message was not sent again.", "pnpm build"],
+    ]);
+    assert.match(renderToStaticMarkup(createElement(CloudTaskFailure, { sessionId: lost.sessionId, failure: lost.shown[1], command: "pnpm build" })), /was lost while <code[^>]*>pnpm build<\/code> was running, so .*Start a new task with this message/s);
     const uncertain = await fail("uncertain-then-runs");
-    assert.deepEqual(uncertain.shown.map((f) => [f.code, f.next]), [["launch_uncertain", "check-status"]]);
-    assert.match(renderToStaticMarkup(createElement(CloudTaskFailure, { sessionId: uncertain.sessionId, failure: uncertain.shown[0] })), /Check status/);
+    assert.deepEqual(uncertain.shown, [], "the cloud looks again by itself");
 
     // The next step: a new draft with the message in the composer, and nothing sent.
     const failed = await fail("turn-fails");
@@ -201,7 +212,7 @@ test("an expired task says what happened to its chat, and promises nothing the c
   const ENDED = "This task reached the end of its storage period. Its chat history was deleted.";
   for (const [options, expired, purged] of [
     [{ retentionDays: 7 }, ENDED, ENDED],
-    [{ retentionDays: null }, "This task expired. Its chat is kept until you delete it.", "This task expired. Its chat history was deleted."],
+    [{ retentionDays: null }, "This task expired. Its chat is kept.", "This task expired. Its chat history was deleted."],
     // It named the cause, but not how long it keeps chats.
     [{}, ENDED, ENDED],
   ]) {
@@ -253,7 +264,7 @@ test("how long chats are kept is only said when the cloud says it", async () => 
   const { eventCause } = await mod("/src/lib/taskFailure.ts");
   const expired = (payload, days) => eventCause({ type: "status", taskId: "t", ts: "2026-12-01T10:00:00Z", payload: { status: "expired", ...payload } }, undefined, days).failure.message;
   assert.equal(expired({}, 7), "This task reached the end of its storage period. Its chat history was deleted.");
-  assert.equal(expired({}, null), "This task expired. Its chat is kept until you delete it.");
+  assert.equal(expired({}, null), "This task expired. Its chat is kept.");
   assert.equal(expired({}, undefined), "This task expired.");
   assert.equal(expired({ purged: true }, null), "This task expired. Its chat history was deleted.");
 
@@ -261,7 +272,7 @@ test("how long chats are kept is only said when the cloud says it", async () => 
   const stopped = (days) => eventCause({ type: "error", taskId: "t", ts: "2026-12-01T10:00:00Z", payload: { code: "resume_unavailable" } }, undefined, days).failure.message;
   assert.equal(stopped(undefined), "This task's cloud workspace stopped and can't be resumed.");
   assert.match(stopped(7), /can't be resumed\. Chats are deleted 7 days after/);
-  assert.match(stopped(null), /can't be resumed\. Chats are kept until you delete them\./);
+  assert.match(stopped(null), /can't be resumed\. This chat is kept\./);
 });
 
 test("private repositories: the way to give access only where the cloud can connect them", async () => {
@@ -275,7 +286,7 @@ test("private repositories: the way to give access only where the cloud can conn
       const settings = text(renderToStaticMarkup(createElement(CloudRepositoryAccess)));
       const unavailable = "Private repositories aren't available in Suneiro Cloud yet.";
       assert.equal(/Give access on GitHub<\/button>/.test(menu), available);
-      assert.equal(/[Gg]ive access/.test(settings), available);
+      assert.equal(/Connect on GitHub<\/button>/.test(settings), available);
       assert.equal(menu.includes(unavailable), !available);
       assert.equal(settings.includes(unavailable), !available);
 
@@ -306,11 +317,12 @@ async function openGitHub(phantom) {
   const draft = open();
   actions.setDraft(draft.sessionId, "Use the secret API client");
   actions.openSettings(true);
-  const { api } = await mod("/src/lib/api.ts");
-  const started = await api.cloudBeginRepositoryConnection(["read"], null);
-  consent.waitForConsent(started.consentId, started.ticketExpiresAt);
-  assert.ok(phantom.consents.has(started.consentId));
-  return { ...draft, consentId: started.consentId };
+  const connect = await mod("/src/lib/repositoryConnect.ts");
+  await until("connecting is offered", () => useStore.getState().cloudRepositoryPolicy.connections);
+  await connect.connectRepository();
+  const { consentId } = connect.useConnection.getState().state;
+  assert.ok(phantom.consents.has(consentId));
+  return { ...draft, consentId };
 }
 
 test("after GitHub access is granted the draft reopens and the repository list is fresh", async () => {
@@ -329,7 +341,7 @@ test("after GitHub access is granted the draft reopens and the repository list i
     assert.equal(open().sessionId, draft.sessionId);
     assert.equal(open().draft, "Use the secret API client");
     assert.ok(useStore.getState().repos.some((r) => r.id === fake.PRIVATE_REPO.id && r.visibility === "private"));
-    await until("told", () => /GitHub access granted\. octo\/secret/.test(useStore.getState().toast?.text ?? ""));
+    await until("told", () => /^Connected\. octo\/secret is now in your repository list\./.test(useStore.getState().toast?.text ?? ""));
     assert.equal(sessionStorage.getItem("suneiro.web.consentReturn"), null);
     assert.equal(phantom.requests.filter((r) => r.method === "POST" && r.path === "/v1/repositories/connect").length, 1, "the request is never repeated");
   } finally {

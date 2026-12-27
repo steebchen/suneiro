@@ -90,6 +90,7 @@ async fn codex_real_login_plan_model_tokens_and_restart_continuation() {
             created_at: 0,
             title: "Codex smoke".into(),
             archived_at: None,
+            delete_at: None,
             unread: false,
         })
         .unwrap();

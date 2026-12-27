@@ -1,6 +1,5 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { readFileSync } from "node:fs";
 import { api } from "../lib/api.ts";
 import { actions, useStore } from "../lib/store.ts";
 
@@ -144,20 +143,6 @@ test("an empty client transcript does not prove a draft; native rejection has no
     Object.assign(api, original);
     useStore.setState(saved, true);
   }
-});
-
-test("cloud picker renders all advertised families and lets native Core decide draft eligibility", () => {
-  const source = readFileSync(
-    new URL("../components/ModelPicker.tsx", import.meta.url),
-    "utf8",
-  );
-  const picker = source.slice(source.indexOf("function CloudModelPicker"));
-  assert.ok(picker.includes("Object.entries(catalogs)"));
-  assert.ok(picker.includes("<optgroup"));
-  assert.ok(picker.includes("actions.configureCloudSession"));
-  assert.ok(!picker.includes("transcript"));
-  assert.ok(!picker.includes("createRelated"));
-  assert.ok(!picker.includes("createSession("));
 });
 
 test("draft reconfiguration API forwards metadata only to the same-session native command", async () => {

@@ -19,7 +19,7 @@ export type Question = {
 const OTHER_LABELS = ["none of the above", "other"];
 
 function options(list: any[] | undefined): QuestionOption[] {
-  return (list ?? []).map((o: any) => ({
+  return (Array.isArray(list) ? list : []).filter((o) => o != null).map((o: any) => ({
     value: String(o.const ?? o),
     label: String(o.title ?? o.const ?? o),
     description: o.description ?? undefined,
@@ -29,7 +29,7 @@ function options(list: any[] | undefined): QuestionOption[] {
 }
 
 export function parseQuestions(message: string, schema: any): Question[] {
-  const props: Record<string, any> = schema?.properties ?? {};
+  const props: Record<string, any> = Object.fromEntries(Object.entries(schema?.properties ?? {}).filter(([, p]) => p && typeof p === "object"));
   const keys = Object.keys(props);
   const required: string[] = Array.isArray(schema?.required) ? schema.required : [];
   // Codex lists questions (in order) under `required`; keep the rest in object order.
@@ -71,6 +71,9 @@ export function parseQuestions(message: string, schema: any): Question[] {
     };
   });
 }
+
+/** One of a list without anything on it, and without a text of the user's own. */
+export const withoutChoices = (q: Question) => (q.kind === "single" || q.kind === "multi") && !q.options.length && !q.noteKey;
 
 export type Answers = Record<string, string | string[] | boolean | number>;
 

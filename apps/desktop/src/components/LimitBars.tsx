@@ -1,12 +1,12 @@
-import { useEffect, useState } from "react";
 import clsx from "clsx";
 import { RotateCcw } from "lucide-react";
 import type { Limit, Limits } from "../lib/api";
 import { ago } from "../lib/time";
+import { useNow } from "../lib/useNow";
 
 /** One bar per plan limit, exactly as the provider reported it. */
 export function LimitBars({ limits, signedIn }: { limits: Limits; signedIn: boolean }) {
-  const now = useNow();
+  const now = useNow(30_000);
   if (!signedIn) return null;
   if (limits.unavailable) return <Note>This login has no plan limits to show.</Note>;
   if (!limits.checkedAt) return <Note>Limits not read yet.</Note>;
@@ -67,11 +67,3 @@ export function until(ms: number): string {
   return hours < 72 ? `${hours}h` : `${Math.ceil(hours / 24)}d`;
 }
 
-function useNow(): number {
-  const [now, setNow] = useState(Date.now);
-  useEffect(() => {
-    const timer = setInterval(() => setNow(Date.now()), 30_000);
-    return () => clearInterval(timer);
-  }, []);
-  return now;
-}

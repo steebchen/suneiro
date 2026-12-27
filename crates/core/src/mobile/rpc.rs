@@ -65,7 +65,7 @@ impl Bridge {
                         let busy = core.agents.is_running(id) || core.cloud.is_running(id) ||
                             self.live.lock().states.get(id).is_some_and(|s| matches!(s.as_str(),"running" | "connecting" | "starting"));
                         ensure!(!busy,"turn already running");
-                        core.send_prompt(id,text(params,"text")?.into(),vec![]).await?;
+                        core.send_prompt(id,text(params,"text")?.into(),vec![], None).await?;
                     }
                     "steer" => { return Ok(json!(core.steer(id,text(params,"text")?.into(),vec![]).await?)); }
                     "cancel" => core.cancel_prompt(id).await?,

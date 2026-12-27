@@ -1,3 +1,4 @@
+import { NotificationSetting } from "./NotifyOffer";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import clsx from "clsx";
 import { Check, CircleAlert, Loader2, RefreshCw, X } from "lucide-react";
@@ -16,6 +17,7 @@ import { WebLinksAddon } from "@xterm/addon-web-links";
 import { IS_WEB, platform } from "../lib/platform";
 import { WebAccount } from "./WebSignIn";
 import { WebPlanRow } from "./WebBilling";
+import { AiPlans } from "./AiPlans";
 import { CloudRepositoryAccess } from "./CloudRepositoryAccess";
 
 const openUrl = (url: string) => platform.openUrl(url);
@@ -48,9 +50,11 @@ export function Settings() {
                 <div className="space-y-3 text-xs">
                   <WebAccount />
                   <WebPlanRow />
+                  <AiPlans />
                   <div className="border-t border-border pt-3"><CloudRepositoryAccess /></div>
                 </div>
               </Section>
+              <Section title="Notifications"><NotificationSetting /></Section>
               <Section title="Appearance">
                 <Field label="Theme">
                   <Segmented<SettingsT["theme"]>

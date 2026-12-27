@@ -1,16 +1,24 @@
 //! GitHub integration through the `gh` CLI, reusing the user's existing login.
 
 use std::path::Path;
+use std::process::Stdio;
+use std::time::Duration;
 
-use anyhow::{bail, Context, Result};
+use anyhow::{anyhow, bail, Context, Result};
 use serde_json::Value;
 
 use crate::env::tokio_command;
 
 async fn gh(cwd: &Path, args: &[&str]) -> Result<String> {
-    let out = tokio_command("gh")
+    #[cfg(test)]
+    let program = &tests::program(cwd);
+    #[cfg(not(test))]
+    let program = "gh";
+    let out = tokio_command(program)
         .args(args)
         .current_dir(cwd)
+        .stdin(Stdio::null())
+        .kill_on_drop(true)
         .output()
         .await
         .context("failed to run gh (is the GitHub CLI installed?)")?;
@@ -50,6 +58,44 @@ pub async fn pr_status(wt: &Path, branch: &str) -> Result<Option<Value>> {
         Err(e) if e.to_string().contains("no pull requests found") => Ok(None),
         Err(e) => Err(e),
     }
+}
+
+/// `owner/repo` of a git remote on github.com, or `None` for any other place.
+pub fn github_repo(url: &str) -> Option<String> {
+    let (host, path) = match url.split_once("://") {
+        Some((scheme, rest)) => {
+            let (host, path) = rest.split_once('/')?;
+            let host = host.rsplit('@').next()?.to_ascii_lowercase();
+            let known = match scheme {
+                "https" | "http" | "git" => host == "github.com" || host == "www.github.com",
+                "ssh" | "git+ssh" => ["github.com", "github.com:22", "ssh.github.com:443"].contains(&host.as_str()),
+                _ => false,
+            };
+            (known, path)
+        }
+        // git@github.com:owner/repo
+        None => {
+            let (host, path) = url.split_once(':')?;
+            (host.rsplit('@').next()?.eq_ignore_ascii_case("github.com"), path)
+        }
+    };
+    let path = path.trim_matches('/');
+    let (owner, name) = path.strip_suffix(".git").unwrap_or(path).split_once('/')?;
+    let plain = |part: &str| !part.is_empty() && !part.starts_with('.') && part.chars().all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c));
+    (host && plain(owner) && plain(name)).then(|| format!("{owner}/{name}"))
+}
+
+/// How long GitHub has for its answer.
+pub(crate) const ANSWER: Duration = Duration::from_secs(if cfg!(test) { 5 } else { 30 });
+
+/// Every pull request, open or closed, from the branch of this name in `repo` (`owner/repo` on github.com), as GitHub
+/// has it right now. An error means that nothing is known.
+pub async fn prs_of_branch(cwd: &Path, repo: &str, branch: &str) -> Result<Vec<Value>> {
+    let owner = repo.split('/').next().unwrap_or_default();
+    let (path, head) = (format!("repos/{repo}/pulls"), format!("head={owner}:{branch}"));
+    let args = ["api", "--hostname", "github.com", "-X", "GET", &path, "-f", &head, "-f", "state=all", "-f", "per_page=100"];
+    let out = tokio::time::timeout(ANSWER, gh(cwd, &args)).await.map_err(|_| anyhow!("GitHub didn't answer"))??;
+    serde_json::from_str(&out).context("GitHub's answer can't be read")
 }
 
 /// `owner/repo` and number from a PR URL like https://github.com/o/r/pull/12.
@@ -131,6 +177,29 @@ pub async fn merge_pr(wt: &Path, branch: &str) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Tests put a program in the place of `gh` for one repository; what it is asked and answers is up to them.
+    pub(super) fn program(cwd: &Path) -> String {
+        let own = cwd.join(".git/fake-gh");
+        if own.exists() { own.to_string_lossy().into() } else { "gh".into() }
+    }
+
+    #[test]
+    fn knows_a_repository_on_github_by_its_url() {
+        for url in [
+            "https://github.com/o/r.git", "https://github.com/o/r", "https://GitHub.com/o/r/", "https://me:secret@github.com/o/r.git",
+            "git@github.com:o/r.git", "github.com:o/r", "ssh://git@github.com/o/r.git", "ssh://git@ssh.github.com:443/o/r.git",
+        ] {
+            assert_eq!(github_repo(url).as_deref(), Some("o/r"), "{url}");
+        }
+        for url in [
+            "/home/me/github.com/o/r", "../r.git", "https://gitlab.com/o/r.git", "https://github.com.example.com/o/r", "https://github.com@example.com/o/r",
+            "https://example.com/github.com/o/r", "git@work:o/r.git", "file://github.com/o/r", "https://github.com/o", "https://github.com/o/r/x",
+            "https://github.com/o/..", "https://github.com/o/r?x=y", "https://github.com:8443/o/r", "",
+        ] {
+            assert_eq!(github_repo(url), None, "{url}");
+        }
+    }
 
     #[test]
     fn parses_pr_urls() {

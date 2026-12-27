@@ -220,7 +220,15 @@ impl Auth {
                 .as_ref()
                 .map(|c| c.email.clone().unwrap_or_else(|| c.subject.clone())),
             error: self.error.lock().clone(),
+            notice: None,
         }
+    }
+    /// The signed-in account's fingerprint and the endpoint it belongs to.
+    pub(super) fn identity(&self) -> Option<(String, String)> {
+        let config = self.config();
+        let subject = self.credential.lock().as_ref()?.subject.clone();
+        let fingerprint = digest(&format!("{}\n{}", key(&config), subject));
+        Some((fingerprint, config.endpoint))
     }
     pub fn fingerprint(&self) -> Result<String> {
         let subject = self
@@ -300,7 +308,7 @@ impl Auth {
     pub async fn connect_key(&self, token: &str) -> Result<()> {
         let _guard = self.gate.lock().await;
         if token.trim().is_empty() || token.contains(['\r', '\n']) {
-            bail!("A tenant-scoped Phantom key is required");
+            bail!("A tenant-scoped Suneiro Cloud key is required");
         }
         let config = self.config();
         validate_url(&config.endpoint)?;
@@ -314,7 +322,7 @@ impl Auth {
             .context("Cloud key verification failed")?;
         if !response.status().is_success() {
             bail!(
-                "Phantom rejected this tenant key (HTTP {})",
+                "Suneiro Cloud rejected this key (HTTP {})",
                 response.status().as_u16()
             );
         }

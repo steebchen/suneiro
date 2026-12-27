@@ -1,19 +1,28 @@
 //! Optional Phantom cloud backend. Accepted work never depends on this process staying alive.
 //! SQLite holds a deduplicated cache; only the OS vault holds account credentials.
+mod archive;
+pub(crate) use archive::forget_chats;
 mod auth;
 mod bootstrap;
 mod cache;
 mod consent;
 mod draft;
+mod endpoint;
 mod http;
 mod images;
+mod publish;
 mod recovery;
 mod related;
 mod repositories;
+mod saved;
+mod send;
+pub use cache::Phase;
 pub use recovery::{
     CloudRecoveryBackup, CloudRecoveryConfirmation, CloudRecoveryPreview, CloudRecoveryRequest,
     CloudRecoveryState, CloudRecoveryStatus,
 };
+pub use saved::SavedChanges;
+pub use send::{Lookup, Unsent};
 #[cfg(test)]
 mod tests;
 mod workspace;
@@ -25,6 +34,7 @@ use crate::{
 use anyhow::{bail, ensure, Context, Result};
 pub use auth::{NativeVault, SignUp, TokenVault};
 use cache::{Link, RemoteEvent};
+pub use endpoint::STAGING_CLOUD_ENDPOINT;
 use parking_lot::Mutex;
 use reqwest::Method;
 use serde::{Deserialize, Serialize};
@@ -44,8 +54,8 @@ use std::{
 pub struct CloudConfig {
     pub endpoint: String,
 }
-/// Suneiro Cloud. Accounts live on this deployment (Ploy Auth).
-pub const DEFAULT_CLOUD_ENDPOINT: &str = "https://cloud.suneiro.com";
+/// Suneiro Cloud production. Accounts live on this deployment (Ploy Auth).
+pub const DEFAULT_CLOUD_ENDPOINT: &str = "https://api.cloud.suneiro.com";
 impl Default for CloudConfig {
     fn default() -> Self {
         Self {
@@ -65,6 +75,8 @@ pub struct CloudAccount {
     pub endpoint: String,
     pub subject: Option<String>,
     pub error: Option<String>,
+    /// Tells a person who used an account on the previous deployment that accounts moved.
+    pub notice: Option<String>,
 }
 
 pub struct Cloud {
@@ -82,6 +94,10 @@ pub struct Cloud {
     attachment_dir: Mutex<Option<std::path::PathBuf>>,
     permits: Mutex<HashMap<String, Permit>>,
     recovery_emitted: Mutex<HashMap<String, Value>>,
+    /// After how many days the cloud deletes an archived chat for good. None: it deletes none, or hasn't said yet.
+    archive_days: Mutex<Option<u64>>,
+    /// When the cloud was last asked whether a chat it can't find still exists, by workspace.
+    missing_since: Mutex<HashMap<String, std::time::Instant>>,
 }
 impl Cloud {
     pub fn new(store: Arc<Store>, emitter: Emitter, admissions: Admissions) -> Result<Arc<Self>> {
@@ -94,7 +110,7 @@ impl Cloud {
         admissions: Admissions,
         vault: Arc<dyn TokenVault>,
     ) -> Result<Arc<Self>> {
-        store.cloud_schema()?;
+        endpoint::leave_staging(&store, vault.as_ref())?;
         let saved_config = store.setting("cloud_config")?;
         // Builds before Suneiro Cloud had no default endpoint and may have saved
         // an empty one; those use the default rather than staying disconnected.
@@ -115,6 +131,11 @@ impl Cloud {
             vault,
             load_credentials,
         ));
+        store.set_setting("cloud_endpoint", &auth.config().endpoint)?;
+        if let Some((fingerprint, endpoint)) = auth.identity() {
+            store.cloud_remember_account(&fingerprint, &endpoint)?;
+        }
+        store.cloud_forget_answers()?;
         Ok(Arc::new(Self {
             store,
             emitter,
@@ -130,6 +151,8 @@ impl Cloud {
             attachment_dir: Mutex::new(None),
             permits: Mutex::new(HashMap::new()),
             recovery_emitted: Mutex::new(HashMap::new()),
+            archive_days: Mutex::new(None),
+            missing_since: Mutex::new(HashMap::new()),
         }))
     }
     pub fn config(&self) -> CloudConfig {
@@ -145,15 +168,14 @@ impl Cloud {
         if config == self.config() {
             return Ok(());
         }
+        let listed = self.store.workspaces()?;
         self.store
             .set_setting("cloud_config", &serde_json::to_string(&config)?)?;
+        self.store.set_setting("cloud_endpoint", &config.endpoint)?;
         self.detach();
         self.auth.change_config(config);
         self.emit_account();
-        Ok(())
-    }
-    pub fn account(&self) -> CloudAccount {
-        self.auth.account()
+        self.emit_listed(&listed)
     }
     fn emit_account(&self) {
         self.emitter.emit_remote(Event::CloudAccount {
@@ -165,6 +187,7 @@ impl Cloud {
             .set_setting("cloud_auth_namespace", &auth::namespace(&self.config()))?;
         self.detach();
         self.auth.connect_key(key).await?;
+        self.remember_account()?;
         self.emit_account();
         self.import_tasks().await?;
         Ok(self.account())
@@ -177,6 +200,7 @@ impl Cloud {
         let result = self.auth.sign_in(email, password).await;
         self.emit_account();
         result?;
+        self.remember_account()?;
         self.signed_in();
         Ok(self.account())
     }
@@ -189,6 +213,7 @@ impl Cloud {
         let result = self.auth.sign_up(email, password).await;
         self.emit_account();
         if result.as_ref().is_ok_and(|r| *r == auth::SignUp::SignedIn) {
+            self.remember_account()?;
             self.signed_in();
         }
         result
@@ -334,6 +359,7 @@ impl Cloud {
         if path == "/v1/capabilities" {
             if let Ok(value) = &result {
                 *self.features.lock() = value["features"].clone();
+                *self.archive_days.lock() = archive::days(value);
             }
         }
         if result.is_err() {
@@ -464,6 +490,7 @@ impl Cloud {
             created_at: crate::store::now(),
             title: String::new(),
             archived_at: None,
+            delete_at: None,
             unread: false,
         };
         let settings: crate::setup::Settings = self
@@ -573,11 +600,13 @@ impl Cloud {
         if result.is_err() {
             self.set_connection(session_id, false);
         }
+        self.show_unclear(session_id);
         result
     }
     async fn connect_online(self: &std::sync::Arc<Self>, session_id: &str) -> Result<()> {
         let link = self.session_link(session_id)?;
         self.reconcile_commands(&link).await?;
+        self.find_given_up(&link).await?;
         let link = self.session_link(session_id)?;
         if link.task_id.is_some() {
             // Catalog admission is optional when reading an already-owned task.
@@ -650,144 +679,17 @@ impl Cloud {
                     cloud.sync_once(&cloud.session_link(&session)?, false).await
                 }
                 .await;
-                if result.is_err() {
+                if let Err(error) = result {
                     cloud.set_connection(&session, false);
+                    // A refused session: read again after a sign-in or a reconnect by the user.
+                    if http::has_status(&error, 401) {
+                        return;
+                    }
                     tokio::time::sleep(Duration::from_secs(4)).await;
                 }
             }
         });
         watchers.insert(session_id.into(), handle.abort_handle());
-    }
-    pub async fn prompt(
-        self: &Arc<Self>,
-        session_id: &str,
-        text: String,
-        images: Vec<String>,
-    ) -> Result<()> {
-        ensure!(
-            (!text.trim().is_empty() || !images.is_empty()) && text.len() <= 100000,
-            "Cloud prompt requires text or explicit images and at most 100000 text bytes"
-        );
-        let lock = self.lock(session_id);
-        let _guard = lock.lock().await;
-        let link = self.session_link(session_id)?;
-        let workspace = self.store.workspace(&link.workspace_id)?;
-        ensure!(
-            workspace.status != "archived",
-            "Restore the cloud workspace before replying"
-        );
-        self.reconcile_commands(&link).await?;
-        let link = self.session_link(session_id)?;
-        self.ensure_recovery_writes_allowed(&link)?;
-        let permit = self
-            .admissions
-            .admit(&self.store, session_id, &workspace.repo_id)?;
-        let session = self.store.session(session_id)?;
-        let caps = self.capabilities().await?;
-        let agent = caps["agents"]
-            .as_array()
-            .and_then(|a| a.iter().find(|a| a["family"] == session.agent_id))
-            .context("Agent not offered by this cloud service")?;
-        ensure!(
-            agent["available"] == true,
-            "This agent is unavailable in cloud; no provider credential was substituted"
-        );
-        if let Some(model) = &session.model {
-            ensure!(
-                agent["models"]
-                    .as_array()
-                    .is_some_and(|ms| ms.iter().any(|m| m.as_str() == Some(model))),
-                "Selected model is not advertised for this cloud agent"
-            );
-        }
-        let prepared = self.prepare_images(&link, &caps, agent, &images).await?;
-        let (kind, path, mut request) = if let Some(task) = &link.task_id {
-            (
-                "message",
-                format!("/v1/tasks/{}/messages", http::segment(task)),
-                {
-                    let mut body = json!({"prompt":text});
-                    if !prepared.is_empty() {
-                        body["attachmentIds"] = json!(self.upload_images(&link, &prepared).await?);
-                    }
-                    body
-                },
-            )
-        } else {
-            let plan = self
-                .store
-                .setting(&format!("cloud_plan:{session_id}"))?
-                .as_deref()
-                == Some("true");
-            let mut agent = json!({"family":session.agent_id,"plan":plan});
-            if let Some(model) = session.model {
-                agent["model"] = json!(model);
-            }
-            if let Some(effort) = session.effort {
-                agent["effort"] = json!(effort);
-            }
-            ("create", "/v1/tasks".into(), {
-                let mut body = json!({"source":{"repositoryId":link.repository_id,"revision":link.revision},"agent":agent,"prompt":text});
-                if !prepared.is_empty() {
-                    body["attachments"] = json!(prepared);
-                }
-                body
-            })
-        };
-        if link.task_id.is_none() {
-            let (parent, snapshot) = self.store.cloud_source_ids(&link.workspace_id)?;
-            if let Some(parent) = parent {
-                request["parentTaskId"] = json!(parent);
-            }
-            if let Some(snapshot) = snapshot {
-                request["sourceSnapshotId"] = json!(snapshot);
-            }
-        }
-        let command = self.store.cloud_command(
-            &link.workspace_id,
-            kind,
-            &images::durable_prompt(&request)?,
-        )?;
-        self.permits.lock().insert(session_id.to_owned(), permit);
-        self.start_watcher(session_id, self.reader_epoch.load(Ordering::SeqCst));
-        let response = http::request(
-            &self.client,
-            &self.auth,
-            Method::POST,
-            &path,
-            Some(&request),
-            Some(&command),
-            Some(&link.fingerprint),
-        )
-        .await;
-        match response {
-            Ok(value) => {
-                let task = value["task"]["id"]
-                    .as_str()
-                    .context("Cloud acceptance omitted task ID; reconnect to reconcile")?;
-                self.store.cloud_bind(&link.workspace_id, task)?;
-                self.accepted_snapshot(&link.workspace_id, &value)?;
-                self.store
-                    .cloud_command_result(&command, Some(&value), false)?;
-            }
-            Err(error) => {
-                let definite = definite_rejection(&error);
-                self.store.cloud_command_result(&command, None, definite)?;
-                if definite {
-                    self.permits.lock().remove(session_id);
-                }
-                return Err(error);
-            }
-        }
-        self.acknowledge_recovery_send(&link);
-        drop(_guard);
-        // Acceptance is durable even if the optional event reader disconnects.
-        // Reporting a send failure here would invite a duplicate user submission.
-        if self.connect(session_id).await.is_err() {
-            self.set_connection(session_id, false);
-            self.emit_account();
-        }
-        Ok(())
     }
     pub async fn steer(
         self: &Arc<Self>,
@@ -1062,19 +964,25 @@ impl Cloud {
     async fn reconcile_commands(&self, link: &Link) -> Result<()> {
         let commands = {
             let conn = self.store.conn.lock();
-            let mut stmt = conn.prepare("SELECT id,kind FROM cloud_commands WHERE workspace_id=?1 AND state IN ('pending','uncertain','recovery_stopping','recovery_reserved') ORDER BY created_at")?;
+            let mut stmt = conn.prepare("SELECT id,kind,state FROM cloud_commands WHERE workspace_id=?1 AND state IN ('pending','uncertain','recovery_stopping','recovery_reserved') ORDER BY created_at")?;
             let rows = stmt
                 .query_map([&link.workspace_id], |r| {
-                    Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, String>(2)?,
+                    ))
                 })?
                 .collect::<rusqlite::Result<Vec<_>>>()?;
             rows
         };
-        for (command, kind) in commands {
+        for (command, kind, state) in commands {
             if kind == "recovery" {
                 self.observe_recovery_operation(link, &command).await?;
                 continue;
             }
+            // Read before asking: what the chat has by now is not a message the cloud doesn't have.
+            let seen = self.store.cloud_link(&link.workspace_id)?.cursor;
             let result = self
                 .read(
                     &format!("/v1/operations/{}", http::segment(&command)),
@@ -1086,15 +994,22 @@ impl Cloud {
                     let result = value
                         .get("result")
                         .context("Cloud operation reconciliation omitted result")?;
-                    if let Some(task) = result["task"]["id"].as_str() {
-                        self.store.cloud_bind(&link.workspace_id, task)?;
+                    // The user gave it up meanwhile: `find_given_up` asks for it, and only that may take its task.
+                    let message = self.store.cloud_prompt(&command)?;
+                    if message.is_some_and(|m| m.state == "given_up") {
+                        continue;
                     }
-                    self.accepted_snapshot(&link.workspace_id, result)?;
-                    self.store
-                        .cloud_command_result(&command, Some(result), false)?;
+                    self.accept(link, &kind, &command, result)?;
                 }
                 // A 404 can race an in-flight request and is NOT proof of rejection.
-                Err(error) if error.to_string().contains("(HTTP 404)") => {}
+                Err(error) if http::has_status(&error, 404) => {
+                    let message = matches!(kind.as_str(), "create" | "message");
+                    if let (true, Some(session)) =
+                        (message && state == "uncertain", link.session_id.as_deref())
+                    {
+                        self.emit_lookup(session, &command, seen, Lookup::Missing);
+                    }
+                }
                 Err(error) => return Err(error),
             }
         }
@@ -1110,6 +1025,20 @@ impl Cloud {
             .context("Cloud chat not attached")?;
         let lock = self.lock(session);
         let _guard = lock.lock().await;
+        let result = self.sync_task(link, task, session, force_snapshot).await;
+        match result {
+            // The cloud may have deleted it: then there is nothing left to read, and nothing to report.
+            Err(error) if archive::may_be_gone(&error) && self.forget_if_gone_now(link).await? => Ok(()),
+            result => result,
+        }
+    }
+    async fn sync_task(
+        &self,
+        link: &Link,
+        task: &str,
+        session: &str,
+        force_snapshot: bool,
+    ) -> Result<()> {
         let mut link = self.store.cloud_link(&link.workspace_id)?;
         loop {
             let page = self
@@ -1131,6 +1060,7 @@ impl Cloud {
                 .as_u64()
                 .context("Cloud event page omitted lastSeq")?;
             let before = link.cursor;
+            let asked = cache::open_requests(&link.projection, &events);
             for (seq, event) in self.store.cloud_cache_page(&link, &events)? {
                 self.emitter.emit_remote(Event::CloudEvent {
                     session_id: session.into(),
@@ -1139,6 +1069,14 @@ impl Cloud {
                 });
             }
             link = self.store.cloud_link(&link.workspace_id)?;
+            // Closed by the end of their turn: no event of their own says so.
+            let open = cache::open_requests(&link.projection, &[]);
+            for request in asked
+                .iter()
+                .filter(|r| !open.iter().any(|o| o["id"] == r["id"]))
+            {
+                self.emit_resolved(session, request);
+            }
             ensure!(
                 highwater >= link.cursor,
                 "Cloud server returned an invalid highwater cursor"
@@ -1161,6 +1099,9 @@ impl Cloud {
             snapshot["task"]["id"].as_str() == Some(task),
             "Cloud snapshot task mismatch"
         );
+        if self.is_gone(&link, &snapshot["task"])? {
+            return self.forget(&link);
+        }
         ensure!(
             snapshot["task"]["source"]["repositoryId"] == link.repository_id
                 && snapshot["task"]["source"]["revision"] == link.revision,
@@ -1191,6 +1132,23 @@ impl Cloud {
         self.set_connection(session, true);
         Ok(())
     }
+    /// A question or permission that nobody can answer any more leaves the chat.
+    fn emit_resolved(&self, session: &str, request: &Value) {
+        let session_id = session.into();
+        let request_id = request["id"].as_str().unwrap_or("").into();
+        self.emitter
+            .emit_remote(if request["kind"] == "permission" {
+                Event::PermissionResolved {
+                    session_id,
+                    request_id,
+                }
+            } else {
+                Event::QuestionResolved {
+                    session_id,
+                    request_id,
+                }
+            });
+    }
     fn emit_snapshot(
         &self,
         session: &str,
@@ -1203,28 +1161,8 @@ impl Cloud {
         let status = task["status"].as_str().unwrap_or("interrupted");
         let local_session = self.store.session(session)?;
         let workspace = self.store.workspace(&local_session.workspace_id)?;
-        let local_status = if status == "archived" {
-            "archived"
-        } else {
-            "ready"
-        };
-        if persist_metadata && workspace.status != local_status {
-            self.store.conn.lock().execute(
-                "UPDATE workspaces SET status=?2,archived_at=?3 WHERE id=?1",
-                rusqlite::params![
-                    workspace.id,
-                    local_status,
-                    if status == "archived" {
-                        Some(crate::store::now())
-                    } else {
-                        None
-                    }
-                ],
-            )?;
-            self.emitter.emit_remote(Event::WorkspaceStatus {
-                workspace_id: workspace.id,
-                status: local_status.into(),
-            });
+        if persist_metadata {
+            self.take_archive(&workspace, task)?;
         }
         self.emitter.emit_remote(Event::SessionState {
             session_id: session.into(),
@@ -1238,7 +1176,9 @@ impl Cloud {
             } else {
                 None
             },
+            phase: Some(self.store.cloud_start(&local_session.workspace_id, task)?),
         });
+        self.emitter.emit_remote(publish::task_event(session, task));
         self.emitter.emit_remote(Event::SessionCapabilities {
             session_id: session.into(),
             capabilities: crate::capabilities::SessionCapabilities {
@@ -1274,19 +1214,7 @@ impl Cloud {
                     .iter()
                     .any(|r| r["id"] == request["id"] && r["resolvedAt"].is_null())
                 {
-                    let id = request["id"].as_str().unwrap_or("").to_owned();
-                    self.emitter
-                        .emit_remote(if request["kind"] == "permission" {
-                            Event::PermissionResolved {
-                                session_id: session.into(),
-                                request_id: id,
-                            }
-                        } else {
-                            Event::QuestionResolved {
-                                session_id: session.into(),
-                                request_id: id,
-                            }
-                        });
+                    self.emit_resolved(session, request);
                 }
             }
         }
@@ -1400,52 +1328,6 @@ impl Cloud {
         Ok(paths)
     }
 
-    pub async fn archive(&self, workspace_id: &str) -> Result<()> {
-        let link = self.store.cloud_link(workspace_id)?;
-        ensure!(
-            self.auth.fingerprint()? == link.fingerprint,
-            "Reconnect the cloud account that owns this workspace"
-        );
-        self.reconcile_commands(&link).await?;
-        let link = self.store.cloud_link(workspace_id)?;
-        ensure!(!self.store.cloud_unconfirmed(workspace_id)?,"Cloud prompt acknowledgement is uncertain; reconnect to reconcile before archiving. Work was not cancelled.");
-        if link.task_id.is_some() {
-            self.mutate(&link, "archive", "archive", Method::POST, json!({}))
-                .await?;
-        }
-        self.store.conn.lock().execute(
-            "UPDATE workspaces SET status='archived',archived_at=?2 WHERE id=?1",
-            rusqlite::params![workspace_id, crate::store::now()],
-        )?;
-        self.emitter.emit_remote(Event::WorkspaceStatus {
-            workspace_id: workspace_id.into(),
-            status: "archived".into(),
-        });
-        Ok(())
-    }
-    pub async fn restore(self: &Arc<Self>, workspace_id: &str) -> Result<()> {
-        let link = self.store.cloud_link(workspace_id)?;
-        ensure!(
-            self.auth.fingerprint()? == link.fingerprint,
-            "Reconnect the cloud account that owns this workspace"
-        );
-        if link.task_id.is_some() {
-            self.mutate(&link, "restore", "restore", Method::POST, json!({}))
-                .await?;
-        }
-        self.store.conn.lock().execute(
-            "UPDATE workspaces SET status='ready',archived_at=NULL WHERE id=?1",
-            [workspace_id],
-        )?;
-        self.emitter.emit_remote(Event::WorkspaceStatus {
-            workspace_id: workspace_id.into(),
-            status: "ready".into(),
-        });
-        if let Some(session) = link.session_id {
-            self.connect(&session).await?;
-        }
-        Ok(())
-    }
     pub async fn import_tasks(self: &Arc<Self>) -> Result<()> {
         let _import = self.import_gate.lock().await;
         let caps = self.capabilities().await?;
@@ -1462,6 +1344,14 @@ impl Cloud {
                 }
             }
         }
+        // Before the list, which gives a task without a chat one of its own.
+        for link in self.store.cloud_links()? {
+            if link.fingerprint == fingerprint && self.find_given_up(&link).await.is_err() {
+                log::warn!("Cloud could not say whether a given-up message arrived; importing tasks anyway");
+            }
+        }
+        let mut listed = std::collections::HashSet::new();
+        let mut refused = None;
         let mut cursor: Option<String> = None;
         loop {
             let path = cursor.as_ref().map_or_else(
@@ -1475,6 +1365,7 @@ impl Cloud {
             for task in tasks {
                 let id = task["id"].as_str().context("Cloud task omitted ID")?;
                 uuid::Uuid::parse_str(id)?;
+                listed.insert(id.to_owned());
                 for link in self
                     .store
                     .cloud_links()?
@@ -1490,8 +1381,18 @@ impl Cloud {
                     .find(|l| l.fingerprint == fingerprint && l.task_id.as_deref() == Some(id));
                 if let Some(existing) = existing {
                     if let Some(session) = existing.session_id {
-                        self.connect(&session).await?;
+                        match self.connect(&session).await {
+                            // Only this chat can't be read: the others still can.
+                            Err(error) if http::code(&error).is_some() => {
+                                refused.get_or_insert(error);
+                            }
+                            result => result?,
+                        }
                     }
+                    continue;
+                }
+                // Deleted already: some clouds go on listing it until its data is erased.
+                if archive::is_deleted(task, crate::store::now()) {
                     continue;
                 }
                 let repository = repositories
@@ -1509,26 +1410,24 @@ impl Cloud {
                     .filter(|s| valid_sha(s))
                     .context("Invalid imported cloud revision")?;
                 let wid = uuid::Uuid::new_v4().to_string();
+                let state = archive::State::of(task, None);
                 let workspace = Workspace {
                     id: wid.clone(),
                     repo_id: repo.id.clone(),
                     name: format!("Cloud · {}", &id[..8]),
-                    branch: format!("phantom/{}", &id[..8]),
+                    // The cloud names no branch yet; the task's own one exists only once it is pushed.
+                    branch: task["source"]["branch"]
+                        .as_str()
+                        .filter(|branch| workspace::valid_branch(branch))
+                        .unwrap_or(&repo.default_branch)
+                        .to_owned(),
                     base_branch: repo.default_branch.clone(),
                     path: format!("phantom://{wid}"),
-                    status: if task["status"] == "archived" {
-                        "archived"
-                    } else {
-                        "ready"
-                    }
-                    .into(),
+                    status: state.status.into(),
                     created_at: crate::store::now(),
                     title: String::new(),
-                    archived_at: if task["status"] == "archived" {
-                        Some(crate::store::now())
-                    } else {
-                        None
-                    },
+                    archived_at: state.archived_at,
+                    delete_at: state.delete_at,
                     unread: false,
                 };
                 let session = Session {
@@ -1556,6 +1455,10 @@ impl Cloud {
                     cursor: 0,
                     projection: json!({}),
                 };
+                ensure!(
+                    self.auth.fingerprint()? == fingerprint,
+                    "Cloud account changed during import"
+                );
                 self.store.cloud_create(&workspace, &link, Some(&session))?;
                 self.emitter
                     .emit_remote(Event::WorkspaceAdded { workspace });
@@ -1571,7 +1474,8 @@ impl Cloud {
             ensure!(next != cursor, "Cloud task pagination made no progress");
             cursor = next;
         }
-        Ok(())
+        self.look_for_missing(&fingerprint, &listed).await?;
+        refused.map_or(Ok(()), Err)
     }
 }
 fn safe_relative_path(path: &str) -> bool {

@@ -101,7 +101,7 @@ async fn root_keeps_the_users_model_when_the_app_restarts_before_its_first_messa
 
     let core = open(&data, &Arc::default());
     core.root_chat().unwrap();
-    core.send_prompt(ROOT_ID, "Hello".into(), vec![]).await.unwrap();
+    core.send_prompt(ROOT_ID, "Hello".into(), vec![], None).await.unwrap();
     let turns = data.join("root/turns.jsonl");
     wait("Root turn", || turns.exists() && !core.agents.is_running(ROOT_ID)).await;
     assert_eq!(lines(&data.join("root/config.jsonl")), [json!({"configId": "model", "value": "small"})]);
@@ -129,9 +129,9 @@ async fn words_from_a_chat_are_not_the_users_words() {
 
     // Sending the note again as a message, or adding it to a turn, doesn't launder it.
     let note = f.core.store.events(ROOT_ID).unwrap().iter().find_map(|e| e["text"].as_str().filter(|t| t.starts_with(FROM_CHATS)).map(String::from)).unwrap();
-    assert!(f.core.send_prompt(ROOT_ID, note.clone(), vec![]).await.is_err());
+    assert!(f.core.send_prompt(ROOT_ID, note.clone(), vec![], None).await.is_err());
     std::fs::write(f.root.join("on-user.json"), json!([["SLEEP", {"ms": 5000}]]).to_string()).unwrap();
-    f.core.send_prompt(ROOT_ID, "Hold on".into(), vec![]).await.unwrap();
+    f.core.send_prompt(ROOT_ID, "Hold on".into(), vec![], None).await.unwrap();
     wait("Root turn", || f.core.agents.is_running(ROOT_ID)).await;
     assert!(f.core.steer(ROOT_ID, note, vec![]).await.is_err());
     f.core.shutdown();
@@ -197,7 +197,8 @@ async fn start_message_and_stop_are_pending_until_the_click_too() {
         ["message_chat", {"chatId": idle, "text": "Add a test"}],
         ["stop_chat", {"chatId": busy}],
     ]);
-    let untouched = || f.chats() == before && f.prompts(&idle).len() == 1 && f.core.agents.is_running(&busy);
+    let untouched = || f.chats() == before && f.sent(&idle) == ["hello"] && f.core.agents.is_running(&busy);
+    let with_roots = ["hello".to_string(), format!("{FROM_ROOT}\n\nAdd a test")];
     for (round, decision) in ["deny", "allow"].into_iter().enumerate() {
         for call in f.root("What is going on?", calls.clone()).await {
             let held = result(&call);
@@ -209,6 +210,9 @@ async fn start_message_and_stop_are_pending_until_the_click_too() {
         assert_eq!(cards.len(), 3);
         for (card, _) in &cards {
             f.click(card, decision).await;
+        }
+        if decision == "allow" {
+            assert_eq!(f.sent(&idle), with_roots, "sent by the click, not some time after it");
         }
         wait("results for Root", || f.told().len() == 3 * (round + 1)).await;
         let told = f.told().split_off(3 * round);
@@ -222,7 +226,9 @@ async fn start_message_and_stop_are_pending_until_the_click_too() {
             let results: Vec<_> = told.iter().map(|t| t["result"].as_str().unwrap()).collect();
             assert_eq!(results, ["started", "message sent", "stopped"]);
             assert_eq!(f.chats(), before + 1);
-            assert!(f.prompts(&idle)[1].starts_with(FROM_ROOT));
+            // Stored on another thread, which can be later than Root's note.
+            wait("message in the transcript", || f.prompts(&idle).len() > 1).await;
+            assert_eq!(f.prompts(&idle), with_roots);
             assert!(!f.core.agents.is_running(&busy));
         }
     }
@@ -230,6 +236,7 @@ async fn start_message_and_stop_are_pending_until_the_click_too() {
     let out = f.root(&format!("Stop {}", f.name(&busy)), json!([["stop_chat", {"chatId": busy}]])).await;
     assert_eq!(out[0]["error"], true);
     assert!(out[0]["text"].as_str().unwrap().contains("nothing to stop"), "{}", out[0]);
+    assert_eq!(f.sent(&idle), with_roots, "one click, one message, also a Root turn later");
     f.core.shutdown();
 }
 
@@ -364,6 +371,30 @@ async fn notes_do_not_start_a_root_nobody_uses() {
 }
 
 /// Clearing archives: work is kept, running chats are left alone, and several at once are one card.
+/// At the user's word there is no card, so the answer says what happens to the workspace, and the app shows it.
+#[tokio::test]
+async fn clearing_on_this_mac_says_that_it_will_be_deleted() {
+    let f = fixture().await;
+    let origin = tempfile::tempdir().unwrap();
+    let at = origin.path().to_string_lossy().to_string();
+    suneiro_core::git::git(origin.path(), &["init", "-q", "--bare"]).await.unwrap();
+    for args in [vec!["remote", "add", "origin", &at], vec!["push", "-q", "origin", "HEAD:refs/heads/main"], vec!["fetch", "-q", "origin"]] {
+        suneiro_core::git::git(std::path::Path::new(&f.infra.path), &args).await.unwrap();
+    }
+    let keys = f.chat(&f.infra, "Rotate the staging keys").await;
+    let logs = f.chat(&f.infra, "Shorten the log lines").await;
+    // The scripted agent leaves a file, which would keep the workspace.
+    let folder = f.core.store.workspace(&f.core.store.session(&keys).unwrap().workspace_id).unwrap().path;
+    suneiro_core::git::git(std::path::Path::new(&folder), &["clean", "-fdq"]).await.unwrap();
+    let clear = |chat: &str| json!([["clear_chats", {"chatIds": [chat]}]]);
+    let out = f.root(&format!("Clear {}", f.name(&keys)), clear(&keys)).await;
+    let kept = f.core.kept_in_archive().unwrap();
+    assert!(result(&out[0])["afterwards"].as_str().is_some_and(|text| text.contains("30 days after archiving")), "{out:?} {kept:?}");
+    let out = f.root("Is anything done?", clear(&logs)).await;
+    let card = f.cards().pop().unwrap_or_else(|| panic!("{out:?}"));
+    assert!(card.1.to_string().contains("30 days after archiving"), "{card:?}");
+}
+
 /// Clearing takes a whole workspace, so the card lists every chat in it, and Allow clears only those.
 #[tokio::test]
 async fn a_clear_card_lists_every_chat_it_takes() {
@@ -434,12 +465,20 @@ async fn root_clears_finished_tasks() {
     let cleared = |chat: &str| ws(chat).archived_at.is_some();
     let clear = |chats: &[&String]| json!([["clear_chats", {"chatIds": chats}]]);
 
-    // The exact command runs directly. Uncommitted work comes back with a restore.
+    // The exact command runs directly. Uncommitted work stays in the folder.
     let path = std::path::PathBuf::from(ws(&billing).path);
     std::fs::write(path.join("draft.txt"), "unsaved").unwrap();
+    let scripts = suneiro_core::workspace::Scripts { archive: Some("echo 'no such container' >&2; exit 1".into()), ..Default::default() };
+    f.core.save_repo_settings(&f.web.id, &suneiro_core::workspace::RepoConfig { scripts, copy: vec![] }).unwrap();
     let out = f.root(&format!("Clear {}", f.name(&billing)), clear(&[&billing])).await;
     assert_eq!((&result(&out[0])["done"], &result(&out[0])["executed"]), (&json!("cleared"), &json!(true)));
-    assert!(cleared(&billing) && !path.exists() && f.cards().is_empty());
+    assert!(result(&out[0])["archiveScriptFailed"][0].as_str().unwrap().ends_with(": no such container"), "{out:?}");
+    assert!(cleared(&billing) && f.cards().is_empty());
+    // It is hidden from Root's lists too, unless the user asks about the archive.
+    let look = json!([["list_chats", {}], ["search_chats", {"query": "billing page"}], ["search_chats", {"query": "billing page", "archived": true}]]);
+    let out = f.root("Which chats are about billing?", look).await;
+    let found = |i: usize| result(&out[i])["chats"].as_array().unwrap().iter().any(|c| c["chatId"] == billing.as_str());
+    assert_eq!([found(0), found(1), found(2)], [false, false, true]);
     assert!(f.log.lock().iter().any(|e| matches!(e, Event::WorkspaceStatus { workspace_id, status } if *workspace_id == ws(&billing).id && status == "archived")), "the sidebar hears about it");
     f.core.restore_workspace(&ws(&billing).id).await.unwrap();
     wait("restored", || ws(&billing).status == "ready").await;

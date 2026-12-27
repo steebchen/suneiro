@@ -85,6 +85,7 @@ impl Cloud {
         if let Some(repository) = authorized {
             if repository["visibility"] != "private"
                 || broker_ready
+                    && caps["features"]["privateRepositories"] == true
                     && repository["permissions"]
                         .as_array()
                         .is_some_and(|p| p.iter().any(|p| p == "read"))

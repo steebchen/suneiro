@@ -2,8 +2,9 @@
 import { mockAccounts } from "./accountsMock";
 import { mockChrome } from "./chromeMock";
 import { mockSupervision } from "./supervision";
-import type { CloudConfig, CloudAccount, CloudProviderConnection } from "../lib/api";
+import type { CloudConfig, CloudAccount, CloudProviderConnection, SavedChanges } from "../lib/api";
 import { isCloudWorkspace } from "../lib/cloud";
+import { createPublishMock } from "./publishMock";
 import { createRepositoryConsentMock } from "./repositoryConsentMock";
 import { createRecoveryMock } from "./recoveryMock";
 import { rootMock } from "./rootMock";
@@ -11,20 +12,32 @@ const recoveryFixture = createRecoveryMock({ enabled: new URLSearchParams(locati
 
 
 const previewCloudDrafts = new Set<string>();
+let lostOffline = false;
 const previewCloudModels: Record<string, string[]> = { claude: ["claude-sonnet-4-6", "claude-opus-4-6"], codex: ["gpt-5-codex"], opencode: ["anthropic/claude-sonnet-4-6", "openai/gpt-5-codex"] };
 
 const repositoryPreview = createRepositoryConsentMock({ enabled: new URLSearchParams(location.search).has("cloud-repositories"), publish: new URLSearchParams(location.search).has("cloud-repository-publish"), status: new URLSearchParams(location.search).get("cloud-consent") === "active" ? "active" : new URLSearchParams(location.search).get("cloud-consent") === "revoked" ? "revoked" : "pending", loseAcknowledgement: new URLSearchParams(location.search).get("cloud-consent") === "lost" });
 
 
-const previewReviews = new Map<string, { revision: string; contentHash: string; files: { path: string; status: string; additions: number; deletions: number }[]; diff: string; checkpoints: { version: number; sha: string }[] }>();
+const previewReviews = new Map<string, { revision: string; contentHash: string; files: { path: string; status: string; additions: number; deletions: number }[]; diff: string; uncommitted?: boolean; checkpoints: { version: number; sha: string }[] }>();
 
 let providerConnections: CloudProviderConnection[] = [];
 
-const cloudHistory = new Map<string, any[]>();
+const cloudHistory = new Map<string, any[]>(
+  ["wc1", "wc2", "wc3"].map((id) => [
+    `s-${id}`,
+    [
+      { type: "userMessage", sessionId: `s-${id}`, text: "Look into this and tell me what you would change.", images: [] },
+      { type: "sessionUpdate", sessionId: `s-${id}`, update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "I read the code and made the change on the task's branch. All tests pass." } } },
+      { type: "turnEnd", sessionId: `s-${id}`, stopReason: "end_turn", error: null },
+    ].map((event, i) => ({ ...event, cloudSeq: i + 1 })),
+  ]),
+);
 
 
-let cloudConfig: CloudConfig = { endpoint: "https://phantom.preview.invalid" };
-let cloudAccount: CloudAccount = { configured: true, connected: false, endpoint: cloudConfig.endpoint, subject: null, error: null };
+let cloudConfig: CloudConfig = { endpoint: "https://cloud.preview.invalid" };
+let cloudAccount: CloudAccount = { configured: true, connected: false, endpoint: cloudConfig.endpoint, subject: null, error: null,
+  // `?cloud-moved` previews the note after the move from the staging deployment.
+  notice: new URLSearchParams(location.search).has("cloud-moved") ? "Suneiro Cloud has moved, and accounts from the earlier version don't work here. Sign in with your app.suneiro.com account, or create one. Earlier Cloud chats are no longer listed; agents and chats on your Mac are unchanged." : null };
 /** Phantom capabilities `plan`: `?cloud-plan=none` previews the paywall, default is an active Cloud Pro plan. */
 function mockCloudPlan() {
   const status = new URLSearchParams(location.search).get("cloud-plan") ?? "active";
@@ -43,7 +56,7 @@ function mockCloudPlan() {
           periodStart: "2027-01-01T00:00:00.000Z",
           periodEnd: "2027-02-01T00:00:00.000Z",
           // Production's limits today, as in `lib/plans.ts`; the minutes are only an example of a server's number.
-          limits: { maxConcurrentTasks: 2, monthlySandboxMinutes: 3000, dailyTurns: 50, maxTurnSeconds: 600 },
+          limits: { maxConcurrentTasks: 2, monthlySandboxMinutes: 3000, dailyTurns: 50, maxTurnSeconds: 9000 },
         },
       };
 }
@@ -66,10 +79,11 @@ function send(ch: Channel, message: any) {
 let events: Channel | null = null;
 const emit = (...batch: any[]) => {
   const normalized = batch.map((event) => {
-    if (!event.sessionId || event.type === "cloudConnection" || event.type === "cloudRecoveryState") return event;
+    if (!event.sessionId || event.type === "cloudConnection" || event.type === "cloudTask" || event.type === "cloudRecoveryState") return event;
     const session = Object.values(sessions).flat().find((x) => x.id === event.sessionId);
     if (!isCloudWorkspace(workspaces.find((w) => w.id === session?.workspaceId))) return event;
     const history = cloudHistory.get(event.sessionId) ?? [];
+    if (session) publishPreview.observe(session.workspaceId, event);
     const seq = history.length + 1;
     const inner = { ...event, cloudSeq: seq };
     history.push(inner); cloudHistory.set(event.sessionId, history);
@@ -98,8 +112,19 @@ const workspaces: any[] = fresh ? [] : [
   { id: "w1", repoId: "r1", name: "tokyo", branch: "suneiro/tokyo", baseBranch: "main", path: "/Users/dev/suneiro/workspaces/acme-web/tokyo", status: "ready", createdAt: Date.now() - 3 * 3600e3, title: "Add API rate limiting", archivedAt: null, unread: false },
   { id: "w2", repoId: "r1", name: "lisbon", branch: "suneiro/lisbon", baseBranch: "main", path: "/Users/dev/suneiro/workspaces/acme-web/lisbon", status: "ready", createdAt: Date.now() - 26 * 3600e3, title: "", archivedAt: null, unread: false },
 ];
+const archiveDays = new URLSearchParams(location.search).get("archive-days") === "off" ? null : 30;
+function deletedAfter(archivedAt: number) {
+  return archiveDays === null ? null : archivedAt + archiveDays * 86400e3;
+}
+/** What the core knows about archived workspaces of this Mac. */
+const archiveHere: Record<string, { kept: string | null; bytes: number | null }> = { w9: { kept: null, bytes: 1.24e9 }, w8: { kept: "commits", bytes: 386e6 } };
 const archived: any[] = fresh ? [] : [
-  { id: "w9", repoId: "r1", name: "oslo", branch: "suneiro/oslo", baseBranch: "main", path: "/tmp/oslo", status: "archived", createdAt: Date.now() - 9 * 86400e3, title: "Migrate to Postgres 17", archivedAt: Date.now() - 2 * 86400e3 },
+  { id: "w9", repoId: "r1", name: "oslo", branch: "suneiro/oslo", baseBranch: "main", path: "/tmp/oslo", status: "archived", createdAt: Date.now() - 9 * 86400e3, title: "Migrate to Postgres 17", archivedAt: Date.now() - 2 * 86400e3, deleteAt: Date.now() + 28 * 86400e3 },
+  { id: "w8", repoId: "r1", name: "porto", branch: "suneiro/porto", baseBranch: "main", path: "/Users/dev/suneiro/workspaces/acme-web/porto", status: "archived", createdAt: Date.now() - 40 * 86400e3, title: "Try a new date picker", archivedAt: Date.now() - 33 * 86400e3 },
+  // Archived Cloud chats with the dates the service gives them; `?archive-days=off`: it deletes none.
+  ...([["wc1", "r1", "Try the new checkout copy", 27], ["wc2", "r2", "Investigate slow invoice export", 12], ["wc3", "r1", "Remove the old feature flags", 4]] as const).map(([id, repoId, title, days]) => ({
+    id, repoId, name: "Cloud", branch: "", baseBranch: "main", path: `phantom://preview/${id}`, status: "archived", createdAt: Date.now() - (days + 2) * 86400e3, title, archivedAt: Date.now() - days * 86400e3, deleteAt: deletedAfter(Date.now() - days * 86400e3), unread: false,
+  })),
 ];
 const conductorWorkspaces: { key: string; repoName: string; repoPath: string; path: string; name: string; branch: string; baseBranch: string | null; title: string; lastActivity: number | null; archivedInConductor: boolean; chats: number; imported: string | null }[] = [
   ["acme-web", "santiago", "fix-checkout-totals", "Fix rounding in checkout totals", 2, 2, false],
@@ -122,6 +147,7 @@ const conductorWorkspaces: { key: string; repoName: string; repoPath: string; pa
   imported: null,
 }));
 const sessions: Record<string, any[]> = fresh ? {} : {
+  ...Object.fromEntries(["wc1", "wc2", "wc3"].map((id) => [id, [{ id: `s-${id}`, workspaceId: id, agentId: "claude", acpSessionId: null, parentSessionId: null, title: "", createdAt: 1, model: "claude-sonnet-4-6", effort: null }]])),
   w1: [
     { id: "s1", workspaceId: "w1", agentId: "claude", acpSessionId: "a1", parentSessionId: null, title: "Add rate limiting to the API", createdAt: 1 },
     ...(new URLSearchParams(location.search).has("hierarchy") ? [
@@ -270,10 +296,13 @@ function previewReview(workspaceId: string) {
 
 
 
+const publishPreview = createPublishMock({ on: new URLSearchParams(location.search).has("cloud-review"), fails: new URLSearchParams(location.search).get("cloud-pr-fails"), emit: (event) => emit(event), review: previewReview, chatOf: (workspaceId) => sessions[workspaceId][0].id });
+
 const handlers: Record<string, (a: any) => any> = {
   ...supervision.handlers,
   ...recoveryFixture.handlers,
   ...repositoryPreview.handlers,
+  ...publishPreview.handlers,
   // Repositories are reachable from the preview cloud, unless `?cloud-repositories` previews the
   // consent flow or `?cloud-repo=unreachable` previews a repository the cloud can't reach.
   cloud_repository_access: (a) =>
@@ -291,13 +320,21 @@ const handlers: Record<string, (a: any) => any> = {
   },
   cloud_bootstrap: () => ({ ...cloudConfig }),
   "plugin:opener|open_url": () => {},
-  cloud_workspace_state: (a) => ({ operation: "review", ...structuredClone(previewReview(a.workspaceId)) }),
+  // `?cloud-review=saved`: the live view fails, so Changes shows what was saved last.
+  cloud_workspace_state: (a) => {
+    if (new URLSearchParams(location.search).get("cloud-review") === "saved") throw new Error("Suneiro Cloud's workspace command failed.");
+    return { operation: "review", ...structuredClone(previewReview(a.workspaceId)) };
+  },
+  cloud_saved_changes: (a): SavedChanges => {
+    const { diff, revision } = previewReview(a.workspaceId);
+    return { diff, savedAt: Date.now() - 4 * 60_000, afterLastTurn: true, duringTurn: false, base: revision };
+  },
   cloud_checkpoints: (a) => ({ checkpoints: structuredClone(previewReview(a.workspaceId).checkpoints) }),
   cloud_workspace_operation: (a) => {
     const state = previewReview(a.workspaceId);
     const request = a.request;
     if (request.confirm !== true || request.expectedRevision !== state.revision || request.expectedContentHash !== state.contentHash) throw new Error("The reviewed cloud snapshot changed. Refresh and review before trying again.");
-    if (request.operation === "push" || request.operation === "pr") throw new Error("Publishing is unavailable in this preview.");
+    if (request.operation === "push" || request.operation === "pr") throw new Error("A pull request goes through cloud_publish_step.");
     if (request.operation === "checkpoint") { const checkpoint = { version: 1, sha: crypto.randomUUID().replaceAll("-", "") + "a".repeat(8) }; state.checkpoints.push(checkpoint); return { operation: request.operation, checkpoint }; }
     state.contentHash = crypto.randomUUID().replaceAll("-", "").repeat(2);
     if (request.operation === "commit") { state.revision = crypto.randomUUID().replaceAll("-", "") + "a".repeat(8); state.files = []; state.diff = ""; }
@@ -311,14 +348,14 @@ const handlers: Record<string, (a: any) => any> = {
   cloud_config: () => ({ ...cloudConfig }),
   save_cloud_config: (a) => { cloudConfig = { ...a.config }; cloudAccount = { ...cloudAccount, configured: !!cloudConfig.endpoint, endpoint: cloudConfig.endpoint, connected: false, subject: null }; emit({ type: "cloudAccount", account: cloudAccount }); },
   cloud_account: () => ({ ...cloudAccount }),
-  cloud_connect_key: (a) => { if (!a.apiKey?.trim() || !cloudConfig.endpoint) throw new Error("Configure an endpoint and tenant-scoped key."); repositoryPreview.setNativeOwner(false); cloudAccount = { ...cloudAccount, connected: true, subject: "Preview tenant" }; emit({ type: "cloudAccount", account: cloudAccount }); return { ...cloudAccount }; },
-  cloud_sign_in: (a) => { if (!cloudConfig.endpoint) throw new Error("Configure the cloud endpoint."); if (!a.email?.trim() || !a.password) throw new Error("Enter your email and password."); repositoryPreview.setNativeOwner(true); cloudAccount = { ...cloudAccount, connected: true, subject: a.email.trim() }; emit({ type: "cloudAccount", account: cloudAccount }); return cloudAccount; },
+  cloud_connect_key: (a) => { if (!a.apiKey?.trim() || !cloudConfig.endpoint) throw new Error("Configure an endpoint and tenant-scoped key."); repositoryPreview.setNativeOwner(false); cloudAccount = { ...cloudAccount, connected: true, subject: "Preview tenant", notice: null }; emit({ type: "cloudAccount", account: cloudAccount }); return { ...cloudAccount }; },
+  cloud_sign_in: (a) => { if (!cloudConfig.endpoint) throw new Error("Configure the cloud endpoint."); if (!a.email?.trim() || !a.password) throw new Error("Enter your email and password."); repositoryPreview.setNativeOwner(true); cloudAccount = { ...cloudAccount, connected: true, subject: a.email.trim(), notice: null }; emit({ type: "cloudAccount", account: cloudAccount }); return cloudAccount; },
   cloud_sign_up: (a) => { if (!a.email?.trim() || !a.password) throw new Error("Enter your email and password."); return "verifyEmail"; },
   cloud_resend_verification: () => undefined,
   cloud_forgot_password_url: () => cloudConfig.endpoint + "/_ploy/auth/forgot-password",
   cloud_sign_out: () => { repositoryPreview.setNativeOwner(false); cloudAccount = { ...cloudAccount, connected: false, subject: null }; emit({ type: "cloudAccount", account: cloudAccount }); },
-  cloud_capabilities: () => { if (!cloudAccount.connected) throw new Error("Connect to Phantom first."); return { schemaVersion: 1, agents: [{ family: "claude", available: true, models: previewCloudModels.claude, credentialMode: "preview" }, { family: "codex", available: providerConnections.some((c) => c.family === "codex"), models: previewCloudModels.codex }, { family: "opencode", available: providerConnections.some((c) => c.family === "opencode"), models: previewCloudModels.opencode }], features: { providerConnections: true, subscriptionConnections: false, workspaceCommands: new URLSearchParams(location.search).has("cloud-review"), workspaceReview: new URLSearchParams(location.search).has("cloud-review"), checkpoints: new URLSearchParams(location.search).has("cloud-review"), checkpointRestore: new URLSearchParams(location.search).has("cloud-review"), relatedTasks: false, ...repositoryPreview.capabilities().features, recovery: new URLSearchParams(location.search).has("cloud-recovery") }, repositoryAccess: repositoryPreview.capabilities().repositoryAccess, plan: mockCloudPlan(), auth: { ...repositoryPreview.capabilities().auth, capabilities: [...repositoryPreview.capabilities().auth.capabilities, ...(new URLSearchParams(location.search).has("cloud-recovery") ? ["tasks:read", "tasks:write"] : [])] } }; },
-  create_cloud_workspace: (a) => { if (!cloudAccount.connected) throw new Error("Connect to Phantom first."); const ws = handlers.create_workspace(a); const target = workspaces.find((w) => w.id === ws.id)!; target.path = ws.path = "phantom://preview/" + ws.id; target.branch = ws.branch = a.branch ?? (a.pr ? "pr-" + a.pr : ws.branch); mockCreateSession({ workspaceId: ws.id, agentId: "claude", model: "claude-sonnet-4-6", effort: null }); return ws; },
+  cloud_capabilities: () => { if (!cloudAccount.connected) throw new Error("Connect to Suneiro Cloud first."); return { schemaVersion: 1, agents: [{ family: "claude", available: true, models: previewCloudModels.claude, credentialMode: "preview" }, { family: "codex", available: providerConnections.some((c) => c.family === "codex"), models: previewCloudModels.codex }, { family: "opencode", available: providerConnections.some((c) => c.family === "opencode"), models: previewCloudModels.opencode }], features: { providerConnections: true, subscriptionConnections: false, workspaceCommands: new URLSearchParams(location.search).has("cloud-review"), workspaceReview: new URLSearchParams(location.search).has("cloud-review"), savedChanges: new URLSearchParams(location.search).has("cloud-review"), checkpoints: new URLSearchParams(location.search).has("cloud-review"), checkpointRestore: new URLSearchParams(location.search).has("cloud-review"), relatedTasks: false, ...repositoryPreview.capabilities().features, ...publishPreview.features, recovery: new URLSearchParams(location.search).has("cloud-recovery") }, repositories: publishPreview.repositories, repositoryAccess: repositoryPreview.capabilities().repositoryAccess, plan: mockCloudPlan(), limits: { archiveDeleteAfterDays: archiveDays }, auth: { ...repositoryPreview.capabilities().auth, capabilities: [...repositoryPreview.capabilities().auth.capabilities, ...publishPreview.scopes, ...(new URLSearchParams(location.search).has("cloud-recovery") ? ["tasks:read", "tasks:write"] : [])] } }; },
+  create_cloud_workspace: (a) => { if (!cloudAccount.connected) throw new Error("Connect to Suneiro Cloud first."); const ws = handlers.create_workspace(a); const target = workspaces.find((w) => w.id === ws.id)!; target.path = ws.path = "phantom://preview/" + ws.id; target.branch = ws.branch = a.branch ?? (a.pr ? "pr-" + a.pr : ws.branch); mockCreateSession({ workspaceId: ws.id, agentId: "claude", model: "claude-sonnet-4-6", effort: null }); return ws; },
   delegation_tasks: () => [],
   // Web-only (the private task picker reads the cloud's ref lookup); the desktop lists refs with git.
   find_task: () => { throw new Error("find_task is only available in the web app"); },
@@ -339,27 +376,36 @@ const handlers: Record<string, (a: any) => any> = {
   ],
   root_chat: () => ({ session: { ...rootPreview.session }, held: 0 }),
   list_repos: () => repos.map((r) => ({ ...r })),
+  remove_repo: (a) => {
+    repos.splice(repos.findIndex((r) => r.id === a.repoId), 1);
+    for (let i = archived.length; i--; ) if (archived[i].repoId === a.repoId) archived.splice(i, 1);
+  },
   reorder_repos: (a) => void repos.sort((x, y) => a.repoIds.indexOf(x.id) - a.repoIds.indexOf(y.id)),
   list_workspaces: () => workspaces.map((w) => ({ ...w })),
   list_all_workspaces: () => [...workspaces, ...archived].map((w) => ({ ...w })),
   archive_workspace: async (a) => {
     await sleep(500);
     const i = workspaces.findIndex((w) => w.id === a.workspaceId);
-    if (i >= 0) archived.unshift({ ...workspaces.splice(i, 1)[0], status: "archived", archivedAt: Date.now() });
+    if (i < 0) return {};
+    // The second one has work that isn't in the main branch.
+    const kept = workspaces[i].id === "w2" ? "commits" : null;
+    const deleteAt = isCloudWorkspace(workspaces[i]) ? deletedAfter(Date.now()) : kept ? null : Date.now() + 30 * 86400e3;
+    archived.unshift({ ...workspaces.splice(i, 1)[0], status: "archived", archivedAt: Date.now(), deleteAt });
+    archiveHere[a.workspaceId] = { kept, bytes: 412e6 };
+    return { deleteAt, kept };
   },
+  kept_in_archive: () => archived.flatMap((w) => (archiveHere[w.id] ? [{ workspaceId: w.id, ...archiveHere[w.id] }] : [])),
+  archived_folders: (a) => archived.filter((w) => w.repoId === a.repoId && !isCloudWorkspace(w)).map((w) => w.path),
   restore_workspace: (a) => {
     const i = archived.findIndex((w) => w.id === a.workspaceId);
-    const ws = { ...archived.splice(i, 1)[0], status: "creating", archivedAt: null };
+    // Its folder is still there, so nothing is checked out.
+    const ws = { ...archived.splice(i, 1)[0], status: "ready", archivedAt: null, deleteAt: null };
     workspaces.unshift(ws);
     sessions[ws.id] ??= [];
-    setTimeout(() => {
-      ws.status = "ready";
-      emit({ type: "workspaceStatus", workspaceId: ws.id, status: "ready" });
-    }, 1500);
     return { ...ws };
   },
   list_sessions: (a) => structuredClone(sessions[a.workspaceId] ?? []),
-  session_events: (a) => { if (a.sessionId === "root") return []; const session = Object.values(sessions).flat().find((x) => x.id === a.sessionId); return structuredClone(isCloudWorkspace(workspaces.find((w) => w.id === session?.workspaceId)) ? cloudHistory.get(a.sessionId) ?? [] : sessionHistory(a.sessionId)); },
+  session_events: (a) => { if (a.sessionId === "root") return []; const session = Object.values(sessions).flat().find((x) => x.id === a.sessionId); return structuredClone(isCloudWorkspace([...workspaces, ...archived].find((w) => w.id === session?.workspaceId)) ? cloudHistory.get(a.sessionId) ?? [] : sessionHistory(a.sessionId)); },
   get_settings: () => settings,
   save_settings: (a) => void (settings = a.settings),
   report_error: () => undefined,
@@ -373,6 +419,10 @@ const handlers: Record<string, (a: any) => any> = {
       { id: "opencode", name: "OpenCode", installed: false, version: null, loggedIn: false, account: null, installCommand: "curl -fsSL https://opencode.ai/install | bash", loginCommand: "opencode auth login", logoutCommand: "opencode auth logout" },
     ];
   },
+  cloud_give_up: () => {
+    if (lostOffline) return Promise.reject("Suneiro Cloud can't be reached, so nobody can say whether it has this message. Check your internet connection, then try again.");
+    return [];
+  },
   answer_question: (a) => {
     if (a.sessionId === "root") return rootPreview.decide(a.requestId, a.response);
     emit(
@@ -384,10 +434,26 @@ const handlers: Record<string, (a: any) => any> = {
   },
   send_prompt: (a) => {
     if (a.sessionId === "root") return rootPreview.send(a.text);
-    supervision.admit(a.sessionId);
     const recoveryWorkspace = workspaces.find((workspace) => sessions[workspace.id]?.some((session) => session.id === a.sessionId));
+    // A Cloud message that got lost, and whose image was changed since ("lost image offline": nobody can ask the cloud).
+    if (a.text.startsWith("lost image") && recoveryWorkspace && isCloudWorkspace(recoveryWorkspace)) {
+      lostOffline = a.text.includes("offline");
+      return Promise.reject({ outcome: "unclear", message: "Preview", operation: a.operation, missing: true, imageLost: true });
+    }
+    supervision.admit(a.sessionId);
     if (recoveryWorkspace && isCloudWorkspace(recoveryWorkspace)) recoveryFixture.acknowledgeSend(recoveryWorkspace.id);
     previewCloudDrafts.delete(a.sessionId);
+    // As the core passes on a Cloud task that lost its machine while a command ran, before anything was saved ("lost machine saved": something was).
+    if (a.text.startsWith("lost machine") && recoveryWorkspace && isCloudWorkspace(recoveryWorkspace)) {
+      const { sessionId } = a;
+      emit(
+        { type: "userMessage", sessionId, text: a.text, ts: Date.now() },
+        { type: "sessionUpdate", sessionId, update: { sessionUpdate: "tool_call", toolCallId: `x${Date.now()}`, title: "pnpm build", kind: "execute", status: "in_progress", rawInput: { command: "pnpm build" } } },
+        { type: "changesMissing", sessionId, since: new Date().toISOString(), reason: null, saved: a.text.includes("saved") },
+        { type: "turnEnd", sessionId, stopReason: "interrupted", ts: Date.now() },
+      );
+      return;
+    }
     if (a.text.startsWith("ask")) {
       const codex = a.text.includes("codex");
       emit({ type: "userMessage", sessionId: a.sessionId, text: a.text, ts: Date.now() }, { type: "sessionState", sessionId: a.sessionId, state: "running", error: null });
@@ -568,7 +634,7 @@ const handlers: Record<string, (a: any) => any> = {
       if (event.type === "question") pending.set(event.requestId, event);
       if (event.type === "questionResolved") pending.delete(event.requestId);
     }
-    emit({ type: "sessionConfig", sessionId: a.sessionId, configOptions: mockSessionConfig(a.sessionId) }, { type: "cloudConnection", sessionId: a.sessionId, connected: true, error: null }, { type: "sessionCapabilities", sessionId: a.sessionId, capabilities: { steering: false, images: false, resume: true, load: true } }, { type: "sessionState", sessionId: a.sessionId, state: pending.size ? "running" : "idle", error: null }, ...pending.values());
+    emit({ type: "sessionConfig", sessionId: a.sessionId, configOptions: mockSessionConfig(a.sessionId) }, { type: "cloudConnection", sessionId: a.sessionId, connected: true, error: null }, ...publishPreview.task(session!.workspaceId), { type: "sessionCapabilities", sessionId: a.sessionId, capabilities: { steering: false, images: false, resume: true, load: true } }, { type: "sessionState", sessionId: a.sessionId, state: pending.size ? "running" : "idle", error: null }, ...pending.values());
   },
   recent_projects: () => [
     { path: "/Users/dev/projects/obsidian", name: "obsidian", lastUsed: Date.now() },

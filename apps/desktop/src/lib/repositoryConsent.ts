@@ -1,5 +1,7 @@
 import type { CloudRepositoryPermission } from "./api";
 import { isSafeCloudBrowserUrl } from "./cloud";
+import { errorCode } from "./cloudError";
+import { accountChangesLimit } from "./plans";
 
 /**
  * Longest browser ticket the service requests (30 minutes, enough to install the
@@ -9,7 +11,7 @@ export const MAX_TICKET_WINDOW_MS = 1_800_000 + 60_000;
 
 export type RepositoryPolicy = {
   nativeOwner: boolean;
-  /** The service can connect private repositories at all, whoever is signed in. */
+  /** Tasks can work in private repositories. That the service connects repositories doesn't say so. */
   privateAvailable: boolean;
   connections: boolean;
   publicRegistration: boolean;
@@ -37,6 +39,8 @@ export type ConsentState = {
   requestedGrantTtlSeconds: number | null;
   permissions: CloudRepositoryPermission[];
   repository: RepositorySelection | null;
+  /** Why it isn't connected, by the cloud's code. */
+  reason?: string;
   error: string | null;
 };
 export const noRepositoryPolicy: RepositoryPolicy = {
@@ -87,7 +91,8 @@ export function repositoryPolicy(value: unknown): RepositoryPolicy {
     origin !== null;
   return {
     nativeOwner: owner,
-    privateAvailable: connect.available === true,
+    privateAvailable:
+      connect.available === true && features.privateRepositories === true,
     connections,
     publicRegistration:
       write &&
@@ -224,6 +229,7 @@ export function parseConsentStart(
 export function parseConsentStatus(value: unknown): {
   status: "pending" | "active" | "revoked";
   repository: RepositorySelection | null;
+  reason?: string;
 } {
   const result = object(value);
   if (
@@ -235,7 +241,11 @@ export function parseConsentStatus(value: unknown): {
   const selection = object(result.selection),
     entry = object(selection.repository);
   if (!Object.keys(entry).length)
-    return { status: result.status, repository: null };
+    return {
+      status: result.status,
+      repository: null,
+      ...(typeof result.reason === "string" ? { reason: result.reason } : {}),
+    };
   if (
     result.status !== "active" ||
     typeof entry.id !== "string" ||
@@ -272,6 +282,20 @@ export function parseConsentStatus(value: unknown): {
       permissions: granted,
     },
   };
+}
+
+/** Why the service didn't begin, in words; null when that isn't sure. */
+export function connectRefusal(e: unknown): string | null {
+  switch (errorCode(e)) {
+    case "repository_identity_required":
+      return "Confirm your email address first.";
+    case "repository_broker_unavailable":
+      return "Connecting repositories is switched off right now. Try again later.";
+    case "repository_connect_rate_limited":
+      return "Too many tries. Wait an hour, then try again.";
+    default:
+      return accountChangesLimit(e);
+  }
 }
 
 type ConsentTransport = {
@@ -313,6 +337,7 @@ export function createRepositoryConsent(
         "This service does not authorize the requested repository connection.",
       );
     const current = ++generation;
+    const before = state;
     update({
       ...initial(),
       status: "pending",
@@ -335,15 +360,21 @@ export function createRepositoryConsent(
       update({ ...verified.metadata, busy: true, error: null });
       await transport.open(verified.browserUrl);
       if (current === generation) update({ ...state, busy: false });
-    } catch {
+    } catch (e) {
       if (current !== generation) return;
+      const limit = acknowledged ? null : connectRefusal(e);
+      if (limit) {
+        // Refused before anything began, so an earlier consent is still the one to check.
+        update({ ...before, busy: false, error: limit });
+        return;
+      }
       update({
         ...state,
         status: acknowledged ? "pending" : "unconfirmed",
         busy: false,
         error: acknowledged
-          ? "The browser could not be opened. Check status or explicitly start a new consent; the browser ticket was not saved."
-          : "Repository consent could not be confirmed. No request was replayed. Refresh status or explicitly start a new browser consent.",
+          ? "The browser could not be opened. Start again."
+          : "Suneiro Cloud didn't answer, so nothing was opened. Try again.",
       });
     }
   }
@@ -362,7 +393,7 @@ export function createRepositoryConsent(
           ...state,
           busy: false,
           error:
-            "Repository consent status could not be confirmed. No connection request was replayed.",
+            "Suneiro Cloud didn't say yet whether the repository is connected.",
         });
     }
   }
@@ -374,7 +405,7 @@ export function createRepositoryConsent(
         ...initial(),
         status: "unconfirmed",
         error:
-          "An earlier consent acknowledgement is unconfirmed. No request was replayed.",
+          "Suneiro Cloud didn't answer, so nothing was opened. Try again.",
       });
       return;
     }
@@ -406,6 +437,11 @@ export function createRepositoryConsent(
     restore,
     stop,
     getState: () => state,
+    /** Nobody can be done with this link any more. */
+    expire: () => {
+      stop();
+      update({ ...state, status: "revoked", busy: false, error: null });
+    },
     cancel: () => {
       stop();
       update({ ...state, status: "cancelled", busy: false, error: null });

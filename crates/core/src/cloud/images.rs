@@ -127,6 +127,41 @@ impl Cloud {
         }
         self.selected_images(paths).await
     }
+    /// The stored request of a message with its images' bytes, which only the app's folder has.
+    pub(super) async fn restore_images(&self, mut request: Value) -> Result<Value> {
+        let Some(stored) = request["attachments"].as_array().cloned() else {
+            return Ok(request);
+        };
+        let dir = self.attachment_dir.lock().clone().unwrap_or_default();
+        let paths: Vec<String> = stored
+            .iter()
+            .filter_map(|image| image["name"].as_str())
+            .map(|name| dir.join(name).to_string_lossy().into_owned())
+            .collect();
+        let images = self.selected_images(&paths).await?;
+        request["attachments"] = json!(images);
+        ensure!(
+            durable_prompt(&request)?["attachments"] == json!(stored),
+            "An image of this message has changed since it was sent; nothing was sent"
+        );
+        Ok(request)
+    }
+    /// Those images of a stored request that the app's folder still has as they were sent.
+    pub(super) async fn intact_images(&self, request: &Value) -> Vec<String> {
+        let dir = self.attachment_dir.lock().clone().unwrap_or_default();
+        let mut intact = Vec::new();
+        for image in request["attachments"].as_array().into_iter().flatten() {
+            let Some(name) = image["name"].as_str() else {
+                continue;
+            };
+            let path = dir.join(name).to_string_lossy().into_owned();
+            let now = self.selected_images(std::slice::from_ref(&path)).await;
+            if now.is_ok_and(|now| durable_image(&now[0]).is_ok_and(|now| now == *image)) {
+                intact.push(path);
+            }
+        }
+        intact
+    }
     pub(super) async fn upload_images(&self, link: &Link, images: &[Value]) -> Result<Vec<String>> {
         let task = link
             .task_id
@@ -266,7 +301,7 @@ fn durable_image(image: &Value) -> Result<Value> {
         json!({"name":image["name"],"mimeType":image["mimeType"],"size":bytes.len(),"sha256":sha256(&bytes)}),
     )
 }
-fn sha256(bytes: &[u8]) -> String {
+pub(super) fn sha256(bytes: &[u8]) -> String {
     Sha256::digest(bytes)
         .iter()
         .map(|b| format!("{b:02x}"))

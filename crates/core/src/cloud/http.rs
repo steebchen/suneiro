@@ -69,7 +69,12 @@ pub(super) const ADMISSION_REJECTIONS: &[&str] = &[
     "email_verification_required",
     "plan_required",
     "plan_limit_reached",
+    "repository_refs_rate_limited",
+    ACCOUNT_CHANGES_LIMITED,
 ];
+
+/// Too many repositories added or connections changed in a clock hour.
+const ACCOUNT_CHANGES_LIMITED: &str = "account_changes_rate_limited";
 
 /// `2027-01-16T00:00:00.000Z` -> `2027-01-16 00:00 UTC`. Anything that is not
 /// a plain UTC ISO-8601 timestamp is dropped rather than shown.
@@ -98,7 +103,7 @@ fn utc_label(value: &str) -> Option<String> {
 /// much was used and when it resets. Only validated numbers, a known limit
 /// name and a strict UTC timestamp from `error.details` are used; server text
 /// and the server's upgrade URL are never shown. The UI matches
-/// "(Phantom plan_limit_reached, " and offers the plans that raise the limit, if any.
+/// "(Suneiro Cloud plan_limit_reached, " (and the old form) and offers the plans that raise the limit, if any.
 pub(super) fn plan_limit_message(details: Option<&Value>) -> String {
     let field = |key: &str| details.and_then(|d| d.get(key));
     let number = |key: &str| {
@@ -156,11 +161,60 @@ fn concurrency_message(details: Option<&Value>) -> String {
         .filter(|n| (1..=1000).contains(n))
         .map(|n| format!(" ({n})"))
         .unwrap_or_default();
-    format!("You hold the most cloud tasks you can{most}, running and finished together. A finished task counts until its time is over, up to 30 minutes after you created it. Continue in one of them, or try again later")
+    format!("You hold the most cloud tasks you can{most}, running and finished together. A finished task counts until its time is over, up to about two and a half hours after you created it. Continue in one of them, or try again later")
+}
+
+/// 429 `account_changes_rate_limited`, in the server's words (Phantom `http.ts`). The wait
+/// is untrusted: only whole seconds up to a day are used. The UI finds this sentence in the
+/// error (`accountChangesLimit` in apps/desktop/src/lib/plans.ts), so change both together.
+fn account_changes_message(details: Option<&Value>) -> String {
+    let minutes = details
+        .and_then(|d| d.get("retryAfterSeconds"))
+        .and_then(Value::as_u64)
+        .filter(|seconds| *seconds <= 86_400)
+        .map(|seconds| seconds.div_ceil(60).max(1));
+    let when = match minutes {
+        Some(1) => "in 1 minute".to_owned(),
+        Some(n) => format!("in {n} minutes"),
+        None => "later".to_owned(),
+    };
+    format!("You've added repositories or changed connections too often. Try again {when}")
+}
+
+/// Whether an error is this refusal of the cloud. The suffix said "Phantom" until 0.12.1, and
+/// chats keep the errors they got, so both names count (`cloudMarker` in apps/desktop/src/lib/plans.ts).
+fn has_marker(text: &str, code: &str) -> bool {
+    ["Phantom", "Suneiro Cloud"]
+        .iter()
+        .any(|name| text.contains(&format!("({name} {code}, HTTP ")))
+}
+
+/// Whether the cloud answered with this code, for the codes without words of their own here. Both forms, as above.
+pub(super) fn refused_with(error: &anyhow::Error, code: &str) -> bool {
+    let text = error.to_string();
+    text.contains(&format!("Phantom {code} (HTTP "))
+        || text.contains(&format!("Suneiro Cloud refused this ({code}, HTTP "))
+}
+
+/// Whether the cloud answered with this status: "(HTTP 404)", or "(not_found, HTTP 404)" with a code.
+pub(super) fn has_status(error: &anyhow::Error, status: u16) -> bool {
+    error.to_string().contains(&format!("HTTP {status})"))
+}
+
+const UNREACHABLE: &str = "Cloud request failed; reconnect to retry reading server state";
+/// Whether a read got no answer at all.
+pub(super) fn unreachable(error: &anyhow::Error) -> bool {
+    error.to_string() == UNREACHABLE
+}
+
+/// The server refused an account change over its limit, so nothing happened there.
+pub(super) fn account_changes_limited(error: &anyhow::Error) -> bool {
+    has_marker(&error.to_string(), ACCOUNT_CHANGES_LIMITED)
 }
 
 fn admission_message(code: &str, details: Option<&Value>) -> Option<String> {
     let text = match code {
+        ACCOUNT_CHANGES_LIMITED => return Some(account_changes_message(details)),
         "daily_limit" => return Some(turn_limit_message(None)),
         "concurrency_limit" => return Some(concurrency_message(details)),
         // Also sent when the requests everybody shares are used up for the day, so no time is named.
@@ -169,13 +223,22 @@ fn admission_message(code: &str, details: Option<&Value>) -> Option<String> {
         // Only deployments still in invite mode send this; sign-up is open behind the plan gate.
         "cloud_invite_required" => "Suneiro Cloud access is not open for this account yet",
         "email_verification_required" => {
-            "Verify your email address (check your inbox for the Ploy link), then sign in again"
+            "Verify your email address (check your inbox for the link), then sign in again"
         }
-        // The UI matches "(Phantom plan_required, " to show the plan paywall.
+        // The UI matches "(Suneiro Cloud plan_required, " (and the old form) to show the plan paywall.
         "plan_required" => "Suneiro Cloud needs an active plan; choose one to run cloud tasks",
+        "repository_refs_rate_limited" => "Too many repository checks. Try again in a minute.",
         _ => return None,
     };
     Some(text.to_owned())
+}
+
+/// The cloud's code in an error of `response`: "(Suneiro Cloud <code>, HTTP <n>)", or "(<code>, HTTP <n>)".
+pub(super) fn code(error: &anyhow::Error) -> Option<String> {
+    let text = error.to_string();
+    let end = text.rfind(", HTTP ")?;
+    let start = text[..end].rfind(|c: char| !c.is_ascii_lowercase() && !c.is_ascii_digit() && c != '_')? + 1;
+    (start < end).then(|| text[start..end].to_owned())
 }
 
 /// A rejection the server made before accepting the command.
@@ -183,10 +246,10 @@ pub(super) fn definite_rejection(error: &anyhow::Error) -> bool {
     let text = error.to_string();
     ADMISSION_REJECTIONS
         .iter()
-        .any(|code| text.contains(&format!("(Phantom {code}, HTTP ")))
+        .any(|code| has_marker(&text, code))
         || (400..500)
             .filter(|n| !matches!(n, 408 | 425 | 429))
-            .any(|n| text.contains(&format!("(HTTP {n})")))
+            .any(|n| has_status(error, n))
 }
 
 pub async fn response(
@@ -228,7 +291,7 @@ pub async fn response(
     if let Some(body) = body {
         request = request.json(body);
     }
-    let response = request.send().await.map_err(|_| anyhow::anyhow!(if mutation { "Cloud request acknowledgement uncertain; reconnect to reconcile server state. The command was not retried." } else { "Cloud request failed; reconnect to retry reading server state" }))?;
+    let response = request.send().await.map_err(|_| anyhow::anyhow!(if mutation { "Cloud request acknowledgement uncertain; reconnect to reconcile server state. The command was not retried." } else { UNREACHABLE }))?;
     let status = response.status();
     if !status.is_success() {
         // Do not surface untrusted server text, tokens or echoed request bodies.
@@ -247,12 +310,14 @@ pub async fn response(
                         | "invalid_request"
                         | "invalid_idempotency_key"
                         | "idempotency_conflict"
+                        | "operation_uncertain"
                         | "quota_exceeded"
                         | "rate_limited"
                         | "agent_unavailable"
                         | "provider_unavailable"
                         | "capability_unavailable"
                         | "unsupported_agent"
+                        | "unsupported_model"
                         | "resume_unavailable"
                         | "revision_unavailable"
                         | "repository_forbidden"
@@ -264,32 +329,38 @@ pub async fn response(
                         | "internal_error"
                         | "service_unavailable"
                         | "plan_admission_unavailable"
+                        | "workspace_unavailable"
+                        | "repository_publish_forbidden"
+                        | "repository_identity_required"
+                        | "repository_broker_unavailable"
+                        | "repository_connect_rate_limited"
                         | "execution_allocation_ending"
                         | "execution_allocation_expired"
+                        | "artifact_expired"
                 ) || ADMISSION_REJECTIONS.contains(code)
             })
             .unwrap_or("http_error");
         if code == "plan_limit_reached" {
             bail!(
-                "{} (Phantom {code}, HTTP {}); the command was not accepted.",
+                "{} (Suneiro Cloud {code}, HTTP {}); the command was not accepted.",
                 plan_limit_message(data.pointer("/error/details")),
                 status.as_u16()
             );
         }
         if let Some(message) = admission_message(code, data.pointer("/error/details")) {
             bail!(
-                "{message} (Phantom {code}, HTTP {}); the command was not accepted.",
+                "{message} (Suneiro Cloud {code}, HTTP {}); the command was not accepted.",
                 status.as_u16()
             );
         }
         if let Some(message) = super::cache::allocation_message(Some(code)) {
             bail!(
-                "Phantom {code} (HTTP {}); {message} Command was not retried.",
+                "Suneiro Cloud refused this ({code}, HTTP {}); {message} It was not retried.",
                 status.as_u16()
             );
         }
         bail!(
-            "Phantom {code} (HTTP {}); command was not retried",
+            "Suneiro Cloud refused this ({code}, HTTP {}); it was not retried.",
             status.as_u16()
         );
     }

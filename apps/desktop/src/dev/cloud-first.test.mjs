@@ -38,8 +38,10 @@ setTransport({
     switch (command) {
       case "cloud_account":
         return { ...cloud.account };
+      case "cloud_config":
+        return { endpoint: cloud.account.endpoint };
       case "cloud_capabilities": {
-        if (!cloud.account.connected) throw new Error("Connect to Phantom first.");
+        if (!cloud.account.connected) throw new Error("Connect to Suneiro Cloud first.");
         // The answer (or refusal) for the account signed in when the read was sent.
         const refuse = cloud.capabilitiesRefuse;
         const answer = { schemaVersion: 1, agents: [], features: {}, repositoryAccess: {}, ...cloud.onboarding, ...(cloud.plan ? { plan: cloud.plan } : {}) };
@@ -70,9 +72,10 @@ const { actions, useStore } = await load("/src/lib/store.ts");
 const { usePlanStore } = await load("/src/lib/plans.ts");
 const { useRepoAccess, rememberLocation, canStart, cloudReadiness, LOCATION_LABEL, LOCATION_HINT } = await load("/src/lib/taskLocation.ts");
 const { checkRepoAccess } = await load("/src/lib/cloudReadiness.ts");
-const { NewTaskDialog } = await load("/src/components/CloudSettings.tsx");
+const { NewTaskDialog, CloudSettings } = await load("/src/components/CloudSettings.tsx");
 const { NewWorkspaceDialog } = await load("/src/components/NewWorkspaceDialog.tsx");
 const { Welcome, cloudPoints } = await load("/src/components/Welcome.tsx");
+const { CloudMovedNote } = await load("/src/components/Sidebar.tsx");
 const { LocationTag } = await load("/src/components/LocationTag.tsx");
 const { PlanStatus, CloudAccessPendingNotice, CloudPlan, refreshPlan } = await load("/src/components/Paywall.tsx");
 // As after `init` (events are buffered until the store is ready).
@@ -115,6 +118,25 @@ function read(html) {
 const newTask = () => read(renderToStaticMarkup(createElement(NewTaskDialog, { repoId: REPO.id, onClose: () => {} })));
 const newFrom = () => read(renderToStaticMarkup(createElement(NewWorkspaceDialog, { repoId: REPO.id, onClose: () => {} })));
 const welcome = (props = {}) => renderToStaticMarkup(createElement(Welcome, props));
+
+/** As in the core (`cloud/endpoint.rs`). */
+const MOVED = "Suneiro Cloud has moved, and accounts from the earlier version don't work here. Sign in with your app.suneiro.com account, or create one. Earlier Cloud chats are no longer listed; agents and chats on your Mac are unchanged.";
+
+test("someone moved off the previous deployment reads why once, and signing in clears it", async () => {
+  await reset();
+  const note = () => renderToStaticMarkup(createElement(CloudMovedNote));
+  assert.equal(note(), "", "nobody else sees it");
+  cloud.account = { ...cloud.account, notice: MOVED };
+  await actions.refreshCloudAccount();
+  assert.match(note(), /role="note".*Sign in with your app\.suneiro\.com account, or create one\..*Got it/);
+  assert.match(renderToStaticMarkup(createElement(CloudSettings)), /data-testid="cloud-notice"/);
+  memory.set("suneiro.cloudMovedDismissed", "1");
+  assert.equal(note(), "", "dismissed for good");
+  memory.clear();
+  cloud.account = { ...cloud.account, notice: null };
+  await signIn();
+  assert.equal(note(), "");
+});
 
 test("signed in with an active plan and a reachable repository: Cloud is the default and can start", async () => {
   await reset();
@@ -351,7 +373,8 @@ test("Suneiro Cloud is full: said in plain words, the message and image stay, an
     cloud.refuse = "Suneiro Cloud is full right now; try again later (Phantom project_budget_exhausted, HTTP 429); the command was not accepted.";
     await actions.send("full-1", "Fix the login", ["/data/shot.png"]);
     const { toast, drafts, attachments } = useStore.getState();
-    assert.deepEqual(toast, { text: "Suneiro Cloud is full right now. Try again later.", kind: "error" });
+    assert.match(toast.text, /^Suneiro Cloud is full right now\. Try again in a few minutes\. If it stays full for several hours, try again after \d[^.]+\.$/);
+    assert.equal(toast.kind, "error");
     assert.equal(drafts["full-1"], "Fix the login");
     assert.deepEqual(attachments["full-1"], ["/data/shot.png"]);
     const plans = usePlanStore.getState();
@@ -418,6 +441,58 @@ async function withNewTaskInCloud(check) {
     await win.happyDOM.close();
   }
 }
+
+test("someone moved off the previous deployment can create an account in Settings, or say they have one", async () => {
+  await reset();
+  cloud.account = { ...cloud.account, notice: MOVED };
+  await actions.refreshCloudAccount();
+  const win = new Window();
+  const container = win.document.createElement("div");
+  win.document.body.appendChild(container);
+  const root = createRoot(container);
+  try {
+    await React.act(async () => root.render(createElement(CloudSettings)));
+    await React.act(async () => settle());
+    assert.equal(container.querySelector('[data-testid="cloud-notice"]').textContent, MOVED);
+    const form = () => container.querySelector("form");
+    assert.equal(form().getAttribute("aria-label"), "Create a Suneiro account");
+    const buttons = () => [...form().querySelectorAll("button")];
+    assert.deepEqual(buttons().map((b) => b.textContent.trim()), ["Create account", "I already have an account"]);
+    await React.act(async () => {
+      buttons()[1].click();
+      await settle();
+    });
+    assert.equal(form().getAttribute("aria-label"), "Sign in to Suneiro Cloud");
+  } finally {
+    await React.act(async () => root.unmount());
+    await win.happyDOM.close();
+    cloud.account = { ...cloud.account, notice: null };
+    await actions.refreshCloudAccount();
+  }
+});
+
+test("Refresh tasks in Settings reads the catalogs again at once", async () => {
+  await reset();
+  await signIn();
+  const win = new Window();
+  const container = win.document.createElement("div");
+  win.document.body.appendChild(container);
+  const root = createRoot(container);
+  try {
+    await React.act(async () => root.render(createElement(CloudSettings)));
+    await React.act(async () => settle());
+    cloud.calls = [];
+    await React.act(async () => {
+      [...container.querySelectorAll("button")].find((b) => b.textContent.trim() === "Refresh tasks").click();
+      await settle();
+    });
+    assert.deepEqual(cloud.calls.filter((c) => c === "cloud_capabilities" || c === "cloud_refresh"), ["cloud_capabilities", "cloud_refresh"]);
+  } finally {
+    await React.act(async () => root.unmount());
+    await win.happyDOM.close();
+  }
+});
+
 const OWNER = { nativeOwner: true, capabilities: ["repositories:write"] };
 
 test("an unreachable repository without private connections: the public form is open and prefilled, never confirmed or sent", async () => {
@@ -447,18 +522,17 @@ test("an unreachable repository without private connections: the public form is 
   });
 });
 
-test("an unreachable repository with connections available: says to give access on GitHub, install the App if needed, and refresh", async () => {
+test("an unreachable repository with connections available: one button to connect it on GitHub, and what that is for", async () => {
   await reset({ repo: "denied" });
   cloud.onboarding = { auth: OWNER, features: { repositoryConnections: true, publicRepositories: true }, repositoryAccess: { publicRegistration: true, connect: { available: true, origin: "https://broker.test" } } };
   cloud.access = { available: true, status: "authorizationRequired", reason: "Suneiro Cloud needs access to this repository on GitHub.", repositoryUrl: "https://github.com/octo/hello" };
   await signIn();
   await withNewTaskInCloud((access) => {
     assert.match(access.textContent, /Suneiro Cloud needs access to this repository on GitHub\./);
-    assert.match(access.textContent, /open your browser and choose the repository on GitHub, installing the GitHub App if needed\. Then come back and press Refresh repository access\./);
+    assert.match(access.textContent, /Connect a public GitHub repository, so that tasks can work in it\. You choose the repository on GitHub\. Private repositories aren't available yet\./);
     const buttons = [...access.querySelectorAll("button")].map((b) => b.textContent.trim());
-    assert.ok(buttons.includes("Open browser to give access on GitHub"), buttons.join(", "));
+    assert.ok(buttons.includes("Connect on GitHub"), buttons.join(", "));
     assert.ok(buttons.includes("Refresh repository access"));
-    assert.match(access.textContent, /browser link lasts at most 30 minutes/);
     assert.doesNotMatch(access.textContent, /register it below|Private repositories can't/);
   });
   assert.ok(!cloud.calls.includes("cloud_begin_repository_connection"));

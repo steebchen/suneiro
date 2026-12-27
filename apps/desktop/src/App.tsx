@@ -9,6 +9,7 @@ import { api } from "./lib/api";
 import { BrandMark } from "./components/BrandMark";
 import { Sidebar } from "./components/Sidebar";
 import { WorkspaceView } from "./components/WorkspaceView";
+import { ArchiveMessage, FirstArchiveDialog, RemoveRepositoryDialog } from "./components/ArchiveMessages";
 import { Toast } from "./components/Toast";
 import { UpdateToast } from "./components/UpdateToast";
 import type { UpdateStatus } from "./lib/api";
@@ -16,6 +17,7 @@ import { Settings } from "./components/Settings";
 import { Welcome } from "./components/Welcome";
 import { Home } from "./components/Home";
 import { RootView } from "./components/RootChat";
+import { RootMemoryPage } from "./components/RootMemory";
 import { Insights } from "./components/Insights";
 import { NewWorkspaceDialog } from "./components/NewWorkspaceDialog";
 import { ConductorHint, ConductorImportDialog } from "./components/ConductorImport";
@@ -23,18 +25,26 @@ import { Shortcuts } from "./components/Shortcuts";
 import { NewTaskDialog } from "./components/CloudSettings";
 import { isCloudWorkspace } from "./lib/cloud";
 import { IS_WEB, platform } from "./lib/platform";
+import { WaitingLine } from "./components/TaskLine";
+import { startWaiting } from "./lib/web/waiting";
 import { DesktopNudge } from "./components/DesktopNudge";
+import { SignInNotice } from "./components/SignInNotice";
 import { WebSignIn } from "./components/WebSignIn";
+import { TaskAddress } from "./components/TaskAddress";
+import { WebSignOut } from "./components/WebSignOut";
 import { Connecting } from "./components/Connecting";
 import { WebStartProblem } from "./components/WebStartProblem";
 import { PrivateTaskDialog } from "./components/PrivateTaskDialog";
 import { AccountPage } from "./components/WebAccountPage";
 import { BillingPage, PlanGate } from "./components/WebBilling";
 import { DeleteChatDialog } from "./components/DeleteChat";
+import { openingAtStart } from "./lib/web/address";
 import { resumeBilling } from "./lib/web/billing";
 import { startChatSync } from "./lib/web/chatSync";
 import { useDeleteChat } from "./lib/web/deleteChat";
+import { useSignOut } from "./lib/web/signOut";
 import { resumeConsentReturn } from "./lib/web/consentReturn";
+import { guardDrops } from "./lib/web/drops";
 
 export async function pickRepo() {
       if (IS_WEB) return;
@@ -106,7 +116,7 @@ function cycleChat(dir: number) {
 
 /** Reads everything; on the web then goes on where the user was. After a failed try that waits for the next one. */
 async function start() {
-  if ((await actions.init()) && IS_WEB) await resumeConsentReturn().then(resumeBilling);
+  if ((await actions.init(IS_WEB ? openingAtStart : undefined)) && IS_WEB) await resumeConsentReturn().then(resumeBilling);
 }
 
 /** Web, Try again: first the session, if Suneiro Cloud hasn't said yet whether there is one. */
@@ -127,7 +137,10 @@ export function App() {
   const conductorImport = useStore((s) => s.conductorImport);
   const newTaskRepo = useStore((s) => s.newTaskRepo);
   const cloudConnected = useStore((s) => s.cloudAccount?.connected ?? false);
+  const signOut = useSignOut((s) => s.state);
   const deleting = useDeleteChat((s) => s.target);
+  const asksArchive = useStore((s) => s.archiveAsk !== null);
+  const asksRemoval = useStore((s) => s.removeAsk !== null);
   // Web on a narrow screen: the sidebar is a drawer behind the menu button.
   const [drawer, setDrawer] = useState(false);
   useEffect(() => setDrawer(false), [page, selected]);
@@ -139,7 +152,11 @@ export function App() {
     const unlisten = platform.onMenu((id) => runCommand(id, setPalette, setShortcuts));
     const unlistenUpdate = platform.onUpdate((update: UpdateStatus) => useStore.setState({ update }));
     const stopSync = IS_WEB ? startChatSync() : undefined;
+    const stopWaiting = IS_WEB ? startWaiting() : undefined;
+    const stopDrops = IS_WEB ? guardDrops(window) : undefined;
     return () => {
+      stopDrops?.();
+      stopWaiting?.();
       stopSync?.();
       unlisten();
       unlistenUpdate();
@@ -193,11 +210,14 @@ export function App() {
   }, []);
 
   if (!ready) return IS_WEB ? <Connecting /> : <div className="h-full" data-tauri-drag-region />;
+  if (IS_WEB && signOut) return <WebSignOut failed={signOut === "failed"} />;
   if (startProblem) return <WebStartProblem text={startProblem} onRetry={retryStart} />;
   if (IS_WEB && !cloudConnected) return <WebSignIn />;
 
   return (
     <div className="flex h-full flex-col">
+    {IS_WEB && <WaitingLine />}
+    {IS_WEB && <SignInNotice />}
     {IS_WEB && <DesktopNudge />}
     {IS_WEB && (
       <div className="flex h-12 shrink-0 items-center gap-2 border-b border-border bg-panel px-2 md:hidden">
@@ -216,10 +236,14 @@ export function App() {
           <Settings />
         ) : page === "home" ? (
           <Home />
+        ) : IS_WEB && page === "task" ? (
+          <TaskAddress />
         ) : IS_WEB && page === "billing" ? (
           <BillingPage />
         ) : IS_WEB && page === "account" ? (
           <AccountPage />
+        ) : IS_WEB && page === "rootMemory" ? (
+          <RootMemoryPage />
         ) : page === "root" ? (
           <RootView />
         ) : page === "insights" ? (
@@ -253,10 +277,13 @@ export function App() {
       <div className={clsx("fixed right-4 bottom-4 z-50 flex flex-col items-end gap-2", IS_WEB && "max-md:top-28 max-md:bottom-auto max-md:left-4")}>
         <UpdateToast />
         <Toast />
+        <ArchiveMessage />
       </div>
       {palette && <CommandPalette onClose={() => setPalette(false)} onShortcuts={() => setShortcuts(true)} />}
       {shortcuts && <Shortcuts onClose={() => setShortcuts(false)} />}
       {newTaskRepo && (IS_WEB ? page !== "billing" && page !== "account" && <PrivateTaskDialog repoId={newTaskRepo} onClose={actions.closeNewTask} /> : <NewTaskDialog repoId={newTaskRepo} onClose={() => useStore.setState({ newTaskRepo: null })} />)}
+      {asksArchive && <FirstArchiveDialog />}
+      {asksRemoval && <RemoveRepositoryDialog />}
       {IS_WEB && deleting && <DeleteChatDialog key={deleting.workspaceId} target={deleting} />}
       {newFromRepo && <NewWorkspaceDialog repoId={newFromRepo} onClose={() => actions.openNewFrom(null)} />}
       {conductorImport && <ConductorImportDialog onClose={() => actions.openConductorImport(false)} />}

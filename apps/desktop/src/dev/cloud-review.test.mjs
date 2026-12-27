@@ -110,7 +110,7 @@ test("push/PR requests never choose a destination branch and PRs send typed titl
     reviewedCloudRequest(
       review,
       "pr",
-      { message: " Add feature ", base: "main" },
+      { message: " Add feature ", base: "main", body: "Why" },
       true,
     ),
     {
@@ -120,6 +120,7 @@ test("push/PR requests never choose a destination branch and PRs send typed titl
       confirm: true,
       title: "Add feature",
       base: "main",
+      body: "Why",
     },
   );
   for (const input of [
@@ -128,7 +129,10 @@ test("push/PR requests never choose a destination branch and PRs send typed titl
     { message: "x".repeat(201), base: "main" },
     { message: "Title", base: "--force" },
     { message: "Title", base: "a/../main" },
+    // A task's own branch, by its old and by its new name.
     { message: "Title", base: "phantom/task-self" },
+    { message: "Title", base: "suneiro/task-self" },
+    { message: "Title", base: "main", body: "x".repeat(65_537) },
   ])
     assert.throws(() => reviewedCloudRequest(review, "pr", input, true));
 });

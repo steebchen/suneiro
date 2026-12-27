@@ -1,3 +1,5 @@
+import { type ArchiveDays, archivedKept } from "./archive";
+
 /**
  * How long Suneiro Cloud keeps chats, as the service itself says (`limits.retentionDays`
  * of `GET /v1/capabilities`): a number of days counted from the task's creation, `null`
@@ -28,13 +30,18 @@ export function isDeletedTask(task: { status?: unknown; retentionUntil?: unknown
 }
 
 /** What happens to chats, or nothing at all when the service doesn't say. */
-export function chatsKept(retention: Retention): string {
+export const chatsKept = (retention: Retention, archive?: ArchiveDays): string => [kept(retention), archivedKept(archive)].filter(Boolean).join(" ");
+
+function kept(retention: Retention): string {
   if (retention === undefined) return "";
   return retention === null ? "Chats are kept until you delete them." : `Chats are deleted ${retention} ${retention === 1 ? "day" : "days"} after their task was created.`;
 }
 
 /** `text`, followed by what happens to chats if that is known. */
-export const withChatsKept = (text: string, retention: Retention) => [text, chatsKept(retention)].filter(Boolean).join(" ");
+export const withChatsKept = (text: string, retention: Retention, archive?: ArchiveDays) => [text, chatsKept(retention, archive)].filter(Boolean).join(" ");
+
+/** The same for one chat whose task has ended. "Until you delete it" would be too much: an archived one may be deleted later. */
+export const withChatKept = (text: string, retention: Retention) => (retention === null ? `${text} This chat is kept.` : withChatsKept(text, retention));
 
 export const STORAGE_ENDED = "This task reached the end of its storage period. Its chat history was deleted.";
 
@@ -42,5 +49,5 @@ export const STORAGE_ENDED = "This task reached the end of its storage period. I
 export function expiredMessage(retention: Retention, deleted: boolean): string {
   if (typeof retention === "number") return STORAGE_ENDED;
   if (deleted) return "This task expired. Its chat history was deleted.";
-  return retention === null ? "This task expired. Its chat is kept until you delete it." : "This task expired.";
+  return retention === null ? "This task expired. Its chat is kept." : "This task expired.";
 }

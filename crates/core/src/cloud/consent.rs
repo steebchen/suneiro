@@ -38,13 +38,31 @@ impl Cloud {
         trusted_origin(origin)?;
         let operation = uuid::Uuid::new_v4().to_string();
         let key = consent_key(&fingerprint);
+        let before = self.store.setting(&key)?;
         self.store.set_setting(&key,&json!({"operationId":operation,"status":"unconfirmed","permissions":permissions,"requestedGrantTtlSeconds":ttl_seconds,"createdAt":crate::store::now()}).to_string())?;
         let mut body = json!({"permissions":permissions});
         if let Some(ttl) = ttl_seconds {
             body["ttlSeconds"] = json!(ttl);
         }
         // Do not use mutate(): its response ledger would capture the browser ticket.
-        let response=http::request(&self.client,&self.auth,Method::POST,"/v1/repositories/connect",Some(&body),Some(&operation),Some(&fingerprint)).await.context("Repository consent acknowledgement is unconfirmed. No consent request was replayed; refresh status or explicitly start a new browser consent.")?;
+        let response=http::request(&self.client,&self.auth,Method::POST,"/v1/repositories/connect",Some(&body),Some(&operation),Some(&fingerprint)).await;
+        if let Err(error) = &response {
+            let refused = matches!(
+                http::code(error).as_deref(),
+                Some(
+                    "repository_identity_required"
+                        | "repository_broker_unavailable"
+                        | "repository_connect_rate_limited"
+                )
+            );
+            if refused || http::account_changes_limited(error) {
+                // Refused before anything began: the consent from before is still the one to check.
+                self.store
+                    .set_setting(&key, before.as_deref().unwrap_or("null"))?;
+                return response;
+            }
+        }
+        let response=response.context("Repository consent acknowledgement is unconfirmed. No consent request was replayed; refresh status or explicitly start a new browser consent.")?;
         let consent_id = response["consentId"]
             .as_str()
             .context("Repository consent omitted its ID")?;
@@ -92,6 +110,9 @@ impl Cloud {
             .filter(|s| matches!(*s, "pending" | "active" | "revoked"))
             .context("Invalid repository consent status")?;
         let mut output = json!({"status":status});
+        if let Some(reason) = response["reason"].as_str() {
+            output["reason"] = json!(reason);
+        }
         if let Some(selection) = response.get("selection").filter(|s| !s.is_null()) {
             ensure!(
                 status == "active",

@@ -28,6 +28,17 @@ fn err(e: anyhow::Error) -> String {
     format!("{e:#}")
 }
 
+/// A message that wasn't sent: text, or for a cloud task whether it was refused or is unclear (`cloud::Unsent`).
+fn unsent(e: anyhow::Error) -> Value {
+    if e.is::<suneiro_core::TakenBack>() {
+        return serde_json::json!({ "outcome": "stopped", "message": e.to_string() });
+    }
+    match e.downcast_ref::<suneiro_core::cloud::Unsent>() {
+        Some(unsent) => serde_json::to_value(unsent).unwrap_or_else(|_| Value::String(unsent.to_string())),
+        None => Value::String(err(e)),
+    }
+}
+
 /// Events are buffered and flushed to the UI as one batch per frame, so a
 /// dozen streaming agents cost one IPC message every ~16ms instead of thousands.
 #[derive(Default)]
@@ -175,8 +186,18 @@ async fn restore_workspace(app: State<'_, App>, workspace_id: String) -> Res<Wor
 }
 
 #[tauri::command]
-async fn archive_workspace(app: State<'_, App>, workspace_id: String) -> Res<()> {
+async fn archive_workspace(app: State<'_, App>, workspace_id: String) -> Res<suneiro_core::Archived> {
     app.core.archive_workspace(&workspace_id).await.map_err(err)
+}
+
+#[tauri::command]
+fn kept_in_archive(app: State<'_, App>) -> Res<Vec<suneiro_core::archive::Kept>> {
+    app.core.kept_in_archive().map_err(err)
+}
+
+#[tauri::command]
+fn archived_folders(app: State<'_, App>, repo_id: String) -> Res<Vec<String>> {
+    app.core.archived_folders(&repo_id).map_err(err)
 }
 
 #[tauri::command]
@@ -269,13 +290,13 @@ fn session_events(app: State<'_, App>, session_id: String) -> Res<Vec<Value>> {
 }
 
 #[tauri::command]
-async fn send_prompt(app: State<'_, App>, session_id: String, text: String, images: Option<Vec<String>>) -> Res<()> {
-    app.core.send_prompt(&session_id, text, images.unwrap_or_default()).await.map_err(err)
+async fn send_prompt(app: State<'_, App>, session_id: String, text: String, images: Option<Vec<String>>, operation: Option<String>) -> Result<(), Value> {
+    app.core.send_prompt(&session_id, text, images.unwrap_or_default(), operation).await.map_err(unsent)
 }
 
 #[tauri::command]
-async fn steer(app: State<'_, App>, session_id: String, text: String, images: Option<Vec<String>>) -> Res<String> {
-    app.core.steer(&session_id, text, images.unwrap_or_default()).await.map_err(err)
+async fn steer(app: State<'_, App>, session_id: String, text: String, images: Option<Vec<String>>) -> Result<String, Value> {
+    app.core.steer(&session_id, text, images.unwrap_or_default()).await.map_err(unsent)
 }
 
 #[tauri::command]
@@ -621,6 +642,7 @@ pub fn run() {
             let poller = core.clone();
             tauri::async_runtime::spawn(async move {
                 poller.start_pr_poller();
+                poller.start_archive();
                 poller.start_root();
             });
             app.manage(App { core, bus });
@@ -632,12 +654,17 @@ pub fn run() {
             cloud::cloud_recovery_preview,
             cloud::cloud_request_recovery,
             cloud::cloud_recovery_status,
+            cloud::cloud_give_up,
             cloud::cloud_repository_access,
             cloud::cloud_connect_repository,
             cloud::create_related_cloud_workspace,
             cloud::cloud_workspace_state,
             cloud::cloud_workspace_operation,
+            cloud::cloud_publish_step,
+            cloud::cloud_publish_check,
+            cloud::cloud_publish_command,
             cloud::cloud_checkpoints,
+            cloud::cloud_saved_changes,
             cloud::cloud_command,
             cloud::cloud_refresh,
             cloud::cloud_connections,
@@ -696,6 +723,8 @@ pub fn run() {
             list_branches,
             open_prs,
             archive_workspace,
+            kept_in_archive,
+            archived_folders,
             list_all_workspaces,
             rename_workspace,
             set_workspace_unread,
@@ -773,4 +802,28 @@ pub fn run() {
             error_reports::shutdown();
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::unsent;
+    use serde_json::json;
+    use suneiro_core::cloud::Unsent;
+
+    #[test]
+    fn a_cloud_message_that_was_not_sent_says_whether_it_was_refused() {
+        let refused = Unsent::Refused { message: "No plan".into() };
+        assert_eq!(unsent(refused.into()), json!({"outcome": "refused", "message": "No plan"}));
+        let unclear = Unsent::Unclear { message: "Lost".into(), operation: "key".into(), missing: true, image_lost: false };
+        assert_eq!(
+            unsent(unclear.into()),
+            json!({"outcome": "unclear", "message": "Lost", "operation": "key", "missing": true})
+        );
+        let lost = Unsent::Unclear { message: "Changed".into(), operation: "key".into(), missing: true, image_lost: true };
+        assert_eq!(unsent(lost.into())["imageLost"], true);
+        // `api.ts` knows by this that the user's Stop took a message back.
+        assert_eq!(unsent(suneiro_core::TakenBack.into()), json!({"outcome": "stopped", "message": "Not sent: the task was stopped."}));
+        // A local chat's error stays the text it was.
+        assert_eq!(unsent(anyhow::anyhow!("inner").context("outer")), json!("outer: inner"));
+    }
 }

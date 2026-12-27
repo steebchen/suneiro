@@ -26,6 +26,7 @@ fn fixture() -> (tempfile::TempDir, Arc<Core>, Workspace) {
         created_at: 0,
         title: String::new(),
         archived_at: None,
+        delete_at: None,
         unread: false,
     };
     core.store.add_workspace(&ws).unwrap();
@@ -84,7 +85,7 @@ async fn restricted_legacy_cloud_sessions_cannot_elevate_or_start() {
     let (_dir, core, ws) = fixture();
     let session = core.create_session(&ws.id, "claude", None, None).unwrap();
     core.store.set_setting(&format!("review_session:{}", session.id), "{}").unwrap();
-    let error = core.send_prompt(&session.id, "no elevation".into(), vec![]).await.unwrap_err();
+    let error = core.send_prompt(&session.id, "no elevation".into(), vec![], None).await.unwrap_err();
     assert!(error.to_string().contains("restricted sessions"));
     assert!(core.set_plan_mode(&session.id, false).await.unwrap_err().to_string().contains("restricted sessions"));
     assert!(core.set_config(&session.id, "mode", json!("bypassPermissions")).await.unwrap_err().to_string().contains("restricted sessions"));
@@ -147,4 +148,14 @@ fn cloud_envelopes_preserve_remote_sequence_without_local_transcript_duplication
     assert_eq!(value["sessionId"], "session");
     assert_eq!(value["seq"], 42);
     assert_eq!(value["event"]["update"]["content"]["text"], "hello");
+}
+
+#[tokio::test]
+async fn saved_changes_are_only_read_for_a_cloud_workspace() {
+    let (_dir, core, ws) = fixture();
+    let local = Workspace { id: "local-workspace".into(), path: "/nonexistent/local".into(), ..ws };
+    core.store.add_workspace(&local).unwrap();
+    let error = core.cloud_saved_changes(&local.id).await.unwrap_err();
+    assert!(error.to_string().contains("not a cloud task"));
+    core.shutdown();
 }

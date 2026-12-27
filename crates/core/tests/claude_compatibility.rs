@@ -33,7 +33,7 @@ impl Fixture {
         core.store.add_workspace(&Workspace {
             id: "w".into(), repo_id: "r".into(), name: "fixture".into(), branch: "fixture".into(),
             base_branch: "main".into(), path: dir.path().display().to_string(), status: "ready".into(),
-            created_at: 0, title: "Fixture".into(), archived_at: None, unread: false,
+            created_at: 0, title: "Fixture".into(), archived_at: None, delete_at: None, unread: false,
         }).unwrap();
         // Avoid background AI titles without changing process-wide environment.
         let sid = "fixture-session".to_string();

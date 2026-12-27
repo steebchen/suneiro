@@ -139,7 +139,7 @@ test("a workspace command whose reply is lost is not resent", async () => {
 
 test("a tampered PR link is refused", async () => {
   let url = null;
-  const env = await signedIn(undefined, fakeResolver, (fetch) => async (input, init = {}) => {
+  const env = await signedIn({ publish: true }, fakeResolver, (fetch) => async (input, init = {}) => {
     const response = await fetch(input, init);
     if (url && new URL(String(input)).pathname.includes("/commands/")) {
       const body = await response.json();
@@ -152,6 +152,7 @@ test("a tampered PR link is refused", async () => {
     env.phantom.repositories[0] = { ...FAKE_REPO, permissions: ["read", "publish"] };
     const { ws } = await startedTask(env);
     const review = parseCloudReview(await env.t.invoke("cloud_workspace_state", { workspaceId: ws.id }));
+    await env.t.invoke("cloud_workspace_operation", { workspaceId: ws.id, request: reviewedCloudRequest(review, "push", {}, true) });
     const pr = () => env.t.invoke("cloud_workspace_operation", { workspaceId: ws.id, request: reviewedCloudRequest(review, "pr", { message: "Greet", base: "main" }, true) });
     for (const tampered of [
       "https://github.com/evil/hello/pull/7",
@@ -165,9 +166,11 @@ test("a tampered PR link is refused", async () => {
       "javascript:alert(1)",
     ]) {
       url = tampered;
+      env.phantom.publishing.pulls.length = 0;
       await assert.rejects(pr(), /not bound to this repository/, tampered);
     }
     url = null;
+    env.phantom.publishing.pulls.length = 0;
     assert.equal((await pr()).url, "https://github.com/octo/hello/pull/7");
   } finally {
     env.t.close();
@@ -219,7 +222,7 @@ test("a tampered repository consent link is refused and never kept", async () =>
 });
 
 test("push and PR publish only the task's own branch and accept only this repository's PR URL", async () => {
-  const env = await signedIn();
+  const env = await signedIn({ publish: true });
   try {
     const { ws, taskId } = await startedTask(env);
     const review = parseCloudReview(await env.t.invoke("cloud_workspace_state", { workspaceId: ws.id }));
@@ -230,11 +233,11 @@ test("push and PR publish only the task's own branch and accept only this reposi
     await env.t.invoke("cloud_refresh");
     await assert.rejects(env.t.invoke("cloud_workspace_operation", { workspaceId: ws.id, request: { ...reviewedCloudRequest(review, "push", {}, true), branch: "main" } }), /own branch/);
     const pushed = await env.t.invoke("cloud_workspace_operation", { workspaceId: ws.id, request: reviewedCloudRequest(review, "push", {}, true) });
-    assert.equal(pushed.branch, `phantom/task-${taskId}`);
+    assert.equal(pushed.branch, `suneiro/task-${taskId}`);
     const pr = await env.t.invoke("cloud_workspace_operation", { workspaceId: ws.id, request: reviewedCloudRequest(review, "pr", { message: "Greet politely", base: "main" }, true) });
     assert.equal(pr.url, "https://github.com/octo/hello/pull/7");
     const sent = env.phantom.requests.filter((r) => r.path.endsWith("/workspace") && ["push", "pr"].includes(r.body.operation));
-    assert.deepEqual(sent.map((r) => r.body.branch), [`phantom/task-${taskId}`, `phantom/task-${taskId}`]);
+    assert.deepEqual(sent.map((r) => "branch" in r.body), [false, false], "nobody chose one, so the cloud names it");
     assert.ok(sent.every((r) => !JSON.stringify(r).match(/token|ghs_|github_pat/i)), "no credential travels from the browser");
   } finally {
     env.t.close();
@@ -258,7 +261,7 @@ test("private repositories: browser consent through the cloud broker, explicit s
     const active = await env.t.invoke("cloud_repository_connection", { consentId: started.consentId });
     assert.equal(active.selection.repository.id, PRIVATE_REPO.id);
     const repos = await env.t.invoke("list_repos");
-    assert.deepEqual(repos.find((r) => r.id === PRIVATE_REPO.id), { id: PRIVATE_REPO.id, name: "octo/secret", path: "https://github.com/octo/secret", defaultBranch: "main", visibility: "private" });
+    assert.deepEqual(repos.find((r) => r.id === PRIVATE_REPO.id), { id: PRIVATE_REPO.id, name: "octo/secret", path: "https://github.com/octo/secret", defaultBranch: "", visibility: "private" }, "nobody said yet which branch is the default");
     await assert.rejects(env.t.invoke("create_cloud_workspace", { repoId: PRIVATE_REPO.id, branch: null, pr: 3, revision: "a".repeat(40) }), /not both/);
     await assert.rejects(env.t.invoke("create_cloud_workspace", { repoId: PRIVATE_REPO.id, branch: null, pr: null, revision: "nope" }), /commit SHA/);
     const sha = "a".repeat(40);
@@ -272,7 +275,6 @@ test("private repositories: browser consent through the cloud broker, explicit s
 });
 
 test("launch errors: the cloud's own messages, never a guess; a missing start commit is named", async () => {
-  const UNCONFIRMED = "Suneiro Cloud could not confirm yet that this task started. It keeps checking and does not send your message twice.";
   let next;
   const env = await signedIn({ launch: () => next });
   // Every error the chat shows for one task: replayed events (wrapped in `cloudEvent`) and snapshot states.
@@ -290,14 +292,14 @@ test("launch errors: the cloud's own messages, never a guess; a missing start co
     env.phantom.repositories.push({ ...PRIVATE_REPO });
     await env.t.invoke("cloud_refresh");
     // Phantom without an error code: its fixed sentences are recognized, nothing is added.
-    assert.deepEqual(new Set(await run("bad-commit", PRIVATE_REPO.id, "e".repeat(40))), new Set([UNCONFIRMED, "The cloud workspace for this task stopped, or never started. Your message was not sent again."]));
+    assert.deepEqual(new Set(await run("bad-commit", PRIVATE_REPO.id, "e".repeat(40))), new Set(["The cloud workspace for this task stopped, or never started. Your message was not sent again."]));
     // Phantom that names the cause.
     const missing = await run("revision-missing", PRIVATE_REPO.id, "f".repeat(40));
     assert.ok(missing.includes(SOURCE_REVISION_UNAVAILABLE), "the named cause is shown");
-    assert.deepEqual(await run("uncertain-then-runs", PRIVATE_REPO.id, "b".repeat(40)), [UNCONFIRMED]);
-    assert.match((await run("runs-then-stops", PRIVATE_REPO.id, "c".repeat(40)))[0], /stopped responding/, "the stop reaches the chat with its cause");
+    assert.deepEqual(await run("uncertain-then-runs", PRIVATE_REPO.id, "b".repeat(40)), [], "an unconfirmed start is no error");
+    assert.deepEqual(await run("runs-then-stops", PRIVATE_REPO.id, "c".repeat(40)), [], "its turn was finished, so the stop is no error");
     const expired = await run("allocation-expired", PRIVATE_REPO.id, "d".repeat(40));
-    assert.ok(expired.length > 0 && expired.every((e) => /allocation has expired/.test(e)), "a cause the cloud names is shown as such");
+    assert.ok(expired.length > 0 && expired.every((e) => /reached its time limit/.test(e)), "a cause the cloud names is shown as such");
   } finally {
     env.t.close();
   }

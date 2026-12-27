@@ -315,7 +315,8 @@ test("without a plan nothing is started: the draft stays, and the way to subscri
     actions.setDraft(sessionId, "");
     await actions.send(sessionId, "Fix the login");
     await until("explained", () => usePlanStore.getState().current?.status === "canceled");
-    assert.equal(open().draft, "Fix the login");
+    const kept = () => useStore.getState().views[sessionId].outgoing;
+    assert.deepEqual([kept().state, kept().text, kept().reason, open().draft], ["refused", "Fix the login", "Suneiro Cloud needs an active plan.", ""]);
     assert.equal(p.tasks.size, 0);
     assert.equal(useStore.getState().toast, null, "the notice explains it, not the server's text");
     assert.match(page("workspace"), /aria-label="Plan needed"/);
@@ -326,7 +327,7 @@ test("without a plan nothing is started: the draft stays, and the way to subscri
     const real = t.handlers.cloud_capabilities;
     p.accounts.plan = fake.plan("none");
     t.handlers.cloud_capabilities = async (a) => ({ ...(await real(a)), plan: { status: "unknown" } });
-    await actions.send(sessionId, "Again");
+    await actions.sendAgain(sessionId);
     await until("asked again", () => usePlanStore.getState().current?.status === "unknown");
     assert.equal(usePlanStore.getState().required, true);
     t.handlers.cloud_capabilities = real;
@@ -341,7 +342,7 @@ for (const [name, refuse, said] of [
   ["50 turns in 24 hours", { status: 429, code: "daily_limit", message: "Tenant daily admission limit reached" }, `You've used all your cloud turns of the last 24 hours. ${TURNS}`],
   ["the plan's turns", { status: 402, code: "plan_limit_reached", message: "Your plan's daily turn limit is reached", details: { limit: "dailyTurns", used: 50, allowed: 50, resetsAt: "2027-01-16T00:00:00.000Z", plan: "cloud-pro" } }, `You've used all 50 cloud turns of the last 24 hours. ${TURNS}`],
   ["3 running tasks", { status: 429, code: "concurrency_limit", message: "Tenant concurrency limit reached" }, "You already run as many cloud tasks as you can at once. Wait for one to finish, or stop one."],
-  ["5 held tasks, all finished", { status: 429, code: "concurrency_limit", message: "Your cloud tasks already hold 5 of 5 sandboxes.", details: { limit: "sandboxes", used: 5, allowed: 5 } }, "You hold the most cloud tasks you can (5), running and finished together. A finished task counts until its time is over, up to 30 minutes after you created it. Continue in one of them, or try again later."],
+  ["5 held tasks, all finished", { status: 429, code: "concurrency_limit", message: "Your cloud tasks already hold 5 of 5 sandboxes.", details: { limit: "sandboxes", used: 5, allowed: 5 } }, "You hold the most cloud tasks you can (5), running and finished together. A finished task counts until its time is over, up to about two and a half hours after you created it. Continue in one of them, or try again later."],
 ])
   test(`an account limit is said as it is, without a paywall: ${name}`, async () => {
     const p = phantom({ plan: fake.plan("active") });
@@ -351,8 +352,8 @@ for (const [name, refuse, said] of [
       const { sessionId } = open();
       p.capacity.refuse = refuse;
       await actions.send(sessionId, "Fix the login");
-      assert.equal(useStore.getState().toast?.text, said);
-      assert.equal(open().draft, "Fix the login");
+      const { outgoing } = useStore.getState().views[sessionId];
+      assert.deepEqual([outgoing.state, outgoing.text, outgoing.reason], ["refused", "Fix the login", said]);
       assert.equal(usePlanStore.getState().required, false);
       assert.doesNotMatch(page("workspace").replace(/<[^>]+>/g, " "), /UTC|HTTP|Phantom|Tenant|Subscribe|Upgrade|needs an active/);
     } finally {
@@ -369,18 +370,15 @@ test("Suneiro Cloud is full: said in plain words, the message and image stay, no
     const image = await t.invoke("save_attachment", { mimeType: "image/png", data: "iVBORw0KGgo=" });
     p.capacity.full = true;
     await actions.send(sessionId, "Fix the login", [image]);
-    assert.equal(useStore.getState().toast?.text, "Suneiro Cloud is full right now. Try again later.");
     const html = page("workspace");
-    assert.match(html, /role="alert"[^>]*>Suneiro Cloud is full right now\. Try again later\.</);
+    assert.match(html, /role="alert"[^>]*><p[^>]*><span[^>]*>Not sent\.<\/span> Suneiro Cloud is full right now\. Try again in a few minutes\. If it stays full for several hours, try again after [^.<]+\.</);
     assert.doesNotMatch(html.replace(/<[^>]+>/g, " "), /beta|budget|exhausted|HTTP|Phantom|Subscribe|Upgrade|needs an active|limit reached/i);
-    assert.equal(open().draft, "Fix the login");
-    assert.deepEqual(useStore.getState().attachments[sessionId], [image]);
+    const { outgoing } = useStore.getState().views[sessionId];
+    assert.deepEqual([outgoing.text, outgoing.images], ["Fix the login", [image]]);
     const { required, limitReached, inviteRequired } = usePlanStore.getState();
     assert.deepEqual({ required, limitReached, inviteRequired }, { required: false, limitReached: null, inviteRequired: false });
-    assert.doesNotMatch(button(html, "Send (Enter)") ?? html.match(/<button[^>]*title="Send \(Enter\)"[^>]*>/)[0], /disabled=""/);
     p.capacity.full = false;
-    actions.setDraft(sessionId, "");
-    await actions.send(sessionId, "Fix the login", [image]);
+    await actions.sendAgain(sessionId);
     assert.equal(p.tasks.size, 1);
     assert.equal(calls(p, "POST", "/v1/tasks").length, 2, "one request per click, nothing is resent by itself");
   } finally {
@@ -388,7 +386,7 @@ test("Suneiro Cloud is full: said in plain words, the message and image stay, no
   }
 });
 
-test("a failed payment or an ended plan blocks starting only: tasks and their messages stay open", async () => {
+test("a failed payment or an ended plan blocks new messages too; the chat and what was typed stay", async () => {
   const p = phantom({ plan: fake.plan("active") });
   const t = await tab(p);
   try {
@@ -408,10 +406,12 @@ test("a failed payment or an ended plan blocks starting only: tasks and their me
       assert.match(html, /New messages need an active Cloud plan\./);
       assert.ok(button(html, status === "past_due" ? "Manage billing" : "Subscribe"));
       if (status === "past_due") assert.match(html, /Your last payment failed\./);
-      // Phantom decides about messages to a running task, so sending is not blocked here.
-      assert.doesNotMatch(html.match(/<button[^>]*title="Send \(Enter\)"[^>]*>/)[0], /disabled=""/);
-      await actions.send(sessionId, "And docs");
-      assert.match(useStore.getState().drafts[sessionId], /^And docs/);
+      assert.match(html.match(/<button[^>]*title="New messages need an active Cloud plan"[^>]*>/)[0], /disabled=""/);
+      // The plan can end before the app knows: a refused message stays in the chat.
+      actions.setDraft(sessionId, "");
+      if (useStore.getState().views[sessionId].outgoing) await actions.sendAgain(sessionId);
+      else await actions.send(sessionId, "And docs");
+      assert.deepEqual([useStore.getState().views[sessionId].outgoing.state, useStore.getState().views[sessionId].outgoing.text], ["refused", "And docs"]);
     }
     assert.equal((await t.invoke("session_events", { sessionId })).length > 0, true);
   } finally {

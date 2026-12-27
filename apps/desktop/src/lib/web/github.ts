@@ -26,8 +26,18 @@ export const canonicalUrl = (repo: GitHubRepo) => `https://github.com/${repo.own
 
 export type RevisionResolver = (repo: GitHubRepo, branch: string | null, pr: number | null) => Promise<{ revision: string; branch: string; baseBranch: string }>;
 
+const repoPath = (repo: GitHubRepo) => `/repos/${encodeURIComponent(repo.owner)}/${encodeURIComponent(repo.name)}`;
+const API = "https://api.github.com";
+
+/** A public repository's default branch, or null when GitHub doesn't say. */
+export async function githubDefaultBranch(repo: GitHubRepo, fetcher: typeof fetch): Promise<string | null> {
+  const response = await fetcher(`${API}${repoPath(repo)}`, { headers: { Accept: "application/vnd.github+json" }, credentials: "omit" });
+  const branch = response.ok ? (await response.json())?.default_branch : null;
+  return typeof branch === "string" && branch ? branch : null;
+}
+
 /** `privateAvailable`: whether this deployment can connect a private repository right now. */
-export function githubResolver(fetcher: typeof fetch = (...a) => globalThis.fetch(...a), privateAvailable: () => boolean = () => false, api = "https://api.github.com"): RevisionResolver {
+export function githubResolver(fetcher: typeof fetch = (...a) => globalThis.fetch(...a), privateAvailable: () => boolean = () => false, api = API): RevisionResolver {
   const get = async (path: string) => {
     const response = await fetcher(`${api}${path}`, { headers: { Accept: "application/vnd.github+json" }, credentials: "omit" });
     if (response.status === 404) throw new Error(`GitHub shows no public repository, branch or pull request with this name. ${privateRepositoryHelp(privateAvailable())}`);
@@ -39,7 +49,7 @@ export function githubResolver(fetcher: typeof fetch = (...a) => globalThis.fetc
     return response.json();
   };
   return async (repo, branch, pr) => {
-    const base = `/repos/${encodeURIComponent(repo.owner)}/${encodeURIComponent(repo.name)}`;
+    const base = repoPath(repo);
     const meta = await get(base);
     if (meta.private) throw new Error(`${repo.owner}/${repo.name} is private. ${privateRepositoryHelp(privateAvailable())}`);
     const baseBranch: string = meta.default_branch;

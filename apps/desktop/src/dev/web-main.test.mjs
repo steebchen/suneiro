@@ -1,54 +1,12 @@
 import assert from "node:assert/strict";
-import { fileURLToPath } from "node:url";
 import test from "node:test";
-import { Window } from "happy-dom";
-import { createServer } from "vite";
 import { noAnswer, noteLimits } from "./noAnswer.mjs";
+import { page } from "./webPage.mjs";
 
 // Web: the page's own entry (main.tsx) when a script doesn't load, when a sign-in comes back to another browser, and while Suneiro Cloud doesn't answer.
-const root = fileURLToPath(new URL("../..", import.meta.url));
-const { setInterval: every } = globalThis;
-// Nothing unmounts the page here.
-globalThis.setInterval = (...args) => every(...args).unref();
-
-async function page(url, broken = false) {
-  const win = new Window({ url });
-  for (const name of ["document", "localStorage", "sessionStorage", "HTMLElement", "Element", "Node", "Event", "KeyboardEvent", "MouseEvent", "MutationObserver", "ResizeObserver", "getComputedStyle", "requestAnimationFrame", "cancelAnimationFrame", "innerWidth", "innerHeight"])
-    Object.defineProperty(globalThis, name, { value: typeof win[name] === "function" && /^[a-z]/.test(name) ? win[name].bind(win) : win[name], configurable: true, writable: true });
-  globalThis.window = win;
-  globalThis.CSS ??= {};
-  let reloads = 0;
-  Object.defineProperty(globalThis, "location", { value: { href: url, origin: new URL(url).origin, reload: () => reloads++ }, configurable: true });
-  Object.defineProperty(globalThis, "history", { value: { replaceState: () => {} }, configurable: true });
-  win.document.body.innerHTML = '<div id="root"></div>';
-  const files = {
-    name: "test-files",
-    enforce: "pre",
-    load(id) {
-      if (id.endsWith("/src/styles.css")) return "";
-      if (broken && id.endsWith("/src/lib/web/boot.ts")) return 'throw new Error("Failed to fetch dynamically imported module");';
-    },
-  };
-  const server = await createServer({ root, mode: "web", logLevel: "silent", appType: "custom", plugins: [files], server: { middlewareMode: true, hmr: false, watch: null } });
-  const doc = win.document;
-  return {
-    server,
-    text: () => doc.body.textContent.replace(/\s+/g, " ").trim(),
-    doc,
-    reloads: () => reloads,
-    button: (name) => [...doc.querySelectorAll("button")].find((b) => b.textContent.trim() === name),
-    async until(what, done) {
-      for (let i = 0; i < 400; i++) {
-        if (done()) return;
-        await new Promise((r) => setTimeout(r, 10));
-      }
-      assert.fail(`timed out: ${what}; the page says: ${doc.body.textContent}`);
-    },
-  };
-}
 
 test("a script that doesn't load: the page says that Suneiro couldn't start, and can be reloaded", { timeout: 60_000 }, async () => {
-  const p = await page("https://app.test/", true);
+  const p = await page("https://app.test/", { broken: true });
   try {
     await p.server.ssrLoadModule("/src/main.tsx");
     await p.until("the page", () => p.text().includes("Suneiro couldn't start"));

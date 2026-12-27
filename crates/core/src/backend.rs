@@ -98,6 +98,12 @@ impl Core {
         self.cloud.workspace_state(workspace_id).await
     }
 
+    /// The changes the cloud saved last. Reading them needs no machine, so it works while the task runs and after it.
+    pub async fn cloud_saved_changes(&self, workspace_id: &str) -> Result<Option<crate::cloud::SavedChanges>> {
+        ensure!(self.store.workspace(workspace_id)?.is_cloud(), "workspace is not a cloud task");
+        self.cloud.saved_changes(workspace_id).await
+    }
+
     /// Submit a capability-scoped operation with the revision/content tokens the
     /// user actually reviewed. Never refresh those tokens behind a confirmation.
     pub async fn cloud_workspace_operation(&self, workspace_id: &str, request: Value) -> Result<Value> {
@@ -114,6 +120,15 @@ impl Core {
         self.cloud.checkpoints(workspace_id).await
     }
 
+    pub async fn cloud_publish_step(&self, workspace_id: &str, request: Value, operation: &str) -> Result<Value> {
+        self.cloud.publish_step(workspace_id, request, operation).await
+    }
+    pub async fn cloud_publish_check(&self, workspace_id: &str) -> Result<Value> {
+        self.cloud.publish_check(workspace_id).await
+    }
+    pub async fn cloud_publish_command(&self, workspace_id: &str, command_id: &str, wait: bool) -> Result<Value> {
+        self.cloud.publish_command(workspace_id, command_id, wait).await
+    }
     pub async fn cloud_command(&self, workspace_id: &str, command_id: &str) -> Result<Value> {
         ensure!(self.store.workspace(workspace_id)?.is_cloud(), "workspace is not a cloud task");
         self.cloud.command(workspace_id, command_id).await
@@ -210,21 +225,31 @@ impl Core {
         }
     }
 
+    /// `operation`: the key a message to a cloud task has each time it is sent; without one it gets its own.
+    /// There the error is a `cloud::Unsent`, which tells a refused message from one without a clear answer.
     pub async fn send_prompt(
         self: &Arc<Self>,
         session_id: &str,
         text: String,
         images: Vec<String>,
+        operation: Option<String>,
     ) -> Result<()> {
         if crate::root::is_root(session_id) {
             return self.root_prompt(text, images).await;
         }
         if self.is_cloud_session(session_id)? {
             self.ensure_cloud_session_unrestricted(session_id)?;
-            self.cloud.prompt(session_id, text, images).await
+            self.cloud.send(session_id, text, images, operation).await
         } else {
             self.agents.prompt_with(session_id, text, images)
         }
+    }
+
+    /// The user gives up a message to a cloud task that can't be sent again (`cloud/send.rs`).
+    pub async fn cloud_give_up(self: &Arc<Self>, session_id: &str, operation: &str) -> Result<Option<Vec<String>>> {
+        ensure!(self.is_cloud_session(session_id)?, "not a cloud chat");
+        self.ensure_cloud_session_unrestricted(session_id)?;
+        self.cloud.give_up(session_id, operation).await
     }
 
     pub async fn steer(
@@ -356,8 +381,8 @@ fn supervision_event(event: &Event) -> Option<Event> {
         },
         "questionResolved" => Event::QuestionResolved { session_id: session_id.clone(), request_id: text("requestId")? },
         "permissionResolved" => Event::PermissionResolved { session_id: session_id.clone(), request_id: text("requestId")? },
-        "sessionState" => Event::SessionState { session_id: session_id.clone(), state: text("state")?, error: text("error") },
-        "turnEnd" => Event::TurnEnd { session_id: session_id.clone(), stop_reason: text("stopReason").unwrap_or_else(|| "end_turn".into()), ts: value["ts"].as_i64().unwrap_or(0) },
+        "sessionState" => Event::SessionState { session_id: session_id.clone(), state: text("state")?, error: text("error"), phase: None },
+        "turnEnd" => Event::TurnEnd { session_id: session_id.clone(), stop_reason: text("stopReason").unwrap_or_else(|| "end_turn".into()), ts: value["ts"].as_i64().unwrap_or(0), for_message: false },
         "userMessage" => Event::UserMessage { session_id: session_id.clone(), text: text("text").unwrap_or_default(), ts: value["ts"].as_i64().unwrap_or(0), images: vec![] },
         "usage" => {
             let usage: crate::usage::PricedUsage = serde_json::from_value(value["usage"].clone()).ok()?;
@@ -380,7 +405,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let store = Arc::new(Store::open(&dir.path().join("test.sqlite")).unwrap());
         store.add_repo(&Repo { id:"repo".into(), name:"fixture".into(), path:dir.path().to_string_lossy().into_owned(), default_branch:"main".into() }).unwrap();
-        store.add_workspace(&Workspace { id:"ws".into(),repo_id:"repo".into(),name:"cloud".into(),branch:"main".into(),base_branch:"main".into(),path:"phantom://ws".into(),status:"ready".into(),created_at:0,title:String::new(),archived_at:None,unread:false }).unwrap();
+        store.add_workspace(&Workspace { id:"ws".into(),repo_id:"repo".into(),name:"cloud".into(),branch:"main".into(),base_branch:"main".into(),path:"phantom://ws".into(),status:"ready".into(),created_at:0,title:String::new(),archived_at:None,delete_at:None,unread:false }).unwrap();
         store.add_session(&Session {id:"session".into(),workspace_id:"ws".into(),agent_id:"claude".into(),acp_session_id:None,title:String::new(),created_at:0,model:None,effort:None,parent_session_id:None}).unwrap();
         let delivered = Arc::new(Mutex::new(Vec::new()));
         let sink = delivered.clone();

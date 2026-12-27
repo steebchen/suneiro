@@ -2,27 +2,29 @@ import { type ReactNode, useEffect } from "react";
 import clsx from "clsx";
 import { ArrowLeft, CreditCard, Loader2, RotateCw, X } from "lucide-react";
 import { TASKS_CLOSED } from "../lib/cloud";
-import { planName, PLANS_ON_SALE, planUnread, statusLabel, usageLabel, usePlanStore } from "../lib/plans";
+import { planName, PLANS_ON_SALE, planUnread, statusLabel, taskLimitsLabel, taskTime, usageLabel, usePlanStore } from "../lib/plans";
 import { chatsKept } from "../lib/retention";
 import { actions, useStore } from "../lib/store";
 import { day, openCheckout, openPortal, planWords, useBilling, waitForPlan } from "../lib/web/billing";
 import { PlanStatus } from "./Paywall";
 
 export const webButton = "flex items-center justify-center gap-1.5 rounded-md border border-border px-3 py-1.5 text-fg hover:bg-hover disabled:opacity-50 max-md:min-h-10";
-const primary = "flex items-center justify-center gap-1.5 rounded-md bg-accent px-3 py-1.5 font-medium text-accent-fg disabled:opacity-50 max-md:min-h-10";
+export const webPrimary = "flex items-center justify-center gap-1.5 rounded-md bg-accent px-3 py-1.5 font-medium text-accent-fg disabled:opacity-50 max-md:min-h-10";
+
+const closePage = () => actions.openSettings(false);
 
 /** A full page beside the sidebar, like Settings. */
-export function WebPage({ title, children }: { title: string; children: ReactNode }) {
+export function WebPage({ title, onClose = closePage, children }: { title: string; /** Where it was opened from; must not change between renders. */ onClose?: () => void; children: ReactNode }) {
   useEffect(() => {
-    const onKey = (e: KeyboardEvent) => e.key === "Escape" && !e.defaultPrevented && actions.openSettings(false);
+    const onKey = (e: KeyboardEvent) => e.key === "Escape" && !e.defaultPrevented && onClose();
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, []);
+  }, [onClose]);
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       <header className="flex h-13 shrink-0 items-center border-b border-border px-5 max-md:px-4">
         <h1 className="flex-1 font-medium">{title}</h1>
-        <button type="button" onClick={() => actions.openSettings(false)} className="rounded p-1.5 text-muted hover:bg-hover hover:text-fg max-md:p-2.5" title="Close (Esc)" aria-label="Close">
+        <button type="button" onClick={onClose} className="rounded p-1.5 text-muted hover:bg-hover hover:text-fg max-md:p-2.5" title="Close (Esc)" aria-label="Close">
           <X size={14} />
         </button>
       </header>
@@ -95,9 +97,11 @@ export function BillingPage() {
     };
   }, []);
   const retention = useStore((s) => s.cloudRetention);
-  const words = planWords(current, required, retention);
+  const archive = useStore((s) => s.archiveDays);
+  const words = planWords(current, required, retention, archive);
   const plan = current && current.status !== "unknown" ? current : null;
   const usage = plan?.usage ? usageLabel(plan.usage) : "";
+  const tasks = plan?.entitled ? plan.tasks : undefined;
   const again = (
     <button type="button" disabled={load === "loading"} onClick={() => void actions.readPlan()} className={webButton}>
       <RotateCw size={12} className={clsx(load === "loading" && "animate-spin")} /> Check again
@@ -132,6 +136,8 @@ export function BillingPage() {
                 </WebRow>
                 {plan.currentPeriodEnd && <WebRow label={plan.status === "trialing" ? "Trial until" : "Paid until"}>{day(plan.currentPeriodEnd)}</WebRow>}
                 {usage && <WebRow label="Used">{usage}</WebRow>}
+                {tasks?.atOnce !== undefined && <WebRow label="Tasks at once">{tasks.atOnce}</WebRow>}
+                {tasks?.secondsPerTask !== undefined && <WebRow label="Time per task">{taskTime(tasks.secondsPerTask)}</WebRow>}
               </dl>
             )}
           </>
@@ -140,7 +146,7 @@ export function BillingPage() {
       {known && (offered ? <BillingActions next={words.next} ended={plan?.status === "canceled"} again={again} /> : (
         <section aria-label="Subscription" className="space-y-2 rounded-lg border border-border px-4 py-3">
           <p>{apiKey ? "Billing belongs to a Suneiro account. You are signed in with an API key." : "Billing isn't available right now, so you can't subscribe or change a plan here."}</p>
-          {chatsKept(retention) && !words.detail?.includes(chatsKept(retention)) && <p className="text-muted">{chatsKept(retention)}</p>}
+          {chatsKept(retention, archive) && !words.detail?.includes(chatsKept(retention, archive)) && <p className="text-muted">{chatsKept(retention, archive)}</p>}
           {!apiKey && again}
         </section>
       ))}
@@ -175,7 +181,7 @@ function BillingActions({ next, ended, again }: { next: "subscribe" | "manage" |
             {PLANS_ON_SALE.map((id) => (
               <li key={id} className="flex items-center gap-3 px-4 py-2.5">
                 <span className="min-w-0 flex-1 font-medium">{planName(id)}</span>
-                <button type="button" disabled={leaving !== null} onClick={() => void openCheckout(id)} aria-label={`Subscribe to ${planName(id)}`} className={primary}>
+                <button type="button" disabled={leaving !== null} onClick={() => void openCheckout(id)} aria-label={`Subscribe to ${planName(id)}`} className={webPrimary}>
                   Subscribe
                 </button>
               </li>
@@ -192,7 +198,7 @@ function BillingActions({ next, ended, again }: { next: "subscribe" | "manage" |
       {images && (subscribe || manage) && <p className="text-muted">Images attached to an unsent draft are not kept. Attach them again when you are back.</p>}
       <div className="flex flex-wrap items-center gap-2">
         {manage && (
-          <button type="button" disabled={leaving !== null} onClick={() => void openPortal()} className={next === "manage" || existing ? primary : webButton}>
+          <button type="button" disabled={leaving !== null} onClick={() => void openPortal()} className={next === "manage" || existing ? webPrimary : webButton}>
             <CreditCard size={12} /> Manage billing
           </button>
         )}
@@ -233,16 +239,19 @@ function StartNotice({ label, className, children }: { label: string; className?
 /**
  * Web, where a Cloud task would start: what stands in the way, as Suneiro Cloud reports it. The plan
  * can't be read, there is none, or no tasks run at all; nothing otherwise. `where` is a
- * new task's composer, the start-point dialog, or the composer of a task that already ran.
+ * new task's composer, the start-point dialog, or the composer of a task that already ran; one that
+ * has `ended` takes no message with a plan either, so there it is about the next task.
  */
-export function PlanGate({ where, className }: { where: "draft" | "dialog" | "task"; className?: string }) {
+export function PlanGate({ where, className }: { where: "draft" | "dialog" | "task" | "ended"; className?: string }) {
   const current = usePlanStore((s) => s.current);
   const required = usePlanStore((s) => s.required);
   const offered = useStore((s) => s.cloudFeatures.billing === true);
   const retention = useStore((s) => s.cloudRetention);
+  const archive = useStore((s) => s.archiveDays);
   const unread = usePlanStore(planUnread);
   const closed = useStore((s) => s.cloudTasksClosed);
   const apiKey = useStore((s) => s.cloudAccount?.subject?.startsWith("key:") ?? false);
+  const ran = where === "task" || where === "ended";
   if (unread)
     return (
       <StartNotice label="Plan not checked" className={className}>
@@ -261,14 +270,14 @@ export function PlanGate({ where, className }: { where: "draft" | "dialog" | "ta
           <p className="font-medium">
             {where === "task" ? "New messages need a Cloud plan." : "Running tasks needs a Cloud plan."} Plans aren't on sale yet. You can already add public repositories.
           </p>
-          {where === "task" && chatsKept(retention) && <p className="text-muted">{chatsKept(retention)}</p>}
+          {ran && chatsKept(retention, archive) && <p className="text-muted">{chatsKept(retention, archive)}</p>}
         </div>
       </StartNotice>
     );
-  const { next } = planWords(current, required, retention);
+  const { next } = planWords(current, required, retention, archive);
   const failed = current?.status === "past_due";
   const detail = [
-    where === "task" ? chatsKept(retention) : where === "dialog" ? "You can still choose where to start and write your message." : "Your draft stays here until you can send it.",
+    ran ? chatsKept(retention, archive) : where === "dialog" ? "You can still choose where to start and write your message." : "Your draft stays here until you can send it.",
     offered ? "" : failed ? "Billing isn't available right now." : "Subscribing isn't available right now.",
   ]
     .filter(Boolean)
@@ -283,7 +292,7 @@ export function PlanGate({ where, className }: { where: "draft" | "dialog" | "ta
         {detail && <p className="text-muted">{detail}</p>}
       </div>
       {offered && (
-        <button type="button" onClick={() => actions.openBilling()} className={primary}>
+        <button type="button" onClick={() => actions.openBilling()} className={webPrimary}>
           {next === "manage" ? "Manage billing" : "Subscribe"}
         </button>
       )}
@@ -299,9 +308,11 @@ export function WebPlanRow() {
   useEffect(() => {
     if (!useBilling.getState().wait) void actions.readPlan();
   }, []);
+  const tasks = current && current.status !== "unknown" && current.entitled ? current.tasks : undefined;
   return (
     <div className="flex flex-wrap items-center gap-2 border-t border-border pt-3">
       <PlanStatus current={current} required={required} load={load} />
+      {tasks && <span className="text-muted">{taskLimitsLabel(tasks)}</span>}
       <button type="button" onClick={() => actions.openBilling()} className={clsx(webButton, "ml-auto")}>
         <CreditCard size={12} /> Billing
       </button>

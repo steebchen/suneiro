@@ -1,33 +1,54 @@
+import { PullRequestRow } from "./CloudPullRequest";
+import { CAN_WRITE, MESSAGE_WAITS } from "../lib/cloudPublish";
+import { newPublish, usePublishStore, waitsFor } from "../lib/publishStore";
+import { MessageQueue, nowOffered, SendWays, sendNow } from "./MessageQueue";
+import { canStop, refusesMore } from "../lib/web/queueActions";
+import { isStopping } from "../lib/web/messageQueue";
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import clsx from "clsx";
-import { ArrowDown, ArrowUp, Brain, Check, ChevronDown, ChevronRight, ChevronUp, ChevronsRight, Circle, CircleCheck, CircleDot, Clock, Copy, CornerDownLeft, History, Image as ImageIcon, ListChecks, Paperclip, RotateCw, Search, Pencil, ShieldQuestion, Square, X, Zap } from "lucide-react";
-import { actions, formatCost, formatTokens, totals, readOnlyReason, useStore, type PendingQuestion, type Permission, type Queued, type SlashCommand, toast } from "../lib/store";
+import { ArrowDown, ArrowUp, Brain, Check, ChevronDown, ChevronRight, ChevronUp, ChevronsRight, Circle, CircleCheck, CircleDot, Clock, Copy, CornerDownLeft, History, Image as ImageIcon, ListChecks, Loader2, Paperclip, Play, RotateCw, Search, Pencil, ShieldQuestion, Square, X, Zap } from "lucide-react";
+import { actions, formatCost, formatTokens, isCloudSession, isLive, shownOutgoing, totals, readOnlyReason, rootNeedsModel, cloudModel, heldInComposer, taskStarted, useStore, type PendingQuestion, type Permission, type Queued, type SlashCommand, toast } from "../lib/store";
 import { ImageThumb } from "./ImageThumb";
 import { useShallow } from "zustand/react/shallow";
 import { QuestionCard } from "./QuestionCard";
-import type { Item } from "../lib/transcript";
-import type { ConfigOption, SelectOption } from "../lib/api";
+import type { Asked, Item } from "../lib/transcript";
+import type { ConfigOption, RootModels, SelectOption } from "../lib/api";
 import { Markdown } from "./Markdown";
 import { ToolCallCard } from "./ToolCallCard";
 import { ChromeBar, ChromeButton } from "./ChromeUse";
 import { ModelPicker, cycleEffort, toggleFast } from "./ModelPicker";
+import { CloudModelNotice } from "./CloudModel";
+import { modelGoneText } from "../lib/cloudModel";
 import { effortOption, fastOption, modelOption } from "../lib/models";
+import { canPlan, cloudMode } from "../lib/web/agentMode";
 import { mentionAt, rankFiles, workspaceFiles } from "../lib/mentions";
 import { DelegationPanel } from "./DelegationPanel";
 import { isCloudWorkspace, CLOUD_IMAGE_REASON, TASKS_CLOSED } from "../lib/cloud";
+import { imagesOver } from "../lib/cloudImages";
 import { CloudRecoveryNotice } from "./CloudRecoveryNotice";
 import { recoveryBlocksSend } from "../lib/cloudRecovery";
 import { AgentError } from "./AgentError";
 import { HistoryNotice, ReadOnlyNotice, SentDraftNote } from "./CloudChatNotices";
+import { CloudStatus, SendProblem } from "./CloudStatus";
+import { AnswerTime } from "./AnswerTime";
+import { NotifyOffer } from "./NotifyOffer";
+import { offerNotifications } from "../lib/web/notifications";
+import { CommandPermission } from "./CommandPermission";
+import { EditPermission } from "./EditPermission";
+import { editPermission } from "../lib/editPermission";
+import { commandPermission } from "../lib/permission";
+import { changesMissing, CONTINUE_FAILED, LOST_WHILE, type Pause, PAUSE, pauseText, TASK_ENDED } from "../lib/taskFailure";
 import { CloudTaskFailure } from "./CloudTaskFailure";
 import { CloudAccessPendingNotice, PlanLimitNotice, PlanRequiredNotice } from "./Paywall";
 import { PlanGate } from "./WebBilling";
-import { isPlanLimitReached, isPlanRequired, planLimitReason, usePlanStore } from "../lib/plans";
+import { customerText, isInviteRequired, isPlanLimitReached, isPlanRequired, planLimitReason, usePlanStore } from "../lib/plans";
 import { IS_WEB, platform } from "../lib/platform";
 import { AccountSwitch, ChatAccount } from "./ChatAccount";
-import { ROOT_ID, chatNotes, fromRoot, isAutomatic, rootStep } from "../lib/root";
-import { FromRootMessage, NoteCards, RootEmpty, RootRequestCard, RootStepRow } from "./RootChat";
+import { REMOVED, REMOVED_STEP, ROOT_ID, chatNotes, fromRoot, isAutomatic, noteWords, rootStep } from "../lib/root";
+import { FromRootMessage, NoteCards, NoteRow, RootEmpty, RootRequestCard, RootStepRow } from "./RootChat";
+import { ROOT_SUMMARY, RootMemoryRow, rootMemoryText } from "./RootMemory";
+import { RootFailure, RootLine, RootModelGone, RootModelLine, RootModelPicker, rootModelText } from "./RootModel";
 
 export function Chat({ sessionId, workspaceId }: { sessionId: string; workspaceId: string }) {
   const items = useStore((s) => s.views[sessionId]?.transcript.items) ?? EMPTY;
@@ -36,6 +57,13 @@ export function Chat({ sessionId, workspaceId }: { sessionId: string; workspaceI
   const permissions = useStore((s) => s.views[sessionId]?.permissions) ?? EMPTY_PERMS;
   const questions = useStore((s) => s.views[sessionId]?.questions) ?? EMPTY_QUESTIONS;
   const readOnly = useStore((s) => readOnlyReason(s, workspaceId));
+  const outgoing = useStore((s) => (s.views[sessionId] ? shownOutgoing(s.views[sessionId]) : null));
+  const draft = useStore((s) => s.views[sessionId]?.draft?.text.trim() || null);
+  const live = useStore(() => isLive(sessionId));
+  const cloud = useStore(() => isCloudSession(sessionId));
+  // The cloud wrote a row for each note: the message that woke Root has nothing to add.
+  const noted = useMemo(() => sessionId === ROOT_ID && items.some((it) => it.kind === "rootNote"), [items, sessionId]);
+  const asks = permissions.map((p) => <PermissionPrompt key={p.requestId} sessionId={sessionId} permission={p} />);
   const scrollRef = useRef<HTMLDivElement>(null);
   const stick = useRef(true);
   const [atBottom, setAtBottom] = useState(true);
@@ -48,11 +76,18 @@ export function Chat({ sessionId, workspaceId }: { sessionId: string; workspaceI
     getItemKey: (i) => items[i].key,
   });
 
+  // A message the user sends is always shown.
+  const sending = outgoing?.state === "sending" ? outgoing : null;
+  useLayoutEffect(() => {
+    if (!sending) return;
+    stick.current = true;
+    setAtBottom(true);
+  }, [sending]);
   // Keep pinned to the bottom while streaming unless the user scrolled up.
   useLayoutEffect(() => {
     const el = scrollRef.current;
     if (el && stick.current) el.scrollTop = el.scrollHeight;
-  }, [items, virtualizer.getTotalSize(), permissions.length, questions.length]);
+  }, [items, virtualizer.getTotalSize(), permissions.length, questions.length, outgoing, draft, state]);
 
   const onScroll = () => {
     const el = scrollRef.current;
@@ -60,6 +95,18 @@ export function Chat({ sessionId, workspaceId }: { sessionId: string; workspaceI
     stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 40;
     if (stick.current !== atBottom) setAtBottom(stick.current);
   };
+  // What is below the chat grows and shrinks, like the plan notice: the end stays in view, or there is a way to it.
+  const resized = useRef(onScroll);
+  resized.current = () => {
+    const el = scrollRef.current;
+    if (el && stick.current) el.scrollTop = el.scrollHeight;
+    else onScroll();
+  };
+  useLayoutEffect(() => {
+    const observer = new ResizeObserver(() => resized.current());
+    observer.observe(scrollRef.current!);
+    return () => observer.disconnect();
+  }, []);
   // ⌘F: find in this chat.
   const [search, setSearch] = useState<string | null>(null);
   const [matchIndex, setMatchIndex] = useState(0);
@@ -75,11 +122,13 @@ export function Chat({ sessionId, workspaceId }: { sessionId: string; workspaceI
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, []);
+  // Only while Root's chat is searched: its lines about a model go by the list.
+  const rootModels = useStore((s) => (search !== null && sessionId === ROOT_ID ? s.rootModels : null));
   const matches = useMemo(() => {
     const q = search?.trim().toLowerCase();
     if (!q) return [];
-    return items.flatMap((it, i) => (itemText(it).toLowerCase().includes(q) ? [i] : []));
-  }, [items, search]);
+    return items.flatMap((it, i) => ((noted && isNoteList(it) ? "" : itemText(it, rootModels)).toLowerCase().includes(q) ? [i] : []));
+  }, [items, search, noted, rootModels]);
   const current = matches.length ? matches[Math.min(matchIndex, matches.length - 1)] : null;
   useEffect(() => setMatchIndex(Math.max(0, matches.length - 1)), [search]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => {
@@ -135,14 +184,6 @@ export function Chat({ sessionId, workspaceId }: { sessionId: string; workspaceI
           </button>
         </div>
       )}
-      {!atBottom && items.length > 0 && (
-        <button
-          onClick={jumpToLatest}
-          className="absolute bottom-40 left-1/2 z-20 flex -translate-x-1/2 items-center gap-1 rounded-full border border-border bg-elevated px-3 py-1 text-xs text-muted shadow-md hover:text-fg"
-        >
-          <ArrowDown size={12} /> Jump to latest
-        </button>
-      )}
       <div
         ref={scrollRef}
         onScroll={() => {
@@ -150,7 +191,7 @@ export function Chat({ sessionId, workspaceId }: { sessionId: string; workspaceI
           if (search) requestAnimationFrame(highlight);
         }}
         className="min-h-0 flex-1 overflow-x-hidden overflow-y-auto">
-        {loaded && items.length === 0 && (sessionId === ROOT_ID ? <RootEmpty /> : <EmptyChat state={state} />)}
+        {loaded && items.every((it) => BESIDE.includes(it.kind)) && !outgoing && !draft && (sessionId === ROOT_ID ? <RootEmpty /> : <EmptyChat state={state} />)}
         {IS_WEB && !loaded && items.length === 0 && <HistoryNotice sessionId={sessionId} />}
         <div className="relative mx-auto w-full max-w-3xl" style={{ height: virtualizer.getTotalSize() }}>
           {virtualizer.getVirtualItems().map((row) => (
@@ -161,30 +202,66 @@ export function Chat({ sessionId, workspaceId }: { sessionId: string; workspaceI
               className={clsx("absolute top-0 left-0 w-full px-5", row.index === current && "search-current")}
               style={{ transform: `translateY(${row.start}px)` }}
             >
-              <Row item={items[row.index]} sessionId={sessionId} />
+              <Row item={items[row.index]} sessionId={sessionId} noted={noted} />
             </div>
           ))}
         </div>
+        {outgoing && (
+          <div className="mx-auto w-full max-w-3xl px-5">
+            <div data-outgoing={outgoing.state === "accepted" ? undefined : ""} className="flex flex-col items-end pt-5 pb-1">
+              <UserMessage text={outgoing.text} images={outgoing.images} />
+              {(outgoing.state === "sending" || outgoing.state === "checking") && <span className="sr-only">This message is being sent.</span>}
+              <SendProblem sessionId={sessionId} message={outgoing} readOnly={!!readOnly} />
+            </div>
+          </div>
+        )}
+        {/* Where the answer will be, and like it (`Row`): the stored one takes its place. */}
+        {draft && (
+          <div className="mx-auto w-full max-w-3xl px-5">
+            <div data-root-draft className="py-2">
+              <Markdown text={draft} />
+            </div>
+          </div>
+        )}
+        {live && <CloudStatus sessionId={sessionId} />}
         <CloudConnectionNotice sessionId={sessionId} />
         <CloudRecoveryNotice sessionId={sessionId} workspaceId={workspaceId} />
         {state === "error" && <RetryBar sessionId={sessionId} items={items} />}
-        {state === "running" && permissions.length === 0 && questions.length === 0 && (
+        {!live && state === "running" && permissions.length === 0 && questions.length === 0 && (
           <div className="mx-auto flex w-full max-w-3xl items-center gap-2 px-5 pb-4 text-xs text-muted">
             <span className="pulse h-1.5 w-1.5 rounded-full bg-accent" /> Working…
           </div>
         )}
       </div>
-      {readOnly ? <div className="mx-auto w-full max-w-3xl px-5 pb-4"><ReadOnlyNotice sessionId={sessionId} workspaceId={workspaceId} reason={readOnly} /></div> : <div className="mx-auto w-full max-w-3xl px-5 pb-4">
-        {questions[0] &&
-          (questions[0].schema?.["x-suneiro-root"] ? (
-            <RootRequestCard key={questions[0].requestId} question={questions[0]} request={questions[0].schema["x-suneiro-root"]} />
+      {/* Above whatever is below the chat, however tall. It would cover a part of the question. */}
+      {!atBottom && items.length > 0 && !(cloud && permissions.length > 0) && (
+        <div className="relative z-20">
+          <button
+            onClick={jumpToLatest}
+            className="absolute bottom-4 left-1/2 flex -translate-x-1/2 items-center gap-1 rounded-full border border-border bg-elevated px-3 py-1 text-xs whitespace-nowrap text-muted shadow-md hover:text-fg"
+          >
+            <ArrowDown size={12} /> Jump to latest
+          </button>
+        </div>
+      )}
+      {readOnly ? <div className="mx-auto w-full max-w-3xl px-5 pb-4"><ReadOnlyNotice sessionId={sessionId} workspaceId={workspaceId} reason={readOnly} /></div> : <div className="mx-auto w-full max-w-3xl px-5 pb-4 max-md:flex max-md:min-h-0 max-md:flex-col">
+        {/* On a phone a question gets the room that the text box and Stop leave. Alone, it scrolls inside, above its answers. */}
+        <div className={clsx("max-md:min-h-0 max-md:overflow-y-auto", questions.length + permissions.length === 1 && "max-md:flex max-md:flex-col")}>
+          {questions[0] &&
+            (questions[0].schema?.["x-suneiro-root"] ? (
+              <RootRequestCard key={questions[0].requestId} question={questions[0]} request={questions[0].schema["x-suneiro-root"]} />
+            ) : (
+              <QuestionCard key={questions[0].requestId} sessionId={sessionId} question={questions[0]} />
+            ))}
+          {cloud ? (
+            // Several at once must not push the text box off a small screen.
+            <div className={permissions.length > 1 ? "max-h-[60dvh] overflow-y-auto" : "max-md:flex max-md:min-h-0 max-md:flex-col"}>{asks}</div>
           ) : (
-            <QuestionCard key={questions[0].requestId} sessionId={sessionId} question={questions[0]} />
-          ))}
-        {permissions.map((p) => (
-          <PermissionPrompt key={p.requestId} sessionId={sessionId} permission={p} />
-        ))}
+            asks
+          )}
+        </div>
         {questions.length === 0 && permissions.length === 0 && <DelegationPanel key={sessionId} sessionId={sessionId} />}
+        {IS_WEB && <NotifyOffer />}
         <Composer sessionId={sessionId} workspaceId={workspaceId} />
       </div>}
     </div>
@@ -192,19 +269,35 @@ export function Chat({ sessionId, workspaceId }: { sessionId: string; workspaceI
 }
 
 const EMPTY: Item[] = [];
+/** Rows in Root's chat that nobody said: with only these it has no conversation yet. */
+const BESIDE: Item["kind"][] = ["rootModel", "rootMemory", "rootSummary"];
+
+/** Root's automatic message with the notes of tasks. */
+const isNoteList = (it: Item) => it.kind === "user" && chatNotes(it.text) !== null;
 
 /** Searchable text of a transcript item. */
-function itemText(it: Item): string {
+function itemText(it: Item, rootModels: RootModels | null): string {
   switch (it.kind) {
     case "user":
     case "assistant":
     case "thought":
-    case "error":
       return it.text;
+    case "error":
+      return it.command ? LOST_WHILE.join(it.command) : it.text;
     case "tool":
       return it.call.title ?? "";
     case "plan":
       return it.entries.map((e) => e.content).join("\n");
+    case "pullRequest":
+      return `Pull request #${it.number} opened`;
+    case "rootModel":
+      return rootModelText(it, rootModels);
+    case "rootMemory":
+      return rootMemoryText(it);
+    case "rootSummary":
+      return ROOT_SUMMARY[it.change];
+    case "rootNote":
+      return Object.values(noteWords(it.note)).join(" ");
     default:
       return "";
   }
@@ -241,28 +334,41 @@ function EmptyChat({ state }: { state: string }) {
   );
 }
 
-const Row = memo(function Row({ item, sessionId }: { item: Item; sessionId: string }) {
+function UserMessage({ text, images }: { text: string; images?: string[] }) {
+  return (
+    <div className="flex max-w-[85%] flex-col items-end gap-1.5">
+      {!!images?.length && (
+        <div className="flex flex-wrap justify-end gap-1.5">
+          {images.map((p) => (
+            <ImageThumb key={p} path={p} size={96} />
+          ))}
+        </div>
+      )}
+      {text && <div className="selectable rounded-xl bg-hover px-3.5 py-2 text-[13.5px] leading-relaxed whitespace-pre-wrap">{text}</div>}
+    </div>
+  );
+}
+
+const UNANSWERED: Record<Asked, string> = {
+  command: "The agent asked to run a command and got no answer.",
+  file: "The agent asked to change a file and got no answer.",
+  permission: "The agent asked for permission and got no answer.",
+  question: "The agent asked a question and got no answer.",
+};
+
+const Row = memo(function Row({ item: told, sessionId, noted }: { item: Item; sessionId: string; noted: boolean }) {
+  // Lost changes are read anew: their time gets a date once it isn't from today.
+  const item = told.kind === "error" && told.unsaved ? { ...told, text: changesMissing(told.unsaved) } : told;
   switch (item.kind) {
     case "user": {
       const notes = sessionId === ROOT_ID ? chatNotes(item.text) : null;
-      if (notes) return <NoteCards notes={notes} />;
+      if (notes) return noted ? null : <NoteCards notes={notes} />;
       const root = fromRoot(item.text);
       if (root !== null) return <FromRootMessage text={root} />;
       return (
         <div className="group flex items-start justify-end gap-1.5 pt-5 pb-1">
           {item.checkpoint && <RestoreButton sessionId={sessionId} commit={item.checkpoint} />}
-          <div className="flex max-w-[85%] flex-col items-end gap-1.5">
-            {item.images && (
-              <div className="flex flex-wrap justify-end gap-1.5">
-                {item.images.map((p) => (
-                  <ImageThumb key={p} path={p} size={96} />
-                ))}
-              </div>
-            )}
-            {item.text && (
-              <div className="selectable rounded-xl bg-hover px-3.5 py-2 text-[13.5px] leading-relaxed whitespace-pre-wrap">{item.text}</div>
-            )}
-          </div>
+          <UserMessage text={item.text} images={item.images} />
         </div>
       );
     }
@@ -282,6 +388,7 @@ const Row = memo(function Row({ item, sessionId }: { item: Item; sessionId: stri
         </div>
       );
     case "assistant":
+      if (sessionId === ROOT_ID && item.text === REMOVED) return <div className="py-1"><RootStepRow step={REMOVED_STEP} running={false} /></div>;
       return (
         <div className="group relative py-2">
           <Markdown text={item.text} />
@@ -292,6 +399,8 @@ const Row = memo(function Row({ item, sessionId }: { item: Item; sessionId: stri
       return <Thought text={item.text} />;
     case "tool": {
       const step = sessionId === ROOT_ID ? rootStep(item.call) : null;
+      // The row of the entry says it, and also when it is gone again.
+      if (step?.tool === "remember" && step.tone === "done") return null;
       return (
         <div className="py-1">
           {step ? <RootStepRow step={step} running={item.call.status === "in_progress" || item.call.status === "pending"} /> : <ToolCallCard call={item.call} />}
@@ -316,20 +425,34 @@ const Row = memo(function Row({ item, sessionId }: { item: Item; sessionId: stri
         </div>
       );
     case "turnEnd": {
-      const took = item.startedAt ? duration(item.ts - item.startedAt) : null;
+      const { ts, startedAt, waited = 0 } = item;
+      const took = startedAt ? duration(ts - startedAt) : null;
       return (
         <div className="flex items-center gap-2 py-2 text-[11px] text-faint">
           <span className="h-px flex-1 bg-border" />
           {item.stopReason === "end_turn"
-            ? took && `Worked for ${took}`
+            ? startedAt && `Worked for ${duration(ts - startedAt - waited)}`
             : `Stopped (${item.stopReason.replace(/_/g, " ")})${took ? ` after ${took}` : ""}`}
           <span className="h-px flex-1 bg-border" />
         </div>
       );
     }
+    case "unanswered":
+      return <p className="py-2 text-xs text-muted">{UNANSWERED[item.asked]}</p>;
+    case "pullRequest":
+      return <PullRequestRow number={item.number} url={item.url} />;
+    case "rootModel":
+      return <RootModelLine item={item} />;
+    case "rootMemory":
+      return <RootMemoryRow item={item} />;
+    case "rootSummary":
+      return <RootLine>{ROOT_SUMMARY[item.change]}</RootLine>;
+    case "rootNote":
+      return <NoteRow note={item.note} />;
     case "error":
+      if (sessionId === ROOT_ID && item.failure) return <RootFailure text={item.text} />;
       return item.failure ? (
-        <CloudTaskFailure sessionId={sessionId} failure={item.failure} />
+        <CloudTaskFailure sessionId={sessionId} failure={{ ...item.failure, message: item.text }} command={item.command} />
       ) : (
         <SessionError sessionId={sessionId} text={item.text} />
       );
@@ -388,14 +511,11 @@ function RestoreButton({ sessionId, commit }: { sessionId: string; commit: strin
   );
 }
 
-/** A queued follow-up: dismiss it, or edit it (which holds the queue until saved). */
-function QueuedMessage({ sessionId, index, item }: { sessionId: string; index: number; item: Queued }) {
+/** A follow-up that waits for Root: dismiss it, or edit it (which holds the queue until saved). Every other chat has `MessageQueue`. */
+function RootQueued({ sessionId, index, item }: { sessionId: string; index: number; item: Queued }) {
   const { text, images } = item;
   const running = useStore((s) => s.views[sessionId]?.state === "running");
   const canSteer = useStore((s) => s.views[sessionId]?.capabilities?.steering);
-  const recoveryHeld = useStore((state) => state.views[sessionId]?.cloudRecoveryHold ?? false);
-  const recoveryBlocked = useStore((state) => recoveryBlocksSend(state.views[sessionId] ?? {}));
-  const cloud = useStore((s) => isCloudWorkspace(s.workspaces.find((w) => s.sessions[w.id]?.some((session) => session.id === sessionId))));
   const [editing, setEditing] = useState(false);
   const [value, setValue] = useState(text);
   const ref = useRef<HTMLTextAreaElement>(null);
@@ -469,18 +589,13 @@ function QueuedMessage({ sessionId, index, item }: { sessionId: string; index: n
         )}
         {text}
       </span>
-      {(running || recoveryHeld || item.returned) && (
+      {(running || item.returned) && (
         <button
-          disabled={recoveryBlocked || cloud && running && canSteer !== true}
-          onClick={() => { if (recoveryHeld && !running) void actions.sendHeldCloudQueued(sessionId, index); else if (item.returned && !running) void actions.sendCloudQueued(sessionId, index); else void actions.steerQueued(sessionId, index); }}
+          onClick={() => void (item.returned && !running ? actions.sendCloudQueued(sessionId, index) : actions.steerQueued(sessionId, index))}
           className="flex shrink-0 items-center gap-1 rounded px-1 py-0.5 text-[11px] text-faint hover:bg-hover hover:text-fg"
           title={
-            recoveryHeld && !running
-              ? "Explicitly send this held follow-up after verified resource recovery. No automatic queue replay."
-              : item.returned && !running
+            item.returned && !running
               ? "Suneiro Cloud didn't confirm this message. Sending it again is safe: it is never sent twice."
-              : cloud && canSteer !== true
-              ? "Live steering is unavailable for this cloud task; this message waits for the turn to finish"
               : canSteer === true
               ? "Send now: the agent picks it up immediately, without stopping"
               : canSteer === false
@@ -488,7 +603,7 @@ function QueuedMessage({ sessionId, index, item }: { sessionId: string; index: n
                 : "Send now: may stop the current turn if live steering is unavailable"
           }
         >
-          <CornerDownLeft size={11} /> {recoveryHeld ? "Send explicitly" : item.returned && !running ? "Send again" : "Send now"}
+          <CornerDownLeft size={11} /> {item.returned && !running ? "Send again" : "Send now"}
         </button>
       )}
       <button onClick={start} className="shrink-0 rounded p-0.5 text-faint hover:bg-hover hover:text-fg" title="Edit">
@@ -550,8 +665,52 @@ function planText(toolCall: any): string | null {
 }
 
 function PermissionPrompt({ sessionId, permission }: { sessionId: string; permission: Permission }) {
-  const title = permission.toolCall?.title ?? "The agent wants to run a tool";
-  const plan = planText(permission.toolCall);
+  const cloud = useStore(() => isCloudSession(sessionId));
+  const { toolCall, answer, problem } = permission;
+  // The agent's words: a question can come without choices, or with ones that can't be sent back.
+  const options = Array.isArray(permission.options) ? permission.options.filter((o) => typeof o?.optionId === "string") : [];
+  const edit = useMemo(() => editPermission(toolCall), [toolCall]);
+  const command = useMemo(() => (cloud && !edit ? commandPermission(toolCall) : null), [cloud, edit, toolCall]);
+  const chosen = answer && options.find((o) => o.optionId === answer.optionId);
+  const answers = (
+    <>
+      {IS_WEB && !answer && <AnswerTime expiresAt={permission.expiresAt} className={edit || command ? "mt-3 -mb-1.5" : "mb-2"} />}
+      {!options.length && <p className={clsx("text-xs", (edit || command) && "mt-3")}>This question came without choices, so it can't be answered here.</p>}
+      <div className={clsx("flex flex-wrap gap-1.5", (edit || command) && "mt-3")}>
+        {options.map((o) => (
+          <button
+            key={o.optionId}
+            type="button"
+            disabled={!!answer}
+            aria-pressed={o === chosen}
+            onClick={() => actions.respondPermission(sessionId, permission.requestId, o.optionId)}
+            className={clsx(
+              "flex items-center gap-1 rounded-md px-2.5 py-1 text-left text-xs font-medium",
+              String(o.kind).startsWith("allow") ? "bg-accent text-accent-fg" : "border border-border enabled:hover:bg-hover",
+              answer && o !== chosen && "opacity-40",
+            )}
+          >
+            {o === chosen && <Check size={12} aria-hidden className="shrink-0" />}
+            {String(o.name ?? o.optionId)}
+          </button>
+        ))}
+      </div>
+      {/* One element that stays, so a screen reader says it once. */}
+      <p role="status" className={clsx("flex items-center gap-2 text-xs text-muted", answer && "mt-2")}>
+        {answer && (
+          <>
+            <span className="pulse h-1.5 w-1.5 shrink-0 rounded-full bg-accent" />
+            <span className="min-w-0 wrap-anywhere">{chosen ? `You answered: ${chosen.name}. Working…` : "Working…"}</span>
+          </>
+        )}
+      </p>
+      {problem && <p role="alert" data-answer-problem className="mt-2 text-xs wrap-anywhere text-del-fg">{problem}</p>}
+    </>
+  );
+  if (edit) return <EditPermission request={edit}>{answers}</EditPermission>;
+  if (command) return <CommandPermission request={command}>{answers}</CommandPermission>;
+  const title = toolCall?.title ?? "The agent wants to run a tool";
+  const plan = planText(toolCall);
   return (
     <div className="mb-2 rounded-lg border border-warn/50 bg-elevated p-3 shadow-sm">
       <div className="mb-2 flex items-center gap-2 text-[13px]">
@@ -563,20 +722,7 @@ function PermissionPrompt({ sessionId, permission }: { sessionId: string; permis
           <Markdown text={plan} />
         </div>
       )}
-      <div className="flex flex-wrap gap-1.5">
-        {permission.options.map((o) => (
-          <button
-            key={o.optionId}
-            onClick={() => actions.respondPermission(sessionId, permission.requestId, o.optionId)}
-            className={clsx(
-              "rounded-md px-2.5 py-1 text-xs font-medium",
-              o.kind.startsWith("allow") ? "bg-accent text-accent-fg" : "border border-border hover:bg-hover",
-            )}
-          >
-            {o.name}
-          </button>
-        ))}
-      </div>
+      {answers}
     </div>
   );
 }
@@ -612,29 +758,77 @@ function Composer({ sessionId, workspaceId }: { sessionId: string; workspaceId: 
   }, [draft]);
 
   const queued = useStore((s) => s.views[sessionId]?.queued) ?? EMPTY_QUEUE;
-  const queueHeld = useStore((s) => s.views[sessionId]?.queueHeld ?? false);
+  const images = useStore((s) => s.attachments[sessionId]) ?? EMPTY_IMAGES;
+  // The chat is at work: a turn runs, or a message goes next. Both can be stopped.
+  const busy = useStore((s) => (root ? running : canStop(s.views[sessionId])));
+  // Where a message can go out in place of the running turn, or into it. Everywhere else it waits.
+  const ways = useStore((s) => nowOffered(s, sessionId, images.length > 0));
+  const stopping = useStore((s) => !!s.views[sessionId]?.cloudQueue && isStopping(s.views[sessionId].cloudQueue!));
+  const steers = useStore((s) => s.views[sessionId]?.capabilities?.steering === true) && !(cloud && images.length);
   const commands = useStore((s) => s.views[sessionId]?.commands) ?? EMPTY_COMMANDS;
   // @file mentions anywhere, /commands at the start of the message.
   const [suggest, setSuggest] = useState<{ start: number; kind: "file" | "command"; items: Suggestion[] } | null>(null);
   const [suggestIndex, setSuggestIndex] = useState(0);
 
-  const images = useStore((s) => s.attachments[sessionId]) ?? EMPTY_IMAGES;
   const imageInput = useStore((s) => s.views[sessionId]?.capabilities?.images);
   const recoveryBlocked = useStore((state) => recoveryBlocksSend(state.views[sessionId] ?? {}));
-  // Web: a task can't start without a plan. The message stays here instead of being sent and refused.
-  const started = useStore((s) => !!s.views[sessionId]?.cloudConnection?.taskId || (s.views[sessionId]?.transcript.items.length ?? 0) > 0);
+  // Web: without a plan neither a task starts nor a message goes to one that ran. It stays here instead of being sent and refused.
+  const started = useStore((s) => taskStarted(s.views[sessionId]));
   const planNeeded = usePlanStore((s) => IS_WEB && s.required) && cloud;
+  const mode = IS_WEB && cloud ? cloudMode(agentId, plan, config) : null;
+  const planOffered = !(IS_WEB && cloud) || canPlan(agentId);
   const closed = useStore((s) => IS_WEB && s.cloudTasksClosed) && cloud;
-  const canSend = !((planNeeded || closed) && !started) && !recoveryBlocked && (!cloud || imageInput === true || images.length === 0) && (!!draft.trim() || images.length > 0);
-  const send = () => {
+  // The task says so before any message is refused; the text stays, and "Start a new task" takes it along.
+  const ended = useStore((s) => IS_WEB && (s.views[sessionId]?.ended ?? false)) && cloud;
+  // A message that was put back can have more images than fit: they stay, and it goes out once enough are removed.
+  const { over, reason: noRoom } = useMemo(() => (IS_WEB && cloud ? imagesOver(images) : imagesOver([])), [images, cloud]);
+  // Web: the model of Suneiro Cloud's Root is gone. Only the user picks another one, and only they send what they wrote.
+  const modelGone = useStore((s) => root && rootNeedsModel(s));
+  const cloudGone = useStore((s) => { const { gone, name } = cloudModel(s, workspaceId, sessionId); return cloud && gone ? modelGoneText(name, taskStarted(s.views[sessionId])) : null; });
+  // The user sent while a choice of the model was being stored (`held`): once it is ("stored"), the message goes out.
+  const waiting = useStore((s) => heldInComposer(s, sessionId));
+  /** Cloud: a pull request is being made ("create") or updated. Until that has ended, what is written stays here. */
+  const publishes = usePublishStore((s) => { const run = waitsFor(s.chats[sessionId] ?? newPublish); return run ? (run.update ? "update" : "create") : null; });
+  const unfinished = usePublishStore((s) => !!s.chats[sessionId]?.run?.unfinished);
+  // Paused: only the person's own message goes on, also an empty one, and one at a time.
+  const pause = useStore((s) => (IS_WEB && s.views[sessionId]?.pause) || null);
+  const onItsWay = useStore((s) => ["sending", "checking", "accepted"].includes(s.views[sessionId]?.outgoing?.state ?? ""));
+  const canSend = !publishes && !modelGone && !cloudGone && !ended && !planNeeded && !(closed && !started) && !recoveryBlocked && (!cloud || imageInput === true || images.length === 0) && !over.length && (pause ? pause === "paused" && !onItsWay && !images.length : !!draft.trim() || images.length > 0);
+  /** `soon`: now, where that is offered, and otherwise after this turn like any other. */
+  const send = (soon = false) => {
     const text = draft.trim();
-    if (!canSend) return;
+    if (pause) {
+      if (!canSend) return;
+      offerNotifications();
+      void actions.continueTask(sessionId);
+      ref.current?.focus();
+      return;
+    }
+    // Sent already: a second click can come before the empty text box is drawn.
+    const now = useStore.getState();
+    if (!canSend || !(now.drafts[sessionId]?.trim() || now.attachments[sessionId]?.length)) return;
+    if (actions.holdForModel(sessionId)) return;
+    const right = soon && ways;
+    // Another message is stopping the turn: until that is answered, this one stays here.
+    if (right && isStoppingNow(sessionId)) return;
+    if (!(right && steers) && refusesMore(sessionId)) return;
+    if (IS_WEB) offerNotifications();
     actions.takeDraft(sessionId);
     actions.setAttachments(sessionId, []);
     // While the agent works, follow-ups wait and go out when the turn ends.
-    if (running) actions.queue(sessionId, text, images);
+    if (right) sendNow(sessionId, text, images);
+    else if (running) actions.queue(sessionId, text, images);
     else void actions.send(sessionId, text, images);
+    ref.current?.focus();
   };
+  useEffect(() => {
+    if (waiting !== "stored") return;
+    if (!pause) send();
+    // It couldn't go out, for a reason that the composer shows, such as an image that the new agent can't read.
+    actions.dropHeld(sessionId);
+  }, [waiting]); // eslint-disable-line react-hooks/exhaustive-deps
+  // A text box that is gone, as in an archived chat, doesn't send once it is back.
+  useEffect(() => () => actions.dropHeld(sessionId), [sessionId]);
 
   const onPaste = (e: React.ClipboardEvent) => {
     const files = [...e.clipboardData.files].filter((f) => f.type.startsWith("image/"));
@@ -670,6 +864,19 @@ function Composer({ sessionId, workspaceId }: { sessionId: string; workspaceId: 
       }
     });
   }, [sessionId, cloud, imageInput]);
+
+  // Web: files dropped on the text box are never left to the browser, which would open a picture in place of the app and
+  // lose what is attached; they get the same check and sentences as paste and the file button. A link or text let go in
+  // the text stays the browser's (`guardDrops` stops it elsewhere). The Mac app gets file drops from Tauri (`onFileDrop`
+  // above), not here.
+  const dropsHere = IS_WEB || (cloud && imageInput !== true);
+  const onDrop = (e: React.DragEvent) => {
+    const files = [...e.dataTransfer.files];
+    if (!dropsHere || !files.length) return;
+    e.preventDefault();
+    if (cloud && imageInput !== true) { toast(CLOUD_IMAGE_REASON, "info"); return; }
+    for (const f of files) void actions.attachBlob(sessionId, f);
+  };
 
   const updateSuggestions = (text: string, caret: number) => {
     const cmd = /^\/(\S*)$/.exec(text.slice(0, caret));
@@ -735,10 +942,13 @@ function Composer({ sessionId, workspaceId }: { sessionId: string; workspaceId: 
   return (
     <>
     {IS_WEB && <SentDraftNote sessionId={sessionId} />}
-    {IS_WEB && cloud && <PlanGate where={started ? "task" : "draft"} className="mb-2" />}
+    {IS_WEB && root && <RootModelGone />}
+    {cloud && !ended && <CloudModelNotice sessionId={sessionId} workspaceId={workspaceId} />}
+    {IS_WEB && cloud && <PlanGate where={ended ? "ended" : started ? "task" : "draft"} className="mb-2" />}
+    {pause && <PauseNote sessionId={sessionId} pause={pause} disabled={!canSend} busy={onItsWay} onContinue={() => send()} />}
     <div
-      onDragOver={(e) => { if (cloud && imageInput !== true && e.dataTransfer.types.includes("Files")) e.preventDefault(); }}
-      onDrop={(e) => { if (cloud && imageInput !== true && e.dataTransfer.files.length) { e.preventDefault(); toast(CLOUD_IMAGE_REASON, "info"); } }}
+      onDragOver={(e) => { if (dropsHere && e.dataTransfer.types.includes("Files")) e.preventDefault(); }}
+      onDrop={onDrop}
       className={clsx(
         "relative rounded-xl border bg-elevated shadow-sm focus-within:border-accent/60",
         dropping ? "border-accent border-dashed" : "border-border",
@@ -767,19 +977,21 @@ function Composer({ sessionId, workspaceId }: { sessionId: string; workspaceId: 
         </div>
       )}
       {!root && !cloud && <ChromeBar sessionId={sessionId} />}
-      {queued.length > 0 && (
+      {root && queued.length > 0 && (
         <div className="space-y-1 border-b border-border px-3 pt-2 pb-2">
-          {cloud && queueHeld && <div className="flex items-center gap-2 text-xs text-muted"><span>Cloud follow-ups paused. Check status before sending again.</span><button type="button" onClick={() => void actions.reconnectCloud(sessionId)} className="rounded border border-border px-2 py-1 hover:bg-hover">Reconnect</button></div>}
           {queued.map((q, i) => (
-            <QueuedMessage key={`${i}:${q.text}`} sessionId={sessionId} index={i} item={q} />
+            <RootQueued key={`${i}:${q.text}`} sessionId={sessionId} index={i} item={q} />
           ))}
         </div>
       )}
+      {!root && <MessageQueue sessionId={sessionId} cloud={cloud} planNeeded={planNeeded} />}
       {cloud && imageInput !== true && images.length > 0 && <p className="px-3 pt-2 text-xs text-warn">{CLOUD_IMAGE_REASON} Remove attached images to send.</p>}
+      {pause && images.length > 0 && <p role="status" data-pause-images className="px-3 pt-2 text-xs text-warn">{PAUSE.images}</p>}
+      {noRoom && <p role="alert" data-image-problem className="px-3 pt-2 text-xs text-warn">{noRoom}</p>}
       {images.length > 0 && (
         <div className="flex flex-wrap gap-2 px-3 pt-3">
           {images.map((p) => (
-            <ImageThumb key={p} path={p} size={56} onRemove={() => actions.setAttachments(sessionId, images.filter((x) => x !== p))} />
+            <ImageThumb key={p} path={p} size={56} over={over.includes(p)} onRemove={() => actions.setAttachments(sessionId, images.filter((x) => x !== p))} />
           ))}
         </div>
       )}
@@ -816,25 +1028,29 @@ function Composer({ sessionId, workspaceId }: { sessionId: string; workspaceId: 
           } else if (e.metaKey && e.shiftKey && e.key.toLowerCase() === "e") {
             e.preventDefault();
             toggleFast(sessionId, config);
-          } else if (e.key === "Tab" && e.shiftKey) {
+          } else if (e.key === "Tab" && e.shiftKey && (root || planOffered)) {
             e.preventDefault();
             if (!root) void actions.togglePlan(sessionId);
           } else if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
             e.preventDefault();
-            send();
-          } else if (e.key === "Escape" && running) {
+            send(!root && (e.metaKey || e.ctrlKey));
+          } else if (e.key === "Escape" && busy) {
             void actions.cancel(sessionId);
           }
         }}
         rows={1}
-        placeholder={running ? "Queue a follow-up… (Esc to stop)" : root ? "Ask about your chats, or say what to start" : `Ask the agent to do something · @ to mention a file${commands.length ? " · / for commands" : ""}`}
+        placeholder={ended ? `This task has ended.${planNeeded ? "" : " Start a new task to go on."}` : running ? (root ? "Queue a follow-up… (Esc to stop)" : "Add a message for after this turn…") : root ? "Ask about your chats, or say what to start" : `Ask the agent to do something · @ to mention a file${commands.length ? " · / for commands" : ""}`}
         className="selectable block max-h-72 w-full resize-none bg-transparent px-3.5 pt-3 pb-1 text-[13.5px] leading-relaxed outline-none placeholder:text-faint"
       />
+      {(publishes || unfinished) && <p role="status" className="px-3.5 pb-1 text-xs text-muted">{publishes ? MESSAGE_WAITS[publishes] : CAN_WRITE}</p>}
       <div className="flex flex-wrap items-center gap-1 px-2 pb-2 whitespace-nowrap">
-        {!root && <button
+        {!root && !planOffered && mode && <span title={mode.title} className="flex shrink-0 items-center gap-1 px-1.5 py-1 text-xs font-medium text-muted"><ChevronsRight size={12} />{mode.label}</span>}
+        {!root && planOffered && <button
           onClick={() => actions.togglePlan(sessionId)}
           title={
-            plan
+            mode
+              ? mode.title
+              : plan
               ? "Plan: the agent plans first and asks before making changes. Shift+Tab to switch."
               : "Auto: the agent edits files and runs commands without asking. Shift+Tab to switch."
           }
@@ -844,12 +1060,12 @@ function Composer({ sessionId, workspaceId }: { sessionId: string; workspaceId: 
           )}
         >
           {plan ? <ListChecks size={12} /> : <ChevronsRight size={12} />}
-          {plan ? "Plan" : "Auto"}
+          {mode ? mode.label : plan ? "Plan" : "Auto"}
           <kbd className="ml-0.5 font-sans font-normal text-faint">⇧⇥</kbd>
         </button>}
-        {!root && <span className="mx-0.5 h-3.5 w-px bg-border" />}
-        {/* In Suneiro Cloud the service picks Root's model, and it reads no images. */}
-        {!(root && IS_WEB) && <ModelPicker sessionId={sessionId} workspaceId={workspaceId} agentId={agentId} config={config} />}
+        {!root && (planOffered || mode) && <span className="mx-0.5 h-3.5 w-px bg-border" />}
+        {/* Suneiro Cloud has its own models for Root, and it reads no images. */}
+        {root && IS_WEB ? <RootModelPicker /> : <ModelPicker sessionId={sessionId} workspaceId={workspaceId} agentId={agentId} config={config} />}
         {!root && visibleConfig.map((c) => (
           <ConfigControl key={c.id} sessionId={sessionId} option={c} />
         ))}
@@ -861,18 +1077,22 @@ function Composer({ sessionId, workspaceId }: { sessionId: string; workspaceId: 
         {!cloud && <ChatAccount sessionId={sessionId} agentId={agentId} />}
         <SessionCost sessionId={sessionId} />
         {usage && usage.size > 0 && <ContextUsage used={usage.used} size={usage.size} />}
-        {running ? (
-          <button onClick={() => actions.cancel(sessionId)} title="Stop (Esc)" className="rounded-md bg-fg p-1.5 text-bg">
+        {busy && !root && (!!draft.trim() || images.length > 0) && (
+          <SendWays disabled={!canSend || !!waiting} waiting={!!waiting} now={ways ? (stopping ? "stopping" : steers ? "steer" : "stop") : null} onSend={send} />
+        )}
+        {busy ? (
+          <button onClick={() => actions.cancel(sessionId)} aria-label="Stop" title="Stop (Esc)" className="flex items-center justify-center rounded-md bg-fg p-1.5 text-bg max-md:size-10">
             <Square size={12} fill="currentColor" />
           </button>
         ) : (
           <button
-            onClick={send}
-            disabled={!canSend}
-            title={started ? "Send (Enter)" : planNeeded ? "Starting a Cloud task needs an active plan" : closed ? TASKS_CLOSED : "Send (Enter)"}
-            className="rounded-md bg-accent p-1.5 text-accent-fg disabled:opacity-40"
+            onClick={() => send()}
+            disabled={!canSend || !!waiting}
+            aria-busy={!!waiting}
+            title={publishes ? MESSAGE_WAITS[publishes] : modelGone ? "Choose another model to go on" : cloudGone && !ended ? cloudGone : ended ? `This task has ended${planNeeded ? "" : ". Start a new task to go on"}` : planNeeded ? (started ? "New messages need an active Cloud plan" : "Starting a Cloud task needs an active plan") : closed && !started ? TASKS_CLOSED : pause === "pausing" ? "This task is still stopping" : pause ? "Continue (Enter)" : "Send (Enter)"}
+            className="flex items-center justify-center rounded-md bg-accent p-1.5 text-accent-fg disabled:opacity-40 max-md:size-10"
           >
-            <ArrowUp size={14} />
+            {waiting ? <Loader2 size={14} className="animate-spin" /> : <ArrowUp size={14} />}
           </button>
         )}
       </div>
@@ -881,30 +1101,70 @@ function Composer({ sessionId, workspaceId }: { sessionId: string; workspaceId: 
   );
 }
 
+/** A paused task, above its text box: nothing went wrong. `busy`: the person has gone on, and the cloud hasn't answered yet. */
+function PauseNote({ sessionId, pause, disabled, busy, onContinue }: { sessionId: string; pause: Pause; disabled: boolean; busy: boolean; onContinue: () => void }) {
+  const problem = useStore((s) => s.views[sessionId]?.pauseProblem);
+  // After a Continue that didn't start, the machine can run up to its full time.
+  const reason = useStore((s) => (pause === "pausing" && s.views[sessionId]?.pauseReason === TASK_ENDED && s.views[sessionId].transcript.items.some((it, i, all) => it.kind === "error" && it.failure?.code === CONTINUE_FAILED && !all.slice(i).some((x) => x.kind === "user")) ? null : s.views[sessionId]?.pauseReason));
+  const keptUntil = useStore((s) => s.views[sessionId]?.keptUntil);
+  return (
+    <div role="note" data-pause={pause} className="mb-2 rounded-lg border border-border bg-elevated px-3 py-2.5 text-xs">
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
+        <div className="min-w-0 flex-1 basis-56 leading-relaxed">
+          <p>{pauseText(pause, reason, keptUntil)}</p>
+          {pause === "paused" && <p className="text-[11px] text-muted">{PAUSE.costs}</p>}
+        </div>
+        {pause === "paused" && (
+          <button type="button" disabled={disabled} aria-busy={busy} onClick={onContinue} className="flex shrink-0 items-center gap-1.5 rounded-md bg-accent px-3 py-1.5 font-medium text-accent-fg disabled:opacity-40 max-md:min-h-10">
+            {busy ? <Loader2 size={12} className="animate-spin" /> : <Play size={12} />} Continue
+          </button>
+        )}
+      </div>
+      {/* One element that stays, so a screen reader says it once. */}
+      <p role="status" data-pause-problem className={clsx("leading-relaxed text-warn", problem && "mt-2")}>{problem}</p>
+    </div>
+  );
+}
+
+/** As of this moment: a second key press can come before the first one is drawn. */
+const isStoppingNow = (sessionId: string) => {
+  const queue = useStore.getState().views[sessionId]?.cloudQueue;
+  return !!queue && isStopping(queue);
+};
+
 const EMPTY_CONFIG: ConfigOption[] = [];
 const EMPTY_QUEUE: Queued[] = [];
 const EMPTY_IMAGES: string[] = [];
 const EMPTY_COMMANDS: SlashCommand[] = [];
 type Suggestion = { value: string; label: string; detail: string };
 
-/** This chat's cost so far (reported by the agent, or estimated from tokens). */
+/**
+ * This chat's cost so far (reported by the agent, or estimated from tokens). Web: beside an amount of a task whose model
+ * the plan includes it says that this is no extra charge; on a narrow screen the two have a line of their own, and on a
+ * wide one the text wraps where it stands before it pushes Send out of the row.
+ */
 function SessionCost({ sessionId }: { sessionId: string }) {
   const t = useStore(useShallow((s) => totals(s.usage.filter((u) => u.sessionId === sessionId))));
+  const planPays = useStore((s) => IS_WEB && s.views[sessionId]?.cloudConnection?.planPays === true);
   if (!t.tokens) return null;
   const known = t.cost > 0 || !t.unpriced;
+  // A sum of turns can miss a round cent by a hair: 0.001 + 0.009 is 0.00999….
+  const cost = IS_WEB ? Number(t.cost.toFixed(12)) : t.cost;
+  const amount = IS_WEB && cost > 0 && cost < 0.01 ? "under $0.01" : formatCost(cost, t.estimated);
+  const words = known && planPays;
   return (
     <span
-      className="mr-1 shrink-0 text-[11px] text-muted"
+      className={clsx("mr-1", words ? "order-last basis-full px-1.5 leading-tight whitespace-normal md:order-none md:max-w-max md:grow-999 md:basis-28 md:px-0 md:text-right" : "shrink-0", "text-[11px] text-muted")}
       title={[
         `This chat: ${formatTokens(t.tokens)} tokens`,
-        known ? `${formatCost(t.cost, t.estimated)}${t.estimated ? " (partly estimated from tokens)" : " as reported by the agent"}` : "",
+        known ? `${amount}${t.estimated ? " (partly estimated from tokens)" : " as reported by the agent"}` : "",
         t.unpriced ? `${t.unpriced} turn(s) on models without a catalog price` : "",
         "At API prices; subscription plans aren't billed per token.",
       ]
         .filter(Boolean)
         .join("\n")}
     >
-      {known ? formatCost(t.cost, t.estimated) : `${formatTokens(t.tokens)} tok`}
+      {words ? `${amount} at API prices, no extra charge` : known ? amount : `${formatTokens(t.tokens)} tok`}
     </span>
   );
 }
@@ -991,9 +1251,10 @@ function ConfigControl({ sessionId, option }: { sessionId: string; option: Confi
 
 function CloudConnectionNotice({ sessionId }: { sessionId: string }) {
   const connection = useStore((s) => s.views[sessionId]?.cloudConnection);
+  const working = useStore((s) => ["running", "connecting"].includes(s.views[sessionId]?.state ?? ""));
   const [busy, setBusy] = useState(false);
   if (!connection || connection.connected) return null;
-  return <div role="status" className="mx-auto flex w-full max-w-3xl flex-wrap items-center gap-2 px-5 pb-3 text-xs text-warn"><span title={connection.error ?? undefined}>Cloud connection interrupted; task may still be running.</span><button disabled={busy} onClick={async () => { setBusy(true); try { await actions.reconnectCloud(sessionId); } finally { setBusy(false); } }} className="flex items-center gap-1 rounded border border-border px-2 py-1 text-muted hover:bg-hover hover:text-fg disabled:opacity-50"><RotateCw size={11} />Reconnect cloud task</button></div>;
+  return <div role="status" className="mx-auto flex w-full max-w-3xl flex-wrap items-center gap-2 px-5 pb-3 text-xs text-warn"><span title={connection.error ? customerText(connection.error) : undefined}>{IS_WEB ? `The connection to Suneiro Cloud is lost.${working ? " Your task goes on in the cloud." : ""} Reconnecting…` : "Cloud connection interrupted; task may still be running."}</span><button disabled={busy} onClick={async () => { setBusy(true); try { await actions.reconnectCloud(sessionId); } finally { setBusy(false); } }} className="flex items-center gap-1 rounded border border-border px-2 py-1 text-muted hover:bg-hover hover:text-fg disabled:opacity-50"><RotateCw size={11} />Reconnect cloud task</button></div>;
 }
 function SessionError({ sessionId, text }: { sessionId: string; text: string }) {
   const agentId = useStore((s) => Object.values(s.sessions).flat().find((session) => session.id === sessionId)?.agentId);
@@ -1004,6 +1265,6 @@ function SessionError({ sessionId, text }: { sessionId: string; text: string }) 
   // The web explains a missing plan above the composer (PlanGate).
   if (cloud && isPlanRequired(text)) return IS_WEB ? null : <PlanRequiredNotice />;
   if (cloud && isPlanLimitReached(text)) return IS_WEB ? <AgentError text={planLimitReason(text)} agentId={agentId} cloud onOpenSettings={() => {}} /> : <PlanLimitNotice text={text} />;
-  if (cloud && text.includes("(Phantom cloud_invite_required, ")) return <CloudAccessPendingNotice />;
-  return <AgentError text={text} agentId={agentId} cloud={cloud} onOpenSettings={() => actions.openSettings(true)} />;
+  if (cloud && isInviteRequired(text)) return <CloudAccessPendingNotice />;
+  return <AgentError text={cloud ? customerText(text) : text} agentId={agentId} cloud={cloud} onOpenSettings={() => actions.openSettings(true)} />;
 }

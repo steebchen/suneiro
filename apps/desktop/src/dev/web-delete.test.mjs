@@ -104,6 +104,7 @@ test("deleting asks first, says what goes and what stays, and nothing is sent be
     assert.match(text, /Delete this chat\?.*Fix the login/);
     assert.match(text, /for good, with its messages, images, results and cloud workspace\. It can't be restored\./);
     assert.match(text, /Work that wasn't pushed is lost\. Branches and pull requests on GitHub stay\./);
+    assert.doesNotMatch(text, /Root/, "this account has none");
     assert.equal(doc.activeElement.textContent, "Cancel", "the safe answer is the one Enter gives");
     await click(named("Cancel", dialog()));
     assert.ok(!dialog());
@@ -245,7 +246,7 @@ test("nothing of the chat stays in this browser, and other chats keep theirs", (
     await act(async () => {
       actions.setDraft(other.sessionId, "Keep me");
       actions.setDraft(sessionId, "Secret plan");
-      const [mine, theirs] = await Promise.all([api.saveAttachment("image/png", "AAAA"), api.saveAttachment("image/png", "BBBB")]);
+      const [mine, theirs] = await Promise.all([api.saveAttachment("image/png", "iVBORw0KGgo="), api.saveAttachment("image/png", "iVBORw0KGgoA")]);
       actions.setAttachments(sessionId, [mine]);
       actions.setAttachments(other.sessionId, [theirs]);
       actions.setDiffStats(workspaceId, [{ path: "src/secret.ts", status: "M", additions: 1, deletions: 0 }]);
@@ -430,7 +431,7 @@ test("the desktop keeps its archive button and offers no deletion", async () => 
       const view = createRoot(container);
       await act(async () => view.render(element));
       await settle(10);
-      assert.ok(container.querySelector('[title="Archive cloud task"], [title^="Remove the worktree"]'), `${what}: archive`);
+      assert.ok(container.querySelector('[title="Archive cloud task"], [title^="Hide the chat in the archive"]'), `${what}: archive`);
       assert.ok(!container.querySelector("[aria-haspopup=menu]"), what);
       await act(async () => view.unmount());
       container.remove();

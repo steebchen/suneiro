@@ -164,7 +164,7 @@ pub(crate) fn observe(store: &Store, event: &Event) {
             Event::QuestionResolved { session_id, request_id } | Event::PermissionResolved { session_id, request_id } => {
                 state.asks.lock().remove(&(session_id.clone(), request_id.clone()));
             }
-            Event::TurnEnd { session_id, stop_reason, ts } => {
+            Event::TurnEnd { session_id, stop_reason, ts, .. } => {
                 state.asks.lock().retain(|(s, _), _| s != session_id);
                 let kind = match stop_reason.as_str() {
                     "end_turn" => "finished",
@@ -177,7 +177,7 @@ pub(crate) fn observe(store: &Store, event: &Event) {
                     store.root_note(session_id, kind, &text, Some(format!("turn:{session_id}:{ts}")))?;
                 }
             }
-            Event::SessionState { session_id, state: s, error: Some(error) } if s == "error" && store.root_follows(session_id, now())? => {
+            Event::SessionState { session_id, state: s, error: Some(error), .. } if s == "error" && store.root_follows(session_id, now())? => {
                 let turn: i64 = store
                     .conn
                     .lock()
@@ -385,6 +385,7 @@ impl Core {
                 created_at: now(),
                 title: "Root".into(),
                 archived_at: None,
+                delete_at: None,
                 unread: false,
             })?;
         }
@@ -606,7 +607,7 @@ impl Core {
                 ensure!(args["answers"].is_object(), "answers must be an object");
                 args["answers"].to_string()
             }
-            "clear_chats" => clear.iter().flat_map(Clear::lines).collect::<Vec<_>>().join("\n"),
+            "clear_chats" => clear.iter().flat_map(|c| c.lines(self.cloud.archive_days())).collect::<Vec<_>>().join("\n"),
             _ => String::new(),
         };
         ensure!(text.len() <= 32 * 1024, "text is too long");
@@ -690,7 +691,7 @@ impl Core {
             asked = Some(ask);
         }
         let chats = act.clear.iter().map(|c| c.sessions.len()).sum::<usize>();
-        let warn = (chats > 1).then(|| format!("This clears {chats} chats. Their branches and history stay, and you can restore them from Home."));
+        let warn = (chats > 1).then(|| format!("This clears {chats} chats. You can restore them from Home."));
         let names = self.root_names(act.tool == "start_chat")?;
         let words = self.store.root_user_words()?;
         let action = Action {
@@ -717,6 +718,12 @@ impl Core {
             Decision::Refuse(reason) => bail!("{reason}"),
             Decision::Allow => self.root_run(&act).await,
             Decision::Confirm(reason) => {
+                let reason = match self.cloud.archive_days() {
+                    Some(days) if cloud && !act.clear.is_empty() => cleared_in_cloud(&act.clear, days),
+                    _ => reason,
+                };
+                let here = act.clear.iter().any(|c| !c.ws.is_cloud());
+                let reason = if here { format!("{reason} {}", crate::archive::RULE) } else { reason };
                 let id = uuid::Uuid::new_v4().to_string();
                 let (chat_id, workspace_id) = act.chat.as_ref().map(|(w, s)| (s.id.clone(), w.id.clone())).unzip();
                 // One card may clear chats in several projects; it names them all.
@@ -840,7 +847,7 @@ impl Core {
                     if let Err(e) = self.steer(&session.id, text, vec![]).await {
                         return unsure(e);
                     }
-                } else if let Err(e) = self.send_prompt(&session.id, text, vec![]).await {
+                } else if let Err(e) = self.send_prompt(&session.id, text, vec![], None).await {
                     return if self.root_unconfirmed(ws) { unsure(e) } else { Err(e) };
                 }
                 "message sent"
@@ -886,9 +893,9 @@ impl Core {
         Ok(outcome(done, &act.repo, ws, session))
     }
 
-    /// Archive each target. Uncommitted work is stashed and comes back when the user restores it.
+    /// Archive each target. The folder of one on this Mac stays as it is.
     async fn root_clear(&self, act: &Act) -> Result<Value> {
-        let (mut cleared, mut unsure, mut problems) = (0, false, Vec::new());
+        let (mut cleared, mut unsure, mut dated, mut problems, mut scripts) = (0, false, false, Vec::new(), Vec::new());
         for target in &act.clear {
             let ws = &target.ws;
             let result = match self.root_clearable(target) {
@@ -896,9 +903,15 @@ impl Core {
                 Ok(()) => self.archive_workspace(&ws.id).await.inspect_err(|_| unsure |= ws.is_cloud()),
                 Err(e) => Err(e),
             };
-            if let Err(e) = result {
-                problems.push(format!("{}: {}", target.lines().join(", "), clip(&format!("{e:#}"), 200)));
-                continue;
+            match result {
+                Ok(done) => {
+                    dated |= !ws.is_cloud() && done.delete_at.is_some();
+                    scripts.extend(done.script_failed.map(|e| format!("{}: {e}", target.lines(self.cloud.archive_days()).join(", "))));
+                }
+                Err(e) => {
+                    problems.push(format!("{}: {}", target.lines(self.cloud.archive_days()).join(", "), clip(&format!("{e:#}"), 200)));
+                    continue;
+                }
             }
             cleared += target.sessions.len();
             for s in &target.sessions {
@@ -914,6 +927,13 @@ impl Core {
         if total > 1 {
             value["title"] = json!(format!("{cleared} chats"));
             value["chatId"] = Value::Null;
+        }
+        // The app shows it with the step: clearing at the user's word has no card that could say it.
+        if dated {
+            value["afterwards"] = json!(crate::archive::RULE);
+        }
+        if !scripts.is_empty() {
+            value["archiveScriptFailed"] = json!(scripts);
         }
         if problems.is_empty() {
             return Ok(value);
@@ -956,7 +976,7 @@ impl Core {
             Err(e) => return Ok(unfinished("partial", &e, &act.repo, &ws, None)),
         };
         let sent = match self.store.root_follow(&session.id, true) {
-            Ok(()) => self.send_prompt(&session.id, from_root(&act.text), vec![]).await,
+            Ok(()) => self.send_prompt(&session.id, from_root(&act.text), vec![], None).await,
             Err(e) => Err(e),
         };
         if let Err(e) = sent {
@@ -1113,9 +1133,11 @@ impl Core {
     fn root_search(&self, args: &Value) -> Result<Value> {
         let query = field(args, "query")?.trim().to_lowercase();
         ensure!(query.chars().count() >= 2, "query is too short");
+        let archived = args["archived"] == true;
         let mut hits = Vec::new();
         for repo in self.root_repos(args)?.into_values() {
-            for ws in self.store.all_workspaces()?.into_iter().filter(|w| w.repo_id == repo.id) {
+            let all = if archived { self.store.all_workspaces()? } else { self.store.workspaces()? };
+            for ws in all.into_iter().filter(|w| w.repo_id == repo.id) {
                 for session in self.store.sessions(&ws.id)? {
                     let events = if ws.is_cloud() { self.cloud.events(&session.id).unwrap_or_default() } else { self.store.events_containing(&session.id, &query)? };
                     let found = tools::matches(&events, &query);
@@ -1124,7 +1146,7 @@ impl Core {
                     }
                     hits.push(json!({
                         "chatId": session.id, "workspaceId": ws.id, "project": repo.name, "title": title(&ws, &session),
-                        "archived": ws.archived_at.is_some(), "state": self.root_state(&session), "matches": found,
+                        "archived": ws.archived_at.is_some(), "deletedForGoodAfter": ws.delete_at.map(local_time), "state": self.root_state(&session), "matches": found,
                     }));
                     if hits.len() >= 25 {
                         return Ok(json!({"note": tools::DATA, "chats": hits, "more": true}));
@@ -1163,13 +1185,31 @@ fn title(ws: &Workspace, session: &Session) -> String {
 
 impl Clear {
     /// What a card shows: one line per chat, whatever else the card says.
-    fn lines(&self) -> Vec<String> {
+    /// `days`: after how many the cloud deletes an archived chat, which it can restore until then.
+    fn lines(&self, days: Option<u64>) -> Vec<String> {
         let line = |s: &Session| {
             let name = title(&self.ws, s).split_whitespace().collect::<Vec<_>>().join(" ");
-            format!("{}: {}{}", self.repo.name, clip(&name, 120), if self.ws.is_cloud() { " (Cloud, may not be restorable)" } else { "" })
+            format!("{}: {}{}", self.repo.name, clip(&name, 120), match (self.ws.is_cloud(), days) {
+                (false, _) => "",
+                (true, Some(_)) => " (Cloud)",
+                (true, None) => " (Cloud, may not be restorable)",
+            })
         };
         self.sessions.iter().map(line).collect()
     }
+}
+
+/// Why clearing Cloud chats needs the user's OK, where the cloud deletes archived chats.
+fn cleared_in_cloud(clear: &[Clear], days: u64) -> String {
+    let (cloud, local) = clear.iter().partition::<Vec<_>, _>(|c| c.ws.is_cloud());
+    let days = if days == 1 { "1 day".into() } else { format!("{days} days") };
+    let (which, them) = match (cloud.len(), local.is_empty()) {
+        (1, true) => ("This chat goes to the archive. Suneiro Cloud deletes it", "it"),
+        (1, false) => ("These chats go to the archive. Suneiro Cloud deletes the Cloud chat", "it"),
+        (_, true) => ("These chats go to the archive. Suneiro Cloud deletes them", "them"),
+        (_, false) => ("These chats go to the archive. Suneiro Cloud deletes the Cloud chats", "them"),
+    };
+    format!("{which} for good after {days}. Until then you can restore {them} there.")
 }
 
 /// What an action did, with what the UI needs to link to the chat.
@@ -1239,6 +1279,36 @@ fn question_and_answer(ask: &Ask, answers: &Value) -> (String, String) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The days are named only when the cloud has said that they count; before that nothing is promised.
+    #[test]
+    fn the_card_that_clears_cloud_chats_says_what_the_cloud_said() {
+        let clear = |path: &str| Clear {
+            repo: Repo { id: "r".into(), name: "web-shop".into(), path: "/r".into(), default_branch: "main".into() },
+            ws: Workspace {
+                id: "w".into(), repo_id: "r".into(), name: "tokyo".into(), branch: "b".into(), base_branch: "main".into(), path: path.into(),
+                status: "ready".into(), created_at: 0, title: "Job".into(), archived_at: None, delete_at: None, unread: false,
+            },
+            asked: session(),
+            sessions: vec![session()],
+        };
+        fn session() -> Session {
+            Session { id: "s".into(), workspace_id: "w".into(), agent_id: "claude".into(), acp_session_id: None, title: String::new(), created_at: 0, model: None, effort: None, parent_session_id: None }
+        }
+        let (cloud, local) = (clear("phantom://w"), clear("/w"));
+        assert_eq!(cloud.lines(None), ["web-shop: Job (Cloud, may not be restorable)"]);
+        assert_eq!(cloud.lines(Some(30)), ["web-shop: Job (Cloud)"]);
+        assert_eq!(local.lines(Some(30)), ["web-shop: Job"]);
+        assert_eq!(
+            cleared_in_cloud(std::slice::from_ref(&cloud), 30),
+            "This chat goes to the archive. Suneiro Cloud deletes it for good after 30 days. Until then you can restore it there."
+        );
+        // About a workspace of this Mac the card has its own sentence (`archive::RULE`).
+        assert_eq!(
+            cleared_in_cloud(&[local, cloud], 1),
+            "These chats go to the archive. Suneiro Cloud deletes the Cloud chat for good after 1 day. Until then you can restore it there."
+        );
+    }
 
     /// The first build of Root had one more column here; counting failed and notes came again and again.
     #[test]

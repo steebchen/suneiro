@@ -8,7 +8,7 @@ import { openCloudBrowser } from "../lib/cloudBrowser";
 import { CloudRepositoryAccess } from "./CloudRepositoryAccess";
 import { CloudPlan, PlanRequiredHint } from "./Paywall";
 import { canStart, LOCATION_DETAIL, LOCATION_HINT, LOCATION_LABEL, MAC_KEEPS_WORKING, rememberLocation } from "../lib/taskLocation";
-import { usePlanStore } from "../lib/plans";
+import { customerText, isInviteRequired, usePlanStore } from "../lib/plans";
 import { useCloudReadiness, useTaskLocation } from "../lib/cloudReadiness";
 import type { CloudReadiness } from "../lib/taskLocation";
 
@@ -175,7 +175,7 @@ export function CloudSettings() {
         if (live) setConfig(value);
       },
       (e) => {
-        if (live) setError(String(e));
+        if (live) setError(customerText(String(e)));
       },
     );
     void actions.refreshCloudAccount();
@@ -189,7 +189,7 @@ export function CloudSettings() {
     try {
       await action();
     } catch (e) {
-      setError(String(e));
+      setError(customerText(String(e)));
     } finally {
       setBusy(false);
     }
@@ -223,7 +223,10 @@ export function CloudSettings() {
           <>
             <button
               disabled={busy}
-              onClick={() => void run(() => api.cloudRefresh())}
+              onClick={() => {
+                void actions.loadCloudCatalogs();
+                void run(() => api.cloudRefresh());
+              }}
               className="ml-auto rounded border border-border px-2 py-1 hover:bg-hover"
             >
               Refresh tasks
@@ -254,10 +257,15 @@ export function CloudSettings() {
           available.
         </p>
       )}
-      {configured && !account?.connected && <CloudSignInForm prepare={save} />}
+      {account?.notice && (
+        <p role="note" data-testid="cloud-notice" className="rounded-md border border-border bg-hover px-2.5 py-2 text-fg">
+          {account.notice}
+        </p>
+      )}
+      {configured && !account?.connected && <CloudSignInForm key={account?.notice ? "moved" : "form"} prepare={save} initialMode={account?.notice ? "signUp" : "signIn"} />}
       {(error || account?.error) && (
         <p role="alert" className="selectable text-danger">
-          {error || account?.error}
+          {error || (account?.error && customerText(account.error))}
         </p>
       )}
       <CloudPlan />
@@ -305,7 +313,7 @@ export function CloudSettings() {
               Manual connection (development)
             </summary>
             <p className="my-2 text-muted">
-              Use a tenant-scoped Phantom service key. Credentials are kept in
+              Use a tenant-scoped Suneiro Cloud service key. Credentials are kept in
               the system keyring, never browser storage.
             </p>
             <form
@@ -358,7 +366,7 @@ export function CloudSignInForm({ prepare, initialMode = "signIn" }: { prepare?:
     try {
       await action();
     } catch (e) {
-      setError(String(e));
+      setError(customerText(String(e)));
     } finally {
       setBusy(false);
     }
@@ -455,7 +463,7 @@ export function CloudSignInForm({ prepare, initialMode = "signIn" }: { prepare?:
       </div>
       {error && (
         <p role="alert" className="selectable text-danger">
-          {error.includes("(Phantom cloud_invite_required, ") ? `Suneiro Cloud isn't open for this account yet.${MAC_KEEPS_WORKING}` : error}
+          {isInviteRequired(error) ? `Suneiro Cloud isn't open for this account yet.${MAC_KEEPS_WORKING}` : error}
         </p>
       )}
     </form>

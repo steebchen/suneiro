@@ -7,6 +7,7 @@ import {
 } from "../lib/api";
 import { actions, useStore } from "../lib/store";
 import { AGENT_NAMES, AgentIcon } from "../lib/models";
+import { accountChangesLimit, customerText } from "../lib/plans";
 
 export function CloudProviders() {
   const enabled = useStore(
@@ -38,7 +39,7 @@ export function CloudProviders() {
           if (live) setConnections(result.connections);
         },
         (e) => {
-          if (live) setError(String(e));
+          if (live) setError(customerText(String(e)));
         },
       )
       .finally(() => {
@@ -100,13 +101,13 @@ function ProviderConnection({
     try {
       await action();
     } catch (e) {
-      setError(String(e));
+      setError(accountChangesLimit(e) ?? customerText(String(e)));
     } finally {
       try {
         await refresh();
         await actions.loadCloudCatalogs();
       } catch (e) {
-        setError((current) => current ?? String(e));
+        setError((current) => current ?? customerText(String(e)));
       }
       setBusy(false);
       setConfirmDisconnect(false);
@@ -210,8 +211,8 @@ function ProviderConnection({
             className="mt-0.5"
           />
           <span>
-            I authorize Phantom to store this provider API key encrypted and use
-            it for my cloud tasks.
+            I authorize Suneiro Cloud to store this provider API key encrypted and
+            use it for my cloud tasks.
           </span>
         </label>
       </form>

@@ -1,12 +1,13 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import clsx from "clsx";
-import { ArrowDownToLine, ArrowRight, ChartColumn, CreditCard, FolderPlus, GitBranch, House, Keyboard, ListChecks, Network, Plus, Search, Settings as SettingsIcon, UserRound } from "lucide-react";
+import { Archive, ArrowDownToLine, ArrowRight, ChartColumn, CreditCard, FolderPlus, GitBranch, House, Keyboard, ListChecks, Network, Plus, Search, Settings as SettingsIcon, UserRound } from "lucide-react";
 import { actions, inList, readOnlyReason, useStore } from "../lib/store";
 import { AgentIcon, effortName, findModel, modelName } from "../lib/models";
 import { pickRepo } from "../App";
 import { IS_WEB } from "../lib/platform";
 import { ROOT_ID } from "../lib/root";
+import { canPlan } from "../lib/web/agentMode";
 
 type Command = { id: string; label: string; hint?: string; icon: React.ReactNode; group: string; run: () => void };
 
@@ -40,7 +41,7 @@ export function CommandPalette({ onClose, onShortcuts }: { onClose: () => void; 
       out.push({
         id: `ws:${w.id}`,
         label: title,
-        hint: `${repo} · ${w.branch}`,
+        hint: [repo, w.branch].filter(Boolean).join(" · "),
         icon: <GitBranch size={13} />,
         group: "Workspaces",
         run: () => actions.selectWorkspace(w.id),
@@ -57,10 +58,10 @@ export function CommandPalette({ onClose, onShortcuts }: { onClose: () => void; 
           run: () => actions.createSession(ws.id, l.agent, l.model, l.effort),
         });
       }
-      if (sessionId && !readOnlyReason(s, ws.id)) {
+      if (sessionId && !readOnlyReason(s, ws.id) && (!IS_WEB || canPlan(s.sessions[ws.id]?.find((x) => x.id === sessionId)?.agentId))) {
         out.push({
           id: "plan",
-          label: s.views[sessionId]?.plan ? "Switch to Auto mode" : "Switch to Plan mode",
+          label: IS_WEB ? (s.views[sessionId]?.plan ? "Turn Plan off" : "Turn Plan on") : s.views[sessionId]?.plan ? "Switch to Auto mode" : "Switch to Plan mode",
           hint: "⇧⇥",
           icon: <ListChecks size={13} />,
           group: "Actions",
@@ -93,8 +94,9 @@ export function CommandPalette({ onClose, onShortcuts }: { onClose: () => void; 
       );
     const native = ["insights", "add-repo", ...(useStore.getState().sessions[ROOT_ID] ? [] : ["root"])];
     out.push(...[
-      { id: "root", label: "Root: ask about all chats", hint: "⌘0", icon: <Network size={13} />, group: "Go to", run: () => actions.openRoot() },
+      { id: "root", label: "Root: ask about all chats", hint: IS_WEB ? undefined : "⌘0", icon: <Network size={13} />, group: "Go to", run: () => actions.openRoot() },
       { id: "home", label: "Home: all workspaces", icon: <House size={13} />, group: "Go to", run: () => actions.openHome() },
+      { id: "archive", label: "Archive", icon: <Archive size={13} />, group: "Go to", run: () => actions.openHome("archived") },
       { id: "insights", label: "Insights: cost and usage", icon: <ChartColumn size={13} />, group: "Go to", run: () => actions.openInsights() },
       { id: "settings", label: "Settings", hint: "⌘,", icon: <SettingsIcon size={13} />, group: "Go to", run: () => actions.openSettings(true) },
       { id: "shortcuts", label: "Keyboard shortcuts", hint: "⌘/", icon: <Keyboard size={13} />, group: "Go to", run: onShortcuts },

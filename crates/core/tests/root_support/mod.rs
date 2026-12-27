@@ -108,7 +108,7 @@ impl Fixture {
         id
     }
     pub async fn say(&self, chat: &str, text: &str) {
-        self.core.send_prompt(chat, text.into(), vec![]).await.unwrap();
+        self.core.send_prompt(chat, text.into(), vec![], None).await.unwrap();
         if !text.starts_with("ask") && !text.starts_with("slow") {
             wait("chat turn", || !self.core.agents.is_running(chat)).await;
         }
@@ -119,7 +119,7 @@ impl Fixture {
         std::fs::write(self.root.join("on-user.json"), calls.to_string()).unwrap();
         let before = lines(&self.root.join("results.jsonl")).len();
         // A note may wake Root at the same moment; the app queues the message then.
-        while let Err(e) = self.core.send_prompt(ROOT_ID, text.into(), vec![]).await {
+        while let Err(e) = self.core.send_prompt(ROOT_ID, text.into(), vec![], None).await {
             assert!(e.to_string().contains("still working"), "{e:#}");
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
@@ -164,6 +164,15 @@ impl Fixture {
     }
     pub fn prompts(&self, chat: &str) -> Vec<String> {
         self.core.store.events(chat).unwrap().iter().filter(|e| e["type"] == "userMessage").map(|e| e["text"].as_str().unwrap().into()).collect()
+    }
+    /// Messages sent to this chat, as the app announced them. `prompts` reads the stored
+    /// transcript, which follows a moment later.
+    pub fn sent(&self, chat: &str) -> Vec<String> {
+        let of = |e: &Event| match e {
+            Event::UserMessage { session_id, text, .. } if session_id == chat => Some(text.clone()),
+            _ => None,
+        };
+        self.log.lock().iter().filter_map(of).collect()
     }
     /// The chat's title in quotes, as the user would name it in a command.
     pub fn name(&self, chat: &str) -> String {

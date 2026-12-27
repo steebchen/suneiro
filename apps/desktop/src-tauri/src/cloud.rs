@@ -40,6 +40,18 @@ pub async fn cloud_recovery_status(
 }
 
 #[tauri::command]
+pub async fn cloud_give_up(
+    app: State<'_, App>,
+    session_id: String,
+    operation: String,
+) -> Res<Option<Vec<String>>> {
+    app.core
+        .cloud_give_up(&session_id, &operation)
+        .await
+        .map_err(err)
+}
+
+#[tauri::command]
 pub fn cloud_config(app: State<'_, App>) -> CloudConfig {
     app.core.cloud_config()
 }
@@ -181,6 +193,16 @@ pub async fn cloud_workspace_state(app: State<'_, App>, workspace_id: String) ->
         .map_err(err)
 }
 #[tauri::command]
+pub async fn cloud_saved_changes(
+    app: State<'_, App>,
+    workspace_id: String,
+) -> Res<Option<suneiro_core::cloud::SavedChanges>> {
+    app.core
+        .cloud_saved_changes(&workspace_id)
+        .await
+        .map_err(err)
+}
+#[tauri::command]
 pub async fn cloud_workspace_operation(
     app: State<'_, App>,
     workspace_id: String,
@@ -188,6 +210,37 @@ pub async fn cloud_workspace_operation(
 ) -> Res<Value> {
     app.core
         .cloud_workspace_operation(&workspace_id, request)
+        .await
+        .map_err(err)
+}
+#[tauri::command]
+pub async fn cloud_publish_step(
+    app: State<'_, App>,
+    workspace_id: String,
+    request: Value,
+    operation: String,
+) -> Res<Value> {
+    app.core
+        .cloud_publish_step(&workspace_id, request, &operation)
+        .await
+        .map_err(err)
+}
+#[tauri::command]
+pub async fn cloud_publish_check(app: State<'_, App>, workspace_id: String) -> Res<Value> {
+    app.core
+        .cloud_publish_check(&workspace_id)
+        .await
+        .map_err(err)
+}
+#[tauri::command]
+pub async fn cloud_publish_command(
+    app: State<'_, App>,
+    workspace_id: String,
+    command_id: String,
+    wait: bool,
+) -> Res<Value> {
+    app.core
+        .cloud_publish_command(&workspace_id, &command_id, wait)
         .await
         .map_err(err)
 }

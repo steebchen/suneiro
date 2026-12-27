@@ -79,7 +79,7 @@ async fn encrypted_bridge_uses_existing_core_and_rejects_replays_and_unsafe_meth
     assert!(rejection.starts_with(b"HTTP/1.1 413 "));
 
     core.store.add_repo(&Repo { id:"repo".into(),name:"same desktop".into(),path:dir.path().display().to_string(),default_branch:"main".into() }).unwrap();
-    core.store.add_workspace(&Workspace { id:"workspace".into(),repo_id:"repo".into(),name:"active".into(),branch:"main".into(),base_branch:"main".into(),path:dir.path().display().to_string(),status:"ready".into(),created_at:0,title:String::new(),archived_at:None,unread:false }).unwrap();
+    core.store.add_workspace(&Workspace { id:"workspace".into(),repo_id:"repo".into(),name:"active".into(),branch:"main".into(),base_branch:"main".into(),path:dir.path().display().to_string(),status:"ready".into(),created_at:0,title:String::new(),archived_at:None,delete_at:None,unread:false }).unwrap();
     // Synthetic desktop metadata must not warm up any real installed agent.
     let session = Session { id:"synthetic-session".into(),workspace_id:"workspace".into(),agent_id:"claude".into(),acp_session_id:None,title:String::new(),created_at:0,model:None,effort:None,parent_session_id:None };
     core.store.add_session(&session).unwrap();

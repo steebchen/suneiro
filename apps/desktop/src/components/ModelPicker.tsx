@@ -28,6 +28,7 @@ import {
 } from "../lib/models";
 import { useReorder } from "../lib/reorder";
 import { isCloudWorkspace } from "../lib/cloud";
+import { CloudModelPicker } from "./CloudModel";
 import { ROOT_ID } from "../lib/root";
 
 type Props = {
@@ -312,74 +313,5 @@ export function ModelPicker(props: Props) {
     <CloudModelPicker {...props} />
   ) : (
     <LocalModelPicker {...props} />
-  );
-}
-
-function CloudModelPicker({ sessionId, workspaceId, agentId, config }: Props) {
-  const catalogs = useStore((s) => s.cloudCatalogs);
-  const sessionModel = useStore((s) => s.sessions[workspaceId]?.find((session) => session.id === sessionId)?.model);
-  const model = modelOption(config);
-  const liveModel = String(model?.currentValue ?? "");
-  const liveMatchesAgent = catalogs[agentId]?.models.some((choice) => choice.value === liveModel) ?? false;
-  const effort = liveMatchesAgent ? effortOption(config) : null;
-  const [busy, setBusy] = useState(false);
-  const selectedModel = liveMatchesAgent ? liveModel : sessionModel ?? "";
-  const value = JSON.stringify([agentId, selectedModel]);
-  const groups = Object.entries(catalogs).filter(([, catalog]) => catalog.models.length > 0);
-  const options = groups.flatMap(([family, catalog]) => catalog.models.map((choice) => ({
-    family, model: choice.value, token: JSON.stringify([family, choice.value]),
-  })));
-
-  useEffect(() => {
-    void actions.loadCloudCatalogs();
-    void actions.reconnectCloud(sessionId);
-  }, [sessionId, agentId]);
-
-  return (
-    <div className="flex items-center gap-1.5 text-xs">
-      <AgentIcon agent={agentId} size={12} />
-      <select
-        aria-label="Cloud model"
-        title="Changing agent reconfigures only an unused cloud draft. Started tasks require an explicit new isolated task."
-        value={value}
-        disabled={busy || !options.length}
-        onChange={async (event) => {
-          const selected = options.find((option) => option.token === event.target.value);
-          if (!selected) return;
-          setBusy(true);
-          try {
-            if (selected.family === agentId) {
-              await actions.setConfig(sessionId, model?.id ?? "model", selected.model);
-            } else {
-              await actions.configureCloudSession(sessionId, selected.family, selected.model, null);
-            }
-          } finally {
-            setBusy(false);
-          }
-        }}
-        className="max-w-52 truncate rounded bg-transparent py-1 outline-none disabled:text-muted"
-      >
-        {!options.some((option) => option.token === value) && (
-          <option value={value}>{selectedModel || "Cloud models unavailable"}</option>
-        )}
-        {groups.map(([family, catalog]) => (
-          <optgroup key={family} label={AGENT_NAMES[family] ?? family}>
-            {catalog.models.map((choice) => (
-              <option key={choice.value} value={JSON.stringify([family, choice.value])}>{choice.name}</option>
-            ))}
-          </optgroup>
-        ))}
-      </select>
-      {effort && (
-        <select
-          aria-label="Cloud reasoning effort"
-          value={String(effort.currentValue)}
-          onChange={(event) => void actions.setConfig(sessionId, effort.id, event.target.value)}
-          className="rounded bg-transparent py-1 text-muted"
-        >
-          {flatOptions(effort).map((choice) => <option key={choice.value} value={choice.value}>{choice.name}</option>)}
-        </select>
-      )}
-    </div>
   );
 }

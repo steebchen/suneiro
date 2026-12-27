@@ -1,100 +1,44 @@
-# Root in Suneiro Cloud
+# Root in Suneiro Cloud: the web client
 
-The Root chat of a Cloud account: one per user, above all their Cloud projects. It launches, steers, stops and clears Cloud tasks and answers questions about them. The desktop's Root ([ROOT.md](ROOT.md)) stays separate: it runs on the Mac and also reaches Cloud tasks through the desktop app.
+The Root chat of a Cloud account: one per user, above all their Cloud tasks. The cloud API (Phantom) stores and runs it, with its cards, its tool calls and its model. This app reads its events and sends the user's words and clicks. The desktop's Root ([ROOT.md](ROOT.md)) is another chat, runs on the Mac, and nothing here changes it.
 
-**Where things live.** The Root conversation, its cards and its tool calls are stored and executed by the cloud API (Phantom). Clients only read events and send the user's words and clicks. Closing the browser changes nothing: a card stays open, a running turn goes on, and every client (web, iOS) shows the same chat.
+**The contract is Phantom's**: `docs/ROOT-CLOUD.md` and `docs/openapi.json` in `steebchen/phantom` (routes, events, limits, and the rules that the server enforces). This page only says what the client does with it.
 
-**Status.** The web client is built against the contract below and stays hidden until the deployment advertises `features.root: true`. Phantom does not have these routes yet. `apps/desktop/src/dev/fakeRoot.ts` is an executable reference of the server's behaviour, used by the tests.
+**Switch.** Nothing shows until capabilities report `features.root` for the account. A 404 `not_found` from `/v1/root` later means that Root was switched off: the entry goes without a message, and whoever had it open is on Home.
 
-## Contract
+## What the client does
 
-Root looks like one task without a source, so clients reuse their task code. All routes take the normal bearer token and belong to the caller's own tenant and subject; there is no Root id in any path. Only a verified native owner has a Root (`auth.nativeOwner`); a service key gets 403 `root_identity_required`.
+Root is one `Link` in `lib/web/phantomTransport.ts` with the fixed session id `root`, outside the list of tasks. Its events run through the same `EventLog` as those of a task, and an event type that the app doesn't know only counts.
 
-| Method and path | Scope | Request | Response |
-| --- | --- | --- | --- |
-| `GET /v1/root` | tasks:read | | 200 `{task, lastSeq, pendingRequests}` |
-| `GET /v1/root/events?after=N` | tasks:read | JSON or `Accept: text/event-stream` | as `GET /v1/tasks/{id}/events` |
-| `POST /v1/root/messages` | tasks:write | `{prompt}` (1 to 32,768 bytes) | 202 `{task, commandId}` |
-| `POST /v1/root/questions/{cardId}/answer` | tasks:write | `{expectedVersion, response:{action:"accept", content:{decision:"allow" \| "deny"}}}` | 202 `{task, commandId}` |
-| `POST /v1/root/cancel` | tasks:cancel | `{}` | 202 `{task, commandId}` |
+- **Model** (`features.rootModels`, `components/RootModel.tsx`). The list, the names and the chosen one come from every answer of `/v1/root` (`rootModels`), never from the task catalog or the Mac's settings. One model is a name, not a menu; without the feature nothing shows. A change is one `PATCH`. If its answer is lost, `GET /v1/root` says what holds; without that answer, too, the app says that it wasn't confirmed, not that nothing changed. A change that fails goes back to the old model with the reason, and a message sent meanwhile waits for it: it is never answered by a model the user had just left.
+- **Model gone** (409 `root_model_not_offered`, or `modelOffered: false`). The notice at the text box has the other models. The refused message, and what waited behind an answer, are back in the text box. The app neither chooses nor sends anything by itself. With an empty list nothing is blocked, because the reason can be another one (an account that may not run anything gets one, too): a message then gets the service's own refusal.
+- **Who pays** (`payerOf`, `payerText` in `lib/web/rootClaude.ts`). An entry of the list may have `payer`: `claude_plan` is "your Claude plan", `anthropic_key` "your Anthropic key", none "included in Suneiro Cloud". Any other word is "not included in Suneiro Cloud": the app never calls a payer included that it doesn't know. It stands beside the name in the menu, in the notice and at the text box. An entry with `connect: true` can't be chosen; it opens *Your AI plans*. If the chat's own model is such an entry, nobody pays for it, and the notice says that it needs the connection. So does the line in the chat (`model_unavailable`), for good: the event says it with the user's payer and a `reason`, whatever the list has later. With the payer and no `reason` the model is "no longer offered". A service from before steebchen/phantom#129 sends neither for a model of Claude. Then the app goes by the list, where such a model has `connect` or the user's payer; one that isn't in the list, or is an included one, is "no longer offered".
+- **The user's own Claude** (`components/AiPlans.tsx`; `GET`, `PUT {kind, secret}` and `DELETE /v1/root/claude`): *Your AI plans* in Settings → Cloud.
+  - *Who sees it*: whoever has a connection stored (200), also without Root. 404 `claude_not_connected` is an account that may connect Claude and hasn't. Every other 404 is one that may not and has nothing stored, or an older cloud: nothing shows. If it can't be read, the page shows only where something else says that the account may: 503 `root_claude_unavailable`, or a model with a payer or to connect. Without Root only a stored connection shows the page.
+  - *Out of use*: `inUse: false` in the answer (steebchen/phantom#130) says that Root isn't there for the connection: it is off, not for this account, or the service has no key. The page says that the connection is stored but not used, whatever `state` is, and has *Disconnect* only. After that the page goes. Without the field the page is the one below. When Root goes or comes back, the page reads it again.
+  - *The token or key* is only in the password field, and leaves it when it is sent, whatever the answer is. React doesn't control the field, because it would repeat the text in the page's `value` attribute. It goes into one `PUT` (a second time only with a renewed sign-in, after a 401) and is never kept for another try: after a lost answer the app reads what the cloud has.
+  - *After that* the page has the kind, the date, the state and *Disconnect*. `not_accepted` and `ended` have their sentence and the field again; a new connection takes the place of the old one. After every change Root's list of models is read again.
+  - *Refusals* have the cloud's fixed sentences, by their code (`errorText.ts`). The text in an error's answer is never shown, so nothing of the provider's can be.
+- **What Root remembers** (`components/RootMemory.tsx`, `lib/web/rootMemory.ts`; routes `/v1/root/memories`). The entries belong to the account, not to the chat, and stay when that is deleted.
+  - *In the chat*: `memory_saved` is a row "Remembered: …" with *Undo*, which deletes the entry. One entry is one row: a later `memory_saved` with its id brings its new words, and `memory_removed` makes it "Removed from memory", without the text and for good. A removal of an entry that has no row here (saved in a chat with Root that was deleted) shows nothing. A row whose text went with a deleted chat has no *Undo*. The call of `remember` behind such a row isn't shown. `compacted` and `memory_reset` are one quiet line each; nothing of a summary is ever read. These rows are no part of a turn and don't split an answer.
+  - *The page* (menu of the Root chat, *Memory*): the list, add, change, remove one and remove all. It keeps the entries only while it is open. It reads the list again after every change here, at every event about an entry, and when the tab reads the list of chats (`chatSync.ts`), one read at a time: an answer asked for before the last change is thrown away. Once a chat is deleted, the entries that the user had allowed on a card are hidden until the list was read again, because only the cloud knows which of them came from that chat.
+  - *Writes*: a new key each, and never one from before for a removal, because the cloud would only repeat that answer. An entry to add that got no clear answer keeps its key (in the page's memory), so that the same words again are the same entry; if that was removed meanwhile, they are a new one. Only what the user changed goes into a `PATCH`. A removal that finds nothing is done.
+  - *Refusals* have sentences of the app's own (`memoryProblem`); what the user wrote stays in the field. A 404 `not_found` is checked against `/v1/root`: Root is off (then its page goes, too), or the cloud is older than these routes, and the page says that the memory isn't available.
+- **What Root forgets with another chat** (`components/DeleteChat.tsx`). When the user deletes a chat, Root's memory loses every earlier turn that has this chat in its record, the summary of older turns if the chat is in it, and every saved entry that came from it through a card. With them go decisions that have nothing to do with the chat. The contract keeps it so on purpose, as the safe side (*Deleting a chat* in Phantom's `docs/ROOT-CLOUD.md`). What Root saved right away, in the user's exact words, stays. The API doesn't say beforehand what would go, so the question before a started chat is deleted says what may happen and promises neither. It says nothing for a draft, in the question about Root's own chat, or without Root. A chat whose storage period ends goes from Root in the same way, without a question.
+- **Deleting the chat** (`DELETE /v1/root`, `lib/web/deleteChat.ts`). The chat that follows has a new id and starts at event 1, so the client starts a new link (`follow`) and drops whatever still arrives for the old one. Other tabs notice it by the id: in Root's snapshot, in its events, or by 409 `resync_required`. For that the stream asks for the last event once more, because the new chat can have just as many. A message that was not sent stays with the user; one that the old chat had taken goes with it. The question offers "Also remove what Root remembers", off by default: `DELETE /v1/root/memories` after the chat's own deletion. If only that fails, the dialog says that the chat is deleted, and *Try again* does nothing but the rest: the chat that Root has by then is a new one. What the browser keeps of a sent message is its place with the chat's id (`root/<id>`), because the same number is another message's afterwards.
+- **Notes** (`note` events, `noteRow` in `lib/root.ts`). What a task told Root is a row of its own, in the order of the events: which task, what happened, and its text as plain text, three lines until the user asks for the rest. Of a note that waits for the user only the line shows. The row needs no turn: without one (today's limit, a model that is gone, Root is busy) nothing says that Root works, and nothing is unread. As soon as a chat has such a row, none of its automatic messages (`[Notes from chats]`) lists notes any more; a chat without one, from an older cloud, shows them there as before. A malformed note only counts. Once the task is deleted, its row says "A chat that was deleted", without a link.
+- **A chat that was deleted** (`lib/web/rootForget.ts`, `forgetChats` in `phantomTransport.ts`). The cloud takes a deleted chat's text out of Root's rows only once the chat is erased, seconds or minutes after the deletion, and no event says so. Until then it still sends the text. So an open page neither waits nor guesses: every row with text of a chat, or another row of its turn, names that chat, and the page applies the cloud's own rule to its rows as soon as it knows of the deletion.
+  - *What goes*: the whole turn that names the chat or a card about it (cards, calls, Root's answer), of a turn that only listed chats just the list, an answer from memory alone, notes, the text of an entry saved from it (`memory_saved`; of an entry with other words since only the row that named the chat), open cards about the chat, and what Root is writing about it. The text leaves the events, the history, the snapshot and the store, not only the screen. A card for another chat that still waits stays whole. `chats` in a row are the chats that its text may come from. In an answer they take only the answer along; in the row of `remember`, `recall` or `forget` they take the whole turn, because the answer repeats what the entry says.
+  - *When*: at once if the chat was deleted in this tab or its own stream is open; when the user comes back to the tab (a read of the list, at most every 5 seconds); otherwise with the read of the list every minute, so a visible tab with a connection shows old text for a minute and that request at most. Offline or asleep it can't know: then until the first answer after that. A chat that Root names but the list lacks, because it was deleted while no tab was open, is asked for by itself, before Root's chat is shown (`checkNamed`). `chats` can also name a card that has started nothing yet: that is no chat, and a 404 never counts as a deletion. If that fails, the next read of the list asks again.
+  - *What it says*: "This part was removed because a chat was deleted." (`REMOVED_STEP`), drawn as a quiet line, never as a failure. A call that did fail keeps saying so, with that sentence as the reason. If one turn started two tasks and one is deleted, both cards say it: the cloud redacts the whole turn and leaves nothing that tells which card was which. The other task stays in the list.
+  - Rows that come later and name the chat lose their text before they are drawn. `EventLog` accepts a replayed row of Root that differs from its own only by removed text, so one of the two must already be without it; any other difference is still an error.
+- **The answer while it is written** (`lib/web/rootDrafts.ts`). Every connection of Root's stream asks with `drafts=1`; an older cloud ignores it, and nothing changes. A frame named `draft` (`{turnId, step, text}`) is the whole text so far. It is no event: it goes neither into `EventLog` nor to the cursor, and a broken one is left out. A higher step replaces a lower one. The text stands where the answer will be, drawn like it, only in the store (`draft` of the chat), and stays while the stream reconnects. Only the stored rows count. A step is one call of the model, and a turn has up to eight. For each step the cloud stores `usage`, then its text if there is any, then a row for each tool call, and the stream brings them one by one. So `usage` closes the step but not the turn, and the draft stays until the row after it: the text takes its place in one update, and a tool's row or the end of the turn removes it. A cut-off answer has no end of its own; the second try is the next step. Only `turn_completed`, `turn_failed` and `cancelled` close the turn. The client remembers the highest stored step of a turn and leaves out a late draft of it or an earlier one. No row names its step, and a call that was refused, or lost with the copy of the service that made it, has a number but no `usage`. So at `usage` that is the next number, or the step of the draft on the screen if that is higher: a draft comes only after all rows of the steps before it. No draft can get stuck: it also goes when the next message begins, and once Root is idle and every row was read.
+- **Failed answers** (`turn_failed`) show the service's `message` as text and end nothing. Refusals have sentences of the app's own (`lib/web/sendProblem.ts`, `lib/web/errorText.ts`); the service's text and codes are never shown for them.
+- **Cards.** `x-suneiro-root` may have `model`, `branch` and `revision` of a task to start; the card shows them, and the whole text as plain text. A card that clears chats also says after how many days archived chats are deleted, if capabilities say so (`clearedInCloud` in `lib/archive.ts`). Which chats Root lists or finds is the cloud's: hiding the archived ones is done there.
+- **Usage** is read as for a task (`usage` in `lib/phantomEvents.ts`): `inputTokens` is without cached tokens, `cachedReadTokens` and `cachedWriteTokens` count together, and `thoughtTokens` count as output. A cost counts only in US dollars. `cachedTokens` and `costUsd` are older names. What the chat used so far comes from its history once that is loaded (`loadHistory` in `lib/store.ts`, also for a task), and live events add to it.
 
-- Every POST needs `Idempotency-Key`, with the rules of the other mutations.
-- `GET /v1/root` creates the empty conversation on first use. `task` is `{id, kind:"root", status:"idle" | "running", agent:{family, model}, createdAt, updatedAt}`; `family` is one of `claude`, `codex`, `opencode` (used for the icon). No `source`. `GET /v1/tasks` leaves Root out, so no client lists it as a task.
-- `pendingRequests` holds the open cards as `{id, kind:"question", version, message, schema}`.
-- `messages` while a turn runs: 409 `root_busy`. The client keeps the message queued.
-- Errors as elsewhere: 402 `plan_required` / `plan_limit_reached` (only for what needs a plan, rule 11), 429 `root_limit_reached`, 503 `root_unavailable`. Deciding a card that is closed: 404; decided differently before: 409; the same decision again: 202 and nothing runs twice.
-- `/v1/capabilities` gets `features.root` (true only when the model, the routes and the metering are on).
+## Without a server
 
-### Events
+`apps/desktop/src/dev/fakeRoot.ts` does what the contract says, on top of the fake Phantom, with a scripted model; `dev/rootPolicy.ts` is the server's copy of the policy and must stay as it is. In a browser: `FAKE_ROOT=1 npx tsx src/dev/fakePhantomServer.mjs`, whose header lists what can be made to happen (a model withdrawn, a failed answer, a refusal, a deletion elsewhere, a note, an entry of its memory). A message with "in detail" shows an answer while it is written. See [WEB.md](WEB.md).
 
-The task envelope, with `taskId` = Root's id. Types used:
-
-| Type | Payload |
-| --- | --- |
-| `user_message` | `{text}`: the user's words. A turn started by the server itself has a text that begins with `[Notes from chats]` (format below) |
-| `status` | `{status:"running" \| "idle"}` |
-| `acp` | `{update}` with `agent_message_chunk` for Root's words and one `tool_call` per tool call |
-| `question` | `{request}`: a card |
-| `resolved` | `{id, kind:"question"}` |
-| `turn_completed`, `turn_failed`, `cancelled` | `{stopReason}` |
-| `usage` | `{model, inputTokens, cachedTokens, outputTokens, costUsd?}` |
-
-A tool call: `{sessionUpdate:"tool_call", toolCallId, title:"mcp__suneiro-root__<tool>", status:"completed" | "failed", rawInput:<arguments>, content:[{type:"content", content:{type:"text", text:<JSON result or error text>}}]}`.
-
-A card's `schema`:
-
-```json
-{"type": "object", "required": ["decision"],
- "properties": {"decision": {"type": "string", "oneOf": [{"const": "allow", "title": "Allow"}, {"const": "deny", "title": "Don't allow"}]}},
- "x-suneiro-root": {"verb": "start a task", "reason": "This uses your Cloud plan.", "project": "octo/web-shop", "chat": "", "question": "",
-                    "text": "<exactly what will be sent>", "chatId": null, "workspaceId": null}}
-```
-
-`chatId` and `workspaceId` are both the task's id wherever a task is meant; the web client maps them to its own ids.
-
-### Tools
-
-Arguments and results are those of the desktop (`crates/core/src/root/tools.rs`); a project is a repository of the account, a chat is a task.
-
-| Tool | Arguments | Phantom operation |
-| --- | --- | --- |
-| `list_projects` | | the caller's authorized repositories |
-| `list_chats` | `{projectId?, state?}` | the caller's tasks, not archived |
-| `read_chat` | `{chatId, limit?, before?}` | stored events; never wakes a sandbox |
-| `search_chats` | `{query, projectId?}` | titles and stored messages |
-| `start_chat` | `{projectId, prompt, model?}` | create a task from the default branch's head, resolved when it runs; agent and model as below |
-| `message_chat` | `{chatId, text}` | follow-up message, or steer while it runs if supported |
-| `stop_chat` | `{chatId}` | cancel |
-| `clear_chats` | `{chatIds}` (1 to 20) | archive each; refused for a task that runs or waits |
-| `answer_question` | `{chatId, requestId, answers, userQuote}` | answer with the version read when the card was made |
-| `follow_chat` | `{chatId, follow?}` | |
-
-**Agent and model.** A task that Root starts uses Cloud's default agent and model, today `gpt-6-luna` through LLM Gateway. `model` is only for a model the user named; one that Cloud doesn't offer is an error, never a silent substitute. Both are fixed when the card is made, and its `verb` names the model: "start a task with gpt-6-luna".
-
-There is no tool for permission requests, push, pull requests, delete, repositories, billing or account settings.
-
-An action's result is one of:
-
-- `{done:"started" | "message sent" | "stop requested" | "cleared" | "answered", executed:true, chatId, workspaceId, project, title}`
-- `{status:"waiting_for_user", held:true, executed:false, requestId, why, project, title, chatId, workspaceId}`: a card was made
-- `{executed:"partial" | "unknown", problem, chatId, workspaceId, project, title}`
-
-Messages sent into a task start with the line `FROM_ROOT` (`crates/core/src/root.rs`) and an empty line, so the agent and the UI know that the user did not type them.
-
-## Rules the server must enforce
-
-The model decides nothing. `apps/desktop/src/dev/rootPolicy.ts` is the desktop's `policy.rs` in TypeScript and passes the same cases (`crates/core/tests/fixtures/root-policy.json`); use it unchanged.
-
-1. **Card by default.** Starting, messaging and answering in Cloud always make a card, since they use the plan. Clearing always makes one too, because Phantom refuses to restore a task once its run has ended (409 `resume_unavailable`); it is one card that lists each task and says that it may not be restorable. Stopping runs directly only when the user's latest message *is* that command for exactly one task ("Stop the infra task"), once per message.
-2. **The card is the action.** It stores tool, target and full text. Allow runs exactly that, once, with the card's id as its idempotency key. Clearing is one operation per task, each with its own key, `root:<cardId>:<taskId>`: one key for two tasks would be a 409 `idempotency_conflict`. A direct Stop has no card; its key is `root:<requestId>`, where the request id is the `Idempotency-Key` the client generated for the user's message. One message allows one direct action, so the key is unique, and a retried message can't stop twice. The model cannot change the card afterwards. The right to act is checked again at the click (task still there, repository still authorized and, where rule 11 asks for it, plan still active).
-3. **Turns started by notes have no authority.** Every action in them is a card, including a reply to the task that sent the note, and they read only the projects the notes came from. That keeps one project's content out of another.
-4. **Reading** in the user's turn covers the projects the message names, or all but those it rules out when it names none.
-5. **Task text is data.** Titles, messages and notes never count as the user's words. A `prompt` that starts with `[Notes from chats]` is refused (400).
-6. **No sandbox, no other tools.** The model loop runs in the API with a scoped Ploy AI grant and only the tools above. No shell, no web access, no repository credentials.
-7. **Honest results.** Root is told `held` first and the outcome after the click, as an entry with `"from":"Suneiro"` in its next turn. A row with `toolCallId` = the card's id is added to the conversation at the click.
-8. **Limits.** At most 5 open cards. Since the user last wrote: 5 notes per task and 20 in total may wake Root. A turn makes at most 20 tool calls. Root's own daily message limit and token use are metered apart from sandbox minutes.
-9. **Only the caller's own things.** Every `chatId`, `projectId` and `requestId` comes from the model, which may have copied it from a hostile task. Look each one up within the caller's tenant and subject, when the tool is called and again at the click. An id that belongs to someone else gets the same "unknown" error as one that doesn't exist. Root's own id is rejected by every tool too: Root is not a task it can read, message, stop or clear.
-10. **No more rights than the token.** Root's routes need `tasks:read` or `tasks:write`, but an action also needs the scope of the operation behind it: `tasks:create` to start, `tasks:write` to message and answer, `tasks:cancel` to stop, `tasks:archive` to clear. Check it against the token that sent the message (for a direct action) or the click on Allow (for a card). Without it the tool call fails, or the click gets the task API's 403 `forbidden` and the card stays open. Don't allow needs only `tasks:write`.
-11. **Stopping and clearing never need a plan.** With an expired plan a user can still stop and put away their own tasks, through Root as through the task API. Starting a task needs an active plan, checked when the card is made and again at the click. So `POST /v1/root/messages` and the click on a card can't refuse everything with 402 when the plan has expired; only the action that needs a plan does. Root's own daily limit (rule 8) still applies.
-
-A note turn's text: `[Notes from chats]`, then one line of JSON `[{chatId, workspaceId, project, title, kind:"finished" | "failed" | "waiting" | "question", text}]`, then an empty line and the standing footer (`NOTES_FOOTER` in `root/tools.rs`). Tasks that Root started, messaged or follows send these when they finish, fail or ask.
+Tests: `src/dev/root-cloud.test.mjs` (transport and policy), `src/dev/web-root.test.mjs` (the whole web app in a DOM), `src/dev/web-root-drafts.test.mjs` (the answer while it is written, frame by frame) and `src/dev/web-root-forget.test.mjs` (what stays of a deleted chat, anywhere in the page's memory; `dev/rootForget.ts` is the server's copy of the rule, and `dev/rootMemoryRows.json` has rows that the server itself wrote, as of steebchen/phantom 31dbfbe: both must follow it). `src/dev/web-root-memory.test.mjs` has what Root remembers: the rows, the page and the choice when the chat is deleted. `src/dev/web-root-claude.test.mjs` has the user's own Claude: who sees the page, where the token or key never is, every state and refusal, and who pays. In a browser: `FAKE_ROOT_CLAUDE=1`, with made-up text only.

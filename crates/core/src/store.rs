@@ -30,6 +30,8 @@ pub struct Workspace {
     /// Short summary of the task, generated from the first prompt.
     pub title: String,
     pub archived_at: Option<i64>,
+    /// Archived: when it will be deleted for good. Of a cloud chat only what the cloud said itself, of a workspace of this Mac see `archive.rs`.
+    pub delete_at: Option<i64>,
     /// Manually marked unread; cleared when the workspace is opened.
     pub unread: bool,
 }
@@ -38,6 +40,11 @@ impl Workspace {
     /// Cloud locations are opaque identifiers, never local filesystem paths.
     pub fn is_cloud(&self) -> bool {
         self.path.starts_with("phantom://")
+    }
+    /// Until 0.12.1 the app made up a branch, `phantom/<8 hex digits>`, for a Cloud task that was started elsewhere.
+    fn has_made_up_branch(&self) -> bool {
+        let hex = |s: &str| s.len() == 8 && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
+        self.is_cloud() && self.branch.strip_prefix("phantom/").is_some_and(hex)
     }
 }
 
@@ -82,6 +89,8 @@ pub fn now() -> i64 {
 const SCHEMA: &str = r#"
 PRAGMA journal_mode = WAL;
 PRAGMA synchronous = NORMAL;
+-- What is changed or deleted is overwritten where that costs no extra writing (`cloud_forget` does the rest).
+PRAGMA secure_delete = FAST;
 CREATE TABLE IF NOT EXISTS repos (
     id TEXT PRIMARY KEY,
     name TEXT NOT NULL,
@@ -100,6 +109,7 @@ CREATE TABLE IF NOT EXISTS workspaces (
     created_at INTEGER NOT NULL,
     title TEXT NOT NULL DEFAULT '',
     archived_at INTEGER,
+    delete_at INTEGER,
     unread INTEGER NOT NULL DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS sessions (
@@ -166,7 +176,9 @@ impl Store {
         conn.execute_batch(crate::root::SCHEMA)?;
         migrate(&conn)?;
         let writer = spawn_event_writer(Connection::open(path)?);
-        Ok(Self { conn: Mutex::new(conn), writer, root: Default::default() })
+        let store = Self { conn: Mutex::new(conn), writer, root: Default::default() };
+        store.cloud_schema()?;
+        Ok(store)
     }
 
     pub fn add_repo(&self, repo: &Repo) -> Result<()> {
@@ -223,6 +235,9 @@ impl Store {
             [id],
         )?;
         tx.execute("DELETE FROM sessions WHERE workspace_id IN (SELECT id FROM workspaces WHERE repo_id = ?1)", [id])?;
+        for table in ["workspace_made", "workspace_archive"] {
+            tx.execute(&format!("DELETE FROM {table} WHERE workspace_id IN (SELECT id FROM workspaces WHERE repo_id = ?1)"), [id])?;
+        }
         tx.execute("DELETE FROM workspace_imports WHERE workspace_id IN (SELECT id FROM workspaces WHERE repo_id = ?1)", [id])?;
         tx.execute("DELETE FROM workspaces WHERE repo_id = ?1", [id])?;
         tx.execute("DELETE FROM repos WHERE id = ?1", [id])?;
@@ -303,16 +318,17 @@ impl Store {
 
     pub fn workspace(&self, id: &str) -> Result<Workspace> {
         Ok(self.conn.lock().query_row(
-            "SELECT id, repo_id, name, branch, base_branch, path, status, created_at, title, archived_at, unread FROM workspaces WHERE id = ?1",
+            "SELECT id, repo_id, name, branch, base_branch, path, status, created_at, title, archived_at, delete_at, unread FROM workspaces WHERE id = ?1",
             [id],
             row_to_workspace,
         )?)
     }
 
+    /// Open workspaces. Cloud tasks of another deployment are left out (`cloud/endpoint.rs`).
     pub fn workspaces(&self) -> Result<Vec<Workspace>> {
         let conn = self.conn.lock();
         let mut stmt = conn.prepare(
-            "SELECT id, repo_id, name, branch, base_branch, path, status, created_at, title, archived_at, unread FROM workspaces WHERE status != 'archived' AND id != 'root' ORDER BY created_at DESC",
+            "SELECT id, repo_id, name, branch, base_branch, path, status, created_at, title, archived_at, delete_at, unread FROM workspaces WHERE status != 'archived' AND id != 'root' AND id NOT IN (SELECT workspace_id FROM cloud_hidden) ORDER BY created_at DESC",
         )?;
         let rows = stmt.query_map([], row_to_workspace)?;
         Ok(rows.collect::<Result<_, _>>()?)
@@ -322,7 +338,7 @@ impl Store {
     pub fn all_workspaces(&self) -> Result<Vec<Workspace>> {
         let conn = self.conn.lock();
         let mut stmt = conn.prepare(
-            "SELECT id, repo_id, name, branch, base_branch, path, status, created_at, title, archived_at, unread FROM workspaces WHERE id != 'root' ORDER BY COALESCE(archived_at, created_at) DESC",
+            "SELECT id, repo_id, name, branch, base_branch, path, status, created_at, title, archived_at, delete_at, unread FROM workspaces WHERE id != 'root' AND id NOT IN (SELECT workspace_id FROM cloud_hidden) ORDER BY COALESCE(archived_at, created_at) DESC",
         )?;
         let rows = stmt.query_map([], row_to_workspace)?;
         Ok(rows.collect::<Result<_, _>>()?)
@@ -555,8 +571,10 @@ fn migrate(conn: &Connection) -> Result<()> {
         }
         Ok(())
     };
+    conn.execute_batch(crate::archive::SCHEMA)?;
     add_column("workspaces", "title", "TEXT NOT NULL DEFAULT ''")?;
     add_column("workspaces", "archived_at", "INTEGER")?;
+    add_column("workspaces", "delete_at", "INTEGER")?;
     add_column("workspaces", "unread", "INTEGER NOT NULL DEFAULT 0")?;
     add_column("sessions", "model", "TEXT")?;
     add_column("sessions", "effort", "TEXT")?;
@@ -660,7 +678,7 @@ fn row_to_repo(r: &rusqlite::Row) -> rusqlite::Result<Repo> {
 }
 
 fn row_to_workspace(r: &rusqlite::Row) -> rusqlite::Result<Workspace> {
-    Ok(Workspace {
+    let mut workspace = Workspace {
         id: r.get(0)?,
         repo_id: r.get(1)?,
         name: r.get(2)?,
@@ -671,8 +689,13 @@ fn row_to_workspace(r: &rusqlite::Row) -> rusqlite::Result<Workspace> {
         created_at: r.get(7)?,
         title: r.get(8)?,
         archived_at: r.get(9)?,
-        unread: r.get(10)?,
-    })
+        delete_at: r.get(10)?,
+        unread: r.get(11)?,
+    };
+    if workspace.has_made_up_branch() {
+        workspace.branch.clone_from(&workspace.base_branch);
+    }
+    Ok(workspace)
 }
 
 pub(crate) fn validate_parent(conn: &Connection, id: &str, workspace_id: &str, parent: Option<&str>, max_depth: u8) -> Result<()> {
