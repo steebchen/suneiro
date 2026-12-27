@@ -400,9 +400,14 @@ async function guard<T>(p: Promise<T>): Promise<T | undefined> {
  * A message that was not accepted. On the web a missing plan is explained above the composer
  * (`PlanGate`), where the message now is again, instead of with the server's text.
  */
-function reportUnsent(e: unknown) {
+function reportUnsent(e: unknown, sessionId: string) {
   // Said at the text box.
   if (e === null) return;
+  // Desktop: the cloud refused the model and still lists it, so the text box doesn't say it.
+  if (!IS_WEB && isCloudSession(sessionId) && isModelRefusal(e)) {
+    const { name, started } = modelOf(sessionId);
+    return toast(modelGoneText(name, started));
+  }
   if (isCloudFull(e)) return toast(cloudFullText());
   if (isAccountLimit(e)) return toast(planLimitReason(e));
   if (IS_WEB) {
@@ -1828,7 +1833,7 @@ export const actions = {
       }
       // The user's Stop came before the agent had it. It is meant for all of them, whatever the turn's end was for.
       if ((e as { stopped?: boolean } | null)?.stopped) return holdWaiting(sessionId, "stopped");
-      reportUnsent(e);
+      reportUnsent(e, sessionId);
       // Another message sent now still goes out: the others wait for its turn.
       if (!cur || isLive(sessionId) || replacing.has(sessionId)) return;
       const idle = cur.state === "idle";
@@ -2368,12 +2373,12 @@ const backToComposer = (sessionId: string, { text, images }: Queued) => (e: unkn
   const draft = get().drafts[sessionId] ?? "";
   actions.setDraft(sessionId, draft ? `${text}\n\n${draft}` : text);
   actions.setAttachments(sessionId, [...new Set([...images, ...(get().attachments[sessionId] ?? [])])]);
-  reportUnsent(e);
+  reportUnsent(e, sessionId);
 };
 const requeue = (sessionId: string, item: Queued, at: number, more: Partial<SessionView> = {}) => (e: unknown) => {
   const view = get().views[sessionId];
   if (view) set({ views: { ...get().views, [sessionId]: { ...view, queued: [...view.queued.slice(0, at), putBack(item, e), ...view.queued.slice(at)], ...more } } });
-  reportUnsent(e);
+  reportUnsent(e, sessionId);
 };
 
 /** After a reload: the message is in the chat again. Unless it was refused, the cloud is asked whether it has it. */

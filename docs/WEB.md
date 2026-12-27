@@ -609,7 +609,8 @@ store) plus about 1,260 web-only lines (`lib/web/*`, `WebSignIn`,
   more a chat without a task has a menu; a task keeps its model. Every choice goes through `configure_cloud_session` and counts for its chat only.
   A message sent while a choice is being stored stays in the text box and goes out once it is stored (`modelChoices` in the store). If the choice
   fails, or the user meanwhile changes the message, leaves the chat or signs out, it isn't sent. When the model is no longer offered nothing is
-  sent and nothing switches by itself: the user chooses another one or, in a started task, starts a new task.
+  sent and nothing switches by itself: the user chooses another one or, in a started task, starts a new task. The Mac says the same sentence
+  when the cloud refuses a model that it still lists (`unsupported_model`), and the message goes back to where it came from.
 - **No Plan for Codex**: the installed codex-acp can't plan, so with Plan the task doesn't start
   and a later switch is rejected. The composer, ⇧⇥ and the palette don't offer it (`canPlan`),
   a new task is sent with `plan: false`, and the mode is a word without a button, shown once the
@@ -967,7 +968,7 @@ Each deploy is a fast-forward of the Ploy repository's `main` from the new
   without a clear answer, over reloads, every status and error, and the note of a finished task.
 - `src/dev/local-send.test.mjs`: the desktop's local chats, which none of this may change, and its Cloud chats.
 - `src/dev/web-cloud-model.test.mjs`: the model of a task: its name, the choice, a message sent while the choice is stored, a choice that
-  fails, a started task, a model that is gone, the menu by keyboard; `src/dev/desktop-cloud-model.test.mjs`: the same choice in the Mac app.
+  fails, a started task, a model that is gone, the menu by keyboard; `src/dev/desktop-cloud-model.test.mjs`: the same choice in the Mac app, and a model that the cloud refuses.
 - `src/dev/web-errors.test.mjs`: the sentence for every error code.
 - `src/dev/web-render.test.mjs`: loads the app through Vite in `web` mode,
   backs it with the fake Phantom and renders the sign-in screen, the cloud-only

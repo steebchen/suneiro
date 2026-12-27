@@ -45,6 +45,7 @@ async fn no_refusal_names_the_service_behind_suneiro_cloud() -> Result<()> {
             ),
             (409, "workspace_busy", "workspace_busy"),
             (401, "unauthorized", "unauthorized"),
+            (400, "unsupported_model", "unsupported_model"),
             // One that the app doesn't know.
             (409, "turn_active", "http_error"),
         ]);
