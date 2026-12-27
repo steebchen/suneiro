@@ -18,6 +18,17 @@ function replay() {
   return { log, out };
 }
 
+test("Root's model can't answer: only a reason beside the user's payer says that it was the Claude connection", () => {
+  const gone = (payer, reason) => normalizeEvent("root", { schemaVersion: 1, id: "e", taskId: fixture.taskId, seq: 1, ts: "2026-12-01T10:00:00.000Z", type: "model_unavailable", payload: { model: { id: "m", name: "M", ...(payer ? { payer } : {}) }, ...(reason ? { reason, message: "words" } : {}) } }, 0, { root: true }).needsClaude;
+  for (const payer of ["claude_plan", "anthropic_key"]) {
+    for (const reason of ["claude_not_connected", "claude_refused", "claude_reconnect"]) assert.equal(gone(payer, reason), true, `${payer} ${reason}`);
+    assert.equal(gone(payer), false, "no longer offered");
+  }
+  // An included model, a service that doesn't say it, and a payer this app doesn't know.
+  assert.equal(gone(), undefined);
+  assert.equal(gone("someone", "claude_refused"), undefined);
+});
+
 for (const [whose, root] of [["a task", false], ["Root", true]]) {
   const usage = (payload) => normalizeEvent(session, { schemaVersion: 1, id: "e", taskId: fixture.taskId, seq: 1, ts: "2026-12-01T10:00:00.000Z", type: "usage", payload }, 0, { root }).usage;
 
