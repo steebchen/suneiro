@@ -1,6 +1,7 @@
 import { useLayoutEffect, useRef, useState } from "react";
 import clsx from "clsx";
 import { ArrowRight, Check, CircleAlert, CircleCheck, Eraser, Loader2, MessageCircleQuestion, Network, Search, ShieldQuestion, X } from "lucide-react";
+import { useNarrow } from "../lib/narrow";
 import { IS_WEB } from "../lib/platform";
 import { actions, rootNeedsModel, useStore, workspaceActivity, type PendingQuestion } from "../lib/store";
 import { ROOT_ID, noteWords, type RootNote, type RootNoteRow, type RootRequest, type RootStep } from "../lib/root";
@@ -25,6 +26,7 @@ export function RootButton() {
   const view = useStore((s) => s.views[ROOT_ID]);
   const waiting = useStore((s) => s.workspaces.filter((w) => workspaceActivity(s, w.id) === "needs-input").length);
   const asks = view?.questions.length ?? 0;
+  const narrow = useNarrow();
   // Only where the cloud deployment has a Root.
   if (IS_WEB && !view) return null;
   const status = asks
@@ -40,15 +42,22 @@ export function RootButton() {
       onClick={() => actions.openRoot()}
       title={IS_WEB ? "Root" : "Root (⌘0)"}
       className={clsx(
-        "mb-1.5 flex w-full items-center gap-2.5 rounded-lg border px-2 py-2 text-left",
+        narrow ? "mb-1.5 flex min-h-11 w-full items-center gap-2 rounded-lg border px-2 text-left" : "mb-1.5 flex w-full items-center gap-2.5 rounded-lg border px-2 py-2 text-left",
         active ? "border-accent/50 bg-accent/15" : "border-accent/25 bg-accent/5 hover:bg-accent/10",
       )}
     >
-      <RootMark size={26} />
-      <span className="min-w-0 flex-1">
-        <span className="block font-medium text-fg">Root</span>
-        <span className={clsx("block truncate text-[11px]", asks || waiting ? "text-warn" : "text-muted")}>{status}</span>
-      </span>
+      <RootMark size={narrow ? 24 : 26} />
+      {narrow ? (
+        <>
+          <span className="shrink-0 text-sm font-medium text-fg">Root</span>
+          <span className={clsx("min-w-0 flex-1 truncate text-xs", asks || waiting ? "text-warn" : "text-muted")}>{status}</span>
+        </>
+      ) : (
+        <span className="min-w-0 flex-1">
+          <span className="block font-medium text-fg">Root</span>
+          <span className={clsx("block truncate text-[11px]", asks || waiting ? "text-warn" : "text-muted")}>{status}</span>
+        </span>
+      )}
       {view?.state === "running" ? (
         <span className="pulse size-2 shrink-0 rounded-full bg-accent" />
       ) : view?.unread ? (

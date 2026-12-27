@@ -572,7 +572,10 @@ store) plus about 1,260 web-only lines (`lib/web/*`, `WebSignIn`,
   `sessionStorage` until GitHub is done or the user signs out (images are not).
 - **Narrow screens** (below 768 px): the sidebar is a drawer behind a menu button
   and the changes panel covers the chat. These classes are only added when
-  `IS_WEB`.
+  `IS_WEB`. In the drawer a chat is one line: status, title, model, menu
+  (`PhoneRow` in `Sidebar.tsx`, chosen by `lib/narrow.ts`). The title keeps its space: the
+  model's short name (`shortModelName`), or "Needs your answer" in its place, shows only when
+  it fits beside the title in full. A screen reader always hears the full name.
 
 ## Not feasible in a browser
 
