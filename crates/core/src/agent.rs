@@ -1567,3 +1567,188 @@ mod tests {
         assert_eq!(auto_allow_option(&opts).as_deref(), Some("b"));
     }
 }
+
+/// A Stop in the middle of a step that lasts microseconds: each test holds that step open.
+#[cfg(test)]
+mod stop_tests {
+    use super::*;
+    use crate::{Repo, Workspace};
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    /// Says who it is, and takes a prompt that begins with "slow" as work until it is stopped.
+    const AGENT: &str = r#"
+const send = (m) => console.log(JSON.stringify({ jsonrpc: "2.0", ...m }));
+let end;
+require("readline").createInterface({ input: process.stdin }).on("line", (line) => {
+  const { id, method, params } = JSON.parse(line);
+  if (method === "initialize") return send({ id, result: { protocolVersion: 1, agentCapabilities: {} } });
+  if (method === "session/new") return send({ id, result: { sessionId: "s" } });
+  if (method === "session/cancel") return end?.();
+  const { text } = params.prompt[0];
+  send({ method: "session/update", params: { sessionId: "s", update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: `${process.pid} ${text}` } } } });
+  end = () => { end = null; send({ id, result: { stopReason: "cancelled" } }); };
+  if (!text.startsWith("slow")) send({ id, result: { stopReason: "end_turn" } });
+});
+"#;
+
+    type Hook = Arc<Mutex<Option<Box<dyn FnOnce() + Send>>>>;
+
+    struct Chat {
+        core: Arc<crate::Core>,
+        s: Arc<LiveSession>,
+        log: Arc<Mutex<Vec<Event>>>,
+        /// Runs once, when the next turn has begun and before its task does anything.
+        begun: Hook,
+        _dir: tempfile::TempDir,
+    }
+
+    impl Chat {
+        async fn new() -> Self {
+            std::env::set_var("SUNEIRO_NO_AI_TITLES", "1");
+            let dir = tempfile::tempdir().unwrap();
+            let (log, begun): (Arc<Mutex<Vec<Event>>>, Hook) = Default::default();
+            let (sink, hook) = (log.clone(), begun.clone());
+            let core = crate::Core::new(&dir.path().join("data"), Arc::new(move |e| {
+                // The last thing before the turn's task starts. There is one more after a turn's end.
+                let begins = matches!(sink.lock().last(), Some(Event::SessionState { state, .. }) if state == "running");
+                if begins && matches!(&e, Event::WorkspaceStatus { .. }) {
+                    if let Some(run) = hook.lock().take() {
+                        run();
+                    }
+                }
+                sink.lock().push(e);
+            })).unwrap();
+            core.agents.register(AgentDef { id: "fake".into(), name: "Fake".into(), command: "node".into(), args: vec!["-e".into(), AGENT.into()] });
+            let path = dir.path().display().to_string();
+            core.store.add_repo(&Repo { id: "r".into(), name: "r".into(), path: path.clone(), default_branch: "main".into() }).unwrap();
+            core.store.add_workspace(&Workspace {
+                id: "w".into(), repo_id: "r".into(), name: "w".into(), branch: "b".into(), base_branch: "main".into(), path,
+                status: "ready".into(), created_at: 0, title: String::new(), archived_at: None, unread: false,
+            }).unwrap();
+            let sid = core.create_session("w", "fake", None, None).unwrap().id;
+            let s = core.agents.get(&sid).unwrap();
+            let c = Self { core, s, log, begun, _dir: dir };
+            // The agent runs and has nothing to do.
+            c.core.agents.connect(&c.s).await.unwrap();
+            c
+        }
+        /// What reached an agent, as "<its process> <text>".
+        fn received(&self) -> Vec<String> {
+            self.log.lock().iter().filter_map(|e| match e { Event::SessionUpdate { update, .. } => update["content"]["text"].as_str().map(str::to_owned), _ => None }).collect()
+        }
+        fn states(&self) -> Vec<(String, Option<String>)> {
+            self.log.lock().iter().filter_map(|e| match e { Event::SessionState { state, error, .. } => Some((state.clone(), error.clone())), _ => None }).collect()
+        }
+        fn ends(&self) -> Vec<(String, bool)> {
+            self.log.lock().iter().filter_map(|e| match e { Event::TurnEnd { stop_reason, for_message, .. } => Some((stop_reason.clone(), *for_message)), _ => None }).collect()
+        }
+        /// Sleeps without tokio: the worker that would wake it can be the one that waits for the database.
+        fn until(&self, what: &str, done: impl Fn(&Self) -> bool) {
+            for _ in 0..2000 {
+                if done(self) {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            panic!("timed out waiting for {what}; got {:#?}", self.log.lock());
+        }
+        fn say(&self, text: &str) -> String {
+            self.core.agents.prompt(&self.s.id, text.into()).unwrap();
+            self.until(text, |c| c.received().iter().any(|t| t.ends_with(text)));
+            self.received().last().unwrap().split(' ').next().unwrap().to_owned()
+        }
+        fn at_rest(&self) {
+            self.until("the turn's end", |c| !c.s.running.load(Ordering::SeqCst) && c.states().last().unwrap().0 != "running");
+        }
+        /// The next turn's `connect` waits for the database, holding the connection's lock, until the answer is dropped.
+        fn hold_the_next_connect(&self) -> mpsc::Sender<()> {
+            let (release, wait) = mpsc::channel::<()>();
+            let store = self.core.store.clone();
+            *self.begun.lock() = Some(Box::new(move || {
+                let (held, is_held) = mpsc::channel();
+                std::thread::spawn(move || {
+                    let _db = store.conn.lock();
+                    held.send(()).unwrap();
+                    let _ = wait.recv();
+                });
+                is_held.recv().unwrap();
+            }));
+            release
+        }
+        /// The user's Stop while `connect` is held.
+        async fn stop_while(&self, release: mpsc::Sender<()>) {
+            self.until("the turn at the agent's connection", |c| c.s.conn.try_lock().is_err());
+            let (agents, sid) = (self.core.agents.clone(), self.s.id.clone());
+            let stop = tokio::spawn(async move { agents.cancel(&sid).await });
+            self.until("the Stop", |c| c.s.cancelled.load(Ordering::SeqCst));
+            std::thread::sleep(Duration::from_millis(50));
+            drop(release);
+            stop.await.unwrap().unwrap();
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_stop_while_a_message_looks_for_its_running_agent_leaves_the_agent_alone() {
+        let c = Chat::new().await;
+        let agent = c.say("one");
+        c.at_rest();
+        let release = c.hold_the_next_connect();
+        c.core.agents.prompt(&c.s.id, "two".into()).unwrap();
+        c.stop_while(release).await;
+        c.at_rest();
+        assert_eq!(c.received(), [format!("{agent} one")], "the agent never gets it");
+        assert!(c.states().iter().all(|(state, error)| state != "error" && error.is_none()), "{:?}", c.states());
+        assert_eq!(c.ends().last().unwrap(), &("cancelled".into(), false), "it ends as a Stop");
+        assert_eq!(c.say("three"), agent, "the same process");
+        c.core.shutdown();
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_stop_while_a_message_sent_now_looks_for_its_running_agent_takes_it_back() {
+        let c = Chat::new().await;
+        let agent = c.say("slow one");
+        let release = c.hold_the_next_connect();
+        let (agents, sid) = (c.core.agents.clone(), c.s.id.clone());
+        let two = tokio::spawn(async move { agents.steer(&sid, "two".into()).await });
+        c.until("its turn", |c| c.ends().len() == 1 && c.s.running.load(Ordering::SeqCst));
+        c.stop_while(release).await;
+        assert!(two.await.unwrap().unwrap_err().is::<TakenBack>());
+        c.at_rest();
+        assert_eq!(c.received(), [format!("{agent} slow one")]);
+        assert!(c.states().iter().all(|(state, error)| state != "error" && error.is_none()), "{:?}", c.states());
+        assert_eq!(c.say("three"), agent, "the same process");
+        c.core.shutdown();
+    }
+
+    /// Anything that looks at the connection holds its lock for a moment, also in the middle of a turn.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_stop_while_something_else_looks_at_the_connection_is_an_ordinary_stop() {
+        let c = Chat::new().await;
+        let agent = c.say("slow one");
+        let looks = c.s.conn.lock().await;
+        c.core.agents.cancel(&c.s.id).await.unwrap();
+        c.at_rest();
+        drop(looks);
+        assert_eq!((c.ends(), c.states().last().unwrap()), (vec![("cancelled".into(), false)], &("idle".into(), None)));
+        assert_eq!(c.say("two"), agent, "the same process");
+        c.core.shutdown();
+    }
+
+    /// A Stop that has to end the agent (while it starts, or because it doesn't react) is no crash. One that ends by itself is.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn only_an_agent_that_ends_without_a_stop_has_exited_unexpectedly() {
+        for stopped in [true, false] {
+            let c = Chat::new().await;
+            c.say("slow one");
+            c.s.cancelled.store(stopped, Ordering::SeqCst);
+            let conn = c.s.transport.lock().clone().unwrap();
+            let (tell, rx) = tokio::sync::mpsc::unbounded_channel();
+            tell.send(Incoming::Closed { stderr_tail: "the end".into() }).unwrap();
+            c.core.agents.clone().handle_incoming(c.s.clone(), conn, rx).await;
+            let crash = ("error".to_string(), Some("Agent exited unexpectedly.\nthe end".to_string()));
+            assert_eq!(c.states().contains(&crash), !stopped, "{:?}", c.states());
+            c.core.shutdown();
+        }
+    }
+}
