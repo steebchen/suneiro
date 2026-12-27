@@ -142,6 +142,16 @@ impl Core {
         self.cloud.disconnect_provider(family).await
     }
 
+    pub async fn cloud_set_machine_size(&self, size: &str) -> Result<Value> {
+        self.cloud.set_machine_size(size).await
+    }
+
+    pub async fn cloud_pick_machine(&self, session_id: &str, size: Option<&str>) -> Result<()> {
+        ensure!(self.is_cloud_session(session_id)?, "chat is not a cloud task");
+        self.ensure_cloud_session_unrestricted(session_id)?;
+        self.cloud.pick_machine(session_id, size).await
+    }
+
     pub async fn create_cloud_workspace(
         self: &Arc<Self>,
         repo_id: &str,

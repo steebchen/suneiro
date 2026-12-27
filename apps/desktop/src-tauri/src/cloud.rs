@@ -186,6 +186,23 @@ pub async fn cloud_disconnect_provider(app: State<'_, App>, family: String) -> R
 }
 
 #[tauri::command]
+pub async fn cloud_set_machine_size(app: State<'_, App>, size: String) -> Res<Value> {
+    app.core.cloud_set_machine_size(&size).await.map_err(err)
+}
+
+#[tauri::command]
+pub async fn cloud_pick_machine(
+    app: State<'_, App>,
+    session_id: String,
+    size: Option<String>,
+) -> Res<()> {
+    app.core
+        .cloud_pick_machine(&session_id, size.as_deref())
+        .await
+        .map_err(err)
+}
+
+#[tauri::command]
 pub async fn cloud_workspace_state(app: State<'_, App>, workspace_id: String) -> Res<Value> {
     app.core
         .cloud_workspace_state(&workspace_id)

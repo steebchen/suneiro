@@ -320,6 +320,7 @@ fn fill(c: &Chat) -> Result<std::path::PathBuf> {
     std::fs::write(c.dir.path().join("outside.png"), "x")?;
     c.store.set_workspace_title("workspace", SECRET)?;
     c.store.set_setting("cloud_plan:session", "true")?;
+    c.store.set_setting("cloud_size:session", "large")?;
     let conn = c.store.conn.lock();
     conn.execute_batch(&format!(
         "INSERT INTO workspaces(id,repo_id,name,branch,base_branch,path,status,created_at) VALUES('local','repo','Local','b','main','/w','ready',0);
@@ -360,6 +361,7 @@ async fn once_the_cloud_has_deleted_it_nothing_of_it_is_left() -> Result<()> {
             assert_eq!(left, 0, "{table}");
         }
         assert_eq!(c.store.setting("cloud_plan:session")?, None);
+        assert_eq!(c.store.setting("cloud_size:session")?, None);
         let left = |name: &str| files.join(name).exists();
         assert!(!left("own.png") && !left("sent.png"));
         assert!(left("shared.png") && left("unrelated.png"), "another chat has it");

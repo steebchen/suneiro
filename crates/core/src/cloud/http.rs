@@ -318,6 +318,7 @@ pub async fn response(
                         | "capability_unavailable"
                         | "unsupported_agent"
                         | "unsupported_model"
+                        | "machine_size_unavailable"
                         | "resume_unavailable"
                         | "revision_unavailable"
                         | "repository_forbidden"

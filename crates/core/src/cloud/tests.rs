@@ -5,6 +5,8 @@ mod account_changes_tests;
 mod archive_tests;
 #[path = "endpoint_tests.rs"]
 mod endpoint_tests;
+#[path = "machine_tests.rs"]
+mod machine_tests;
 #[path = "publish_tests.rs"]
 mod publish_tests;
 #[path = "product_name_tests.rs"]
@@ -1590,9 +1592,13 @@ async fn related_workspaces_atomically_pin_unpublished_committed_parent_snapshot
         .await
         .is_err());
     assert_eq!(store.workspaces()?.len(), before);
+    // A pick is for that one task: the related one has the account's default.
+    cloud.pick_machine(&sessions[0].id, Some("large")).await?;
     let sibling = cloud
         .create_related_workspace(&sessions[0].id, "sibling", None, None, None, 1)
         .await?;
+    let related = &store.sessions(&sibling.id)?[0].id;
+    assert_eq!(store.setting(&format!("cloud_size:{related}"))?, None);
     assert_eq!(
         store.sessions(&sibling.id)?[0].parent_session_id.as_deref(),
         Some(parent.id.as_str())

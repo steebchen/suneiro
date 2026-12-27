@@ -409,6 +409,9 @@ impl Cloud {
         if let Some(snapshot) = snapshot {
             body["sourceSnapshotId"] = json!(snapshot);
         }
+        if let Some(size) = self.picked_machine(session_id, &caps)? {
+            body["machineSize"] = json!(size);
+        }
         Ok(("create", body))
     }
     /// Whether nobody knows what came of the message with this key.
