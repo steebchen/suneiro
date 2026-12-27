@@ -1,8 +1,9 @@
 //! The archive of this Mac: thirty days after archiving, Suneiro deletes a workspace that it made itself.
 //!
 //! It is all or nothing. The folder, the branch and the chats with their checkpoints and images go together, and only
-//! when nothing in them would be lost: every commit is in the default branch as the remote has it at that moment, and
-//! nothing is uncommitted. Whatever isn't certain keeps everything (`Keep`), and the archive says why.
+//! when nothing in them would be lost: every commit is in the default branch as the remote has it at that moment, or is
+//! exactly what GitHub merged with the branch's pull request (`merged_on_github`), and nothing is uncommitted. Whatever
+//! isn't certain keeps everything (`Keep`), and the archive says why.
 //!
 //! What Suneiro made is known from a record written when it made it (`workspace_made`, and `MADE` in git's own folder
 //! for the worktree), never from a path or a name. A date is noticed first and acted on a day later at the earliest
@@ -20,7 +21,7 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
 use crate::env::tokio_command;
 use crate::store::now;
-use crate::{git, Core, Event, Repo, Store, Workspace, WorkspaceJob, ARCHIVED_FOLDER};
+use crate::{forge, git, Core, Event, Repo, Store, Workspace, WorkspaceJob, ARCHIVED_FOLDER};
 
 /// After how many days an archived workspace that Suneiro made is deleted.
 pub const DAYS: i64 = 30;
@@ -33,13 +34,15 @@ const LOOK_AGAIN: i64 = 20 * HOUR;
 /// After a longer time without a look, a date that has passed is noticed anew.
 const LONG_AWAY: i64 = 14 * DAY;
 const AT_ONCE: usize = 3;
+/// How long archiving waits for the remote and GitHub, only to name the date at once. A later look asks again.
+const ANSWER_AT_ARCHIVING: Duration = Duration::from_secs(12);
 const FIRST_LOOK: Duration = Duration::from_secs(600);
 /// In git's own folder for a worktree: the ID of the workspace that Suneiro made it for.
 const MADE: &str = "suneiro-made";
 const LAST_LOOK: &str = "archive_looked_at";
 
 /// Said by Root where it archives workspaces of this Mac.
-pub(crate) const RULE: &str = "Suneiro deletes a workspace that it made on this Mac 30 days after archiving: the folder with ignored files such as .env, its branch and its chats. One with work that isn't in the main branch stays. The archive shows each date.";
+pub(crate) const RULE: &str = "Suneiro deletes a workspace that it made on this Mac 30 days after archiving: the folder with ignored files such as .env, its branch and its chats. One with work that wasn't merged into the main branch stays. The archive shows each date.";
 
 /// Why a workspace isn't deleted. The sentences are in lib/archive.ts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -57,8 +60,12 @@ pub enum Keep {
     NotTheFolder,
     /// Something is uncommitted, or a merge or rebase isn't finished.
     Changes,
-    /// A commit isn't in the default branch.
+    /// A commit isn't in the default branch, and no pull request of the branch was merged.
     Commits,
+    /// A pull request was merged, but it isn't certain that it had all of this work, or that it is in the default branch.
+    NotAllMerged,
+    /// GitHub didn't say whether a commit that isn't in the default branch was merged with a pull request.
+    NoAnswer,
     Stash,
     /// Another repository, workspace or disk is inside the folder.
     Inside,
@@ -107,6 +114,22 @@ struct Begun {
     refs: Vec<(String, String)>,
     #[serde(default)]
     images: Vec<PathBuf>,
+}
+
+/// GitHub merged exactly this commit of exactly this branch, and the merge is in the default branch.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Merged {
+    branch: String,
+    commit: String,
+}
+
+/// What GitHub says about work that isn't in the default branch itself.
+#[derive(Debug, PartialEq, Eq)]
+enum Answer {
+    Merged(Merged),
+    Not(Keep),
+    /// Nobody knows: signed out, offline, refused, or an answer that can't be read.
+    Unknown,
 }
 
 /// What a look at a folder found.
@@ -280,6 +303,19 @@ fn inode(_: &std::fs::Metadata) -> Option<u64> {
     None
 }
 
+/// The merge commit, if `prs` (all pull requests of the branch) are one that merged exactly `commit` from exactly this
+/// branch of `repo` into a branch of the same repository. Which branch that was, only its history can say.
+fn merged_exactly(prs: &[serde_json::Value], repo: &str, branch: &str, commit: &str) -> std::result::Result<String, Keep> {
+    let merged = |pr: &serde_json::Value| pr["merged_at"].is_string();
+    let no = if prs.iter().any(merged) { Keep::NotAllMerged } else { Keep::Commits };
+    // A name that was used twice says nothing for certain about either.
+    let [pr] = prs else { return Err(no) };
+    let here = |side: &str| pr[side]["repo"]["full_name"].as_str().is_some_and(|name| name.eq_ignore_ascii_case(repo));
+    let same = merged(pr) && pr["state"] == "closed" && here("base") && here("head") && pr["head"]["ref"] == branch && pr["head"]["sha"] == commit;
+    let merge = pr["merge_commit_sha"].as_str().filter(|sha| sha.len() >= 40 && sha.bytes().all(|b| b.is_ascii_hexdigit()));
+    merge.filter(|_| same).map(Into::into).ok_or(no)
+}
+
 /// Whether anything inside the folder isn't its own: another repository or worktree, or another disk. And its size.
 fn walk(top: &Path) -> std::io::Result<(bool, i64)> {
     #[cfg(unix)]
@@ -314,8 +350,9 @@ fn walk(top: &Path) -> std::io::Result<(bool, i64)> {
 }
 
 /// Whether `at` holds nothing that would be lost with it. `at` is the worktree, in its place or moved aside.
-/// `thorough`: compares every file, instead of trusting what git remembers about them.
-async fn unsafe_work(ws: &Workspace, made: &Made, at: &Path, base: &str, thorough: bool) -> Result<Option<Keep>> {
+/// `merged`: what GitHub has just confirmed. `thorough`: compares every file, instead of trusting what git remembers
+/// about them.
+async fn unsafe_work(ws: &Workspace, made: &Made, at: &Path, base: &str, merged: Option<&Merged>, thorough: bool) -> Result<Option<Keep>> {
     let git_dir = Path::new(&made.git_dir);
     const STATUS: [&str; 5] = ["status", "--porcelain", "--untracked-files=all", "--ignore-submodules=none", "--no-renames"];
     if !ask(at, &STATUS).await?.is_empty() {
@@ -352,10 +389,14 @@ async fn unsafe_work(ws: &Workspace, made: &Made, at: &Path, base: &str, thoroug
     let mut args = vec!["rev-list", "--max-count=1"];
     args.extend(commits.iter().map(String::as_str));
     args.push(&not_in_base);
-    if !ask(at, &args).await?.is_empty() {
-        return Ok(Some(Keep::Commits));
-    }
     let on = ask(at, &["branch", "--show-current"]).await?;
+    if !ask(at, &args).await?.is_empty() {
+        // Not one commit more or less than what was merged, on the branch it was merged from.
+        let all_merged = merged.is_some_and(|m| on.trim() == m.branch && commits.iter().all(|commit| *commit == m.commit));
+        if !all_merged {
+            return Ok(Some(Keep::Commits));
+        }
+    }
     let marker = crate::archive_marker(&ws.id);
     for subject in ask(at, &["stash", "list", "--format=%gs"]).await?.lines() {
         let from = subject.strip_prefix("WIP on ").or_else(|| subject.strip_prefix("On ")).and_then(|rest| rest.split_once(':')).map(|(branch, _)| branch);
@@ -490,7 +531,26 @@ impl Core {
 
     /// Right after archiving: the date, or why there is none. What the remote has now is asked before the date comes.
     pub(crate) async fn date_archived(&self, ws: &Workspace) -> Result<(Option<i64>, Option<String>)> {
-        let (look, bytes) = self.look(ws, None).await?;
+        let (mut look, bytes) = self.look(ws, None, None).await?;
+        if matches!(look, Look::Keep(Keep::Commits)) {
+            let repo = self.store.repo(&ws.repo_id)?;
+            let asked = async {
+                let Some(base) = self.base_of(&repo).await? else { return Ok(None) };
+                anyhow::Ok(match self.look(ws, Some(&base), None).await?.0 {
+                    Look::Keep(Keep::Commits) => self.look_merged(ws, &repo, &base).await?.map(|(look, _)| look),
+                    look => Some(look),
+                })
+            };
+            let answer = tokio::time::timeout(ANSWER_AT_ARCHIVING, asked).await.unwrap_or(Ok(None)).unwrap_or_else(|e| {
+                log::warn!("archive: {}: {e:#}", ws.id);
+                None
+            });
+            look = match answer {
+                Some(look) => look,
+                None if self.github_repo(&repo).await.is_some() => Look::Keep(Keep::NoAnswer),
+                None => look,
+            };
+        }
         let (delete_at, kept) = match look {
             Look::Safe(_) => (ws.archived_at.map(|at| at + DAYS * DAY), None),
             Look::Keep(why) => (None, Some(why.code())),
@@ -500,8 +560,8 @@ impl Core {
     }
 
     /// Whether everything of an archived workspace could be deleted now. `fresh`: the default branch as the remote has
-    /// it right now; without it, as it was when it was last fetched.
-    async fn look(&self, ws: &Workspace, fresh: Option<&str>) -> Result<(Look, Option<i64>)> {
+    /// it right now; without it, as it was when it was last fetched. `merged`: what GitHub has just confirmed.
+    async fn look(&self, ws: &Workspace, fresh: Option<&str>, merged: Option<&Merged>) -> Result<(Look, Option<i64>)> {
         let keep = |why| Ok((Look::Keep(why), None));
         if ws.is_cloud() || self.store.import_source(&ws.id)?.is_some() {
             return keep(Keep::Imported);
@@ -556,7 +616,7 @@ impl Core {
             None => commit_of(repo_path, &format!("refs/remotes/origin/{}", repo.default_branch)).await,
         };
         let Some(base) = known else { return keep(Keep::NoRemote) };
-        if let Some(why) = unsafe_work(ws, &made, path, &base, fresh.is_some()).await? {
+        if let Some(why) = unsafe_work(ws, &made, path, &base, merged, fresh.is_some()).await? {
             return keep(why);
         }
         let mut refs = Vec::new();
@@ -581,6 +641,58 @@ impl Core {
         }
         let aside = path.with_file_name(format!(".suneiro-deleting-{}", ws.id));
         Ok((Look::Safe(Box::new(Begun { path: path.into(), aside, inode, git_dir, common, link, refs, images: vec![] })), Some(bytes)))
+    }
+
+    /// `owner/repo`, if `origin` is on github.com: the address that git itself uses for it.
+    async fn github_repo(&self, repo: &Repo) -> Option<String> {
+        forge::github_repo(ask(Path::new(&repo.path), &["remote", "get-url", "origin"]).await.ok()?.trim())
+    }
+
+    /// Whether GitHub, asked right now, merged exactly what is checked out here with the pull request of its branch.
+    /// A squashed or rebased merge makes new commits, so git alone can't tell. `base`: the default branch, just fetched.
+    async fn merged_on_github(&self, ws: &Workspace, repo: &Repo, base: &str) -> Result<Answer> {
+        let (at, repo_path) = (Path::new(&ws.path), Path::new(&repo.path));
+        let Some(name) = self.github_repo(repo).await else { return Ok(Answer::Not(Keep::Commits)) };
+        let made = self.store.made(&ws.id)?.context("no record")?;
+        let branch = ask(at, &["branch", "--show-current"]).await?.trim().to_string();
+        // Without a branch, or on another one than Suneiro made, there is more than one place with work.
+        if branch.is_empty() || made.branch.is_some_and(|made| made != branch) {
+            return Ok(Answer::Not(Keep::Commits));
+        }
+        let commit = commit_of(at, "HEAD").await.context("no commit is checked out")?;
+        let full = format!("refs/heads/{branch}");
+        let asked = async {
+            let prs = forge::prs_of_branch(repo_path, &name, &branch).await?;
+            let there = tokio::time::timeout(forge::ANSWER, ask(repo_path, &["ls-remote", "origin", &full])).await.map_err(|_| anyhow!("origin didn't answer"))??;
+            anyhow::Ok((prs, there))
+        };
+        let (prs, there) = match asked.await {
+            Ok(answer) => answer,
+            Err(e) => {
+                log::warn!("archive: {}: {e:#}", ws.id);
+                return Ok(Answer::Unknown);
+            }
+        };
+        let merge = match merged_exactly(&prs, &name, &branch, &commit) {
+            Ok(merge) => merge,
+            Err(why) => return Ok(Answer::Not(why)),
+        };
+        // Pushed to after the merge. Mostly the branch is deleted there by then.
+        let pushed_later = there.lines().filter_map(|line| line.split_once('\t')).any(|(at, name)| name == full && at != commit);
+        // Merged into the default branch, or into one that is in it by now. Everything of `base` is here.
+        let in_base = match commit_of(repo_path, &merge).await {
+            Some(merge) => ask(repo_path, &["rev-list", "--max-count=1", &merge, &format!("^{base}")]).await?.is_empty(),
+            None => false,
+        };
+        Ok(if pushed_later || !in_base { Answer::Not(Keep::NotAllMerged) } else { Answer::Merged(Merged { branch, commit }) })
+    }
+    /// The look at a workspace with commits that aren't in the default branch. `None` when GitHub doesn't answer.
+    async fn look_merged(&self, ws: &Workspace, repo: &Repo, base: &str) -> Result<Option<(Look, Option<i64>)>> {
+        Ok(match self.merged_on_github(ws, repo, base).await? {
+            Answer::Merged(merged) => Some(self.look(ws, Some(base), Some(&merged)).await?),
+            Answer::Not(why) => Some((Look::Keep(why), None)),
+            Answer::Unknown => None,
+        })
     }
 
     /// One look through the archive of this Mac: takes up what a crash left half done, updates dates and reasons, and
@@ -628,13 +740,26 @@ impl Core {
         }
         let repo = self.store.repo(&ws.repo_id)?;
         // Only what could be deleted at all needs the remote.
-        let (mut look, mut bytes) = self.look(ws, None).await?;
+        let (mut look, mut bytes) = self.look(ws, None, None).await?;
+        let mut through_github = false;
         if matches!(look, Look::Safe(_) | Look::Keep(Keep::Commits | Keep::NoRemote)) {
             if !bases.contains_key(&repo.id) {
                 bases.insert(repo.id.clone(), self.base_of(&repo).await?);
             }
             (look, bytes) = match &bases[&repo.id] {
-                Some(base) => self.look(ws, Some(base)).await?,
+                Some(base) => {
+                    let (look, bytes) = self.look(ws, Some(base), None).await?;
+                    through_github = matches!(look, Look::Keep(Keep::Commits));
+                    match through_github {
+                        false => (look, bytes),
+                        true => match self.look_merged(ws, &repo, base).await? {
+                            Some((look, again)) => (look, again.or(bytes)),
+                            // A date stays, and nothing is deleted until GitHub answers.
+                            None if ws.delete_at.is_some() => return self.not_now(ws, &Row { looked_at: Some(now), ..row }),
+                            None => (Look::Keep(Keep::NoAnswer), bytes),
+                        },
+                    }
+                }
                 None if self.has_remote(&repo).await => return self.not_now(ws, &row),
                 None => (Look::Keep(Keep::NoRemote), bytes),
             };
@@ -660,9 +785,9 @@ impl Core {
         if !(due && ripe && delete_at == ws.delete_at) {
             return Ok(false);
         }
-        self.delete_archived(ws, &repo).await
+        self.delete_archived(ws, &repo, through_github).await
     }
-    /// The remote can't be asked: nothing is deleted, and the day of waiting starts again.
+    /// The remote or GitHub can't be asked: nothing is deleted, and the day of waiting starts again.
     fn not_now(&self, ws: &Workspace, row: &Row) -> Result<bool> {
         self.store.set_archive_row(ws, ws.delete_at, &Row { due_since: None, ..row.clone() }, None)?;
         Ok(false)
@@ -685,14 +810,22 @@ impl Core {
         Ok(self.store.all_workspaces()?.iter().filter(|w| w.repo_id == repo_id && !w.is_cloud()).any(|w| self.ensure_verification_idle(&w.id).is_err() || self.terminals.open_in(&w.id)))
     }
 
-    /// Deletes everything of the workspace, or nothing. Every check is made again here, with the remote asked again.
-    async fn delete_archived(self: &Arc<Self>, seen: &Workspace, repo: &Repo) -> Result<bool> {
+    /// Deletes everything of the workspace, or nothing. Every check is made again here, with the remote asked again, and
+    /// GitHub too if it was needed (`through_github`).
+    async fn delete_archived(self: &Arc<Self>, seen: &Workspace, repo: &Repo, through_github: bool) -> Result<bool> {
         let lock = self.agents.workspace_lock(&seen.id);
         let Ok(_guard) = lock.try_lock() else { return Ok(false) };
         if self.repo_busy(&repo.id)? {
             return Ok(false);
         }
         let Some(base) = self.base_of(repo).await? else { return Ok(false) };
+        let merged = match through_github {
+            false => None,
+            true => match self.merged_on_github(seen, repo, &base).await? {
+                Answer::Merged(merged) => Some(merged),
+                Answer::Not(_) | Answer::Unknown => return Ok(false),
+            },
+        };
         let _changing = FileLock::get(&self.data_dir.join("archive.lock")).await?;
         let ws = self.store.workspace(&seen.id)?;
         if self.repo_busy(&repo.id)? || (ws.status.as_str(), ws.archived_at, ws.delete_at) != ("archived", seen.archived_at, seen.delete_at) {
@@ -700,10 +833,10 @@ impl Core {
         }
         let _job = WorkspaceJob::start(&self.jobs, &ws.id);
         // The next look says why it stays.
-        let (Look::Safe(begun), _) = self.look(&ws, Some(&base)).await? else { return Ok(false) };
+        let (Look::Safe(begun), _) = self.look(&ws, Some(&base), merged.as_ref()).await? else { return Ok(false) };
         ensure!(begun.aside.symlink_metadata().is_err(), "{} is in the way", begun.aside.display());
         self.store.begin_deletion(&ws.id, &begun)?;
-        let sessions = match self.delete_chats(&ws, &begun, &base).await {
+        let sessions = match self.delete_chats(&ws, &begun, &base, merged.as_ref()).await {
             Ok(sessions) => sessions,
             Err(e) => {
                 self.take_back(&ws.id, &begun)?;
@@ -719,13 +852,13 @@ impl Core {
         Ok(true)
     }
     /// Up to the point of no return. After an error nothing is gone, and the folder has to go back.
-    async fn delete_chats(&self, ws: &Workspace, begun: &Begun, base: &str) -> Result<Vec<String>> {
+    async fn delete_chats(&self, ws: &Workspace, begun: &Begun, base: &str, merged: Option<&Merged>) -> Result<Vec<String>> {
         std::fs::rename(&begun.path, &begun.aside)?;
         // Nobody finds the folder any more: what was true a moment ago has to be true of exactly this one.
         let moved = std::fs::symlink_metadata(&begun.aside)?;
         ensure!(moved.is_dir() && inode(&moved) == Some(begun.inode), "another folder was in its place");
         let made = self.store.made(&ws.id)?.context("no record")?;
-        if let Some(why) = unsafe_work(ws, &made, &begun.aside, base, true).await? {
+        if let Some(why) = unsafe_work(ws, &made, &begun.aside, base, merged, true).await? {
             bail!("something came into the folder: {}", why.code());
         }
         let refs = Refs::prepare(&begun.common, &begun.refs).await?;
