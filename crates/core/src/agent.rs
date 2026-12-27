@@ -82,6 +82,8 @@ struct LiveSession {
     transport: Mutex<Option<Arc<AcpConnection>>>,
     closed: AtomicBool,
     cancelled: AtomicBool,
+    /// An agent is being started for this chat, and a Stop ends it at once. Holding `conn` says nothing about that: every turn does so for a moment.
+    starting: AtomicBool,
     /// The turn's prompt is written to the agent. Until then there is nothing there that could be stopped.
     handed_over: AtomicBool,
     /// Which turn it is: a stop is only for its own one.
@@ -125,6 +127,20 @@ impl std::fmt::Display for TakenBack {
     }
 }
 impl std::error::Error for TakenBack {}
+
+/// Until the agent is ready, or can't be.
+struct Starting<'a>(&'a AtomicBool);
+impl<'a> Starting<'a> {
+    fn new(starting: &'a AtomicBool) -> Self {
+        starting.store(true, Ordering::SeqCst);
+        Self(starting)
+    }
+}
+impl Drop for Starting<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::SeqCst);
+    }
+}
 
 struct Connecting(Option<Arc<AcpConnection>>);
 
@@ -256,6 +272,7 @@ impl Agents {
             transport: Mutex::new(None),
             closed: AtomicBool::new(false),
             cancelled: AtomicBool::new(false),
+            starting: AtomicBool::new(false),
             handed_over: AtomicBool::new(false),
             turn: AtomicU64::new(0),
             ending: Mutex::default(),
@@ -308,6 +325,8 @@ impl Agents {
             if self.is_reviewer(&s.id) { self.apply_mode(s, conn).await?; }
             return Ok(conn.clone());
         }
+        // Whoever stopped before this is seen below, and whoever stops from now on ends the agent.
+        let starting = Starting::new(&s.starting);
         if !s.running.load(Ordering::SeqCst) {
             self.state(s, "connecting", None);
         }
@@ -444,8 +463,13 @@ impl Agents {
             }
             log::warn!("could not apply permission mode: {e:#}");
         }
-        if !conn.is_alive() || s.closed.load(Ordering::SeqCst) || s.cancelled.load(Ordering::SeqCst) {
-            bail!("agent disconnected or startup canceled before the session was ready");
+        {
+            // A Stop finds an agent that starts, or one that is ready, never something in between.
+            let _ending = s.ending.lock();
+            if !conn.is_alive() || s.closed.load(Ordering::SeqCst) || s.cancelled.load(Ordering::SeqCst) {
+                bail!("agent disconnected or startup canceled before the session was ready");
+            }
+            drop(starting);
         }
         if let Some(moving) = moving {
             crate::accounts::arrived(&self.core, &s.id, &s.agent.id, moving)?;
@@ -546,7 +570,8 @@ impl Agents {
                     for request_id in questions {
                         self.emitter.emit(Event::QuestionResolved { session_id: s.id.clone(), request_id });
                     }
-                    if s.running.load(Ordering::SeqCst) {
+                    // One that the app ended, for example at a Stop, is no crash: its turn says how it went.
+                    if s.running.load(Ordering::SeqCst) && !conn.was_killed() {
                         let tail = stderr_tail.lines().rev().take(8).collect::<Vec<_>>();
                         let tail = tail.into_iter().rev().collect::<Vec<_>>().join("\n");
                         self.state(&s, "error", Some(format!("Agent exited unexpectedly.\n{tail}")));
@@ -1034,6 +1059,12 @@ impl Agents {
             }
             // The agent couldn't be reached: the chat shows the message with the reason, unless a Stop came first.
             let taken_back = replacement.is_some() && this.hand_over(&s, &text, &mut replacement).is_none();
+            // The Stop came before the agent had the message, and the agent is as ready as before.
+            let never_sent = result.is_err()
+                && !s.handed_over.load(Ordering::SeqCst)
+                && s.cancelled.load(Ordering::SeqCst)
+                && !s.closed.load(Ordering::SeqCst)
+                && s.transport.lock().as_ref().is_some_and(|conn| conn.is_alive());
             s.handed_over.store(false, Ordering::SeqCst);
             s.running.store(false, Ordering::SeqCst);
             if let Ok(r) = &result {
@@ -1050,6 +1081,10 @@ impl Agents {
                         ts: now(),
                         for_message,
                     });
+                    this.state(&s, "idle", None);
+                }
+                Err(_) if never_sent => {
+                    this.emitter.emit(Event::TurnEnd { session_id: s.id.clone(), stop_reason: "cancelled".into(), ts: now(), for_message });
                     this.state(&s, "idle", None);
                 }
                 // The agent didn't stop, or stopped with an error: it was asked to, and the next turn says whether it still works.
@@ -1178,7 +1213,7 @@ impl Agents {
         };
         if running {
             self.withdraw_chrome(session_id);
-            self.stop_turn(&s, turn, false).await?;
+            self.stop_turn(&s, turn).await?;
         }
         // Its last events are out once it doesn't count any more.
         let ended = || self.admissions.running(&[s.id.clone()].into()) == 0 && !s.running.load(Ordering::SeqCst);
@@ -1207,18 +1242,25 @@ impl Agents {
     pub async fn cancel(&self, session_id: &str) -> Result<()> {
         self.withdraw_chrome(session_id);
         let s = self.get(session_id)?;
-        let (connecting, turn) = {
+        let turn = {
             let mut ending = s.ending.lock();
             ending.stops += 1;
             ending.for_message = false;
-            let connecting = s.conn.try_lock().is_err();
-            if !connecting && !s.running.load(Ordering::SeqCst) {
+            let starting = s.starting.load(Ordering::SeqCst);
+            if !starting && !s.running.load(Ordering::SeqCst) {
                 return Ok(());
             }
             s.cancelled.store(true, Ordering::SeqCst);
-            (connecting, s.turn.load(Ordering::SeqCst))
+            if starting {
+                // Before it is spawned there is none, and `connect` sees the Stop right after that.
+                if let Some(conn) = s.transport.lock().as_ref() {
+                    conn.kill();
+                }
+                return Ok(());
+            }
+            s.turn.load(Ordering::SeqCst)
         };
-        self.stop_turn(&s, turn, connecting).await
+        self.stop_turn(&s, turn).await
     }
 
     fn withdraw_chrome(&self, _session_id: &str) {
@@ -1228,13 +1270,9 @@ impl Agents {
         }
     }
 
-    async fn stop_turn(&self, s: &LiveSession, turn: u64, connecting: bool) -> Result<()> {
+    async fn stop_turn(&self, s: &LiveSession, turn: u64) -> Result<()> {
         let conn = s.transport.lock().clone();
         let Some(conn) = conn else { return Ok(()) };
-        if connecting {
-            conn.kill();
-            return Ok(());
-        }
         let permissions: Vec<(String, Value)> = s.permissions.lock().drain().collect();
         for (request_id, _) in &permissions {
             self.emitter.emit(Event::PermissionResolved { session_id: s.id.clone(), request_id: request_id.clone() });
@@ -1278,9 +1316,17 @@ impl Agents {
                 Ok(())
             }
             Err(_) => {
-                conn.kill();
+                self.end_agent_of(s, turn, &conn);
                 Ok(())
             }
+        }
+    }
+
+    /// Only while that turn runs: it may have ended after all, and the next one begun.
+    fn end_agent_of(&self, s: &LiveSession, turn: u64, conn: &AcpConnection) {
+        let _ending = s.ending.lock();
+        if s.running.load(Ordering::SeqCst) && s.turn.load(Ordering::SeqCst) == turn {
+            conn.kill();
         }
     }
 
@@ -1737,18 +1783,44 @@ require("readline").createInterface({ input: process.stdin }).on("line", (line) 
 
     /// A Stop that has to end the agent (while it starts, or because it doesn't react) is no crash. One that ends by itself is.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-    async fn only_an_agent_that_ends_without_a_stop_has_exited_unexpectedly() {
-        for stopped in [true, false] {
+    async fn only_an_agent_that_the_app_didnt_end_has_exited_unexpectedly() {
+        for ended_by_app in [true, false] {
             let c = Chat::new().await;
             c.say("slow one");
-            c.s.cancelled.store(stopped, Ordering::SeqCst);
             let conn = c.s.transport.lock().clone().unwrap();
+            if ended_by_app {
+                conn.kill();
+                c.at_rest();
+            }
+            // Told only now, when the next turn has begun already.
+            c.s.running.store(true, Ordering::SeqCst);
+            c.s.cancelled.store(false, Ordering::SeqCst);
+            let before = c.states().len();
             let (tell, rx) = tokio::sync::mpsc::unbounded_channel();
             tell.send(Incoming::Closed { stderr_tail: "the end".into() }).unwrap();
             c.core.agents.clone().handle_incoming(c.s.clone(), conn, rx).await;
             let crash = ("error".to_string(), Some("Agent exited unexpectedly.\nthe end".to_string()));
-            assert_eq!(c.states().contains(&crash), !stopped, "{:?}", c.states());
+            assert_eq!(c.states()[before..], if ended_by_app { vec![] } else { vec![crash] });
             c.core.shutdown();
         }
+    }
+
+    /// The five seconds for an agent that doesn't react are over just as its turn ends and the next one begins.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_late_stop_never_ends_the_agent_of_the_next_turn() {
+        let c = Chat::new().await;
+        let agent = c.say("slow one");
+        let turn = c.s.turn.load(Ordering::SeqCst);
+        c.core.agents.cancel(&c.s.id).await.unwrap();
+        c.at_rest();
+        c.say("slow two");
+        let conn = c.s.transport.lock().clone().unwrap();
+        c.core.agents.end_agent_of(&c.s, turn, &conn);
+        assert!(conn.is_alive());
+        assert_eq!(c.states().last().unwrap(), &("running".into(), None));
+        c.core.agents.cancel(&c.s.id).await.unwrap();
+        c.at_rest();
+        assert_eq!(c.say("three"), agent, "the same process");
+        c.core.shutdown();
     }
 }

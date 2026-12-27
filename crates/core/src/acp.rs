@@ -145,6 +145,7 @@ pub struct AcpConnection {
     stdin: tokio::sync::Mutex<ChildStdin>,
     transport: Arc<Transport>,
     next_id: AtomicU64,
+    killed: AtomicBool,
 }
 
 impl AcpConnection {
@@ -292,6 +293,7 @@ impl AcpConnection {
                 stdin: tokio::sync::Mutex::new(stdin),
                 transport,
                 next_id: AtomicU64::new(1),
+                killed: AtomicBool::new(false),
             }),
             rx,
         ))
@@ -426,7 +428,15 @@ impl AcpConnection {
             .context("ACP event consumer closed before drain")
     }
 
+    /// The app ended the agent, which didn't exit by itself.
+    pub fn was_killed(&self) -> bool {
+        self.killed.load(Ordering::SeqCst)
+    }
+
     pub fn kill(&self) {
+        if self.is_alive() {
+            self.killed.store(true, Ordering::SeqCst);
+        }
         self.transport
             .fail("Agent connection stopped; no pending request was replayed");
     }
