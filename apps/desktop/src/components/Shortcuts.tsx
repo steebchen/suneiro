@@ -32,6 +32,7 @@ const GROUPS: [string, [string, string][]][] = [
     "Composer",
     [
       ["↩", "Send (queues while the agent works)"],
+      ["⌘↩  ⌃↩", IS_WEB ? "Stop and send now, where offered" : "Send now instead of after this turn"],
       ["⇧↩", "New line"],
       ["Esc", "Stop the agent"],
       ["⇧⇥", IS_WEB ? "Turn Plan on or off" : "Switch Plan / Auto"],

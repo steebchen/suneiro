@@ -132,6 +132,8 @@ export function normalizeEvent(session: string, event: RemoteEvent, ts: number, 
         sessionId: session,
         text: str(p.prompt) ?? str(p.text) ?? "",
         ts,
+        // It waited in the cloud's list until now (web only: the desktop core has no part in that).
+        ...(str(p.queuedId) ? { queuedId: str(p.queuedId) } : {}),
         images: (Array.isArray(p.attachments) ? p.attachments : [])
           .map((a: any) => str(a?.id))
           .filter((a: string | null): a is string => !!a && UUID.test(a))

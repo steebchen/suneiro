@@ -269,7 +269,7 @@ test("the web's shortcuts never name Open Root", () =>
       ["⌘K", "Command palette"], ["⌘N", "New workspace"], ["⇧⌘N", "New workspace from a branch or PR"], ["⇧⌘O", "Add repository"], ["⌘1 – ⌘9", "Go to workspace"],
       ["⌘O", "Open workspace in editor"], ["⌘,", "Settings"], ["⌘/", "Keyboard shortcuts"],
       ["⌘T", "New chat"], ["⌘W", "Close chat"], ["⇧⌘[  ⇧⌘]", "Previous / next chat"], ["⌘F", "Find in chat"],
-      ["↩", "Send (queues while the agent works)"], ["⇧↩", "New line"], ["Esc", "Stop the agent"], ["⇧⇥", "Turn Plan on or off"], ["⇧⌘/", "Cycle effort"], ["⇧⌘E", "Toggle fast mode"],
+      ["↩", "Send (queues while the agent works)"], ["⌘↩  ⌃↩", "Stop and send now, where offered"], ["⇧↩", "New line"], ["Esc", "Stop the agent"], ["⇧⇥", "Turn Plan on or off"], ["⇧⌘/", "Cycle effort"], ["⇧⌘E", "Toggle fast mode"],
       ["@  /", "Mention a file / run a command"], ["↑  ↓", "Earlier prompts"], ["⌘V", "Paste an image"],
       ["↑ ↓  j k", "Next / previous file"], ["V", "Mark file as viewed"],
     ], is);

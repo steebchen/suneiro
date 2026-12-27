@@ -50,7 +50,8 @@ browser shows the same.
 | In the browser | Kept where | What it is |
 | --- | --- | --- |
 | `suneiro.web.drafts`, `suneiro.web.leave`, `suneiro.web.consentReturn` | sessionStorage, over a reload and while the user is on GitHub or a hosted page, at most an hour and for the same account | Text and start point of what was **not sent** yet, in every chat; of a sent message that is back in the composer only its task and event ID, and a message that was refused or got **no clear answer** only until the cloud is known to have it (below) |
-| Attached images, queued follow-ups (`lib/store.ts`) | memory | **Not sent** yet; a reload loses them, except the text of the one message that was refused or got no clear answer, which is kept as above. Dropped on sign-out |
+| Attached images, and waiting messages where the cloud keeps none (`queued` in `lib/store.ts`) | memory | **Not sent** yet; a reload loses them, except the text of the one message that was refused or got no clear answer, which is kept as above. Dropped on sign-out |
+| Waiting messages with `features.messageQueue` (`cloudQueue`) | memory | Copy of the cloud's list, which sends them also with the page closed. In sessionStorage, as above, is only what the cloud isn't known to have: a message that was refused, is on its way or got no clear answer (`queue`, with its key), and the changed text of an open editor (as a draft) |
 | Which task is open: its ID | the address, and so the browser's own history (next section) | View. Never a title, a message or an account |
 | Unread marks, selected tab | memory | View |
 | Theme, panel widths, collapsed groups and chats (by id), dismissed desktop hint, last task location | localStorage | View |
@@ -150,6 +151,39 @@ browser shows the same.
   looked up like a lost answer. A changed message is not sent while the first one is open, after a reload for that minute at most (also after another
   reload: `edits` is stored with it), so never both run. Signing out
   drops all of it, and a send that fails after that puts nothing back.
+
+### Messages that wait
+
+While the agent works, Enter puts a message below the ones that wait for this turn to end
+(`components/MessageQueue.tsx`; Root's chat keeps its own, older list). ⌘Enter / Ctrl+Enter, the arrow at Send and a
+button on each waiting message send it **now**, only where that is offered (`nowOffered`): in the desktop's chats on this
+Mac, in a cloud chat with `features.messageQueue`, and on a machine that offers steering. Everywhere else ⌘Enter is Enter.
+**The app never builds "stop and send" from `cancel` and `messages` in a cloud chat**: after a stop the cloud deletes the machine.
+
+**Without `features.messageQueue`** (every cloud chat of the desktop, too) the list is the page's (`queued`), and says
+"Keep this page open, or these won't be sent." The first message goes out when the turn ends well. After a Stop or a
+failed turn the others are `held`: they have *Send*, and nothing else sends them, no editor either. A 409 `turn_active`
+(another device was first) puts the message back in its place, for the end of that turn. The desktop core doesn't pass this
+code on: there any 409 makes the app read the task again, and the message waits only if a turn runs.
+
+**With it** the cloud's list (`task.queue`, read again at the event `queue_changed`) is the only one. The app sends nothing at the end of a turn there.
+`lib/web/messageQueue.ts` has the types and the sentences, `lib/web/queueActions.ts` what the user does, `phantomTransport.ts` the requests.
+
+- **A new message** (`POST messages` with `whenBusy`) is in the list at once as "Sending…", one request after the other, in
+  the order they were written. Without a clear answer the cloud is asked for its key, then it reads "Not confirmed", and *Try again* asks first and uses the same
+  key. If one fails, those written behind it aren't sent past it. `queue_full` puts the text back in the text box.
+- **A sent one** leaves the list in the update that brings its `user_message`, matched by `queuedId`. An answer from before that can't bring it back (`sent`).
+- **Stop and send now** is `whenBusy: "stop"`, for a waiting message `POST …/send`. One at a time: until it is answered every such button is off
+  and ⌘Enter leaves the text in the text box. Not offered while the task starts, without a connection, or once it has ended.
+- **Stop** works while a turn runs and as long as a message goes next (`canStop`). Each press is a `cancel` with a new key; a message
+  that reaches the cloud after it is stopped again. Held messages say why (`itemState`), from the cloud's `code` and `limit`.
+- **A limit that frees by itself** (`plan_limit_reached`, `concurrency_limit`, `project_budget_exhausted` of a waiting message) is no error: "Goes out when a place is free."
+- **Editing** holds the message first (`…/editing`, 120 s) and opens after the cloud's yes. The hold is asked for again every 30 s, and at once when the page
+  is seen, online or connected again; it ends on *Cancel*, *Save* and on leaving the chat (a changed text is there when the user comes back). Too late: the changed text
+  goes into the text box, and nothing is sent. Changed or being edited in another window: the editor stays with its text.
+- **A machine that offers steering** (none today) takes text into the running turn; a waiting message is deleted from the list first, so it can't go out twice.
+
+Tests: `src/dev/{web-queue,desktop-queue,web-message-queue,web-two-queues}.test.mjs`. By hand: `FAKE_QUEUE=1 npx tsx src/dev/fakePhantomServer.mjs`.
 
 ### Addresses
 

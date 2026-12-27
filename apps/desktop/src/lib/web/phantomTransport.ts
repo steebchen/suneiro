@@ -16,6 +16,7 @@ import { DRAFTS_KEY, LEAVE_KEY } from "./keys";
 import { type Retention, chatRetention, isDeletedTask } from "../retention";
 import { hasEnded } from "../taskFailure";
 import { forgetPlace } from "./address";
+import { type QueueChange, readQueue } from "./messageQueue";
 import { readDraft, RootDrafts } from "./rootDrafts";
 import { payerOf, readClaude } from "./rootClaude";
 import { checkText, readMemory } from "./rootMemory";
@@ -113,6 +114,10 @@ type Link = {
   /** Prompts the cloud took whose event isn't in the chat yet: Idempotency-Key -> turn. */
   awaited?: Map<string, string>;
   deleting?: boolean;
+  /** The cloud keeps the messages that wait (`features.messageQueue`), as it last said. */
+  queue?: boolean;
+  /** Images already uploaded for a message of the queue, by its key: the same request goes out again. */
+  uploads?: Map<string, string[]>;
 };
 
 /**
@@ -120,6 +125,11 @@ type Link = {
  * one; `missing`: the cloud then didn't have it, and it can't arrive any more.
  */
 type Unanswered = { operation: string; at?: number; text?: string; images?: string[]; reloaded?: boolean; missing?: boolean; /** Images of the message the user sends now, perhaps the same one, edited: they stay in this tab. */ resent?: string[] };
+/** Whether an item of the list `before` is not in `now` any more. */
+const missingFrom = (before: unknown, now: unknown) => {
+  const left = new Set(readQueue(now).map((i) => i.id));
+  return readQueue(before).some((i) => !left.has(i.id));
+};
 const taskBranch = (taskId: string) => `phantom/${taskId.slice(0, 8)}`;
 /** Until this is settled, the chat takes nothing new. */
 const unsure = (link: Link) => !!link.uncertain && !link.uncertain.missing;
@@ -493,8 +503,24 @@ export class PhantomWebTransport implements Transport {
     cancel_prompt: async ({ sessionId }: { sessionId: string }) => {
       const link = this.bySession(sessionId);
       if (!link.taskId) throw new Error("The cloud task has not started yet.");
-      await this.mutate(link, "POST", "cancel", {});
+      await this.mutate(link, "POST", "cancel", {}).catch((e) => {
+        // The turn was over already, and nothing waits any more.
+        if (!link.queue || (e as PhantomError)?.code !== "turn_not_running") throw e;
+      });
+      // It also held what waits.
+      if (link.queue) await this.syncAgain(link);
     },
+    queue_message: (args: { sessionId: string; text: string; images?: string[]; whenBusy: "queue" | "stop"; operation: string; again?: boolean }) => this.queueMessage(args),
+    queue_change: (args: { sessionId: string; itemId: string; change: QueueChange; operation: string; again?: boolean }) => this.queueChange(args),
+    queue_editing: (args: { sessionId: string; itemId: string; editId: string; expectedVersion?: number; done?: boolean }) => this.queueEditing(args),
+    /** Whether the cloud has the message with this key. It can't say: this throws. */
+    queue_lookup: async ({ sessionId, operation }: { sessionId: string; operation: string }): Promise<boolean> => {
+      const link = this.bySession(sessionId);
+      const found = !!(await this.operation(operation));
+      if (found) await this.syncAgain(link);
+      return found;
+    },
+    queue_refresh: ({ sessionId }: { sessionId: string }) => this.syncAgain(this.bySession(sessionId)),
     answer_question: ({ sessionId, requestId, response }: { sessionId: string; requestId: string; response: Record<string, unknown> }) => this.answer(sessionId, requestId, "question", response),
     respond_permission: ({ sessionId, requestId, optionId }: { sessionId: string; requestId: string; optionId: string | null }) =>
       this.answer(sessionId, requestId, "permission", { outcome: optionId ? { outcome: "selected", optionId } : { outcome: "cancelled" } }),
@@ -1322,7 +1348,7 @@ export class PhantomWebTransport implements Transport {
     }
   }
 
-  /** What Root has now, and not what a read from before says. If that fails, the next read of Root says it. */
+  /** What the cloud has now, and not what a read from before says. If that fails, the next read says it. */
   private async syncAgain(link: Link) {
     await link.sync?.catch(() => {});
     if (!this.isOld(link)) await this.syncOnce(link).catch(() => {});
@@ -1724,6 +1750,8 @@ export class PhantomWebTransport implements Transport {
     const caps = await this.capabilities();
     // The task ended after its events were read: its last words come before the note that it is finished. Without an answer the note comes first, and moves (transcript.ts).
     if (snapshot.task!.status !== "expired" && hasEnded(snapshot.task!, link.log?.failure ?? null) && snapshot.lastSeq !== link.log?.cursor) await this.readEvents(link).catch(() => {});
+    // A message left the list: its event is in the chat before that, so it is never in neither, nor taken for deleted.
+    else if (link.queue && snapshot.lastSeq !== link.log?.cursor && missingFrom(link.snapshot?.task?.queue, snapshot.task?.queue)) await this.readEvents(link).catch(() => {});
     if (this.removed.has(link.session.id) || this.isOld(link)) return;
     if (link.root) this.learnModels(link, snapshot, caps.features ?? {}, askedAt);
     // Nothing is written any more, and every row is here, also when the turn's end didn't name the turn.
@@ -1739,6 +1767,11 @@ export class PhantomWebTransport implements Transport {
     if (!link.root && this.adopt(link, snapshot.task, askedAt) && link.workspace.status !== status) {
       link.workspace = { ...link.workspace, status, archivedAt: status === ARCHIVED ? Date.now() : null };
       events.unshift({ type: "workspaceStatus", workspaceId: link.workspace.id, status });
+    }
+    if (!link.root) {
+      link.queue = caps.features?.messageQueue === true;
+      const { maxQueuedMessages } = caps.limits ?? {};
+      events.push({ type: "cloudQueue", sessionId: link.session.id, items: link.queue ? readQueue(snapshot.task?.queue) : null, limit: Number.isSafeInteger(maxQueuedMessages) ? maxQueuedMessages : null });
     }
     // Read after this copy of the task, and withheld until now.
     events.push(...link.log!.open().filter((e) => !snapshot.pendingRequests?.some((r) => r.id === e.requestId)));
@@ -1801,6 +1834,7 @@ export class PhantomWebTransport implements Transport {
             link.refusals = 0;
             // The time can be up with the turn, and then only the task says so. Of its end the event may only say that the workspace is gone.
             if (fresh.some((e) => e.type === "turnEnd" || (e.type === "sessionState" && e.ended))) await this.syncOnce(link);
+            if (event.type === "queue_changed" && link.queue) void this.syncAgain(link);
             const model = fresh.find((e) => e.type === "rootModel");
             if (model) void this.checkModels(link, model).catch(() => {});
             // Only the task says how long a question waits.
@@ -1889,7 +1923,7 @@ export class PhantomWebTransport implements Transport {
     if (link.deleting) throw new Error("This chat is being deleted. Your message was not sent.");
     link.sending = true;
     try {
-      await this.submit(sessionId, text, images, operation);
+      return await this.submit(sessionId, text, images, operation);
     } catch (e) {
       // An image larger than the cloud reads gets one of these. It isn't the text, which was measured before (`submit`).
       if (images.length && e instanceof PhantomError && ["validation_error", "body_too_large"].includes(e.code)) throw new PhantomError(e.status, "attachment_too_large", e.message);
@@ -1917,7 +1951,7 @@ export class PhantomWebTransport implements Transport {
       const asked = await this.settle(link).then(() => true, () => false);
       await link.confirming?.done.catch(() => {});
       if (!link.uncertain) {
-        if (unchanged) return images.forEach((path) => this.attachments.delete(path));
+        if (unchanged) return void images.forEach((path) => this.attachments.delete(path));
         throw new Error("Your earlier message had reached Suneiro Cloud, so this one was not sent. Send it if you still need it.");
       }
       if (!asked && unchanged) throw Object.assign(new Error("Suneiro Cloud can't say right now whether it has this message, so it was not sent again. Try again in a moment. Your text is kept."), { operation: earlier.operation });
@@ -1926,30 +1960,17 @@ export class PhantomWebTransport implements Transport {
       if (unchanged) again = earlier.operation;
     }
     if (link.root) return this.promptRoot(link, text, images, again);
-    const agent = await this.agent(link.session.agentId);
-    if (agent?.available !== true) {
-      const caps = await this.knownCaps();
-      throw link.taskId && !tasksClosed(caps) ? modelNotOffered(link) : agentUnavailable(caps, link.session.agentId);
-    }
-    if (link.session.model && !agent.models?.includes(link.session.model)) throw modelNotOffered(link);
+    await this.checkAgent(link);
     const prepared = await this.prepareImages(link, images);
     let chat = link;
+    let queued = false;
     try {
       if (link.taskId) {
         const body: Record<string, unknown> = { prompt: text };
-        if (prepared.length) {
-          const ids: string[] = [];
-          for (const image of prepared) {
-            const response = await this.mutate(link, "POST", "attachments", image);
-            if (typeof response?.attachment?.id !== "string") throw new Error("Cloud image acknowledgement omitted attachment ID");
-            ids.push(response.attachment.id);
-            // It counts in the task, whatever becomes of the message.
-            const task = link.snapshot?.task;
-            if (task) task.attachments = [...(task.attachments ?? []), response.attachment];
-          }
-          body.attachmentIds = ids;
-        }
-        await this.deliver(link, text, images, again, (key) => this.mutate(link, "POST", "messages", body, key));
+        if (prepared.length) body.attachmentIds = await this.upload(link, prepared);
+        // Another device can be first with a turn: then it waits, instead of being refused.
+        if (link.queue) body.whenBusy = "queue";
+        queued = await this.deliver(link, text, images, again, (key) => this.mutate(link, "POST", "messages", body, key));
       } else {
         const agentConfig: Record<string, unknown> = { family: link.session.agentId, plan: link.plan && canPlan(link.session.agentId) };
         if (link.session.model) agentConfig.model = link.session.model;
@@ -1980,6 +2001,128 @@ export class PhantomWebTransport implements Transport {
     for (const path of images) this.attachments.delete(path);
     // Acceptance is final even if the reader fails; reporting an error here would invite a duplicate send.
     await this.connect(chat.session.id).catch((e) => this.emit({ type: "cloudConnection", sessionId: chat.session.id, connected: false, error: String(e), ...(chat.taskId ? { taskId: chat.taskId } : {}) }));
+    return { queued };
+  }
+
+  private async checkAgent(link: Link) {
+    const agent = await this.agent(link.session.agentId);
+    if (agent?.available !== true) {
+      const caps = await this.knownCaps();
+      throw link.taskId && !tasksClosed(caps) ? modelNotOffered(link) : agentUnavailable(caps, link.session.agentId);
+    }
+    if (link.session.model && !agent.models?.includes(link.session.model)) throw modelNotOffered(link);
+  }
+
+  private async upload(link: Link, images: { name: string; mimeType: string; data: string }[]): Promise<string[]> {
+    const ids: string[] = [];
+    for (const image of images) {
+      const response = await this.mutate(link, "POST", "attachments", image);
+      if (typeof response?.attachment?.id !== "string") throw new Error("Cloud image acknowledgement omitted attachment ID");
+      ids.push(response.attachment.id);
+      // It counts in the task, whatever becomes of the message.
+      const task = link.snapshot?.task;
+      if (task) task.attachments = [...(task.attachments ?? []), response.attachment];
+    }
+    return ids;
+  }
+
+  // ---- Messages that wait in the cloud (`features.messageQueue`) ----
+
+  /**
+   * A write under the app's own key. Without a clear answer the cloud is asked for it by that key; `again`: it was sent before, so the cloud
+   * is asked first. `prepare`: what comes before it, and fails without a question. An error with `operation` says that nobody knows whether
+   * the cloud has it.
+   */
+  private async keyed(link: Link, operation: string, again: boolean | undefined, send: () => Promise<any>, prepare?: () => Promise<void>): Promise<any> {
+    const unclear = (e: unknown, missing: boolean) => Object.assign(e instanceof Error ? e : new Error(String(e)), { operation, missing });
+    if (again) {
+      const found = await this.operation(operation).catch((e) => {
+        throw unclear(e, false);
+      });
+      if (found) return found;
+    }
+    await prepare?.();
+    // Signed out meanwhile: it must not go out as the next account.
+    if (this.links.get(link.workspace.id) !== link) throw new Error("You signed out. Nothing was sent.");
+    try {
+      return await send();
+    } catch (e) {
+      if (e instanceof PhantomError && e.definite && e.code !== "idempotency_conflict") throw e;
+      const found = await this.operation(operation).catch(() => undefined);
+      if (found) return found;
+      throw unclear(e, found === null);
+    }
+  }
+
+  /** A write to the queue ends after `startLimit`: the list shows that it is on its way, and a stop can't be pressed twice meanwhile. */
+  private queueWrite(link: Link, method: string, path: string, body: unknown, key?: string) {
+    return this.json(method, `${linkPath(link)}/${path}`, body, key, startLimit()).catch((e) => (String((e as PhantomError)?.code).startsWith("queue_") ? Promise.reject(e) : this.explainRefusal(link, e)));
+  }
+
+  /** A message for after this turn, or (`stop`) instead of it. `queued`: it is in the cloud's list; otherwise it is a turn. */
+  private async queueMessage({ sessionId, text, images = [], whenBusy, operation, again }: { sessionId: string; text: string; images?: string[]; whenBusy: "queue" | "stop"; operation: string; again?: boolean }): Promise<{ queued: boolean }> {
+    const link = this.bySession(sessionId);
+    if (link.deleting) throw new Error("This chat is being deleted. Your message was not sent.");
+    if ((!text.trim() && !images.length) || new TextEncoder().encode(text).length > 100_000) throw new PhantomError(0, "body_too_large", "Too long");
+    link.sending = true;
+    let answer: any;
+    let ids = link.uploads?.get(operation);
+    try {
+      answer = await this.keyed(
+        link,
+        operation,
+        again,
+        () => this.queueWrite(link, "POST", "messages", { prompt: text, ...(ids?.length ? { attachmentIds: ids } : {}), whenBusy }, operation),
+        async () => {
+          await this.checkAgent(link);
+          if (ids || !images.length) return;
+          ids = await this.upload(link, await this.prepareImages(link, images));
+          (link.uploads ??= new Map()).set(operation, ids);
+        },
+      );
+    } catch (e) {
+      if (images.length && e instanceof PhantomError && ["validation_error", "body_too_large"].includes(e.code)) throw new PhantomError(e.status, "attachment_too_large", e.message);
+      if (e instanceof PhantomError && TASK_OVER.has(e.code)) await this.syncOnce(link).catch(() => {});
+      throw e;
+    } finally {
+      link.sending = false;
+    }
+    link.uploads?.delete(operation);
+    for (const path of images) this.attachments.delete(path);
+    const queued = typeof answer?.queuedId === "string";
+    if (!queued) this.await(link, operation, answer);
+    await this.syncAgain(link);
+    return { queued };
+  }
+
+  /** `sent`: too late, the message went out before. */
+  private async queueChange({ sessionId, itemId, change, operation, again }: { sessionId: string; itemId: string; change: QueueChange; operation: string; again?: boolean }): Promise<{ sent: boolean }> {
+    const link = this.bySession(sessionId);
+    const path = `queue/${encodeURIComponent(itemId)}`;
+    const send = () => {
+      if (change.kind === "delete") return this.queueWrite(link, "DELETE", path, undefined, operation);
+      if (change.kind === "send") return this.queueWrite(link, "POST", `${path}/send`, change.now ? { whenBusy: "stop" } : {}, operation);
+      const { prompt, expectedVersion, editId } = change;
+      return this.queueWrite(link, "PATCH", path, { prompt, expectedVersion, editId }, operation);
+    };
+    try {
+      const answer = await this.keyed(link, operation, again, send);
+      return { sent: answer?.sent === true };
+    } finally {
+      // Whatever came of it: the list is the cloud's.
+      await this.syncAgain(link);
+    }
+  }
+
+  /** While somebody edits a message, it and those behind it are not sent. The only write without a key: the same `editId` counts once. */
+  private async queueEditing({ sessionId, itemId, editId, expectedVersion, done }: { sessionId: string; itemId: string; editId: string; expectedVersion?: number; done?: boolean }): Promise<void> {
+    const link = this.bySession(sessionId);
+    try {
+      await this.queueWrite(link, "POST", `queue/${encodeURIComponent(itemId)}/editing`, done ? { editId, done: true } : { editId, expectedVersion });
+    } catch (e) {
+      if (String((e as PhantomError)?.code).match(/queue_item/)) await this.syncAgain(link);
+      throw e;
+    }
   }
 
   /** The places the user's tasks hold, asked once; none when the cloud doesn't say in time, or when the account is another one by now. */
@@ -2010,13 +2153,15 @@ export class PhantomWebTransport implements Transport {
   }
 
   /** Sends a prompt under its own key, or `again` under its first one. The error of a send that may have been accepted carries the key (`operation`); any other one was refused. */
-  private async deliver(link: Link, text: string, images: string[], again: string | undefined, send: (key: string) => Promise<any>) {
+  private async deliver(link: Link, text: string, images: string[], again: string | undefined, send: (key: string) => Promise<any>): Promise<boolean> {
     const operation = again ?? this.uuid();
     link.posting = operation;
     try {
       const accepted = await send(operation);
       link.uncertain = null;
+      if (typeof accepted?.queuedId === "string") return true;
       this.await(link, operation, accepted);
+      return false;
     } catch (error) {
       // Only a definite refusal is an answer; anything else may have been accepted. A conflict says that the cloud has a message under
       // this key already: the first request, whose images had other IDs.
@@ -2027,6 +2172,7 @@ export class PhantomWebTransport implements Transport {
       const asked = await this.settle(chat).then(() => true, () => false);
       // `missing`: the cloud was asked and doesn't have it. The request can still be on its way.
       if (chat.uncertain) throw Object.assign(error as Error, { operation, missing: asked });
+      return false;
     } finally {
       link.posting = undefined;
     }
@@ -2059,7 +2205,7 @@ export class PhantomWebTransport implements Transport {
       if (e instanceof PhantomError && e.status === 404) return null;
       throw e;
     });
-    if (answer && typeof answer.result?.commandId !== "string") throw new Error("Cloud operation reconciliation omitted result");
+    if (answer && typeof (answer.result?.commandId ?? answer.result?.queuedId) !== "string") throw new Error("Cloud operation reconciliation omitted result");
     return answer?.result ?? null;
   }
 
@@ -2103,7 +2249,7 @@ export class PhantomWebTransport implements Transport {
     const turn = found.task?.turns?.find((t: any) => t?.commandId === found.commandId)?.id ?? found.commandId;
     const place = link.root && this.root && validUuid(found.task?.id) && found.task.id !== this.root.taskId ? found.task.id : null;
     if (place) return this.deletedWith(asked.operation, place);
-    forgetSent(sessionId, { operation: asked.operation, taskId: link.root ? rootPlace(id) : id, seq: chat.log?.prompts.get(turn) ?? 0 });
+    forgetSent(sessionId, { operation: asked.operation, taskId: link.root ? rootPlace(id) : id, seq: chat.log?.prompts.get(turn) ?? 0, ...(typeof found.queuedId === "string" ? { queued: true } : {}) });
   }
 
   /** After a reload: whether the cloud has the message the page before sent without a clear answer. */
