@@ -149,6 +149,8 @@ export type SessionView = {
   queueEditing: boolean;
   /** Web: the messages that wait in Suneiro Cloud (lib/web/queueActions.ts); null where it keeps none itself, and `queued` has them. */
   cloudQueue: MessageQueue | null;
+  /** ... and what is still in that list while the cloud's queue is switched off: it can only be read and deleted. The page keeps new messages itself then. */
+  cloudHeld: MessageQueue | null;
   /** slash commands the agent advertises (ACP available_commands_update) */
   commands: SlashCommand[];
 };
@@ -223,6 +225,7 @@ const newView = (loaded: boolean): SessionView => ({
   queueHeld: false,
   queueEditing: false,
   cloudQueue: null,
+  cloudHeld: null,
   commands: [],
 });
 
@@ -398,7 +401,7 @@ function reportUnsent(e: unknown) {
 
 /** Web: what waits in a chat and never went out. A message that may have arrived isn't part of it. */
 export const unsentText = (s: Pick<State, "views" | "drafts" | "sentDrafts">, sessionId: string): string =>
-  [s.views[sessionId]?.outgoing?.state === "refused" ? s.views[sessionId].outgoing!.text : "", ...(s.views[sessionId]?.queued ?? []).filter((q) => !q.returned && !q.sent && !q.operation).map((q) => q.text), ...cloudQueue.unsentTexts(s.views[sessionId]?.cloudQueue), s.sentDrafts[sessionId] ? "" : (s.drafts[sessionId] ?? "")].filter((text) => text.trim()).join("\n\n");
+  [s.views[sessionId]?.outgoing?.state === "refused" ? s.views[sessionId].outgoing!.text : "", ...(s.views[sessionId]?.queued ?? []).filter((q) => !q.returned && !q.sent && !q.operation).map((q) => q.text), ...cloudQueue.unsentTexts(cloudQueue.listOf(s.views[sessionId])), s.sentDrafts[sessionId] ? "" : (s.drafts[sessionId] ?? "")].filter((text) => text.trim()).join("\n\n");
 
 /** Web: the app has nothing to show, of no account. What was sent to a hosted page and back stays for the next try. */
 async function startFailed(e: unknown) {
@@ -724,7 +727,7 @@ function handleEvents(events: CoreEvent[]) {
           if (e.queuedId && v.cloudQueue) {
             v.cloudQueue = cloudQueue.leaves(v.cloudQueue, e.queuedId);
             queues.push(sessionId);
-          }
+          } else if (e.queuedId && v.cloudHeld) v.cloudHeld = cloudQueue.leaves(v.cloudHeld, e.queuedId);
           // One sent now is there.
           settled(sessionId, (m) => m.text === e.text);
           break;
@@ -974,7 +977,7 @@ export const actions = {
   eraseUnsent() {
     erased++;
     cloudQueue.forgetAll();
-    const views = Object.fromEntries(Object.entries(get().views).map(([id, v]) => [id, v.queued.length || v.outgoing || v.cloudQueue ? { ...v, queued: [], outgoing: null, cloudQueue: null } : v]));
+    const views = Object.fromEntries(Object.entries(get().views).map(([id, v]) => [id, v.queued.length || v.outgoing || v.cloudQueue || v.cloudHeld ? { ...v, queued: [], outgoing: null, cloudQueue: null, cloudHeld: null } : v]));
     set({ views, modelChoices: {}, drafts: {}, sentDrafts: {}, attachments: {}, newTaskDraft: null, newTaskFrom: null, newTaskQueued: null, newTaskRepo: null });
   },
 

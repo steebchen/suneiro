@@ -36,15 +36,23 @@ export function MessageQueue({ sessionId, cloud, planNeeded }: { sessionId: stri
   }, [sessionId]);
   if (!view) return null;
   const queue = view.cloudQueue;
+  /** What is still in the cloud's list while its queue is switched off. New messages are the page's then. */
+  const held = view.cloudHeld;
+  const note = (queue ?? held)?.note;
   const props = { sessionId, view, now, planNeeded };
   const adding = queue ? shownAdding(queue, cloudQueue.messagesOf(view)) : [];
-  const texts = queue ? [...queue.items.map((i) => i.text), ...adding.map((a) => a.text)] : view.queued.map((q) => q.text);
+  const texts = queue ? [...queue.items.map((i) => i.text), ...adding.map((a) => a.text)] : [...(held?.items ?? []).map((i) => i.text), ...view.queued.map((q) => q.text)];
   const waiting = queue ? queue.items.some((i) => i.state === "waiting") : view.queued.some((q) => !q.held);
   const asked = view.questions.length > 0 || view.permissions.some((p) => !p.answer);
   return (
     <>
       {(texts.length > 0 || queue?.editor) && (
         <section data-queue aria-label="Waiting messages" className="max-h-[45vh] overflow-y-auto border-b border-border px-3 py-1.5 text-xs text-muted">
+          {!!held?.items.length && (
+            <ul className={clsx("divide-y divide-border/60", view.queued.length > 0 && "border-b border-border/60")}>
+              <CloudRows {...props} queue={held} adding={[]} off />
+            </ul>
+          )}
           {cloud && !queue && view.queueHeld && (
             <div className="flex items-center gap-2 py-1">
               <span>Cloud follow-ups paused. Check status before sending again.</span>
@@ -53,7 +61,9 @@ export function MessageQueue({ sessionId, cloud, planNeeded }: { sessionId: stri
           )}
           {waiting && !view.ended && asked && <p className="py-1">Answer the question above first{now ? ", or stop and send" : ""}.</p>}
           {waiting && !view.ended && cloud && !queue && <p className="py-1">{TEXTS.keepOpen}</p>}
-          <ul className="divide-y divide-border/60">{queue ? <CloudRows {...props} queue={queue} adding={adding} /> : view.queued.map((q, i) => <LocalRow key={q.id ?? `${i}:${q.text}`} {...props} cloud={cloud} index={i} item={q} />)}</ul>
+          <ul className="divide-y divide-border/60">
+            {queue ? <CloudRows {...props} queue={queue} adding={adding} /> : view.queued.map((q, i) => <LocalRow key={q.id ?? `${i}:${q.text}`} {...props} cloud={cloud} index={i} item={q} />)}
+          </ul>
           {view.ended && cloud && texts.length > 1 && (
             <button type="button" onClick={() => void actions.startWith(sessionId, texts, view.queued)} title="Opens a new task with these messages in the text box. Nothing is sent." className={clsx(SMALL, "ml-auto border border-border")}>
               Start a new task with all
@@ -62,9 +72,9 @@ export function MessageQueue({ sessionId, cloud, planNeeded }: { sessionId: stri
         </section>
       )}
       {/* One element that stays, so a screen reader says it once. */}
-      {queue && (
-        <p role="status" data-queue-note className={clsx("text-xs text-warn", queue.note && "px-3 pt-2")}>
-          {queue.note}
+      {(queue ?? held) && (
+        <p role="status" data-queue-note className={clsx("text-xs text-warn", note && "px-3 pt-2")}>
+          {note}
         </p>
       )}
     </>
@@ -73,12 +83,13 @@ export function MessageQueue({ sessionId, cloud, planNeeded }: { sessionId: stri
 
 type RowProps = { sessionId: string; view: SessionView; now: boolean; planNeeded: boolean };
 
-function Row({ text, images = 0, state, problem, children, onEdit }: { text: string; images?: number; state: string; problem?: string; children: ReactNode; onEdit?: () => void }) {
+/** `whole`: all of its text, to copy. */
+function Row({ text, images = 0, state, problem, children, onEdit, whole = false }: { whole?: boolean; text: string; images?: number; state: string; problem?: string; children: ReactNode; onEdit?: () => void }) {
   return (
     <li data-queued className="flex items-start gap-2 py-1.5 max-md:flex-wrap">
       <Clock size={11} aria-hidden className="mt-0.5 shrink-0" />
       <div className="min-w-0 flex-1 max-md:basis-40">
-        <p data-queued-text onClick={onEdit} className={clsx("line-clamp-2 whitespace-pre-wrap wrap-anywhere text-fg", onEdit && "cursor-text")}>
+        <p data-queued-text onClick={onEdit} className={clsx("whitespace-pre-wrap wrap-anywhere text-fg", whole ? "selectable" : "line-clamp-2", onEdit && "cursor-text")}>
           {text}
         </p>
         <p className="flex flex-wrap items-center gap-x-2 text-[11px]">
@@ -173,8 +184,8 @@ function LocalRow({ sessionId, view, now, planNeeded, cloud, index, item }: RowP
   );
 }
 
-/** Suneiro Cloud's list, and after it what is on its way there. */
-function CloudRows({ sessionId, view, queue, adding, now, planNeeded }: RowProps & { queue: Queue; adding: Adding[] }) {
+/** Suneiro Cloud's list, and after it what is on its way there. `off`: its queue is switched off, so its messages can only be read and deleted. */
+function CloudRows({ sessionId, view, queue, adding, now, planNeeded, off = false }: RowProps & { queue: Queue; adding: Adding[]; off?: boolean }) {
   // Another window's editing ends, or goes on, without a word.
   const [, draw] = useState(0);
   const until = Math.min(...queue.items.filter(cloudQueue.isEdited).map((i) => i.editingUntil!));
@@ -191,7 +202,7 @@ function CloudRows({ sessionId, view, queue, adding, now, planNeeded }: RowProps
         queue.editor?.itemId === item.id && queue.editor.state !== "opening" && queue.editor.state !== "away" ? (
           <CloudEditor key={item.id} sessionId={sessionId} editor={queue.editor} ended={view.ended} />
         ) : (
-          <CloudRow key={item.id} {...{ sessionId, view, queue, item, now, planNeeded }} state={itemState(item, { at: all.indexOf(item) + 1, of: all.length, next: item === first, ended: view.ended })} />
+          <CloudRow key={item.id} {...{ sessionId, view, queue, item, now, planNeeded, off }} state={itemState(item, { at: all.indexOf(item) + 1, of: all.length, next: item === first, ended: view.ended, off })} />
         ),
       )}
       {adding.map((a) => (
@@ -210,25 +221,25 @@ function CloudRows({ sessionId, view, queue, adding, now, planNeeded }: RowProps
   );
 }
 
-function CloudRow({ sessionId, view, queue, item, now, planNeeded, state }: RowProps & { queue: Queue; item: QueueItem; state: string }) {
+function CloudRow({ sessionId, view, queue, item, now, planNeeded, state, off }: RowProps & { queue: Queue; item: QueueItem; state: string; off: boolean }) {
   const action = queue.actions[item.id];
   const sending = action?.state === "sending" ? action.kind : null;
   const opening = queue.editor?.itemId === item.id && queue.editor.state === "opening";
   // This window's own hold, on its way in or out, isn't another window's.
-  const elsewhere = !queue.editor && cloudQueue.isEdited(item) && !view.ended;
+  const elsewhere = !off && !queue.editor && cloudQueue.isEdited(item) && !view.ended;
   const offline = view.cloudConnection?.connected === false;
   const steers = cloudQueue.steers(view) && !item.images;
   const edit = () => void cloudQueue.edit(sessionId, item.id);
-  const editable = !item.now && !elsewhere && !view.ended;
+  const editable = !off && !item.now && !elsewhere && !view.ended;
   return (
-    <Row text={item.text} images={item.images} state={elsewhere ? TEXTS.elsewhere : state} problem={queue.problems[item.id]} onEdit={editable && !queue.editor && !action ? edit : undefined}>
+    <Row text={item.text} whole={off} images={item.images} state={elsewhere ? TEXTS.elsewhere : state} problem={queue.problems[item.id]} onEdit={editable && !queue.editor && !action ? edit : undefined}>
       {action?.state === "unsure" ? (
         <button type="button" onClick={() => cloudQueue.tryItemAgain(sessionId, item.id)} className={SMALL}>
           Try again
         </button>
       ) : view.ended ? (
         <NewTaskButton sessionId={sessionId} text={item.text} pictures={item.images > 0} />
-      ) : (
+      ) : off ? null : (
         <>
           {item.state === "held" && (
             <button type="button" disabled={offline || planNeeded || !!sending || elsewhere} aria-busy={sending === "send"} onClick={() => void cloudQueue.sendItem(sessionId, item.id)} title={view.state === "running" ? "Sends it after this turn" : "Send"} className={SMALL}>

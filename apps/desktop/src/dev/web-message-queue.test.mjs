@@ -591,6 +591,8 @@ test("while it is off, a new message is the page's own: it goes out after the tu
     await until("held", isOff);
     await enter("New");
     assert.deepEqual(list(), [["One", OFF], ["New", "Waiting · 1 of 1"]]);
+    // That line is only true of the page's own messages.
+    assert.ok(said().indexOf("copy it into") < said().indexOf("Keep this page open") && said().indexOf("Keep this page open") < said().indexOf("New"), said());
     await finish(p, id);
     await until("sent", () => app.messages().includes("user: New"));
     assert.equal(posts(p).at(-1).body.whenBusy, undefined);
@@ -664,7 +666,7 @@ test("switched off, and Delete gets no clear answer: Try again has the same key"
     queue.off();
     await pass(p, id);
     await until("held", isOff);
-    Object.assign(p.network, { lose: "request", noLookup: true });
+    Object.assign(p.network, { on: /^DELETE /, lose: "request", noLookup: true });
     await click(inRow("One", DELETE));
     await until("unclear", () => /Not confirmed/.test(said()));
     assert.deepEqual(names(0), ["Try again"]);
@@ -708,7 +710,7 @@ test("switched off, and signed out: nothing of the list stays", () =>
     await pass(p, id);
     await until("held", isOff);
     const chat = sessionId();
-    await act(() => actions.signOutCloud());
+    await act(() => api.cloudSignOut());
     assert.equal(s().views[chat]?.cloudHeld ?? null, null);
     assert.doesNotMatch(app.stored(), /One/);
   }, ["One"]));

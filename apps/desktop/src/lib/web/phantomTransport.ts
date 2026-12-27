@@ -16,7 +16,7 @@ import { DRAFTS_KEY, LEAVE_KEY } from "./keys";
 import { type Retention, chatRetention, isDeletedTask } from "../retention";
 import { hasEnded } from "../taskFailure";
 import { forgetPlace } from "./address";
-import { type QueueChange, readQueue } from "./messageQueue";
+import { type QueueChange, readQueue, SWITCHED_OFF } from "./messageQueue";
 import { readDraft, RootDrafts } from "./rootDrafts";
 import { payerOf, readClaude } from "./rootClaude";
 import { checkText, readMemory } from "./rootMemory";
@@ -130,6 +130,8 @@ const missingFrom = (before: unknown, now: unknown) => {
   const left = new Set(readQueue(now).map((i) => i.id));
   return readQueue(before).some((i) => !left.has(i.id));
 };
+/** The messages that the cloud held because its queue was switched off. */
+const heldBySwitch = (task: TaskSnapshot["task"]) => readQueue(task?.queue).filter((i) => i.code === SWITCHED_OFF).map((i) => i.id);
 const taskBranch = (taskId: string) => `phantom/${taskId.slice(0, 8)}`;
 /** Until this is settled, the chat takes nothing new. */
 const unsure = (link: Link) => !!link.uncertain && !link.uncertain.missing;
@@ -781,6 +783,9 @@ export class PhantomWebTransport implements Transport {
         for (const repository of caps?.repositories ?? []) this.addRepository(repository);
         this.announceRepos();
         this.emit({ type: "cloudTasks", closed: tasksClosed(caps), agents: caps?.agents });
+        // The queue was switched on or off: every chat that is open has another list now.
+        const on = caps?.features?.messageQueue === true;
+        for (const link of this.links.values()) if (link.queue !== undefined && link.queue !== on) void this.syncAgain(link);
         return caps;
       },
       (e) => {
@@ -1747,11 +1752,17 @@ export class PhantomWebTransport implements Transport {
       return this.drop(link, true);
     }
     if (!link.root && (snapshot.task?.source?.repositoryId !== link.repositoryId || snapshot.task?.source?.revision !== link.revision)) throw new Error("Cloud snapshot source does not match pinned repository/revision");
-    const caps = await this.capabilities();
+    let caps = await this.capabilities();
+    // It was switched off since they were read.
+    if (!link.root && caps.features.messageQueue === true && heldBySwitch(snapshot.task).some((id) => !heldBySwitch(link.snapshot?.task).includes(id))) {
+      this.caps = null;
+      await this.connectedCaps().catch(() => {});
+      caps = await this.capabilities();
+    }
     // The task ended after its events were read: its last words come before the note that it is finished. Without an answer the note comes first, and moves (transcript.ts).
     if (snapshot.task!.status !== "expired" && hasEnded(snapshot.task!, link.log?.failure ?? null) && snapshot.lastSeq !== link.log?.cursor) await this.readEvents(link).catch(() => {});
     // A message left the list: its event is in the chat before that, so it is never in neither, nor taken for deleted.
-    else if (link.queue && snapshot.lastSeq !== link.log?.cursor && missingFrom(link.snapshot?.task?.queue, snapshot.task?.queue)) await this.readEvents(link).catch(() => {});
+    else if (snapshot.lastSeq !== link.log?.cursor && missingFrom(link.snapshot?.task?.queue, snapshot.task?.queue)) await this.readEvents(link).catch(() => {});
     if (this.removed.has(link.session.id) || this.isOld(link)) return;
     if (link.root) this.learnModels(link, snapshot, caps.features ?? {}, askedAt);
     // Nothing is written any more, and every row is here, also when the turn's end didn't name the turn.
@@ -1771,7 +1782,8 @@ export class PhantomWebTransport implements Transport {
     if (!link.root) {
       link.queue = caps.features?.messageQueue === true;
       const { maxQueuedMessages } = caps.limits ?? {};
-      events.push({ type: "cloudQueue", sessionId: link.session.id, items: link.queue ? readQueue(snapshot.task?.queue) : null, limit: Number.isSafeInteger(maxQueuedMessages) ? maxQueuedMessages : null });
+      const items = readQueue(snapshot.task?.queue);
+      events.push({ type: "cloudQueue", sessionId: link.session.id, ...(link.queue ? { items } : { items: null, held: items }), limit: Number.isSafeInteger(maxQueuedMessages) ? maxQueuedMessages : null });
     }
     // Read after this copy of the task, and withheld until now.
     events.push(...link.log!.open().filter((e) => !snapshot.pendingRequests?.some((r) => r.id === e.requestId)));
@@ -1834,7 +1846,7 @@ export class PhantomWebTransport implements Transport {
             link.refusals = 0;
             // The time can be up with the turn, and then only the task says so. Of its end the event may only say that the workspace is gone.
             if (fresh.some((e) => e.type === "turnEnd" || (e.type === "sessionState" && e.ended))) await this.syncOnce(link);
-            if (event.type === "queue_changed" && link.queue) void this.syncAgain(link);
+            if (event.type === "queue_changed") void this.syncAgain(link);
             const model = fresh.find((e) => e.type === "rootModel");
             if (model) void this.checkModels(link, model).catch(() => {});
             // Only the task says how long a question waits.
