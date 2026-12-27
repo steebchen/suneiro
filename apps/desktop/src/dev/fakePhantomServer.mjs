@@ -43,6 +43,7 @@
  * about it, but deletes none; without it: a server from before that), and `POST /__archive?age=27` moves the archiving of the newest archived
  * chat (or `task=<id>`) that many days into the past; one over its date is deleted three hours later. `POST /__sandbox?task=<id>&keeps=1&reason=runner_stopped` ends a task's sandbox (both optional) and
  * `do=limit` lets it reach its time limit (`lost=1`: its machine stops answering), `do=paused` (or `gone`) says that its files are kept (or not), and `do=fail` that it couldn't be continued.
+ * `do=stopped`, `failed` or `exited` ends it before its limit instead: the cloud's look after a Stop, a failed turn, or the end of the agent's program.
  * `POST /__forget?repo=<id>` takes a repository away from the account (all of them without `repo`).
  * A message starting with `fail:waits` starts a task that stays queued. `POST /__status?status=provisioning&step=sandbox`
  * (then `repository`, `agent`; `status=ready`, `running`) moves the newest task on, and `POST /__say?text=Hello` lets its agent speak.
@@ -245,6 +246,7 @@ createServer(async (req, res) => {
       const id = query.get("task") ?? [...phantom.tasks.keys()].at(-1);
       if (query.get("do") === "limit") phantom.reachLimit(id, { lost: query.get("lost") === "1" });
       else if (query.get("do") === "fail") phantom.continueFails(id);
+      else if (["failed", "exited", "stopped"].includes(query.get("do"))) phantom.endsEarly(id, query.get("do"));
       else phantom.pauseDone(id, { gone: query.get("do") === "gone" });
     } else if (control.pathname === "/__sandbox") phantom.endSandbox(query.get("task") ?? [...phantom.tasks.keys()].at(-1), { keeps: query.get("keeps") === "1", ...(query.get("reason") ? { reason: query.get("reason") } : {}) });
     else phantom.repositories.splice(0, Infinity, ...phantom.repositories.filter((r) => query.has("repo") && r.id !== query.get("repo")));

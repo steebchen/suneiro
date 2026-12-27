@@ -49,7 +49,7 @@ const GO_ON = " To go on, start a new task.";
 export const withoutWayOn = (message: string) => (message.endsWith(GO_ON) ? message.slice(0, -GO_ON.length) : message);
 const TIME_UP = "execution_allocation_expired";
 /**
- * Web: a task at its time limit, or one whose machine stopped answering. `pausing`: its machine is stopping. `paused`: its files are kept, and a message goes on with them.
+ * Web: a task that ended, at its time limit or before it, and whose files the cloud keeps. `pausing`: its machine is stopping. `paused`: its files are kept, and a message goes on with them.
  * `files_gone`: they are not, and the task is over. Only the task's own `pauseState` says so, never a code, a clock or an event.
  */
 export type Pause = "pausing" | "paused";
@@ -60,6 +60,10 @@ export function pauseOf(task: Record<string, any> | null | undefined): Pause | "
 const GONE = `The chat and its saved changes stay.${GO_ON}`;
 const KEPT = " Its files are kept.";
 const MAY = " If its files can be kept, you can continue here.";
+/** Any end before the time limit: a Stop, a failure, or the agent's program ended. What the task said of its end stays true beside the pause. */
+export const TASK_ENDED = "task_ended";
+/** When a message goes on with a task that ended before its limit: how long the cloud needs to see its machine stopped. Only here; once that is shorter: "in a moment". */
+export const GO_ON_IN = "in about 10 minutes";
 /** What the chat says by the task's `pauseReason`. */
 const PAUSE_TEXTS: Record<string, Record<Pause | "files_gone", string>> = {
   paused_at_limit: {
@@ -72,6 +76,11 @@ const PAUSE_TEXTS: Record<string, Record<Pause | "files_gone", string>> = {
     paused: `Paused because its machine stopped answering.${KEPT}`,
     files_gone: `The machine of this task stopped answering, and its files are no longer kept. ${GONE}`,
   },
+  [TASK_ENDED]: {
+    pausing: `This task is stopping. You can go on ${GO_ON_IN}.`,
+    paused: `This task has ended.${KEPT} Send a message to go on.`,
+    files_gone: `This task has ended, and its files are no longer kept. ${GONE}`,
+  },
 };
 /** For a reason this app doesn't know: no cause is made up. */
 const PAUSE_PLAIN: Record<Pause | "files_gone", string> = {
@@ -79,15 +88,19 @@ const PAUSE_PLAIN: Record<Pause | "files_gone", string> = {
   paused: `This task is paused.${KEPT}`,
   files_gone: `The files of this task are no longer kept. ${GONE}`,
 };
-export const pauseText = (pause: Pause | "files_gone", reason: unknown): string =>
-  (typeof reason === "string" && Object.hasOwn(PAUSE_TEXTS, reason) ? PAUSE_TEXTS[reason] : PAUSE_PLAIN)[pause];
+export const pauseText = (pause: Pause | "files_gone", reason: unknown, keptUntil?: number): string => {
+  const said = (typeof reason === "string" && Object.hasOwn(PAUSE_TEXTS, reason) ? PAUSE_TEXTS[reason] : PAUSE_PLAIN)[pause];
+  // Only the cloud's own date, with its time: the day alone would promise too much.
+  const until = reason === TASK_ENDED && pause === "paused" ? new Date(keptUntil ?? NaN) : null;
+  return until && !Number.isNaN(until.getTime()) ? said.replace(KEPT, ` Its files are kept until ${timeOf(until)}.`) : said;
+};
 /** What else a paused task's text box says. */
 export const PAUSE = {
   costs: "Uses time of your plan. Programs that were running have stopped.",
   images: "Images can't be sent while the task is paused. Continue first, then add them.",
 };
 /** Reasons of a status event that the task has news of its pause. */
-export const PAUSE_NEWS = new Set<unknown>(["paused_at_limit", "paused_machine_lost", "files_gone"]);
+export const PAUSE_NEWS = new Set<unknown>(["paused_at_limit", "paused_machine_lost", TASK_ENDED, "files_gone"]);
 export const CONTINUE_FAILED = "continue_failed";
 /** Only that the workspace is gone: the task itself can say why. */
 const RELEASED = "sandbox_released";
@@ -332,7 +345,9 @@ export function eventCause(event: FailedEvent, availabilityReason?: unknown, ret
 /** Why a task that is over stopped: the cause its events named, else what the snapshot says. */
 export function snapshotFailure(task: Record<string, any>, known: TaskFailure | null, retention?: Retention): TaskFailure | null {
   const pause = task.status === "archived" ? null : pauseOf(task);
-  if (pause) return pause === "files_gone" ? { taskId: text(task.id), code: pause, at: known?.at ?? null, message: pauseText(pause, task.pauseReason), next: "new-task", finished: true } : null;
+  // What failed before the limit is still why the task ended. After a Stop, or an answer, nothing did.
+  if (pause && pause !== "files_gone") return task.pauseReason === TASK_ENDED && known && !known.finished ? known : null;
+  if (pause) return { taskId: text(task.id), code: pause, at: known?.at ?? null, message: pauseText(pause, task.pauseReason), next: "new-task", finished: true };
   const status = settledStatus(task, known);
   const over = Object.hasOwn(STATUS, status);
   if (!over && !(["idle", "cancelled"].includes(status) && hasEnded(task, known))) return null;

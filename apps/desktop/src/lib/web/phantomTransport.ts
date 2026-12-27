@@ -116,6 +116,8 @@ type Link = {
   times?: { createdAt?: unknown; executionExpiresAt?: unknown; availabilityReason?: unknown; pause?: ReturnType<typeof pauseOf> };
   /** The next look at a task that is stopping. */
   pausing?: ReturnType<typeof setTimeout>;
+  /** How often a stopped task was looked at. */
+  looks?: number;
   /** The task's status, as the list last said. An open stream knows better. */
   status?: unknown;
   /** A prompt is on its way to the cloud, or the chat's deletion is: the other one waits. */
@@ -249,8 +251,8 @@ function withoutEnd(event: CoreEvent): CoreEvent {
   const { ended: _ended, ...state } = rest;
   return { ...state, state: "idle", error: null };
 }
-/** How often a task that is stopping is looked at, for as long as it takes. */
-export const pauseTiming = { everyMs: 30_000 };
+/** How often a task that is stopping is looked at, for as long as it takes. One that the person stopped begins with it about a minute later, and no event says so: `looks` for that. */
+export const pauseTiming = { everyMs: 30_000, looks: 10 };
 /** Answers with a 503 that come before anything is kept: the repository couldn't be checked. */
 const REFUSED_BEFORE = new Set(["source_verification_rate_limited", "source_verification_unavailable", "root_unavailable", "root_history_full"]);
 /** Whether this is a clear no. Root refuses for want of room before it keeps anything, too. */
@@ -1766,7 +1768,8 @@ export class PhantomWebTransport implements Transport {
     if (link.quiet) return;
     if (link.root && events.some(changesTasks)) void this.handlers.cloud_refresh().catch(() => {});
     const sessionId = link.session.id;
-    const shown = (replay ? events : events.map(withoutEnd)).map((e) => (isAsk(e) && (replay || !link.log!.isOpen(e.requestId)) ? ({ type: "cloudIgnored", sessionId, cloudSeq: e.cloudSeq } as unknown as CoreEvent) : e));
+    // The task's own copy comes right after, also of a history that is read. Root is never paused.
+    const shown = (link.root ? events : events.map(withoutEnd)).map((e) => (isAsk(e) && (replay || !link.log!.isOpen(e.requestId)) ? ({ type: "cloudIgnored", sessionId, cloudSeq: e.cloudSeq } as unknown as CoreEvent) : e));
     this.emit(...shown.map((event) => ({ type: "cloudEvent", sessionId, seq: event.cloudSeq!, event }) as CoreEvent), ...link.log!.closings(), ...(draft === undefined ? [] : [{ type: "rootDraft", sessionId, draft } as const]));
     this.arrived(link);
   }
@@ -1897,7 +1900,12 @@ export class PhantomWebTransport implements Transport {
   /** While the task is stopping it is read every 30 seconds, also after a read that failed. Nothing is sent. */
   private watchPause(link: Link) {
     clearTimeout(link.pausing);
-    if (this.closed || this.links.get(link.workspace.id) !== link || pauseOf(link.snapshot?.task) !== "pausing") return;
+    const task = link.snapshot?.task;
+    const stopped = task?.status === "cancelled" && !task.availabilityReason && !pauseOf(task);
+    if (!stopped) link.looks = 0;
+    if (this.closed || this.links.get(link.workspace.id) !== link) return;
+    if (pauseOf(task) !== "pausing" && !(stopped && (link.looks ??= 0) < pauseTiming.looks)) return;
+    if (stopped) link.looks!++;
     link.pausing = setTimeout(() => void this.syncOnce(link).catch(() => this.watchPause(link)), pauseTiming.everyMs);
   }
 

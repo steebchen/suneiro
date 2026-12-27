@@ -25,7 +25,9 @@ export function CloudTaskFailure({ sessionId, failure, command }: { sessionId: s
   };
   // Without a plan no task starts; the notice above the composer says what is needed.
   const planNeeded = usePlanStore((s) => s.required);
-  const startNew = failure.next === "new-task" && startable && !planNeeded;
+  // A task whose files are kept goes on in this chat.
+  const ended = useStore((s) => s.views[sessionId]?.ended ?? false);
+  const startNew = failure.next === "new-task" && ended && startable && !planNeeded;
   // Nothing went wrong: the answer is there, and only the next task needs a new one.
   if (failure.finished)
     return (
