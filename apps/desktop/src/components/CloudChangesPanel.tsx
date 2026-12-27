@@ -15,6 +15,7 @@ import { filesInDiff } from "../lib/cloudReview";
 import { cloudMarker, customerText } from "../lib/plans";
 import { IS_WEB } from "../lib/platform";
 import { actions, toast, useStore } from "../lib/store";
+import { NOTHING_SAVED } from "../lib/taskFailure";
 
 /** Phantom's answers when a task has no workspace to read any more. */
 const WORKSPACE_GONE = new Set(["workspace_unavailable", "resume_unavailable", "execution_allocation_expired", "execution_allocation_ending", "repository_unavailable"]);
@@ -46,11 +47,8 @@ export function CloudChangesPanel({
   const canWrite = useStore((s) => s.cloudScopes.includes("workspace:write"));
   const checkpoints = useStore((s) => s.cloudFeatures.checkpoints === true);
   const restore = useStore((s) => s.cloudFeatures.checkpointRestore === true);
-  const publish = useStore(
-    (s) =>
-      s.cloudFeatures.gitPublish === true &&
-      s.cloudScopes.includes("git:publish"),
-  );
+  const canPush = useStore((s) => s.cloudFeatures.gitPublish === true);
+  const publish = useStore((s) => s.cloudScopes.includes("git:publish")) && canPush;
   const [review, setReview] = useState<CloudReview | null>(null);
   /** Web: the task's sandbox is gone. What the cloud saved of its changes, or null when it saved nothing. */
   const [saved, setSaved] = useState<SavedChanges | null | undefined>();
@@ -284,7 +282,7 @@ export function CloudChangesPanel({
       )}
       {saved === null && !error && (
         <p className="p-4 text-xs text-muted">
-          {expired ? "The changes of this task are no longer stored." : `${why}, and Suneiro Cloud saved no diff of its changes. Pushed branches are on GitHub.`}
+          {expired ? "The changes of this task are no longer stored." : `${why}. ${NOTHING_SAVED}.${canPush ? " Pushed branches are on GitHub." : ""}`}
         </p>
       )}
       {!review && saved === undefined && (

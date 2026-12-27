@@ -198,7 +198,7 @@ export function normalizeEvent(session: string, event: RemoteEvent, ts: number, 
       }
       if (p.code === "diff_unavailable") {
         // Only about the changes: the turn goes on, or had ended before.
-        value = { type: "changesMissing", sessionId: session, since: str(p.since), reason: str(p.reason), maxBytes: context.maxDiffBytes, failure };
+        value = { type: "changesMissing", sessionId: session, since: str(p.since), reason: str(p.reason), saved: typeof p.saved === "boolean" ? p.saved : null, maxBytes: context.maxDiffBytes, failure };
         break;
       }
       // EventLog refines this with the projected task and the cause named earlier.
@@ -532,6 +532,8 @@ export class EventLog {
       else if (event.type === "sessionState") this.over = true;
       const left = [...this.asked].filter(([, a]) => this.over || !turn || !a.turn || a.turn === turn);
       if (left.length) event.unanswered = left.map(([, a]) => a.about);
+      const waiting = left.flatMap(([, { event: ask }]) => (ask.type === "permissionRequest" ? (str(ask.toolCall?.toolCallId) ?? []) : []));
+      if (waiting.length) event.waiting = waiting;
       for (const [id] of left) {
         this.close(id);
         this.asked.delete(id);

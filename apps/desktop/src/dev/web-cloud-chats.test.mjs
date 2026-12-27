@@ -235,7 +235,7 @@ test("a saved diff that is older, missing or not what the cloud recorded is said
     const [kept] = task.artifacts;
     for (const [artifacts, expected] of [
       [[{ ...kept, sha256: "0".repeat(64) }], /The saved diff failed verification/],
-      [[], /The task's sandbox has ended, and Suneiro Cloud saved no diff/],
+      [[], /The task's sandbox has ended\. No changed files were saved in this task\. Pushed branches are on GitHub\./],
     ]) {
       task.artifacts = artifacts;
       await click($('[aria-label="Refresh cloud review"]'));

@@ -400,6 +400,17 @@ const handlers: Record<string, (a: any) => any> = {
     supervision.admit(a.sessionId);
     if (recoveryWorkspace && isCloudWorkspace(recoveryWorkspace)) recoveryFixture.acknowledgeSend(recoveryWorkspace.id);
     previewCloudDrafts.delete(a.sessionId);
+    // As the core passes on a Cloud task that lost its machine while a command ran, before anything was saved ("lost machine saved": something was).
+    if (a.text.startsWith("lost machine") && recoveryWorkspace && isCloudWorkspace(recoveryWorkspace)) {
+      const { sessionId } = a;
+      emit(
+        { type: "userMessage", sessionId, text: a.text, ts: Date.now() },
+        { type: "sessionUpdate", sessionId, update: { sessionUpdate: "tool_call", toolCallId: `x${Date.now()}`, title: "pnpm build", kind: "execute", status: "in_progress", rawInput: { command: "pnpm build" } } },
+        { type: "changesMissing", sessionId, since: new Date().toISOString(), reason: null, saved: a.text.includes("saved") },
+        { type: "turnEnd", sessionId, stopReason: "interrupted", ts: Date.now() },
+      );
+      return;
+    }
     if (a.text.startsWith("ask")) {
       const codex = a.text.includes("codex");
       emit({ type: "userMessage", sessionId: a.sessionId, text: a.text, ts: Date.now() }, { type: "sessionState", sessionId: a.sessionId, state: "running", error: null });
