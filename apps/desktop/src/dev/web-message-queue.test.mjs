@@ -60,6 +60,9 @@ const LATE_SENT = "This message was already sent with its old text. Your new tex
 const LATE_DELETED = "This message was deleted. Your text is in the text box.";
 const CHANGED = "This message was changed in another window. Save again to use your text.";
 const ELSEWHERE = "Being edited in another window.";
+const TOO_LONG = "The waiting messages are too long together. Send or delete one first, or shorten this one.";
+/** The editor of another window. */
+const OTHER = crypto.randomUUID();
 
 // ---- The cloud's list ----
 
@@ -175,6 +178,58 @@ test("the list is full: the text is in the text box again, and the app says so",
     await until("six", () => queued(p, id).includes("6"));
   }));
 
+test("the waiting messages are too long together: the app says that, not how many there are, until there is room", () =>
+  run(async (p, id) => {
+    const [a, b, c] = ["a", "b", "c"].map((letter) => letter.repeat(90_000));
+    await enter(a);
+    await enter(b);
+    await until("both", () => queued(p, id).length === 2 && list().every(([, state]) => /^Waiting/.test(state)));
+    await enter(c);
+    await until("back", () => composer().value === c);
+    assert.deepEqual([note(), queued(p, id).length], [TOO_LONG, 2]);
+    await click(inRow(a, DELETE));
+    await until("room", () => list().length === 1);
+    assert.equal(note(), null);
+    await press("Enter");
+    await until("waiting", () => queued(p, id).length === 2);
+    // A saved text can be too long as well.
+    await enter("One");
+    await until("three", () => queued(p, id).length === 3);
+    await edit("One");
+    await set(editor(), "d".repeat(50_000));
+    await click(button("Save"));
+    await until("told", () => said().includes(`Not saved. ${TOO_LONG}`));
+    assert.deepEqual([editor().value.length, queued(p, id)[2]], [50_000, "One"]);
+  }));
+
+test("the queue is off by now: the row says so, and the next try goes without it", () => {
+  const features = { ...FEATURES };
+  return run(async (p, id) => {
+    await enter("One");
+    await until("waiting", () => list()[0]?.[1] === "Waiting · 1 of 1");
+    features.messageQueue = false;
+    p.tasks.get(id).queue = [];
+    await enter("Two");
+    await until("the page's own list", () => view().cloudQueue === null);
+    assert.deepEqual(list(), [["Two", "Not sent."]]);
+    assert.match(said(), /Keep this page open|Not sent/);
+    await finish(p, id);
+    await until("idle", () => view().state === "idle");
+    await settle(20);
+    assert.deepEqual(turns(p, id), ["Fix it"], "nothing sends it but the user");
+    await click(inRow("Two", "Send"));
+    await until("sent", () => app.messages().includes("user: Two"));
+    assert.equal(posts(p).at(-1).body.whenBusy, undefined);
+  }, { features });
+});
+
+test("this task can't keep messages: the row says why", () =>
+  run(async (p) => {
+    p.network.refuse = { status: 409, code: "queue_unavailable" };
+    await enter("One");
+    await until("told", () => list()[0]?.[1] === "Not sent. Messages can't wait in this task right now. Send it again after this turn.");
+  }));
+
 for (const [what, refuse, reason] of [
   ["no plan", { status: 402, code: "plan_required" }, /^Not sent\. Suneiro Cloud needs an active plan\./],
   ["the day's turns", { status: 402, code: "plan_limit_reached", details: { limit: "dailyTurns", allowed: 100 } }, /^Not sent\. You've used all 100 cloud turns of the last 24 hours\./],
@@ -263,6 +318,27 @@ test("a waiting message can go now, too", () =>
     await wait.go();
     await until("its turn", () => app.messages().includes("user: Two"));
     assert.deepEqual([sent(p, "POST", /\/send$/)[0].body, cancels(p).length, list()], [{ whenBusy: "stop" }, 0, [["One", "Waiting · 1 of 1"]]]);
+    assert.deepEqual(turns(p, id), ["Fix it", "Two"]);
+  }));
+
+test("the turn has not begun in the cloud: it is not stopped, and the message doesn't quietly wait instead", () =>
+  run(async (p, id) => {
+    const early = "The agent is still starting. Try again in a moment.";
+    await enter("One");
+    await until("waiting", () => list()[0]?.[1] === "Waiting · 1 of 1");
+    // The page doesn't know yet.
+    const task = p.tasks.get(id);
+    task.status = "queued";
+    await click(inRow("One", NOW));
+    await until("told", () => text(rows()[0]).includes(early));
+    assert.deepEqual(sent(p, "POST", /\/send$/).map((r) => r.body), [{ whenBusy: "stop" }]);
+    await stopSend("Two");
+    await until("told", () => list()[1]?.[1] === `Not sent. ${early}`);
+    assert.deepEqual([queued(p, id), cancels(p).length], [["One"], 0]);
+    task.status = "running";
+    await until("offered", () => inRow("Two", "Try again"));
+    await click(inRow("Two", "Try again"));
+    await until("its turn", () => app.messages().includes("user: Two"));
     assert.deepEqual(turns(p, id), ["Fix it", "Two"]);
   }));
 
@@ -417,6 +493,35 @@ test("a failed turn holds the messages behind it; a question and a permission co
     assert.ok(inRow("One", "Start a new task with it"));
     assert.ok(!app.messages().includes("user: One"));
   }));
+
+test("a chat that was archived and restored: its messages wait for the user, and the task isn't called ended", () =>
+  run(async (p, id) => {
+    await enter("One");
+    await until("waiting", () => list()[0]?.[1] === "Waiting · 1 of 1");
+    p.places.refuse = { code: "concurrency_limit" };
+    await finish(p, id);
+    await until("no place", () => list()[0]?.[1] === "Goes out when a place is free.");
+    await act(async () => {
+      for (const step of ["archive", "restore"]) assert.equal((await elsewhere(p, id, "POST", step)).status, 200);
+    });
+    p.places.refuse = undefined;
+    await until("held", () => list()[0]?.[1] === "Not sent.");
+    assert.equal(p.tasks.get(id).queue[0].code, "task_ended");
+    await click(inRow("One", "Send"));
+    await until("sent", () => app.messages().includes("user: One"));
+  }));
+
+test("why a message is held, in the cloud's codes", async () => {
+  const { itemState } = await app.load("/src/lib/web/messageQueue.ts");
+  const says = (code, more = {}) => itemState({ id: "1", text: "One", images: 0, version: 1, state: "held", code, ...more }, { at: 1, of: 1, next: false, ended: more.ended === true });
+  assert.equal(says("task_stopped"), STOPPED);
+  assert.equal(says("task_ended", { ended: true }), "Not sent: the task has ended.");
+  assert.equal(says("task_ended"), "Not sent.");
+  assert.equal(says(undefined), "Not sent.");
+  assert.equal(says("native_sign_in_required"), "Not sent. It waited too long. Send it again.");
+  assert.match(says("plan_required"), /^Not sent\. Suneiro Cloud needs an active plan\./);
+  assert.match(says("plan_limit_reached", { limit: "dailyTurns" }), /^Not sent\. You've used all your cloud turns of the last 24 hours\./);
+});
 
 for (const [name, method] of [[DELETE, "DELETE"], [NOW, "POST"]])
   test(`"${name}" comes too late: the list is read again, and the app says so`, () =>
@@ -590,7 +695,7 @@ test("no yes from the cloud: the editor doesn't open, and the row says why", () 
     await until("told again", () => !rows()[0].querySelector(".animate-spin"));
     assert.match(text(rows()[0]), /This message can't be edited right now\. Try again\./);
     const { items } = view().cloudQueue;
-    await elsewhere(p, id, "POST", `queue/${items[0].id}/editing`, { editId: "other", expectedVersion: 1 }, null);
+    await elsewhere(p, id, "POST", `queue/${items[0].id}/editing`, { editId: OTHER, expectedVersion: 1 }, null);
     await click(inRow("One", "Edit this message") ?? rows()[0].querySelector("[data-queued-text]"));
     await until("elsewhere", () => list()[0][1] === ELSEWHERE);
     assert.ok(!editor());
@@ -685,7 +790,7 @@ test("changed in another window: the text stays, the app says so, and the next S
     await set(editor(), "Mine");
     await act(async () => p.holdRanOut(id));
     const item = view().cloudQueue.items[0].id;
-    await elsewhere(p, id, "PATCH", `queue/${item}`, { prompt: "Theirs", expectedVersion: 1, editId: "other" });
+    await elsewhere(p, id, "PATCH", `queue/${item}`, { prompt: "Theirs", expectedVersion: 1, editId: OTHER });
     await click(button("Save"));
     await until("told", () => said().includes(CHANGED));
     assert.equal(editor().value, "Mine");
@@ -703,18 +808,57 @@ test("the hold ran out and another window edits: the text stays, Save is off, an
     await set(editor(), "Mine");
     await act(async () => p.holdRanOut(id));
     const item = view().cloudQueue.items[0].id;
-    await elsewhere(p, id, "POST", `queue/${item}/editing`, { editId: "other", expectedVersion: 1 }, null);
+    await elsewhere(p, id, "POST", `queue/${item}/editing`, { editId: OTHER, expectedVersion: 1 }, null);
     queueTiming.holdEveryMs = 25;
     await act(async () => void doc.dispatchEvent(new win.Event("visibilitychange")));
     await until("told", () => said().includes("Being edited in another window. Your text is kept here."));
     assert.ok(button("Save").disabled);
     assert.equal(editor().value, "Mine");
-    const mine = holds(p).filter((r) => r.body.editId !== "other");
+    const mine = holds(p).filter((r) => r.body.editId !== OTHER);
     assert.equal(new Set(mine.map((r) => r.body.editId)).size, 1);
-    await elsewhere(p, id, "POST", `queue/${item}/editing`, { editId: "other", done: true }, null);
+    await elsewhere(p, id, "POST", `queue/${item}/editing`, { editId: OTHER, done: true }, null);
     await until("free", () => !button("Save").disabled);
     await click(button("Save"));
     await until("saved", () => queued(p, id)[0] === "Mine");
+  }));
+
+test("another window's editor runs out without a word: the row, and an editor that waits for it, notice by themselves", () =>
+  run(async (p, id) => {
+    await enter("One");
+    await until("waiting", () => list()[0]?.[1] === "Waiting · 1 of 1");
+    const path = `queue/${view().cloudQueue.items[0].id}/editing`;
+    const theirs = () => elsewhere(p, id, "POST", path, { editId: OTHER, expectedVersion: 1 }, null);
+    p.editors.ms = 400;
+    await theirs();
+    await until("elsewhere", () => list()[0][1] === ELSEWHERE);
+    // The other window is still there: it asked again, and no event said so.
+    p.editors.ms = 1_500;
+    await theirs();
+    await settle(600);
+    assert.equal(list()[0][1], ELSEWHERE);
+    await until("over", () => list()[0][1] === "Waiting · 1 of 1");
+    p.editors.ms = 120_000;
+    await edit("One");
+    await set(editor(), "Mine");
+    await act(async () => p.holdRanOut(id));
+    p.editors.ms = 600;
+    await theirs();
+    p.editors.ms = 120_000;
+    await act(async () => void doc.dispatchEvent(new win.Event("visibilitychange")));
+    await until("told", () => said().includes("Being edited in another window. Your text is kept here."));
+    await until("free", () => !button("Save").disabled);
+    await click(button("Save"));
+    await until("saved", () => queued(p, id)[0] === "Mine");
+  }));
+
+test("another window sends the message now while this one opens its editor: it isn't called sent before it is", () =>
+  run(async (p) => {
+    await enter("One");
+    await until("waiting", () => list()[0]?.[1] === "Waiting · 1 of 1");
+    Object.assign(p.network, { on: /\/editing$/, refuse: { status: 409, code: "queue_item_sending" } });
+    await click(inRow("One", "Edit this message"));
+    await until("not open", () => !rows()[0].querySelector(".animate-spin"));
+    assert.deepEqual([Boolean(editor()), note()], [false, null]);
   }));
 
 for (const lost of ["answer", "request"])
