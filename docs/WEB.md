@@ -649,6 +649,15 @@ store) plus about 1,260 web-only lines (`lib/web/*`, `WebSignIn`,
   fails, or the user meanwhile changes the message, leaves the chat or signs out, it isn't sent. When the model is no longer offered nothing is
   sent and nothing switches by itself: the user chooses another one or, in a started task, starts a new task. The Mac says the same sentence
   when the cloud refuses a model that it still lists (`unsupported_model`), and the message goes back to where it came from.
+- **The task's machine** (`CloudMachine.tsx`, `lib/{cloudMachine,machineStore}.ts`; also in the desktop's Cloud chats and settings): `machineSizes`
+  of the capabilities says which ones there are, what they have and which one a new task gets (`selected`). The app has no list of its own; with
+  fewer than two usable ones it shows, asks and sends nothing. The settings change the account's default (`PATCH /v1/settings`): shown is only
+  the cloud's answer, and it is kept nowhere in the app. In a chat without a task the user can pick another one for that task. The pick is stored
+  with the chat (the draft on the web, `cloud_size:<session>` on the Mac) without asking the cloud, goes out as `machineSize` of
+  `POST /v1/tasks`, and is fixed once the first message is on its way; the same message again carries the same one. Without a pick the field
+  isn't sent, and a related task takes none over. A picked machine that is no longer offered goes back to the default with a notice; if only the
+  cloud knew it, nothing starts and the text is back in the text box. A started task shows the `machineSize` that the cloud reports for it, and
+  nothing if there is none or it isn't in the list.
 - **No Plan for Codex**: the installed codex-acp can't plan, so with Plan the task doesn't start
   and a later switch is rejected. The composer, ⇧⇥ and the palette don't offer it (`canPlan`),
   a new task is sent with `plan: false`, and the mode is a word without a button, shown once the
@@ -1008,6 +1017,9 @@ Each deploy is a fast-forward of the Ploy repository's `main` from the new
 - `src/dev/local-send.test.mjs`: the desktop's local chats, which none of this may change, and its Cloud chats.
 - `src/dev/web-cloud-model.test.mjs`: the model of a task: its name, the choice, a message sent while the choice is stored, a choice that
   fails, a started task, a model that is gone, the menu by keyboard; `src/dev/desktop-cloud-model.test.mjs`: the same choice in the Mac app, and a model that the cloud refuses.
+- `src/dev/web-machine-size.test.mjs`: the machine for cloud tasks: no choice, any list, the default and its refusals, the pick over chats and
+  reloads and in the request, a machine that is gone, a started task, broken answers, a sign-out meanwhile, keyboard and labels;
+  `src/dev/desktop-machine-size.test.mjs`: the same in the Mac app, whose core is tested in `crates/core/src/cloud/machine_tests.rs`.
 - `src/dev/web-errors.test.mjs`: the sentence for every error code.
 - `src/dev/web-render.test.mjs`: loads the app through Vite in `web` mode,
   backs it with the fake Phantom and renders the sign-in screen, the cloud-only
@@ -1035,6 +1047,7 @@ curl -X POST '127.0.0.1:8787/__status?status=provisioning&step=sandbox' # reposi
 curl -X POST '127.0.0.1:8787/__usage?usd=0.42'                         # what a turn used, in the newest task; without usd only tokens; context=28500
 # FAKE_MODELS=1, 2 or 3 (before the first command) offers one named model, two, or two and another agent's; then:
 curl -X POST '127.0.0.1:8787/__models?gone=gpt-6-luna'                 # that model is no longer offered; back=<id> offers it again
+# FAKE_MACHINES=1 (before the first command) offers three machines for tasks
 # FAKE_PAYER=api_key (before the first command) makes new tasks run on the user's own key
 # a message starting with "fail:turn-fails" (or another launch of fakePhantom.ts) makes the task fail that way
 ```
