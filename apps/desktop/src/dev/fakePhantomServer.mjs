@@ -40,6 +40,7 @@
  *
  * Chats: FAKE_LEGACY=1 is the build before server titles (100ba1e). `POST /__archive?unavailable=1`
  * makes stored histories unreadable (0 ends it), `POST /__sandbox?task=<id>&keeps=1&reason=runner_stopped` ends a task's sandbox (both optional) and
+ * `do=limit` lets it reach its time limit, `do=paused` (or `gone`) says that its files are kept (or not), and `do=fail` that it couldn't be continued.
  * `POST /__forget?repo=<id>` takes a repository away from the account (all of them without `repo`).
  * A message starting with `fail:waits` starts a task that stays queued. `POST /__status?status=provisioning&step=sandbox`
  * (then `repository`, `agent`; `status=ready`, `running`) moves the newest task on, and `POST /__say?text=Hello` lets its agent speak.
@@ -234,7 +235,12 @@ createServer(async (req, res) => {
   if (req.method === "POST" && ["/__archive", "/__sandbox", "/__forget"].includes(control.pathname)) {
     const query = control.searchParams;
     if (control.pathname === "/__archive") phantom.archive.unavailable = query.get("unavailable") === "1";
-    else if (control.pathname === "/__sandbox") phantom.endSandbox(query.get("task") ?? [...phantom.tasks.keys()].at(-1), { keeps: query.get("keeps") === "1", ...(query.get("reason") ? { reason: query.get("reason") } : {}) });
+    else if (control.pathname === "/__sandbox" && query.has("do")) {
+      const id = query.get("task") ?? [...phantom.tasks.keys()].at(-1);
+      if (query.get("do") === "limit") phantom.reachLimit(id);
+      else if (query.get("do") === "fail") phantom.continueFails(id);
+      else phantom.pauseDone(id, { gone: query.get("do") === "gone" });
+    } else if (control.pathname === "/__sandbox") phantom.endSandbox(query.get("task") ?? [...phantom.tasks.keys()].at(-1), { keeps: query.get("keeps") === "1", ...(query.get("reason") ? { reason: query.get("reason") } : {}) });
     else phantom.repositories.splice(0, Infinity, ...phantom.repositories.filter((r) => query.has("repo") && r.id !== query.get("repo")));
     return res.writeHead(204, cors).end();
   }
