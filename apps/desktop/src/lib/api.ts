@@ -244,7 +244,7 @@ export type CoreEvent = (| { type: "cloudRecoveryState"; sessionId: string; stat
   /** `queuedId`: web, the entry of the cloud's list (`cloudQueue`) that became this message. */
   | { type: "userMessage"; sessionId: string; text: string; ts: number; images?: string[]; queuedId?: string }
   /** Web: the messages that wait in Suneiro Cloud, and how many it takes; `items` null where it keeps none itself. */
-  | { type: "cloudQueue"; sessionId: string; items: QueueItem[] | null; limit: number | null }
+  | { type: "cloudQueue"; sessionId: string; items: QueueItem[] | null; /** The cloud's queue is switched off: what is still in it (`items` is null then). */ held?: QueueItem[]; limit: number | null }
   | { type: "checkpoint"; sessionId: string; commit: string }
   | { type: "checkpointRestored"; sessionId: string; commit: string; undo: string | null; ts: number }
   /** `failure`: why a cloud task stopped (web only; the desktop core sends plain text). `unanswered`: web, what the agent had asked and got no answer to. */

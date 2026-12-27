@@ -1,4 +1,4 @@
-import { unsentTexts } from "../lib/web/queueActions";
+import { listOf, unsentTexts } from "../lib/web/queueActions";
 import { useEffect, useState } from "react";
 import { ArchiveRestore, BookOpen, Loader2, RotateCw } from "lucide-react";
 import { useShallow } from "zustand/react/shallow";
@@ -43,7 +43,7 @@ export function HistoryNotice({ sessionId }: { sessionId: string }) {
 
 /** Web: instead of the composer, in a chat that can only be read: it is archived, or the account lost its repository. Text that was not sent stays readable. */
 export function ReadOnlyNotice({ sessionId, workspaceId, reason }: { sessionId: string; workspaceId: string; reason: ReadOnly }) {
-  const unsent = useStore(useShallow((s) => [...(s.views[sessionId]?.queued ?? []).map((q) => q.text), ...unsentTexts(s.views[sessionId]?.cloudQueue), s.drafts[sessionId] ?? ""].filter((t) => t.trim())));
+  const unsent = useStore(useShallow((s) => [...(s.views[sessionId]?.queued ?? []).map((q) => q.text), ...unsentTexts(listOf(s.views[sessionId])), s.drafts[sessionId] ?? ""].filter((t) => t.trim())));
   const unsure = useStore((s) => (s.views[sessionId]?.queued ?? []).some((q) => q.operation) || !!s.views[sessionId]?.cloudQueue?.adding.some((a) => a.state === "unsure") || mayBeSent(s.sentDrafts[sessionId]));
   const archived = useStore((s) => s.workspaces.find((w) => w.id === workspaceId)?.status === "archived");
   const restorable = useStore((s) => s.workspaces.find((w) => w.id === workspaceId)?.restorable === true);

@@ -125,23 +125,30 @@ export const TEXTS = {
   elsewhereOpen: "Being edited in another window. Your text is kept here.",
   cantEdit: "This message can't be edited right now. Try again.",
   editing: "This message and those below wait while you edit.",
+  off: "Not sent. Messages can't wait in Suneiro Cloud right now. To send it, copy it into the text box.",
+  wasOff: "Not sent. Messages couldn't wait in Suneiro Cloud for a while. Send it again.",
   keepOpen: "Keep this page open, or these won't be sent.",
   tooLong: "The waiting messages are too long together. Send or delete one first, or shorten this one.",
   full: (n: number) => `${n} ${n === 1 ? "message is" : "messages are"} waiting already. Send or delete one first.`,
 };
 
+/** The queue was switched off while the message was in it. Switched on again, it still waits for the user. */
+export const SWITCHED_OFF = "queue_unavailable";
 /** A place for the task isn't free. The cloud tries again by itself. */
 const NO_PLACE = new Set(["plan_limit_reached", "concurrency_limit", "project_budget_exhausted"]);
 
 /** What the row of a message in the cloud's list says. `at` and `of` count the waiting ones. */
-export function itemState(item: QueueItem, { at, of, next, ended }: { at: number; of: number; /** it is the first of those that go now */ next: boolean; ended: boolean }): string {
+export function itemState(item: QueueItem, { at, of, next, ended, off }: { at: number; of: number; /** it is the first of those that go now */ next: boolean; ended: boolean; /** the queue is switched off */ off?: boolean }): string {
   if (ended) return TEXTS.ended;
   const { code, limit } = item;
+  // The cloud sends none now, also not one that it still calls waiting.
+  if (off) return code === "task_stopped" ? TEXTS.stopped : TEXTS.off;
   if (item.state === "held") {
     // The user, or another of their windows, stopped the task.
     if (code === "task_stopped") return TEXTS.stopped;
     // Also after the chat was archived; restored, it takes messages again.
     if (!code || code === "task_ended") return "Not sent.";
+    if (code === SWITCHED_OFF) return TEXTS.wasOff;
     if (code === "native_sign_in_required") return "Not sent. It waited too long. Send it again.";
     return `Not sent. ${sendProblem({ name: "PhantomError", code, details: limit ? { limit } : {} }).reason}`;
   }

@@ -2,8 +2,8 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { FAKE_KEY, FAKE_REPO, fakePhantom, plan, REVISION } from "./fakePhantom.ts";
 
-// The fake cloud's message queue answers as the real one: steebchen/phantom#131 at 273dd8f, docs/API.md ("Messages while a turn runs") and
-// tests/message-queue{,-stop}.test.ts there. Without this the app's tests would prove nothing.
+// The fake cloud's message queue answers as the real one: steebchen/phantom#131 at ce6e46a, docs/API.md ("Messages while a turn runs") and
+// tests/message-queue{,-stop,-switch}.test.ts there. Without this the app's tests would prove nothing.
 let runs = 5000;
 const EDITOR = crypto.randomUUID();
 const OTHER = crypto.randomUUID();
@@ -176,4 +176,22 @@ test("a caller without a queue: 409 `queue_unavailable`, and the capabilities sa
   for (const refused of [await q.send("One", "queue"), await q.send("One", "stop"), await q.remove(crypto.randomUUID()), await q.again(crypto.randomUUID())]) assert.deepEqual(refusal(refused), [409, "queue_unavailable", undefined]);
   assert.equal((await q.send("One", "later")).status, 400);
   assert.deepEqual(refusal(await q.send("One")), [409, "turn_active", undefined]);
+});
+
+test("switched off: what waits is held and still shown; only DELETE and Stop work, and on again it stays held", async () => {
+  const features = { messageQueue: true };
+  const q = await cloud({ features });
+  const [one, two] = [(await q.send("One", "queue")).queuedId, (await q.send("Two", "queue")).queuedId];
+  features.messageQueue = false;
+  for (const refused of [await q.send("Three", "queue"), await q.send("Three", "stop"), await q.again(one), await q.editing(one, { editId: crypto.randomUUID(), expectedVersion: 1 })]) assert.deepEqual(refusal(refused), [409, "queue_unavailable", undefined]);
+  q.p.pass(q.id);
+  assert.deepEqual(await q.states(), [["One", "held", "queue_unavailable"], ["Two", "held", "queue_unavailable"]]);
+  assert.equal((await q.remove(one)).status, 200);
+  q.p.finish(q.id);
+  assert.deepEqual(await q.states(), [["Two", "held", "queue_unavailable"]]);
+  features.messageQueue = true;
+  q.p.pass(q.id);
+  assert.deepEqual(await q.states(), [["Two", "held", "queue_unavailable"]]);
+  assert.equal((await q.again(two)).status, 202);
+  assert.deepEqual(await q.states(), []);
 });
