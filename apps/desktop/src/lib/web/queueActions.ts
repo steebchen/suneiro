@@ -56,9 +56,10 @@ export function refusesMore(sessionId: string): boolean {
   noteFull(sessionId);
   return true;
 }
+/** `e`: the cloud's refusal. It says how many it takes only if that is the reason; otherwise their text is too long together. */
 export function noteFull(sessionId: string, e?: unknown) {
-  const allowed = (e as { details?: { allowed?: unknown } } | undefined)?.details?.allowed;
-  change(sessionId, ({ limit, items }) => ({ note: TEXTS.full(typeof allowed === "number" ? allowed : (limit ?? items.length)) }));
+  const allowed = e ? (e as { details?: { allowed?: unknown } }).details?.allowed : queueOf(sessionId)?.limit;
+  setNote(sessionId, typeof allowed === "number" ? TEXTS.full(allowed) : TEXTS.tooLong);
 }
 
 // ---- The cloud's list ----
@@ -78,6 +79,10 @@ export function forgetAll() {
   for (const id of [...timers.keys()]) rest(id);
 }
 
+const textSize = (items: QueueItem[]) => items.reduce((sum, i) => sum + i.text.length, 0);
+/** One of them is in the chat now. */
+export const leaves = (queue: MessageQueue, id: string): MessageQueue => ({ ...queue, items: queue.items.filter((i) => i.id !== id), sent: [...queue.sent, id], note: queue.note === TEXTS.tooLong ? null : queue.note });
+
 /** The task was read: its list, in the same update as everything else that the read brought. */
 export function took(view: SessionView, sessionId: string, { items, limit }: Extract<CoreEvent, { type: "cloudQueue" }>): SessionView {
   const old = view.cloudQueue;
@@ -95,7 +100,7 @@ export function took(view: SessionView, sessionId: string, { items, limit }: Ext
   // An answer from before its event can still name a message that is in the chat.
   const now = items.filter((i) => !queue.sent.includes(i.id));
   const there = <T>(record: Record<string, T>) => Object.fromEntries(Object.entries(record).filter(([id]) => now.some((i) => i.id === id)));
-  const full = queue.limit !== null && queue.note === TEXTS.full(queue.limit) && (limit === null || now.length < limit);
+  const full = (queue.limit !== null && queue.note === TEXTS.full(queue.limit) && (limit === null || now.length < limit)) || (queue.note === TEXTS.tooLong && textSize(now) < textSize(queue.items));
   return { ...view, cloudQueue: { ...queue, items: now, limit, adding: queue.adding.filter((a) => a.state !== "accepted"), actions: there(queue.actions), problems: there(queue.problems), note: full ? null : queue.note } };
 }
 
@@ -326,12 +331,10 @@ async function act(sessionId: string, itemId: string, kind: RowAction["kind"], a
       setProblem(sessionId, itemId, "Not confirmed. Suneiro Cloud didn't answer. Trying again is safe.");
       return false;
     }
-    const stopped = over() || pressed;
-    if (code === "queue_item_sent" || (code === "queue_item_sending" && kind === "delete")) setNote(sessionId, TEXTS.already);
-    // The turn was over first, so there is nothing to stop.
-    else if (code === "turn_not_running" && kind === "now" && !stopped) return act(sessionId, itemId, "send");
+    over();
+    if (code === "queue_item_sent") setNote(sessionId, TEXTS.already);
     else if (code === "queue_item_editing") setProblem(sessionId, itemId, itemOf(sessionId, itemId)?.editingUntil ? null : TEXTS.elsewhere);
-    else if (code !== "queue_item_not_found" && code !== "queue_item_sending") {
+    else if (code !== "queue_item_not_found") {
       usePlanStore.getState().noteError(e);
       setProblem(sessionId, itemId, kind === "delete" ? "This message can't be deleted right now. Try again." : `Not sent. ${sendProblem(e).reason}`);
     }
@@ -399,8 +402,9 @@ export async function edit(sessionId: string, itemId: string, second = false): P
     const code = codeOf(e);
     // The list is up to date by now.
     if (code === "stale_queue_item" && !second) return edit(sessionId, itemId, true);
-    if (code === "queue_item_sent" || code === "queue_item_sending") return setNote(sessionId, TEXTS.already);
-    if (code === "queue_item_not_found") return;
+    if (code === "queue_item_sent") return setNote(sessionId, TEXTS.already);
+    // Its row says that it goes next, or it is gone.
+    if (code === "queue_item_sending" || code === "queue_item_not_found") return;
     if (code === "queue_item_editing") return setProblem(sessionId, itemId, itemOf(sessionId, itemId)?.editingUntil ? null : TEXTS.elsewhere);
     setProblem(sessionId, itemId, TEXTS.cantEdit);
     // The cloud may hold it all the same.
@@ -515,6 +519,8 @@ function checkEditor(sessionId: string) {
   if (editor.state === "elsewhere" && !isEdited(item)) void extend(sessionId);
 }
 export const isEdited = (item: QueueItem) => (item.editingUntil ?? 0) > Date.now();
+/** The time of an editor is over, as far as this window knows. No event says so, nor that it was extended: only the list does. */
+export const editingOver = (sessionId: string) => void api.queueRefresh(sessionId).catch(() => {});
 
 export const type = (sessionId: string, value: string) => change(sessionId, ({ editor }) => (editor ? { editor: { ...editor, value, problem: undefined } } : {}));
 
@@ -539,7 +545,7 @@ export async function save(sessionId: string) {
     if (editorOf(sessionId)?.editId !== editId) return;
     if (unanswered(e) === operation) return patchEditor(sessionId, editId, { state: "unsure", save: { operation, text, unclear: true } });
     patchEditor(sessionId, editId, { state: "open", save: undefined });
-    if (!refusedEdit(sessionId, e)) patchEditor(sessionId, editId, { problem: `Not saved. ${sendProblem(e).reason}` });
+    if (!refusedEdit(sessionId, e)) patchEditor(sessionId, editId, { problem: `Not saved. ${codeOf(e) === "queue_full" ? TEXTS.tooLong : sendProblem(e).reason}` });
   } finally {
     // The user has left the chat meanwhile.
     if (!open.has(sessionId)) leave(sessionId);
