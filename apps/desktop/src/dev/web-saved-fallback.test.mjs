@@ -553,6 +553,32 @@ test("6. a late answer after Refresh, or after another chat was opened, does not
     assert.deepEqual(alerts(), []);
   }));
 
+test("6. a pull request's step that never ends doesn't stop what is saved meanwhile from being shown", () =>
+  run({ publish: true }, async (p) => {
+    p.repositories[0] = { ...fake.FAKE_REPO, permissions: ["read", "publish"] };
+    await p.start("Fix it");
+    p.save("10:05:40");
+    await p.call("POST", `/tasks/${p.id}/workspace`, { operation: "review" });
+    p.publishing.next.push = { silent: true };
+    const review = [...p.commands.values()].at(-1).result;
+    await p.call("POST", `/tasks/${p.id}/workspace`, { operation: "push", expectedRevision: review.revision, expectedContentHash: review.contentHash, confirm: true });
+    try {
+      await app.open(p.endpoint, stays(p));
+      await app.openChat("Fix it");
+      await click($('[aria-label="Show changes and terminal"]'));
+      await until("it is watched", () => $("[data-pr-step]"));
+      await says(done("3:35 PM"), T4, T6);
+      p.save("10:07:00", file("new.md", "a new save"));
+      await says("Saved at 3:37 PM", T4);
+      assert.match(diff(), /a new save/);
+      assert.ok($("[data-pr-step]"), "still watched");
+    } finally {
+      // It is watched as long as the page is there.
+      p.finishStep([...p.commands.values()].at(-1).id);
+      await settle(300);
+    }
+  }));
+
 const replacing = (p, times) => {
   let left = times;
   return async (url, init) => {

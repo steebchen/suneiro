@@ -302,10 +302,10 @@ export function CloudChangesPanel({
   }, [ended]);
 
   /** The files as they are now aren't shown, and not only not yet. */
-  const hidden = !review && !publishes && (saved !== undefined || error !== null);
+  const noFiles = !review && (saved !== undefined || error !== null);
   // A new save, while no files are shown: only what the cloud saved is read again, one read at a time. If that fails, what is shown stays.
   useEffect(() => {
-    if (savesRead === saves || storing || busy || !hidden || !readsSaved()) return;
+    if (savesRead === saves || storing || busy || !noFiles || !readsSaved()) return;
     const timer = setTimeout(() => {
       const current = epoch.current;
       const files = filesShown.current;
@@ -320,7 +320,7 @@ export function CloudChangesPanel({
         });
     }, timing.savesMs);
     return () => clearTimeout(timer);
-  }, [savesRead, saves, storing, busy, hidden, workspaceId, sessionId, putSaved]);
+  }, [savesRead, saves, storing, busy, noFiles, workspaceId, sessionId, putSaved]);
   // The save after a turn comes up to 40 seconds later, and without an event if only its time is new: one more look finds it.
   const endSeen = useRef(0);
   useEffect(() => {
@@ -427,7 +427,7 @@ export function CloudChangesPanel({
           )}
         </button>
       </div>
-      {sessionId && offer && !readOnly && <CloudPullRequest sessionId={sessionId} offer={offer} review={review} large={large} hidden={hidden} />}
+      {sessionId && offer && !readOnly && <CloudPullRequest sessionId={sessionId} offer={offer} review={review} large={large} hidden={noFiles && !publishes} />}
       {operations.length > 0 && (
         <div className="flex flex-wrap gap-1 border-b border-border px-2 py-1">
           {operations.map((item) => (
