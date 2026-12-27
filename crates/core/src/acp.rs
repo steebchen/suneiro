@@ -351,6 +351,17 @@ impl AcpConnection {
         params: Value,
         timeout: Option<std::time::Duration>,
     ) -> Result<Value> {
+        self.request_then(method, params, timeout, || ()).await
+    }
+
+    /// `written` runs once the request is on the agent's stdin: what is written after that can't overtake it.
+    pub async fn request_then(
+        &self,
+        method: &str,
+        params: Value,
+        timeout: Option<std::time::Duration>,
+        written: impl FnOnce() + Send,
+    ) -> Result<Value> {
         let id = self.next_id.fetch_add(1, Ordering::SeqCst);
         let (tx, rx) = oneshot::channel();
         {
@@ -367,6 +378,7 @@ impl AcpConnection {
         let request = async {
             self.write(json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}))
                 .await?;
+            written();
             rx.await.map_err(|_| self.transport.error())?
         };
         let result = match timeout {

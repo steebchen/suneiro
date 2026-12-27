@@ -726,8 +726,8 @@ function handleEvents(events: CoreEvent[]) {
             v.cloudQueue = { ...v.cloudQueue, items: v.cloudQueue.items.filter((i) => i.id !== id), sent: [...v.cloudQueue.sent, id] };
             queues.push(sessionId);
           }
-          // A turn that begins after it says that the message sent into the chat is there.
-          steering.delete(sessionId);
+          // One sent now is there.
+          settled(sessionId, (m) => m.text === e.text);
           break;
         case "sessionCapabilities":
           v.capabilities = e.capabilities;
@@ -774,10 +774,12 @@ function handleEvents(events: CoreEvent[]) {
     if (finished) v.turnEnds++;
     // What waited for a turn that was stopped, or that failed, isn't sent by itself any more. A message sent now without live steering
     // ends the turn, too, but that is no Stop.
-    const bad = list.find((e) => (e.type === "turnEnd" && e.stopReason !== "end_turn") || (e.type === "sessionState" && e.state === "error"));
-    const stopped = bad?.type === "turnEnd" && bad.stopReason === "cancelled";
-    const forMessage = stopped && steering.delete(sessionId);
-    if (bad && !forMessage && sessionId !== ROOT_ID && v.queued.some((q) => !q.held)) v.queued = v.queued.map((q) => (q.held ? q : { ...q, held: stopped ? "stopped" : "failed" }));
+    const bad = list.find((e) => (e.type === "turnEnd" && e.stopReason !== "end_turn" && !e.forMessage) || (e.type === "sessionState" && e.state === "error"));
+    if (bad && sessionId !== ROOT_ID) v.queued = allHeld(v.queued, bad.type === "turnEnd" && bad.stopReason === "cancelled" ? "stopped" : "failed");
+    // The last end counts, and not if a message sent now is on its way or in the chat already: the others wait for its turn.
+    const local = !isLive(sessionId);
+    const end = local ? list.filter((e) => e.type === "turnEnd").pop() : finished;
+    const taken = local && (replacing.has(sessionId) || !!end?.forMessage || list.slice(list.indexOf(end!) + 1).some((e) => e.type === "userMessage"));
     if (v.cloudQueue && v.cloudConnection?.connected && before?.cloudConnection?.connected === false) setTimeout(() => cloudQueue.reconnected(sessionId), 0);
     if (arrived(v)) v.outgoing = null;
     // Whatever its event looked like: an answer or an end means that it was there.
@@ -791,7 +793,7 @@ function handleEvents(events: CoreEvent[]) {
       attention.push({ sessionId, kind: finished?.type === "turnEnd" && finished.unanswered?.length ? "unanswered" : asks ? "input" : "done", notificationId: finished?.type === "turnEnd" ? `turn:${sessionId}:${finished.ts}` : "" });
     }
     // Send the next queued follow-up once a turn ends normally.
-    if (finished && finished.type === "turnEnd" && finished.stopReason === "end_turn" && !steering.has(sessionId) && v.queued.some((q) => !q.held) && !v.queueHeld && !v.queueEditing && !v.cloudQueue && !unsettled(v) && v.cloudConnection?.connected !== false && !recoveryPausesQueue(v)) {
+    if (end && end.type === "turnEnd" && end.stopReason === "end_turn" && !taken && v.queued.some((q) => !q.held) && !v.queueHeld && !v.queueEditing && !v.cloudQueue && !unsettled(v) && v.cloudConnection?.connected !== false && !recoveryPausesQueue(v)) {
       if (isLive(sessionId)) {
         setTimeout(() => void actions.sendCloudQueued(sessionId), 0);
       } else {
@@ -1766,11 +1768,15 @@ export const actions = {
     if (recoveryHeld) set({ views: { ...get().views, [sessionId]: { ...v, ...acknowledgeRecoverySend(v) } } });
     actions.unqueue(sessionId, index);
     const ends = v.turnEnds;
-    if (!isLive(sessionId) && v.capabilities?.steering !== true) steering.add(sessionId);
+    // Where it belongs, should it come back. Others sent now can be above it, too.
+    const ahead = replacing.get(sessionId) ?? [];
+    const mine: Replacing = { id: item.id, text: item.text, above: new Set([...v.queued.slice(0, index), ...ahead.filter((m) => !m.above.has(item.id))].map((q) => q.id)) };
+    const replaces = !isLive(sessionId) && v.capabilities?.steering !== true;
+    if (replaces) replacing.set(sessionId, [...ahead, mine]);
     try {
       await api.steer(sessionId, item.text, item.images);
     } catch (e) {
-      steering.delete(sessionId);
+      settled(sessionId, (m) => m === mine);
       if (erased !== before) return;
       const cur = get().views[sessionId];
       const operation = unanswered(e);
@@ -1781,12 +1787,18 @@ export const actions = {
       }
       if (cur) {
         const queued = cur.queued.slice();
-        queued.splice(Math.min(index, queued.length), 0, putBack(item, e));
+        const at = replaces ? queued.reduce((after, q, i) => (mine.above.has(q.id) ? i + 1 : after), 0) : Math.min(index, queued.length);
+        queued.splice(at, 0, putBack(item, e));
         set({ views: { ...get().views, [sessionId]: { ...cur, queued, ...(recoveryHeld ? { cloudRecoveryHold: true } : {}), ...(isCloudSession(sessionId) ? { queueHeld: true } : {}) } } });
       }
+      // The user's Stop came before the agent had it. It is meant for all of them, whatever the turn's end was for.
+      if ((e as { stopped?: boolean } | null)?.stopped) return holdWaiting(sessionId, "stopped");
       reportUnsent(e);
-      // The turn that the others waited for ended meanwhile.
-      if (cur && cur.turnEnds !== ends && !isLive(sessionId) && cur.state === "idle") turnEndedWell(cur) ? actions.flushQueue(sessionId) : holdWaiting(sessionId);
+      // Another message sent now still goes out: the others wait for its turn.
+      if (!cur || isLive(sessionId) || replacing.has(sessionId)) return;
+      const idle = cur.state === "idle";
+      // The turn that the others waited for ended meanwhile, or was stopped for this message, which this page may not know yet.
+      if (replaces || (idle && cur.turnEnds !== ends)) idle && turnEndedWell(cur) ? actions.flushQueue(sessionId) : holdWaiting(sessionId, "failed");
     }
   },
 
@@ -1961,8 +1973,6 @@ export const actions = {
   },
 
   async cancel(sessionId: string) {
-    // The user's Stop is meant for all of it, also for the message that is ending the turn right now.
-    steering.delete(sessionId);
     await guard(unlessRootGone(sessionId, get().views[sessionId]?.cloudQueue ? cloudQueue.stop(sessionId) : api.cancelPrompt(sessionId)));
   },
 
@@ -2279,13 +2289,22 @@ async function turnRuns(sessionId: string, e: unknown): Promise<boolean> {
   return get().views[sessionId]?.state === "running";
 }
 
-/** Chats on this Mac: where a message ends the turn to go out now, whose end is no Stop. */
-const steering = new Set<string>();
+/** Chats on this Mac without live steering: messages sent now that aren't in the chat yet. The core stops the turn for them. `above`: what was before it. */
+type Replacing = { id?: string; text: string; above: Set<string | undefined> };
+const replacing = new Map<string, Replacing[]>();
+function settled(sessionId: string, which: (m: Replacing) => boolean) {
+  const all = replacing.get(sessionId);
+  const at = all?.findIndex(which) ?? -1;
+  if (at < 0) return;
+  const rest = all!.filter((_, i) => i !== at);
+  rest.length ? replacing.set(sessionId, rest) : replacing.delete(sessionId);
+}
+const allHeld = (queued: Queued[], held: Queued["held"]) => (queued.some((q) => !q.held) ? queued.map((q) => (q.held ? q : { ...q, held })) : queued);
 const turnEndedWell = ({ transcript }: SessionView) => transcript.items.flatMap((it) => (it.kind === "turnEnd" ? [it.stopReason] : [])).pop() === "end_turn";
-/** The turn they waited for was stopped for a message that then didn't go out: only the user sends them now. */
-function holdWaiting(sessionId: string) {
+/** The turn they waited for was stopped, by the user or for a message that then didn't go out: only the user sends them now. Root's list has no such state. */
+function holdWaiting(sessionId: string, held: Queued["held"]) {
   const view = get().views[sessionId];
-  if (view) set({ views: { ...get().views, [sessionId]: { ...view, queued: view.queued.map((q) => (q.held ? q : { ...q, held: "failed" })) } } });
+  if (view && sessionId !== ROOT_ID) set({ views: { ...get().views, [sessionId]: { ...view, queued: allHeld(view.queued, held) } } });
 }
 
 /** Desktop: one that was refused goes back to where it came from. One without a clear answer stays in the chat, for "Try again". */

@@ -4,6 +4,7 @@ import readline from "node:readline";
 
 const steering = !process.env.FAKE_NO_STEER;
 let endTurn = null; // resolves the running "slow" prompt
+let onCancel = (end) => end("cancelled"); // what that prompt does when it is stopped
 const send = (msg) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...msg }) + "\n");
 const waiting = new Map();
 let nextId = 1000;
@@ -27,7 +28,7 @@ readline.createInterface({ input: process.stdin }).on("line", async (line) => {
       update({ sessionUpdate: "agent_message_chunk", messageId: "s", content: { type: "text", text: `steered:${params.prompt[0].text}` } });
       return send({ id, result: { outcome: endTurn ? "injected" : "promptRequired" } });
     case "session/cancel":
-      endTurn?.("cancelled");
+      if (endTurn) onCancel(endTurn);
       return;
     case "session/new":
       return send({ id, result: { sessionId: "fake-1", configOptions } });
@@ -45,9 +46,12 @@ readline.createInterface({ input: process.stdin }).on("line", async (line) => {
       }
       if (params.prompt[0].text.startsWith("slow")) {
         update({ sessionUpdate: "agent_message_chunk", messageId: `p${id}`, content: { type: "text", text: `working on ${params.prompt[0].text}` } });
+        const { text } = params.prompt[0];
+        // "slow to stop": takes a moment to stop. "slow and deaf": doesn't react to a stop at all.
+        onCancel = text.startsWith("slow to stop") ? (end) => setTimeout(() => end("cancelled"), 400) : text.startsWith("slow and deaf") ? () => {} : (end) => end("cancelled");
         const reason = await new Promise((r) => {
           endTurn = r;
-          setTimeout(() => r("end_turn"), 1500);
+          setTimeout(() => r("end_turn"), text.startsWith("slow and deaf") ? 60_000 : 1500);
         });
         endTurn = null;
         return send({ id, result: { stopReason: reason } });
