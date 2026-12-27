@@ -148,3 +148,13 @@ fn cloud_envelopes_preserve_remote_sequence_without_local_transcript_duplication
     assert_eq!(value["seq"], 42);
     assert_eq!(value["event"]["update"]["content"]["text"], "hello");
 }
+
+#[tokio::test]
+async fn saved_changes_are_only_read_for_a_cloud_workspace() {
+    let (_dir, core, ws) = fixture();
+    let local = Workspace { id: "local-workspace".into(), path: "/nonexistent/local".into(), ..ws };
+    core.store.add_workspace(&local).unwrap();
+    let error = core.cloud_saved_changes(&local.id).await.unwrap_err();
+    assert!(error.to_string().contains("not a cloud task"));
+    core.shutdown();
+}

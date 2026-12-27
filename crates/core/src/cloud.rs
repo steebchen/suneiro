@@ -12,12 +12,14 @@ mod publish;
 mod recovery;
 mod related;
 mod repositories;
+mod saved;
 mod send;
 pub use cache::Phase;
 pub use recovery::{
     CloudRecoveryBackup, CloudRecoveryConfirmation, CloudRecoveryPreview, CloudRecoveryRequest,
     CloudRecoveryState, CloudRecoveryStatus,
 };
+pub use saved::SavedChanges;
 pub use send::{Lookup, Unsent};
 #[cfg(test)]
 mod tests;

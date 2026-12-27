@@ -890,6 +890,10 @@ fn normalize(session: &str, event: &RemoteEvent, ts: i64) -> Value {
         "error" => {
             json!({"type":"sessionState","sessionId":session,"state":"error","error":"Cloud execution reported an error; reconnect to reconcile server state"})
         }
+        // Only that there is a new one: `Cloud::saved_changes` reads it.
+        "artifact" if super::saved::saved_diff_of(&p["artifact"]).is_some() => {
+            json!({"type":"changesStored","sessionId":session})
+        }
         _ => workspace_command(session, event)
             .unwrap_or_else(|| json!({"type":"cloudIgnored","sessionId":session})),
     };
@@ -1320,5 +1324,42 @@ mod tests {
             ),
             json!({"type":"changesSaved","sessionId":"s","cloudSeq":1})
         );
+    }
+    #[test]
+    fn a_save_of_the_whole_diff_is_told_and_the_runners_own_diff_is_not() {
+        let command = "aaaaaaaa-0000-4000-8000-000000000001";
+        let read = |artifact: Value| {
+            let event = RemoteEvent {
+                schema_version: 1,
+                id: "e1".into(),
+                task_id: "t".into(),
+                seq: 1,
+                turn_id: None,
+                ts: "2026-12-01T10:10:00.000Z".into(),
+                kind: "artifact".into(),
+                payload: json!({ "artifact": artifact }),
+            };
+            normalize("s", &event, 0)
+        };
+        // `src/dev/phantom-events.test.mjs` has the same list for the web.
+        assert_eq!(
+            read(json!({"kind":"diff","name":format!("{command}.changes.diff")})),
+            json!({"type":"changesStored","sessionId":"s","cloudSeq":1})
+        );
+        for other in [
+            json!({"kind":"diff","name":format!("{command}.diff")}),
+            json!({"kind":"log","name":format!("{command}.changes.diff")}),
+            json!({"kind":"diff","name":"notes.changes.diff"}),
+            json!({"kind":"diff","name":format!("{command}.changes.diff.txt")}),
+            json!({"kind":"diff","name":5}),
+            json!({"kind":"diff"}),
+            json!(null),
+        ] {
+            assert_eq!(
+                read(other.clone()),
+                json!({"type":"cloudIgnored","sessionId":"s","cloudSeq":1}),
+                "{other}"
+            );
+        }
     }
 }

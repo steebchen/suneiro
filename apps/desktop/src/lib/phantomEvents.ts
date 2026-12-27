@@ -109,6 +109,15 @@ const isModelNotice = (agent: string | undefined, update: any) =>
 /** Reason of a `status` event that only takes back `diff_unavailable`: a later save of the changes worked. Its status is the one the task has anyway. */
 const CHANGES_SAVED = "changes_saved";
 
+/**
+ * The turn's command in the name of a whole task's diff (`<commandId>.changes.diff`), or null: the runner's own `<commandId>.diff`
+ * has no new files and isn't one. `saved_diff_of` in `cloud/saved.rs`.
+ */
+export function savedDiffOf(artifact: any): string | null {
+  const command = artifact?.kind === "diff" && typeof artifact.name === "string" ? /^(.{36})\.changes\.diff$/.exec(artifact.name)?.[1] : undefined;
+  return command && UUID.test(command) ? command : null;
+}
+
 /** One Phantom event as the core event the transcript reducer understands. */
 export function normalizeEvent(session: string, event: RemoteEvent, ts: number, context: { root?: boolean; agent?: string; model?: string | null; workspaceId?: string; repoId?: string; retention?: Retention; timeLimit?: string; /** the largest diff the cloud saves */ maxDiffBytes?: number; availabilityReason?: unknown; executionExpiresAt?: unknown } = {}): CoreEvent {
   const p = event.payload ?? {};
@@ -261,6 +270,10 @@ export function normalizeEvent(session: string, event: RemoteEvent, ts: number, 
     case "workspace_queued":
     case "workspace_result":
       value = workspaceCommand(session, event) ?? { type: "cloudIgnored", sessionId: session };
+      break;
+    // Only that there is a new one: the Changes panel reads it.
+    case "artifact":
+      value = { type: savedDiffOf(p.artifact) ? "changesStored" : "cloudIgnored", sessionId: session };
       break;
     // Phantom adds types; one this app doesn't know only counts.
     default:

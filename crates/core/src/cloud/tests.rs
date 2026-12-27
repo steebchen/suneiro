@@ -7,6 +7,8 @@ mod endpoint_tests;
 mod publish_tests;
 #[path = "product_name_tests.rs"]
 mod product_name_tests;
+#[path = "saved_tests.rs"]
+mod saved_tests;
 #[path = "send_tests.rs"]
 mod send_tests;
 include!("recovery_tests.rs");

@@ -59,7 +59,7 @@ There are no credentials in `Settings`, localStorage, transcript rows or the com
 | Default Ploy AI | Task-scoped renewable gateway integration; requires the upgraded Ploy broker and funded operator project. |
 | User provider connections | One encrypted API-key connection per agent family; not Claude/ChatGPT subscriptions or imported local logins. |
 | Source | Authorized public GitHub repository at a pushed SHA. Private-source/publishing code remains gated on scoped broker configuration, explicit repository consent and hosted proof; source upload is unavailable. |
-| Desktop remote review | Cloud file list and diffs; unsupported local mutation, editor and terminal actions are disabled. |
+| Desktop remote review | Cloud file list and diffs; the last saved changes, with a patch to copy, while the agent works or when the current files can't be shown (*Saved diff* in `docs/WEB.md`); unsupported local mutation, editor and terminal actions are disabled. |
 | Desktop images, live steering and checkpoint restore | Not advertised by this initial cloud backend. |
 | Host-loss resource recovery | Explicit desktop preview/confirmation/status is implemented but unavailable until the server advertises proven private-attempt, deletion and same-session guarantees. This is not Git checkpoint restoration. |
 | Webhooks | Signed delivery requires the safe DNS-pinned Node transport. The Ploy worker does not advertise it without a supported safe egress transport; polling/SSE remain available. |

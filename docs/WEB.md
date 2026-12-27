@@ -80,12 +80,35 @@ browser shows the same.
 - **History that can't be read** (503 `chat_archive_unavailable`): the chat says so and asks again
   after 2, 5, 10 and then every 30 seconds while it is open (`HistoryNotice`). It never looks like
   an empty chat; neither does one that failed to load for another reason.
-- **Saved diff**: once the sandbox is gone (410 `workspace_unavailable` and the like), Changes shows
-  the newest `<commandId>.changes.diff` artifact, checked against its SHA-256, with its time and
-  whether a later turn is missing from it. The cloud also saves while a turn runs (steebchen/phantom#76):
-  when the artifact's `createdAt` is before its turn's `completedAt`, or there is none yet, Changes says that
-  it was saved during the turn and that later changes may be missing. No action and no line comment is offered
-  there. Needs `features.savedChanges`; the runner's own `<commandId>.diff` lacks new files and is never used.
+- **Saved diff** (web and Mac, one panel): the cloud saves the changes of the whole task about every five minutes of a
+  turn and once after it, by another way than the live view (`operation: "review"`, a command to the machine). Needs
+  `features.savedChanges`. Changes shows that last saved state in place of the live view
+  - at once and without any command while a turn is active, because the cloud refuses the live view then. A live view
+    from before the turn stays on screen;
+  - when the live view fails, **whatever the reason**: no code and no text is looked at. Only `workspace_busy` after a
+    turn's end is tried again first, as before;
+  - when the machine hasn't answered for 20 seconds. Its answer still counts and then takes the saved changes' place;
+  - after the task's end, for an archived chat and for a lost repository, which never ask for a live view.
+
+  It is the newest `<commandId>.changes.diff` artifact, checked against its SHA-256; the runner's own `<commandId>.diff`
+  lacks new files and is never used. A newer save replaces it under a new ID, so a 404 reads the task once more. The
+  Mac's core does the same in `cloud/saved.rs` (`cloud_saved_changes`): it only reads.
+  The live view comes back only with *Refresh*, at the end of a turn or with a late answer, never at a save.
+  - **New saves**: an `artifact` event with such a name becomes `changesStored`, which only counts
+    (`SessionView.changesStored`); while no live view is shown, each new number reads the saved changes again. A save with the same
+    changes as before has a new time but no event, so one more look 45 seconds after a turn's end finds it. If such a
+    read fails, what is shown stays, with its time.
+  - **What it says** is all in `lib/savedChanges.ts`. "While the agent is working" only if the save is of the turn that
+    runs now: early in a second turn the newest save is still the first one's (`savedWhen`). While the task lives it
+    always says that the files can be newer. It never promises that everything is saved, names no cause (only the chat's
+    own sentence about changes that could not be saved, if it is there), and shows nothing of the server's words.
+  - **No action**: a saved diff has no revision and no content hash, so there is no commit, discard, checkpoint, pull
+    request or line comment on it; a pull request that is open keeps its link. An action that fails on a live view says
+    that it wasn't confirmed, is not sent again, and blocks the view until *Refresh*. A pull request's steps have their
+    own texts.
+  - **The patch**: *Copy patch*, and on the web *Download patch*, give exactly the saved text, for `git apply` on the
+    task's start commit. Files that aren't UTF-8 lose characters on the way (U+FFFD), and Git then refuses the whole
+    patch: the panel says so.
 - **Changes that could not be saved**: `diff_unavailable` says so in the chat, with the event's `since` in
   the person's own time (`changesMissing` in `lib/taskFailure.ts`), with its date once that isn't today, or without a time
   when the cloud names none. From the event's `reason` (`too_large`, `too_many_files`, `symbolic_link`; steebchen/phantom#77)
@@ -876,6 +899,9 @@ Each deploy is a fast-forward of the Ploy repository's `main` from the new
   second pull request for another one; `web-pull-request-unfinished.test.mjs`: a step that never ends, with a reload in between and a
   late end; `web-pull-request-offer.test.mjs`: when nothing is shown or asked for, time, texts, keyboard;
   `desktop-pull-request.test.mjs`: the Mac's side, with `cloud/publish_tests.rs` for its core.
+- `src/dev/{web,desktop}-saved-fallback.test.mjs`: the saved changes in place of the live view: every way it can fail, while the agent works
+  and over several turns, a late answer, a replaced and a damaged save, no action, and the patch against a real Git repository; the same
+  tests for both builds, with `cloud/saved_tests.rs` for the Mac's core.
 - `src/dev/{web,desktop}-connect-repository.test.mjs`: connecting, late and after a reload, stopped, refused, another account, private.
 - `src/dev/web-open.test.mjs`: hosted account pages and the email link's tab,
   support details, one specific message per failed task, the way back from GitHub

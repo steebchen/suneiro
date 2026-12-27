@@ -98,6 +98,12 @@ impl Core {
         self.cloud.workspace_state(workspace_id).await
     }
 
+    /// The changes the cloud saved last. Reading them needs no machine, so it works while the task runs and after it.
+    pub async fn cloud_saved_changes(&self, workspace_id: &str) -> Result<Option<crate::cloud::SavedChanges>> {
+        ensure!(self.store.workspace(workspace_id)?.is_cloud(), "workspace is not a cloud task");
+        self.cloud.saved_changes(workspace_id).await
+    }
+
     /// Submit a capability-scoped operation with the revision/content tokens the
     /// user actually reviewed. Never refresh those tokens behind a confirmation.
     pub async fn cloud_workspace_operation(&self, workspace_id: &str, request: Value) -> Result<Value> {

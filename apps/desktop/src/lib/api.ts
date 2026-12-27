@@ -160,10 +160,11 @@ export type AgentStatus = {
 };
 
 /**
- * Web: the whole task's diff that Suneiro Cloud saved during or after a turn. `afterLastTurn`: it is the last turn's, so no later turn is
- * missing from it. `duringTurn`: its turn was not over yet.
+ * Cloud: the whole task's diff that Suneiro Cloud saved during or after a turn, against `base`, the task's start commit (null if that is no
+ * full hash). `savedAt`: when the files were read. `afterLastTurn`: it is the last turn's, so no later turn is missing from it.
+ * `duringTurn`: its turn was not over yet.
  */
-export type SavedChanges = { diff: string; savedAt: number; afterLastTurn: boolean; duringTurn: boolean };
+export type SavedChanges = { diff: string; savedAt: number; afterLastTurn: boolean; duringTurn: boolean; base: string | null };
 
 export type ChangedFile = { path: string; status: string; additions: number | null; deletions: number | null };
 
@@ -309,6 +310,8 @@ export type CoreEvent = (| { type: "cloudRecoveryState"; sessionId: string; stat
   /** Cloud chats: the changes made after `since` could not be saved (null: the cloud names no time), and why; a later save worked, so none are missing. `failure`: web, with the task ID for support. */
   | ({ type: "changesMissing"; sessionId: string; failure?: TaskFailure } & Unsaved)
   | { type: "changesSaved"; sessionId: string }
+  /** Cloud: a new diff of the whole task is stored (`api.cloudSavedChanges`). One with the same changes as before comes without this. */
+  | { type: "changesStored"; sessionId: string }
   | { type: "verificationChanged"; workspaceId: string; run: CheckRun }
   | { type: "workspaceStatus"; workspaceId: string; status: string }
   /** Web: the chat no longer exists in Suneiro Cloud. `elsewhere`: this tab didn't ask for it. */

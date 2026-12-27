@@ -125,6 +125,14 @@ const UNSAVED: Record<string, (maxBytes?: number) => string> = {
   symbolic_link: () => "one of the new or changed files is a symbolic link. Remove the link, or add it to .gitignore if it isn't committed.",
 };
 
+/** A moment in the person's own time, with its date once that isn't today. */
+export function timeOf(at: Date, now = Date.now()): string {
+  const today = new Date(now);
+  const date: Intl.DateTimeFormatOptions =
+    at.toDateString() === today.toDateString() ? {} : { month: "short", day: "numeric", ...(at.getFullYear() === today.getFullYear() ? {} : { year: "numeric" }) };
+  return at.toLocaleString(undefined, { ...date, hour: "numeric", minute: "2-digit" });
+}
+
 /**
  * The cloud could not save the changes (`diff_unavailable`). `since`: the time after which they are missing, shown in the
  * person's own time, with its date once that isn't today. An older cloud, and the runner about its own diff, name none.
@@ -133,14 +141,11 @@ const UNSAVED: Record<string, (maxBytes?: number) => string> = {
  */
 export function changesMissing({ since, reason, saved, maxBytes }: Unsaved, now = Date.now()): string {
   const at = new Date(since ?? NaN);
-  const today = new Date(now);
-  const date: Intl.DateTimeFormatOptions =
-    at.toDateString() === today.toDateString() ? {} : { month: "short", day: "numeric", ...(at.getFullYear() === today.getFullYear() ? {} : { year: "numeric" }) };
   const lost = saved === false
     ? NOTHING_SAVED
     : Number.isNaN(at.getTime())
     ? "Suneiro Cloud could not collect the changes of this turn"
-    : `Suneiro Cloud could not save the changes made after ${at.toLocaleString(undefined, { ...date, hour: "numeric", minute: "2-digit" })}`;
+    : `Suneiro Cloud could not save the changes made after ${timeOf(at, now)}`;
   return reason && Object.hasOwn(UNSAVED, reason) ? `${lost}: ${UNSAVED[reason](maxBytes)}` : `${lost}.`;
 }
 

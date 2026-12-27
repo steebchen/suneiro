@@ -415,7 +415,11 @@ test("the Changes panel says whether the diff is from the middle of a turn, and 
       await until("the saved diff", () => /saved diff/.test(panel()));
       return panel;
     };
-    const time = (id) => new Date(p.tasks.get(id).artifacts.at(-1).createdAt).toLocaleString();
+    /** 10:00 UTC is 3:30 PM there. The task's own times are of its start. */
+    const time = (id) => {
+      const at = new Date(p.tasks.get(id).artifacts.at(-1).createdAt);
+      return `${at.getHours() - 12}:${String(at.getMinutes()).padStart(2, "0")} PM`;
+    };
     const refresh = async () => {
       await click($('[aria-label="Refresh cloud review"]'));
       await until("read again", () => !$('[aria-label="Refresh cloud review"]').disabled);
@@ -426,9 +430,9 @@ test("the Changes panel says whether the diff is from the middle of a turn, and 
     p.saveChanges(p.tasks.get(long));
     p.endSandbox(long);
     let panel = await show(long, "Long work");
-    const during = `Saved during the last turn, ${time(long)}. Later changes may be missing.`;
+    const during = `Saved at ${time(long)}, before the agent had finished. Later changes may be missing.`;
     assert.ok(panel().includes(during), panel());
-    assert.doesNotMatch(panel(), /Saved after/);
+    assert.doesNotMatch(panel(), /after the agent|while the agent/);
     // A turn that still runs has no end yet.
     const turn = p.tasks.get(long).turns.at(-1);
     const { completedAt } = turn;
@@ -439,7 +443,7 @@ test("the Changes panel says whether the diff is from the middle of a turn, and 
     for (const end of [p.tasks.get(long).artifacts.at(-1).createdAt, "2026-12-01T10:00:00.000Z"]) {
       turn.completedAt = end;
       await refresh();
-      await until(end, () => panel().includes(`Saved after the last turn, ${time(long)}.The task's`));
+      await until(end, () => panel().includes(`Saved at ${time(long)}, after the agent had finished.The task's`));
     }
     turn.completedAt = completedAt;
 
@@ -449,8 +453,8 @@ test("the Changes panel says whether the diff is from the middle of a turn, and 
     p.tasks.get(two).artifacts.pop();
     p.endSandbox(two);
     panel = await show(two, "Two turns");
-    assert.ok(panel().includes(`Saved after an earlier turn, ${time(two)}. Later changes are not in it.`), panel());
+    assert.ok(panel().includes(`Saved at ${time(two)}, after an earlier message. Later changes are not in it.`), panel());
     p.tasks.get(two).turns[0].completedAt = "2026-12-01T23:00:00.000Z";
     await refresh();
-    await until("during", () => panel().includes(`Saved during an earlier turn, ${time(two)}. Later changes may be missing.`));
+    await until("during", () => panel().includes(`Saved at ${time(two)}, before the agent had finished. Later changes may be missing.`));
   }));

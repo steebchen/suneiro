@@ -161,6 +161,8 @@ export const OFF = {
   question: "Answer the agent's question first.",
   time: "Less than 2 minutes are left. That is too short to open a pull request.",
   none: "There are no changes yet.",
+  /** Only saved changes are shown, or none: they have nothing that a commit could be bound to. */
+  hidden: "The current files can't be shown right now.",
   large: "The changes are too large to show here. Ask the agent to remove files that don't belong in them.",
   workflows: "Suneiro can't send changes to .github/workflows. Ask the agent to undo them.",
 };

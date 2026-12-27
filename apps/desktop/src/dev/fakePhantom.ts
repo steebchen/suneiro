@@ -135,7 +135,7 @@ export function chatTitle(prompt: string, attachments: { name: string }[] = []):
 }
 
 /** What the next command of a kind does. `fails`: with an error, before or after it did its work; `code` names the cause, `cleanup` is a finished one whose clean-up isn't confirmed. */
-export type FakeStep = { fails?: "before" | "after"; code?: string; message?: string; cleanup?: boolean; /** never says that it finished, until `finishStep` */ silent?: boolean; /** lost with its runner: no result, and no event */ interrupted?: boolean };
+export type FakeStep = { fails?: "before" | "after"; code?: string; message?: string; cleanup?: boolean; /** never says that it finished, until `finishStep` */ silent?: boolean; /** lost with its runner: no result, and no event */ interrupted?: boolean; /** comes back in place of its result */ result?: unknown };
 export type FakePull = { repo: string; head: string; base: string; title: string; body: string; number: number; url: string };
 
 export function fakePhantom(options: { /** Offers pull requests (A1, A4 to A6 of the task that added them). */ publish?: boolean; legacy?: boolean; /** Reads without the repository, but doesn't delete without it: a build between `legacy` and the fixed steebchen/phantom#38. */ deleteNeedsRepository?: boolean; /** Keeps the task ids of several clouds in one test file apart. */ ids?: number; /** Events per page. */ eventPage?: number; /** The server's clock; a counter by default. */ clock?: () => number; endpoint?: string; agents?: any[]; features?: Record<string, boolean>; nativeOwner?: boolean; scopes?: string[]; plan?: Record<string, unknown>; listFiles?: string[]; launch?: (body: any) => "bad-commit" | "revision-missing" | "uncertain-then-runs" | "runs-then-stops" | "allocation-expired" | "turn-fails" | "turn-fails-silently" | "turn-leaks" | "connection-revoked" | "unnamed" | "keeps-running" | "machine-lost" | "waits" | undefined; /** A reply is accepted and queued, and nothing else happens by itself (`emit`). */ repliesWait?: boolean; /** A reply runs until the test ends its turn (`finish`). */ repliesRun?: boolean; /** What the cloud fills in as the payer of a task's model when the app sends none; `undefined` leaves it out. */ credentialSource?: unknown; refs?: boolean; privateAvailable?: boolean; retentionDays?: number | null; /** More of capabilities `limits`. */ limits?: Record<string, unknown>; billing?: boolean; /** What the one branch of a task that may be pushed starts with: `phantom` as on Phantom's `main`, `suneiro` as from steebchen/phantom#138; `suneiro` with `publish`. */ publishes?: "phantom" | "suneiro"; deleteChat?: { status: number; code: string }; session?: { subject: string; email?: string } } = {}) {
@@ -160,8 +160,8 @@ export function fakePhantom(options: { /** Offers pull requests (A1, A4 to A6 of
   const controls = { refuse: false, reject: false };
   /** The next answers to a question: `hold` lets them wait on the way, `refuse` refuses one, `lose` accepts one and loses the reply. `runner: false`: the runner doesn't take them yet. */
   const answers: { hold?: Promise<void>; refuse?: { status: number; code: string }; lose?: boolean; runner: boolean } = { runner: true };
-  /** `gone`: the saved diffs are listed, but not stored any more. */
-  const saved = { gone: false };
+  /** `gone`: the saved diffs are listed, but not stored any more. `late`: what is saved after a turn's end comes only with `saveChanges`. */
+  const saved = { gone: false, late: false };
   /** The installed codex-acp has no `collaboration_mode`: a Codex task with Plan doesn't start, and a later switch is rejected. */
   const planned = (agent: { family?: string }, change: { plan?: boolean }) => agent?.family === "codex" && change?.plan === true;
   const DAY = 86_400_000;
@@ -228,10 +228,17 @@ export function fakePhantom(options: { /** Offers pull requests (A1, A4 to A6 of
     turn.outcome = outcome;
     turn.completedAt = now();
   };
-  /** service.ts `saveChanges`: the whole task's diff, stored when a turn ends while the sandbox runs. */
+  /**
+   * service.ts `saveChanges`: the whole task's diff, stored while the sandbox runs: during a turn, and when it ends. A turn has at most
+   * one: a newer one replaces it under a new id. The same changes again only move its time, and none at all take it away; no event says so.
+   */
   const saveChanges = (task: Task, diff = FAKE_DIFF) => {
-    if (legacy || features().savedChanges !== true || task.sandboxDeleted || !diff) return;
+    if (legacy || features().savedChanges !== true || task.sandboxDeleted) return;
     const commandId = task.turns.at(-1).commandId;
+    const before = task.artifacts.find((a: any) => a.name === `${commandId}.changes.diff`);
+    if (before && artifacts.get(before.id) === diff) return void (before.createdAt = now());
+    task.artifacts = task.artifacts.filter((a: any) => a !== before);
+    if (!diff) return;
     const artifact = { id: uuid(), name: `${commandId}.changes.diff`, kind: "diff", contentType: "text/x-diff", size: Buffer.byteLength(diff), sha256: createHash("sha256").update(diff).digest("hex"), createdAt: now() };
     artifacts.set(artifact.id, diff);
     task.artifacts.push(artifact);
@@ -253,7 +260,7 @@ export function fakePhantom(options: { /** Offers pull requests (A1, A4 to A6 of
     push(task, "turn_completed", { stopReason: "end_turn" }, id);
     push(task, "status", { status: "idle" });
     task.status = "idle";
-    saveChanges(task);
+    if (!saved.late) saveChanges(task);
     advance(task);
   };
 
@@ -903,8 +910,8 @@ export function fakePhantom(options: { /** Offers pull requests (A1, A4 to A6 of
     const task = tasks.get(command.taskId)!;
     const operation = command.payload.operation;
     const named = (code: string, more = {}) => ({ error: { code: publishing.codes ? code : "workspace_failed", message: step.message ?? "Workspace operation failed; internal detail", ...(publishing.codes ? more : {}) } });
-    const failure = step.fails && named(step.code ?? "workspace_failed");
-    const done = step.fails === "before" ? failure! : perform(task, command.payload, named);
+    const failure = step.result !== undefined ? { result: step.result } : step.fails && named(step.code ?? "workspace_failed");
+    const done = step.fails === "before" || step.result !== undefined ? failure! : perform(task, command.payload, named);
     const result: Record<string, any> = "error" in done ? done : (failure ?? { ...done, ...(step.cleanup ? { error: { code: "publish_revocation_pending", message: "internal clean-up detail" } } : {}) });
     Object.assign(command, { status: "completed", result });
     delete command.step;

@@ -344,7 +344,8 @@ test("changes that are no longer stored are said calmly", () =>
     p.saved.gone = false;
     p.tasks.get(id).artifacts[0].sha256 = "0".repeat(64);
     await click($('[aria-label="Refresh cloud review"]'));
-    await until("an error", () => /failed verification/.test(panel()));
+    await until("an error", () => panel().includes("The changes can't be shown right now. Try again in a moment."));
+    assert.doesNotMatch(panel(), /verification/);
     assert.doesNotMatch(panel(), /no longer stored/);
   }));
 

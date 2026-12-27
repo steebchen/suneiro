@@ -101,8 +101,9 @@ test("a refusal says Suneiro Cloud, wherever it is shown", () =>
     const workspaceId = s().selectedWorkspace;
     await assert.rejects(t.invoke("cloud_workspace_state", { workspaceId }), (e) => e.message === "Not possible here (Suneiro Cloud forbidden, HTTP 403)" && e.code === "forbidden" && e.status === 403);
     await click($('[aria-label="Show changes and terminal"]'));
-    await until("told in the panel", () => /Not possible here/.test(said()));
-    assert.match(said(), /Not possible here \(Suneiro Cloud forbidden, HTTP 403\)/);
+    await until("told in the panel", () => /saved diff/.test(said()));
+    assert.match(said(), /The current files can't be shown right now, so you can't discard or commit changes here\./);
+    assert.doesNotMatch(said(), /Not possible here|HTTP/, "the panel has its own words");
     unnamed("the changes");
     for (const code of ["cloud_invite_required", "plan_required", "plan_limit_reached", "concurrency_limit", "project_budget_exhausted", "native_sign_in_required", "conflict"]) {
       refuse = { path: /\/title$|\/tasks\/[^/]+$/, method: "PATCH", status: 403, code };
@@ -214,3 +215,11 @@ test("the whole app, page by page", () =>
     assert.match(said(), /Settings/);
     unnamed("the settings");
   }));
+
+test("no sentence about saved changes, and no name of a downloaded patch, says who is behind it", async () => {
+  const { SAVED, patchName } = await app.load("/src/lib/savedChanges.ts");
+  const texts = [...Object.values(SAVED).map((x) => (typeof x === "function" ? x("3:35 PM") : x)), patchName("0a1b2c3d-0000-4000-8000-000000000001")];
+  assert.ok(texts.length >= 13);
+  for (const x of texts) assert.doesNotMatch(x, /phantom|ploy|\bboat\b|runner|sandbox|artifact/i, x);
+  assert.equal(texts.at(-1), "suneiro-changes-0a1b2c3d.patch");
+});

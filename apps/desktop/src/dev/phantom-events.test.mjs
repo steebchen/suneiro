@@ -375,3 +375,15 @@ test("a read of the task that is newer than its events keeps what they said of t
   add("user_message", { text: "And?" }, "t2");
   assert.deepEqual(add("status", { status: "queued" }, "t2")[0].state, "connecting");
 });
+
+test("a save of the whole diff is told, and the runner's own diff only counts", () => {
+  const command = "aaaaaaaa-0000-4000-8000-000000000001";
+  const read = (artifact) => normalizeEvent("s", { schemaVersion: 1, id: "e1", taskId: "t", seq: 1, turnId: null, ts: "2026-12-01T10:10:00.000Z", type: "artifact", payload: { artifact } }, 0);
+  // `cache.rs` has the same list for the Mac.
+  assert.deepEqual(read({ kind: "diff", name: `${command}.changes.diff` }), { type: "changesStored", sessionId: "s", cloudSeq: 1 });
+  for (const other of [{ kind: "diff", name: `${command}.diff` }, { kind: "log", name: `${command}.changes.diff` }, { kind: "diff", name: "notes.changes.diff" }, { kind: "diff", name: `${command}.changes.diff.txt` }, { kind: "diff", name: 5 }, { kind: "diff" }, null])
+    assert.deepEqual(read(other), { type: "cloudIgnored", sessionId: "s", cloudSeq: 1 }, JSON.stringify(other));
+  // It is no row of the chat.
+  const chat = applyEvents(emptyTranscript(), [{ type: "userMessage", sessionId: "s", text: "Go", ts: 1, images: [], cloudSeq: 1 }]);
+  assert.deepEqual(applyEvents(chat, [{ type: "changesStored", sessionId: "s", cloudSeq: 2 }]).items, chat.items);
+});

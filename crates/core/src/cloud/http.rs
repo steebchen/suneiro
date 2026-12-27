@@ -329,6 +329,7 @@ pub async fn response(
                         | "repository_connect_rate_limited"
                         | "execution_allocation_ending"
                         | "execution_allocation_expired"
+                        | "artifact_expired"
                 ) || ADMISSION_REJECTIONS.contains(code)
             })
             .unwrap_or("http_error");
