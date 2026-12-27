@@ -18,6 +18,9 @@ const choose = ({ id, connect }: RootModelChoice) => {
 /** Who pays, after the name of the model. */
 const Payer = ({ model, className }: { model: RootModelChoice; className?: string }) => <span className={className}> · {payerText(model)}</span>;
 
+/** Takes the room that is left in the row, and the text wraps in it: on a phone Send stays beside it. */
+const PLACE = "min-w-0 grow-999 basis-40";
+
 export function RootModelPicker() {
   const state = useStore((s) => s.rootModels);
   const { open, close, triggerProps, menuProps } = useMenu("above");
@@ -32,7 +35,7 @@ export function RootModelPicker() {
   // Nothing else to choose: a name, not a menu.
   if (models.length < (offered ? 2 : 1))
     return !known ? null : (
-      <span title="Root's model" className="flex min-w-0 flex-wrap px-1.5 py-1 text-xs whitespace-pre text-muted">
+      <span title="Root's model" className={`${PLACE} flex flex-wrap px-1.5 py-1 text-xs whitespace-pre text-muted`}>
         <span data-root-model className="truncate">
           {name}
         </span>
@@ -40,14 +43,14 @@ export function RootModelPicker() {
       </span>
     );
   return (
-    <div className="min-w-0">
+    <div className={PLACE}>
       <button
         type="button"
         {...triggerProps}
         aria-label={`Model: ${name}${paid ? ` · ${payerText(paid)}` : ""}`}
         aria-busy={!!choosing}
         title="Choose Root's model"
-        className="flex max-w-full min-w-0 items-center gap-1 rounded px-1.5 py-2 text-xs font-medium text-muted hover:bg-hover hover:text-fg md:py-1"
+        className="flex w-fit max-w-full min-w-0 items-center gap-1 rounded px-1.5 py-2 text-xs font-medium text-muted hover:bg-hover hover:text-fg md:py-1"
       >
         <span className="flex min-w-0 flex-wrap whitespace-pre">
           <span data-root-model className="truncate">
@@ -62,7 +65,7 @@ export function RootModelPicker() {
           <div
             {...menuProps}
             aria-label="Choose Root's model"
-            className="fixed z-50 max-h-[min(60vh,420px)] w-80 max-w-[calc(100vw-16px)] overflow-y-auto rounded-md border border-border bg-elevated p-1 text-fg shadow-xl"
+            className="fixed z-50 max-h-[min(60vh,420px)] w-84 max-w-[calc(100vw-16px)] overflow-y-auto rounded-md border border-border bg-elevated p-1 text-fg shadow-xl"
           >
             {models.map((m) => (
               <button
