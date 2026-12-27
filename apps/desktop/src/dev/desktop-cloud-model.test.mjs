@@ -21,21 +21,23 @@ const [{ setTransport }, { setPlatform, IS_WEB }] = await Promise.all(["/src/lib
 
 const LUNA = "gpt-6-luna";
 const ASTRA = "gpt-6-astra";
-/** The core, with one cloud task that hasn't started. */
-const core = { calls: [], models: [LUNA, ASTRA], emit: null, answer: null, session: null };
+/** The core, with one cloud task that hasn't started, or has (`started`). `send`: what comes of a message that passed the core's own check. */
+const core = { calls: [], models: [LUNA, ASTRA], emit: null, answer: null, session: null, started: false, send: null };
 const workspace = { id: "ws", repoId: "repo", name: "Cloud", branch: "main", baseBranch: "main", path: "phantom://ws", status: "ready", createdAt: 1, title: "", archivedAt: null, unread: false };
 const config = () => ({ type: "sessionConfig", sessionId: "chat", configOptions: [{ id: "model", name: "Model", category: "model", type: "select", currentValue: core.session.model, options: core.models.map((value) => ({ value, name: value })) }] });
 const COMMANDS = {
   session_accounts: () => ({}),
   get_settings: () => ({ theme: "system", loadout: [], enabledAgents: ["codex"], opencodeModels: [] }),
   chrome_info: () => ({ available: false, extensionUrl: null, status: null }),
+  supervision_inbox: () => [],
+  usage: () => [],
   list_repos: () => [{ id: "repo", name: "octo/hello", path: "/tmp/hello", defaultBranch: "main" }],
   list_workspaces: () => [workspace],
   list_sessions: () => [core.session],
   session_events: () => [],
   cloud_account: () => ({ configured: true, endpoint: "https://cloud.test", connected: true, subject: "user_1", notice: null }),
   cloud_capabilities: () => ({ schemaVersion: 1, agents: [{ family: "codex", available: true, images: true, models: [...core.models], modelDetails: [{ id: LUNA, name: "GPT-6 Luna" }, { id: ASTRA, name: "GPT-6 Astra" }] }], features: { events: true } }),
-  connect_session: () => core.emit([config(), { type: "cloudConnection", sessionId: "chat", connected: true, error: null }, { type: "sessionCapabilities", sessionId: "chat", capabilities: { steering: false, images: true, resume: false, load: false } }, { type: "sessionState", sessionId: "chat", state: "idle", error: null }]),
+  connect_session: () => core.emit([config(), { type: "cloudConnection", sessionId: "chat", connected: true, error: null, ...(core.started ? { taskId: "task" } : {}) }, { type: "sessionCapabilities", sessionId: "chat", capabilities: { steering: false, images: true, resume: false, load: false } }, { type: "sessionState", sessionId: "chat", state: "idle", error: null }]),
   configure_cloud_session: async ({ agentId, model, effort }) => {
     await core.answer;
     // The words of `configure_draft` in crates/core/src/cloud/draft.rs.
@@ -47,6 +49,7 @@ const COMMANDS = {
   // ... and of `new_prompt` in cloud/send.rs.
   send_prompt: async () => {
     if (!core.models.includes(core.session.model)) throw "Selected model is not advertised for this cloud agent";
+    await core.send?.();
   },
 };
 setTransport({
@@ -94,8 +97,8 @@ const pick = async (name) => {
   await act(async () => picker().click());
   await act(async () => [...doc.querySelectorAll("[role=menuitemradio]")].find((c) => text(c) === name).click());
 };
-const run = async (body) => {
-  Object.assign(core, { calls: [], models: [LUNA, ASTRA], answer: null, session: { id: "chat", workspaceId: "ws", agentId: "codex", acpSessionId: null, title: "", createdAt: 1, model: LUNA, effort: null, parentSessionId: null } });
+const run = async (body, started = false) => {
+  Object.assign(core, { calls: [], models: [LUNA, ASTRA], answer: null, started, send: null, session: { id: "chat", workspaceId: "ws", agentId: "codex", acpSessionId: null, title: "", createdAt: 1, model: LUNA, effort: null, parentSessionId: null } });
   useStore.setState(initial, true);
   const container = doc.createElement("div");
   doc.body.appendChild(container);
@@ -104,7 +107,7 @@ const run = async (body) => {
     await act(async () => ui.render(createElement(App)));
     await until("the app", () => useStore.getState().ready);
     await act(async () => actions.selectWorkspace("ws"));
-    await until("the choice", () => picker());
+    await until("the choice", () => (started ? useStore.getState().views.chat?.cloudConnection?.taskId && $("main [data-cloud-model]") : picker()));
     await body();
   } finally {
     await act(async () => ui.unmount());
@@ -148,3 +151,73 @@ test("a model that is gone, as only the core knows: the message is back in the t
     await until("sent", () => calls("send_prompt").length === 2);
     assert.equal(core.session.model, ASTRA);
   }));
+
+// ---- The server refuses the model: it left the list after the core had read it, or is on it still ----
+
+/** What the core passes on then: a_model_that_is_not_offered_any_more_is_named_by_its_code_and_nothing_else_is_tried in cloud/send_tests.rs. */
+const refuses = (then = () => {}) => (core.send = async () => {
+  then();
+  throw { outcome: "refused", message: "Suneiro Cloud refused this (unsupported_model, HTTP 400); it was not retried." };
+});
+const notice = () => text($("main [data-model-notice]"));
+const toasted = () => useStore.getState().toast?.text ?? null;
+const events = (...all) => act(async () => core.emit(all.map((e) => ({ sessionId: "chat", ...e }))));
+const state = (name) => ({ type: "sessionState", state: name, error: null });
+/** Nowhere on the screen are words or codes of the server or the core. */
+const plain = () => assert.doesNotMatch(text(doc.body), /HTTP|unsupported|_error|refused|retried|advertised|\b400\b/);
+const SAID = { false: "GPT-6 Luna is no longer offered in Suneiro Cloud. Choose another model.", true: "GPT-6 Luna is no longer offered in Suneiro Cloud. Start a new task to go on." };
+
+for (const started of [false, true])
+  for (const listed of [false, true])
+    test(`the server refuses the model of a ${started ? "started" : "new"} task, and ${listed ? "still lists it" : "the list says so, too"}: the web's sentence, and the text is back`, () =>
+      run(async () => {
+        const image = "/data/attachments/a.png";
+        await act(async () => actions.setAttachments("chat", [image]));
+        await type("Fix it");
+        refuses(() => listed || (core.models = [ASTRA]));
+        await enter();
+        await until("the sentence", () => (listed ? toasted() : notice()));
+        assert.equal(listed ? toasted() : notice(), SAID[started]);
+        assert.equal(listed ? notice() : toasted(), null, "said once");
+        plain();
+        assert.equal(composer().value, "Fix it");
+        assert.deepEqual(useStore.getState().attachments.chat, [image]);
+        await settle(20);
+        assert.equal(calls("send_prompt").length, 1, "no retry");
+        assert.deepEqual([calls("configure_cloud_session"), calls("set_config"), core.session.model], [[], [], LUNA], "no other model");
+        assert.equal(!!picker(), !started);
+      }, started));
+
+test("a message that waited for the turn's end, and the server refuses the model: it waits on, with the same sentence", () =>
+  run(async () => {
+    await events(state("running"));
+    await type("And the docs");
+    await enter();
+    assert.equal(calls("send_prompt").length, 0);
+    refuses();
+    await events({ type: "turnEnd", stopReason: "end_turn", ts: 1 }, state("idle"));
+    await until("the sentence", toasted);
+    assert.equal(toasted(), SAID.true);
+    plain();
+    assert.equal(text($("[data-queued-text]")), "And the docs");
+    await settle(20);
+    assert.equal(calls("send_prompt").length, 1, "no retry");
+  }, true));
+
+test("a started task whose model is gone: Stop, a new name and the changes go on working", () =>
+  run(async () => {
+    await type("And the docs");
+    refuses(() => (core.models = [ASTRA]));
+    await enter();
+    await until("the notice", notice);
+    await events(state("running"));
+    await act(async () => $('button[aria-label="Stop"]').click());
+    assert.deepEqual(calls("cancel_prompt"), [{ sessionId: "chat" }]);
+    await act(async () => actions.renameWorkspace("ws", "Docs"));
+    assert.deepEqual(calls("rename_workspace"), [{ workspaceId: "ws", title: "Docs" }]);
+    await act(async () => useStore.setState({ cloudFeatures: { ...useStore.getState().cloudFeatures, savedChanges: true } }));
+    await act(async () => $('button[aria-label="Show changes and terminal"]').click());
+    await until("the changes", () => calls("cloud_saved_changes").length);
+    assert.equal(notice(), SAID.true);
+    assert.equal(composer().value, "And the docs");
+  }, true));

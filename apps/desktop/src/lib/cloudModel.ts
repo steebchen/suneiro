@@ -19,8 +19,8 @@ export const modelUnchangedText = (name: string | null) => `The model wasn't cha
 /** The app's own check before a message goes out (phantomTransport.ts). */
 export const MODEL_NOT_OFFERED = "model_not_offered";
 
-/** A message or a choice was refused because its model isn't offered: by the web transport, the cloud, or the desktop core (`draft.rs`, `send.rs`). */
+/** A message or a choice was refused because its model isn't offered: by the web transport, the cloud, or the desktop core, which checks it first (`draft.rs`, `send.rs`) and passes the cloud's code on (`http.rs`). */
 export function isModelRefusal(error: unknown): boolean {
   const code = (error as { code?: unknown } | null | undefined)?.code;
-  return code === MODEL_NOT_OFFERED || code === "unsupported_model" || /Selected model is not advertised for this cloud agent/.test(String((error as { message?: unknown } | null)?.message ?? error));
+  return code === MODEL_NOT_OFFERED || code === "unsupported_model" || /Selected model is not advertised for this cloud agent|\(unsupported_model, HTTP /.test(String((error as { message?: unknown } | null)?.message ?? error));
 }
