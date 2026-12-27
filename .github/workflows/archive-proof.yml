@@ -1,0 +1,82 @@
+# TEMPORARY, never merge. Proof on a clean Mac runner that archiving a workspace in the
+# packaged app 0.13.0 keeps its folder (scripts/archive-proof/run.py). Made-up data,
+# no secrets, no tag, no release.
+#
+#   before-tag  the app is built here, unsigned, from HEAD_SHA
+#   published   the installed v0.12.1 updates itself to the published v0.13.0
+#
+# Starts on a push to this branch (before-tag) or by hand; never on a tag:
+#   gh workflow run archive-proof.yml --ref test/archive-0.13.0 -f way=published
+name: Archive proof 0.13.0 (temporary)
+
+on:
+  push:
+    branches: [test/archive-0.13.0]
+  workflow_dispatch:
+    inputs:
+      way:
+        type: choice
+        options: [before-tag, published]
+        default: before-tag
+
+permissions:
+  contents: read
+
+concurrency:
+  group: archive-proof-${{ inputs.way || 'before-tag' }}
+  cancel-in-progress: false
+
+jobs:
+  archive:
+    runs-on: macos-latest
+    timeout-minutes: 50
+    env:
+      HEAD_SHA: a0cb5cb269012ff9f797acd2a65d7c5a4af34763
+      WAY: ${{ inputs.way || 'before-tag' }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: test
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        if: env.WAY == 'before-tag'
+        with:
+          ref: a0cb5cb269012ff9f797acd2a65d7c5a4af34763
+          path: app
+          persist-credentials: false
+      - uses: pnpm/action-setup@v4
+        if: env.WAY == 'before-tag'
+        with:
+          package_json_file: app/package.json
+      - uses: actions/setup-node@v4
+        if: env.WAY == 'before-tag'
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: app/pnpm-lock.yaml
+      - uses: dtolnay/rust-toolchain@stable
+        if: env.WAY == 'before-tag'
+      - uses: Swatinem/rust-cache@v2
+        if: env.WAY == 'before-tag'
+        with:
+          workspaces: app
+          cache-on-failure: true
+      - name: Build the head, unsigned
+        if: env.WAY == 'before-tag'
+        working-directory: app
+        run: |
+          test "$(git rev-parse HEAD)" = "$HEAD_SHA"
+          pnpm install --frozen-lockfile
+          pnpm --filter desktop tauri build --bundles app
+          test -z "$(git status --porcelain)"
+
+      - name: Archive and restore in the app
+        timeout-minutes: 25
+        run: python3 -u test/scripts/archive-proof/run.py "$WAY"
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: archive-proof-${{ env.WAY }}-${{ github.run_id }}
+          path: out
+          if-no-files-found: warn
