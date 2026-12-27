@@ -3,7 +3,7 @@ import { foldPublish, openedBy, type PublishState } from "./cloudPublish";
 import { type CommandResult, recordedStep } from "./commandResult";
 import { stepCommand } from "./permission";
 import type { RootNoteRow } from "./root";
-import { changesMissing, CONNECTION_LOST, saysMore, shortCommand, type TaskFailure, type Unsaved } from "./taskFailure";
+import { changesMissing, CONNECTION_LOST, saysMore, shortCommand, TASK_ENDED, type TaskFailure, type Unsaved } from "./taskFailure";
 
 export type ToolContent =
   | { type: "content"; content: { type: string; text?: string } }
@@ -32,7 +32,7 @@ export type Item =
   | { kind: "restored"; key: string; commit: string; undo: string | null; ts: number }
   | { kind: "account"; key: string; from: string | null; to: string; limit: string | null; resetsAt: number | null; modelFrom: string | null; modelTo: string | null; ts: number }
   | { kind: "assistant"; key: string; messageId?: string; text: string }
-  | { kind: "thought"; key: string; messageId?: string; text: string }
+  | { kind: "thought"; key: string; messageId?: string; text: string; /** It came after the message it stands above (`applyEvents`). */ late?: true }
   | { kind: "tool"; key: string; call: ToolCall; /** It still ran when its turn ended. */ cut?: boolean }
   | { kind: "plan"; key: string; entries: PlanEntry[] }
   | { kind: "turnEnd"; key: string; stopReason: string; ts: number; startedAt: number | null; /** how much of it the turn waited for the user */ waited?: number }
@@ -48,7 +48,7 @@ export type Item =
   | { kind: "pullRequest"; key: string; number: number; url: string }
   /** Web: a question that ended without an answer. */
   | { kind: "unanswered"; key: string; asked: Asked }
-  | { kind: "error"; key: string; text: string; failure?: TaskFailure; /** Only about changes that were not saved: a later save takes it back. */ unsaved?: Unsaved; /** What ran when the connection to the task's machine was lost, ready to be shown. Not in `text`, by which the same failure is found again. */ command?: string };
+  | { kind: "error"; key: string; text: string; failure?: TaskFailure; /** Only about changes that were not saved: a later save takes it back. */ unsaved?: Unsaved; /** What ran when the connection to the task's machine was lost, ready to be shown. Not in `text`, by which the same failure is found again. */ command?: string; /** Web: why a task ended whose files are kept. That it goes on doesn't change it. */ stays?: true };
 
 export type Transcript = {
   items: Item[];
@@ -60,6 +60,8 @@ export type Transcript = {
   seq: number;
   /** Cloud: how far the task's changes are on their way to GitHub; missing before the first such command. */
   publish?: PublishState;
+  /** Codex: something came since the last text that ends a model reply, also what has no item of its own. */
+  replyOver?: true;
 };
 
 export const emptyTranscript = (): Transcript => ({ items: [], toolIndex: {}, planIndex: null, usage: null, seq: 0 });
@@ -68,15 +70,22 @@ export const emptyTranscript = (): Transcript => ({ items: [], toolIndex: {}, pl
 const isAside = (item: Item | undefined) => isUnsaved(item) || (!!item && ["rootModel", "rootNote", "rootMemory", "rootSummary"].includes(item.kind));
 const isUnsaved = (item: Item | undefined) => item?.kind === "error" && !!item.unsaved;
 
+/** After this the model's next output is another reply. */
+const endsReply = (e: CoreEvent) =>
+  ["userMessage", "turnEnd", "question", "permissionRequest"].includes(e.type) || (e.type === "sessionUpdate" && ["tool_call", "plan"].includes(e.update.sessionUpdate));
+
 /**
  * Fold a batch of events into a transcript. Copies the items array once per
  * batch and replaces only the items that changed, so memoized rows for
  * untouched items don't re-render.
+ *
+ * `agent`: Codex can send what the model thought only after the text of the same reply. Such a thought goes above that text.
  */
-export function applyEvents(t: Transcript, events: CoreEvent[]): Transcript {
+export function applyEvents(t: Transcript, events: CoreEvent[], agent?: string): Transcript {
+  const codex = agent === "codex";
   const items = t.items.slice();
   let toolIndex = t.toolIndex;
-  let { planIndex, usage, seq, publish } = t;
+  let { planIndex, usage, seq, publish, replyOver } = t;
   const key = () => `i${++seq}`;
   /** The newest command that ran when the turn ended, whose end is the last item if `ends`. An end without a reason can come before the one that has it; a turn that failed by itself ran nothing any more. */
   const cutCommand = (ends: boolean) => {
@@ -133,11 +142,13 @@ export function applyEvents(t: Transcript, events: CoreEvent[]): Transcript {
     if (planIndex !== null && planIndex > i) planIndex--;
   };
 
-  /** The task goes on after its time limit, or can: what the chat said of its end isn't true any more. That an attempt to go on failed stays. */
-  const forgetEnds = () => {
+  /** The task goes on after its time limit, or can: what the chat said of its end isn't true any more. That an attempt to go on failed stays, and so does (`failed`) what went wrong before the limit. */
+  const forgetEnds = (failed = false) => {
     for (let i = items.length - 1; i >= 0 && items[i].kind !== "user"; i--) {
       const it = items[i];
-      if (it.kind === "error" && it.failure?.next === "new-task" && !["turn_failed", "files_gone"].includes(it.failure.code)) remove(i);
+      if (it.kind !== "error" || it.stays || it.failure?.next !== "new-task" || ["turn_failed", "files_gone"].includes(it.failure.code)) continue;
+      if (failed && !it.failure.finished) items[i] = { ...it, stays: true };
+      else remove(i);
     }
   };
 
@@ -148,6 +159,7 @@ export function applyEvents(t: Transcript, events: CoreEvent[]): Transcript {
     if (note) items.pop();
     if (e.type === "userMessage" && e.cloudSeq !== undefined) forgetEnds();
     publish = foldPublish(publish, e);
+    if (codex && endsReply(e)) replyOver = true;
     switch (e.type) {
       case "userMessage":
         items.push({ kind: "user", key: key(), text: e.text, ts: e.ts, images: e.images?.length ? e.images : undefined, ...(e.cloudSeq === undefined ? {} : { seq: e.cloudSeq }) });
@@ -263,9 +275,9 @@ export function applyEvents(t: Transcript, events: CoreEvent[]): Transcript {
       case "sessionState":
         if (e.ended && e.state !== "running") stop(e.waiting);
         unanswered(e.unanswered);
-        if (e.pause || e.failure?.code === "files_gone") forgetEnds();
-        if (e.failure && (e.state === "error" || e.failure.finished)) fail(e.failure);
+        if (e.failure && (e.state === "error" || e.pause || e.failure.finished)) fail(e.failure);
         else if (e.state === "error" && e.error) items.push({ kind: "error", key: key(), text: e.error });
+        if (e.pause || e.pauseReason || e.failure?.code === "files_gone") forgetEnds(e.pauseReason === TASK_ENDED);
         break;
       case "sessionUpdate": {
         const u = e.update;
@@ -278,9 +290,21 @@ export function applyEvents(t: Transcript, events: CoreEvent[]): Transcript {
             let at = items.length - 1;
             while (isAside(items[at])) at--;
             const last = items[at];
-            if (last && last.kind === kind && (!u.messageId || !last.messageId || last.messageId === u.messageId)) {
+            const same = (it: Item | undefined): it is Extract<Item, { kind: "assistant" | "thought" }> => it?.kind === kind && (!u.messageId || !it.messageId || it.messageId === u.messageId);
+            const above = items[at - 1];
+            const moved = above?.kind === "thought" && above.late;
+            if (codex && kind === "thought" && last?.kind === "assistant" && !replyOver) {
+              // Only asides are below that message, so no index of a tool call or the plan changes.
+              if (moved && same(above)) items[at - 1] = { ...above, text: above.text + u.content.text };
+              else if (u.content.text.trim()) items.splice(at, 0, { kind, key: key(), messageId: u.messageId ?? undefined, text: u.content.text, late: true });
+              break;
+            }
+            // The thought that was moved no longer separates two replies.
+            const next = kind === "assistant" && replyOver && moved;
+            if (kind === "assistant") replyOver = undefined;
+            if (same(last) && !next) {
               items[at] = { ...last, text: last.text + u.content.text };
-            } else {
+            } else if (!codex || kind === "assistant" || u.content.text.trim()) {
               items.push({ kind, key: key(), messageId: u.messageId ?? undefined, text: u.content.text });
             }
             break;
@@ -332,5 +356,5 @@ export function applyEvents(t: Transcript, events: CoreEvent[]): Transcript {
     if (note && e.type === "turnEnd" && e.failure) fail(note.failure!);
     else if (note && e.type !== "userMessage") items.push(note);
   }
-  return { items, toolIndex, planIndex, usage, seq, ...(publish ? { publish } : {}) };
+  return { items, toolIndex, planIndex, usage, seq, ...(publish ? { publish } : {}), ...(replyOver ? { replyOver } : {}) };
 }

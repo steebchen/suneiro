@@ -1,5 +1,5 @@
 import { NO_ROOM, OVER_COUNT, TASK_FULL } from "../cloudImages";
-import { type Pause, PAUSE, pauseText } from "../taskFailure";
+import { type Pause, PAUSE, pauseText, TASK_ENDED } from "../taskFailure";
 import { CLOUD_NOT_OPEN, errorText, rootLimitText } from "./errorText";
 import { isMachineRefusal, MACHINE_REFUSED } from "../cloudMachine";
 import { accountLimitText, cloudFullText, type OwnPlace } from "../plans";
@@ -75,10 +75,11 @@ const REFUSALS: Record<string, SendProblem> = {
 };
 /** Codes for a task that takes nothing, which isn't true of a paused one. */
 const NOT_OVER = new Set<unknown>(["execution_allocation_ending", "execution_allocation_expired", "resume_unavailable", "task_unavailable"]);
-/** Why a message didn't go to a task that is paused, or stopping for it. */
-export function pauseProblem(error: unknown, pause: Pause, why?: string): string {
+/** Why a message didn't go to a task that is paused, or stopping for it. Null: its note says all of it. */
+export function pauseProblem(error: unknown, pause: Pause, why?: string): string | null {
   const code = (error as { code?: unknown } | null)?.code;
   if (code === "files_gone") return pauseText(code, why);
+  if (pause === "pausing" && why === TASK_ENDED && (code === "pause_pending" || NOT_OVER.has(code))) return null;
   return NOT_OVER.has(code) ? (pause === "pausing" ? REFUSALS.pause_pending : OTHER).reason : sendProblem(error).reason;
 }
 

@@ -184,13 +184,14 @@ async fn after_thirty_days_all_of_it_goes_and_nothing_else() {
     assert_eq!(std::fs::read_to_string(root.join("archive.log")).unwrap(), "ran\n", "the project's script isn't run");
 }
 
+type Change = for<'a> fn(&'a Fixture, &'a Workspace) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + 'a>>;
+fn path(ws: &Workspace) -> &Path {
+    Path::new(&ws.path)
+}
+
 /// Each of these has something that must not go, so all of it stays: the folder, the branch and the chat.
 #[tokio::test]
 async fn whatever_would_be_lost_keeps_everything() {
-    type Change = for<'a> fn(&'a Fixture, &'a Workspace) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + 'a>>;
-    fn path(ws: &Workspace) -> &Path {
-        Path::new(&ws.path)
-    }
     let cases: Vec<(&str, Keep, Change)> = vec![
         ("a new file", Keep::Changes, |_, ws| Box::pin(async { std::fs::write(path(ws).join("new.txt"), "x").unwrap() })),
         ("a changed file", Keep::Changes, |_, ws| Box::pin(async { std::fs::write(path(ws).join("app.txt"), "changed\n").unwrap() })),
@@ -270,6 +271,11 @@ async fn whatever_would_be_lost_keeps_everything() {
             f.core.store.conn.lock().execute("UPDATE workspace_made SET path = path || '2' WHERE workspace_id = ?1", [&ws.id]).unwrap();
         })),
     ];
+    all_stay(cases).await;
+}
+
+/// Changes a workspace and archives it: nothing of it is ever deleted, and the archive names the reason.
+async fn all_stay(cases: Vec<(&'static str, Keep, Change)>) {
     // Each in a repository of its own. A few at a time.
     let mut running = tokio::task::JoinSet::new();
     for (what, why, change) in cases {
@@ -506,7 +512,7 @@ async fn a_crash_before_the_chats_are_gone_takes_it_all_back() {
     let (_, archived) = f.archive(&ws).await;
     let before = everything(Path::new(&ws.path));
     for restore in [false, true] {
-        let (Look::Safe(begun), _) = f.core.look(&archived, None).await.unwrap() else { panic!("not safe") };
+        let (Look::Safe(begun), _) = f.core.look(&archived, None, None).await.unwrap() else { panic!("not safe") };
         f.core.store.begin_deletion(&ws.id, &begun).unwrap();
         std::fs::rename(&begun.path, &begun.aside).unwrap();
         // Git notices by itself that the worktree has moved.
@@ -527,7 +533,7 @@ async fn a_crash_after_the_chats_are_gone_goes_on_to_the_end() {
     let f = fixture().await;
     let ws = full(&f, "chat").await;
     let (_, archived) = f.archive(&ws).await;
-    let (Look::Safe(begun), _) = f.core.look(&archived, None).await.unwrap() else { panic!("not safe") };
+    let (Look::Safe(begun), _) = f.core.look(&archived, None, None).await.unwrap() else { panic!("not safe") };
     f.core.store.begin_deletion(&ws.id, &begun).unwrap();
     std::fs::rename(&begun.path, &begun.aside).unwrap();
     f.core.store.forget_archived(&archived, &begun, Path::new("/nowhere")).unwrap();
@@ -548,7 +554,7 @@ async fn work_that_comes_at_the_last_moment_stops_it() {
     let (_, archived) = f.archive(&ws).await;
     let path = Path::new(&ws.path);
     let base = run(&f.repo, &["rev-parse", "origin/main"]).await.trim().to_string();
-    let (Look::Safe(begun), _) = f.core.look(&archived, Some(&base)).await.unwrap() else { panic!("not safe") };
+    let (Look::Safe(begun), _) = f.core.look(&archived, Some(&base), None).await.unwrap() else { panic!("not safe") };
     for what in ["a file", "a commit on the branch", "another folder", "a restore"] {
         let mut begun = begun.clone();
         let mut seen = archived.clone();
@@ -559,7 +565,7 @@ async fn work_that_comes_at_the_last_moment_stops_it() {
             _ => seen.archived_at = Some(1),
         }
         f.core.store.begin_deletion(&ws.id, &begun).unwrap();
-        assert!(f.core.delete_chats(&seen, &begun, &base).await.is_err(), "{what}");
+        assert!(f.core.delete_chats(&seen, &begun, &base, None).await.is_err(), "{what}");
         if what == "another folder" {
             // It was only made up here; the real one goes back.
             begun.inode -= 1;
@@ -594,4 +600,409 @@ async fn the_folders_that_stay_are_named_when_the_repository_is_removed() {
     f.core.archive_workspace(&active.id).await.unwrap();
     f.core.store.remove_repo(&f.r.id).unwrap();
     assert!(Path::new(&ws.path).join("app.txt").exists() && f.core.store.made(&ws.id).unwrap().is_none());
+}
+
+// ---- merged with a pull request ----
+
+impl Fixture {
+    fn root(&self) -> PathBuf {
+        std::fs::canonicalize(self.tmp.path()).unwrap()
+    }
+    /// `origin` is `o/r` on github.com from here on, and GitHub has no pull request yet.
+    async fn on_github(&self) {
+        let (root, fixtures) = (self.root(), Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures"));
+        std::fs::create_dir_all(root.join("github/o")).unwrap();
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(root.join("origin.git"), root.join("github/o/r.git")).unwrap();
+            std::os::unix::fs::symlink(fixtures.join("fake-gh.sh"), self.repo.join(".git/fake-gh")).unwrap();
+        }
+        let ssh = format!("'{}' '{}'", fixtures.join("fake-ssh.sh").display(), root.display());
+        let url = "git@github.com:o/r.git";
+        // Whatever the settings of this computer make of such an address: it stays, and never goes out to the network.
+        let (own, own_push) = (format!("url.{url}.insteadOf"), format!("url.{url}.pushInsteadOf"));
+        for (key, value) in [
+            ("core.sshCommand", ssh.as_str()), ("ssh.variant", "simple"), ("remote.origin.url", url), (&own, url), (&own_push, url),
+            ("protocol.https.allow", "never"),
+        ] {
+            run(&self.repo, &["config", key, value]).await;
+        }
+        self.github(&[]);
+    }
+    fn github(&self, prs: &[serde_json::Value]) {
+        std::fs::write(self.root().join("gh.json"), serde_json::to_string(prs).unwrap()).unwrap();
+    }
+    fn questions(&self) -> Vec<String> {
+        std::fs::read_to_string(self.root().join("gh.log")).unwrap_or_default().lines().map(Into::into).collect()
+    }
+    /// Work with two commits, pushed.
+    async fn work(&self, ws: &Workspace) -> String {
+        for text in ["one", "two"] {
+            std::fs::write(path(ws).join("feature.txt"), text).unwrap();
+            run(path(ws), &["add", "."]).await;
+            run(path(ws), &["commit", "-q", "-m", text]).await;
+        }
+        run(path(ws), &["push", "-q", "origin", &ws.branch]).await;
+        run(path(ws), &["rev-parse", "HEAD"]).await.trim().into()
+    }
+    /// The branch goes into `into` as one new commit, as with GitHub's "Squash and merge". Returns that commit.
+    async fn squash(&self, branch: &str, into: &str) -> String {
+        run(&self.repo, &["checkout", "-q", "-B", into, "main"]).await;
+        run(&self.repo, &["merge", "-q", "--squash", branch]).await;
+        run(&self.repo, &["commit", "-q", "-m", "squashed"]).await;
+        run(&self.repo, &["push", "-q", "origin", into]).await;
+        let merge = run(&self.repo, &["rev-parse", "HEAD"]).await.trim().to_string();
+        run(&self.repo, &["checkout", "-q", "main"]).await;
+        // What the app knows by itself is from before the merge.
+        run(&self.repo, &["update-ref", "refs/remotes/origin/main", "main~0"]).await;
+        merge
+    }
+    /// Work that is merged with the one pull request of its branch.
+    async fn merged(&self, ws: &Workspace) -> serde_json::Value {
+        self.on_github().await;
+        let head = self.work(ws).await;
+        let pr = pull_request(ws, &head, &self.squash(&ws.branch, "main").await);
+        self.github(std::slice::from_ref(&pr));
+        pr
+    }
+}
+/// As in GitHub's list of pull requests, with what isn't read left out.
+fn pull_request(ws: &Workspace, head: &str, merge: &str) -> serde_json::Value {
+    let repo = serde_json::json!({"full_name": "o/r"});
+    serde_json::json!({
+        "number": 7, "state": "closed", "merged_at": "2026-12-27T18:53:13Z", "merge_commit_sha": merge,
+        "head": {"ref": ws.branch, "sha": head, "repo": repo}, "base": {"ref": "main", "repo": repo},
+    })
+}
+
+#[tokio::test]
+async fn work_that_github_squashed_goes_after_its_thirty_days() {
+    // The branch is still there after the merge, or GitHub has deleted it.
+    for branch_stays in [true, false] {
+        let f = fixture().await;
+        let ws = full(&f, "chat").await;
+        f.merged(&ws).await;
+        if !branch_stays {
+            run(&f.repo, &["push", "-q", "origin", "--delete", &ws.branch]).await;
+        }
+        let (done, archived) = f.archive(&ws).await;
+        let at = archived.archived_at.unwrap();
+        assert_eq!((done.delete_at, done.kept), (Some(at + 30 * DAY), None), "the date is named at once");
+        assert_eq!(f.questions(), [format!("api --hostname github.com -X GET repos/o/r/pulls -f head=o:{} -f state=all -f per_page=100", ws.branch)]);
+        assert!(f.days(at, 0.0, 30.5).await.is_empty());
+        assert!(path(&ws).join(".env").exists() && git::branch_exists(&f.repo, &ws.branch).await);
+        let before = f.questions().len();
+        assert_eq!(f.days(at, 31.0, 31.0).await, std::slice::from_ref(&ws.id));
+        assert_eq!(f.questions().len(), before + 2, "asked again right before the deletion");
+        assert!(!path(&ws).exists() && !f.exists(&ws.id) && !git::branch_exists(&f.repo, &ws.branch).await);
+        // The remote is only read.
+        assert_eq!(run(&f.repo, &["ls-remote", "origin", &format!("refs/heads/{}", ws.branch)]).await.is_empty(), !branch_stays);
+    }
+}
+
+#[tokio::test]
+async fn merged_into_a_branch_counts_once_that_branch_is_in_the_main_one() {
+    let f = fixture().await;
+    let ws = f.workspace().await;
+    f.on_github().await;
+    let head = f.work(&ws).await;
+    let mut pr = pull_request(&ws, &head, &f.squash(&ws.branch, "next").await);
+    pr["base"]["ref"] = "next".into();
+    f.github(&[pr]);
+    let (done, archived) = f.archive(&ws).await;
+    let at = archived.archived_at.unwrap();
+    assert_eq!((done.delete_at, done.kept), (None, Some("notAllMerged".into())));
+    assert!(f.days(at, 1.0, 39.5).await.is_empty());
+    run(&f.repo, &["merge", "-q", "--no-ff", "-m", "next", "next"]).await;
+    run(&f.repo, &["push", "-q", "origin", "main"]).await;
+    assert!(f.days(at, 40.0, 47.5).await.is_empty());
+    assert_eq!(f.core.store.workspace(&ws.id).unwrap().delete_at, Some(at + 47 * DAY), "a week ahead");
+    assert_eq!(f.days(at, 48.0, 48.0).await, [ws.id]);
+}
+
+/// Started from a branch that was there before: that one stays, and its pull request counts like any other.
+#[tokio::test]
+async fn a_merged_branch_that_suneiro_did_not_make_stays() {
+    let f = fixture().await;
+    run(&f.repo, &["branch", "theirs"]).await;
+    let ws = f.core.create_workspace_from(&f.r.id, Some("theirs"), None).await.unwrap();
+    let ws = f.ready(&ws.id).await;
+    f.merged(&ws).await;
+    let (_, archived) = f.archive(&ws).await;
+    let asked = f.questions().len();
+    run(path(&ws), &["checkout", "-q", "--detach"]).await;
+    let base = f.core.base_of(&f.r).await.unwrap().unwrap();
+    assert_eq!(f.core.merged_on_github(&archived, &f.r, &base).await.unwrap(), Answer::Not(Keep::Commits));
+    assert_eq!(f.questions().len(), asked, "without a branch there is nothing to ask about");
+    run(path(&ws), &["checkout", "-q", "theirs"]).await;
+    assert_eq!(f.days(archived.archived_at.unwrap(), 29.0, 32.0).await, [ws.id]);
+    assert!(!Path::new(&ws.path).exists() && git::branch_exists(&f.repo, "theirs").await);
+}
+
+/// A merged pull request isn't enough: all of this stays.
+#[tokio::test]
+async fn whatever_github_did_not_merge_exactly_stays() {
+    all_stay(vec![
+        ("one commit more here", Keep::NotAllMerged, |f, ws| Box::pin(async {
+            f.merged(ws).await;
+            run(path(ws), &["commit", "-q", "--allow-empty", "-m", "more"]).await;
+        })),
+        ("one commit more here, and the branch is deleted on GitHub", Keep::NotAllMerged, |f, ws| Box::pin(async {
+            f.merged(ws).await;
+            run(&f.repo, &["push", "-q", "origin", "--delete", &ws.branch]).await;
+            run(path(ws), &["commit", "-q", "--allow-empty", "-m", "more"]).await;
+        })),
+        ("one commit less here", Keep::NotAllMerged, |f, ws| Box::pin(async {
+            f.merged(ws).await;
+            run(path(ws), &["reset", "-q", "--hard", "HEAD~1"]).await;
+        })),
+        ("another commit with the same content", Keep::NotAllMerged, |f, ws| Box::pin(async {
+            f.merged(ws).await;
+            run(path(ws), &["commit", "-q", "--amend", "-m", "other words"]).await;
+        })),
+        ("a push to the branch after the merge", Keep::NotAllMerged, |f, ws| Box::pin(async {
+            f.merged(ws).await;
+            run(&f.repo, &["push", "-q", "--force", "origin", &format!("main:refs/heads/{}", ws.branch)]).await;
+        })),
+        ("a pull request that was opened again", Keep::Commits, |f, ws| Box::pin(async {
+            let mut pr = f.merged(ws).await;
+            (pr["state"], pr["merged_at"]) = ("open".into(), serde_json::Value::Null);
+            f.github(&[pr]);
+        })),
+        ("a closed pull request", Keep::Commits, |f, ws| Box::pin(async {
+            let mut pr = f.merged(ws).await;
+            pr["merged_at"] = serde_json::Value::Null;
+            f.github(&[pr]);
+        })),
+        ("no pull request", Keep::Commits, |f, ws| Box::pin(async {
+            f.merged(ws).await;
+            f.github(&[]);
+        })),
+        ("a branch name that was used twice", Keep::NotAllMerged, |f, ws| Box::pin(async {
+            let pr = f.merged(ws).await;
+            let mut first = pr.clone();
+            first["head"]["sha"] = "1".repeat(40).into();
+            f.github(&[pr, first]);
+        })),
+        ("a second pull request that is open", Keep::NotAllMerged, |f, ws| Box::pin(async {
+            let pr = f.merged(ws).await;
+            let mut second = pr.clone();
+            (second["state"], second["merged_at"]) = ("open".into(), serde_json::Value::Null);
+            f.github(&[second, pr]);
+        })),
+        ("a pull request from a fork", Keep::NotAllMerged, |f, ws| Box::pin(async {
+            let mut pr = f.merged(ws).await;
+            pr["head"]["repo"]["full_name"] = "someone/r".into();
+            f.github(&[pr]);
+        })),
+        ("a pull request from a fork that is gone", Keep::NotAllMerged, |f, ws| Box::pin(async {
+            let mut pr = f.merged(ws).await;
+            pr["head"]["repo"] = serde_json::Value::Null;
+            f.github(&[pr]);
+        })),
+        ("a pull request in another repository", Keep::NotAllMerged, |f, ws| Box::pin(async {
+            let mut pr = f.merged(ws).await;
+            pr["base"]["repo"]["full_name"] = "o/other".into();
+            f.github(&[pr]);
+        })),
+        ("a pull request of another branch", Keep::NotAllMerged, |f, ws| Box::pin(async {
+            let mut pr = f.merged(ws).await;
+            pr["head"]["ref"] = "another".into();
+            f.github(&[pr]);
+        })),
+        ("a pull request into another branch", Keep::NotAllMerged, |f, ws| Box::pin(async {
+            f.on_github().await;
+            let head = f.work(ws).await;
+            let mut pr = pull_request(ws, &head, &f.squash(&ws.branch, "next").await);
+            pr["base"]["ref"] = "next".into();
+            f.github(&[pr]);
+        })),
+        ("a merge that nobody has any more", Keep::NotAllMerged, |f, ws| Box::pin(async {
+            let mut pr = f.merged(ws).await;
+            pr["merge_commit_sha"] = "2".repeat(40).into();
+            f.github(&[pr]);
+        })),
+        ("a merge without a commit", Keep::NotAllMerged, |f, ws| Box::pin(async {
+            let mut pr = f.merged(ws).await;
+            pr["merge_commit_sha"] = serde_json::Value::Null;
+            f.github(&[pr]);
+        })),
+    ])
+    .await;
+}
+
+/// The other reasons to stay are the same with a merged pull request.
+#[tokio::test]
+async fn a_merged_pull_request_overrules_nothing() {
+    all_stay(vec![
+        ("a new file", Keep::Changes, |f, ws| Box::pin(async {
+            f.merged(ws).await;
+            std::fs::write(path(ws).join("new.txt"), "x").unwrap();
+        })),
+        ("a changed file that git was told to overlook", Keep::Changes, |f, ws| Box::pin(async {
+            f.merged(ws).await;
+            run(path(ws), &["update-index", "--assume-unchanged", "app.txt"]).await;
+            std::fs::write(path(ws).join("app.txt"), "changed\n").unwrap();
+        })),
+        ("a stash", Keep::Stash, |f, ws| Box::pin(async {
+            f.merged(ws).await;
+            std::fs::write(path(ws).join("app.txt"), "changed\n").unwrap();
+            run(path(ws), &["stash", "push", "-q", "-m", "later"]).await;
+        })),
+        ("another repository inside", Keep::Inside, |f, ws| Box::pin(async {
+            f.merged(ws).await;
+            std::fs::create_dir_all(path(ws).join("node_modules/fork")).unwrap();
+            run(&path(ws).join("node_modules/fork"), &["init", "-q"]).await;
+        })),
+        ("a lock", Keep::InUse, |f, ws| Box::pin(async {
+            f.merged(ws).await;
+            run(&f.repo, &["worktree", "lock", &ws.path]).await;
+        })),
+        ("imported", Keep::Imported, |f, ws| Box::pin(async {
+            f.merged(ws).await;
+            f.core.store.conn.lock().execute("INSERT INTO workspace_imports (source, key, workspace_id, imported_at) VALUES ('conductor', 'k', ?1, 1)", [&ws.id]).unwrap();
+        })),
+        ("a commit without a branch", Keep::Commits, |f, ws| Box::pin(async {
+            f.merged(ws).await;
+            run(path(ws), &["checkout", "-q", "--detach"]).await;
+            run(path(ws), &["commit", "-q", "--allow-empty", "-m", "work"]).await;
+        })),
+        ("a merged branch checked out, and work on the one that Suneiro made", Keep::Commits, |f, ws| Box::pin(async {
+            let mut pr = f.merged(ws).await;
+            run(path(ws), &["checkout", "-q", "-b", "another"]).await;
+            pr["head"]["ref"] = "another".into();
+            f.github(&[pr]);
+            let more = run(&f.repo, &["commit-tree", "-p", &ws.branch, "-m", "more", &format!("{}^{{tree}}", ws.branch)]).await;
+            run(&f.repo, &["update-ref", &format!("refs/heads/{}", ws.branch), more.trim()]).await;
+        })),
+    ])
+    .await;
+}
+
+#[tokio::test]
+async fn without_an_answer_from_github_nothing_is_deleted() {
+    all_stay(vec![
+        ("signed out", Keep::NoAnswer, |f, ws| Box::pin(async {
+            f.merged(ws).await;
+            std::fs::write(f.root().join("gh.refuse"), "To get started with GitHub CLI, please run: gh auth login\n").unwrap();
+        })),
+        ("too many requests", Keep::NoAnswer, |f, ws| Box::pin(async {
+            f.merged(ws).await;
+            std::fs::write(f.root().join("gh.refuse"), "gh: API rate limit exceeded (HTTP 403)\n").unwrap();
+        })),
+        ("an answer that can't be read", Keep::NoAnswer, |f, ws| Box::pin(async {
+            f.merged(ws).await;
+            std::fs::write(f.root().join("gh.json"), "<html>").unwrap();
+        })),
+        ("a message in place of the list", Keep::NoAnswer, |f, ws| Box::pin(async {
+            f.merged(ws).await;
+            std::fs::write(f.root().join("gh.json"), r#"{"message": "Moved"}"#).unwrap();
+        })),
+        ("no connection to GitHub's repository", Keep::NoAnswer, |f, ws| Box::pin(async {
+            f.merged(ws).await;
+            std::fs::remove_dir_all(f.root().join("github")).unwrap();
+        })),
+        ("a repository that isn't on GitHub", Keep::Commits, |f, ws| Box::pin(async {
+            f.merged(ws).await;
+            run(&f.repo, &["remote", "set-url", "origin", &f.root().join("origin.git").to_string_lossy()]).await;
+            std::fs::write(f.root().join("gh.refuse"), "not asked").unwrap();
+        })),
+    ])
+    .await;
+}
+
+/// GitHub falls silent after the date was named: the date stays, and the day of waiting starts again.
+#[tokio::test]
+async fn it_waits_until_github_answers_again() {
+    let f = fixture().await;
+    let ws = f.workspace().await;
+    f.merged(&ws).await;
+    let (_, archived) = f.archive(&ws).await;
+    let at = archived.archived_at.unwrap();
+    assert!(f.days(at, 29.0, 30.5).await.is_empty());
+    let silent = f.root().join("gh.silent");
+    std::fs::write(&silent, "").unwrap();
+    let asked = std::time::Instant::now();
+    assert!(f.days(at, 31.0, 31.0).await.is_empty(), "no answer at all");
+    assert!(asked.elapsed() < Duration::from_secs(40), "it waited too long");
+    std::fs::rename(&silent, f.root().join("gh.refuse")).unwrap();
+    assert!(f.days(at, 31.5, 34.0).await.is_empty());
+    assert!(path(&ws).exists() && f.core.store.workspace(&ws.id).unwrap().delete_at == Some(at + 30 * DAY));
+    std::fs::remove_file(f.root().join("gh.refuse")).unwrap();
+    assert!(f.days(at, 34.5, 35.0).await.is_empty(), "the day of waiting starts again");
+    assert_eq!(f.days(at, 35.5, 35.5).await, [ws.id]);
+}
+
+/// Each of the two questions on the day of the deletion counts.
+#[tokio::test]
+async fn what_github_says_right_before_the_deletion_counts() {
+    let f = fixture().await;
+    let ws = full(&f, "chat").await;
+    let pr = f.merged(&ws).await;
+    let (_, archived) = f.archive(&ws).await;
+    let at = archived.archived_at.unwrap();
+    assert!(f.days(at, 29.0, 30.5).await.is_empty());
+    let mut second = pr.clone();
+    (second["state"], second["merged_at"]) = ("open".into(), serde_json::Value::Null);
+    std::fs::write(f.root().join("gh.next"), serde_json::to_string(&[pr, second]).unwrap()).unwrap();
+    assert!(f.days(at, 31.0, 31.0).await.is_empty());
+    assert!(!f.root().join("gh.next").exists(), "GitHub was asked");
+    assert!(path(&ws).join(".env").exists() && f.core.store.sessions(&ws.id).unwrap().len() == 1 && git::branch_exists(&f.repo, &ws.branch).await);
+    assert!(f.days(at, 31.5, 31.5).await.is_empty());
+    assert_eq!((f.kept(&ws.id), f.core.store.workspace(&ws.id).unwrap().delete_at), (Some("notAllMerged".into()), None));
+}
+
+/// Between GitHub's answer and the deletion: only the merged commit may be there, on its branch.
+#[tokio::test]
+async fn a_commit_after_githubs_answer_stops_it() {
+    let f = fixture().await;
+    let ws = full(&f, "chat").await;
+    f.merged(&ws).await;
+    let (_, archived) = f.archive(&ws).await;
+    let base = f.core.base_of(&f.r).await.unwrap().unwrap();
+    let Answer::Merged(merged) = f.core.merged_on_github(&archived, &f.r, &base).await.unwrap() else { panic!("not merged") };
+    let look = |merged| f.core.look(&archived, Some(&base), merged);
+    let (Look::Safe(begun), _) = look(Some(&merged)).await.unwrap() else { panic!("not safe") };
+    assert!(matches!(look(None).await.unwrap().0, Look::Keep(Keep::Commits)));
+    let elsewhere = Merged { branch: "another".into(), ..merged.clone() };
+    assert!(matches!(look(Some(&elsewhere)).await.unwrap().0, Look::Keep(Keep::Commits)), "another branch");
+    run(path(&ws), &["commit", "-q", "--allow-empty", "-m", "at the last moment"]).await;
+    assert!(matches!(look(Some(&merged)).await.unwrap().0, Look::Keep(Keep::Commits)), "before the folder is moved");
+    f.core.store.begin_deletion(&ws.id, &begun).unwrap();
+    let stopped = f.core.delete_chats(&archived, &begun, &base, Some(&merged)).await.unwrap_err();
+    assert!(stopped.to_string().contains("commits"), "{stopped}");
+    f.core.take_back(&ws.id, &begun).unwrap();
+    assert!(path(&ws).join(".env").exists() && f.exists(&ws.id));
+}
+
+/// Another branch is checked out than the one that Suneiro made, and that one has work too.
+#[tokio::test]
+async fn a_merged_branch_says_nothing_about_the_other_one() {
+    let f = fixture().await;
+    let ws = f.workspace().await;
+    let mut pr = f.merged(&ws).await;
+    run(path(&ws), &["checkout", "-q", "-b", "another"]).await;
+    pr["head"]["ref"] = "another".into();
+    f.github(&[pr]);
+    let more = run(&f.repo, &["commit-tree", "-p", &ws.branch, "-m", "more", &format!("{}^{{tree}}", ws.branch)]).await;
+    run(&f.repo, &["update-ref", &format!("refs/heads/{}", ws.branch), more.trim()]).await;
+    let (_, archived) = f.archive(&ws).await;
+    let base = f.core.base_of(&f.r).await.unwrap().unwrap();
+    assert_eq!(f.core.merged_on_github(&archived, &f.r, &base).await.unwrap(), Answer::Not(Keep::Commits));
+    // Even if GitHub had been asked about the one that is checked out.
+    let merged = Merged { branch: "another".into(), commit: run(path(&ws), &["rev-parse", "HEAD"]).await.trim().into() };
+    assert!(matches!(f.core.look(&archived, Some(&base), Some(&merged)).await.unwrap().0, Look::Keep(Keep::Commits)));
+}
+
+#[test]
+fn only_one_complete_answer_counts_as_merged() {
+    let (sha, merge) = ("a".repeat(40), "b".repeat(40));
+    let repo = serde_json::json!({"full_name": "O/R"});
+    let pr = serde_json::json!({"state": "closed", "merged_at": "x", "merge_commit_sha": merge, "head": {"ref": "b", "sha": sha, "repo": repo}, "base": {"repo": repo}});
+    assert_eq!(merged_exactly(std::slice::from_ref(&pr), "o/r", "b", &sha), Ok(merge));
+    for (at, value) in [("/state", "open"), ("/merge_commit_sha", "--all"), ("/merge_commit_sha", ""), ("/head/ref", "B"), ("/head/sha", "")] {
+        let mut pr = pr.clone();
+        *pr.pointer_mut(at).unwrap() = value.into();
+        assert_eq!(merged_exactly(&[pr], "o/r", "b", &sha), Err(Keep::NotAllMerged), "{at} {value}");
+    }
 }

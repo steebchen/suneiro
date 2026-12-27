@@ -132,10 +132,14 @@ const KEPT: Record<string, string> = {
   notTheFolder: "its folder isn't the one Suneiro made",
   changes: "it has uncommitted changes",
   commits: "it has work that isn't in the main branch",
+  notAllMerged: "a pull request was merged, but Suneiro can't be sure that all the work here is in the main branch",
+  noAnswer: "Suneiro couldn't ask GitHub whether its work was merged",
   stash: "it has a stash",
   inside: "its folder contains another repository or disk",
   inUse: "it is locked, or its branch is also checked out elsewhere",
 };
+/** These can end by themselves, and nobody is told then but in the archive. */
+const LATER = ["commits", "notAllMerged", "noAnswer"];
 /** For a workspace in the archive's list. */
 export const keptLabel = (kept: string | null | undefined) => (kept && KEPT[kept] ? `Stays, because ${KEPT[kept]}` : null);
 
@@ -147,7 +151,7 @@ export function firstArchiveHere(count: number): { title: string; text: string[]
     text: [
       `${one ? "It is" : "They are"} hidden and ${one ? "moves" : "move"} to the archive, and ${one ? "its" : "their"} agents and terminals end. The ${one ? "folder stays as it is" : "folders stay as they are"}, and you can restore ${one ? "it" : "them"} there.`,
       `${DAYS_HERE} days after archiving, Suneiro deletes a workspace that it made itself from this Mac for good: ${WHAT_GOES}.`,
-      "One with uncommitted changes, a stash, or commits that aren't in the main branch isn't deleted. If you restore one before its date, it stays.",
+      "One with uncommitted changes, a stash, or work that wasn't merged into the main branch isn't deleted. A squash-merged pull request counts as merged, if nothing was added afterwards. If you restore one before its date, it stays.",
     ],
   };
 }
@@ -158,7 +162,7 @@ export function archivedHereMessage(done: ArchivedHere[], now = Date.now()): str
   const dates = done.flatMap((x) => (x.deleteAt === null ? [] : [x.deleteAt])).sort((a, b) => a - b);
   const first = `${one ? "Workspace" : `${done.length} workspaces`} archived and hidden.`;
   const restore = `You can restore ${one ? "it" : "them"} in the archive`;
-  if (!dates.length) return `${first} ${restore}.${one && keptLabel(done[0].kept) ? ` It stays on this Mac, because ${KEPT[done[0].kept!]}.` : ""}`;
+  if (!dates.length) return `${first} ${restore}.${one && keptLabel(done[0].kept) ? ` It stays on this Mac, because ${KEPT[done[0].kept!]}.${LATER.includes(done[0].kept!) ? " If all of it turns out to be merged, the archive shows a deletion date, at least a week ahead." : ""}` : ""}`;
   const day = deletionDay(dates[0], now);
   if (one) return `${first} ${restore} until ${day}. Then Suneiro deletes it for good: ${WHAT_GOES}.`;
   const some = dates.length < done.length ? `${dates.length} of them` : "them";
@@ -166,7 +170,7 @@ export function archivedHereMessage(done: ArchivedHere[], now = Date.now()): str
 }
 
 /** Above the archive's list, where a workspace of this Mac has a date. */
-export const ARCHIVE_RULE_HERE = `Suneiro deletes an archived workspace on its date, if it made it on this Mac itself: ${WHAT_GOES}. One with work that isn't in the main branch stays. Restore a workspace to keep it.`;
+export const ARCHIVE_RULE_HERE = `Suneiro deletes an archived workspace on its date, if it made it on this Mac itself: ${WHAT_GOES}. One with work that wasn't merged into the main branch stays. Restore a workspace to keep it.`;
 
 /** What a folder takes on the disk. */
 export const diskSpace = (bytes: number) => (bytes >= 1e9 ? `${(bytes / 1e9).toFixed(1)} GB` : `${Math.max(1, Math.round(bytes / 1e6))} MB`);

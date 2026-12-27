@@ -23,7 +23,7 @@ import type { Retention } from "./retention";
 import { noteRow, REMOVED } from "./root";
 import type { Asked } from "./transcript";
 import { withoutText } from "./web/rootForget";
-import { afterFinish, allocationMessage, endedWell, endedByTimeLimit, eventCause, hasEnded, hasExpired, PAUSE_NEWS, pauseOf, settledStatus, snapshotFailure, type TaskFailure, withTimeLimit } from "./taskFailure";
+import { afterFinish, allocationMessage, endedWell, endedByTimeLimit, eventCause, hasEnded, hasExpired, PAUSE_NEWS, pauseOf, settledStatus, snapshotFailure, TASK_ENDED, type TaskFailure, withTimeLimit } from "./taskFailure";
 export { allocationMessage, SOURCE_REVISION_UNAVAILABLE } from "./taskFailure";
 
 /** Envelope of `GET /v1/tasks/{id}/events` (schema version 1). */
@@ -162,6 +162,7 @@ export function normalizeEvent(session: string, event: RemoteEvent, ts: number, 
         state: PAUSE_NEWS.has(p.reason) ? "idle" : cloudState(status),
         error: failure?.message ?? null,
         ...failed,
+        ...(p.reason === TASK_ENDED ? { pauseReason: TASK_ENDED } : {}),
         phase: PAUSE_NEWS.has(p.reason) ? null : phaseOf(p),
       };
       break;
@@ -427,9 +428,11 @@ export function snapshotEvents(session: string, snapshot: TaskSnapshot, previous
       type: "sessionState",
       sessionId: session,
       state: cloudState(phase === start ? start.status : settledStatus(task, known)),
-      error: finished ? null : (failure?.message ?? null),
+      error: finished || pause ? null : (failure?.message ?? null),
       ended: hasEnded(task, known),
-      ...(pause === "pausing" || pause === "paused" ? { pause, ...(typeof task.pauseReason === "string" ? { pauseReason: task.pauseReason } : {}) } : {}),
+      ...(pause === "pausing" || pause === "paused" ? { pause } : {}),
+      ...(pause && typeof task.pauseReason === "string" ? { pauseReason: task.pauseReason } : {}),
+      ...(pause === "paused" && typeof task.keptUntil === "number" ? { keptUntil: task.keptUntil } : {}),
       phase: pause ? undefined : phase,
       ...(failure ? { failure } : {}),
     },
@@ -479,6 +482,8 @@ export class EventLog {
   late = false;
   /** The last turn ended well, and no other began. */
   private finished = false;
+  /** The person stopped the turn that runs: however it ends then, nothing failed. */
+  private stopping = false;
   /** The last turn is over, however it ended, and no other began. */
   private turnOver = false;
   /** How long the turn has waited for the user, and since when it does now. */
@@ -608,8 +613,9 @@ export class EventLog {
     if (event.type === "user_message" && event.payload?.steering !== true) {
       this.failure = null;
       this.causeNamed = false;
-      this.finished = false;
-    } else if (event.turnId && ["turn_completed", "turn_failed", "cancelled", "interrupted"].includes(event.type)) this.finished = endedWell(event.type.replace("turn_", ""));
+      this.finished = this.stopping = false;
+    } else if (event.type === "status" && event.payload?.status === "cancelling") this.stopping = true;
+    else if (event.turnId && ["turn_completed", "turn_failed", "cancelled", "interrupted"].includes(event.type)) this.finished = endedWell(event.type.replace("turn_", "")) || (this.stopping && event.type === "interrupted");
     if (event.type === "error" && event.payload?.code === "launch_uncertain") {
       this.late = true;
       return;

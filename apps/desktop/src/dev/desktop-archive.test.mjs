@@ -105,7 +105,7 @@ test("Mac: a workspace of this Mac is only archived after it was said once that 
 test("Mac: a workspace that stays says why, after archiving and in the archive, and has no date", async () => {
   await start({}, { kept: "commits" });
   await act(() => actions.archiveWorkspace("local"));
-  assert.equal(message(), "Workspace archived and hidden. You can restore it in the archive. It stays on this Mac, because it has work that isn't in the main branch.");
+  assert.equal(message(), "Workspace archived and hidden. You can restore it in the archive. It stays on this Mac, because it has work that isn't in the main branch. If all of it turns out to be merged, the archive shows a deletion date, at least a week ahead.");
   await click(button("Open archive"));
   await until("why", () => /Stays, because it has work that isn't in the main branch/.test(row("On this Mac")?.text ?? ""));
   assert.doesNotMatch(row("On this Mac").text, /delet/i);
@@ -146,6 +146,10 @@ test("a sentence for every reason of the core, and the message for several works
   assert.ok(codes.length >= 10);
   for (const code of codes) assert.match(words.keptLabel(code) ?? "", /^Stays, because \w+ /, code);
   assert.equal(words.keptLabel("somethingNew"), null);
+  // Only what can be merged later is said to get a date.
+  for (const code of codes) assert.equal(/a deletion date, at least a week ahead\.$/.test(words.archivedHereMessage([{ deleteAt: null, kept: code }])), ["commits", "notAllMerged", "noAnswer"].includes(code), code);
+  // A squash-merged pull request isn't in the main branch by git's own rules, so no rule may promise that it stays.
+  for (const rule of [words.ARCHIVE_RULE_HERE, ...words.firstArchiveHere(1).text]) assert.doesNotMatch(rule, /aren't in the main branch|isn't in the main branch/);
   const at = Date.parse("2027-01-26T10:00:00Z");
   assert.match(words.archivedHereMessage([{ deleteAt: at, kept: null }, { deleteAt: null, kept: "changes" }], at), /^2 workspaces archived and hidden\. You can restore them in the archive\. Suneiro deletes 1 of them for good, the first on 26 January: /);
   assert.equal(words.archivedHereMessage([{ deleteAt: null, kept: null }]), "Workspace archived and hidden. You can restore it in the archive.");
