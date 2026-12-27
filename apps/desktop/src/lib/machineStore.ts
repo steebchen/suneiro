@@ -1,12 +1,15 @@
 import { create } from "zustand";
 import { api, type CoreEvent } from "./api";
-import { isMachineRefusal, machineById, type MachineSizes, machineSizes } from "./cloudMachine";
+import { isMachineRefusal, machineById, type MachineSize, type MachineSizes, machineSizes } from "./cloudMachine";
 import { onForgetChat } from "./forgetChat";
 import { usePlanStore } from "./plans";
 
 type Machines = {
-  /** What Suneiro Cloud offers; null where there is nothing to choose. */
+  /** What Suneiro Cloud offers; null where there is nothing to choose, and until it was read (`read`). */
   sizes: MachineSizes | null;
+  read: boolean;
+  /** Every machine this account was offered since the page was loaded, with the latest numbers: a task keeps showing its own when the choice has ended. */
+  known: MachineSize[];
   /** A new default on its way, or why it was not saved: `refused` when the cloud doesn't give this machine right now. */
   save: { size: string; state: "saving" | "failed" | "refused" } | null;
   /** The machine picked for a chat that hasn't started, as the transport or the core has it. */
@@ -15,7 +18,7 @@ type Machines = {
   dropped: Record<string, true>;
 };
 
-export const useMachines = create<Machines>(() => ({ sizes: null, save: null, picks: {}, dropped: {} }));
+export const useMachines = create<Machines>(() => ({ sizes: null, read: false, known: [], save: null, picks: {}, dropped: {} }));
 const { getState: get, setState: set } = useMachines;
 
 const without = <T>(record: Record<string, T>, key: string) => Object.fromEntries(Object.entries(record).filter(([k]) => k !== key));
@@ -27,7 +30,9 @@ let writes = 0;
 export const machinesAsOf = () => writes;
 
 function offer(sizes: MachineSizes | null) {
-  if (JSON.stringify(sizes) !== JSON.stringify(get().sizes)) set({ sizes });
+  const { sizes: before, known, read } = get();
+  if (!read) set({ read: true });
+  if (JSON.stringify(sizes) !== JSON.stringify(before)) set({ sizes, ...(sizes ? { known: [...sizes.options, ...known.filter((m) => !machineById(sizes, m.id))] } : {}) });
 }
 
 /** Wherever capabilities are read. `asOf`: `machinesAsOf` when they were asked for. */
@@ -35,10 +40,18 @@ export function takeMachines(capabilities: unknown, asOf: number) {
   if (asOf === writes) offer(machineSizes(capabilities));
 }
 
+/** Capabilities that are read for something else, such as the plan: they also say which machines there are now. */
+export async function readCapabilities() {
+  const asOf = writes;
+  const capabilities = await api.cloudCapabilities();
+  takeMachines(capabilities, asOf);
+  return capabilities;
+}
+
 /** Signed out, or another account. The picks stay, as the chats they belong to do. */
 export function forgetMachines() {
   writes++;
-  set({ sizes: null, save: null });
+  set({ sizes: null, read: false, known: [], save: null });
 }
 
 // ---- The default for new tasks ----
@@ -94,10 +107,10 @@ export async function pickMachine(sessionId: string, size: string) {
   await store(sessionId, size === get().sizes?.selected ? null : size);
 }
 
-/** The picked machine is gone from the list: the chat has the default again, and says so. False: it is still offered. */
+/** The picked machine is gone from the list, or the whole choice is: the chat has the default again, and says so. False: it is still offered. */
 export async function dropGoneMachine(sessionId: string): Promise<boolean> {
-  const { sizes, picks } = get();
-  if (!sizes || !picks[sessionId] || machineById(sizes, picks[sessionId])) return false;
+  const { sizes, read, picks } = get();
+  if (!read || !picks[sessionId] || machineById(sizes, picks[sessionId])) return false;
   await store(sessionId, null);
   set({ dropped: { ...get().dropped, [sessionId]: true } });
   return true;

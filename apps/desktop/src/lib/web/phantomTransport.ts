@@ -1646,12 +1646,10 @@ export class PhantomWebTransport implements Transport {
     this.emit({ type: "cloudMachine", sessionId: link.session.id, size });
   }
 
-  /** Before a task is created: a machine that is gone starts nothing, and a cloud without a choice of machines refuses the field. */
+  /** Before a task is created: a machine that is gone starts nothing, also when the whole choice is. The app takes the pick back and says so. */
   private async checkMachine(link: Link) {
     if (!link.machineSize) return;
-    const sizes = machineSizes(await this.knownCaps());
-    if (!sizes) this.setMachine(link, null);
-    else if (!machineById(sizes, link.machineSize)) throw Object.assign(new Error(MACHINE_REFUSED), { code: MACHINE_UNAVAILABLE });
+    if (!machineById(machineSizes(await this.knownCaps()), link.machineSize)) throw Object.assign(new Error(MACHINE_REFUSED), { code: MACHINE_UNAVAILABLE });
   }
 
   private async emitDraftState(link: Link) {

@@ -435,17 +435,170 @@ test("the cloud doesn't give a machine that it still lists: a sentence at the me
     assert.deepEqual(sizesSent(p), ["large", "medium"]);
   }));
 
-test("the cloud stops offering machines at all: nothing about them is left, and the field isn't sent", () =>
+// An account can get or lose the choice while the app is open. The app only sees the list.
+const without = [["no list", undefined], ["one option", { selected: "small", options: [SMALL] }]];
+const plain = (said, where) => assert.doesNotMatch(said ?? "", /plan|\bpro\b|upgrade|subscri|price|\$|€|machine_size|HTTP|\d{3}/i, where);
+/** Time, and a look at the page: whatever the app would do by itself has happened. */
+const wait = async () => {
+  await app.minute();
+  await app.look();
+  await settle(20);
+};
+for (const [what, none] of without) {
+  test(`the choice begins while a new task is open (before: ${what}): the picker is there, the text stays, and the settings have it`, () =>
+    run(none, async (p) => {
+      await app.newChat();
+      await type("Fix it");
+      nothing("before");
+      p.machines.sizes = three();
+      await app.look();
+      await until("the picker", picker);
+      assert.equal(shown(), "2 CPUs · 4 GB");
+      assert.equal(composer().value, "Fix it");
+      assert.equal(notice(), null);
+      await click(picker());
+      plain(text($("[role=menu]")), "the menu");
+      await click(items()[2]);
+      await enter();
+      await answered("Fix it");
+      assert.deepEqual(sizesSent(p), ["large"]);
+      await openSettings();
+      assert.deepEqual(checked(), [spoken(SMALL)]);
+      plain(text(setting()), "the settings");
+    }));
+
+  test(`the choice ends while a new task is open (after: ${what}): the picker goes, a pick falls back with the sentence, the text stays`, () =>
+    run(three(), async (p) => {
+      await app.newChat();
+      await pick(LARGE);
+      await type("Fix it");
+      p.machines.sizes = none;
+      await app.look();
+      await until("the notice", notice);
+      assert.equal(notice(), GONE);
+      assert.ok(!picker());
+      assert.equal(shown(), null);
+      assert.equal(composer().value, "Fix it");
+      await wait();
+      assert.deepEqual(starts(p), [], "nothing is sent by itself");
+      await enter();
+      await answered("Fix it");
+      assert.deepEqual(sizesSent(p), ["none"]);
+      assert.equal(notice(), null);
+      await openSettings();
+      assert.equal(text(setting()), null);
+    }));
+
+  test(`the choice ends and nothing was picked (after: ${what}): it goes without a word`, () =>
+    run(three(), async (p) => {
+      await app.newChat();
+      await type("Fix it");
+      p.machines.sizes = none;
+      await app.look();
+      await until("no picker", () => !picker());
+      nothing("after");
+      assert.equal(composer().value, "Fix it");
+    }));
+
+  test(`a pick from before a reload, and the choice has ended meanwhile (${what}): the sentence, and the text stays`, () =>
+    run(three(), async (p) => {
+      await app.newChat();
+      await pick(LARGE);
+      await type("Fix it");
+      p.machines.sizes = none;
+      await act(async () => void win.dispatchEvent(new win.Event("pagehide")));
+      await app.open(p.endpoint, p.fetch);
+      if (composer()?.value !== "Fix it") await app.openChat(/^Cloud/);
+      await until("the notice", notice);
+      assert.equal(notice(), GONE);
+      assert.equal(composer().value, "Fix it");
+      await enter();
+      await answered("Fix it");
+      assert.deepEqual(sizesSent(p), ["none"]);
+    }));
+
+  test(`only the cloud knows that the choice has ended (${what}), whatever its refusal is called: the sentence, the text is back, one request`, () =>
+    run(three(), async (p) => {
+      for (const [n, code] of ["machine_size_unavailable", "machine_size_not_allowed", "some_new_refusal"].entries()) {
+        p.machines.sizes = three();
+        await app.look();
+        await app.newChat();
+        await until("the picker", picker);
+        await pick(LARGE);
+        await type("Fix it");
+        p.machines.sizes = none;
+        Object.assign(p.network, { on: /^POST .*\/v1\/tasks$/, refuse: { status: 403, code } });
+        await enter();
+        await until(`the notice (${code})`, notice);
+        assert.equal(notice(), GONE);
+        assert.equal(composer().value, "Fix it");
+        assert.ok(!picker());
+        assert.doesNotMatch(text($("main")), /some_new_refusal|machine_size|403/);
+        await wait();
+        assert.equal(starts(p).length, n + 1, "not sent again by itself");
+        assert.equal(p.tasks.size, 0);
+        await type("");
+      }
+    }));
+}
+
+// A refusal of its own, for a machine that is still on the list.
+for (const [status, code] of [[409, "machine_size_unavailable"], [403, "machine_size_not_allowed"], [402, "machine_size_plan_required"]]) {
+  test(`a new task's machine is refused with ${status} ${code}: plain words, the text stays, one request`, () =>
+    run(three(), async (p) => {
+      await app.newChat();
+      await pick(LARGE);
+      await type("Fix it");
+      Object.assign(p.network, { on: /^POST .*\/v1\/tasks$/, refuse: { status, code } });
+      await enter();
+      await until("the sentence", () => text(doc.body).includes(REFUSED));
+      assert.ok(text($("main")).includes("Fix it"));
+      assert.doesNotMatch(text($("main")), /machine_size|HTTP|\b40\d\b/);
+      await wait();
+      assert.equal(starts(p).length, 1, "not sent again by itself");
+      assert.equal(p.tasks.size, 0);
+      await click(button("Edit"));
+      assert.equal(composer().value, "Fix it");
+    }));
+
+  test(`a default is refused with ${status} ${code}: plain words, the old one, one request; the words stay when the choice has ended`, () =>
+    run(three(), async (p) => {
+      await openSettings();
+      const refuse = () => Object.assign(p.network, { on: /^PATCH /, refuse: { status, code } });
+      refuse();
+      await click(radio(LARGE));
+      await until("the sentence", problem);
+      assert.equal(problem(), NOT_AVAILABLE);
+      assert.deepEqual(checked(), [spoken(SMALL)]);
+      await wait();
+      assert.equal(saves(p).length, 1, "not sent again by itself");
+      refuse();
+      p.machines.sizes = undefined;
+      await click(radio(LARGE));
+      await until("no options", () => !radios().length);
+      assert.equal(problem(), NOT_AVAILABLE);
+      plain(text(setting()), "the settings");
+      await wait();
+      assert.equal(problem(), NOT_AVAILABLE);
+      assert.equal(saves(p).length, 2);
+      // Read once: the next time nothing is there.
+      await app.newChat();
+      await openSettings();
+      assert.equal(text(setting()), null);
+    }));
+}
+
+test("a default is refused in a way the app doesn't know, and the choice has ended: it says that nothing was saved", () =>
   run(three(), async (p) => {
-    await app.newChat();
-    await pick(LARGE);
+    await openSettings();
+    Object.assign(p.network, { on: /^PATCH /, refuse: { status: 403, code: "some_new_refusal" } });
     p.machines.sizes = undefined;
-    await act(() => actions.loadCloudCatalogs(true));
-    nothing("switched off");
-    await type("Fix it");
-    await enter();
-    await answered("Fix it");
-    assert.deepEqual(sizesSent(p), ["none"]);
+    await click(radio(LARGE));
+    await until("no options", () => !radios().length);
+    assert.equal(problem(), NOT_SAVED);
+    assert.ok(!button("Try again", setting()));
+    await wait();
+    assert.equal(saves(p).length, 1);
   }));
 
 // 8.
@@ -496,6 +649,44 @@ test("a task paused at its limit shows its machine, and Continue asks for none a
     await until("its machine", () => shown() === "8 CPUs · 16 GB");
     assert.ok(!picker());
   }));
+
+for (const [what, none] of without)
+  test(`a running and a paused task show their machine also when the choice has ended (${what}), and nothing is offered`, () =>
+    run(three(), async (p) => {
+      const KEPT = "A task keeps its machine.";
+      const still = async (where) => {
+        await settle(10);
+        assert.equal(shown(), "8 CPUs · 16 GB", where);
+        assert.ok(!picker(), where);
+        assert.equal($("main [data-cloud-machine]").title, KEPT, "there is no other one to start on");
+        assert.equal(text($("main [data-cloud-machine] .sr-only")), spoken(LARGE));
+        assert.equal(notice(), null, where);
+      };
+      await app.newChat();
+      await pick(LARGE);
+      await type("Fix it");
+      await enter();
+      await until("it runs", () => app.messages().includes("user: Fix it") && s().views[s().selectedSession[s().selectedWorkspace]]?.state === "running");
+      assert.equal($("main [data-cloud-machine]").title, KEEPS);
+      p.machines.sizes = none;
+      await app.look();
+      await until("the end of the choice", () => $("main [data-cloud-machine]")?.title !== KEEPS);
+      await still("running");
+      const [id] = p.tasks.keys();
+      await act(async () => p.reachLimit(id));
+      await still("stopping");
+      await act(async () => p.pauseDone(id));
+      await until("the pause", () => button("Continue"));
+      await still("paused");
+      await click(button("Continue"));
+      await until("it goes on", () => !button("Continue"));
+      await still("after Continue");
+      // The task has only the ID. After a reload the numbers are unknown, and the app doesn't guess.
+      await app.open(p.endpoint, p.fetch);
+      await app.openChat("Fix it");
+      await until("the chat", () => app.messages().includes("user: Fix it"));
+      assert.equal(shown(), null);
+    }, { launch: () => "keeps-running", repliesRun: true }));
 
 // 9.
 test("broken answers are read without an error, and only what is usable counts", async () => {
@@ -549,6 +740,7 @@ for (const next of ["nobody", "another account"])
       const tell = (account) => act(async () => app.transport().emit({ type: "cloudAccount", account }));
       await tell({ ...cloudAccount, connected: false, subject: null });
       assert.equal(useMachines.getState().sizes, null);
+      assert.deepEqual(useMachines.getState().known, [], "nor the numbers of its machines");
       assert.equal(useMachines.getState().save, null);
       if (next === "another account") {
         await tell({ ...cloudAccount, subject: "user_2" });

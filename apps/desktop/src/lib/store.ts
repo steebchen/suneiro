@@ -24,12 +24,12 @@ import { forgetCaches, onMoved, onSent } from "./forgetChat";
 import { cloudPause } from "./cloudPause";
 import { isModelRefusal, learnNames, modelGoneText, nameKey } from "./cloudModel";
 import { isMachineRefusal, MACHINE_REFUSED } from "./cloudMachine";
-import { dropGoneMachine, forgetMachines, handleMachineEvents, machinesAsOf, machineStored, takeMachines } from "./machineStore";
+import { dropGoneMachine, forgetMachines, handleMachineEvents, machinesAsOf, machineStored, takeMachines, useMachines } from "./machineStore";
 import { modelOption } from "./models";
 import { afterEdit, inComposer, NEW_TASK, withoutSent, type Outgoing, type SentDraft, type SentRef, type StoredMessage, type StoredSentDraft } from "./sentDraft";
 import { chatStatus, lastTurn, type Phase, shortStatus } from "./cloudStatus";
 import { attachable } from "./cloudImages";
-import { CANT_SAY, IMAGE_LOST, NO_CONNECTION, NOT_THERE, NOT_THERE_YET, pauseProblem, sendProblem } from "./web/sendProblem";
+import { CANT_SAY, IMAGE_LOST, isUnexplained, NO_CONNECTION, NOT_THERE, NOT_THERE_YET, pauseProblem, sendProblem } from "./web/sendProblem";
 import { CONTINUE_FAILED, type Pause } from "./taskFailure";
 import type { MessageQueue } from "./web/messageQueue";
 import * as cloudQueue from "./web/queueActions";
@@ -2444,7 +2444,8 @@ async function post(sessionId: string, { text, images, sent, edits, lost, operat
         return "refused";
       }
     }
-    if (!unsure && isMachineRefusal(e)) {
+    // Why the cloud refused can also be news to this app: then the list says whether it was the machine.
+    if (!unsure && (isMachineRefusal(e) || (useMachines.getState().picks[sessionId] && !taskStarted(view) && isUnexplained(e)))) {
       await actions.loadCloudCatalogs(IS_WEB);
       const gone = now()?.operation === operation && (await dropGoneMachine(chatNow(sessionId)).catch(() => false));
       if (now()?.operation !== operation) return;

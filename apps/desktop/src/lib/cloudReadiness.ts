@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { api, type TaskLocation } from "./api";
+import { readCapabilities } from "./machineStore";
 import { usePlanStore } from "./plans";
 import { useStore } from "./store";
 import { cloudReadiness, defaultLocation, useRepoAccess, type CloudReadiness, type RepoAccess } from "./taskLocation";
@@ -10,7 +11,7 @@ async function loadPlan() {
   if (plans.load !== "idle") return;
   const epoch = plans.startLoading();
   try {
-    usePlanStore.getState().setFromCapabilities(await api.cloudCapabilities(), epoch);
+    usePlanStore.getState().setFromCapabilities(await readCapabilities(), epoch);
   } catch (e) {
     usePlanStore.getState().loadFailed(e, epoch);
   }

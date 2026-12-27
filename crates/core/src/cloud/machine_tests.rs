@@ -160,10 +160,23 @@ async fn a_refused_default_names_its_code_and_an_unreadable_answer_is_no_success
         error.to_string(),
         "Suneiro Cloud refused this (machine_size_unavailable, HTTP 409); it was not retried."
     );
+    // The cloud can have other reasons for it. Anything that isn't a plain code is not passed on.
+    for (code, said) in [
+        ("machine_size_not_allowed", "machine_size_not_allowed"),
+        ("machine_size_", "http_error"),
+        ("machine_size_<b>x</b>", "http_error"),
+        ("some_new_refusal", "http_error"),
+    ] {
+        world.lock().refuse = Some((403, code));
+        assert_eq!(
+            cloud.set_machine_size("m").await.unwrap_err().to_string(),
+            format!("Suneiro Cloud refused this ({said}, HTTP 403); it was not retried.")
+        );
+    }
     world.lock().refuse = None;
     world.lock().lose = true;
     assert!(cloud.set_machine_size("m").await.is_err());
-    assert_eq!(writes(&server).len(), 2, "never sent again by itself");
+    assert_eq!(writes(&server).len(), 6, "never sent again by itself");
     cloud.detach();
     Ok(())
 }
@@ -206,13 +219,9 @@ async fn without_a_pick_or_a_choice_of_machines_the_request_is_todays() -> Resul
         (sizes(&["s", "l"]), &[][..]),
         // Back to the default.
         (sizes(&["s", "l"]), &[Some("l"), None][..]),
-        // The cloud has stopped offering them.
-        (Value::Null, &[Some("l")][..]),
-        (sizes(&["l"]), &[Some("l")][..]),
-        (
-            json!({"options":[{"id":"l","cpus":"8","memoryGb":16},{"id":"s","cpus":2,"memoryGb":4}]}),
-            &[Some("l")][..],
-        ),
+        // No choice for this account.
+        (sizes(&["l"]), &[][..]),
+        (Value::Null, &[Some("l"), None][..]),
     ] {
         let (server, _) = cloud_with(offered.clone()).await;
         let (_dir, store, cloud, _, events) = setup(&server.endpoint);
@@ -234,12 +243,25 @@ async fn without_a_pick_or_a_choice_of_machines_the_request_is_todays() -> Resul
 
 #[tokio::test]
 async fn a_picked_machine_that_is_gone_starts_nothing_until_the_pick_is_taken_back() -> Result<()> {
+    for left in [
+        sizes(&["s", "m"]),
+        // The account has no choice any more: no list, or fewer than two usable ones.
+        Value::Null,
+        sizes(&["s"]),
+        sizes(&["l"]),
+        json!({"options":[{"id":"l","cpus":"8","memoryGb":16},{"id":"s","cpus":2,"memoryGb":4}]}),
+    ] {
+        gone(left).await?;
+    }
+    Ok(())
+}
+async fn gone(left: Value) -> Result<()> {
     let (server, world) = cloud_with(sizes(&["s", "m", "l"])).await;
     let (_dir, store, cloud, _, _) = setup(&server.endpoint);
     cloud.connect_key("tenant-secret").await?;
     attach(&store, &cloud, None);
     cloud.pick_machine("session", Some("l")).await?;
-    world.lock().sizes = sizes(&["s", "m"]);
+    world.lock().sizes = left;
     let error = cloud
         .prompt("session", "do work".into(), vec![])
         .await
@@ -279,5 +301,37 @@ async fn the_same_message_again_has_the_same_size_even_when_it_is_gone() -> Resu
     assert_eq!(sent[0].raw_body, sent[1].raw_body);
     assert_eq!(sent[1].headers["idempotency-key"], key);
     cloud.detach();
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_new_task_refused_for_its_machine_is_sent_once_and_keeps_its_pick() -> Result<()> {
+    for (status, code) in [
+        (409, "machine_size_unavailable"),
+        (403, "machine_size_not_allowed"),
+        (402, "machine_size_plan_required"),
+    ] {
+        let (server, world) = cloud_with(sizes(&["s", "l"])).await;
+        let (_dir, store, cloud, _, _) = setup(&server.endpoint);
+        cloud.connect_key("tenant-secret").await?;
+        attach(&store, &cloud, None);
+        cloud.pick_machine("session", Some("l")).await?;
+        world.lock().refuse = Some((status, code));
+        let error = cloud
+            .prompt("session", "do work".into(), vec![])
+            .await
+            .unwrap_err();
+        assert!(matches!(error.downcast_ref(), Some(Unsent::Refused { .. })));
+        assert!(error
+            .to_string()
+            .contains(&format!("({code}, HTTP {status})")));
+        assert!(!error.to_string().contains("internal machine detail"));
+        world.lock().refuse = None;
+        let _ = cloud.connect("session").await;
+        assert_eq!(writes(&server).len(), 1, "never sent again by itself");
+        // It didn't start, so another machine can be picked.
+        cloud.pick_machine("session", Some("s")).await?;
+        cloud.detach();
+    }
     Ok(())
 }

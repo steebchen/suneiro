@@ -3,14 +3,25 @@ import { createPortal } from "react-dom";
 import clsx from "clsx";
 import { Check, ChevronDown, Cpu, Loader2 } from "lucide-react";
 import { useShallow } from "zustand/react/shallow";
-import { CHOOSE_MACHINE, FOR_NEW_TASKS, KEEPS_MACHINE, MACHINE_GONE, MACHINE_SIZE, machineById, machineLong, machineShort, machineSpoken, NOT_AVAILABLE, NOT_SAVED, YOUR_DEFAULT } from "../lib/cloudMachine";
+import { CHOOSE_MACHINE, FOR_NEW_TASKS, KEEPS_MACHINE, KEEPS_ONLY_MACHINE, MACHINE_GONE, MACHINE_SIZE, machineById, machineLong, machineShort, machineSpoken, NOT_AVAILABLE, NOT_SAVED, YOUR_DEFAULT } from "../lib/cloudMachine";
 import { dropGoneMachine, forgetSaveProblem, pickMachine, saveMachineSize, useMachines } from "../lib/machineStore";
-import { problemText, startFixed, taskStarted, toast, useStore } from "../lib/store";
+import { IS_WEB } from "../lib/platform";
+import { actions, problemText, startFixed, taskStarted, toast, useStore } from "../lib/store";
 import { useMenu } from "./useMenu";
 
 // Cloud: the machine of a task. Without a choice of machines in the cloud's answer nothing of this is there.
 
 const failed = (e: unknown) => toast(problemText(e));
+
+/** The account can have got or lost the choice meanwhile. On the web every look at the page reads what the cloud offers (`chatSync`), and in the settings `ConnectRepository` does. */
+function useFreshMachines(active: boolean) {
+  useEffect(() => {
+    if (!active || IS_WEB) return;
+    const read = () => void actions.loadCloudCatalogs();
+    window.addEventListener("focus", read);
+    return () => window.removeEventListener("focus", read);
+  }, [active]);
+}
 
 /** Settings: the machine that new cloud tasks get. */
 export function MachineSizeSetting() {
@@ -18,9 +29,10 @@ export function MachineSizeSetting() {
   const id = useId();
   const group = useRef<HTMLDivElement>(null);
   useEffect(() => () => void forgetSaveProblem(), []);
-  if (!sizes) return null;
-  const { options, selected } = sizes;
   const saving = save?.state === "saving";
+  // The choice can end with the refusal of a new default. The user still learns what came of it.
+  if (!sizes && (!save || saving)) return null;
+  const { options, selected } = sizes ?? { options: [], selected: null };
   const onKeyDown = (e: React.KeyboardEvent) => {
     const step = { ArrowDown: 1, ArrowRight: 1, ArrowUp: -1, ArrowLeft: -1 }[e.key];
     if (!step || e.metaKey || e.ctrlKey || e.altKey) return;
@@ -34,7 +46,7 @@ export function MachineSizeSetting() {
   return (
     <section aria-labelledby={`${id}h`} data-machine-size className="space-y-2 border-t border-border pt-3 text-xs">
       <h3 id={`${id}h`} className="text-[13px] font-medium">{MACHINE_SIZE}</h3>
-      <div ref={group} role="radiogroup" aria-labelledby={`${id}h`} aria-describedby={`${id}d`} aria-busy={saving} onKeyDown={onKeyDown} className="grid gap-2 md:grid-cols-[repeat(auto-fit,minmax(180px,1fr))]">
+      {sizes && <div ref={group} role="radiogroup" aria-labelledby={`${id}h`} aria-describedby={`${id}d`} aria-busy={saving} onKeyDown={onKeyDown} className="grid gap-2 md:grid-cols-[repeat(auto-fit,minmax(180px,1fr))]">
         {options.map((o, i) => {
           const chosen = o.id === selected;
           return (
@@ -62,8 +74,8 @@ export function MachineSizeSetting() {
             </button>
           );
         })}
-      </div>
-      <p id={`${id}d`} className="text-muted">{FOR_NEW_TASKS}</p>
+      </div>}
+      {sizes && <p id={`${id}d`} className="text-muted">{FOR_NEW_TASKS}</p>}
       <div role="status">
         {save && !saving && (
           <p className="flex flex-wrap items-center gap-2 text-warn">
@@ -82,6 +94,8 @@ export function MachineSizeSetting() {
 
 function useMachine(sessionId: string) {
   const sizes = useMachines((m) => m.sizes);
+  const read = useMachines((m) => m.read);
+  const known = useMachines((m) => m.known);
   const pick = useMachines((m) => m.picks[sessionId]);
   const dropped = useMachines((m) => !!m.dropped[sessionId]);
   const { started, fixed, runsOn } = useStore(
@@ -92,8 +106,8 @@ function useMachine(sessionId: string) {
   );
   const loaded = useStore((s) => !!s.views[sessionId]?.loaded);
   // A started task has the machine that the cloud says, whatever was picked. While its chat is read nobody knows whether it has started.
-  const machine = machineById(sizes, started ? runsOn : loaded ? (pick ?? sizes?.selected) : null);
-  return { sizes, machine, started, fixed: fixed || started, gone: !!sizes && !!pick && !machineById(sizes, pick), dropped };
+  const machine = started ? machineById({ options: known }, runsOn) : machineById(sizes, loaded ? (pick ?? sizes?.selected) : null);
+  return { sizes, machine, started, fixed: fixed || started, gone: read && !!pick && !machineById(sizes, pick), dropped };
 }
 
 /** Beside the model: what the task starts on, or runs on. */
@@ -102,11 +116,11 @@ export function CloudMachinePicker({ sessionId }: { sessionId: string }) {
   useEffect(() => {
     if (gone && !fixed) dropGoneMachine(sessionId).catch(failed);
   }, [sessionId, gone, fixed]);
-  if (!sizes) return null;
-  if (!fixed) return <MachineMenu key={sessionId} sessionId={sessionId} />;
+  useFreshMachines(!fixed);
+  if (!fixed) return sizes ? <MachineMenu key={sessionId} sessionId={sessionId} /> : null;
   if (!machine) return null;
   return (
-    <span data-cloud-machine title={started ? KEEPS_MACHINE : undefined} className="min-w-0 truncate px-1.5 py-1 text-xs text-muted">
+    <span data-cloud-machine title={!started ? undefined : sizes ? KEEPS_MACHINE : KEEPS_ONLY_MACHINE} className="min-w-0 truncate px-1.5 py-1 text-xs text-muted">
       <span aria-hidden="true">{machineShort(machine)}</span>
       <span className="sr-only">{machineSpoken(machine)}</span>
     </span>
@@ -177,8 +191,8 @@ function MachineMenu({ sessionId }: { sessionId: string }) {
 
 /** At the text box, whose text stays: the picked machine is gone. */
 export function CloudMachineNotice({ sessionId }: { sessionId: string }) {
-  const { sizes, dropped, fixed } = useMachine(sessionId);
-  if (!sizes || !dropped || fixed) return null;
+  const { dropped, fixed } = useMachine(sessionId);
+  if (!dropped || fixed) return null;
   return (
     <p role="status" data-machine-notice className="mb-2 rounded-xl border border-warn/50 bg-elevated px-3.5 py-2.5 text-[13px] wrap-anywhere">
       {MACHINE_GONE}

@@ -105,17 +105,13 @@ impl Cloud {
         }
         Ok(())
     }
-    /// The machine that goes into the request for a new task. Without a pick, or in a cloud without a choice of machines, none: that cloud
-    /// refuses the field. One that is gone starts nothing: the app takes the pick back and says so (`isMachineRefusal`).
+    /// The machine that goes into the request for a new task; none without a pick. One that is gone starts nothing, also when the whole
+    /// choice is: the app takes the pick back and says so (`isMachineRefusal`).
     pub(super) fn picked_machine(&self, session_id: &str, caps: &Value) -> Result<Option<String>> {
         let Some(size) = self.store.setting(&format!("{PICK}{session_id}"))? else {
             return Ok(None);
         };
-        let offered = offered(caps);
-        if offered.is_empty() {
-            return Ok(None);
-        }
-        offered
+        offered(caps)
             .contains(&size.as_str())
             .then_some(Some(size))
             .context("This machine is no longer offered in Suneiro Cloud (machine_size_unavailable); nothing was sent")

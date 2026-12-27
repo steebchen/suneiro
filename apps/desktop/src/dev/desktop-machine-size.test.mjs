@@ -58,7 +58,7 @@ const COMMANDS = {
   },
   send_prompt: async () => {
     // The words of `picked_machine` in crates/core/src/cloud/machine.rs.
-    if (core.sizes && core.picked && !core.sizes.options.some((o) => o.id === core.picked)) throw { outcome: "refused", message: "This machine is no longer offered in Suneiro Cloud (machine_size_unavailable); nothing was sent." };
+    if (core.picked && !core.sizes?.options.some((o) => o.id === core.picked)) throw { outcome: "refused", message: "This machine is no longer offered in Suneiro Cloud (machine_size_unavailable); nothing was sent." };
     await core.send?.();
   },
 };
@@ -81,6 +81,7 @@ const { act, createElement } = await import("react");
 const { createRoot } = await import("react-dom/client");
 const { App } = await load("/src/App.tsx");
 const { CloudSettings } = await load("/src/components/CloudSettings.tsx");
+const { refreshPlan } = await load("/src/components/Paywall.tsx");
 const { actions, useStore } = await load("/src/lib/store.ts");
 const { useMachines } = await load("/src/lib/machineStore.ts");
 const initial = [useStore.getState(), useMachines.getState()];
@@ -255,3 +256,122 @@ for (const [runsOn, expected] of [["large", "8 CPUs · 16 GB"], [undefined, null
       assert.equal(text(picker()), null);
       if (expected) assert.equal($("main [data-cloud-machine]").title, "A task keeps its machine. Start a new task to use another one.");
     }));
+
+// An account can get or lose the choice while the app is open.
+const look = () => act(async () => void win.dispatchEvent(new win.Event("focus")));
+
+test("the choice begins while a new task is open: back in the app the picker is there, and the text stays", () =>
+  run({ sizes: null }, async () => {
+    await type("Fix it");
+    assert.equal(shown(), null);
+    core.sizes = both();
+    await look();
+    await until("the picker", picker);
+    assert.equal(composer().value, "Fix it");
+  }));
+
+test("... and when the user asks for the plan again", () =>
+  run({ sizes: null }, async () => {
+    core.sizes = both();
+    await act(async () => void (await refreshPlan()));
+    await until("the picker", picker);
+  }));
+
+// With a started task, whose chat has nothing to read it for.
+test("the choice begins while the settings are open", () =>
+  run({ sizes: null, started: true }, () =>
+    render(createElement(CloudSettings), async () => {
+      await settle(50);
+      assert.equal(text($("[data-machine-size]")), null);
+      core.sizes = both();
+      await look();
+      await until("the options", () => doc.querySelectorAll("[data-machine-size] [role=radio]").length === 2);
+    })));
+
+for (const [what, none] of [["no list", null], ["one option", { selected: "small", options: [SMALL] }]])
+  test(`the choice ends while a new task is open (${what}): the picker goes, the pick falls back with the sentence, the text stays`, () =>
+    run({ picked: "large" }, async () => {
+      await until("the pick", () => shown() === "8 CPUs · 16 GB");
+      await type("Fix it");
+      core.sizes = none;
+      await look();
+      await until("the notice", notice);
+      assert.equal(notice(), GONE);
+      assert.equal(picker() === null, true);
+      assert.equal(shown(), null);
+      assert.equal(composer().value, "Fix it");
+      assert.equal(core.picked, null);
+      assert.deepEqual(calls("send_prompt"), []);
+    }));
+
+test("only the core knows that the choice has ended: the sentence, the text is back, and it isn't sent again by itself", () =>
+  run({ picked: "large" }, async () => {
+    await until("the pick", () => shown() === "8 CPUs · 16 GB");
+    await type("Fix it");
+    core.sizes = null;
+    await enter();
+    await until("the notice", notice);
+    assert.equal(notice(), GONE);
+    assert.equal(composer().value, "Fix it");
+    await look();
+    await settle(20);
+    assert.equal(calls("send_prompt").length, 1);
+  }));
+
+test("a refusal of its own, for a machine that is still on the list: plain words, the text is back, one request", () =>
+  run({ picked: "large" }, async () => {
+    await until("the pick", () => shown() === "8 CPUs · 16 GB");
+    await type("Fix it");
+    core.send = async () => {
+      throw { outcome: "refused", message: "Suneiro Cloud refused this (machine_size_not_allowed, HTTP 403); it was not retried." };
+    };
+    await enter();
+    await until("the sentence", toasted);
+    assert.equal(toasted(), REFUSED);
+    assert.equal(composer().value, "Fix it");
+    await look();
+    await settle(20);
+    assert.equal(calls("send_prompt").length, 1);
+  }));
+
+test("an unknown refusal, and the choice has ended: the sentence, and the text is back", () =>
+  run({ picked: "large" }, async () => {
+    await until("the pick", () => shown() === "8 CPUs · 16 GB");
+    await type("Fix it");
+    core.send = async () => {
+      core.sizes = null;
+      throw { outcome: "refused", message: "Suneiro Cloud refused this (http_error, HTTP 403); it was not retried." };
+    };
+    await enter();
+    await until("the notice", notice);
+    assert.equal(notice(), GONE);
+    assert.equal(toasted(), null, "said once");
+    assert.equal(composer().value, "Fix it");
+    assert.equal(calls("send_prompt").length, 1);
+  }));
+
+test("a default is refused in its own way and the choice has ended: the words stay, without the options, and one request", () =>
+  run({}, () =>
+    render(createElement(CloudSettings), async () => {
+      const radios = () => [...doc.querySelectorAll("[data-machine-size] [role=radio]")];
+      await until("the options", () => radios().length === 2);
+      core.save = () => {
+        core.sizes = null;
+        return Promise.reject("Suneiro Cloud refused this (machine_size_not_allowed, HTTP 403); it was not retried.");
+      };
+      await click(radios()[1]);
+      await until("no options", () => !radios().length);
+      assert.equal(text($("[data-machine-size] [role=status]")), "This machine isn't available right now. Your default hasn't changed.");
+      await look();
+      await settle(20);
+      assert.equal(calls("cloud_set_machine_size").length, 1);
+    })));
+
+test("a started task shows its machine also when the choice has ended", () =>
+  run({ started: true, runsOn: "large" }, async () => {
+    await until("its machine", () => shown() === "8 CPUs · 16 GB");
+    core.sizes = null;
+    await act(() => actions.loadCloudCatalogs());
+    await until("the end of the choice", () => $("main [data-cloud-machine]")?.title === "A task keeps its machine.");
+    assert.equal(shown(), "8 CPUs · 16 GB");
+  }));

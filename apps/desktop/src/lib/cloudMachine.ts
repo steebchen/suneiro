@@ -24,7 +24,7 @@ export function machineSizes(answer: unknown): MachineSizes | null {
   return { selected: known.has(selected) ? selected : null, options: [...known.values()] };
 }
 
-export const machineById = (sizes: MachineSizes | null, id: string | null | undefined) => sizes?.options.find((o) => o.id === id) ?? null;
+export const machineById = (sizes: Pick<MachineSizes, "options"> | null, id: string | null | undefined) => sizes?.options.find((o) => o.id === id) ?? null;
 
 const cpus = (n: number) => `${n} ${n === 1 ? "CPU" : "CPUs"}`;
 export const machineShort = (m: MachineSize) => `${cpus(m.cpus)} · ${m.memoryGb} GB`;
@@ -36,15 +36,18 @@ export const FOR_NEW_TASKS = "For new cloud tasks. A task keeps the machine it s
 export const CHOOSE_MACHINE = "Choose the machine for this task";
 export const YOUR_DEFAULT = "Your default";
 export const KEEPS_MACHINE = "A task keeps its machine. Start a new task to use another one.";
+/** The same where there is no other one to start on. */
+export const KEEPS_ONLY_MACHINE = "A task keeps its machine.";
 export const NOT_SAVED = "Couldn't save the machine size. Your old one still applies.";
 export const NOT_AVAILABLE = "This machine isn't available right now. Your default hasn't changed.";
 export const MACHINE_GONE = "This machine is no longer offered. Your default is used.";
-/** A task's first message was refused for its machine, which is on the list still. */
+/** The first message of a task was refused for its machine, which is still on the list. */
 export const MACHINE_REFUSED = "This machine isn't available right now. Choose another one, or try again later.";
 
 /** The cloud's code, and the app's own for a message that didn't go out: by the web transport, or the desktop core (`cloud/machine.rs`), which passes the cloud's on in its text (`cloud/http.rs`). */
 export const MACHINE_UNAVAILABLE = "machine_size_unavailable";
+/** Every code that starts with `machine_size_`: the cloud can have more than one reason, and none of them is shown. */
 export function isMachineRefusal(error: unknown): boolean {
   const { code, message } = (error ?? {}) as { code?: unknown; message?: unknown };
-  return code === MACHINE_UNAVAILABLE || /\(machine_size_unavailable[,)]/.test(String(message ?? error));
+  return (typeof code === "string" && code.startsWith("machine_size_")) || /\(machine_size_[a-z0-9_]+[,)]/.test(String(message ?? error));
 }

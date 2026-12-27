@@ -675,9 +675,12 @@ store) plus about 1,260 web-only lines (`lib/web/*`, `WebSignIn`,
   the cloud's answer, and it is kept nowhere in the app. In a chat without a task the user can pick another one for that task. The pick is stored
   with the chat (the draft on the web, `cloud_size:<session>` on the Mac) without asking the cloud, goes out as `machineSize` of
   `POST /v1/tasks`, and is fixed once the first message is on its way; the same message again carries the same one. Without a pick the field
-  isn't sent, and a related task takes none over. A picked machine that is no longer offered goes back to the default with a notice; if only the
-  cloud knew it, nothing starts and the text is back in the text box. A started task shows the `machineSize` that the cloud reports for it, and
-  nothing if there is none or it isn't in the list.
+  isn't sent, and a related task takes none over. The list can change while the app is open, and the choice can begin or end with it (the cloud
+  decides that by account): every look at the page reads it again, on the Mac while a new task or the settings are open. A picked machine that
+  is no longer offered, alone or with the whole choice, goes back to the default with a notice; if only the cloud knew it, nothing starts and
+  the text is back in the text box. A refusal for the machine (every code that starts with `machine_size_`) is one sentence, and nothing is sent
+  again by itself. A started task shows the `machineSize` that the cloud reports for it, also when the choice has ended: the page remembers the
+  numbers it was offered until a reload or a sign-out. Without a size, or without its numbers, it shows nothing.
 - **No Plan for Codex**: the installed codex-acp can't plan, so with Plan the task doesn't start
   and a later switch is rejected. The composer, ⇧⇥ and the palette don't offer it (`canPlan`),
   a new task is sent with `plan: false`, and the mode is a word without a button, shown once the
