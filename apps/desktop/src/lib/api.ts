@@ -220,7 +220,11 @@ export type RootModel = { id: string; name: string | null };
 export type RootMemory = { id: string; text: string; kind: "preference" | "project"; projectId: string | null; source: "user" | "task" | null; /** as text */ updatedAt: string };
 /** Web: what changes in an entry; `projectId` null is every project. */
 export type RootMemoryChange = Partial<Pick<RootMemory, "text" | "kind" | "projectId">>;
-export type RootModels = { models: { id: string; name: string }[]; model: RootModel; /** The cloud still offers `model`; without it Root takes no message. */ offered: boolean };
+/** Web: one of Root's models. `payer`: who pays for it if it isn't included; "other" is one this app doesn't know. `connect`: it answers once the user has connected Claude. */
+export type RootModelChoice = { id: string; name: string; payer?: "claude_plan" | "anthropic_key" | "other"; connect?: true };
+/** Web: the user's own Claude for Root, as the cloud tells it: never the token or key itself. */
+export type RootClaude = { kind: "api_key" | "plan_token"; /** as text */ addedAt: string; state: "connected" | "not_accepted" | "ended" };
+export type RootModels = { models: RootModelChoice[]; model: RootModel; /** The cloud still offers `model`; without it Root takes no message. */ offered: boolean };
 
 // Raw ACP session/update payload; the transcript reducer interprets it.
 export type AcpUpdate = { sessionUpdate: string; [key: string]: any };
@@ -251,7 +255,7 @@ export type CoreEvent = (| { type: "cloudRecoveryState"; sessionId: string; stat
    */
   | { type: "messageLookup"; sessionId: string; operation: string; state: "checking" | "missing" | "found" | /** Web: the cloud had it, in a Root chat that was deleted since */ "deleted"; seen?: number; /** Web: it can't arrive any more. */ final?: true }
   | { type: "messageLookup"; sessionId: string; operation: string; state: "unsure"; seen: number; text: string; images: string[] }
-  /** Web, Root's chat: its model is another one now, or is no longer offered. */
+  /** Web, Root's chat: its model is another one now, or can't answer any more. */
   | { type: "rootModel"; sessionId: string; change: "changed" | "gone"; model: RootModel }
   /** Web, Root's chat: what a task told Root. */
   | { type: "rootNote"; sessionId: string; note: RootNoteRow }
@@ -459,6 +463,12 @@ export const api = {
   removeRootMemory: (id: string) => invoke<void>("remove_root_memory", { id }),
   /** All of them. Chats stay. */
   clearRootMemory: () => invoke<void>("clear_root_memory"),
+  /** Web: the user's own Claude for Root, null without one; `allowed` false: this account can't connect one, so nothing says that it could. */
+  rootClaude: () => invoke<{ allowed: boolean; claude: RootClaude | null }>("root_claude"),
+  /** Web: takes the place of the one before. Nobody keeps `secret` after this call. */
+  connectRootClaude: (kind: RootClaude["kind"], secret: string) => invoke<RootClaude>("connect_root_claude", { kind, secret }),
+  /** Web: resolves once there is none, also if there was none before. */
+  disconnectRootClaude: () => invoke<void>("disconnect_root_claude"),
   /** Web: the workspace and chat that show a cloud task, or null when it is gone. The chat may be archived. */
   findTask: (taskId: string) => invoke<{ workspaceId: string; sessionId: string } | null>("find_task", { taskId }),
   listRepos: () => invoke<Repo[]>("list_repos"),

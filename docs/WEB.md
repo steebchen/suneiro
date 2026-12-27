@@ -58,6 +58,7 @@ browser shows the same.
 | Message about a sign-in that was not used | sessionStorage, until it is closed or its session ends (below) | Account ID, no chat |
 | Chat list, titles, history, questions, diffs, file names | memory | Copy of what the cloud last said; read again on every load |
 | What Root remembers | memory, while its page is open; in Root's chat, its rows | Copy of what the cloud last said |
+| The user's own Claude token or key for Root | its password field, until it is sent | Never in the store, storage, a URL or a log ([ROOT-CLOUD.md](ROOT-CLOUD.md)) |
 | `suneiro.web.notified`, `suneiro.web.notifyOffer` | localStorage | IDs of the last 200 questions a notification was shown for, so that no other tab or reload shows it again; whether notifications were offered. No chat |
 
 `src/dev/web-two-browsers.test.mjs` holds this up with two separate browsers on one account.
@@ -766,6 +767,8 @@ Each deploy is a fast-forward of the Ploy repository's `main` from the new
   the notes of tasks, deleting the chat here and elsewhere, every refusal's sentence, failed answers, Root switched off.
 - `src/dev/web-root-memory.test.mjs`: what Root remembers: its rows in the chat with Undo, the page, every refusal, other tabs and accounts,
   and the choice when Root's chat is deleted.
+- `src/dev/web-root-claude.test.mjs`: the user's own Claude for Root: who sees *Your AI plans*, saving and disconnecting, that the token or key
+  stays nowhere, every state and refusal, lost answers, and who pays for each model.
 - `src/dev/web-root-drafts.test.mjs`: Root's answer while it is written, frame by frame in the order the cloud stores a turn's rows: what
   replaces it and when, several steps, a cut-off answer, reconnects, Stop, sign-out, an older cloud.
 - `src/dev/web-delete.test.mjs`: the whole web app in a DOM (clicks, keys, focus): the
