@@ -47,7 +47,7 @@ test("the Mac still lists Open Root, also when the cloud has no Root", async () 
 
       await press("/", { metaKey: true });
       const rows = [...doc.querySelectorAll("kbd")].filter((k) => k.closest(".fixed.inset-0")).map((k) => [k.textContent, k.previousElementSibling.textContent]);
-      assert.equal(rows.length, 24);
+      assert.equal(rows.length, 25);
       assert.deepEqual(rows.slice(3, 6), [["⇧⌘O", "Add repository"], ["⌘0", "Open Root"], ["⌘1 – ⌘9", "Go to workspace"]], cloud);
       await press("Escape");
 

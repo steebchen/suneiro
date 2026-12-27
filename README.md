@@ -127,7 +127,7 @@ Performance notes:
 | ⌘O | Open workspace in editor |
 | ⇧⌘O | Add repository |
 | ⌘, | Settings |
-| Enter / ⇧Enter | Send (after this turn while the agent works) / newline |
+| Enter / ⇧Enter | Send (queues while the agent works) / newline |
 | ⌘Enter / Ctrl+Enter | Send now instead of after this turn, where that is offered |
 | @ | Mention a file |
 | Esc | Stop agent |
