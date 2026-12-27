@@ -175,6 +175,12 @@ test("failed cloud tasks show the cause once, with the task ID and a step that f
     const note = renderToStaticMarkup(createElement(CloudTaskFailure, { sessionId: finished.sessionId, failure: finished.shown[0] }));
     assert.match(note, /^<div role="note".*This task is finished.*Start a new task<\/button>/s);
     assert.doesNotMatch(note, /role="alert"|runner_lease_expired|with this message/);
+    const lost = await fail("machine-lost");
+    assert.deepEqual(failures().map((it) => [it.failure.code, it.text, it.command]), [
+      ["diff_unavailable", "No changed files were saved in this task.", undefined],
+      ["runner_lease_expired", "The connection to the cloud computer was lost, so the task was stopped. Your message was not sent again.", "pnpm build"],
+    ]);
+    assert.match(renderToStaticMarkup(createElement(CloudTaskFailure, { sessionId: lost.sessionId, failure: lost.shown[1], command: "pnpm build" })), /was lost while <code[^>]*>pnpm build<\/code> was running, so .*Start a new task with this message/s);
     const uncertain = await fail("uncertain-then-runs");
     assert.deepEqual(uncertain.shown, [], "the cloud looks again by itself");
 

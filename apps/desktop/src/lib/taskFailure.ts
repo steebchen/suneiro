@@ -4,6 +4,7 @@
  * text is matched, never shown; only what the agent itself reported for a failed turn
  * is quoted, without paths, addresses and keys. Nothing is guessed: an unnamed cause says so.
  */
+import { visible } from "./permission";
 import { redact } from "./redact";
 import { expiredMessage, type Retention, STORAGE_ENDED, withChatsKept } from "./retention";
 
@@ -67,15 +68,49 @@ export function endedByTimeLimit(failure: Pick<TaskFailure, "code" | "at">, task
   if (typeof task.executionExpiresAt !== "number" || failure.at === null) return failure.code === RELEASED;
   return task.status !== "cancelled" && failure.at >= task.executionExpiresAt - STOPS_BEFORE_MS - AHEAD_MS;
 }
+/** The connection to the task's machine was lost. Why is not known, so no text says it. */
+export const CONNECTION_LOST = "runner_lease_expired";
+const LOST = "The connection to the cloud computer was lost";
+const LOST_END = ", so the task was stopped. Your message was not sent again.";
+/** The same with the command that ran, which goes between the two. */
+export const LOST_WHILE = [`${LOST} while `, ` was running${LOST_END}`] as const;
+const MAX_COMMAND = 80;
+/** One word of a shell command, with its quotes, and not an operator or the next flag. */
+const WORD = String.raw`(?![&|;<>]|(?:-[A-Za-z]|--[A-Za-z][A-Za-z-]*)(?:\s|$))((?:"(?:\\.|[^"\\])*"?|'[^']*'?|\\.?|[^\s"'\\])+)`;
+const START = "(^|[\\s\"'`(])";
+const SECRET = String.raw`[\w-]{0,40}(?:token|secret|pass|pwd|key|auth|cred|cookie|signature|header)[\w-]{0,40}`;
+/** `--token x`, `--auth=x`, `API_KEY="x y"` */
+const AFTER_NAME = new RegExp(`${START}(--?${SECRET}(?:\\s+|=)|${SECRET}=)${WORD}`, "gi");
+/** `-p x` and curl's `-H x`, also behind other letters */
+const AFTER_LETTER = new RegExp(`${START}(-[A-Za-z]{0,8}[pH]\\s+)${WORD}`, "g");
+/** `-px`, but not a flag of several letters that begins so, like `-path` */
+const WITH_LETTER = new RegExp(`${START}(-p)(?!(?:[A-Za-z]?|ath|rint0?|rintf|rune|erm|arallel|thread|assin|assout)(?:\\s|$))${WORD}`, "g");
+/** `-u name:x`, `-uname:x`. A name alone is no secret. */
+const AFTER_USER = new RegExp(`${START}(-[A-Za-z]{0,8}u\\s*|--[\\w-]{0,40}user(?:name)?(?:\\s+|=))${WORD}`, "g");
+/** `redact` doesn't know a value by the flag before it. Whether a `-p` stands for a password is not known, so it counts as one. */
+const hideFlagValues = (line: string) =>
+  line
+    .replace(AFTER_NAME, "$1$2…")
+    .replace(AFTER_LETTER, "$1$2…")
+    .replace(WITH_LETTER, "$1$2…")
+    .replace(AFTER_USER, (match, start: string, flag: string, value: string) => (value.includes(":") ? `${start}${flag}…` : match));
+/** A command for a sentence: its first line, short, with nothing secret or hidden in it. Null when nothing is left. */
+export function shortCommand(command: string): string | null {
+  // Hidden before it is cut: half a key isn't recognized any more.
+  const line = Array.from(redact(hideFlagValues(visible(command.trim().split(/[\r\n\u2028\u2029]/)[0]))).trim());
+  return line.length > MAX_COMMAND ? `${line.slice(0, MAX_COMMAND).join("")}…` : line.join("") || null;
+}
 /** The same end of a task, now known better: which reason it had, or how long the task could run. Whether the time limit was the reason is decided before (`endedByTimeLimit`). */
 export const saysMore = (before: TaskFailure, now: TaskFailure) =>
   now.code === TIME_UP && (before.code === TIME_UP || ((before.code === RELEASED || before.code === STOPPED) && !before.finished === !now.finished));
 /** Names the limit, for a task that reached it. */
 export const withTimeLimit = (failure: TaskFailure, limit: string | undefined): TaskFailure => (failure.code === TIME_UP ? { ...failure, message: timeUp(failure.finished === true, limit) } : failure);
 
-/** Changes that the cloud could not save. `maxBytes`: the largest diff it saves, if it is known here. */
-export type Unsaved = { since: string | null; reason?: string | null; maxBytes?: number };
+/** Changes that the cloud could not save. `saved`: whether any changed files of this task are; an older cloud doesn't say. `maxBytes`: the largest diff it saves, if it is known here. */
+export type Unsaved = { since: string | null; reason?: string | null; saved?: boolean | null; maxBytes?: number };
 
+/** Without its full stop: a cause can follow. */
+export const NOTHING_SAVED = "No changed files were saved in this task";
 const IGNORE = "Add uncommitted folders that don't belong in the repository to .gitignore";
 const SPLIT = "or split the work into smaller tasks";
 /**
@@ -93,14 +128,17 @@ const UNSAVED: Record<string, (maxBytes?: number) => string> = {
 /**
  * The cloud could not save the changes (`diff_unavailable`). `since`: the time after which they are missing, shown in the
  * person's own time, with its date once that isn't today. An older cloud, and the runner about its own diff, name none.
+ * When nothing of the task is saved, there is no "after": nobody should look for files from before.
  * A later save takes it back (`changes_saved`).
  */
-export function changesMissing({ since, reason, maxBytes }: Unsaved, now = Date.now()): string {
+export function changesMissing({ since, reason, saved, maxBytes }: Unsaved, now = Date.now()): string {
   const at = new Date(since ?? NaN);
   const today = new Date(now);
   const date: Intl.DateTimeFormatOptions =
     at.toDateString() === today.toDateString() ? {} : { month: "short", day: "numeric", ...(at.getFullYear() === today.getFullYear() ? {} : { year: "numeric" }) };
-  const lost = Number.isNaN(at.getTime())
+  const lost = saved === false
+    ? NOTHING_SAVED
+    : Number.isNaN(at.getTime())
     ? "Suneiro Cloud could not collect the changes of this turn"
     : `Suneiro Cloud could not save the changes made after ${at.toLocaleString(undefined, { ...date, hour: "numeric", minute: "2-digit" })}`;
   return reason && Object.hasOwn(UNSAVED, reason) ? `${lost}: ${UNSAVED[reason](maxBytes)}` : `${lost}.`;
@@ -120,7 +158,7 @@ const CAUSES: Record<string, Known> = {
   private_execution_unavailable: over("Suneiro Cloud can't run this task right now. Nothing was sent again."),
   runner_stopped: over("The cloud workspace for this task stopped, or never started. Your message was not sent again."),
   execution_ended: over("The cloud workspace for this task ended before the agent was done. Your message was not sent again."),
-  runner_lease_expired: over("The cloud workspace running this task stopped responding, so the task was stopped. Your message was not sent again."),
+  [CONNECTION_LOST]: over(`${LOST}${LOST_END}`),
   turn_log_limit: over("This task stopped because one turn produced more output than Suneiro Cloud can store. Its work up to then may be incomplete. Start a new task, and ask for shorter output or smaller steps."),
   request_deadline_expired: over("A question or permission request in this task was not answered in time, so the task was stopped."),
   runner_restarted: over("The cloud workspace restarted while it worked on your message. The message was not sent again."),
@@ -137,7 +175,7 @@ const SENTENCES: Record<string, string> = {
   "The task's start commit is not in the repository; nothing was started": "source_revision_unavailable",
   "Execution allocation expired": "execution_allocation_expired",
   "Runner stopped or launch could not be established; no prompt replay": "runner_stopped",
-  "Runner lease expired": "runner_lease_expired",
+  "Runner lease expired": CONNECTION_LOST,
   "Pending request deadline expired": "request_deadline_expired",
   "Dispatch outcome uncertain after supervisor restart; never replayed": "runner_restarted",
   "Retention expired; provider stopped and deleted": "retention_expired",

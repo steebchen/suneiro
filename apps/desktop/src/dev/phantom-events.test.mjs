@@ -98,7 +98,7 @@ test("every Phantom event type maps to the core event the desktop emits", () => 
     { sessionId: session, workspaceId: "ws", repoId: "github_123", agent: "claude", model: "claude-sonnet", ts: Date.parse("2026-12-01T10:00:06.000Z"), inputTokens: 1200, cachedTokens: 300, outputTokens: 250, costUsd: 0.0123, cost: 0.0123, estimated: false },
   );
   assert.deepEqual(bySeq[12], { type: "checkpoint", sessionId: session, commit: "0123456789abcdef0123456789abcdef01234567", cloudSeq: 12 });
-  assert.deepEqual(bySeq[13], { type: "turnEnd", sessionId: session, stopReason: "end_turn", ts: Date.parse("2026-12-01T10:00:08.000Z"), cloudSeq: 13, unanswered: ["permission"], waited: 4000 }, "p1 got no answer, and q1 did; the turn waited for both");
+  assert.deepEqual(bySeq[13], { type: "turnEnd", sessionId: session, stopReason: "end_turn", ts: Date.parse("2026-12-01T10:00:08.000Z"), cloudSeq: 13, unanswered: ["permission"], waiting: ["tc3"], waited: 4000 }, "p1 got no answer, and q1 did; the turn waited for both");
   assert.equal(bySeq[14].type, "cloudIgnored");
   // A turn-less interruption with an allocation reason is a state change, not a turn end.
   assert.deepEqual(bySeq[15], {
