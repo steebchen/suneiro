@@ -71,8 +71,11 @@ for (const end of ["cancels", "saves", "lets it go out"])
     run(async (p, id) => {
       await enter(one, "Old");
       await shows(two, [["Old", "Waiting · 1 of 1"]]);
+      // The first window sleeps, and its two minutes are over soon.
+      p.editors.ms = 1_000;
       await edit(one, "Old", "Mine");
-      p.holdRanOut(id);
+      await waitFor("edited elsewhere", async () => (await list(two))[0][1] === "Being edited in another window.");
+      p.editors.ms = 120_000;
       await waitFor("free", async () => (await list(two))[0][1] === "Waiting · 1 of 1");
       await edit(two, "Old", "Theirs");
       const again = () => one.run((app) => app.act(async () => void app.doc.dispatchEvent(new app.win.Event("visibilitychange"))));

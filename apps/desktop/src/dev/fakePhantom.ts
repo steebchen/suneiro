@@ -7,8 +7,8 @@
  * build before it (100ba1e), which has none of that.
  *
  * `features: { messageQueue: true }` turns on the message queue: `whenBusy` on a message, the routes under
- * `/v1/tasks/{id}/queue`, `task.queue` and the event `queue_changed`. The service is still being built, so this
- * follows its agreed contract, and the codes of a held message after a stop or a failed turn are this fake's.
+ * `/v1/tasks/{id}/queue`, `task.queue` and the event `queue_changed`, as in steebchen/phantom#131 (273dd8f: docs/API.md, "Messages
+ * while a turn runs", and `queue-service.ts`). Left out: the tries of its passes, the account's storage, and who may send at the end of a turn.
  */
 import { createHash } from "node:crypto";
 
@@ -106,7 +106,8 @@ export const FAKE_PULLS = [
 
 /** A message that waits in the cloud. `edit`: somebody edits it, until then. */
 export type FakeQueued = { id: string; text: string; attachments?: { id: string }[]; createdAt: string; version: number; state: "waiting" | "held"; code?: string; limit?: string; now?: boolean; edit?: { id: string; until: number } };
-const EDITING_MS = 120_000;
+const QUEUED_BYTES = 200_000;
+const UUID = /^[0-9a-f]{8}-([0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
 
 /** What an agent could report with everything in it that must not be shown (the key is made up). */
 export const LEAKY_ERROR = "Internal error: can't read /home/agent/.config/claude/settings.json, connect ECONNREFUSED 127.0.0.1:8790 (http://localhost:8790/v1/messages), key sk-ant-api03-FAKEfake0123456789abcdef";
@@ -190,9 +191,11 @@ export function fakePhantom(options: { legacy?: boolean; /** Reads without the r
   };
   // A turn never carries its prompt, and nothing says that the sandbox is gone.
   const publicTask = (task: Task) => {
-    const { events: _events, sandboxDeleted: _gone, title, queue, ...rest } = task;
-    return { ...rest, turns: task.turns.map(({ prompt: _prompt, ...turn }: any) => turn), ...(legacy ? {} : { ...(title ? { title } : {}), lastActivityAt: lastActivityAt(task) }), ...(queueOn() ? { queue: (queue ?? []).map(({ edit, ...item }: FakeQueued) => ({ ...item, ...(edit && edit.until > Date.now() ? { editingUntil: edit.until } : {}) })) } : {}) };
+    const { events: _events, sandboxDeleted: _gone, title, queue: _queue, ...rest } = task;
+    return { ...rest, turns: task.turns.map(({ prompt: _prompt, stopId: _stop, ...turn }: any) => turn), ...(legacy ? {} : { ...(title ? { title } : {}), lastActivityAt: lastActivityAt(task) }) };
   };
+  /** Only the look at one chat and the answers of the queue show what waits, and only when something does. */
+  const withQueue = (task: Task) => ({ ...publicTask(task), ...(task.queue?.length ? { queue: task.queue.map(({ edit, ...item }: FakeQueued) => ({ ...item, ...(edit && edit.until > Date.now() ? { editingUntil: edit.until } : {}) })) } : {}) });
   const listed = (id: string) => repositories.some((r) => r.id === id);
   /** service.ts `mayRead`: the signed-in owner keeps reading a chat after its repository was removed. */
   const mayRead = (task: Task) => listed(task.source.repositoryId) || (!legacy && options.nativeOwner !== false);
@@ -218,7 +221,7 @@ export function fakePhantom(options: { legacy?: boolean; /** Reads without the r
     task.artifacts.push(artifact);
     push(task, "artifact", { artifact });
   };
-  const features = (): Record<string, boolean> => ({ events: true, sse: true, questions: true, permissions: true, steering: true, imageUploads: true, recovery: true, relatedTasks: true, sourceSnapshots: true, publicRepositories: true, privateRepositories: true, repositoryConnections: true, workspaceCommands: true, workspaceReview: true, checkpoints: true, checkpointRestore: true, files: true, gitPublish: true, billing: accounts.billing && options.nativeOwner !== false, ...(legacy ? {} : { rename: true, savedChanges: true }), ...options.features });
+  const features = (): Record<string, boolean> => ({ events: true, sse: true, questions: true, permissions: true, steering: true, imageUploads: true, recovery: true, relatedTasks: true, sourceSnapshots: true, publicRepositories: true, privateRepositories: true, repositoryConnections: true, workspaceCommands: true, workspaceReview: true, checkpoints: true, checkpointRestore: true, files: true, gitPublish: true, billing: accounts.billing && options.nativeOwner !== false, ...(legacy ? {} : { rename: true, savedChanges: true }), ...options.features, ...(options.features?.messageQueue ? { messageQueue: queueOn() } : {}) });
   const push = (task: Task, type: string, payload: Record<string, unknown>, turnId: string | null = null) => {
     const seq = task.lastSeq + 1;
     task.events.push({ schemaVersion: 1, id: `${task.id}-e${seq}`, taskId: task.id, seq, turnId, ts: now(), type, payload });
@@ -239,20 +242,26 @@ export function fakePhantom(options: { legacy?: boolean; /** Reads without the r
   };
 
   // ---- The message queue ----
-  const queueOn = () => options.features?.messageQueue === true;
+  /** For signed-in accounts only. */
+  const queueOn = () => options.features?.messageQueue === true && options.nativeOwner !== false;
   /** `slow`: a stop takes until `stopped`. */
   const stops = { slow: false };
   /** Why the cloud's own try to start a waiting message is refused: a limit that frees with a place, or `dailyTurns`. */
   const places: { refuse?: { code: string; limit?: string } } = {};
+  /** How long an editor that says nothing holds its message. */
+  const editors = { ms: 120_000 };
   const gone = new Map<string, "sent" | "deleted">();
   const turnRuns = (task: Task) => !!task.turns.length && !TERMINAL.includes(task.turns.at(-1).outcome);
   const editing = (item: FakeQueued) => !!item.edit && item.edit.until > Date.now();
-  const queueChanged = (task: Task) => push(task, "queue_changed", {});
   const queueOf = (task: Task): FakeQueued[] => (task.queue ??= []);
-  /** Every waiting message is held, also the one that was to go next. */
-  const holdAll = (task: Task, code: string) => {
+  const queueChanged = (task: Task) => {
+    const waiting = queueOf(task).filter((i) => i.state === "waiting").length;
+    push(task, "queue_changed", { waiting, held: queueOf(task).length - waiting });
+  };
+  /** message-queue.ts `holdQueue`: every waiting message is held, also the one that was to go next, and one that is open in an editor. */
+  const holdAll = (task: Task, code: string, limit?: string) => {
     const waiting = queueOf(task).filter((i) => i.state === "waiting");
-    for (const item of waiting) Object.assign(item, { state: "held", code, limit: undefined, now: undefined });
+    for (const item of waiting) Object.assign(item, { state: "held", code, limit, now: undefined, edit: undefined });
     if (waiting.length) queueChanged(task);
   };
   /** Starts a turn that runs until `finish`, or answers at once. */
@@ -260,119 +269,163 @@ export function fakePhantom(options: { legacy?: boolean; /** Reads without the r
     const commandId = startTurn(task, text);
     const turn = task.turns.at(-1).id;
     push(task, "user_message", { text, attachments, ...(queuedId ? { queuedId } : {}) }, turn);
-    if (options.repliesWait) {
-      task.status = "queued";
-      push(task, "status", { status: "queued" }, turn);
-    } else if (options.repliesRun) {
-      task.status = "running";
-      push(task, "status", { status: "running" }, turn);
-    } else respond(task, `Reply: ${text}`);
+    if (options.repliesWait || options.repliesRun) {
+      task.status = options.repliesWait ? "queued" : "running";
+      push(task, "status", { status: task.status }, turn);
+    }
+    if (queuedId) queueChanged(task);
+    if (!options.repliesWait && !options.repliesRun) respond(task, `Reply: ${text}`);
     return commandId;
   };
   /** The cloud's own try: the first waiting message becomes a turn, if none runs and nobody edits it. */
   const advance = (task: Task) => {
     const next = queueOf(task).find((i) => i.state === "waiting");
-    if (!queueOn() || !next || turnRuns(task) || editing(next) || task.sandboxDeleted || task.availabilityReason) return;
+    if (!next || turnRuns(task) || editing(next)) return;
+    if (closed(task)) return holdAll(task, "task_ended");
     if (places.refuse) {
       const { code, limit } = places.refuse;
-      Object.assign(next, { code, limit, state: limit === "dailyTurns" ? "held" : "waiting" });
+      if (limit === "dailyTurns") return holdAll(task, code, limit);
+      if (next.code === code && next.limit === limit) return;
+      Object.assign(next, { code, limit });
       return queueChanged(task);
     }
     task.queue = queueOf(task).filter((i) => i !== next);
     gone.set(next.id, "sent");
-    queueChanged(task);
     begin(task, next.text, next.attachments ?? [], next.id);
   };
-  /** The running turn is stopped: at once, or with `stopped`. */
-  const stopTurn = (task: Task) => {
-    if (!turnRuns(task) || task.status === "cancelling") return;
-    task.status = "cancelling";
-    push(task, "status", { status: "cancelling" }, task.turns.at(-1).id);
-    if (!stops.slow) stopped(task.id);
+  /** service.ts `stopTurn`: a turn is stopped once, and every stop of it has the `commandId` of the first. */
+  const stopTurn = (task: Task): string => {
+    const turn = task.turns.at(-1);
+    if (turn.stopId) return turn.stopId;
+    turn.stopId = uuid();
+    if (turnRuns(task)) {
+      task.status = "cancelling";
+      push(task, "status", { status: "cancelling" }, turn.id);
+    }
+    return turn.stopId;
   };
   /** The turn that is being stopped has ended. */
   const stopped = (taskId: string) => {
     const task = tasks.get(taskId)!;
     push(task, "cancelled", { stopReason: "cancelled" }, task.turns.at(-1).id);
-    task.status = "idle";
-    push(task, "status", { status: "idle" });
+    task.status = "cancelled";
     advance(task);
   };
+  const stopsNow = (task: Task) => void (task.status === "cancelling" && !stops.slow && stopped(task.id));
   /** The running turn ends: well, or not (then what waits is held). */
   const finish = (taskId: string, text = "Done", outcome: "completed" | "failed" = "completed") => {
     const task = tasks.get(taskId)!;
     if (outcome === "completed") return respond(task, text);
     push(task, "turn_failed", { message: "internal" }, task.turns.at(-1).id);
     task.status = "failed";
-    holdAll(task, "turn_failed");
+    holdAll(task, "task_ended");
   };
   /** A place is free again. */
   const placeFree = (taskId: string) => {
     places.refuse = undefined;
     advance(tasks.get(taskId)!);
   };
-  /** An editor said nothing for two minutes. */
+  /** An editor said nothing for two minutes. No event says so: the next one comes when the message goes out. */
   const holdRanOut = (taskId: string) => {
     const task = tasks.get(taskId)!;
     for (const item of queueOf(task)) item.edit = undefined;
-    queueChanged(task);
     advance(task);
   };
-  /** A `stop` message or a waiting one goes next: behind those that do already, and without stopping the turn of the first. */
-  const goesNow = (task: Task, item: FakeQueued) => {
-    const rest = queueOf(task).filter((i) => i !== item);
-    const first = !rest.some((i) => i.now && i.state === "waiting");
-    const at = rest.map((i) => !!i.now).lastIndexOf(true) + 1;
-    task.queue = [...rest.slice(0, at), Object.assign(item, { now: true, state: "waiting", code: undefined, limit: undefined }), ...rest.slice(at)];
-    queueChanged(task);
-    if (!turnRuns(task)) return void advance(task);
-    if (!first) return;
-    const commandId = uuid();
-    stopTurn(task);
-    return commandId;
+  /** service.ts `followupAvailable`: why the task takes no message, whichever. */
+  const closed = (task: Task): Response | null => {
+    if (task.availabilityReason === "execution_allocation_expired") return error(410, task.availabilityReason, "internal allocation detail");
+    if (task.sandboxDeleted || task.status === "archived") return error(409, "task_unavailable", "Task unavailable");
+    if (task.availabilityReason || ["interrupted", "failed"].includes(task.status)) return error(409, "resume_unavailable", "internal lease detail");
+    return null;
   };
-  const queueRoute = (task: Task, method: string, itemId: string, sub: string | undefined, body: any): Record<string, unknown> | Response => {
+  /** message-queue.ts `toFront`: behind the waiting ones that go now already, before all others. */
+  const toFront = (task: Task, item: FakeQueued) => {
+    const rest = queueOf(task).filter((i) => i !== item);
+    const at = rest.map((i) => i.state === "waiting" && !!i.now).lastIndexOf(true) + 1;
+    task.queue = [...rest.slice(0, at), item, ...rest.slice(at)];
+  };
+  /** Only of the number the answer says how many: without it, the texts are too long together. */
+  const noRoom = (queue: FakeQueued[]) => {
+    const max = Number(options.limits?.maxQueuedMessages ?? 5);
+    if (queue.length > max) return error(409, "queue_full", "internal queue detail", { allowed: max });
+    return queue.reduce((sum, i) => sum + Buffer.byteLength(i.text), 0) > QUEUED_BYTES ? error(409, "queue_full", "internal queue detail") : null;
+  };
+  /** A turn that no runner has taken yet can't be stopped. */
+  const cantStop = (task: Task) => (turnRuns(task) && ["queued", "provisioning"].includes(task.status) ? error(409, "turn_not_running", "internal queue detail") : null);
+  const written = new Map<string, { task: Task; request: string; status: number; said: Record<string, unknown> }>();
+  /** Every answer of the queue has the task as it is after the write and what that sent. The same key again is the same write. */
+  const queueAnswer = (task: Task, key: string, request: string, said: { queuedId: string; commandId?: string; sent?: true }, status = 200) => {
+    advance(task);
+    written.set(key, { task, request, status, said });
+    operations.set(key, { task, ...said });
+    return json({ task: withQueue(task), ...said }, status);
+  };
+  const queueRepeated = (key: string, request: string) => {
+    const first = written.get(key);
+    if (!first) return null;
+    return first.request === request ? json({ task: withQueue(first.task), ...first.said }, first.status) : error(409, "idempotency_conflict", "Idempotency-Key was used for another request");
+  };
+  const queueMessage = (task: Task, key: string, request: string, whenBusy: "queue" | "stop", text: string, attached: { id: string }[]) => {
+    const item: FakeQueued = { id: uuid(), text, ...(attached.length ? { attachments: attached } : {}), createdAt: now(), version: 1, state: "waiting", ...(whenBusy === "stop" ? { now: true } : {}) };
+    const refused = noRoom([...queueOf(task), item]) ?? (whenBusy === "stop" ? cantStop(task) : null);
+    if (refused) return refused;
+    const commandId = whenBusy === "stop" && turnRuns(task) ? stopTurn(task) : undefined;
+    if (whenBusy === "stop") toFront(task, item);
+    else queueOf(task).push(item);
+    queueChanged(task);
+    if (commandId) stopsNow(task);
+    return queueAnswer(task, key, request, { queuedId: item.id, ...(commandId ? { commandId } : {}) }, 202);
+  };
+  const queueRoute = (task: Task, method: string, itemId: string, sub: string | undefined, body: any, key: string, request: string): Response => {
     const item = queueOf(task).find((i) => i.id === itemId);
-    if (!item) return gone.get(itemId) === "sent" ? error(409, "queue_item_sent", "internal queue detail", { sent: true }) : error(404, "queue_item_not_found", "internal queue detail");
-    const others = editing(item) && item.edit!.id !== body?.editId;
-    if (method === "POST" && sub === "editing") {
-      if (body.done === true) {
-        if (item.edit && !others) {
-          item.edit = undefined;
-          queueChanged(task);
-        }
-        advance(task);
-        return { editingUntil: null };
-      }
-      if (others) return error(409, "queue_item_editing", "internal queue detail");
-      if (body.expectedVersion !== item.version) return error(409, "stale_queue_item", "internal queue detail", { version: item.version });
-      item.edit = { id: body.editId, until: Date.now() + EDITING_MS };
-      queueChanged(task);
-      return { editingUntil: item.edit.until };
-    }
-    if (method === "PATCH" && !sub) {
-      if (others) return error(409, "queue_item_editing", "internal queue detail");
-      if (body.expectedVersion !== item.version) return error(409, "stale_queue_item", "internal queue detail", { version: item.version });
-      if (!body.prompt.trim() && !item.attachments?.length) return error(400, "validation_error", "Prompt required");
-      Object.assign(item, { text: body.prompt, version: item.version + 1, edit: undefined });
-      queueChanged(task);
-      advance(task);
-      return { queuedId: item.id, version: item.version };
-    }
+    if (!UUID.test(itemId)) return error(400, "validation_error", "Invalid request");
     if (method === "DELETE" && !sub) {
+      if (!item) return queueAnswer(task, key, request, { queuedId: itemId, ...(gone.get(itemId) === "sent" ? { sent: true as const } : {}) });
       task.queue = queueOf(task).filter((i) => i !== item);
       gone.set(item.id, "deleted");
       queueChanged(task);
+      return queueAnswer(task, key, request, { queuedId: itemId });
+    }
+    const editingRoute = method === "POST" && sub === "editing";
+    if ((editingRoute || body?.editId !== undefined) && !UUID.test(body?.editId)) return error(400, "validation_error", "Invalid request");
+    if (!item) return gone.get(itemId) === "sent" ? error(409, "queue_item_sent", "internal queue detail") : error(404, "queue_item_not_found", "internal queue detail");
+    const busy = editing(item) && item.edit!.id !== body?.editId ? error(409, "queue_item_editing", "internal queue detail") : null;
+    const fixed = item.now ? error(409, "queue_item_sending", "internal queue detail") : busy;
+    if (editingRoute) {
+      if (fixed) return fixed;
+      const before = editing(item) ? item.edit!.id : undefined;
+      if (body.done === true) item.edit = undefined;
+      else if (body.expectedVersion !== item.version) return error(409, "stale_queue_item", "internal queue detail");
+      else item.edit = { id: body.editId, until: Date.now() + editors.ms };
+      // One that is only extended says nothing.
+      if (item.edit?.id !== before) queueChanged(task);
+      const until = item.edit?.until;
       advance(task);
-      return { queuedId: item.id, deleted: true };
+      return json({ task: withQueue(task), queuedId: itemId, ...(until ? { editingUntil: until } : {}) });
+    }
+    if (method === "PATCH" && !sub) {
+      if (fixed) return fixed;
+      if (body.expectedVersion !== item.version) return error(409, "stale_queue_item", "internal queue detail");
+      if (!body.prompt.trim() && !item.attachments?.length) return error(400, "validation_error", "Prompt required");
+      const full = noRoom(queueOf(task).map((i) => (i === item ? { ...item, text: body.prompt } : i)));
+      if (full) return full;
+      Object.assign(item, { text: body.prompt, version: item.version + 1, edit: undefined });
+      queueChanged(task);
+      return queueAnswer(task, key, request, { queuedId: itemId });
     }
     if (method === "POST" && sub === "send") {
-      if (editing(item)) return error(409, "queue_item_editing", "internal queue detail");
-      if (body?.whenBusy === "stop") return { queuedId: item.id, commandId: goesNow(task, item) };
-      Object.assign(item, { state: "waiting", code: undefined, limit: undefined });
+      const stop = body?.whenBusy === "stop";
+      const refused = (editing(item) ? error(409, "queue_item_editing", "internal queue detail") : null) ?? closed(task) ?? (stop ? cantStop(task) : null);
+      if (refused) return refused;
+      const commandId = stop && turnRuns(task) ? stopTurn(task) : undefined;
+      Object.assign(item, { state: "waiting", code: undefined, limit: undefined, edit: undefined });
+      if (!item.now) {
+        if (stop) item.now = true;
+        toFront(task, item);
+      }
       queueChanged(task);
-      advance(task);
-      return { queuedId: item.id };
+      if (commandId) stopsNow(task);
+      return queueAnswer(task, key, request, { queuedId: itemId, ...(commandId ? { commandId } : {}) }, 202);
     }
     return error(404, "not_found", "Route not found");
   };
@@ -383,7 +436,7 @@ export function fakePhantom(options: { legacy?: boolean; /** Reads without the r
    */
   const network: { lose?: "answer" | "request"; arrive?: () => Promise<Response>; noLookup?: boolean; /** which writes `lose`, `hold` and `refuse` are about, as "METHOD /path"; without it a prompt */ on?: RegExp; /** the next one waits on its way */ hold?: Promise<unknown>; /** the next one is refused */ refuse?: { status: number; code: string; details?: Record<string, unknown> } } = {};
   /** http.ts `/v1/operations/{key}`: the task and command an Idempotency-Key was accepted for. */
-  const operations = new Map<string, { task: Task; commandId?: string; queuedId?: string }>();
+  const operations = new Map<string, { task: Task; commandId?: string; queuedId?: string; sent?: true }>();
   /** The first answer per key. A repeated request gets it again, whatever plan and limits say by then; another one under the same key is refused. */
   const answered = new Map<string, { request: string; answer: string }>();
   const repeated = (key: string, request: string) => {
@@ -443,7 +496,7 @@ export function fakePhantom(options: { legacy?: boolean; /** Reads without the r
       return json({ url: `${BILLING_ORIGIN}/checkout?plan=${body.planId}` });
     }
     // Extending and ending an editing is the only write without a key.
-    const editingRoute = queueOn() && /\/queue\/[^/]+\/editing$/.test(url.pathname);
+    const editingRoute = !legacy && /\/queue\/[^/]+\/editing$/.test(url.pathname);
     if (editingRoute && headers["idempotency-key"]) return error(400, "validation_error", "No Idempotency-Key here");
     if (method !== "GET" && !editingRoute && !headers["idempotency-key"]) return error(400, "idempotency_key_required", "Valid Idempotency-Key required");
     const parts = url.pathname.split("/").filter(Boolean).map(decodeURIComponent);
@@ -500,7 +553,7 @@ export function fakePhantom(options: { legacy?: boolean; /** Reads without the r
     if (resource === "operations" && id && method === "GET") {
       if (network.noLookup) return error(503, "storage_pressure", "Try again");
       const found = operations.get(id);
-      return found && mayRead(found.task) ? json({ result: { task: publicTask(found.task), commandId: found.commandId, ...(found.queuedId ? { queuedId: found.queuedId } : {}) } }) : error(404, "not_found", "Operation not found");
+      return found && mayRead(found.task) ? json({ result: found.queuedId ? { ...found, task: withQueue(found.task) } : { task: publicTask(found.task), commandId: found.commandId } }) : error(404, "not_found", "Operation not found");
     }
     if (resource !== "tasks") return error(404, "not_found", "Not found");
     if (!id) {
@@ -628,7 +681,7 @@ export function fakePhantom(options: { legacy?: boolean; /** Reads without the r
     // Writes, and everything that reads the live workspace, still need the repository. Only deleting doesn't: the chat is the owner's.
     const deleting = method === "DELETE" && !action && !legacy && options.deleteNeedsRepository !== true;
     if (((method !== "GET" && !deleting) || ["changes", "files", "file"].includes(action)) && !listed(task.source.repositoryId)) return error(404, "not_found", "Task not found");
-    const snapshot = () => json({ task: publicTask(task), lastSeq: task.lastSeq, pendingRequests: task.pendingRequests });
+    const snapshot = () => json({ task: withQueue(task), lastSeq: task.lastSeq, pendingRequests: task.pendingRequests });
     if (!action && method === "GET") return snapshot();
     if (!action && method === "PATCH" && !legacy) {
       if (Object.keys(body ?? {}).some((k) => k !== "title") || typeof body?.title !== "string" || body.title.length > 200 || !oneLine(body.title)) return error(400, "validation_error", "Title required");
@@ -669,7 +722,7 @@ export function fakePhantom(options: { legacy?: boolean; /** Reads without the r
     }
     if (action === "messages" && method === "POST") {
       if (Buffer.byteLength(String(init.body)) > MESSAGE_BODY) return error(413, "body_too_large", "Request exceeds byte limit");
-      const again = repeated(headers["idempotency-key"], asked);
+      const again = repeated(headers["idempotency-key"], asked) ?? queueRepeated(headers["idempotency-key"], asked);
       if (again) return again;
       const images = (body.attachmentIds ?? []).map((id: string) => task.attachments?.find((a: any) => a.id === id));
       if (images.length > MESSAGE_IMAGES || new Set(images).size !== images.length) return error(400, "invalid_attachments", "At most eight unique images are supported");
@@ -680,24 +733,14 @@ export function fakePhantom(options: { legacy?: boolean; /** Reads without the r
       const unknown = modelRefusal(task.agent);
       if (unknown) return unknown;
       if (capacity.refuse) return json({ error: capacity.refuse }, capacity.refuse.status);
-      if (task.availabilityReason === "execution_allocation_expired") return error(410, task.availabilityReason, "internal allocation detail");
-      if (task.sandboxDeleted) return error(409, "task_unavailable", "Task unavailable");
-      if (task.availabilityReason || task.status === "interrupted") return error(409, "resume_unavailable", "internal lease detail");
       const { whenBusy } = body;
-      if (whenBusy !== undefined && (!queueOn() || !["queue", "stop"].includes(whenBusy))) return error(400, "validation_error", "Unknown field whenBusy");
+      if (whenBusy !== undefined && (legacy || !["queue", "stop"].includes(whenBusy))) return error(400, "validation_error", "Unknown field whenBusy");
+      if (whenBusy && !queueOn()) return error(409, "queue_unavailable", "Messages wait for a turn only for a signed-in account");
+      const over = closed(task);
+      if (over) return over;
       const attached = (body.attachmentIds ?? []).map((a: string) => ({ id: a }));
       const key = headers["idempotency-key"];
-      if (whenBusy && (turnRuns(task) || queueOf(task).some((i) => i.state === "waiting"))) {
-        const max = Number(options.limits?.maxQueuedMessages ?? 5);
-        if (queueOf(task).length >= max) return error(409, "queue_full", "internal queue detail", { allowed: max });
-        const item: FakeQueued = { id: uuid(), text: body.prompt, ...(attached.length ? { attachments: attached } : {}), createdAt: now(), version: 1, state: "waiting" };
-        task.queue = [...queueOf(task), item];
-        const commandId = whenBusy === "stop" ? goesNow(task, item) : (queueChanged(task), undefined);
-        operations.set(key, { task, commandId, queuedId: item.id });
-        const said = { task: publicTask(task), queuedId: item.id, ...(commandId ? { commandId } : {}) };
-        answered.set(key, { request: asked, answer: JSON.stringify(said) });
-        return json(said, 202);
-      }
+      if (whenBusy && (turnRuns(task) || queueOf(task).some((i) => i.state === "waiting"))) return queueMessage(task, key, asked, whenBusy, body.prompt, attached);
       if (turnRuns(task)) return error(409, "turn_active", "Task already has an active turn");
       const commandId = begin(task, body.prompt, attached);
       operations.set(key, { task, commandId });
@@ -712,25 +755,19 @@ export function fakePhantom(options: { legacy?: boolean; /** Reads without the r
       task.attachments = [...(task.attachments ?? []), attachment];
       return json({ attachment }, 201);
     }
-    if (action === "queue" && sub && queueOn()) {
+    if (action === "queue" && sub && !legacy) {
+      if (!queueOn()) return error(409, "queue_unavailable", "Messages wait for a turn only for a signed-in account");
       const key = headers["idempotency-key"];
-      const again = key ? repeated(key, `${method} ${asked}`) : null;
-      if (again) return again;
-      const said = queueRoute(task, method, sub, subAction, body);
-      if (said instanceof Response) return said;
-      if (!key) return json(said);
-      operations.set(key, { task, ...said });
-      const full = { task: publicTask(task), ...said };
-      answered.set(key, { request: `${method} ${asked}`, answer: JSON.stringify(full) });
-      return json(full, 202);
+      const request = `${method} ${asked}`;
+      return (key ? queueRepeated(key, request) : null) ?? queueRoute(task, method, sub, subAction, body, key, request);
     }
     if (action === "cancel" && method === "POST" && queueOn()) {
       const key = headers["idempotency-key"];
       const again = repeated(key, asked);
       if (again) return again;
-      holdAll(task, "stopped");
-      stopTurn(task);
-      const commandId = uuid();
+      holdAll(task, "task_stopped");
+      const commandId = stopTurn(task);
+      stopsNow(task);
       operations.set(key, { task, commandId });
       return accepted(key, asked, task, commandId);
     }
@@ -760,6 +797,7 @@ export function fakePhantom(options: { legacy?: boolean; /** Reads without the r
       if (["queued", "provisioning", "running", "cancelling", "waiting_for_input"].includes(task.status)) return error(409, "turn_active", "Cancel and acknowledge the active turn first");
       if (action === "restore" && task.sandboxDeleted) return error(409, "resume_unavailable", "Retained conversation unavailable");
       if (action === "archive" && task.status !== "archived") {
+        holdAll(task, "task_ended");
         task.archivedStatus = task.status;
         task.status = "archived";
       } else if (action === "restore" && task.status === "archived") task.status = task.archivedStatus ?? "idle";
@@ -854,6 +892,7 @@ export function fakePhantom(options: { legacy?: boolean; /** Reads without the r
     const turn = task.turns.at(-1);
     const message = ENDED[reason];
     const told = task.availabilityReason === reason;
+    holdAll(task, "task_ended");
     if (last) push(task, "turn_completed", { stopReason: "end_turn" }, turn.id);
     if (reason === "execution_allocation_expired" || keeps) task.availabilityReason = reason;
     if (!TERMINAL.includes(turn.outcome)) {
@@ -865,7 +904,6 @@ export function fakePhantom(options: { legacy?: boolean; /** Reads without the r
       if (keeps) push(task, "status", { status: task.status, reason });
       else push(task, "error", { code: "resume_unavailable", message });
     } else if (keeps && !told && reason === "execution_allocation_expired") push(task, "status", { status: task.status, reason });
-    if (queueOn()) holdAll(task, reason);
     if (!released) return;
     task.sandboxDeleted = true;
     push(task, "status", { status: task.status, reason: "sandbox_released" });
@@ -887,6 +925,7 @@ export function fakePhantom(options: { legacy?: boolean; /** Reads without the r
     if (type === "status" && payload.status !== "ready") Object.assign(task, { status: payload.status, step: payload.step });
     else if (type === "interrupted") task.status = "interrupted";
     else if (type === "turn_failed") task.status = "failed";
+    if (type === "interrupted" || type === "turn_failed") holdAll(task, "task_ended");
   };
 
   /** The agent's own controls, as the runner reports them. */
@@ -909,7 +948,7 @@ export function fakePhantom(options: { legacy?: boolean; /** Reads without the r
     push(task, kind, { request }, task.turns.at(-1).id);
   };
 
-  return { endpoint, changes, controls, answers, github, saved, say, emit, configure, network, capacity, archive, endSandbox, saveChanges, missSave, deletion, stops, places, stopped, finish, placeFree, holdRanOut, fetch: fetch as typeof globalThis.fetch, accounts, requests, tasks, ask, expire, repositories, approve, consents, branches, pulls };
+  return { endpoint, changes, controls, answers, github, saved, say, emit, configure, network, capacity, archive, endSandbox, saveChanges, missSave, deletion, stops, places, editors, stopped, finish, placeFree, holdRanOut, fetch: fetch as typeof globalThis.fetch, accounts, requests, tasks, ask, expire, repositories, approve, consents, branches, pulls };
 }
 
 /** GitHub stand-in: every ref resolves to `REVISION`. */
