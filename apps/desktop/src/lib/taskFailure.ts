@@ -75,10 +75,29 @@ const LOST_END = ", so the task was stopped. Your message was not sent again.";
 /** The same with the command that ran, which goes between the two. */
 export const LOST_WHILE = [`${LOST} while `, ` was running${LOST_END}`] as const;
 const MAX_COMMAND = 80;
+/** One word of a shell command, with its quotes, and not an operator or the next flag. */
+const WORD = String.raw`(?![&|;<>]|(?:-[A-Za-z]|--[A-Za-z][A-Za-z-]*)(?:\s|$))((?:"(?:\\.|[^"\\])*"?|'[^']*'?|\\.?|[^\s"'\\])+)`;
+const START = "(^|[\\s\"'`(])";
+const SECRET = String.raw`[\w-]{0,40}(?:token|secret|pass|pwd|key|auth|cred|cookie|signature|header)[\w-]{0,40}`;
+/** `--token x`, `--auth=x`, `API_KEY="x y"` */
+const AFTER_NAME = new RegExp(`${START}(--?${SECRET}(?:\\s+|=)|${SECRET}=)${WORD}`, "gi");
+/** `-p x` and curl's `-H x`, also behind other letters */
+const AFTER_LETTER = new RegExp(`${START}(-[A-Za-z]{0,8}[pH]\\s+)${WORD}`, "g");
+/** `-px`, but not a flag of several letters that begins so, like `-path` */
+const WITH_LETTER = new RegExp(`${START}(-p)(?!(?:[A-Za-z]?|ath|rint0?|rintf|rune|erm|arallel|thread|assin|assout)(?:\\s|$))${WORD}`, "g");
+/** `-u name:x`, `-uname:x`. A name alone is no secret. */
+const AFTER_USER = new RegExp(`${START}(-[A-Za-z]{0,8}u\\s*|--[\\w-]{0,40}user(?:name)?(?:\\s+|=))${WORD}`, "g");
+/** `redact` doesn't know a value by the flag before it. Whether a `-p` stands for a password is not known, so it counts as one. */
+const hideFlagValues = (line: string) =>
+  line
+    .replace(AFTER_NAME, "$1$2…")
+    .replace(AFTER_LETTER, "$1$2…")
+    .replace(WITH_LETTER, "$1$2…")
+    .replace(AFTER_USER, (match, start: string, flag: string, value: string) => (value.includes(":") ? `${start}${flag}…` : match));
 /** A command for a sentence: its first line, short, with nothing secret or hidden in it. Null when nothing is left. */
 export function shortCommand(command: string): string | null {
   // Hidden before it is cut: half a key isn't recognized any more.
-  const line = Array.from(redact(visible(command.trim().split(/[\r\n\u2028\u2029]/)[0])).trim());
+  const line = Array.from(redact(hideFlagValues(visible(command.trim().split(/[\r\n\u2028\u2029]/)[0]))).trim());
   return line.length > MAX_COMMAND ? `${line.slice(0, MAX_COMMAND).join("")}…` : line.join("") || null;
 }
 /** The same end of a task, now known better: which reason it had, or how long the task could run. Whether the time limit was the reason is decided before (`endedByTimeLimit`). */

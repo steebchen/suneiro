@@ -478,7 +478,8 @@ store) plus about 1,260 web-only lines (`lib/web/*`, `WebSignIn`,
   waited for a permission. Claude's adapter calls a step `pending` while it runs. The command stands beside the failure
   (`command`), not in its message, by which a later status check finds the same failure again; the turn's end decides, also when
   a status check told the end before. It is shown as its first line, up to 80 characters, through `visible` and `redact`
-  (`shortCommand` in `lib/taskFailure.ts`), and is not in the support details. Without one the sentence names none. Why a machine
+  (`shortCommand` in `lib/taskFailure.ts`), which also puts "…" for what follows a flag that can carry a secret (`--token x`,
+  `-u name:x`, and every `-p x`, whatever it means), and is not in the support details. Without one the sentence names none. Why a machine
   was lost is not known, so no text gives or suggests a reason, whatever an exit code or an unknown field may look like. The desktop
   has no sentence of its own for it.
 - **Finished tasks**: when the last turn had completed (or the user stopped it) before the
