@@ -164,7 +164,7 @@ pub(crate) fn observe(store: &Store, event: &Event) {
             Event::QuestionResolved { session_id, request_id } | Event::PermissionResolved { session_id, request_id } => {
                 state.asks.lock().remove(&(session_id.clone(), request_id.clone()));
             }
-            Event::TurnEnd { session_id, stop_reason, ts } => {
+            Event::TurnEnd { session_id, stop_reason, ts, .. } => {
                 state.asks.lock().retain(|(s, _), _| s != session_id);
                 let kind = match stop_reason.as_str() {
                     "end_turn" => "finished",

@@ -248,7 +248,7 @@ export type CoreEvent = (| { type: "cloudRecoveryState"; sessionId: string; stat
   | { type: "checkpoint"; sessionId: string; commit: string }
   | { type: "checkpointRestored"; sessionId: string; commit: string; undo: string | null; ts: number }
   /** `failure`: why a cloud task stopped (web only; the desktop core sends plain text). `unanswered`: web, what the agent had asked and got no answer to. */
-  | { type: "turnEnd"; sessionId: string; stopReason: string; ts: number; failure?: TaskFailure; unanswered?: Asked[]; /** Web: how long the turn waited for the user, in milliseconds. */ waited?: number }
+  | { type: "turnEnd"; sessionId: string; stopReason: string; ts: number; failure?: TaskFailure; unanswered?: Asked[]; /** Chats on this Mac: the core stopped the turn for a message that goes out in its place, and the user pressed no Stop. */ forMessage?: boolean; /** Web: how long the turn waited for the user, in milliseconds. */ waited?: number }
   /** `ended`: web, whether the cloud task takes no more messages; left out when this event doesn't say. */
   /** `phase`: cloud chats, what the cloud says about the task, for the line below the last message (lib/cloudStatus.ts). */
   | { type: "sessionState"; sessionId: string; state: string; error: string | null; failure?: TaskFailure; ended?: boolean; phase?: Phase; unanswered?: Asked[] }
@@ -356,16 +356,21 @@ export type InboxItem = { id: string; sessionId: string; workspaceId: string; re
 export type RepoControls = { maxConcurrent: number; paused: boolean; warningUsd: number | null; stopUsd: number | null; spendSince: number };
 export type ResourceUsage = { sessions: number; running: number; turns: number; inputTokens: number; cachedTokens: number; outputTokens: number; reportedUsd: number; estimatedUsd: number; unknownTurns: number };
 
-type Unsent = { outcome: "refused" | "unclear"; message: string; operation?: string; missing?: boolean; /** an image of it was changed or deleted, so it can't be sent again */ imageLost?: boolean };
-/** Desktop: a cloud message that the core couldn't send (`cloud/send.rs`). Without an `operation` it was refused, otherwise only the cloud can say, asked by that key. */
+type Unsent = { outcome: "refused" | "unclear" | "stopped"; message: string; operation?: string; missing?: boolean; /** an image of it was changed or deleted, so it can't be sent again */ imageLost?: boolean };
+/**
+ * Desktop: a cloud message that the core couldn't send (`cloud/send.rs`). Without an `operation` it was refused, otherwise only the cloud can say, asked by that key.
+ * Or, in a chat on this Mac, one sent now that the user's Stop took back (`TakenBack` in `agent.rs`).
+ */
 class UnsentError extends Error {
   readonly definite: boolean;
   readonly operation?: string;
   readonly missing?: boolean;
   readonly imageLost?: boolean;
+  readonly stopped: boolean;
   constructor({ outcome, message, operation, missing, imageLost }: Unsent) {
     super(message);
     this.definite = outcome === "refused";
+    this.stopped = outcome === "stopped";
     Object.assign(this, outcome === "unclear" ? { operation, missing, imageLost } : {});
   }
   /** Toasts show the core's sentence. */

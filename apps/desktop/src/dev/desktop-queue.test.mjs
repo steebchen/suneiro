@@ -87,12 +87,16 @@ const list = () => rows().map((row) => [text(row.querySelector("[data-queued-tex
 const events = (...all) => act(async () => core.emit(all.map((e) => ({ sessionId: "chat", ...e }))));
 const at = (state) => ({ type: "sessionState", state, error: null });
 const end = (stopReason = "end_turn") => [{ type: "turnEnd", stopReason, ts: Date.now() }, at("idle")];
+/** The core stopped the turn for a message that goes out in its place. No one pressed Stop. */
+const replaced = (stopReason = "cancelled") => [{ type: "turnEnd", stopReason, ts: Date.now(), forMessage: true }, at("idle")];
 let seq = 0;
 const cloud = (event) => ({ type: "cloudEvent", seq: ++seq, event: { sessionId: "chat", cloudSeq: seq, ...event } });
 const theirs = (words) => ({ type: "userMessage", text: words, ts: 1 });
 
 const run = async (path, body, steering = false) => {
-  Object.assign(core, { calls: [], path, connect: () => null, send: async () => null, steer: async () => "sent" });
+  // A message that the core has taken is in the chat.
+  const steer = async (args) => (core.emit([{ sessionId: "chat", ...theirs(args.text) }]), "sent");
+  Object.assign(core, { calls: [], path, connect: () => null, send: async () => null, steer });
   seq += 100;
   useStore.setState(initial, true);
   const container = doc.createElement("div");
@@ -191,8 +195,8 @@ test("a message that stops the turn to go out now leaves the others waiting: the
     core.steer = () => new Promise((r) => (answer = r));
     await type("Now");
     await press("Enter", { metaKey: true });
-    // What the core does without steering: it ends the turn, then prompts.
-    await events(...end("cancelled"));
+    // What the core does without steering: it ends the turn, and says that it was for a message, then prompts.
+    await events(...replaced());
     await events(theirs("Now"), at("running"));
     await act(async () => answer("sent"));
     assert.deepEqual(list(), [["One", "Waiting · 1 of 1"]]);
@@ -200,6 +204,194 @@ test("a message that stops the turn to go out now leaves the others waiting: the
     await until("sent", () => sent().length === 1);
     assert.deepEqual(sent(), ["One"]);
   }));
+
+const STOPPED = "Not sent: the task was stopped.";
+/** What the core answers when the user's Stop came before the agent had the message. */
+const BACK = { outcome: "stopped", message: STOPPED };
+/** Every message sent now, until the test says what came of it. */
+const answers = () => {
+  const open = new Map();
+  core.steer = ({ text: words }) => new Promise((ok, fail) => open.set(words, { ok: () => act(async () => ok("interrupted")), back: () => act(async () => fail(BACK)), fail: () => act(async () => fail("repository scheduling is paused")) }));
+  return (words) => open.get(words);
+};
+const wait = async (...all) => {
+  await act(async () => composer().focus());
+  for (const words of all) {
+    await type(words);
+    await press("Enter");
+  }
+};
+const now = async (words) => {
+  await type(words);
+  await press("Enter", { metaKey: true });
+};
+const held = (...all) => all.map((words) => [words, STOPPED]);
+
+for (const [how, stop] of [["the button", () => click(button("Stop"))], ["Esc", () => press("Escape")]])
+  for (const [when, turns] of [["before the turn's end", (answer) => [() => events(...end("cancelled")), () => answer.back()]], ["whose answer comes first", (answer) => [() => answer.back(), () => events(...end("cancelled"))]], ["after the turn's end", (answer) => [() => answer.back()]]])
+    test(`Stop by ${how}, ${when}: the message sent now is back, with Send, and nothing goes out by itself`, () =>
+      run(LOCAL, async () => {
+        const answer = answers();
+        await wait("One");
+        await now("Now");
+        // The next turn is being made ready.
+        if (when === "after the turn's end") await events(...replaced(), at("running"));
+        await stop();
+        assert.equal(calls("cancel_prompt").length, 1);
+        for (const step of turns(answer("Now"))) await step();
+        await events(at("idle"));
+        await settle(20);
+        assert.deepEqual([list(), sent(), steered()], [held("One", "Now"), [], ["Now"]]);
+        assert.equal(useStore.getState().toast, null, "no error");
+        core.send = async () => events(theirs("Now"), at("running"));
+        await click(button("Send", rows()[1]));
+        await until("sent", () => sent().length === 1);
+        await events(...end());
+        await settle(20);
+        assert.deepEqual([sent(), list()], [["Now"], held("One")], "once, and the other still waits for the user");
+      }));
+
+test("a waiting message sent now and taken back is in its place again, with its picture", () =>
+  run(LOCAL, async () => {
+    const answer = answers();
+    await wait("One");
+    await act(async () => actions.queue("chat", "Two", ["/tmp/a.png"]));
+    await wait("Three");
+    await click(button("Stop and send now", rows()[1]));
+    await press("Escape");
+    await events(...end("cancelled"));
+    await answer("Two").back();
+    assert.deepEqual([list(), view().queued.map((q) => q.images)], [held("One", "Two", "Three"), [[], ["/tmp/a.png"], []]]);
+  }));
+
+test("Stop just after the handover: it stops the message's own turn, and the message is only in the chat", () =>
+  run(LOCAL, async () => {
+    const answer = answers();
+    await wait("One");
+    await now("Now");
+    await events(...replaced(), at("running"), theirs("Now"));
+    await press("Escape");
+    await answer("Now").ok();
+    await events(...end("cancelled"));
+    await settle(20);
+    assert.deepEqual([list(), sent()], [held("One"), []]);
+  }));
+
+test("Stop, and then a message sent now while the agent is still stopping: it goes out, and the others stay held", () =>
+  run(LOCAL, async () => {
+    const answer = answers();
+    await wait("One");
+    await press("Escape");
+    await now("Now");
+    // The end is the user's Stop, whatever came after it.
+    await events(...end("cancelled"), at("running"), theirs("Now"));
+    await answer("Now").ok();
+    await events(...end());
+    await settle(20);
+    assert.deepEqual([list(), sent(), steered()], [held("One"), [], ["Now"]]);
+  }));
+
+test("two messages sent now shortly after each other: the others wait on, and go out after the last one's turn", () =>
+  run(LOCAL, async () => {
+    const answer = answers();
+    await wait("One");
+    await now("Two");
+    await now("Three");
+    await events(...replaced(), at("running"), theirs("Two"));
+    await answer("Two").ok();
+    assert.deepEqual(list(), [["One", "Waiting · 1 of 1"]]);
+    await events(...replaced(), at("running"), theirs("Three"));
+    await answer("Three").ok();
+    await settle(20);
+    assert.deepEqual([list(), sent()], [[["One", "Waiting · 1 of 1"]], []]);
+    await events(...end());
+    await until("sent", () => sent().length === 1);
+    assert.deepEqual(sent(), ["One"]);
+  }));
+
+test("the first of two is through, and the turn ends by itself before the second has it: nothing goes out in between", () =>
+  run(LOCAL, async () => {
+    const answer = answers();
+    await wait("One");
+    await now("Two");
+    await now("Three");
+    await events(...replaced(), at("running"), theirs("Two"));
+    await answer("Two").ok();
+    await events(...end());
+    await settle(20);
+    assert.deepEqual(sent(), []);
+    // All in one frame, and after the answer.
+    await answer("Three").ok();
+    await events(theirs("Three"), at("running"), ...end());
+    await until("sent", () => sent().length === 1);
+    assert.deepEqual(sent(), ["One"]);
+  }));
+
+test("the turn ends by itself as the message goes out, all in one frame: the next one doesn't go out beside it", () =>
+  run(LOCAL, async () => {
+    const answer = answers();
+    await wait("One");
+    await now("Now");
+    await answer("Now").ok();
+    await events(...end(), theirs("Now"), at("running"));
+    await settle(20);
+    assert.deepEqual([sent(), list()], [[], [["One", "Waiting · 1 of 1"]]]);
+  }));
+
+for (const order of [["Two", "Three"], ["Three", "Two"]])
+  test(`Stop takes back both messages sent now, in their order (${order[0]} first)`, () =>
+    run(LOCAL, async () => {
+      const answer = answers();
+      await wait("One");
+      await now("Two");
+      await now("Three");
+      await press("Escape");
+      await events(...end("cancelled"));
+      for (const words of order) await answer(words).back();
+      await settle(20);
+      assert.deepEqual([list(), sent()], [held("One", "Two", "Three"), []]);
+    }));
+
+test("one of two can't go out for another reason: it is back with its reason, and the others wait for the second one's turn", () =>
+  run(LOCAL, async () => {
+    const answer = answers();
+    await wait("One");
+    await now("Two");
+    await now("Three");
+    await events(...replaced());
+    await answer("Two").fail();
+    assert.match(useStore.getState().toast.text, /paused/);
+    assert.deepEqual(list().map(([words]) => words), ["One", "Two"]);
+    assert.match(list()[0][1], /^Waiting/);
+    await events(at("running"), theirs("Three"));
+    await answer("Three").ok();
+    await settle(20);
+    assert.deepEqual([sent(), list()[0]], [[], ["One", "Waiting · 1 of 2"]]);
+  }));
+
+for (const late of [false, true])
+  test(`a message sent now can't go out although the turn was stopped for it${late ? ", said before the turn's end is known" : ""}: the user sends them`, () =>
+    run(LOCAL, async () => {
+      const answer = answers();
+      await wait("One");
+      await now("Now");
+      if (!late) await events(...replaced());
+      await answer("Now").fail();
+      if (late) await events(...replaced());
+      await settle(20);
+      assert.deepEqual([list(), sent()], [[["One", "Not sent."], ["Now", "Not sent."]], []]);
+      assert.ok(button("Send", rows()[0]) && button("Send", rows()[1]));
+    }));
+
+test("an agent that takes a message while it works: Stop holds only what waits", () =>
+  run(LOCAL, async () => {
+    await wait("One");
+    await now("Now");
+    await events(theirs("Now"));
+    await press("Escape");
+    await events(...end("cancelled"));
+    assert.deepEqual([list(), steered(), sent()], [held("One"), ["Now"], []]);
+  }, true));
 
 for (const [what, how, said] of [["a Stop", end("cancelled"), "Not sent: the task was stopped."], ["a failed turn", end("refusal"), "Not sent."], ["an error", [{ type: "sessionState", state: "error", error: "gone" }], "Not sent."]])
   test(`a chat on this Mac: after ${what} waiting messages have Send, and no editor sends them`, () =>
