@@ -779,7 +779,8 @@ test("the command is shown as one short line of plain text, and nothing in it is
     ["80 characters", { rawInput: { command: long.slice(0, 80).replace(/ $/, "x") } }, long.slice(0, 80).replace(/ $/, "x")],
     ["a key", { rawInput: { command: `API_KEY=${key} pnpm build` } }, "API_KEY=[key] pnpm build"],
     // Cut first, half of it would stay.
-    ["a key at the end of the 80 characters", { rawInput: { command: `pnpm exec deploy --environment production --region eu-west-1 --auth ${key}` } }, "pnpm exec deploy --environment production --region eu-west-1 --auth [key]"],
+    ["a key at the end of the 80 characters", { rawInput: { command: `pnpm exec deploy --environment production --region eu-west-1 --site ${key}` } }, "pnpm exec deploy --environment production --region eu-west-1 --site [key]"],
+    ["a password after a flag", { rawInput: { command: ["deploy", "--password", "hunter 2", "--dry-run"] } }, "deploy --password … --dry-run"],
     ["characters that hide or turn the text", { rawInput: { command: "pnpm\u200b build \u202egnp.exe" } }, "pnpm⟨U+200B⟩ build ⟨U+202E⟩gnp.exe"],
     ["HTML", { rawInput: { command: "echo <img src=x onerror=alert(1)> **b**" } }, "echo <img src=x onerror=alert(1)> **b**"],
     ["an empty command and title", { title: " ", rawInput: { command: " \n " } }, null],
@@ -795,6 +796,55 @@ test("the command is shown as one short line of plain text, and nothing in it is
         assert.doesNotMatch(JSON.stringify(view().transcript.items.find((it) => it.failure).failure), /pnpm|echo/, `${what}: not a part of the failure`);
       },
     );
+});
+
+test("the command never shows what stands after a flag for a secret, and everything else stays", async () => {
+  const { shortCommand } = await import("../lib/taskFailure.ts");
+  for (const [command, shown] of [
+    ["deploy --token abcd1234efgh", "deploy --token …"],
+    ["deploy --password hunter2", "deploy --password …"],
+    ["curl -u admin:hunter2 localhost", "curl -u … localhost"],
+    ["mysql -p hunter2", "mysql -p …"],
+    // Written in another way.
+    ["mysql -uadmin:hunter2 -phunter2 app", "mysql -u… -p… app"],
+    ["curl -sSu admin:hunter2 localhost", "curl -sSu … localhost"],
+    ["curl --user 'admin:hunter 2' localhost", "curl --user … localhost"],
+    ["deploy --password 'hunter 2' --token \"a \\\" b\" now", "deploy --password … --token … now"],
+    ["deploy --password hunter\\ 2 now", "deploy --password … now"],
+    ["deploy --password 'it'\\''s hunter2' now", "deploy --password … now"],
+    ["deploy --auth=hunter2 now", "deploy --auth=… now"],
+    ["deploy --password=\"hunter 2\" now", "deploy --password=[key] now"],
+    ["deploy --API-Key hunter2 --clientSecret hunter2", "deploy --API-Key … --clientSecret …"],
+    ["openssl enc -passin pass:hunter2 -d", "openssl enc -passin … -d"],
+    ["curl -H 'X-Pin: hunter2' localhost", "curl -H … localhost"],
+    ["ssh host 'mysql --password hunter2'", "ssh host 'mysql --password …"],
+    ["docker login --password-stdin -u admin:hunter2", "docker login --password-stdin -u …"],
+    ["mysql --password -hunter2-", "mysql --password …"],
+    ["deploy --password \"hunter 2\nmore\"", "deploy --password …"],
+    ["cd app && deploy --token hunter2 && pnpm test", "cd app && deploy --token … && pnpm test"],
+    // `-p` often means something harmless. It is hidden all the same: the app can't know.
+    ["cargo test -p suneiro-core", "cargo test -p …"],
+    // Nothing to hide.
+    ...[
+      "pnpm build",
+      "pnpm --filter desktop build",
+      "cd apps/web && pnpm install && pnpm test",
+      "cargo test --workspace --no-fail-fast",
+      "docker compose up -d --build",
+      "docker login --password-stdin && docker push app",
+      "mysql -p && pnpm build",
+      "git push -u origin main",
+      "python -u train.py --port 3000",
+      "find . -path ./dist -prune -print",
+      "rg -n 'token|password' src",
+      "curl -sSfL localhost:3000 | tar -xz",
+    ].map((same) => [same, same]),
+  ])
+    assert.equal(shortCommand(command), shown, command);
+  // Long and hostile lines don't hold the page up.
+  const started = Date.now();
+  for (const part of ["-token", "-", "-p ", "--token ", "\"", "\\", "u:"]) shortCommand(part.repeat(50_000));
+  assert.ok(Date.now() - started < 2_000, `${Date.now() - started} ms`);
 });
 
 test("no text says that memory was the reason, whatever the events could suggest", () =>
