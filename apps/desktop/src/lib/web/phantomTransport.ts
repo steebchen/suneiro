@@ -19,7 +19,8 @@ import { canonicalUrl, githubDefaultBranch, githubResolver, parseGitHubRepo, typ
 import { accountLimitText, type OwnPlace, taskTime } from "../plans";
 import { DRAFTS_KEY, LEAVE_KEY } from "./keys";
 import { type Retention, chatRetention, isDeletedTask } from "../retention";
-import { hasEnded } from "../taskFailure";
+import { phaseOf } from "../cloudStatus";
+import { CONNECTION_LOST, hasEnded, PAUSE_NEWS, pauseOf } from "../taskFailure";
 import { forgetPlace } from "./address";
 import { type QueueChange, readQueue, SWITCHED_OFF } from "./messageQueue";
 import { readDraft, RootDrafts } from "./rootDrafts";
@@ -115,7 +116,9 @@ type Link = {
   /** Archived: since when, and when it will be deleted, as Phantom last said. A Phantom that says this restores every archived chat. */
   archive?: Archived;
   /** When the task was created, when its time is up and why it can't go on, as the cloud last said. */
-  times?: { createdAt?: unknown; executionExpiresAt?: unknown; availabilityReason?: unknown };
+  times?: { createdAt?: unknown; executionExpiresAt?: unknown; availabilityReason?: unknown; pause?: ReturnType<typeof pauseOf> };
+  /** The next look at a task that is stopping. */
+  pausing?: ReturnType<typeof setTimeout>;
   /** The task's status, as the list last said. An open stream knows better. */
   status?: unknown;
   /** A prompt is on its way to the cloud, or the chat's deletion is: the other one waits. */
@@ -188,6 +191,8 @@ const serverTitle = (task: any): string | null => {
  * It doesn't publish that decision, so `restore_workspace` takes a refusal for an answer too.
  */
 function restorableUntil(task: any): number {
+  // It goes on with its files, however it ended.
+  if (pauseOf(task) === "paused") return typeof task.retentionUntil === "number" ? task.retentionUntil : Infinity;
   if (typeof task?.availabilityReason === "string" || ["failed", "cancelled", "interrupted", "expired"].includes(task?.archivedStatus)) return 0;
   return Math.min(...[task?.executionExpiresAt, task?.retentionUntil].filter((at) => typeof at === "number"), Infinity);
 }
@@ -240,7 +245,19 @@ const ARCHIVED = "archived";
 /** A task that can ask something. */
 const WORKING = new Set(["queued", "provisioning", "ready", "running", "waiting_for_input"]);
 /** Phantom's refusals of a message to a task that can't go on. */
-const TASK_OVER = new Set(["execution_allocation_ending", "execution_allocation_expired", "resume_unavailable", "task_unavailable"]);
+const TASK_OVER = new Set(["pause_pending", "files_gone", "execution_allocation_ending", "execution_allocation_expired", "resume_unavailable", "task_unavailable"]);
+/** What the events say of a workspace that is gone. Whether the task is over with it, or paused, only the task itself says. */
+const MAY_GO_ON = new Set(["execution_allocation_expired", "resume_unavailable", "sandbox_released", "runner_stopped", CONNECTION_LOST]);
+/** Such an event without its cause, which comes with the task's own copy a moment later: a paused task never looks failed until then. */
+function withoutEnd(event: CoreEvent): CoreEvent {
+  if ((event.type !== "turnEnd" && event.type !== "sessionState") || !MAY_GO_ON.has(event.failure?.code ?? "")) return event;
+  const { failure: _failure, ...rest } = event;
+  if (rest.type !== "sessionState") return rest;
+  const { ended: _ended, ...state } = rest;
+  return { ...state, state: "idle", error: null };
+}
+/** How often a task that is stopping is looked at, for as long as it takes. */
+export const pauseTiming = { everyMs: 30_000 };
 /** Answers with a 503 that come before anything is kept: the repository couldn't be checked. */
 const REFUSED_BEFORE = new Set(["source_verification_rate_limited", "source_verification_unavailable", "root_unavailable", "root_history_full"]);
 /** Whether this is a clear no. Root refuses for want of room before it keeps anything, too. */
@@ -698,6 +715,7 @@ export class PhantomWebTransport implements Transport {
     for (const link of [...this.links.values(), this.root]) {
       link?.stream?.abort();
       clearTimeout(link?.again);
+      clearTimeout(link?.pausing);
     }
     this.root = null;
     this.memoryKeys.clear();
@@ -1128,7 +1146,7 @@ export class PhantomWebTransport implements Transport {
     link.asOf = askedAt;
     link.archive = readArchive(task);
     link.restorableUntil = restorableUntil(task);
-    link.times = { createdAt: task?.createdAt, executionExpiresAt: task?.executionExpiresAt, availabilityReason: task?.availabilityReason };
+    link.times = { createdAt: task?.createdAt, executionExpiresAt: task?.executionExpiresAt, availabilityReason: task?.availabilityReason, pause: pauseOf(task) };
     const title = serverTitle(task);
     if (title) this.setTitle(link, title);
     const at = Date.parse(task?.lastActivityAt);
@@ -1196,7 +1214,7 @@ export class PhantomWebTransport implements Transport {
     link.since = ++this.clock;
     link.archive = archive;
     link.restorableUntil = restorableUntil(task);
-    link.times = { createdAt: task?.createdAt, executionExpiresAt: task?.executionExpiresAt, availabilityReason: task?.availabilityReason };
+    link.times = { createdAt: task?.createdAt, executionExpiresAt: task?.executionExpiresAt, availabilityReason: task?.availabilityReason, pause: pauseOf(task) };
     this.links.set(task.id, link);
   }
 
@@ -1702,6 +1720,7 @@ export class PhantomWebTransport implements Transport {
   /** The chat no longer exists in the cloud: nothing of it stays in this tab. */
   private drop(link: Link, elsewhere: boolean) {
     link.stream?.abort();
+    clearTimeout(link.pausing);
     this.links.delete(link.workspace.id);
     this.removed.add(link.session.id);
     if (link.taskId) this.removed.add(link.taskId);
@@ -1787,7 +1806,7 @@ export class PhantomWebTransport implements Transport {
     if (link.quiet) return;
     if (link.root && events.some(changesTasks)) void this.handlers.cloud_refresh().catch(() => {});
     const sessionId = link.session.id;
-    const shown = events.map((e) => (isAsk(e) && (replay || !link.log!.isOpen(e.requestId)) ? ({ type: "cloudIgnored", sessionId, cloudSeq: e.cloudSeq } as unknown as CoreEvent) : e));
+    const shown = (replay ? events : events.map(withoutEnd)).map((e) => (isAsk(e) && (replay || !link.log!.isOpen(e.requestId)) ? ({ type: "cloudIgnored", sessionId, cloudSeq: e.cloudSeq } as unknown as CoreEvent) : e));
     this.emit(...shown.map((event) => ({ type: "cloudEvent", sessionId, seq: event.cloudSeq!, event }) as CoreEvent), ...link.log!.closings(), ...(draft === undefined ? [] : [{ type: "rootDraft", sessionId, draft } as const]));
     this.arrived(link);
   }
@@ -1849,7 +1868,7 @@ export class PhantomWebTransport implements Transport {
     }
   }
 
-  private async reconcile(link: Link) {
+  private async reconcile(link: Link): Promise<void> {
     const askedAt = ++this.clock;
     let snapshot: TaskSnapshot = await this.read(linkPath(link)).catch(async (e) => {
       if (isDue(link) && e instanceof PhantomError && [404, 410].includes(e.status)) await this.checkMissing(link);
@@ -1863,6 +1882,8 @@ export class PhantomWebTransport implements Transport {
     }
     if (snapshot?.task?.id !== link.taskId) throw new Error("Cloud snapshot task mismatch");
     if (this.removed.has(link.session.id)) return;
+    // From before the message that the cloud has taken since: the task isn't paused any more.
+    if (pauseOf(snapshot.task) && !link.times?.pause && askedAt <= (link.asOf ?? 0)) return this.reconcile(link);
     if (!link.root && isGone(snapshot.task, link)) {
       link.snapshot = snapshot;
       return this.drop(link, true);
@@ -1910,6 +1931,14 @@ export class PhantomWebTransport implements Transport {
     const planPays = snapshot.task?.agent?.credentialSource === "ploy_ai";
     this.emit(...events, ...link.log!.closings(), { type: "cloudConnection", sessionId: link.session.id, connected: true, error: null, taskId: link.taskId!, planPays });
     if (!link.root) this.announceArchive(link);
+    this.watchPause(link);
+  }
+
+  /** While the task is stopping it is read every 30 seconds, also after a read that failed. Nothing is sent. */
+  private watchPause(link: Link) {
+    clearTimeout(link.pausing);
+    if (this.closed || this.links.get(link.workspace.id) !== link || pauseOf(link.snapshot?.task) !== "pausing") return;
+    link.pausing = setTimeout(() => void this.syncOnce(link).catch(() => this.watchPause(link)), pauseTiming.everyMs);
   }
 
   /**
@@ -1918,7 +1947,7 @@ export class PhantomWebTransport implements Transport {
    * Called while it waits, it asks at once, and so it does when the browser is back online, unless it was refused.
    */
   private startStream(link: Link) {
-    if (this.isOld(link) || (link.stream && link.waiting !== link.stream) || link.workspace.status === ARCHIVED || this.removed.has(link.session.id)) return;
+    if (this.closed || this.isOld(link) || (link.stream && link.waiting !== link.stream) || link.workspace.status === ARCHIVED || this.removed.has(link.session.id)) return;
     link.stream?.abort();
     const controller = new AbortController();
     link.stream = controller;
@@ -1962,7 +1991,8 @@ export class PhantomWebTransport implements Transport {
             changed = true;
             link.refusals = 0;
             // The time can be up with the turn, and then only the task says so. Of its end the event may only say that the workspace is gone.
-            if (fresh.some((e) => e.type === "turnEnd" || (e.type === "sessionState" && e.ended))) await this.syncOnce(link);
+            // And whether it is paused then, stopping, or goes on: from another window, too.
+            if (link.times?.pause || (event.type === "status" && PAUSE_NEWS.has(event.payload.reason)) || fresh.some((e) => e.type === "turnEnd" || (e.type === "sessionState" && e.ended))) await this.syncOnce(link);
             if (event.type === "queue_changed") void this.syncAgain(link);
             const model = fresh.find((e) => e.type === "rootModel");
             if (model) void this.checkModels(link, model).catch(() => {});
@@ -2050,15 +2080,17 @@ export class PhantomWebTransport implements Transport {
   private async prompt(sessionId: string, text: string, images: string[], operation?: string) {
     const link = this.bySession(sessionId);
     if (link.deleting) throw new Error("This chat is being deleted. Your message was not sent.");
+    const { pause } = link.times ?? {};
     link.sending = true;
     try {
       return await this.submit(sessionId, text, images, operation);
     } catch (e) {
       // An image larger than the cloud reads gets one of these. It isn't the text, which was measured before (`submit`).
       if (images.length && e instanceof PhantomError && ["validation_error", "body_too_large"].includes(e.code)) throw new PhantomError(e.status, "attachment_too_large", e.message);
-      if (!(link.taskId && !link.root && e instanceof PhantomError && TASK_OVER.has(e.code))) throw e;
-      // The task ended before this page heard of it: now the chat says so, too.
+      if (!(link.taskId && !link.root && e instanceof PhantomError && (TASK_OVER.has(e.code) || (pause && e.code === "turn_active")))) throw e;
+      // The task ended before this page heard of it: now the chat says so, too. Or it is paused, or goes on already.
       await this.syncOnce(link).catch(() => {});
+      if (pause || link.times?.pause || e.code === "pause_pending" || e.code === "files_gone") throw e;
       throw new PhantomError(e.status, e.code, "This task has ended, so your message was not sent. Start a new task to go on.", e.details);
     } finally {
       link.sending = false;
@@ -2094,11 +2126,24 @@ export class PhantomWebTransport implements Transport {
     await this.checkAgent(link);
     // The same message again says exactly what it said before: the cloud takes one key for one request only.
     if (!link.taskId && !same) await this.checkMachine(link);
+    const paused = !!link.times?.pause;
+    if (paused) {
+      await this.stillPaused(link);
+      // Only text goes to a paused task: it has no machine that could take an image.
+      if (images.length) throw new PhantomError(0, "images_paused", "Images can't be sent while the task is paused");
+    }
     const prepared = await this.prepareImages(link, images);
     let chat = link;
     let queued = false;
     try {
-      if (link.taskId) {
+      if (link.taskId && paused) {
+        // Never `whenBusy`: of two windows' messages the second would wait, and be a second paid turn.
+        await this.deliver(link, text, images, again, async (key) => {
+          const accepted = await this.mutate(link, "POST", "messages", { prompt: text }, key);
+          this.goesOn(link, accepted.task);
+          return accepted;
+        }).catch((e) => this.notContinued(link, e));
+      } else if (link.taskId) {
         const body: Record<string, unknown> = { prompt: text };
         if (prepared.length) body.attachmentIds = await this.upload(link, prepared);
         // Another device can be first with a turn: then it waits, instead of being refused.
@@ -2136,6 +2181,35 @@ export class PhantomWebTransport implements Transport {
     // Acceptance is final even if the reader fails; reporting an error here would invite a duplicate send.
     await this.connect(chat.session.id).catch((e) => this.emit({ type: "cloudConnection", sessionId: chat.session.id, connected: false, error: String(e), ...(chat.taskId ? { taskId: chat.taskId } : {}) }));
     return { queued };
+  }
+
+  /** A message to a paused task is a paid turn: it goes out only if the task still is, as the cloud says right before. Status 0: the app's own no. */
+  private async stillPaused(link: Link) {
+    // One that began before the click can be old.
+    await link.sync?.catch(() => {});
+    await this.syncOnce(link);
+    // Deleted or archived meanwhile, which counts more than that its files are kept.
+    if (this.removed.has(link.session.id)) throw new PhantomError(0, "chat_deleted", "This chat was deleted, so nothing was sent");
+    if (link.workspace.status === ARCHIVED) throw new PhantomError(0, "task_unavailable", "This chat is archived, so nothing was sent");
+    const pause = link.times?.pause;
+    if (pause !== "paused") throw new PhantomError(0, pause === "pausing" ? "pause_pending" : (pause ?? "turn_active"), "The task isn't paused any more, so nothing was sent");
+  }
+
+  /** The cloud took the message, and the task isn't paused any more. */
+  private goesOn(link: Link, task: any) {
+    if (task?.id !== link.taskId || !this.adopt(link, task, ++this.clock)) return;
+    this.emit({ type: "sessionState", sessionId: link.session.id, state: cloudState(task.status), error: null, ended: false, phase: phaseOf(task) });
+  }
+
+  /** The cloud itself doesn't know what became of the message. It doesn't have it, and the task is still paused: then it was refused, and the next one has a key of its own. */
+  private async notContinued(link: Link, e: unknown): Promise<void> {
+    if (!(e instanceof PhantomError && e.code === "operation_uncertain")) throw e;
+    await this.syncOnce(link).catch(() => {});
+    const asked = await this.settle(link).then(() => true, () => false);
+    if (!link.uncertain) return;
+    if (!asked || link.times?.pause !== "paused") throw e;
+    link.uncertain = null;
+    throw new PhantomError(409, "continue_unconfirmed", "Suneiro Cloud doesn't have this message");
   }
 
   private async checkAgent(link: Link) {
@@ -2206,6 +2280,8 @@ export class PhantomWebTransport implements Transport {
   private async queueMessage({ sessionId, text, images = [], whenBusy, operation, again }: { sessionId: string; text: string; images?: string[]; whenBusy: "queue" | "stop"; operation: string; again?: boolean }): Promise<{ queued: boolean }> {
     const link = this.bySession(sessionId);
     if (link.deleting) throw new Error("This chat is being deleted. Your message was not sent.");
+    // It would be a turn: only the person's own Continue starts one.
+    if (link.times?.pause) throw new PhantomError(0, "task_paused", "The task is paused");
     if ((!text.trim() && !images.length) || new TextEncoder().encode(text).length > 100_000) throw new PhantomError(0, "body_too_large", "Too long");
     link.sending = true;
     let answer: any;
@@ -2554,6 +2630,7 @@ export class PhantomWebTransport implements Transport {
         for (const link of [...this.links.values(), this.root]) {
           link?.stream?.abort();
           clearTimeout(link?.again);
+          clearTimeout(link?.pausing);
         }
       }
 
@@ -2606,6 +2683,8 @@ export class PhantomWebTransport implements Transport {
   /** Sends a workspace command, once. */
   private async submitWorkspace(link: Link, request: unknown, key?: string, limit?: AbortSignal): Promise<string> {
     if (link.control) throw new Error("Cloud session has a control request in progress");
+    // Its machine is gone, and nothing asks for one.
+    if (link.times?.pause) throw new PhantomError(0, "workspace_unavailable", "This task is paused. Continue it first.");
     link.control = true;
     try {
       const accepted = await this.mutate(link, "POST", "workspace", request, key, limit);
@@ -2675,7 +2754,7 @@ export class PhantomWebTransport implements Transport {
   /** A command until it has ended, however often a look at it fails. Null when the task is over or the cloud doesn't have it any more. */
   private async watched(link: Link, commandId: string): Promise<any> {
     for (let tried = 0; ; tried++) {
-      const over = hasEnded(link.snapshot?.task ?? {}, link.log?.failure ?? null);
+      const over = !!link.times?.pause || hasEnded(link.snapshot?.task ?? {}, link.log?.failure ?? null);
       try {
         const command = await this.command(link, commandId);
         if (command.kind !== "workspace") return null;
@@ -2811,7 +2890,7 @@ export class PhantomWebTransport implements Transport {
         const listed = link.results.get("list");
         if (Array.isArray(listed?.files)) return capped(reviewed, listed.files);
         const caps = await this.capabilities();
-        if (caps.features?.files !== true) return capped(reviewed, []);
+        if (caps.features?.files !== true || link.times?.pause) return capped(reviewed, []);
         const files: string[] = [];
         const queue = [""];
         let directories = 0;

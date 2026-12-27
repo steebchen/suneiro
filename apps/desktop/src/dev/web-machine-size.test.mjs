@@ -475,6 +475,28 @@ for (const [what, given, expected] of [
       await until("after the reload", () => shown() === expected);
     }));
 
+test("a task paused at its limit shows its machine, and Continue asks for none and keeps it", () =>
+  run(three(), async (p) => {
+    await app.newChat();
+    await pick(LARGE);
+    await type("Fix it");
+    await enter();
+    await answered("Fix it");
+    const [id] = p.tasks.keys();
+    await act(async () => p.reachLimit(id));
+    await act(async () => p.pauseDone(id));
+    await until("the pause", () => button("Continue"));
+    assert.equal(shown(), "8 CPUs · 16 GB");
+    assert.ok(!picker());
+    const messages = () => p.requests.filter((r) => r.method === "POST" && /\/messages$/.test(r.path));
+    await click(button("Continue"));
+    await until("it goes on", () => messages().length === 1 && !button("Continue"));
+    assert.deepEqual(Object.keys(messages()[0].body), ["prompt"]);
+    assert.equal(starts(p).length, 1);
+    await until("its machine", () => shown() === "8 CPUs · 16 GB");
+    assert.ok(!picker());
+  }));
+
 // 9.
 test("broken answers are read without an error, and only what is usable counts", async () => {
   const read = (machineSizes_) => machineSizes({ machineSizes: machineSizes_ });
