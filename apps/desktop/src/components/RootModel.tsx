@@ -2,16 +2,21 @@ import { createPortal } from "react-dom";
 import clsx from "clsx";
 import { Check, ChevronDown, Loader2 } from "lucide-react";
 import { actions, rootNeedsModel, useStore } from "../lib/store";
+import type { RootModelChoice } from "../lib/api";
 import type { Item } from "../lib/transcript";
+import { payerText } from "../lib/web/rootClaude";
 import { useMenu } from "./useMenu";
 
 // Web: the model of Suneiro Cloud's Root. The list and the names are the service's; the models of tasks and of the Mac have their own picker.
 
 const focusComposer = () => document.querySelector<HTMLTextAreaElement>("textarea[data-composer]")?.focus();
-const choose = (id: string) => {
+const choose = ({ id, connect }: RootModelChoice) => {
+  if (connect) return actions.openAiPlans();
   focusComposer();
   void actions.chooseRootModel(id);
 };
+/** Who pays, after the name of the model. */
+const Payer = ({ model, className }: { model: RootModelChoice; className?: string }) => <span className={className}> · {payerText(model)}</span>;
 
 export function RootModelPicker() {
   const state = useStore((s) => s.rootModels);
@@ -19,13 +24,19 @@ export function RootModelPicker() {
   if (!state) return null;
   const { models, model, offered, choosing } = state;
   const current = choosing ?? model.id;
-  const known = models.find((m) => m.id === current)?.name ?? model.name;
+  const listed = models.find((m) => m.id === current);
+  const known = listed?.name ?? model.name;
+  // Nobody pays for a model that can't answer.
+  const paid = listed && !listed.connect && (choosing || offered) ? listed : null;
   const name = known ?? "Choose a model";
   // Nothing else to choose: a name, not a menu.
   if (models.length < (offered ? 2 : 1))
     return !known ? null : (
-      <span data-root-model title="Root's model" className="min-w-0 truncate px-1.5 py-1 text-xs text-muted">
-        {name}
+      <span title="Root's model" className="flex min-w-0 flex-wrap px-1.5 py-1 text-xs whitespace-pre text-muted">
+        <span data-root-model className="truncate">
+          {name}
+        </span>
+        {paid && <Payer model={paid} />}
       </span>
     );
   return (
@@ -33,13 +44,16 @@ export function RootModelPicker() {
       <button
         type="button"
         {...triggerProps}
-        aria-label={`Model: ${name}`}
+        aria-label={`Model: ${name}${paid ? ` · ${payerText(paid)}` : ""}`}
         aria-busy={!!choosing}
         title="Choose Root's model"
         className="flex max-w-full min-w-0 items-center gap-1 rounded px-1.5 py-2 text-xs font-medium text-muted hover:bg-hover hover:text-fg md:py-1"
       >
-        <span data-root-model className="truncate">
-          {name}
+        <span className="flex min-w-0 flex-wrap whitespace-pre">
+          <span data-root-model className="truncate">
+            {name}
+          </span>
+          {paid && <Payer model={paid} className="font-normal" />}
         </span>
         {choosing ? <Loader2 size={11} className="shrink-0 animate-spin" /> : <ChevronDown size={11} className="shrink-0 text-faint" />}
       </button>
@@ -48,23 +62,25 @@ export function RootModelPicker() {
           <div
             {...menuProps}
             aria-label="Choose Root's model"
-            className="fixed z-50 max-h-[min(60vh,420px)] w-64 max-w-[calc(100vw-16px)] overflow-y-auto rounded-md border border-border bg-elevated p-1 text-fg shadow-xl"
+            className="fixed z-50 max-h-[min(60vh,420px)] w-80 max-w-[calc(100vw-16px)] overflow-y-auto rounded-md border border-border bg-elevated p-1 text-fg shadow-xl"
           >
             {models.map((m) => (
               <button
                 key={m.id}
                 type="button"
-                role="menuitemradio"
-                aria-checked={m.id === current}
+                {...(m.connect ? { role: "menuitem" } : { role: "menuitemradio", "aria-checked": m.id === current })}
                 tabIndex={-1}
                 onClick={() => {
                   close();
-                  choose(m.id);
+                  choose(m);
                 }}
                 className="flex w-full items-start gap-2 rounded px-2 py-2.5 text-left text-[13px] outline-none hover:bg-hover focus:bg-hover md:py-1.5"
               >
-                <Check size={13} className={clsx("mt-0.5 shrink-0 text-accent", m.id !== current && "invisible")} />
-                <span className="min-w-0 break-words">{m.name}</span>
+                <Check size={13} className={clsx("mt-0.5 shrink-0 text-accent", (m.connect || m.id !== current) && "invisible")} />
+                <span className="min-w-0 break-words">
+                  {m.name}
+                  <Payer model={m} className={m.connect ? "text-accent" : "text-muted"} />
+                </span>
               </button>
             ))}
           </div>,
@@ -79,22 +95,32 @@ export function RootModelGone() {
   const state = useStore((s) => s.rootModels);
   if (!state || !rootNeedsModel({ rootModels: state })) return null;
   const { models, model, choosing } = state;
+  // The model is there, but the user's connection to it isn't.
+  const own = models.find((m) => m.id === model.id && m.connect);
   return (
     <div role="status" data-model-gone className="mb-2 rounded-xl border border-warn/50 bg-elevated px-3.5 py-2.5 text-[13px]">
       <p>
-        {gone(model.name)} Choose another model to go on.
+        {own ? `${own.name} needs your Claude connection. Connect Claude again, or choose another model to go on.` : `${gone(model.name)} Choose another model to go on.`}
       </p>
       <div className="mt-2 flex flex-wrap gap-2">
-        {models.map((m) => (
+        {own && (
+          <button type="button" onClick={actions.openAiPlans} className="rounded-md bg-accent px-3 py-2 text-xs font-medium text-accent-fg md:py-1.5">
+            Connect Claude
+          </button>
+        )}
+        {models.filter((m) => !own || !m.connect).map((m) => (
           <button
             key={m.id}
             type="button"
             disabled={!!choosing}
-            onClick={() => choose(m.id)}
-            className="flex items-center gap-1.5 rounded-md border border-border px-3 py-2 text-xs font-medium hover:border-accent/50 hover:bg-hover disabled:opacity-50 md:py-1.5"
+            onClick={() => choose(m)}
+            className="flex flex-wrap items-center gap-x-1.5 rounded-md border border-border px-3 py-2 text-xs font-medium hover:border-accent/50 hover:bg-hover disabled:opacity-50 md:py-1.5"
           >
             {choosing === m.id && <Loader2 size={11} className="animate-spin" />}
-            {m.name}
+            <span>
+              {m.name}
+              <Payer model={m} className="font-normal text-muted" />
+            </span>
           </button>
         ))}
       </div>
