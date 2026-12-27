@@ -40,6 +40,8 @@ export const CLAUDE_MODELS: FakeRootModel[] = [
   { id: "claude-large", name: "Claude Large" },
   { id: "claude-small", name: "Claude Small" },
 ];
+/** What leads to a connection while the chat has an included model. */
+export const CONNECT_CLAUDE: FakeRootModel = { id: "claude", name: "Claude" };
 export type FakeClaude = { kind: "api_key" | "plan_token"; addedAt: string; state: "connected" | "not_accepted" | "ended" };
 /** What the model of a task that Root starts is, on its card. */
 const TASK_MODEL = "claude-cheap";
@@ -78,6 +80,8 @@ export function fakeRoot(phantom: ReturnType<typeof fakePhantom>, model: RootMod
     claudeModels: true,
     /** What becomes of the next connection. */
     claudeState: "connected" as FakeClaude["state"],
+    /** `model_unavailable` says who paid for a model of Claude, and why it can't answer (steebchen/phantom#129). `false`: a service from before that. */
+    claudeReasons: true,
     /** The next turn fails like this. */
     fail: null as { code: string; message: string } | null,
     /** Something the user allowed still runs. */
@@ -121,18 +125,24 @@ export function fakeRoot(phantom: ReturnType<typeof fakePhantom>, model: RootMod
       draft = null;
     },
   };
-  /** The model whose end the chat has been told. */
+  const onClaude = () => CLAUDE_MODELS.some((m) => m.id === cloud.model);
+  /** The model whose end the chat has been told, and why. */
   let told: string | null = null;
   const gone = () => {
-    if (told === cloud.model) return;
-    told = cloud.model;
-    push("model_unavailable", { model: known(cloud.model) });
+    // The payer is there also without a reason: then the model isn't offered to the account any more.
+    const mine = onClaude() && cloud.claudeReasons ? { payer: "claude_plan" } : {};
+    const reason = cloud.claudeAllowed && cloud.claudeModels && cloud.claudeReasons && onClaude() ? { ended: "claude_reconnect", not_accepted: "claude_refused", connected: "claude_not_connected" }[cloud.claude?.state ?? "connected"] : null;
+    if (told === `${cloud.model} ${reason}`) return;
+    told = `${cloud.model} ${reason}`;
+    push("model_unavailable", { model: { ...known(cloud.model), ...mine }, ...(reason ? { reason, message: "raw server words" } : {}) });
   };
-  /** The included models, and those of Claude: paid by the user's connection, or to connect first. */
-  const list = (): FakeRootModel[] => [
-    ...cloud.models,
-    ...(cloud.claudeAllowed && cloud.claudeModels ? CLAUDE_MODELS.map((m) => (cloud.claude?.state === "connected" ? { ...m, payer: cloud.claude.kind === "api_key" ? "anthropic_key" : "claude_plan" } : { ...m, connect: true as const })) : []),
-  ];
+  /** The included models, and those of Claude that the user's connection pays for. Without one it is a single entry to connect: the chat's own model if that is one of Claude's. */
+  const list = (): FakeRootModel[] => {
+    if (!cloud.claudeAllowed || !cloud.claudeModels) return [...cloud.models];
+    const { claude: own } = cloud;
+    if (own?.state !== "connected") return [...cloud.models, { ...(onClaude() ? known(cloud.model) : CONNECT_CLAUDE), connect: true }];
+    return [...cloud.models, ...CLAUDE_MODELS.map((m) => ({ ...m, payer: own.kind === "api_key" ? "anthropic_key" : "claude_plan" }))];
+  };
   const offered = () => list().some((m) => m.id === cloud.model && !m.connect);
   let saved: Entry[] = [];
   /** Which entry a write was about, or null for all of them. */
