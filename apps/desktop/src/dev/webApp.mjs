@@ -7,8 +7,10 @@ import { createServer } from "vite";
  * The whole web app in a real DOM, for tests: one browser with its own storage, store and module
  * graph. It takes over the globals of its process, so a second browser needs a process (webAppProcess.mjs).
  * `mac`: the Mac app's build instead, with the web's connection to the cloud in place of the core (whose own tests are in Rust).
+ * `core`: and it says no more than the core does: an error is plain text, with a code only from the core's list, and no state tells
+ * that the task has ended.
  */
-export async function webApp({ width = 1280, height = 800, mac = false } = {}) {
+export async function webApp({ width = 1280, height = 800, mac = false, core = false } = {}) {
   const root = fileURLToPath(new URL("../..", import.meta.url));
   const server = await createServer({ root, mode: mac ? "test" : "web", logLevel: "silent", appType: "custom", server: { middlewareMode: true, hmr: false, watch: null } });
   const win = new Window({ url: "https://app.test/", width, height });
@@ -60,6 +62,14 @@ export async function webApp({ width = 1280, height = 800, mac = false } = {}) {
 
   /** What only the Mac's core answers. */
   const MAC = { get_settings: () => ({ theme: "system", loadout: [], enabledAgents: ["claude"], opencodeModels: [] }), chrome_info: () => ({ available: false, extensionUrl: null, status: null }), session_accounts: () => ({}) };
+  const CODES = ["not_found", "workspace_busy", "workspace_unavailable", "resume_unavailable", "execution_allocation_expired", "execution_allocation_ending", "internal_error", "artifact_expired"];
+  const plain = (e) => (core ? (typeof e?.status === "number" ? `Suneiro Cloud refused this (${CODES.includes(e.code) ? e.code : "http_error"}, HTTP ${e.status}); it was not retried.` : String(e?.message ?? e)) : e);
+  const lessKnown = (e) => {
+    if (!core || !e) return e;
+    if (e.type === "cloudEvent") return { ...e, event: lessKnown(e.event) };
+    const { ended: _ended, failure: _failure, ...rest } = e;
+    return e.type === "sessionState" ? rest : e;
+  };
   const app = {
     /** Every address that was opened outside the app. */
     opened,
@@ -77,14 +87,15 @@ export async function webApp({ width = 1280, height = 800, mac = false } = {}) {
       const t = new PhantomWebTransport({ endpoint, auth, fetch: (...args) => fetch(...args), resolveRevision: fake.fakeResolver, reconnectMs: 5, storage: localStorage, draftStorage: sessionStorage });
       setTransport(!mac ? t : {
         kind: "tauri",
-        subscribe: (listener) => t.subscribe(listener),
+        subscribe: (listener) => t.subscribe((events) => listener(events.map(lessKnown))),
         stream: async () => {},
         invoke: async (command, args) => {
           if (MAC[command]) return MAC[command](args);
-          return t.invoke(command, args).catch((e) => {
-            if (!(e instanceof UnsupportedCommand)) throw e;
+          const answer = await t.invoke(command, args).catch((e) => {
+            if (!(e instanceof UnsupportedCommand)) throw plain(e);
             return command.startsWith("list_") ? [] : null;
           });
+          return command === "session_events" ? answer.map(lessKnown) : answer;
         },
       });
       transport = t;

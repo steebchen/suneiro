@@ -177,7 +177,8 @@ test("a refused change of the files, and a lost connection", () =>
     assert.match(said(), /Invalid Suneiro Cloud event envelope/);
     unnamed("the connection");
     await act(async () => $('[aria-label="Show changes and terminal"]').click());
-    await until("told", () => /Suneiro Cloud refused this \(http_error, HTTP 409\); it was not retried\./.test(said()));
+    await until("told", () => said().includes("The changes can't be shown right now. Try again in a moment."));
+    assert.doesNotMatch(said(), /http_error|not retried/);
     unnamed("the changes");
   }));
 
@@ -197,3 +198,11 @@ test("a branch that only a cloud task is on can still be opened on this Mac", ()
     await act(async () => root.unmount());
     dialog.remove();
   }));
+
+test("no sentence about saved changes, and no name of a downloaded patch, says who is behind it", async () => {
+  const { SAVED, patchName } = await load("/src/lib/savedChanges.ts");
+  const texts = [...Object.values(SAVED).map((x) => (typeof x === "function" ? x("3:35 PM") : x)), patchName("0a1b2c3d-0000-4000-8000-000000000001")];
+  assert.ok(texts.length >= 13);
+  for (const x of texts) assert.doesNotMatch(x, /phantom|ploy|\bboat\b|runner|sandbox|artifact/i, x);
+  assert.equal(texts.at(-1), "suneiro-changes-0a1b2c3d.patch");
+});

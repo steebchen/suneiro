@@ -52,8 +52,6 @@ test("the web cloud subset uses the desktop command names and argument shapes", 
   webOnly.add("find_task");
   // The desktop archives cloud tasks; deleting one, and what the tab still holds of it, is the web's.
   webOnly.add("delete_cloud_chat").add("discard_attachments");
-  // The desktop keeps showing the review it has; the web reads the diff the cloud saved.
-  webOnly.add("cloud_saved_changes");
   // A sent message that was back in the composer is read again instead of being kept in the browser.
   webOnly.add("cloud_sent_message").add("cloud_message_sent");
   // The Mac's Root has its own model setting, and no chat in the cloud to delete.
@@ -125,9 +123,12 @@ test("draft -> first prompt creates the task, replays history and continues over
     assert.deepEqual(create.body, { source: { repositoryId: FAKE_REPO.id, revision: REVISION }, agent: { family: "codex", plan: false, model: "gpt-cheap" }, prompt: "Add tests" });
     await assert.rejects(t.invoke("configure_cloud_session", { sessionId: session.id, agentId: "claude", model: null, effort: null }), /already started/);
     const history = await t.invoke("session_events", { sessionId: session.id });
-    // The sixth is the saved diff's `artifact` event, which the transcript leaves out.
+    // The sixth is the saved diff's `artifact` event, which only counts (`changesStored`) and which the transcript leaves out.
     assert.deepEqual(history.map((e) => e.cloudSeq), [1, 2, 3, 4, 5, 6]);
+    assert.deepEqual(history.at(-1), { type: "changesStored", sessionId: session.id, cloudSeq: 6 });
+    assert.deepEqual(applyEvents(emptyTranscript(), history).items, applyEvents(emptyTranscript(), history.slice(0, -1)).items);
     assert.match(JSON.stringify(applyEvents(emptyTranscript(), history)), /Done: Add tests/);
+    assert.equal((await t.invoke("cloud_saved_changes", { workspaceId: ws.id })).base, REVISION);
     await t.invoke("send_prompt", { sessionId: session.id, text: "And docs", images: [] });
     const live = unwrap(events, session.id);
     assert.ok(live.some((e) => e.type === "userMessage" && e.text === "And docs"));

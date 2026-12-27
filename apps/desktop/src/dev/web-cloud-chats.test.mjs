@@ -216,7 +216,7 @@ test("without its sandbox a task shows the newest saved diff, read-only", () =>
     panel = await openPanel();
     await until("saved", () => /saved diff/.test(panel()));
     assert.match(panel(), /1 changed file · saved diff/);
-    assert.match(panel(), /Saved after the last turn,.*The task's sandbox has ended/);
+    assert.match(panel(), /Saved at .*, after the agent had finished\. ?The task's sandbox has ended/);
     assert.ok(!button("Commit changes") && !button("Create PR"));
     assert.deepEqual(s().diffStats[id], { files: 1, add: 3, del: 0 });
     assert.ok(!$("#workspace-details [role=alert]"));
@@ -231,10 +231,10 @@ test("a saved diff that is older, missing or not what the cloud recorded is said
     p.endSandbox(id);
     await app.open(p.endpoint, p.fetch);
     let panel = await openPanel();
-    await until("saved", () => /Saved after an earlier turn.*Later changes are not in it/.test(panel()));
+    await until("saved", () => /Saved at .*, after an earlier message\. Later changes are not in it/.test(panel()));
     const [kept] = task.artifacts;
     for (const [artifacts, expected] of [
-      [[{ ...kept, sha256: "0".repeat(64) }], /The saved diff failed verification/],
+      [[{ ...kept, sha256: "0".repeat(64) }], /The changes can't be shown right now\. Try again in a moment\./],
       [[], /The task's sandbox has ended\. No changed files were saved in this task\. Pushed branches are on GitHub\./],
     ]) {
       task.artifacts = artifacts;
