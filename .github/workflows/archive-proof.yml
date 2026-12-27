@@ -31,7 +31,7 @@ jobs:
     runs-on: macos-latest
     timeout-minutes: 50
     env:
-      HEAD_SHA: a0cb5cb269012ff9f797acd2a65d7c5a4af34763
+      HEAD_SHA: 13f4cdfa979d25ee914ca963132ed9acdba55246
       WAY: ${{ inputs.way || 'before-tag' }}
     steps:
       - uses: actions/checkout@v4
@@ -41,7 +41,7 @@ jobs:
       - uses: actions/checkout@v4
         if: env.WAY == 'before-tag'
         with:
-          ref: a0cb5cb269012ff9f797acd2a65d7c5a4af34763
+          ref: 13f4cdfa979d25ee914ca963132ed9acdba55246
           path: app
           persist-credentials: false
       - uses: pnpm/action-setup@v4

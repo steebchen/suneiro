@@ -144,7 +144,7 @@ def screen(name, wanted=None, seconds=1):
     """A numbered screenshot, retaken until `wanted(lines)` gives something. Returns that, or None."""
     global SHOTS
     SHOTS += 1
-    path = OUT / f"{SHOTS:02d}-{name.replace(' ', '-')}.png"
+    path = OUT / f"{SHOTS:02d}-{re.sub(r'[^A-Za-z0-9.]+', '-', name)}.png"  # an artifact takes no colon
 
     def look():
         if sh("screencapture", "-x", path, check=False).returncode or not path.exists():
