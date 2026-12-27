@@ -220,6 +220,30 @@ test("another version of a picture: the diff has the same words, and still nothi
   assert.deepEqual(p.asked(), []);
 });
 
+test("each step and each message comes into view, below a long form too", { timeout: 60_000 }, async () => {
+  const phantom = await p.start();
+  phantom.publishing.next.push = { fails: "before" };
+  const proto = window.HTMLElement.prototype;
+  const before = proto.scrollIntoView;
+  const seen = [];
+  // As in newer browsers it answers with a promise, which is no way for React to end an effect.
+  proto.scrollIntoView = function () {
+    seen.push(text(this));
+    return Promise.resolve();
+  };
+  try {
+    await p.open();
+    await p.send();
+    await p.ended();
+    assert.ok(p.note().startsWith(T18), p.note());
+    for (const words of ["Saving the changes (1 of 3)…", "Sending the branch to GitHub (2 of 3)…"]) assert.ok(seen.includes(words), seen.join(" | "));
+    assert.ok(seen.at(-1).includes(T18) && seen.at(-1).includes("Try again"), "with its buttons");
+  } finally {
+    if (before) proto.scrollIntoView = before;
+    else delete proto.scrollIntoView;
+  }
+});
+
 test("two tabs of one browser: while the other one makes it, this one sends nothing", { timeout: 60_000 }, async () => {
   await p.start();
   const before = Object.getOwnPropertyDescriptor(globalThis.navigator, "locks");

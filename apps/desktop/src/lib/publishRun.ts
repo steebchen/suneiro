@@ -243,7 +243,7 @@ async function run({ workspaceId, sessionId, shown, update, title, body, base }:
       const known = await readEvents(workspaceId).catch(() => null);
       if (known?.state.opened) return null;
       // As soon as the cloud has the command, its target is the only one.
-      throw new Stop(note(kind, { code }), { target: !known ? "unreadable" : known.state.pr ? "locked" : "free", ...(known ? {} : { note: note("unread") }) });
+      throw new Stop(note(kind, { code }), { target: !known ? "unreadable" : known.state.pr ? "locked" : "free" });
     }
     throw new Stop(note(kind, { code }));
   };

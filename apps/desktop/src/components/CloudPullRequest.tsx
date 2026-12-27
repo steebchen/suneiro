@@ -96,6 +96,12 @@ export function CloudPullRequest({ sessionId, offer, review, large }: { sessionI
     ran.current = !!run;
   }, [run, note]);
 
+  // With its buttons: on a phone all of it is below the edge of the form.
+  const outcome = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (note && !run) outcome.current?.scrollIntoView?.({ block: "nearest" });
+  }, [run, note]);
+
   const link = opened && (
     <button onClick={() => open(opened.url)} className={clsx(BUTTON, "flex items-center gap-1.5")}>
       <GitPullRequest size={12} />
@@ -151,7 +157,7 @@ export function CloudPullRequest({ sessionId, offer, review, large }: { sessionI
       )}
       <div role="status">{run && <Progress step={run.step} update={run.update} since={run.since} />}</div>
       {note && !run && (
-        <div className="space-y-2">
+        <div ref={outcome} className="space-y-2">
           <div ref={message} data-pr-note role={note.kind === "target" ? "status" : "alert"} tabIndex={-1} className="rounded-md bg-hover px-2 py-1.5 outline-none focus-visible:ring-1 focus-visible:ring-accent">
             {noteText(note)}
           </div>
@@ -210,8 +216,11 @@ function Progress({ step, update, since }: { step: Parameters<typeof stepText>[0
       window.removeEventListener("focus", look);
     };
   }, [since]);
+  const line = useRef<HTMLDivElement>(null);
+  // On a phone it is below the edge of the form.
+  useEffect(() => void line.current?.scrollIntoView?.({ block: "nearest" }), [step, slow]);
   return (
-    <div className="flex items-start gap-2">
+    <div ref={line} className="flex items-start gap-2">
       <Loader2 size={12} className="mt-0.5 shrink-0 animate-spin text-muted" />
       <div>
         <span data-pr-step>{stepText(step, update)}</span>
@@ -232,7 +241,7 @@ const PullRequestForm = memo(function PullRequestForm({ sessionId, review, chat,
   onSend: () => void;
 }) {
   const title = useRef<HTMLInputElement>(null);
-  useEffect(() => title.current?.focus(), []);
+  useEffect(() => void title.current?.focus(), []);
   const busy = !!chat.run;
   const set = (change: Partial<typeof newPublish>) => setPublish(sessionId, change);
   const answer = () => {

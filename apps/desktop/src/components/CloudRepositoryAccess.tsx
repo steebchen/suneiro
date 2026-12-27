@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Loader2 } from "lucide-react";
 import { api } from "../lib/api";
+import clsx from "clsx";
 import { ConnectRepository } from "./ConnectRepository";
 import { resumeStored } from "../lib/repositoryConnect";
 import {
@@ -206,7 +207,7 @@ export function CloudRepositoryAccess({ repoId }: { repoId?: string }) {
           type="button"
           disabled={busy}
           onClick={() => void refresh()}
-          className="rounded border border-border px-2 py-1 hover:bg-hover disabled:opacity-50"
+          className={clsx("rounded border border-border px-2 py-1 hover:bg-hover disabled:opacity-50", policy.connections && "max-md:min-h-10")}
         >
           Refresh repository access
         </button>

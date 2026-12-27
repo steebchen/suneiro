@@ -103,6 +103,8 @@ const phantom = fakePhantom({
   session: process.env.FAKE_SESSION ? { subject: "user_2f6c1b7e90d44a5f" } : undefined,
 });
 phantom.repositories[0] = { ...FAKE_REPO, url: process.env.FAKE_PUBLIC_REPO ?? "https://github.com/octocat/Hello-World", label: "octocat/Hello-World", permissions: process.env.FAKE_CONNECTED === "0" ? ["read"] : ["read", "publish"], ...(publish && process.env.FAKE_CONNECTED !== "0" ? { connectedUntil: Date.now() + 30 * 86_400_000 } : {}) };
+// The default branch of the repository above.
+phantom.publishing.bases.add("master");
 if (process.env.FAKE_REASON) Object.assign(phantom.publishing, { available: false, reason: process.env.FAKE_REASON });
 /** How long each step takes (`slow`). */
 let slow = 0;
@@ -228,7 +230,7 @@ createServer(async (req, res) => {
   if (req.method === "POST" && ["/__archive", "/__sandbox", "/__forget"].includes(control.pathname)) {
     const query = control.searchParams;
     if (control.pathname === "/__archive") phantom.archive.unavailable = query.get("unavailable") === "1";
-    else if (control.pathname === "/__sandbox") phantom.endSandbox(query.get("task"), { keeps: query.get("keeps") === "1", ...(query.get("reason") ? { reason: query.get("reason") } : {}) });
+    else if (control.pathname === "/__sandbox") phantom.endSandbox(query.get("task") ?? [...phantom.tasks.keys()].at(-1), { keeps: query.get("keeps") === "1", ...(query.get("reason") ? { reason: query.get("reason") } : {}) });
     else phantom.repositories.splice(0, Infinity, ...phantom.repositories.filter((r) => query.has("repo") && r.id !== query.get("repo")));
     return res.writeHead(204, cors).end();
   }
