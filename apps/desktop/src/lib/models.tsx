@@ -19,6 +19,31 @@ export function modelName(agent: string, choice: Pick<Choice, "name" | "value"> 
   return name;
 }
 
+const SHORT = 14;
+const SPELLING: Record<string, string> = { gpt: "GPT", glm: "GLM", deepseek: "DeepSeek" };
+
+/** A model's name for a narrow row, at most 14 characters: "claude-sonnet-5-6" is "Sonnet 5.6". */
+export function shortModelName(name: string): string {
+  let words = name.slice(name.lastIndexOf("/") + 1).split(/[-\s]+/).filter(Boolean);
+  // What only names a release: "latest", 20261101, 2026-11-01.
+  for (;;) {
+    if (words.length > 1 && /^(latest|20\d{6})$/i.test(words[words.length - 1])) words = words.slice(0, -1);
+    else if (words.length > 3 && /^20\d\d-\d\d-\d\d$/.test(words.slice(-3).join("-"))) words = words.slice(0, -3);
+    else break;
+  }
+  if (/^claude$/i.test(words[0]) && words.slice(1).some((w) => /\d/.test(w))) words = words.slice(1);
+  const parts: string[] = [];
+  words.forEach((word, i) => {
+    const before = words[i - 1];
+    if (/^\d+$/.test(word) && /^\d+$/.test(before)) parts[parts.length - 1] += `.${word}`;
+    else if (/^\d/.test(word) && /^(gpt|glm)$/i.test(before)) parts[parts.length - 1] += `-${word}`;
+    else parts.push(word !== word.toLowerCase() ? word : (SPELLING[word] ?? word[0].toUpperCase() + word.slice(1)));
+  });
+  while (parts.length > 1 && [...parts.join(" ")].length > SHORT) parts.pop();
+  const short = [...parts.join(" ")];
+  return short.length > SHORT ? `${short.slice(0, SHORT - 1).join("")}…` : short.join("");
+}
+
 export function findModel(catalogs: Record<string, Catalog>, agent: string, value: string) {
   return catalogs[agent]?.models.find((m) => m.value === value);
 }
