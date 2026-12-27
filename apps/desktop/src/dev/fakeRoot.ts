@@ -28,12 +28,19 @@ const SECRET = /\b[sp]k-[\w-]{8,}|\bgh[ops]_\w{16,}|(?:password|api key|token)\s
 const bytes = (text: string) => new TextEncoder().encode(text).length;
 /** Root's first id. Deleting the chat gives it the next one. */
 const rootId = (n: number) => `00000000-0000-4000-9000-${String(n).padStart(12, "0")}`;
-export type FakeRootModel = { id: string; name: string };
+/** `payer`: who pays, if it isn't included. `connect`: Root has it once the user has connected Claude. */
+export type FakeRootModel = { id: string; name: string; payer?: string; connect?: true };
 export const ROOT_MODELS: FakeRootModel[] = [
   { id: "deepseek-v4.1-flash", name: "DeepSeek V4.1 Flash" },
   { id: "glm-5.3-air", name: "GLM-5.3 Air" },
   { id: "qwen-4-coder", name: "Qwen 4 Coder" },
 ];
+/** What an account that may connect Claude can choose, too. */
+export const CLAUDE_MODELS: FakeRootModel[] = [
+  { id: "claude-large", name: "Claude Large" },
+  { id: "claude-small", name: "Claude Small" },
+];
+export type FakeClaude = { kind: "api_key" | "plan_token"; addedAt: string; state: "connected" | "not_accepted" | "ended" };
 /** What the model of a task that Root starts is, on its card. */
 const TASK_MODEL = "claude-cheap";
 /** The task API's own scope for each action; Root must not get around it. */
@@ -47,14 +54,14 @@ type Entry = { id: string; text: string; kind: "preference" | "project"; project
 
 type Refusal = { status: number; code: string; message?: string; details?: Json };
 /** `models: null`: a service from before the choice of the model. `atOnce`: a message is answered before its turn, as the service does; without it a test knows that the turn is over. `clock`: the service's; one second per event by default. `noteRows: false`: a service from before the `note` events. `drafts: false`: one from before the text could be read while Root writes it. `purgeLater`: Root's rows about a deleted task keep its text until `cloud.purge()`, as in the service, which first waits for the sandbox to end (about 9 s on staging); without it they lose the text with the deletion. */
-export type RootOptions = { models?: FakeRootModel[] | null; atOnce?: boolean; clock?: () => number; noteRows?: boolean; drafts?: boolean; purgeLater?: boolean; /** `false`: a service from before the routes for what Root remembers. */ memories?: boolean };
+export type RootOptions = { models?: FakeRootModel[] | null; atOnce?: boolean; clock?: () => number; noteRows?: boolean; drafts?: boolean; purgeLater?: boolean; /** `false`: a service from before the routes for what Root remembers. */ memories?: boolean; /** The account may connect its own Claude. */ claude?: boolean };
 
-export function fakeRoot(phantom: ReturnType<typeof fakePhantom>, model: RootModel, limits: RootLimits = { scopes: [...Object.values(SCOPES), "tasks:delete"], foreign: new Set() }, { models = ROOT_MODELS, atOnce = false, clock, noteRows = true, drafts = true, purgeLater = false, memories = true }: RootOptions = {}) {
+export function fakeRoot(phantom: ReturnType<typeof fakePhantom>, model: RootModel, limits: RootLimits = { scopes: [...Object.values(SCOPES), "tasks:delete"], foreign: new Set() }, { models = ROOT_MODELS, atOnce = false, clock, noteRows = true, drafts = true, purgeLater = false, memories = true, claude = false }: RootOptions = {}) {
   let ids = 0;
   let chats = 1;
   let turns = 0;
   const choice = models !== null;
-  const names = new Map((models ?? ROOT_MODELS).map((m) => [m.id, m.name]));
+  const names = new Map([...(models ?? ROOT_MODELS), ...CLAUDE_MODELS].map((m) => [m.id, m.name]));
   const known = (modelId: string): FakeRootModel => ({ id: modelId, name: names.get(modelId) ?? modelId });
   const cloud = {
     models: [...(models ?? [])],
@@ -62,7 +69,15 @@ export function fakeRoot(phantom: ReturnType<typeof fakePhantom>, model: RootMod
     /** Root is off for this account. */
     off: false,
     /** The next writes of this kind are refused, until it is taken back. */
-    refuse: {} as Partial<Record<"message" | "model" | "delete" | "answer" | /** every write to what Root remembers */ "memory" | /** reading it */ "memories", Refusal>>,
+    refuse: {} as Partial<Record<"message" | "model" | "delete" | "answer" | /** every write to what Root remembers */ "memory" | /** reading it */ "memories" | /** every write to the Claude connection */ "claude" | /** reading it */ "claudeRead", Refusal>>,
+    /** The user's Claude connection, without its secret: the service never sends that back, and nothing here keeps it. */
+    claude: null as FakeClaude | null,
+    /** Whether the account may connect Claude. */
+    claudeAllowed: claude,
+    /** Root's list has Claude's models; `false` is a service that only keeps the connection. */
+    claudeModels: true,
+    /** What becomes of the next connection. */
+    claudeState: "connected" as FakeClaude["state"],
     /** The next turn fails like this. */
     fail: null as { code: string; message: string } | null,
     /** Something the user allowed still runs. */
@@ -113,7 +128,12 @@ export function fakeRoot(phantom: ReturnType<typeof fakePhantom>, model: RootMod
     told = cloud.model;
     push("model_unavailable", { model: known(cloud.model) });
   };
-  const offered = () => cloud.models.some((m) => m.id === cloud.model);
+  /** The included models, and those of Claude: paid by the user's connection, or to connect first. */
+  const list = (): FakeRootModel[] => [
+    ...cloud.models,
+    ...(cloud.claudeAllowed && cloud.claudeModels ? CLAUDE_MODELS.map((m) => (cloud.claude?.state === "connected" ? { ...m, payer: cloud.claude.kind === "api_key" ? "anthropic_key" : "claude_plan" } : { ...m, connect: true as const })) : []),
+  ];
+  const offered = () => list().some((m) => m.id === cloud.model && !m.connect);
   let saved: Entry[] = [];
   /** Which entry a write was about, or null for all of them. */
   const memoryWrites = new Map<string, string | null>();
@@ -150,7 +170,7 @@ export function fakeRoot(phantom: ReturnType<typeof fakePhantom>, model: RootMod
     task: { id: cloud.taskId, kind: "root", status, agent: { family: "codex", model: cloud.model }, lastSeq: events.length, createdAt: "2026-12-01T10:00:00.000Z", updatedAt: "2026-12-01T10:00:00.000Z" },
     lastSeq: events.length,
     pendingRequests: [...pending],
-    ...(choice ? { models: cloud.models, modelOffered: offered() } : {}),
+    ...(choice ? { models: list(), modelOffered: offered() } : {}),
   });
 
   // ---- What Root remembers ----
@@ -216,6 +236,26 @@ export function fakeRoot(phantom: ReturnType<typeof fakePhantom>, model: RootMod
       push("memory_saved", { id: entry.id, text: entry.text, ...(entry.chats.length ? { chats: entry.chats } : {}) }, null as unknown as string);
     }
     return done(entry.id);
+  };
+
+  // ---- The user's own Claude ----
+
+  /** `GET`, `PUT {kind, secret}` and `DELETE /v1/root/claude`. Two 404s: `not_found` for an account that may not, and one that says there is none. */
+  const claudeRoute = (method: string, init: RequestInit): Response => {
+    if (!cloud.claudeAllowed) return error(404, "not_found", "Route not found");
+    const answer = () => (cloud.claude ? json(cloud.claude) : error(404, "claude_not_connected", "raw server words"));
+    if (method === "GET") return cloud.refuse.claudeRead ? refused(cloud.refuse.claudeRead) : answer();
+    if (cloud.refuse.claude) return refused(cloud.refuse.claude);
+    if (method === "PUT") {
+      const { kind, secret, ...more } = JSON.parse(String(init.body ?? "{}"));
+      const form = { api_key: /^sk-ant-(?!oat)[\x21-\x7e]{20,500}$/, plan_token: /^sk-ant-oat[\x21-\x7e]{20,500}$/ }[kind as string];
+      if (!form || typeof secret !== "string" || !form.test(secret) || Object.keys(more).length) return error(400, "invalid_claude_connection", "raw server words");
+      cloud.claude = { kind, addedAt: now(), state: cloud.claudeState };
+      return answer();
+    }
+    if (method !== "DELETE") return error(404, "not_found", "Route not found");
+    cloud.claude = null;
+    return new Response(null, { status: 204 });
   };
 
   // ---- The account's projects and tasks, through the API's own operations ----
@@ -492,6 +532,7 @@ export function fakeRoot(phantom: ReturnType<typeof fakePhantom>, model: RootMod
     if (cloud.off) return error(404, "not_found", "Route not found");
     const [action, sub, verb] = url.pathname.split("/").slice(3);
     if (action === "memories" && memories) return memoryRoute(method, sub, headers["idempotency-key"], init);
+    if (action === "claude" && !sub) return claudeRoute(method, init);
     if (method === "GET") {
       if (!action) return json(snapshot());
       if (action !== "events") return error(404, "not_found", "Not found");
@@ -521,7 +562,7 @@ export function fakeRoot(phantom: ReturnType<typeof fakePhantom>, model: RootMod
     const body = JSON.parse(String(init.body ?? "{}"));
     if (method === "PATCH" && !action && choice) {
       if (cloud.refuse.model) return refused(cloud.refuse.model);
-      if (!cloud.models.some((m) => m.id === body.model)) return error(400, "unsupported_model", "This model is not offered", { models: cloud.models });
+      if (!list().some((m) => m.id === body.model && !m.connect)) return error(400, "unsupported_model", "This model is not offered", { models: list() });
       accept();
       if (body.model !== cloud.model) {
         const from = known(cloud.model);
@@ -548,7 +589,7 @@ export function fakeRoot(phantom: ReturnType<typeof fakePhantom>, model: RootMod
       if (cloud.refuse.message) return refused(cloud.refuse.message);
       if (choice && !offered()) {
         gone();
-        return error(409, "root_model_not_offered", "Choose another model", { model: known(cloud.model), models: cloud.models });
+        return error(409, "root_model_not_offered", "Choose another model", { model: known(cloud.model), models: list() });
       }
       if (status === "running") return error(409, "root_busy", "Root is still working");
       said.push(body.prompt);

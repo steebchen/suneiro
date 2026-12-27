@@ -1,0 +1,516 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { webApp } from "./webApp.mjs";
+
+// Web: the user's own Claude for Suneiro Cloud's Root. "Your AI plans" in the settings, what becomes of the token or key that is pasted there,
+// and who pays for each model. The real store, transport and screens on the in-memory service (fakeRoot.ts). No real token or key is in here.
+// Compare elements with ===: printing one in a failed assertion takes minutes.
+const app = await webApp({ width: 390, height: 844 });
+const { s, act, actions, api, fake, settle, until, text, $, button, doc, win } = app;
+const { fakeRoot, ROOT_MODELS, CLAUDE_MODELS } = await app.load("/src/dev/fakeRoot.ts");
+test.after(() => app.stop());
+// Without a size the virtual transcript has no rows.
+for (const [name, large, small] of [["offsetHeight", 5000, 40], ["offsetWidth", 390, 390]])
+  Object.defineProperty(win.HTMLElement.prototype, name, { configurable: true, get() { return /overflow/.test(this.className) ? large : small; } });
+
+/** Of the form that the service asks for, and made up. */
+const TOKEN = "sk-ant-oat-made-up-for-this-test-4711";
+const KEY = "sk-ant-api-made-up-for-this-test-4711";
+const OTHER = "sk-ant-oat-another-made-up-one-4712";
+/** What both have, so that not even a part of one stays. */
+const SECRET = "made-up-for-this-test";
+const [FLASH] = ROOT_MODELS;
+const [LARGE, SMALL] = CLAUDE_MODELS;
+const PATH = "/v1/root/claude";
+const TOKEN_HELP = "Run claude setup-token in your Terminal and paste the token here. Use a separate Claude account: Anthropic may block accounts whose tokens are used in other apps.";
+const KEY_HELP = "A key costs money at Anthropic. Set a spending limit there first.";
+const NOT_ACCEPTED = "Claude didn't accept this connection. Connect it again, or choose another model for Root.";
+const ENDED = "Your Claude connection has ended. Connect it again.";
+const NOT_WHOLE = "This is not a whole Anthropic API key or a whole token of claude setup-token. Copy it again.";
+const UNAVAILABLE = "Claude connections are not available right now. Try again later.";
+const UNCONFIRMED = "Suneiro Cloud didn't confirm this. Check your connection and try again.";
+let runs = 1300;
+
+/** The app with Root open. `allowed`: the account may connect Claude. */
+async function run({ allowed = true, before }, body) {
+  app.clearStorage();
+  const p = fake.fakePhantom({ ids: ++runs, session: { subject: "user_1" }, plan: fake.plan("active") });
+  const service = fakeRoot(p, () => "Hello.", undefined, { atOnce: true, claude: allowed });
+  const r = {
+    p, ...service,
+    /** Every request of the app, whole. */
+    log: [],
+    lost: null,
+    /** The next request of this method about Claude doesn't arrive (`request`), or its answer doesn't (`answer`). */
+    lose: (method, what) => (r.lost = { method, what }),
+    /** What the answers about Claude wait for. */
+    hold: null,
+    offline: false,
+    fetch: async (url, init = {}) => {
+      const { pathname } = new URL(String(url));
+      const method = (init.method ?? "GET").toUpperCase();
+      r.log.push({ method, path: pathname, url: String(url), headers: { ...init.headers }, body: init.body ?? null });
+      if (r.offline) throw new TypeError("Failed to fetch");
+      if (pathname !== PATH) return service.fetch(url, init);
+      const cut = r.lost?.method === method ? r.lost.what : null;
+      if (cut) r.lost = null;
+      if (cut === "request") throw new TypeError("Failed to fetch");
+      const answer = await service.fetch(url, init);
+      if (r.hold) await r.hold;
+      if (cut === "answer") throw new TypeError("Failed to fetch");
+      return answer;
+    },
+    asked: (method) => r.log.filter((x) => x.path === PATH && x.method === method),
+  };
+  await before?.(r);
+  const said = [];
+  const real = {};
+  for (const level of ["log", "info", "warn", "error", "debug"]) (real[level] = console[level]), (console[level] = (...args) => void said.push(args.map(String).join(" ")));
+  try {
+    await app.open(p.endpoint, r.fetch);
+    await until("Root", () => s().sessions.root && s().rootModels);
+    await body(r);
+    assert.ok(!said.join("\n").includes(SECRET), "the console never has it");
+  } finally {
+    Object.assign(console, real);
+    await app.close();
+  }
+}
+const connected = (kind = "plan_token", state = "connected") => (r) => void (r.cloud.claude = { kind, addedAt: "2026-12-20T10:00:00.000Z", state });
+const click = (el, what = "what to click") => (assert.ok(el, `${what} isn't there`), app.click(el));
+const page = () => $("main section[data-ai-plans]");
+const field = () => $("main section[data-ai-plans] input[type=password]");
+const alertIn = (el) => text(el?.querySelector("[role=alert]"));
+const radio = (name) => [...page().querySelectorAll("label")].find((l) => text(l) === name)?.querySelector("input[type=radio]");
+const openSettings = () => act(async () => actions.openSettings());
+const openPage = async () => {
+  await openSettings();
+  await until("the page", page);
+};
+const openRoot = async () => {
+  await act(async () => actions.openRoot());
+  await until("its chat", () => s().views.root?.loaded && s().views.root.cloudConnection?.taskId && $("[data-composer]"));
+};
+const type = (el, value) =>
+  act(async () => {
+    assert.ok(el, "no field to type in");
+    Object.getOwnPropertyDescriptor(Object.getPrototypeOf(el), "value").set.call(el, value);
+    el.dispatchEvent(new win.Event("input", { bubbles: true }));
+  });
+const save = async (kind = "Claude plan token", secret = kind === "Anthropic API key" ? KEY : TOKEN) => {
+  await click(radio(kind), kind);
+  await type(field(), secret);
+  await click(button("Save", page()), "Save");
+};
+const date = (iso) => new Date(iso).toLocaleDateString(undefined, { dateStyle: "medium" });
+const plain = (words) => assert.doesNotMatch(words, /phantom|ploy|raw server|HTTP|_/i);
+
+/** Whether this text is anywhere in what the page keeps: the store, or the transport. */
+function holds(root, wanted) {
+  const seen = new Set();
+  const all = [root];
+  while (all.length) {
+    const x = all.pop();
+    if (typeof x === "string" && x.includes(wanted)) return true;
+    if (!x || typeof x !== "object" || seen.has(x) || x instanceof win.Node) continue;
+    seen.add(x);
+    if (x instanceof Map) all.push(...x.keys(), ...x.values());
+    else if (x instanceof Set) all.push(...x);
+    else all.push(...Object.keys(x), ...Object.values(x));
+  }
+  return false;
+}
+function nowhere(r, wanted = SECRET) {
+  assert.ok(!doc.documentElement.outerHTML.includes(wanted), "in the page");
+  for (const input of doc.querySelectorAll("input, textarea")) assert.ok(!input.value.includes(wanted), "in a field");
+  assert.ok(!app.stored().includes(wanted), "in the browser's storage");
+  assert.ok(!win.location.href.includes(wanted), "in the address");
+  assert.ok(!holds(s(), wanted), "in the store");
+  assert.ok(!holds(app.transport(), wanted), "in the transport");
+  const requests = r.log.filter((x) => JSON.stringify(x).includes(wanted));
+  assert.deepEqual(requests.map((x) => `${x.method} ${x.path}`), ["PUT /v1/root/claude"], "in one request only");
+  const [{ body, ...rest }] = requests;
+  assert.ok(!JSON.stringify(rest).includes(wanted), "only in its body");
+}
+
+// ---- Who sees it ----
+
+test("an account that may not connect Claude sees nothing of it", () =>
+  run({ allowed: false }, async (r) => {
+    await openSettings();
+    await until("asked", () => r.asked("GET").length === 1);
+    await settle(30);
+    assert.ok(!page());
+    assert.doesNotMatch(text($("main")), /AI plans|Claude|Anthropic/);
+    await openRoot();
+    assert.doesNotMatch(text($("main")), /Claude|Anthropic/);
+  }));
+
+test("without Root nobody even asks", () =>
+  run({}, async (r) => {
+    r.cloud.off = true;
+    await app.close();
+    r.log.length = 0;
+    await app.open(r.p.endpoint, r.fetch);
+    await openSettings();
+    await settle(30);
+    assert.ok(!page());
+    assert.equal(r.asked("GET").length, 0);
+  }));
+
+test("not known whether the account may: nothing shows, unless Root's models say so", async () => {
+  const before = (r) => void (r.cloud.refuse.claudeRead = { status: 503, code: "cloud_unavailable" });
+  await run({ allowed: false, before: (r) => { const { fetch } = r; r.fetch = (url, init) => (new URL(String(url)).pathname === PATH ? (r.log.push({ method: "GET", path: PATH }), Promise.reject(new TypeError("Failed to fetch"))) : fetch(url, init)); } }, async (r) => {
+    await openSettings();
+    await until("asked", () => r.asked("GET").length === 1);
+    await settle(30);
+    assert.ok(!page());
+  });
+  await run({ before }, async (r) => {
+    await openPage();
+    await until("told", () => alertIn(page()));
+    assert.equal(alertIn(page()), "Suneiro Cloud can't be reached right now. Try again in a moment.");
+    assert.ok(!field() && !radio("Claude plan token"), "nothing to paste into before anyone knows what is there");
+    r.cloud.refuse = {};
+    let go;
+    r.hold = new Promise((done) => (go = done));
+    await click(button("Try again", page()));
+    await until("asked again", () => r.asked("GET").length === 2);
+    assert.ok(page(), "the page stays meanwhile");
+    await act(async () => go());
+    await until("the choice", () => radio("Claude plan token"));
+    assert.equal(alertIn(page()), null);
+  });
+});
+
+test("the service has no place for connections: the account may, so the page says it", () =>
+  run({ before: (r) => ((r.cloud.claudeModels = false), (r.cloud.refuse.claudeRead = { status: 503, code: "root_claude_unavailable" })) }, async () => {
+    await openPage();
+    assert.equal(alertIn(page()), UNAVAILABLE);
+    assert.ok(!field());
+  }));
+
+// ---- Connect and disconnect ----
+
+for (const [name, kind, secret, help, payer] of [
+  ["Claude plan token", "plan_token", TOKEN, TOKEN_HELP, "your Claude plan"],
+  ["Anthropic API key", "api_key", KEY, KEY_HELP, "your Anthropic key"],
+])
+  test(`${name}: pasted once, saved, and gone from the page; then only what it is, since when, its state and Disconnect`, () =>
+    run({}, async (r) => {
+      await openPage();
+      assert.match(text(page()), /^Your AI plans/);
+      assert.ok(!field(), "first the choice");
+      assert.ok(![...page().querySelectorAll("input[type=radio]")].some((x) => x.checked), "nothing is chosen for the user");
+      await click(radio(name));
+      assert.ok(text(page()).includes(help));
+      assert.ok(!text(page()).includes(help === KEY_HELP ? TOKEN_HELP : KEY_HELP));
+      assert.equal(field().autocomplete, "off");
+      assert.ok(button("Save", page()).disabled, "nothing to save yet");
+      await type(field(), "   ");
+      assert.ok(button("Save", page()).disabled);
+      await type(field(), `  ${secret}\n`);
+      assert.ok(!doc.documentElement.outerHTML.includes(SECRET), "not even as an attribute while it is typed");
+      await click(button("Save", page()));
+      await until("connected", () => button("Disconnect", page()));
+      const [put, ...more] = r.asked("PUT");
+      assert.equal(more.length, 0);
+      assert.deepEqual(JSON.parse(put.body), { kind, secret });
+      const about = text($("[data-claude]"));
+      assert.equal(about, `${name} Added ${date(r.cloud.claude.addedAt)} · Connected`);
+      assert.ok(!field() && !radio(name));
+      assert.deepEqual([...page().querySelectorAll("button")].map(text), ["Disconnect"]);
+      nowhere(r);
+      plain(text(page()));
+
+      // The choice of the model knows it at once.
+      await until("the models", () => s().rootModels.models.some((m) => m.id === LARGE.id && m.payer));
+      await openRoot();
+      await click($("main button[aria-haspopup=menu][aria-label^='Model:']"));
+      assert.ok([...$("[role=menu]").querySelectorAll("[role^=menuitem]")].map(text).includes(`${LARGE.name} · ${payer}`));
+
+      // After a reload the service says what is there, and never the secret.
+      await app.close();
+      await app.open(r.p.endpoint, r.fetch);
+      await until("Root", () => s().sessions.root);
+      await openPage();
+      await until("still connected", () => text($("[data-claude]")) === about);
+      nowhere(r);
+
+      await click(button("Disconnect", page()));
+      await until("the choice again", () => radio(name));
+      assert.equal(r.cloud.claude, null);
+      assert.equal(r.asked("DELETE").length, 1);
+      assert.ok(!$("[data-claude]"));
+      assert.ok(!field(), "nothing is chosen for the user");
+      await until("the models", () => s().rootModels.models.find((m) => m.id === LARGE.id)?.connect);
+      nowhere(r);
+    }));
+
+test("a second click while it is saved sends nothing", () =>
+  run({}, async (r) => {
+    await openPage();
+    let go;
+    r.hold = new Promise((done) => (go = done));
+    await save();
+    await until("sent", () => r.asked("PUT").length === 1);
+    assert.equal(field().value, "", "gone from the field as soon as it is sent");
+    await act(async () => field().form.dispatchEvent(new win.Event("submit", { bubbles: true, cancelable: true })));
+    await settle(20);
+    assert.equal(r.asked("PUT").length, 1);
+    await act(async () => go());
+    r.hold = null;
+    await until("connected", () => button("Disconnect", page()));
+    assert.equal(r.asked("PUT").length, 1);
+  }));
+
+for (const [state, sentence] of [["not_accepted", NOT_ACCEPTED], ["ended", ENDED]])
+  test(`a connection that is ${state}: its sentence, and the way to connect it again`, () =>
+    run({ before: connected("api_key", state) }, async (r) => {
+      await openPage();
+      await until("the sentence", () => text(page()).includes(sentence));
+      assert.equal(text($("[data-claude]")), `Anthropic API key Added ${date("2026-12-20T10:00:00.000Z")}`);
+      assert.ok(button("Disconnect", page()));
+      assert.ok(radio("Anthropic API key").checked, "the kind it was");
+      await save("Claude plan token");
+      await until("connected", () => /Connected$/.test(text($("[data-claude]"))));
+      assert.match(text($("[data-claude]")), /^Claude plan token/);
+      assert.ok(!text(page()).includes(sentence) && !field());
+      assert.equal(r.asked("DELETE").length, 0, "the new one takes its place");
+      nowhere(r);
+    }));
+
+test("saved, but Claude doesn't accept it: the page says so at once", () =>
+  run({}, async (r) => {
+    r.cloud.claudeState = "not_accepted";
+    await openPage();
+    await save();
+    await until("the sentence", () => text(page()).includes(NOT_ACCEPTED));
+    assert.ok(field() && !field().value);
+    nowhere(r);
+  }));
+
+// ---- What goes wrong ----
+
+for (const [what, refusal, sentence] of [
+  ["Claude refuses it", { status: 409, code: "claude_refused" }, NOT_ACCEPTED],
+  ["it has ended", { status: 409, code: "claude_reconnect" }, ENDED],
+  ["Claude can't be reached", { status: 503, code: "claude_unreachable" }, "Claude can't be reached right now. Ask again in a moment."],
+  ["it isn't whole", { status: 400, code: "invalid_claude_connection" }, NOT_WHOLE],
+  ["the service has no place for it", { status: 503, code: "root_claude_unavailable" }, UNAVAILABLE],
+  ["the account has no room", { status: 507, code: "storage_pressure" }, "Suneiro Cloud can't store anything new right now. Try again later."],
+  ["the service says something new", { status: 400, code: "a_new_code" }, "Suneiro Cloud didn't take this. Check it, then paste it again."],
+  ["the sign-in may not", { status: 403, code: "forbidden" }, "Your sign-in isn't allowed to do that."],
+  ["too many tries", { status: 429, code: "rate_limited" }, "Too many requests. Wait a minute, then try again."],
+  ["the service has a fault", { status: 500, code: "internal_error" }, UNCONFIRMED],
+])
+  test(`refused, because ${what}: a sentence of ours, nothing of the provider's, and the field is empty`, () =>
+    run({}, async (r) => {
+      r.cloud.refuse.claude = { ...refusal, message: `raw server words: invalid x-api-key ${SECRET}` };
+      await openPage();
+      await save();
+      await until("told", () => alertIn(page()));
+      assert.equal(alertIn(page()), sentence);
+      assert.equal(field().value, "");
+      assert.ok(button("Save", page()).disabled);
+      assert.doesNotMatch(text(doc.body), /x-api-key|raw server|a_new_code/);
+      nowhere(r);
+      r.cloud.refuse = {};
+      await settle(30);
+      assert.equal(r.asked("PUT").length, 1, "never again by itself");
+      await save("Claude plan token", OTHER);
+      await until("connected", () => button("Disconnect", page()));
+      assert.equal(alertIn(page()), null);
+    }));
+
+test("a key in place of a token, and one that is cut off: not saved, and the page says what to do", () =>
+  run({}, async (r) => {
+    await openPage();
+    for (const wrong of [KEY, "sk-ant-oat-short"]) {
+      await save("Claude plan token", wrong);
+      await until("told", () => alertIn(page()) === NOT_WHOLE);
+      assert.equal(field().value, "");
+      assert.equal(r.cloud.claude, null);
+      await type(field(), "s");
+      assert.equal(alertIn(page()), null, "gone with the next try");
+    }
+  }));
+
+test("saved, but the answer is lost: what the service has counts, and nothing is sent twice", () =>
+  run({}, async (r) => {
+    await openPage();
+    r.lose("PUT", "answer");
+    await save();
+    await until("connected", () => button("Disconnect", page()));
+    assert.equal(alertIn(page()), null);
+    assert.equal(r.asked("PUT").length, 1);
+    nowhere(r);
+  }));
+
+test("it never got there: the page says that nobody confirmed it", () =>
+  run({}, async (r) => {
+    await openPage();
+    r.lose("PUT", "request");
+    await save();
+    await until("told", () => alertIn(page()) === UNCONFIRMED);
+    assert.equal(field().value, "");
+    assert.equal(r.cloud.claude, null);
+    r.offline = true;
+    await save("Claude plan token", OTHER);
+    await until("told again", () => r.asked("PUT").length === 2 && alertIn(page()) === UNCONFIRMED);
+    assert.ok(radio("Claude plan token"), "the page stays");
+  }));
+
+test("disconnect: refused, lost, and gone already", () =>
+  run({ before: connected() }, async (r) => {
+    await openPage();
+    r.cloud.refuse.claude = { status: 409, code: "root_busy" };
+    await click(button("Disconnect", page()));
+    await until("told", () => alertIn(page()) === "Root is still working on something. Try again in a moment.");
+    assert.ok($("[data-claude]"), "it is still there");
+    r.cloud.refuse = {};
+    r.lose("DELETE", "request");
+    await click(button("Disconnect", page()));
+    await until("told", () => alertIn(page()) === UNCONFIRMED);
+    assert.ok($("[data-claude]"));
+    r.lose("DELETE", "answer");
+    await click(button("Disconnect", page()));
+    await until("gone", () => !$("[data-claude]"));
+    assert.equal(alertIn(page()), null);
+    // Another tab was faster.
+    await save();
+    await until("connected", () => button("Disconnect", page()));
+    r.cloud.claude = null;
+    await click(button("Disconnect", page()));
+    await until("gone", () => !$("[data-claude]"));
+    assert.equal(alertIn(page()), null);
+  }));
+
+test("the account may no longer: the page goes", () =>
+  run({}, async (r) => {
+    await openPage();
+    r.cloud.claudeAllowed = false;
+    await save();
+    await until("gone", () => !page());
+    assert.equal(s().toast.text, "Connecting Claude isn't available for your account.");
+    assert.equal(s().page, "settings");
+    nowhere(r);
+  }));
+
+test("signed out while it is saved: the next account sees nothing of it", () =>
+  run({}, async (r) => {
+    await openPage();
+    let go;
+    r.hold = new Promise((done) => (go = done));
+    await save();
+    await until("sent", () => r.asked("PUT").length === 1);
+    await act(async () => void (await api.cloudSignOut()));
+    await act(async () => go());
+    await settle(30);
+    assert.ok(!page());
+    assert.ok(!doc.documentElement.outerHTML.includes(SECRET) && !app.stored().includes(SECRET) && !holds(s(), SECRET) && !holds(app.transport(), SECRET));
+  }));
+
+// ---- Who pays ----
+
+const picker = () => $("main button[aria-haspopup=menu][aria-label^='Model:']");
+const choices = () => [...$("[role=menu][aria-label=\"Choose Root's model\"]").querySelectorAll("[role^=menuitem]")];
+/** What the message box says about the model. */
+const box = () => text($("main [data-root-model]")?.parentElement);
+
+test("before a connection: Claude's models lead to the page, and nothing is chosen", () =>
+  run({}, async (r) => {
+    await openRoot();
+    assert.equal(box(), `${FLASH.name} · included in Suneiro Cloud`);
+    assert.equal(picker().getAttribute("aria-label"), `Model: ${FLASH.name} · included in Suneiro Cloud`);
+    await click(picker());
+    assert.deepEqual(choices().map(text), [...ROOT_MODELS.map((m) => `${m.name} · included in Suneiro Cloud`), ...CLAUDE_MODELS.map((m) => `${m.name} · connect Claude`)]);
+    await click(choices().find((c) => text(c).startsWith(LARGE.name)));
+    await until("the page", () => s().page === "settings" && page());
+    await until("the keyboard is there", () => doc.activeElement === page().querySelector("h3"));
+    assert.equal(r.log.filter((x) => x.method === "PATCH").length, 0);
+    assert.equal(r.cloud.model, FLASH.id);
+    // Only this way in moves the page.
+    await openRoot();
+    await openPage();
+    await settle(20);
+    assert.ok(doc.activeElement !== page().querySelector("h3"));
+  }));
+
+test("the message box says who pays, for every kind of payer", () =>
+  run({ before: connected() }, async (r) => {
+    await openRoot();
+    const pick = async (model, payer) => {
+      await click(picker());
+      await click(choices().find((c) => text(c) === `${model.name} · ${payer}`), `${model.name} · ${payer}`);
+      await until(payer, () => r.cloud.model === model.id && box() === `${model.name} · ${payer}`);
+    };
+    await pick(LARGE, "your Claude plan");
+    await pick(FLASH, "included in Suneiro Cloud");
+    r.cloud.claude.kind = "api_key";
+    await pick(ROOT_MODELS[1], "included in Suneiro Cloud");
+    await pick(SMALL, "your Anthropic key");
+    // One that this app doesn't know is never called included.
+    r.cloud.models[0] = { ...FLASH, payer: "someone_new" };
+    await pick(ROOT_MODELS[1], "included in Suneiro Cloud");
+    await pick(FLASH, "not included in Suneiro Cloud");
+    plain(box());
+  }));
+
+test("one model and no menu: it says who pays, too", () =>
+  run({ allowed: false, before: (r) => void r.cloud.models.splice(1) }, async () => {
+    await openRoot();
+    assert.ok(!picker());
+    assert.equal(box(), `${FLASH.name} · included in Suneiro Cloud`);
+  }));
+
+test("Root's Claude model without its connection: the notice says what is missing, and the text stays", () =>
+  run({ before: (r) => (connected()(r), (r.cloud.model = LARGE.id)) }, async (r) => {
+    await openRoot();
+    await until("Claude", () => box() === `${LARGE.name} · your Claude plan`);
+    r.cloud.claude.state = "ended";
+    await type($("[data-composer]"), "What needs me?");
+    await act(async () => void $("[data-composer]").dispatchEvent(new win.KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true })));
+    await until("told", () => $("[data-model-gone]"));
+    const notice = $("[data-model-gone]");
+    assert.equal(text(notice.querySelector("p")), `${LARGE.name} needs your Claude connection. Connect Claude again, or choose another model to go on.`);
+    assert.equal($("[data-composer]").value, "What needs me?");
+    assert.doesNotMatch(box(), /included|your Claude plan/, "nobody pays for a model that can't answer");
+    assert.deepEqual([...notice.querySelectorAll("button")].map(text), ["Connect Claude", ...ROOT_MODELS.map((m) => `${m.name} · included in Suneiro Cloud`)]);
+    await click(button("Connect Claude", notice));
+    await until("the page", () => page() && text(page()).includes(ENDED));
+    await save();
+    await until("connected", () => /Connected$/.test(text($("[data-claude]"))));
+    await openRoot();
+    await until("it goes on", () => !$("[data-model-gone]") && box() === `${LARGE.name} · your Claude plan`);
+    assert.equal($("[data-composer]").value, "What needs me?");
+    assert.ok(!r.events.some((e) => e.type === "user_message"), "never by itself");
+  }));
+
+// ---- In the chat ----
+
+const FAILURES = {
+  claude_reconnect: ENDED,
+  claude_refused: NOT_ACCEPTED,
+  claude_limit_reached: "Your Claude usage limit is reached. Wait until it resets, or choose another model.",
+  claude_unreachable: "Claude can't be reached right now. Ask again in a moment.",
+  claude_unreadable: "Root's answer could not be read. Ask again.",
+  claude_request_refused: "Claude can't answer this request. Ask for less at once, or choose another model for Root.",
+  claude_thinking_unsupported: "Root can't use its tools with this Claude model yet. Choose another model for Root.",
+};
+test("an answer that failed, and a message that was refused: the fixed sentence for each reason", () =>
+  run({ before: connected() }, async (r) => {
+    await openRoot();
+    for (const [code, message] of Object.entries(FAILURES)) {
+      r.cloud.fail = { code, message };
+      await act(async () => void actions.send("root", `Ask ${code}`));
+      await until(code, () => [...doc.querySelectorAll("main [role=alert]")].map(text).includes(message));
+    }
+    for (const [i, [code, message]] of Object.entries(FAILURES).entries()) {
+      r.cloud.refuse.message = { status: 409, code, message: "raw server words" };
+      if (i) await click(button("Try again", $("main [data-send-problem]")), "Try again");
+      else await act(async () => void actions.send("root", "Hello?"));
+      await until(`refused with ${code}`, () => text($("main [data-send-problem]"))?.startsWith(`Not sent. ${message}`));
+    }
+    assert.doesNotMatch(text($("main")), /raw server/);
+  }));
