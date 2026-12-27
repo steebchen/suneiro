@@ -1,6 +1,8 @@
 use super::*;
 #[path = "account_changes_tests.rs"]
 mod account_changes_tests;
+#[path = "archive_tests.rs"]
+mod archive_tests;
 #[path = "endpoint_tests.rs"]
 mod endpoint_tests;
 #[path = "publish_tests.rs"]
@@ -239,6 +241,7 @@ fn attach(store: &Store, cloud: &Cloud, task_id: Option<&str>) -> (Workspace, Se
         created_at: 0,
         title: String::new(),
         archived_at: None,
+        delete_at: None,
         unread: false,
     };
     let session = Session {
@@ -709,7 +712,12 @@ async fn existing_cloud_reads_and_cleanup_survive_invite_denial_after_restart() 
                 ]
                 .contains(&request.path)
             {
-                return Reply::ok(json!({"ok":true}));
+                let status = if request.path.ends_with("/archive") {
+                    "archived"
+                } else {
+                    "idle"
+                };
+                return Reply::ok(json!({"task":fixture_task(&remote, status, 0)}));
             }
             Reply::error(404)
         })
@@ -2828,6 +2836,7 @@ fn workspace_snapshot_cache_migrates_legacy_links_without_resetting_saved_identi
         created_at: 1,
         title: "Keep title".into(),
         archived_at: None,
+        delete_at: None,
         unread: false,
     };
     store.add_workspace(&workspace)?;

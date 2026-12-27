@@ -33,7 +33,7 @@ impl Smoke {
         core.store.add_repo(&Repo { id: "r".into(), name: "smoke".into(), path: path.clone(), default_branch: "main".into() })?;
         core.store.add_workspace(&Workspace {
             id: "w".into(), repo_id: "r".into(), name: "smoke".into(), branch: "main".into(), base_branch: "main".into(),
-            path, status: "ready".into(), created_at: 0, title: "Claude smoke".into(), archived_at: None, unread: false,
+            path, status: "ready".into(), created_at: 0, title: "Claude smoke".into(), archived_at: None, delete_at: None, unread: false,
         })?;
         let sid = uuid::Uuid::new_v4().to_string();
         let model = std::env::var("SUNEIRO_CLAUDE_MODEL").ok();

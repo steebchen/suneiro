@@ -26,6 +26,7 @@ fn fixture() -> (tempfile::TempDir, Arc<Core>, Workspace) {
         created_at: 0,
         title: String::new(),
         archived_at: None,
+        delete_at: None,
         unread: false,
     };
     core.store.add_workspace(&ws).unwrap();

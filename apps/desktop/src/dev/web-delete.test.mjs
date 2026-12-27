@@ -431,7 +431,7 @@ test("the desktop keeps its archive button and offers no deletion", async () => 
       const view = createRoot(container);
       await act(async () => view.render(element));
       await settle(10);
-      assert.ok(container.querySelector('[title="Archive cloud task"], [title^="Hide the workspace"]'), `${what}: archive`);
+      assert.ok(container.querySelector('[title="Archive cloud task"], [title^="Hide the chat in the archive"]'), `${what}: archive`);
       assert.ok(!container.querySelector("[aria-haspopup=menu]"), what);
       await act(async () => view.unmount());
       container.remove();

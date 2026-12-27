@@ -43,6 +43,7 @@ async fn all_prompt_paths_use_admission_and_preserve_request_actions() {
             created_at: 0,
             title: String::new(),
             archived_at: None,
+            delete_at: None,
             unread: false,
         })
         .unwrap();

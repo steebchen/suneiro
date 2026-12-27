@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import clsx from "clsx";
-import { ArrowDownToLine, ArrowRight, ChartColumn, CreditCard, FolderPlus, GitBranch, House, Keyboard, ListChecks, Network, Plus, Search, Settings as SettingsIcon, UserRound } from "lucide-react";
+import { Archive, ArrowDownToLine, ArrowRight, ChartColumn, CreditCard, FolderPlus, GitBranch, House, Keyboard, ListChecks, Network, Plus, Search, Settings as SettingsIcon, UserRound } from "lucide-react";
 import { actions, inList, readOnlyReason, useStore } from "../lib/store";
 import { AgentIcon, effortName, findModel, modelName } from "../lib/models";
 import { pickRepo } from "../App";
@@ -96,6 +96,7 @@ export function CommandPalette({ onClose, onShortcuts }: { onClose: () => void; 
     out.push(...[
       { id: "root", label: "Root: ask about all chats", hint: IS_WEB ? undefined : "⌘0", icon: <Network size={13} />, group: "Go to", run: () => actions.openRoot() },
       { id: "home", label: "Home: all workspaces", icon: <House size={13} />, group: "Go to", run: () => actions.openHome() },
+      { id: "archive", label: "Archive", icon: <Archive size={13} />, group: "Go to", run: () => actions.openHome("archived") },
       { id: "insights", label: "Insights: cost and usage", icon: <ChartColumn size={13} />, group: "Go to", run: () => actions.openInsights() },
       { id: "settings", label: "Settings", hint: "⌘,", icon: <SettingsIcon size={13} />, group: "Go to", run: () => actions.openSettings(true) },
       { id: "shortcuts", label: "Keyboard shortcuts", hint: "⌘/", icon: <Keyboard size={13} />, group: "Go to", run: onShortcuts },

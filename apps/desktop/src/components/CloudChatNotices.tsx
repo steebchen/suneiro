@@ -2,9 +2,11 @@ import { listOf, unsentTexts } from "../lib/web/queueActions";
 import { useEffect, useState } from "react";
 import { ArchiveRestore, BookOpen, Loader2, RotateCw } from "lucide-react";
 import { useShallow } from "zustand/react/shallow";
+import { deletionNotice, shownDeletion } from "../lib/archive";
 import { ARCHIVED_NOTE, NO_REPOSITORY, NOT_RESTORABLE, type ReadOnly } from "../lib/cloud";
 import type { SentDraft } from "../lib/sentDraft";
 import { actions, useStore } from "../lib/store";
+import { useNow } from "../lib/useNow";
 
 const button = "flex items-center gap-1.5 rounded-md border border-border px-2.5 py-1.5 text-xs text-fg hover:bg-hover disabled:opacity-50";
 
@@ -41,12 +43,14 @@ export function HistoryNotice({ sessionId }: { sessionId: string }) {
   );
 }
 
-/** Web: instead of the composer, in a chat that can only be read: it is archived, or the account lost its repository. Text that was not sent stays readable. */
+/** Instead of the composer, in a chat that can only be read: it is archived, or the account lost its repository. Text that was not sent stays readable. */
 export function ReadOnlyNotice({ sessionId, workspaceId, reason }: { sessionId: string; workspaceId: string; reason: ReadOnly }) {
   const unsent = useStore(useShallow((s) => [...(s.views[sessionId]?.queued ?? []).map((q) => q.text), ...unsentTexts(listOf(s.views[sessionId])), s.drafts[sessionId] ?? ""].filter((t) => t.trim())));
   const unsure = useStore((s) => (s.views[sessionId]?.queued ?? []).some((q) => q.operation) || !!s.views[sessionId]?.cloudQueue?.adding.some((a) => a.state === "unsure") || mayBeSent(s.sentDrafts[sessionId]));
   const archived = useStore((s) => s.workspaces.find((w) => w.id === workspaceId)?.status === "archived");
-  const restorable = useStore((s) => s.workspaces.find((w) => w.id === workspaceId)?.restorable === true);
+  const restorable = useStore((s) => s.workspaces.find((w) => w.id === workspaceId)?.restorable !== false);
+  const deleteAt = useStore((s) => shownDeletion(s.workspaces.find((w) => w.id === workspaceId), s.archiveDays));
+  const now = useNow(60_000);
   const [busy, setBusy] = useState(false);
   // The model picker of the composer connects a chat otherwise.
   useEffect(() => void actions.reconnectCloud(sessionId), [sessionId]);
@@ -55,6 +59,7 @@ export function ReadOnlyNotice({ sessionId, workspaceId, reason }: { sessionId: 
       <p className="flex items-start gap-2 text-[13px]">
         <BookOpen size={14} className="mt-0.5 shrink-0 text-muted" /> {reason === "repository" ? NO_REPOSITORY : restorable ? ARCHIVED_NOTE : NOT_RESTORABLE}
       </p>
+      {deleteAt !== null && <p className="text-[13px]">{deletionNotice(deleteAt, now, restorable && reason !== "repository")}</p>}
       {unsent.length > 0 && (
         <div>
           <p className="text-muted">{unsure ? "Not confirmed, it may have been sent:" : "Not sent:"}</p>

@@ -76,6 +76,7 @@ impl Harness {
                 created_at: 0,
                 title: "fixture".into(),
                 archived_at: None,
+                delete_at: None,
                 unread: false,
             })
             .unwrap();

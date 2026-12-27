@@ -49,6 +49,7 @@ async fn prompt_permission_config_and_resume() {
             created_at: 0,
             title: String::new(),
             archived_at: None,
+            delete_at: None,
             unread: false,
         })
         .unwrap();
@@ -143,6 +144,7 @@ async fn questions_are_forwarded_and_answered() {
             created_at: 0,
             title: String::new(),
             archived_at: None,
+            delete_at: None,
             unread: false,
         })
         .unwrap();
@@ -197,6 +199,7 @@ async fn fake_core(no_steer: bool) -> (Arc<Core>, Arc<Mutex<Vec<Event>>>, String
             created_at: 0,
             title: String::new(),
             archived_at: None,
+            delete_at: None,
             unread: false,
         })
         .unwrap();
@@ -280,6 +283,7 @@ async fn checkpoints_restore_the_worktree_and_tell_the_agent() {
             created_at: 0,
             title: String::new(),
             archived_at: None,
+            delete_at: None,
             unread: false,
         })
         .unwrap();
@@ -343,6 +347,7 @@ async fn unpushed_branch_is_named_after_the_task() {
             created_at: 0,
             title: String::new(),
             archived_at: None,
+            delete_at: None,
             unread: false,
         })
         .unwrap();

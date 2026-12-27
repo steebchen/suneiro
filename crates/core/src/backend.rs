@@ -405,7 +405,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let store = Arc::new(Store::open(&dir.path().join("test.sqlite")).unwrap());
         store.add_repo(&Repo { id:"repo".into(), name:"fixture".into(), path:dir.path().to_string_lossy().into_owned(), default_branch:"main".into() }).unwrap();
-        store.add_workspace(&Workspace { id:"ws".into(),repo_id:"repo".into(),name:"cloud".into(),branch:"main".into(),base_branch:"main".into(),path:"phantom://ws".into(),status:"ready".into(),created_at:0,title:String::new(),archived_at:None,unread:false }).unwrap();
+        store.add_workspace(&Workspace { id:"ws".into(),repo_id:"repo".into(),name:"cloud".into(),branch:"main".into(),base_branch:"main".into(),path:"phantom://ws".into(),status:"ready".into(),created_at:0,title:String::new(),archived_at:None,delete_at:None,unread:false }).unwrap();
         store.add_session(&Session {id:"session".into(),workspace_id:"ws".into(),agent_id:"claude".into(),acp_session_id:None,title:String::new(),created_at:0,model:None,effort:None,parent_session_id:None}).unwrap();
         let delivered = Arc::new(Mutex::new(Vec::new()));
         let sink = delivered.clone();

@@ -68,6 +68,8 @@ const ARCHIVED_FOLDER: &str = "suneiro-archived";
 pub struct Archived {
     /// The project's archive script failed, with the last thing it said. The workspace is archived anyway.
     pub script_failed: Option<String>,
+    /// When Suneiro Cloud will delete this cloud chat for good, as it said itself. Never for a local workspace.
+    pub delete_at: Option<i64>,
 }
 
 /// Work in progress that a restart would interrupt (e.g. to install an update).
@@ -436,6 +438,7 @@ impl Core {
             created_at: now(),
             title,
             archived_at: None,
+            delete_at: None,
             unread: false,
         };
         self.store.add_workspace(&ws)?;
@@ -486,8 +489,6 @@ impl Core {
         let mut ws = self.store.workspace(workspace_id)?;
         if ws.is_cloud() {
             self.cloud.restore(workspace_id).await?;
-            self.store.set_workspace_status(workspace_id, "ready")?;
-            self.store.set_archived_at(workspace_id, None)?;
             return self.store.workspace(workspace_id);
         }
         if ws.status != "archived" {
@@ -651,10 +652,7 @@ impl Core {
     /// committed. Its agents and terminals end, and the project's archive script runs.
     pub async fn archive_workspace(&self, workspace_id: &str) -> Result<Archived> {
         if self.store.workspace(workspace_id)?.is_cloud() {
-            self.cloud.archive(workspace_id).await?;
-            self.store.set_workspace_status(workspace_id, "archived")?;
-            self.store.set_archived_at(workspace_id, Some(now()))?;
-            return Ok(Archived::default());
+            return Ok(Archived { delete_at: self.cloud.archive(workspace_id).await?, ..Default::default() });
         }
         let lock = self.agents.workspace_lock(workspace_id);
         let _guard = lock.try_lock().map_err(|_| anyhow!("workspace operation already running"))?;
@@ -766,6 +764,7 @@ impl Core {
                 // Always set, so the first prompt doesn't rename the branch.
                 title: if cw.title.trim().is_empty() { cw.branch.clone() } else { cw.title.clone() },
                 archived_at: None,
+                delete_at: None,
                 unread: false,
             };
             let mut chats: Vec<(Session, Vec<Value>)> = Vec::new();

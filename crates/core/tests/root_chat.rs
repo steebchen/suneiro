@@ -450,6 +450,11 @@ async fn root_clears_finished_tasks() {
     assert_eq!((&result(&out[0])["done"], &result(&out[0])["executed"]), (&json!("cleared"), &json!(true)));
     assert!(result(&out[0])["archiveScriptFailed"][0].as_str().unwrap().ends_with(": no such container"), "{out:?}");
     assert!(cleared(&billing) && f.cards().is_empty());
+    // It is hidden from Root's lists too, unless the user asks about the archive.
+    let look = json!([["list_chats", {}], ["search_chats", {"query": "billing page"}], ["search_chats", {"query": "billing page", "archived": true}]]);
+    let out = f.root("Which chats are about billing?", look).await;
+    let found = |i: usize| result(&out[i])["chats"].as_array().unwrap().iter().any(|c| c["chatId"] == billing.as_str());
+    assert_eq!([found(0), found(1), found(2)], [false, false, true]);
     assert!(f.log.lock().iter().any(|e| matches!(e, Event::WorkspaceStatus { workspace_id, status } if *workspace_id == ws(&billing).id && status == "archived")), "the sidebar hears about it");
     f.core.restore_workspace(&ws(&billing).id).await.unwrap();
     wait("restored", || ws(&billing).status == "ready").await;

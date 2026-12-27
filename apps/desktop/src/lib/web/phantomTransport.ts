@@ -2,6 +2,7 @@ import type { AgentDef, PublishCheck, PublishCommand, PublishOutcome, CloudAccou
 import { checkEnvelope, cloudState, cloudTask, EventLog, eventTime, isAsk, isClosed, modelName, normalizeEvent, savedDiffOf, snapshotEvents, type RemoteEvent, type TaskSnapshot } from "../phantomEvents";
 import { fromRoot, ROOT_ID, type RootDraft } from "../root";
 import { UnsupportedCommand, type Transport } from "../transport";
+import { type Archived, archiveDays, NOT_IN_ARCHIVE, readArchive } from "../archive";
 import { byActivity, isSafeCloudBrowserUrl, NO_REPOSITORY, NOT_RESTORABLE, TASKS_CLOSED, tasksClosed, withRealBranch } from "../cloud";
 import { KEEPS_MODEL, MODEL_NOT_OFFERED, modelGoneText } from "../cloudModel";
 import { cloudPause } from "../cloudPause";
@@ -104,8 +105,12 @@ type Link = {
   since?: number;
   /** The app has it in its list. */
   listed?: boolean;
-  /** Archived: until when Phantom restores it, in milliseconds; 0 when it doesn't any more. */
+  /** What the app was last told about it as an archived chat. */
+  told?: string;
+  /** Archived: until when a Phantom without `archive` restores it, in milliseconds; 0 when it doesn't any more. */
   restorableUntil?: number;
+  /** Archived: since when, and when it will be deleted, as Phantom last said. A Phantom that says this restores every archived chat. */
+  archive?: Archived;
   /** When the task was created, when its time is up and why it can't go on, as the cloud last said. */
   times?: { createdAt?: unknown; executionExpiresAt?: unknown; availabilityReason?: unknown };
   /** The task's status, as the list last said. An open stream knows better. */
@@ -171,7 +176,7 @@ const serverTitle = (task: any): string | null => {
 };
 
 /**
- * Until when Phantom restores an archived task (its service.ts `lifecycle`). It refuses once the task's
+ * Until when an older Phantom, which says nothing about its archive, restores an archived task (its service.ts `lifecycle`). It refuses once the task's
  * sandbox was given back (sandbox-release.ts): after a turn that ended the task, and when its time is up.
  * It doesn't publish that decision, so `restore_workspace` takes a refusal for an answer too.
  */
@@ -203,6 +208,13 @@ function heldPlaces(tasks: unknown, now = Date.now()): OwnPlace[] {
     return ["cancelled", "failed", "interrupted", "expired"].includes(status) ? [] : [{ until, running: status !== "idle" }];
   });
 }
+
+/** Whether the task is gone for good: the user deleted it, or it was archived and its date has passed. */
+const isGone = (task: any, link?: Link) => isDeletedTask(task) || (task?.status === "expired" && isDue(link));
+/** Whether the chat is archived and its deletion may have begun. */
+const isDue = (link: Link | undefined) => link?.workspace.status === ARCHIVED && typeof link.archive?.deleteAt === "number" && link.archive.deleteAt <= Date.now() + CLOCKS_MS;
+/** This clock and Phantom's may differ. */
+const CLOCKS_MS = 300_000;
 
 const AGENT_NAMES: Record<string, string> = { claude: "Claude Code", codex: "Codex", opencode: "OpenCode" };
 const MODEL_UNAVAILABLE = "This model isn't available in Suneiro Cloud right now. Choose another one.";
@@ -551,24 +563,35 @@ export class PhantomWebTransport implements Transport {
     archive_workspace: async ({ workspaceId }: { workspaceId: string }) => {
       const link = this.need(workspaceId);
       if (unsure(link)) throw new Error("Cloud prompt acknowledgement is uncertain; reload to reconcile before archiving.");
-      if (link.taskId) await this.holding(link, () => this.mutate(link, "POST", "archive", {}));
+      const task = link.taskId ? await this.holding(link, () => this.lifecycle(link, "archive")) : null;
       link.stream?.abort();
-      link.workspace = { ...link.workspace, status: ARCHIVED, archivedAt: Date.now() };
+      link.archive = readArchive(task);
+      link.workspace = { ...link.workspace, status: ARCHIVED, archivedAt: link.archive?.archivedAt ?? Date.now(), deleteAt: link.archive?.deleteAt ?? null };
+      if (task) link.restorableUntil = restorableUntil(task);
       this.saveDrafts(false);
       this.emit({ type: "workspaceStatus", workspaceId, status: ARCHIVED });
+      this.announceArchive(link);
+      return { deleteAt: link.workspace.deleteAt, restorable: this.restorable(link) };
     },
     restore_workspace: async ({ workspaceId }: { workspaceId: string }) => {
       const link = this.need(workspaceId);
       if (link.taskId)
-        await this.holding(link, () => this.mutate(link, "POST", "restore", {})).catch((e) => {
-          if (!(e instanceof PhantomError && e.code === "resume_unavailable")) throw e;
+        await this.holding(link, () => this.lifecycle(link, "restore")).catch(async (e) => {
+          if (!(e instanceof PhantomError)) throw e;
+          // It may have been deleted since the list was read.
+          if ([404, 410].includes(e.status) || e.code === "task_unavailable") {
+            await this.checkMissing(link).catch(() => {});
+            if (!this.links.has(workspaceId)) throw new PhantomError(410, "chat_deleted", NOT_IN_ARCHIVE);
+          }
+          if (e.code !== "resume_unavailable" || link.archive) throw e;
           link.restorableUntil = 0;
-          this.announceRestorable(link);
+          this.announceArchive(link);
           throw new PhantomError(e.status, e.code, NOT_RESTORABLE);
         });
-      link.workspace = { ...link.workspace, status: "ready", archivedAt: null };
+      link.archive = undefined;
+      link.workspace = { ...link.workspace, status: "ready", archivedAt: null, deleteAt: null };
       this.emit({ type: "workspaceStatus", workspaceId, status: "ready" });
-      return { ...link.workspace };
+      return this.shown(link);
     },
     delete_cloud_chat: ({ workspaceId }: { workspaceId: string }) => this.deleteChat(workspaceId),
 
@@ -758,6 +781,24 @@ export class PhantomWebTransport implements Transport {
     }
   }
 
+  /** Archives or restores, and returns the task as the cloud then has it. Without an answer the task is read again: whether it happened, and the date, is only the cloud's to say. */
+  private async lifecycle(link: Link, action: "archive" | "restore"): Promise<any> {
+    let lost: unknown;
+    const task = await this.mutate(link, "POST", action, {}).then(
+      (answer) => answer?.task,
+      (e) => {
+        if (e instanceof PhantomError && e.definite) throw e;
+        lost = e;
+      },
+    );
+    const done = (t: any) => t?.id === link.taskId && (t.status === ARCHIVED) === (action === "archive") && t.status !== "expired";
+    if (done(task)) return task;
+    const now = await this.read(linkPath(link)).then((snapshot) => snapshot?.task, () => null);
+    if (done(now)) return now;
+    if (action === "restore" && now?.status === "expired") throw new PhantomError(410, "task_unavailable", "The task was deleted");
+    throw lost ?? new Error(`Suneiro Cloud did not confirm that the chat was ${action}d`);
+  }
+
   private async rename(link: Link, name: string) {
     const title = oneLine(name);
     if (!title) throw new Error("Enter a title");
@@ -790,7 +831,7 @@ export class PhantomWebTransport implements Transport {
         this.authorized = Array.isArray(caps?.repositories) ? new Set(caps.repositories.map((r: any) => r?.id)) : null;
         for (const repository of caps?.repositories ?? []) this.addRepository(repository);
         this.announceRepos();
-        this.emit({ type: "cloudTasks", closed: tasksClosed(caps), agents: caps?.agents });
+        this.emit({ type: "cloudTasks", closed: tasksClosed(caps), agents: caps?.agents, archiveDays: archiveDays(caps) });
         // The queue was switched on or off: every chat that is open has another list now.
         const on = caps?.features?.messageQueue === true;
         for (const link of this.links.values()) if (link.queue !== undefined && link.queue !== on) void this.syncAgain(link);
@@ -1005,7 +1046,8 @@ export class PhantomWebTransport implements Transport {
     };
     let cursor = await read();
     // All of them are on the first page, or Root tells of one that isn't: then a missing one was perhaps deleted, and its text must not stay.
-    if (recent && sorted && cursor && [...this.namedByRoot()].every((id) => seen.has(id))) return;
+    // And none is due to be deleted, which only its absence from every page shows.
+    if (recent && sorted && cursor && [...this.namedByRoot()].every((id) => seen.has(id)) && ![...this.links.values()].some(isDue)) return;
     const cursors = new Set<string>();
     while (cursor) {
       if (cursors.has(cursor)) throw new Error("Cloud task pagination made no progress");
@@ -1042,7 +1084,13 @@ export class PhantomWebTransport implements Transport {
   private async checkMissing(link: Link) {
     const gone = await this.read(linkPath(link)).then(
       (snapshot) => snapshot?.task?.status === "expired",
-      (e) => e instanceof PhantomError && (e.status === 410 || (e.status === 404 && this.reachable(link.repositoryId))),
+      async (e) => {
+        if (!(e instanceof PhantomError) || ![404, 410].includes(e.status)) return false;
+        if (e.status === 410) return true;
+        // Also the answer for a repository that the account just lost.
+        this.caps = null;
+        return await this.connectedCaps().then((caps) => !!caps && this.reachable(link.repositoryId), () => false);
+      },
     );
     if (gone && this.links.get(link.workspace.id) === link) this.drop(link, true);
   }
@@ -1051,6 +1099,7 @@ export class PhantomWebTransport implements Transport {
   private adopt(link: Link, task: any, askedAt: number): boolean {
     if (askedAt <= (link.asOf ?? 0)) return false;
     link.asOf = askedAt;
+    link.archive = readArchive(task);
     link.restorableUntil = restorableUntil(task);
     link.times = { createdAt: task?.createdAt, executionExpiresAt: task?.executionExpiresAt, availabilityReason: task?.availabilityReason };
     const title = serverTitle(task);
@@ -1066,7 +1115,7 @@ export class PhantomWebTransport implements Transport {
   private importTask(task: any, askedAt = ++this.clock) {
     if (typeof task?.id !== "string" || this.removed.has(task.id)) return;
     const known = this.byTask(task.id);
-    if (isDeletedTask(task)) {
+    if (isGone(task, known)) {
       if (known) this.drop(known, true);
       return;
     }
@@ -1079,11 +1128,11 @@ export class PhantomWebTransport implements Transport {
         known.listed = false;
         known.workspace = { ...known.workspace, status: ARCHIVED, archivedAt: Date.parse(task.updatedAt) || Date.now() };
         this.emit({ type: "workspaceStatus", workspaceId: known.workspace.id, status: ARCHIVED });
-        this.announceRestorable(known);
       } else if (task.status !== ARCHIVED && known.workspace.status === ARCHIVED) {
-        known.workspace = { ...known.workspace, status: "ready", archivedAt: null };
+        known.workspace = { ...known.workspace, status: "ready", archivedAt: null, deleteAt: null };
         known.listed = false;
       }
+      this.announceArchive(known);
       return;
     }
     if (this.creating) return;
@@ -1093,6 +1142,7 @@ export class PhantomWebTransport implements Transport {
     const repo = this.repos.get(repositoryId) ?? { id: repositoryId, name: NO_REPOSITORY_NAME, path: "", defaultBranch: "", url: "", permissions: [] };
     this.repos.set(repo.id, repo);
     const archived = task.status === ARCHIVED;
+    const archive = readArchive(task);
     const created = Date.parse(task.createdAt) || Date.now();
     const active = Date.parse(task.lastActivityAt);
     const workspace: Workspace = {
@@ -1106,7 +1156,8 @@ export class PhantomWebTransport implements Transport {
       status: archived ? ARCHIVED : "ready",
       createdAt: created,
       title: serverTitle(task) ?? "",
-      archivedAt: archived ? Date.parse(task.updatedAt) || created : null,
+      archivedAt: archived ? (archive?.archivedAt ?? (Date.parse(task.updatedAt) || created)) : null,
+      deleteAt: archive?.deleteAt ?? null,
       unread: false,
       ...(active ? { lastActivityAt: active } : {}),
     };
@@ -1116,6 +1167,7 @@ export class PhantomWebTransport implements Transport {
     link.asOf = askedAt;
     link.status = task.status;
     link.since = ++this.clock;
+    link.archive = archive;
     link.restorableUntil = restorableUntil(task);
     link.times = { createdAt: task?.createdAt, executionExpiresAt: task?.executionExpiresAt, availabilityReason: task?.availabilityReason };
     this.links.set(task.id, link);
@@ -1127,14 +1179,25 @@ export class PhantomWebTransport implements Transport {
 
   private async workspaces() {
     await this.load();
-    return [...this.links.values()].map((l) => ({ ...l.workspace, ...(l.workspace.status === ARCHIVED ? { restorable: this.restorable(l) } : {}) })).sort(byActivity);
+    return [...this.links.values()].map((l) => this.shown(l)).sort(byActivity);
   }
 
-  /** A chat that was never sent is only this tab's. */
-  private restorable = (link: Link) => !link.taskId || (link.restorableUntil ?? 0) > Date.now();
+  private shown = (link: Link): Workspace => ({ ...link.workspace, ...(link.workspace.status === ARCHIVED ? { restorable: this.restorable(link) } : {}) });
 
-  private announceRestorable(link: Link) {
-    this.emit({ type: "workspaceRestorable", workspaceId: link.workspace.id, restorable: this.restorable(link) });
+  /** A chat that was never sent is only this tab's. */
+  private restorable = (link: Link) => !link.taskId || !!link.archive || (link.restorableUntil ?? 0) > Date.now();
+
+  /** What the cloud says about an archived chat, for the app, once and each time it changed. */
+  private announceArchive(link: Link) {
+    if (link.workspace.status !== ARCHIVED) return void (link.told = undefined);
+    const archivedAt = link.archive?.archivedAt ?? link.workspace.archivedAt;
+    const deleteAt = link.archive?.deleteAt ?? null;
+    link.workspace = { ...link.workspace, archivedAt, deleteAt };
+    const event: CoreEvent = { type: "workspaceArchive", workspaceId: link.workspace.id, archivedAt, deleteAt, restorable: this.restorable(link) };
+    const told = JSON.stringify(event);
+    if (told === link.told) return;
+    link.told = told;
+    this.emit(event);
   }
 
   private need(workspaceId: string) {
@@ -1605,7 +1668,7 @@ export class PhantomWebTransport implements Transport {
     // Chats started from it are tasks of their own and stay.
     for (const other of this.links.values()) if (other.session.parentSessionId === link.session.id) other.session = { ...other.session, parentSessionId: null };
     this.saveDrafts(false);
-    this.emit({ type: "workspaceDeleted", workspaceId: link.workspace.id, sessionIds: [...new Set([link.session.id, link.taskId ?? link.session.id])], elsewhere: elsewhere && !link.deleting });
+    this.emit({ type: "workspaceDeleted", workspaceId: link.workspace.id, sessionIds: [...new Set([link.session.id, link.taskId ?? link.session.id])], elsewhere: elsewhere && !link.deleting, ...(elsewhere && isDue(link) ? { fromArchive: true } : {}) });
     if (link.taskId && this.root?.log) this.forgetChats(this.root);
   }
 
@@ -1748,7 +1811,10 @@ export class PhantomWebTransport implements Transport {
 
   private async reconcile(link: Link) {
     const askedAt = ++this.clock;
-    let snapshot: TaskSnapshot = await this.read(linkPath(link));
+    let snapshot: TaskSnapshot = await this.read(linkPath(link)).catch(async (e) => {
+      if (isDue(link) && e instanceof PhantomError && [404, 410].includes(e.status)) await this.checkMissing(link);
+      throw e;
+    });
     if (this.isOld(link)) return;
     if (link.root && validUuid(snapshot?.task?.id) && snapshot.task!.id !== link.taskId) {
       // Not awaited: this read is the old chat's, and a new one must not wait in it.
@@ -1757,7 +1823,7 @@ export class PhantomWebTransport implements Transport {
     }
     if (snapshot?.task?.id !== link.taskId) throw new Error("Cloud snapshot task mismatch");
     if (this.removed.has(link.session.id)) return;
-    if (!link.root && isDeletedTask(snapshot.task)) {
+    if (!link.root && isGone(snapshot.task, link)) {
       link.snapshot = snapshot;
       return this.drop(link, true);
     }
@@ -1786,7 +1852,7 @@ export class PhantomWebTransport implements Transport {
     const status = snapshot.task?.status === ARCHIVED ? ARCHIVED : "ready";
     const events = snapshotEvents(link.session.id, snapshot, previous, caps.features ?? {}, link.log?.failure ?? null, this.retention, timeLimit(snapshot.task, this.maxSeconds), link.log?.start(snapshot.lastSeq ?? 0));
     if (!link.root && this.adopt(link, snapshot.task, askedAt) && link.workspace.status !== status) {
-      link.workspace = { ...link.workspace, status, archivedAt: status === ARCHIVED ? Date.now() : null };
+      link.workspace = { ...link.workspace, status, archivedAt: status === ARCHIVED ? Date.now() : null, deleteAt: null };
       events.unshift({ type: "workspaceStatus", workspaceId: link.workspace.id, status });
     }
     if (!link.root) {
@@ -1803,7 +1869,7 @@ export class PhantomWebTransport implements Transport {
     // Only the task says who pays for its model; any other word than this one, also none, is not the plan.
     const planPays = snapshot.task?.agent?.credentialSource === "ploy_ai";
     this.emit(...events, ...link.log!.closings(), { type: "cloudConnection", sessionId: link.session.id, connected: true, error: null, taskId: link.taskId!, planPays });
-    if (!link.root && link.workspace.status === ARCHIVED) this.announceRestorable(link);
+    if (!link.root) this.announceArchive(link);
   }
 
   /**

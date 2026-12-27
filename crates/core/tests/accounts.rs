@@ -50,7 +50,7 @@ impl Fixture {
         core.store
             .add_workspace(&Workspace {
                 id: "w".into(), repo_id: "r".into(), name: "fixture".into(), branch: "fixture".into(), base_branch: "main".into(),
-                path, status: "ready".into(), created_at: 0, title: "Fixture".into(), archived_at: None, unread: false,
+                path, status: "ready".into(), created_at: 0, title: "Fixture".into(), archived_at: None, delete_at: None, unread: false,
             })
             .unwrap();
         core.store

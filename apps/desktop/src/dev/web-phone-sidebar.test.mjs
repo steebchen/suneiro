@@ -513,6 +513,10 @@ const WEB_SIDEBAR = `<aside style="width: 280px;" class="relative flex shrink-0 
 <span class="flex-1">Home</span>
 <span class="text-[11px] text-faint">2</span>
 </button>
+<button data-navigates="true" class="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-fg/90 hover:bg-hover/60">
+<svg width="14" class="lucide lucide-archive shrink-0 text-muted">
+<span class="flex-1">Archive</span>
+</button>
 </div>
 <div class="flex-1 overflow-y-auto px-2 pb-3">
 <div data-repo-id="github_42" class="relative pb-3">
@@ -617,6 +621,10 @@ const MAC_SIDEBAR = `<aside style="width: 280px;" class="relative flex shrink-0 
 <svg width="14" class="lucide lucide-house lucide-home shrink-0 text-muted">
 <span class="flex-1">Home</span>
 <span class="text-[11px] text-faint">3</span>
+</button>
+<button data-navigates="true" class="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-fg/90 hover:bg-hover/60">
+<svg width="14" class="lucide lucide-archive shrink-0 text-muted">
+<span class="flex-1">Archive</span>
 </button>
 <button class="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-fg/90 hover:bg-hover/60">
 <svg width="14" class="lucide lucide-chart-column lucide-bar-chart-3 shrink-0 text-muted">

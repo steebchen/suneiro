@@ -1671,7 +1671,7 @@ require("readline").createInterface({ input: process.stdin }).on("line", (line) 
             core.store.add_repo(&Repo { id: "r".into(), name: "r".into(), path: path.clone(), default_branch: "main".into() }).unwrap();
             core.store.add_workspace(&Workspace {
                 id: "w".into(), repo_id: "r".into(), name: "w".into(), branch: "b".into(), base_branch: "main".into(), path,
-                status: "ready".into(), created_at: 0, title: String::new(), archived_at: None, unread: false,
+                status: "ready".into(), created_at: 0, title: String::new(), archived_at: None, delete_at: None, unread: false,
             }).unwrap();
             let sid = core.create_session("w", "fake", None, None).unwrap().id;
             let s = core.agents.get(&sid).unwrap();
