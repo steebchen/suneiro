@@ -461,26 +461,28 @@ test("the Mac app's cloud chat: every way of Enter waits, and nothing is stopped
   }));
 
 /** The core names only some of the cloud's codes. Any other refusal with this status reads the same. */
-const REFUSED = "Phantom http_error (HTTP 409); command was not retried";
+const REFUSED = "Suneiro Cloud refused this (http_error, HTTP 409); it was not retried.";
+/** Until 0.12.1. */
+const OLD_REFUSED = "Phantom http_error (HTTP 409); command was not retried";
 /** Two messages wait, and the first is refused when its turn comes. */
-const refused = async () => {
+const refused = async (said = REFUSED) => {
   await act(async () => composer().focus());
   await events(cloud(theirs("Fix it")), cloud(at("running")));
   await type("One");
   await press("Enter");
   await type("Two");
   await press("Enter");
-  core.send = async () => Promise.reject(REFUSED);
+  core.send = async () => Promise.reject(said);
   await events(...end().map(cloud));
   await until("tried", () => sent().length === 1);
   await settle(20);
 };
 
-test("the Mac app's cloud chat: another device's turn is first, and the message waits on in its place", () =>
+for (const words of [REFUSED, OLD_REFUSED]) test(`the Mac app's cloud chat: another device's turn is first, and the message waits on in its place (${words.slice(0, 14)}…)`, () =>
   run(CLOUD, async () => {
     // Asked again, the core knows of that turn.
     core.connect = () => sent().length && core.emit([cloud(theirs("From the phone")), cloud(at("running"))].map((e) => ({ sessionId: "chat", ...e })));
-    await refused();
+    await refused(words);
     assert.deepEqual(list(), [["One", "Waiting · 1 of 2"], ["Two", "Waiting · 2 of 2"]]);
     assert.equal(useStore.getState().toast, null);
     assert.doesNotMatch(text($("[data-queue]")), /paused/);

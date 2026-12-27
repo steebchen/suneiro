@@ -15,6 +15,7 @@ import {
   usageLabel,
   usePlanStore,
 } from "../lib/plans.ts";
+import * as plans from "../lib/plans.ts";
 import { Paywall, PlanLimitNotice, PlanRequiredHint, PlanStatus } from "../components/Paywall.tsx";
 
 // The stores as they are now, not as they started.
@@ -23,11 +24,11 @@ React.useSyncExternalStore = (subscribe, getSnapshot) => useSyncExternalStore(su
 
 // Exactly what crates/core/src/cloud/http.rs reports for Phantom's 402.
 const PLAN_ERROR =
-  "Suneiro Cloud needs an active plan; choose one to run cloud tasks (Phantom plan_required, HTTP 402); the command was not accepted.";
+  "Suneiro Cloud needs an active plan; choose one to run cloud tasks (Suneiro Cloud plan_required, HTTP 402); the command was not accepted.";
 
 // Exactly what crates/core/src/cloud/http.rs reports for Phantom's 402 plan_limit_reached.
 const LIMIT_ERROR =
-  "You've used all 50 cloud turns of the last 24 hours. Each turn comes back 24 hours after you used it. No plan has more turns (Phantom plan_limit_reached, HTTP 402); the command was not accepted.";
+  "You've used all 50 cloud turns of the last 24 hours. Each turn comes back 24 hours after you used it. No plan has more turns (Suneiro Cloud plan_limit_reached, HTTP 402); the command was not accepted.";
 
 test("catalog has no free plan and only placeholder prices", () => {
   assert.deepEqual(PLANS.map((p) => p.id), ["cloud-starter", "cloud-pro", "cloud-team"]);
@@ -137,7 +138,7 @@ test("a plan limit refusal records the limit, not the no-plan paywall", () => {
 
 // Exactly what crates/core/src/cloud/http.rs reports for the limit that a larger plan raises.
 const MINUTES_ERROR =
-  "Sandbox minutes of your plan used up for this billing period (2405 of 2400 minutes); they reset at 2027-02-05 12:30 UTC (Phantom plan_limit_reached, HTTP 402); the command was not accepted.";
+  "Sandbox minutes of your plan used up for this billing period (2405 of 2400 minutes); they reset at 2027-02-05 12:30 UTC (Suneiro Cloud plan_limit_reached, HTTP 402); the command was not accepted.";
 
 test("a limit offers only the plans that raise it", () => {
   const shown = (error, currentPlanId) => renderToStaticMarkup(createElement(Paywall, { limitReason: planLimitReason(error), currentPlanId, compact: true }));
@@ -353,4 +354,65 @@ test("paywall offers only the plan on sale, with a placeholder price; the others
   }
   assert.match(html, /Price TBA/);
   assert.match(html, /needs an active plan/);
+});
+
+/** The two ways that the core and the web client have ended a refusal. Chats keep the old one for good. */
+const NAMES = ["Phantom", "Suneiro Cloud"];
+const refused = (name, words, code, status = 429) => `${words} (${name} ${code}, HTTP ${status}); the command was not accepted.`;
+
+test("a refusal means the same with the old suffix and with the new one", () => {
+  for (const [is, code] of [
+    [plans.isInviteRequired, "cloud_invite_required"],
+    [plans.isPlanRequired, "plan_required"],
+    [plans.isCloudFull, "project_budget_exhausted"],
+    [plans.isPlanLimitReached, "plan_limit_reached"],
+    [plans.isAccountLimit, "daily_limit"],
+    [plans.isAccountLimit, "concurrency_limit"],
+  ])
+    for (const name of NAMES) {
+      assert.equal(is(refused(name, "No", code)), true, `${name} ${code}`);
+      assert.equal(is(new Error(refused(name, "No", code))), true, `${name} ${code}`);
+      assert.equal(is(refused(name, "No", `other_${code}`)), false, `${name} other_${code}`);
+      assert.equal(is(refused("Somebody", "No", code)), false, code);
+      assert.equal(is(`${name} ${code}`), false, `only the whole suffix counts: ${code}`);
+    }
+  for (const name of NAMES) {
+    assert.equal(plans.accountChangesLimit(refused(name, "You've added repositories or changed connections too often. Try again in 3 minutes", "account_changes_rate_limited")), "You've added repositories or changed connections too often. Try again in 3 minutes.");
+    assert.equal(plans.accountChangesLimit(refused(name, "server text", "account_changes_rate_limited")), null);
+    assert.equal(plans.planLimitReason(refused(name, "Your plan runs 1 cloud task at a time; wait for it to finish", "plan_limit_reached", 402)), "Your plan runs 1 cloud task at a time; wait for it to finish.");
+    usePlanStore.getState().reset();
+    assert.equal(usePlanStore.getState().noteError(refused(name, "No plan", "plan_required", 402)), true, name);
+    assert.equal(usePlanStore.getState().required, true, name);
+    usePlanStore.getState().reset();
+  }
+});
+
+test("a stored error is shown in Suneiro's name, and nothing else is changed", () => {
+  const { customerText } = plans;
+  for (const [stored, shown] of [
+    ["Suneiro Cloud needs an active plan; choose one to run cloud tasks (Phantom plan_required, HTTP 402); the command was not accepted.", "Suneiro Cloud needs an active plan; choose one to run cloud tasks (Suneiro Cloud plan_required, HTTP 402); the command was not accepted."],
+    ["Cancel the active turn first (Phantom turn_active, HTTP 409)", "Cancel the active turn first (Suneiro Cloud turn_active, HTTP 409)"],
+    ["Phantom http_error (HTTP 409); command was not retried", "Suneiro Cloud refused this (http_error, HTTP 409); it was not retried."],
+    ["Phantom execution_allocation_ending (HTTP 409); This task is about to end. Its history stays. Command was not retried.", "Suneiro Cloud refused this (execution_allocation_ending, HTTP 409); This task is about to end. Its history stays. It was not retried."],
+    ["Phantom rejected this tenant key (HTTP 403)", "Suneiro Cloud rejected this key (HTTP 403)"],
+    ["A tenant-scoped Phantom key is required", "A tenant-scoped Suneiro Cloud key is required"],
+    ["Invalid Phantom event envelope", "Invalid Suneiro Cloud event envelope"],
+    ["Verify your email address (check your inbox for the Ploy link), then sign in again (Phantom email_verification_required, HTTP 403); the command was not accepted.", "Verify your email address (check your inbox for the link), then sign in again (Suneiro Cloud email_verification_required, HTTP 403); the command was not accepted."],
+    // What the browser makes of the web client's own error class.
+    ["PhantomError: No access (Phantom not_found, HTTP 404)", "No access (Suneiro Cloud not_found, HTTP 404)"],
+    ["Error: Phantom unauthorized (HTTP 401); command was not retried", "Error: Suneiro Cloud refused this (unauthorized, HTTP 401); it was not retried."],
+  ]) {
+    assert.equal(customerText(stored), shown);
+    assert.equal(customerText(shown), shown, "it is new already");
+  }
+  for (const own of [
+    "Phantom of the Opera",
+    "Phantom rejected the offer (HTTP is not involved)",
+    "src/phantom.ts: class PhantomError extends Error",
+    "I renamed PhantomError: it is CloudError now",
+    "The branch phantom/1a2b3c4d is on GitHub (Phantom, HTTP 200)",
+    "The Ploy link is in the README",
+    "",
+  ])
+    assert.equal(customerText(own), own);
 });

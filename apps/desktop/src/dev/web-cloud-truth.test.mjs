@@ -487,17 +487,17 @@ test("a chat names the default branch the repository really has, or none", () =>
     const header = () => text($("main header"));
     for (const title of ["Public", "Private"]) {
       await app.openChat(title);
-      await until(title, () => header().endsWith("→ trunk") || /→ trunk\b/.test(header()));
-      assert.doesNotMatch(header(), /→ main/);
+      await until(title, () => /\btrunk\b/.test(header()));
+      assert.doesNotMatch(header(), /\bmain\b|→/);
     }
     // Known by now, also for the repository's other chats.
     await app.openChat("Second");
-    assert.match(header(), /→ trunk/);
+    assert.match(header(), /\btrunk\b/);
     assert.equal(p.github.asked.filter((path) => path === "/repos/octo/hello").length, 1);
     await app.openChat("Unreachable");
     await until("asked", () => p.github.asked.includes("/repos/octo/down"));
     await app.settle(20);
-    assert.doesNotMatch(header(), /→/);
+    assert.doesNotMatch(header(), /→|trunk|main/);
     assert.equal(s().toast, null);
   }));
 
@@ -587,12 +587,12 @@ test("a refused GitHub connection is not an unconfirmed one, and an earlier one 
     const state = async () => (await t.invoke("cloud_repository_access", { repoId: fake.FAKE_REPO.id })).pendingConnection;
     p.changes.refuse = { retryAfterSeconds: 120 };
     const before = await state();
-    await assert.rejects(begin(), (e) => e.message.startsWith(`${LIMITED} in 2 minutes (Phantom account_changes_rate_limited, `));
+    await assert.rejects(begin(), (e) => e.message.startsWith(`${LIMITED} in 2 minutes (Suneiro Cloud account_changes_rate_limited, `));
     assert.deepEqual(await state(), before);
     p.changes.refuse = undefined;
     const { consentId } = await begin();
     p.changes.refuse = {};
-    await assert.rejects(begin(), /Try again later \(Phantom/);
+    await assert.rejects(begin(), /Try again later \(Suneiro Cloud /);
     assert.equal((await state()).consentId, consentId);
   }));
 
