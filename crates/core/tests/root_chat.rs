@@ -101,7 +101,7 @@ async fn root_keeps_the_users_model_when_the_app_restarts_before_its_first_messa
 
     let core = open(&data, &Arc::default());
     core.root_chat().unwrap();
-    core.send_prompt(ROOT_ID, "Hello".into(), vec![]).await.unwrap();
+    core.send_prompt(ROOT_ID, "Hello".into(), vec![], None).await.unwrap();
     let turns = data.join("root/turns.jsonl");
     wait("Root turn", || turns.exists() && !core.agents.is_running(ROOT_ID)).await;
     assert_eq!(lines(&data.join("root/config.jsonl")), [json!({"configId": "model", "value": "small"})]);
@@ -129,9 +129,9 @@ async fn words_from_a_chat_are_not_the_users_words() {
 
     // Sending the note again as a message, or adding it to a turn, doesn't launder it.
     let note = f.core.store.events(ROOT_ID).unwrap().iter().find_map(|e| e["text"].as_str().filter(|t| t.starts_with(FROM_CHATS)).map(String::from)).unwrap();
-    assert!(f.core.send_prompt(ROOT_ID, note.clone(), vec![]).await.is_err());
+    assert!(f.core.send_prompt(ROOT_ID, note.clone(), vec![], None).await.is_err());
     std::fs::write(f.root.join("on-user.json"), json!([["SLEEP", {"ms": 5000}]]).to_string()).unwrap();
-    f.core.send_prompt(ROOT_ID, "Hold on".into(), vec![]).await.unwrap();
+    f.core.send_prompt(ROOT_ID, "Hold on".into(), vec![], None).await.unwrap();
     wait("Root turn", || f.core.agents.is_running(ROOT_ID)).await;
     assert!(f.core.steer(ROOT_ID, note, vec![]).await.is_err());
     f.core.shutdown();
@@ -441,12 +441,15 @@ async fn root_clears_finished_tasks() {
     let cleared = |chat: &str| ws(chat).archived_at.is_some();
     let clear = |chats: &[&String]| json!([["clear_chats", {"chatIds": chats}]]);
 
-    // The exact command runs directly. Uncommitted work comes back with a restore.
+    // The exact command runs directly. Uncommitted work stays in the folder.
     let path = std::path::PathBuf::from(ws(&billing).path);
     std::fs::write(path.join("draft.txt"), "unsaved").unwrap();
+    let scripts = suneiro_core::workspace::Scripts { archive: Some("echo 'no such container' >&2; exit 1".into()), ..Default::default() };
+    f.core.save_repo_settings(&f.web.id, &suneiro_core::workspace::RepoConfig { scripts, copy: vec![] }).unwrap();
     let out = f.root(&format!("Clear {}", f.name(&billing)), clear(&[&billing])).await;
     assert_eq!((&result(&out[0])["done"], &result(&out[0])["executed"]), (&json!("cleared"), &json!(true)));
-    assert!(cleared(&billing) && !path.exists() && f.cards().is_empty());
+    assert!(result(&out[0])["archiveScriptFailed"][0].as_str().unwrap().ends_with(": no such container"), "{out:?}");
+    assert!(cleared(&billing) && f.cards().is_empty());
     assert!(f.log.lock().iter().any(|e| matches!(e, Event::WorkspaceStatus { workspace_id, status } if *workspace_id == ws(&billing).id && status == "archived")), "the sidebar hears about it");
     f.core.restore_workspace(&ws(&billing).id).await.unwrap();
     wait("restored", || ws(&billing).status == "ready").await;

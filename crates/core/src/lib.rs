@@ -45,7 +45,7 @@ use anyhow::{anyhow, bail, Result};
 use serde_json::Value;
 use tokio::io::AsyncReadExt;
 
-pub use agent::{builtin_agents, AgentDef, Agents};
+pub use agent::{builtin_agents, AgentDef, Agents, TakenBack};
 pub use events::{Event, Sink};
 pub use store::{Repo, Session, Store, Workspace};
 
@@ -54,9 +54,20 @@ use crate::setup::Settings;
 use crate::store::now;
 use crate::workspace::{load_file_config, merge_config, pick_name, script_env, RepoConfig};
 
-/// Stash message used to keep a workspace's uncommitted work while archived.
+/// The stash in which older versions kept a workspace's uncommitted work while it was archived.
 fn archive_marker(workspace_id: &str) -> String {
     format!("runner-archive:{workspace_id}")
+}
+
+/// In git's own folder for a worktree: the ID of the workspace that was archived with its folder in place.
+const ARCHIVED_FOLDER: &str = "suneiro-archived";
+
+/// What came of archiving a workspace.
+#[derive(Debug, Default, Clone, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Archived {
+    /// The project's archive script failed, with the last thing it said. The workspace is archived anyway.
+    pub script_failed: Option<String>,
 }
 
 /// Work in progress that a restart would interrupt (e.g. to install an update).
@@ -349,7 +360,8 @@ impl Core {
             .store
             .workspaces()?
             .iter()
-            .find(|w| w.repo_id == repo.id && w.branch == branch)
+            // A cloud task has no checkout here.
+            .find(|w| w.repo_id == repo.id && w.branch == branch && !w.is_cloud())
         {
             bail!(
                 "`{branch}` is already open in workspace {}",
@@ -357,9 +369,24 @@ impl Core {
             );
         }
         if let Some(at) = git::checked_out_at(&repo_path, &branch).await {
-            bail!("`{branch}` is checked out at {at}; switch that checkout to another branch first");
+            bail!("{}", self.checked_out(&branch, &at));
         }
         self.new_workspace(repo_id, Some((branch, base, title))).await
+    }
+
+    /// Why git refuses `branch`, which is checked out at `at`. The folder of an archived workspace stays, and with it its branch.
+    fn checked_out(&self, branch: &str, at: &str) -> String {
+        let real = |path: &str| std::fs::canonicalize(path).unwrap_or_else(|_| path.into());
+        let archived = self.store.all_workspaces().unwrap_or_default().into_iter().find(|w| w.status == "archived" && !w.is_cloud() && real(&w.path) == real(at));
+        match archived {
+            Some(ws) => {
+                // What the lists call it.
+                let chat = self.store.sessions(&ws.id).unwrap_or_default().into_iter().map(|s| s.title).find(|t| !t.is_empty());
+                let name = Some(ws.title).filter(|t| !t.is_empty()).or(chat).unwrap_or(ws.name);
+                format!("`{branch}` is checked out in the archived workspace {name}. Restore that workspace to go on there.")
+            }
+            None => format!("`{branch}` is checked out at {at}; switch that checkout to another branch first"),
+        }
     }
 
     /// New workspace on a fresh branch, or on `existing` (branch, base, title).
@@ -432,8 +459,7 @@ impl Core {
             let status = match this.prepare_worktree_at(&ws, &repo_path, new_branch, start_ref.as_deref()).await {
                 Ok(Some(setup)) => {
                     this.set_status(&ws.id, "setting_up");
-                    let ok = this.run_script(&ws, &repo.path, &setup).await;
-                    if ok {
+                    if this.run_script(&ws, &repo.path, &setup).await.is_ok() {
                         "ready"
                     } else {
                         "setup_failed"
@@ -454,8 +480,8 @@ impl Core {
         });
     }
 
-    /// Bring an archived workspace back: check its branch out into a fresh
-    /// worktree. Chat history is kept, so sessions can continue.
+    /// Bring an archived workspace back, with its folder exactly as it is. One that has no folder any more
+    /// (an older version archived it) is checked out from its branch again. Chat history is kept, so sessions can continue.
     pub async fn restore_workspace(self: &Arc<Self>, workspace_id: &str) -> Result<Workspace> {
         let mut ws = self.store.workspace(workspace_id)?;
         if ws.is_cloud() {
@@ -469,30 +495,43 @@ impl Core {
         }
         let repo = self.store.repo(&ws.repo_id)?;
         if let Some(source) = self.store.import_source(&ws.id)? {
-            // Archiving left the imported worktree alone; show it again as it is.
             if !Path::new(&ws.path).join(".git").exists() {
                 bail!("the {source} worktree at {} is gone, so this workspace can't be restored", ws.path);
             }
-            self.store.set_archived_at(&ws.id, None)?;
-            self.set_status(&ws.id, "ready");
-            ws.status = "ready".into();
-            ws.archived_at = None;
-            return Ok(ws);
+            return self.show_again(ws);
         }
-        if !git::branch_exists(Path::new(&repo.path), &ws.branch).await {
+        let (repo_path, path) = (Path::new(&repo.path), Path::new(&ws.path));
+        if path.symlink_metadata().is_ok() {
+            // Only the folder that archiving left there, never another one in its place.
+            let kept = git::worktree_dir(repo_path, path).await.and_then(|dir| std::fs::read_to_string(dir.join(ARCHIVED_FOLDER)).ok());
+            if kept.as_deref() != Some(ws.id.as_str()) {
+                bail!("{} already exists; move it away and try again", ws.path);
+            }
+            return self.show_again(ws);
+        }
+        if !git::branch_exists(repo_path, &ws.branch).await {
             bail!(
                 "branch `{}` no longer exists, so this workspace can't be restored",
                 ws.branch
             );
         }
-        if Path::new(&ws.path).exists() {
-            bail!("{} already exists; move it away and try again", ws.path);
+        if let Some(at) = git::checked_out_at(repo_path, &ws.branch).await.filter(|at| Path::new(at).exists()) {
+            bail!("{}", self.checked_out(&ws.branch, &at));
         }
         self.store.set_workspace_status(&ws.id, "creating")?;
         self.store.set_archived_at(&ws.id, None)?;
         ws.status = "creating".into();
         ws.archived_at = None;
         self.spawn_worktree_setup(ws.clone(), repo, false);
+        Ok(ws)
+    }
+
+    /// The workspace's folder is still there: nothing is checked out and no script runs.
+    fn show_again(&self, mut ws: Workspace) -> Result<Workspace> {
+        self.store.set_archived_at(&ws.id, None)?;
+        self.set_status(&ws.id, "ready");
+        ws.status = "ready".into();
+        ws.archived_at = None;
         Ok(ws)
     }
 
@@ -548,9 +587,9 @@ impl Core {
         Ok(config.scripts.setup)
     }
 
-    /// Run a repo script inside the worktree, streaming output as `ScriptOutput`.
-    async fn run_script(&self, ws: &Workspace, repo_path: &str, script: &str) -> bool {
-        if ws.is_cloud() { return false; }
+    /// Run a repo script inside the worktree, streaming output as `ScriptOutput`. The error is the last line it wrote.
+    async fn run_script(&self, ws: &Workspace, repo_path: &str, script: &str) -> std::result::Result<(), String> {
+        if ws.is_cloud() { return Err("not on this Mac".into()); }
         let emit = |data: String| {
             self.emitter.emit(Event::ScriptOutput {
                 workspace_id: ws.id.clone(),
@@ -570,8 +609,15 @@ impl Core {
             Ok(c) => c,
             Err(e) => {
                 emit(format!("failed to start: {e}\n"));
-                return false;
+                return Err(e.to_string());
             }
+        };
+        // The end of what it wrote, to say why it failed.
+        let (mut out_tail, mut err_tail) = (Vec::new(), Vec::new());
+        let said = |tail: &mut Vec<u8>, bytes: &[u8]| {
+            tail.extend_from_slice(bytes);
+            tail.drain(..tail.len().saturating_sub(2000));
+            emit(String::from_utf8_lossy(bytes).into_owned());
         };
         let (mut out, mut err) = (child.stdout.take().unwrap(), child.stderr.take().unwrap());
         let (mut b1, mut b2) = (vec![0u8; 16384], vec![0u8; 16384]);
@@ -580,11 +626,11 @@ impl Core {
             tokio::select! {
                 r = out.read(&mut b1), if !out_done => match r {
                     Ok(0) | Err(_) => out_done = true,
-                    Ok(n) => emit(String::from_utf8_lossy(&b1[..n]).into_owned()),
+                    Ok(n) => said(&mut out_tail, &b1[..n]),
                 },
                 r = err.read(&mut b2), if !err_done => match r {
                     Ok(0) | Err(_) => err_done = true,
-                    Ok(n) => emit(String::from_utf8_lossy(&b2[..n]).into_owned()),
+                    Ok(n) => said(&mut err_tail, &b2[..n]),
                 },
             }
         }
@@ -594,43 +640,55 @@ impl Core {
         } else {
             "\n✗ script failed\n".into()
         });
-        ok
+        if ok {
+            return Ok(());
+        }
+        let last = |tail: &[u8]| String::from_utf8_lossy(tail).lines().rev().map(str::trim).find(|l| !l.is_empty()).map(|l| l.chars().take(300).collect::<String>());
+        Err(last(&err_tail).or_else(|| last(&out_tail)).unwrap_or_else(|| "it said nothing".into()))
     }
 
-    pub async fn archive_workspace(&self, workspace_id: &str) -> Result<()> {
+    /// Hides a workspace. Everything in its folder stays where and as it is, also what git ignores or nobody
+    /// committed. Its agents and terminals end, and the project's archive script runs.
+    pub async fn archive_workspace(&self, workspace_id: &str) -> Result<Archived> {
         if self.store.workspace(workspace_id)?.is_cloud() {
             self.cloud.archive(workspace_id).await?;
             self.store.set_workspace_status(workspace_id, "archived")?;
             self.store.set_archived_at(workspace_id, Some(now()))?;
-            return Ok(());
+            return Ok(Archived::default());
         }
         let lock = self.agents.workspace_lock(workspace_id);
         let _guard = lock.try_lock().map_err(|_| anyhow!("workspace operation already running"))?;
         self.ensure_verification_idle(workspace_id)?;
         let ws = self.store.workspace(workspace_id)?;
-        let repo = self.store.repo(&ws.repo_id)?;
+        if ws.status == "archived" {
+            return Ok(Archived::default());
+        }
         let _job = WorkspaceJob::start(&self.jobs, &ws.id);
+        let repo = self.store.repo(&ws.repo_id)?;
+        let path = Path::new(&ws.path);
+        // Imported worktrees belong to the tool they came from (e.g. Conductor): archiving never runs scripts there.
+        let imported = self.store.import_source(&ws.id)?.is_some();
+        // Restoring shows only the folder that has this, so it is there before anything ends.
+        let own = path.exists() && !imported;
+        if own {
+            let dir = git::worktree_dir(Path::new(&repo.path), path)
+                .await
+                .ok_or_else(|| anyhow!("{} is no worktree of {} any more, so the workspace can't be archived", ws.path, repo.path))?;
+            std::fs::write(dir.join(ARCHIVED_FOLDER), &ws.id)?;
+        }
         for s in self.store.sessions(&ws.id)? {
             self.agents.close(&s.id);
         }
-        let path = Path::new(&ws.path);
-        // Imported worktrees belong to the tool they came from (e.g. Conductor):
-        // archiving only hides them here and never runs scripts, stashes or
-        // removes the worktree.
-        let imported = self.store.import_source(&ws.id)?.is_some();
-        if path.exists() && !imported {
+        self.terminals.kill_workspace(&ws.id);
+        let mut done = Archived::default();
+        if own {
             if let Some(script) = self.config_for(&ws.repo_id, path).scripts.archive {
-                self.run_script(&ws, &repo.path, &script).await;
+                done.script_failed = self.run_script(&ws, &repo.path, &script).await.err();
             }
-            // Never throw away work: uncommitted changes go to a stash that
-            // restore re-applies. If that fails, don't archive.
-            git::stash_save(path, &archive_marker(&ws.id)).await?;
-            let trash = path.parent().and_then(Path::parent).unwrap_or(path).join(".trash");
-            git::discard_worktree(Path::new(&repo.path), path, &trash).await?;
         }
         self.store.set_workspace_status(&ws.id, "archived")?;
         self.store.set_archived_at(&ws.id, Some(now()))?;
-        Ok(())
+        Ok(done)
     }
 
     // ---- Conductor import ----
@@ -1070,6 +1128,8 @@ impl Core {
     fn ws_path(&self, workspace_id: &str) -> Result<(Workspace, PathBuf)> {
         let ws = self.store.workspace(workspace_id)?;
         anyhow::ensure!(!ws.is_cloud(), "this operation is not available for cloud tasks; no local process was started");
+        // Its folder is still there, but nothing works in it until it is restored.
+        anyhow::ensure!(ws.status != "archived", "this workspace is archived; restore it first");
         let path = PathBuf::from(&ws.path);
         Ok((ws, path))
     }

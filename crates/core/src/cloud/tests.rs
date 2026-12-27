@@ -3,6 +3,14 @@ use super::*;
 mod account_changes_tests;
 #[path = "endpoint_tests.rs"]
 mod endpoint_tests;
+#[path = "publish_tests.rs"]
+mod publish_tests;
+#[path = "product_name_tests.rs"]
+mod product_name_tests;
+#[path = "saved_tests.rs"]
+mod saved_tests;
+#[path = "send_tests.rs"]
+mod send_tests;
 include!("recovery_tests.rs");
 use std::sync::atomic::{AtomicUsize, Ordering};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -160,6 +168,12 @@ fn draft_capabilities() -> Value {
 fn fixture_task(id: &str, status: &str, last_seq: u64) -> Value {
     json!({"id":id,"source":{"repositoryId":"authorized-repo","revision":"a".repeat(40)},"agent":{"family":"opencode","model":"fixture/model","plan":false},"status":status,"lastSeq":last_seq,"pendingRequests":[],"configOptions":[]})
 }
+/// A task of a cloud that offers pull requests.
+fn published_task(id: &str, status: &str, last_seq: u64) -> Value {
+    let mut task = fixture_task(id, status, last_seq);
+    task["publish"] = json!({"branch":format!("suneiro/task-{id}"),"available":true});
+    task
+}
 fn snapshot(task: Value) -> Value {
     json!({"lastSeq":task["lastSeq"],"pendingRequests":task["pendingRequests"],"task":task})
 }
@@ -196,10 +210,7 @@ fn setup(endpoint: &str) -> Fixture {
 }
 /// Opens the cloud layer on an existing database, like an app start.
 #[allow(clippy::type_complexity)]
-fn open(
-    store: &Arc<Store>,
-    vault: &Arc<Vault>,
-) -> Result<(Arc<Cloud>, Arc<Mutex<Vec<Value>>>)> {
+fn open(store: &Arc<Store>, vault: &Arc<Vault>) -> Result<(Arc<Cloud>, Arc<Mutex<Vec<Value>>>)> {
     let events = Arc::new(Mutex::new(Vec::new()));
     let out = events.clone();
     let emitter = Emitter {
@@ -278,10 +289,13 @@ async fn uncertain_create_reconciles_without_prompt_replay_and_survives_restart(
     let remote = id.clone();
     let created = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let observed = created.clone();
+    let asked = AtomicUsize::new(0);
     let fixture=server(move|r| {
         if r.path=="/v1/capabilities" {return Reply::ok(capabilities());}
         if r.path=="/v1/tasks?limit=100" {return Reply::ok(json!({"tasks":if observed.load(Ordering::SeqCst) {vec![fixture_task(&remote,"idle",3)]} else {vec![]}}));}
         if r.method=="POST" && r.path=="/v1/tasks" {observed.store(true,Ordering::SeqCst);return Reply{status:200,body:Value::Null,drop:true};}
+        // The cloud can't say at once whether it has the prompt.
+        if r.path.starts_with("/v1/operations/") && asked.fetch_add(1,Ordering::SeqCst)==0 {return Reply::error(503);}
         if r.path.starts_with("/v1/operations/") {return Reply::ok(json!({"result":{"task":fixture_task(&remote,"idle",3),"commandId":"command"}}));}
         if r.path==format!("/v1/tasks/{remote}/events?after=0") {
             let events=vec![
@@ -1609,7 +1623,7 @@ async fn publish_transport_requires_explicit_scope_pins_and_repository_bound_pr_
     let fixture=server(move|r|{
         if r.path=="/v1/capabilities" {let mut caps=capabilities();caps["features"]=json!({"workspaceCommands":true,"gitPublish":available.load(Ordering::SeqCst)});caps["auth"]["capabilities"]=json!(["tasks:read","git:publish"]);caps["repositories"][0]["permissions"]=if permissions.load(Ordering::SeqCst){json!(["read","publish"])}else{json!(["read"])};return Reply::ok(caps);}
         if r.path=="/v1/tasks?limit=100" {return Reply::ok(json!({"tasks":[]}));}
-        if r.method=="POST" && r.path.ends_with("/workspace") {assert_eq!(r.body["operation"],"pr");assert_eq!(r.body["expectedRevision"],"a".repeat(40));assert_eq!(r.body["confirm"],true);assert_eq!(r.body["branch"],format!("phantom/task-{remote}"));return Reply::ok(json!({"task":fixture_task(&remote,"idle",0),"commandId":cmd}));}
+        if r.method=="POST" && r.path.ends_with("/workspace") {assert_eq!(r.body["operation"],"pr");assert_eq!(r.body["expectedRevision"],"a".repeat(40));assert_eq!(r.body["confirm"],true);assert!(r.body.get("branch").is_none());return Reply::ok(json!({"task":fixture_task(&remote,"idle",0),"commandId":cmd}));}
         if r.path.ends_with(&format!("/commands/{cmd}")) {return Reply::ok(json!({"command":{"id":cmd,"taskId":remote,"kind":"workspace","status":"completed","result":{"result":{"operation":"pr","revision":"a".repeat(40),"branch":format!("phantom/task-{remote}"),"url":"https://github.com/org/repo/pull/7","number":7}}}}));}Reply::error(404)
     }).await;
     let (_dir, store, cloud, _, _) = setup(&fixture.endpoint);
@@ -2031,7 +2045,11 @@ async fn unreachable_repository_offers_its_github_url_without_guessing_visibilit
     let path = dir.path().join("checkout");
     std::fs::create_dir(&path)?;
     crate::git::git(&path, &["init"]).await?;
-    crate::git::git(&path, &["remote", "add", "origin", "https://example.com/x/y"]).await?;
+    crate::git::git(
+        &path,
+        &["remote", "add", "origin", "https://example.com/x/y"],
+    )
+    .await?;
     store.add_repo(&crate::Repo {
         id: "repo".into(),
         name: "Repo".into(),
@@ -3236,41 +3254,269 @@ async fn cache_projects_pending_and_usage_atomically_and_deduplicates_cost() -> 
     Ok(())
 }
 
+/// The end of a turn is the end of what it had asked, also when the cloud says nothing of each question.
+#[tokio::test]
+async fn a_question_ends_with_its_turn_and_does_not_come_back() -> Result<()> {
+    for end in ["turn_completed", "turn_failed", "cancelled", "interrupted"] {
+        let remote = uuid::Uuid::new_v4().to_string();
+        let events = Arc::new(Mutex::new(Vec::<Value>::new()));
+        // While the cloud answers with its events, but not with the task itself.
+        let (task, list) = (remote.clone(), events.clone());
+        let server = server(move |r| {
+            let events = list.lock();
+            if r.path == "/v1/capabilities" {
+                return Reply::ok(capabilities());
+            }
+            if r.path == "/v1/tasks?limit=100" {
+                return Reply::ok(json!({"tasks":[]}));
+            }
+            match r.path.strip_prefix(&format!("/v1/tasks/{task}/events?after=")) {
+                Some(after) => Reply::ok(
+                    json!({"events":events[after.parse().unwrap()..],"lastSeq":events.len(),"hasMore":false}),
+                ),
+                None => Reply::error(503),
+            }
+        })
+        .await;
+        let add = |kind: &str, turn: &str, payload: Value| {
+            let mut events = events.lock();
+            let seq = events.len() + 1;
+            events.push(json!({"schemaVersion":1,"id":format!("e{seq}"),"taskId":remote,"seq":seq,"turnId":turn,"ts":"2026-10-30T12:00:00.123Z","type":kind,"payload":payload}));
+        };
+        let ask = |id: &str| json!({"request":{"id":id,"version":1,"message":"Choose?","schema":{"type":"object"},"options":[],"acpRequest":{}}});
+        let (_dir, store, cloud, vault, seen) = setup(&server.endpoint);
+        cloud.connect_key("tenant-secret").await?;
+        attach(&store, &cloud, Some(&remote));
+        store.conn.lock().execute(
+            "UPDATE cloud_links SET projection=?1",
+            [json!({"task":{"id":remote,"status":"running"}}).to_string()],
+        )?;
+        let read = || async {
+            let link = cloud.session_link("session").unwrap();
+            assert!(cloud.sync_once(&link, false).await.is_err());
+        };
+        let open_now = || {
+            let projection = store.cloud_link("workspace").unwrap().projection;
+            let open = projection["pendingRequests"].as_array().unwrap().iter();
+            open.map(|r| r["id"].as_str().unwrap().to_owned())
+                .collect::<Vec<_>>()
+        };
+        add("question", "one", ask("q1"));
+        add("permission", "one", ask("p1"));
+        read().await;
+        assert_eq!(open_now(), ["q1", "p1"], "{end}");
+        add(end, "one", json!({}));
+        read().await;
+        assert!(open_now().is_empty(), "{end}");
+        // The open chat hears of it at once.
+        let closed: Vec<_> = seen
+            .lock()
+            .iter()
+            .filter(|e| e["type"] == "questionResolved" || e["type"] == "permissionResolved")
+            .map(|e| json!([e["type"], e["requestId"]]))
+            .collect();
+        assert_eq!(
+            closed,
+            [
+                json!(["questionResolved", "q1"]),
+                json!(["permissionResolved", "p1"])
+            ],
+            "{end}"
+        );
+        // The first turn ends once more, in old chats, when the next one has asked already.
+        add("question", "two", ask("q2"));
+        add(end, "one", json!({}));
+        read().await;
+        assert_eq!(open_now(), ["q2"], "{end}");
+        cloud.detach();
+        // The app starts again, without the cloud: only the open question is there.
+        let (again, seen) = open(&store, &vault)?;
+        assert!(again.connect("session").await.is_err());
+        let asked: Vec<_> = seen
+            .lock()
+            .iter()
+            .filter(|e| e["type"] == "question" || e["type"] == "permissionRequest")
+            .map(|e| e["requestId"].clone())
+            .collect();
+        assert_eq!(asked, ["q2"], "{end}");
+        again.detach();
+        let requests = server.requests.lock();
+        assert!(requests.iter().all(|r| r.method == "GET"), "never answered");
+    }
+    Ok(())
+}
+
+/// Caches one `usage` event per payload, each page twice, and returns what is
+/// stored, after checking that the UI's event says the same.
+async fn recorded_usage(payloads: &[Value]) -> Result<Vec<crate::store::UsageRecord>> {
+    let fixture = server(|r| match r.path.as_str() {
+        "/v1/capabilities" => Reply::ok(capabilities()),
+        "/v1/tasks?limit=100" => Reply::ok(json!({"tasks":[]})),
+        _ => Reply::error(404),
+    })
+    .await;
+    let (_dir, store, cloud, _, _) = setup(&fixture.endpoint);
+    cloud.connect_key("tenant-secret").await?;
+    let task = uuid::Uuid::new_v4().to_string();
+    let (_, session) = attach(&store, &cloud, Some(&task));
+    let link = store.cloud_link("workspace")?;
+    let page: Vec<_> = (1..)
+        .zip(payloads)
+        .map(|(seq, payload)| RemoteEvent {
+            schema_version: 1,
+            id: format!("e{seq}"),
+            task_id: task.clone(),
+            seq,
+            turn_id: None,
+            ts: "2026-12-25T12:00:00Z".into(),
+            kind: "usage".into(),
+            payload: payload.clone(),
+        })
+        .collect();
+    let emitted = store.cloud_cache_page(&link, &page)?;
+    assert!(store.cloud_cache_page(&link, &page)?.is_empty());
+    let rows = store.usage_since(0)?;
+    assert_eq!(rows.len(), payloads.len(), "one row per finished turn");
+    let history = cloud.events(&session.id)?;
+    for (n, row) in rows.iter().enumerate() {
+        let priced = serde_json::to_value(crate::usage::price(row.clone()))?;
+        assert_eq!(emitted[n].1["usage"], priced, "{}", payloads[n]);
+        assert_eq!(history[n]["usage"], priced, "{}", payloads[n]);
+    }
+    cloud.detach();
+    Ok(rows)
+}
+
+#[tokio::test]
+async fn usage_counts_all_tokens_under_new_and_old_names() -> Result<()> {
+    // Payload, then the input, cached and output tokens it stands for.
+    let cases = [
+        // The new names. Input is without cached tokens, output without thoughts.
+        (json!({"inputTokens":193,"cachedReadTokens":23936,"cachedWriteTokens":40,"outputTokens":5,"thoughtTokens":7}), (193, 23976, 12)),
+        // Only the old name.
+        (json!({"inputTokens":100,"cachedTokens":10,"outputTokens":20}), (100, 10, 20)),
+        // Both: the old number is not added, not even to a new 0.
+        (json!({"inputTokens":1,"cachedTokens":30,"cachedReadTokens":20,"cachedWriteTokens":5,"outputTokens":2}), (1, 25, 2)),
+        (json!({"cachedTokens":30,"cachedReadTokens":0}), (0, 0, 0)),
+        // One of the two cached numbers, alone and next to the old one.
+        (json!({"cachedReadTokens":20}), (0, 20, 0)),
+        (json!({"cachedWriteTokens":5}), (0, 5, 0)),
+        (json!({"cachedTokens":30,"cachedReadTokens":20}), (0, 20, 0)),
+        (json!({"cachedTokens":30,"cachedWriteTokens":5}), (0, 5, 0)),
+        // `null` is a missing number.
+        (json!({"cachedTokens":30,"cachedReadTokens":null,"cachedWriteTokens":null}), (0, 30, 0)),
+        (json!({"cachedTokens":30,"cachedReadTokens":null,"cachedWriteTokens":5}), (0, 5, 0)),
+        // Thoughts without other output.
+        (json!({"thoughtTokens":7}), (0, 0, 7)),
+        // Negative and wrong values count as 0; the valid ones next to them stay.
+        (json!({"inputTokens":-1,"cachedReadTokens":-5,"cachedWriteTokens":4,"outputTokens":-3,"thoughtTokens":2}), (0, 4, 2)),
+        (json!({"inputTokens":"9","cachedReadTokens":"5","cachedWriteTokens":[4],"outputTokens":3,"thoughtTokens":1.5}), (0, 0, 3)),
+        (json!({"cachedTokens":30,"cachedReadTokens":"5"}), (0, 0, 0)),
+        (json!({}), (0, 0, 0)),
+        // A sum stops at the largest number instead of overflowing.
+        (json!({"cachedReadTokens":i64::MAX,"cachedWriteTokens":1,"outputTokens":i64::MAX,"thoughtTokens":i64::MAX}), (0, i64::MAX, i64::MAX)),
+    ];
+    let payloads: Vec<_> = cases.iter().map(|(payload, _)| payload.clone()).collect();
+    let wrong: Vec<_> = recorded_usage(&payloads)
+        .await?
+        .iter()
+        .map(|row| (row.input_tokens, row.cached_tokens, row.output_tokens))
+        .zip(&cases)
+        .filter(|(counted, (_, expected))| counted != expected)
+        .map(|(counted, (payload, expected))| format!("{payload}: {counted:?}, not {expected:?}"))
+        .collect();
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn usage_takes_a_reported_cost_only_in_dollars() -> Result<()> {
+    let cases = [
+        (json!({"cost":{"amount":0.25,"currency":"USD"}}), Some(0.25)),
+        (json!({"cost":{"amount":0.25,"currency":"usd"}}), Some(0.25)),
+        (json!({"cost":{"amount":0,"currency":"USD"}}), Some(0.0)),
+        // Only the old name, and both: never added.
+        (json!({"costUsd":0.05}), Some(0.05)),
+        (json!({"cost":null,"costUsd":0.05}), Some(0.05)),
+        (json!({"cost":{"amount":0.25,"currency":"USD"},"costUsd":0.05}), Some(0.25)),
+        // Another or no currency is never taken as dollars.
+        (json!({"cost":{"amount":0.25,"currency":"EUR"}}), None),
+        (json!({"cost":{"amount":0.25,"currency":"EUR"},"costUsd":0.05}), Some(0.05)),
+        (json!({"cost":{"amount":0.25}}), None),
+        (json!({"cost":{"amount":0.25,"currency":840}}), None),
+        // Negative and wrong values are no reported cost.
+        (json!({"cost":{"amount":-0.25,"currency":"USD"}}), None),
+        (json!({"cost":{"amount":"0.25","currency":"USD"}}), None),
+        (json!({"cost":{"currency":"USD"}}), None),
+        (json!({"cost":0.25}), None),
+        (json!({"costUsd":-0.05}), None),
+        (json!({}), None),
+    ];
+    let payloads: Vec<_> = cases.iter().map(|(payload, _)| payload.clone()).collect();
+    let wrong: Vec<_> = recorded_usage(&payloads)
+        .await?
+        .iter()
+        .map(|row| row.cost_usd)
+        .zip(&cases)
+        .filter(|(cost, (_, expected))| cost != expected)
+        .map(|(cost, (payload, expected))| format!("{payload}: {cost:?}, not {expected:?}"))
+        .collect();
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn estimated_cost_of_a_cloud_turn_includes_cached_and_thought_tokens() -> Result<()> {
+    let tokens = json!({"model":"gpt-6-luna","inputTokens":193,"cachedReadTokens":23936,"outputTokens":5,"thoughtTokens":7});
+    let mut euros = tokens.clone();
+    euros["cost"] = json!({"amount":9.0,"currency":"EUR"});
+    let price = crate::usage::catalog_price("gpt-6-luna").unwrap();
+    let expected =
+        (193.0 * price.input + 23936.0 * price.cached_input + 12.0 * price.output) / 1_000_000.0;
+    for row in recorded_usage(&[tokens, euros]).await? {
+        let priced = crate::usage::price(row);
+        assert!(priced.estimated);
+        let cost = priced.cost.unwrap();
+        assert!((cost - expected).abs() < 1e-12, "{cost}, not {expected}");
+    }
+    Ok(())
+}
+
 #[tokio::test]
 async fn admission_refusals_are_definite_and_free_the_chat() -> Result<()> {
     for (status, code, text) in [
         (
             429,
             "project_budget_exhausted",
-            "Suneiro Cloud is full right now; try again later (Phantom project_budget_exhausted, HTTP 429)",
+            "Suneiro Cloud is full right now; try again later (Suneiro Cloud project_budget_exhausted, HTTP 429)",
         ),
         (
             429,
             "daily_limit",
-            "You've used all your cloud turns of the last 24 hours. Each turn comes back 24 hours after you used it. No plan has more turns (Phantom daily_limit, HTTP 429)",
+            "You've used all your cloud turns of the last 24 hours. Each turn comes back 24 hours after you used it. No plan has more turns (Suneiro Cloud daily_limit, HTTP 429)",
         ),
         (
             429,
             "concurrency_limit",
-            "You already run as many cloud tasks as you can at once. Wait for one to finish, or stop one (Phantom concurrency_limit, HTTP 429)",
+            "You already run as many cloud tasks as you can at once. Wait for one to finish, or stop one (Suneiro Cloud concurrency_limit, HTTP 429)",
         ),
         (
             429,
             "concurrency_limit",
-            "You hold the most cloud tasks you can (5), running and finished together. A finished task counts until its time is over, up to 30 minutes after you created it. Continue in one of them, or try again later (Phantom concurrency_limit, HTTP 429)",
+            "You hold the most cloud tasks you can (5), running and finished together. A finished task counts until its time is over, up to about two and a half hours after you created it. Continue in one of them, or try again later (Suneiro Cloud concurrency_limit, HTTP 429)",
         ),
         (409, "admission_paused", "paused"),
         (403, "cloud_invite_required", "not open for this account yet"),
         (
             403,
             "email_verification_required",
-            "Verify your email address (check your inbox for the Ploy link), then sign in again (Phantom email_verification_required, HTTP 403)",
+            "Verify your email address (check your inbox for the link), then sign in again (Suneiro Cloud email_verification_required, HTTP 403)",
         ),
-        (402, "plan_required", "(Phantom plan_required, HTTP 402)"),
+        (402, "plan_required", "(Suneiro Cloud plan_required, HTTP 402)"),
         (
             402,
             "plan_limit_reached",
-            "A limit of your Suneiro Cloud plan is reached (Phantom plan_limit_reached, HTTP 402)",
+            "A limit of your Suneiro Cloud plan is reached (Suneiro Cloud plan_limit_reached, HTTP 402)",
         ),
         (
             429,
@@ -3384,7 +3630,7 @@ async fn first_message_refused_by_the_repository_check_limit_leaves_the_chat_usa
     assert!(!cloud.is_running(&session.id));
     assert_eq!(
         error,
-        "Too many repository checks. Try again in a minute. (Phantom repository_refs_rate_limited, HTTP 429); the command was not accepted."
+        "Too many repository checks. Try again in a minute. (Suneiro Cloud repository_refs_rate_limited, HTTP 429); the command was not accepted."
     );
 
     cloud.prompt(&session.id, "second".into(), vec![]).await?;

@@ -1,9 +1,12 @@
+import { useLayoutEffect, useRef, useState } from "react";
 import clsx from "clsx";
-import { ArrowRight, Check, CircleAlert, CircleCheck, Loader2, MessageCircleQuestion, Network, Search, ShieldQuestion, X } from "lucide-react";
+import { ArrowRight, Check, CircleAlert, CircleCheck, Eraser, Loader2, MessageCircleQuestion, Network, Search, ShieldQuestion, X } from "lucide-react";
+import { useNarrow } from "../lib/narrow";
 import { IS_WEB } from "../lib/platform";
-import { actions, useStore, workspaceActivity, type PendingQuestion } from "../lib/store";
-import { ROOT_ID, type RootNote, type RootRequest, type RootStep } from "../lib/root";
+import { actions, rootNeedsModel, useStore, workspaceActivity, type PendingQuestion } from "../lib/store";
+import { ROOT_ID, noteWords, type RootNote, type RootNoteRow, type RootRequest, type RootStep } from "../lib/root";
 import { Chat } from "./Chat";
+import { ChatMenu } from "./DeleteChat";
 import { Markdown } from "./Markdown";
 
 export const ROOT_TAGLINE = "One chat above all your projects.";
@@ -19,10 +22,11 @@ export function RootMark({ size = 20 }: { size?: number }) {
 
 /** Pinned above the projects. */
 export function RootButton() {
-  const active = useStore((s) => s.page === "root");
+  const active = useStore((s) => s.page === "root" || s.page === "rootMemory");
   const view = useStore((s) => s.views[ROOT_ID]);
   const waiting = useStore((s) => s.workspaces.filter((w) => workspaceActivity(s, w.id) === "needs-input").length);
   const asks = view?.questions.length ?? 0;
+  const narrow = useNarrow();
   // Only where the cloud deployment has a Root.
   if (IS_WEB && !view) return null;
   const status = asks
@@ -38,15 +42,22 @@ export function RootButton() {
       onClick={() => actions.openRoot()}
       title={IS_WEB ? "Root" : "Root (⌘0)"}
       className={clsx(
-        "mb-1.5 flex w-full items-center gap-2.5 rounded-lg border px-2 py-2 text-left",
+        narrow ? "mb-1.5 flex min-h-11 w-full items-center gap-2 rounded-lg border px-2 text-left" : "mb-1.5 flex w-full items-center gap-2.5 rounded-lg border px-2 py-2 text-left",
         active ? "border-accent/50 bg-accent/15" : "border-accent/25 bg-accent/5 hover:bg-accent/10",
       )}
     >
-      <RootMark size={26} />
-      <span className="min-w-0 flex-1">
-        <span className="block font-medium text-fg">Root</span>
-        <span className={clsx("block truncate text-[11px]", asks || waiting ? "text-warn" : "text-muted")}>{status}</span>
-      </span>
+      <RootMark size={narrow ? 24 : 26} />
+      {narrow ? (
+        <>
+          <span className="shrink-0 text-sm font-medium text-fg">Root</span>
+          <span className={clsx("min-w-0 flex-1 truncate text-xs", asks || waiting ? "text-warn" : "text-muted")}>{status}</span>
+        </>
+      ) : (
+        <span className="min-w-0 flex-1">
+          <span className="block font-medium text-fg">Root</span>
+          <span className={clsx("block truncate text-[11px]", asks || waiting ? "text-warn" : "text-muted")}>{status}</span>
+        </span>
+      )}
       {view?.state === "running" ? (
         <span className="pulse size-2 shrink-0 rounded-full bg-accent" />
       ) : view?.unread ? (
@@ -79,6 +90,7 @@ export function RootView() {
         <span className="truncate text-xs text-muted" data-tauri-drag-region>
           {IS_WEB ? "Sees all your Cloud tasks." : "Sees all your chats, on this Mac and in Suneiro Cloud."}
         </span>
+        {IS_WEB && session && <div className="ml-auto"><ChatMenu workspaceId={ROOT_ID} title="Root" onMemory={actions.openRootMemory} /></div>}
       </header>
       {blocked && (
         <div className="flex flex-wrap items-center gap-3 border-b border-border bg-warn/10 px-4 py-2.5 text-xs">
@@ -99,13 +111,15 @@ export function RootView() {
 /** What Root is for, with prompts that work right away. */
 export function RootEmpty() {
   const project = useStore((s) => s.repos.find((r) => !r.unavailable)?.name);
+  // Without a model an idea waits in the text box, like anything else the user writes.
+  const ask = (text: string) => (rootNeedsModel(useStore.getState()) ? fill(text) : void actions.send(ROOT_ID, text));
   const fill = (text: string) => {
     actions.setDraft(ROOT_ID, text);
     document.querySelector<HTMLTextAreaElement>("textarea[data-composer]")?.focus();
   };
   const ideas: [string, () => void][] = [
-    ["What needs me?", () => void actions.send(ROOT_ID, "What needs me?")],
-    ["Summarise today", () => void actions.send(ROOT_ID, "Summarise today")],
+    ["What needs me?", () => ask("What needs me?")],
+    ["Summarise today", () => ask("Summarise today")],
     [`Start a task in ${project ?? "a project"}…`, () => fill(`Start a task in ${project ?? ""} to `)],
     ["Which chat changed…", () => fill("Which chat changed ")],
   ];
@@ -178,6 +192,58 @@ export function NoteCards({ notes }: { notes: RootNote[] }) {
   );
 }
 
+/** Web: what one task told Root. All of it comes from the task, so it is shown as text and never formatted. */
+export function NoteRow({ note }: { note: RootNoteRow }) {
+  const { chat, says, text } = noteWords(note);
+  const kind = KIND[note.kind];
+  return (
+    <div data-root-note={note.kind} className="my-1.5 rounded-lg border border-border bg-panel px-3 py-2">
+      <div className="flex items-start gap-1.5 text-xs leading-5">
+        <kind.icon size={13} aria-hidden className={clsx("mt-[3.5px] shrink-0", note.deleted ? "text-faint" : kind.tone)} />
+        <p className="min-w-0 wrap-anywhere text-muted">
+          {note.deleted ? (
+            chat
+          ) : (
+            <>
+              <button onClick={() => actions.openChat(note.chatId, note.chatId)} title={`Open this chat in ${note.project}`} className="text-left font-medium text-accent underline-offset-2 hover:underline">
+                {chat}
+              </button>{" "}
+              {says}
+            </>
+          )}
+        </p>
+      </div>
+      {text && <NoteText text={text} />}
+    </div>
+  );
+}
+
+/** The first three lines, as they are drawn, until the user asks for the rest. */
+function NoteText({ text }: { text: string }) {
+  const [open, setOpen] = useState(false);
+  const [cut, setCut] = useState(false);
+  const body = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const el = body.current!;
+    if (open) return;
+    const measure = () => setCut(el.scrollHeight > el.clientHeight + 1);
+    measure();
+    const sizes = new ResizeObserver(measure);
+    sizes.observe(el);
+    return () => sizes.disconnect();
+  }, [open, text]);
+  return (
+    <>
+      <div ref={body} data-note-text className={clsx("selectable mt-1 pl-5 text-[12.5px] leading-relaxed whitespace-pre-wrap wrap-anywhere text-fg/85", !open && "line-clamp-3")}>{text}</div>
+      {(cut || open) && (
+        <button aria-expanded={open} onClick={() => setOpen(!open)} className="mt-0.5 ml-5 py-1 text-xs text-muted hover:text-fg hover:underline">
+          {open ? "Show less" : "Show more"}
+        </button>
+      )}
+    </>
+  );
+}
+
 /** A message in an ordinary chat that Root sent, not the user. */
 export function FromRootMessage({ text }: { text: string }) {
   return (
@@ -194,12 +260,12 @@ export function FromRootMessage({ text }: { text: string }) {
 
 /** One thing Root looked at or did. */
 export function RootStepRow({ step, running }: { step: RootStep; running: boolean }) {
-  const Icon = running ? Loader2 : step.tone === "read" ? Search : step.tone === "ask" ? ShieldQuestion : step.tone === "failed" ? X : Check;
+  const Icon = running ? Loader2 : step.tone === "read" ? Search : step.tone === "ask" ? ShieldQuestion : step.tone === "failed" ? X : step.tone === "removed" ? Eraser : Check;
   return (
-    <div className={clsx("rounded-md px-2.5 py-1.5 text-[12.5px]", step.tone === "read" ? "text-muted" : "border border-border bg-elevated/60")}>
+    <div className={clsx("rounded-md px-2.5 py-1.5 text-[12.5px]", step.tone === "read" || step.tone === "removed" ? "text-muted" : "border border-border bg-elevated/60")}>
       <div className="flex min-w-0 items-center gap-2">
         <Icon size={13} className={clsx("shrink-0", running && "animate-spin", step.tone === "done" && "text-add-fg", step.tone === "failed" && "text-del-fg", step.tone === "ask" && "text-warn")} />
-        <span className="shrink-0">{step.label}</span>
+        <span className={step.tone === "removed" ? "min-w-0" : "shrink-0"}>{step.label}</span>
         {step.chat && <OpenChat {...step.chat} />}
       </div>
       {step.detail && <div className="selectable mt-1 line-clamp-6 pl-5 whitespace-pre-wrap text-muted">{step.detail}</div>}
@@ -209,6 +275,9 @@ export function RootStepRow({ step, running }: { step: RootStep; running: boolea
 
 /** Root asks before doing something the user didn't clearly ask for. */
 export function RootRequestCard({ question, request }: { question: PendingQuestion; request: RootRequest }) {
+  // By the name that the picker has for it.
+  const model = useStore((s) => s.rootModels?.models.find((m) => m.id === request.model)?.name) ?? request.model;
+  const about = ([["Model", model], ["Branch", request.branch], ["Commit", request.revision?.slice(0, 7)]] as const).filter(([, value]) => !!value);
   const decide = (decision: "allow" | "deny") => void actions.answerQuestion(ROOT_ID, question.requestId, { action: "accept", content: { decision } });
   return (
     <div role="group" aria-label="Root needs your OK" className="mb-2 rounded-xl border border-warn/50 bg-elevated p-3.5 shadow-sm">
@@ -218,6 +287,16 @@ export function RootRequestCard({ question, request }: { question: PendingQuesti
         {request.chatId && request.workspaceId && <OpenChat workspaceId={request.workspaceId} sessionId={request.chatId} title={request.chat || "chat"} project="" />}
       </div>
       <p className="mt-1 text-xs text-muted">{request.reason}</p>
+      {about.length > 0 && (
+        <dl className="selectable mt-2 flex flex-wrap gap-x-4 gap-y-1 text-xs">
+          {about.map(([label, value]) => (
+            <div key={label} className="flex min-w-0 gap-1.5">
+              <dt className="shrink-0 text-muted">{label}</dt>
+              <dd className={clsx("min-w-0 break-all", label !== "Model" && "font-mono")}>{value}</dd>
+            </div>
+          ))}
+        </dl>
+      )}
       {request.question && (
         <div className="selectable mt-2 max-h-40 overflow-y-auto text-[12.5px] whitespace-pre-wrap">
           <span className="text-muted">The chat asks: </span>{request.question}

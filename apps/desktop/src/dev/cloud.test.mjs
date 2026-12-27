@@ -47,6 +47,13 @@ test("cloud models only come from server-enabled agents with verified allowlists
   assert.deepEqual(cloudCatalogs(null), {});
   assert.deepEqual(cloudCatalogs({ agents: "invalid" }), {});
 });
+test("a cloud model has the server's name; what may be chosen is only what `models` lists", () => {
+  const models = (more) => cloudCatalogs({ agents: [{ family: "codex", available: true, models: ["gpt-a", "gpt-b", "gpt-a"], ...more }] }).codex.models;
+  const ids = [{ value: "gpt-a", name: "gpt-a" }, { value: "gpt-b", name: "gpt-b" }];
+  assert.deepEqual(models({}), ids);
+  assert.deepEqual(models({ modelDetails: [{ id: "gpt-c", name: "C" }, { id: "gpt-b", name: " GPT B ", priceClass: "low" }] }), [ids[0], { value: "gpt-b", name: "GPT B" }]);
+  for (const modelDetails of [null, "gpt-a", 7, {}, [null, 1, "gpt-a", []], [{ id: "gpt-a" }, { id: "gpt-a", name: "" }, { id: "gpt-b", name: 5 }, { name: "A" }]]) assert.deepEqual(models({ modelDetails }), ids, JSON.stringify(modelDetails));
+});
 test("live cloud chunks after an older history snapshot are never overwritten", () => {
   const history = [chunk(1, "old ")];
   const live = [chunk(2, "live")];

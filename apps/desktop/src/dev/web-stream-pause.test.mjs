@@ -7,6 +7,7 @@ import { FAKE_KEY, FAKE_REPO, REVISION, fakePhantom, fakeResolver } from "./fake
 // Web: how often an open chat's event stream is asked for again, on a fake clock.
 
 mock.timers.enable({ apis: ["setTimeout"] });
+globalThis.window ??= new EventTarget();
 let jitter = 0;
 mock.method(Math, "random", () => jitter);
 
@@ -209,5 +210,41 @@ test("other failures of the stream keep their own pauses, up to 30 seconds", asy
   await b.pass(120_000);
   assert.deepEqual(b.gaps(), [2100, 4100, 8100, 16_100, 30_100, 30_100]);
   assert.equal(b.renewals.length, 0);
+  b.t.close();
+});
+
+test("back online, a waiting stream asks at once, once per pause; without an answer its pauses start over", async () => {
+  const b = await browser();
+  const down = () => Response.json({ error: { code: "busy", message: "Not now" } }, { status: 503 });
+  b.stream = down;
+  await b.open();
+  // Three failures: the next try would come 8 seconds after the last one.
+  await b.pass(6500);
+  assert.deepEqual(b.gaps(), [2100, 4100]);
+  const connected = () => b.seen.findLast((e) => e.type === "cloudConnection").connected;
+  assert.equal(connected(), false);
+  window.dispatchEvent(new Event("online"));
+  await b.pass(200);
+  assert.deepEqual([b.streams.length, b.streams.at(-1).at], [4, 6600]);
+  window.dispatchEvent(new Event("online"));
+  b.stream = () => undefined;
+  await b.pass(200);
+  assert.equal(connected(), true);
+  b.t.close();
+  const before = b.asked();
+  window.dispatchEvent(new Event("online"));
+  await b.pass(1000);
+  assert.equal(b.asked(), before, "closed, it asks no more");
+});
+
+test("back online, a refused stream keeps its pause: that is the cloud's word, not the network's", async () => {
+  const b = await browser();
+  await b.open();
+  b.stream = b.read = () => refused();
+  await b.pass(5000);
+  const before = b.asked();
+  window.dispatchEvent(new Event("online"));
+  await b.pass(100);
+  assert.equal(b.asked(), before);
   b.t.close();
 });

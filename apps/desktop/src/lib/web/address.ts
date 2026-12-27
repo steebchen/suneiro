@@ -183,6 +183,7 @@ function follow() {
     else if (page === "account") actions.openAccount();
     else if (page === "insights") actions.openInsights();
     else if (page === "root" && s.sessions.root) actions.openRoot();
+    else if (page === "rootMemory" && s.sessions.root) actions.openRootMemory();
     // The empty page, from before there was a task.
     else if (page === "workspace" || !open.selectedWorkspace) useStore.setState({ page: "workspace", selectedWorkspace: null });
     else actions.selectWorkspace(open.selectedWorkspace);

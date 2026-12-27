@@ -65,15 +65,39 @@ pub enum Event {
         session_id: String,
         stop_reason: String,
         ts: i64,
+        /// Local chats: the app stopped the turn for a message that goes out in its place. The user pressed no Stop.
+        #[serde(skip_serializing_if = "std::ops::Not::not")]
+        for_message: bool,
     },
     SessionState {
         session_id: String,
         state: String,
         error: Option<String>,
+        /// Cloud tasks only: what the cloud says about the start and the turn.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        phase: Option<crate::cloud::Phase>,
+    },
+    /// Cloud tasks only: what is known about a message that got no clear answer, by its key.
+    /// `seen`: the last event in the chat that can't be this message.
+    MessageLookup {
+        session_id: String,
+        operation: String,
+        seen: u64,
+        #[serde(flatten)]
+        lookup: crate::cloud::Lookup,
     },
     SessionConfig {
         session_id: String,
         config_options: Value,
+    },
+    /// Cloud tasks only: what the task says of its pull request, and until when its machine is there at the latest (ms).
+    CloudTask {
+        session_id: String,
+        task_id: String,
+        repository_id: String,
+        publish: Option<Value>,
+        execution_expires_at: Option<i64>,
+        ended: bool,
     },
     SessionCapabilities {
         session_id: String,

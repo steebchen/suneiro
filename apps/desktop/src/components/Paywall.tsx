@@ -11,6 +11,7 @@ import {
   PLANS_ON_SALE,
   type PlanLoad,
   type PlanId,
+  planFeatures,
   planLimitReason,
   planName,
   safePlansUrl,
@@ -53,6 +54,7 @@ export function Paywall({
   limitReason?: string;
   currentPlanId?: string | null;
 }) {
+  const current = usePlanStore((s) => s.current);
   const offered = limitReason ? upgrades(limitReason, currentPlanId) : onSale;
   return (
     <div
@@ -85,7 +87,7 @@ export function Paywall({
             </div>
             {!compact && <p className="mt-1 text-muted">{plan.description}</p>}
             <ul className="mt-2 flex-1 space-y-1">
-              {plan.features.map((feature) => (
+              {planFeatures(plan, current).map((feature) => (
                 <li key={feature} className="flex items-start gap-1.5 text-muted">
                   <Check size={12} className="mt-0.5 shrink-0 text-accent" />
                   {feature}

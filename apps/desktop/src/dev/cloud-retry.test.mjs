@@ -12,7 +12,7 @@ let jitter = 0;
 mock.method(Math, "random", () => jitter);
 
 const UNREACHABLE = "Cloud request failed; reconnect to retry reading server state";
-const REFUSED = "Phantom unauthorized (HTTP 401); command was not retried";
+const REFUSED = "Suneiro Cloud refused this (unauthorized, HTTP 401); it was not retried.";
 const account = { configured: true, connected: true, endpoint: "https://cloud.test", subject: "dev@example.com", error: null, notice: null };
 const signedOut = { ...account, connected: false, subject: null };
 let now = 0, reads = [], answer = null, current = signedOut, deliver;

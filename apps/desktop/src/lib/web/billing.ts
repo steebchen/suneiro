@@ -1,11 +1,13 @@
 import { create } from "zustand";
 import { api } from "../api";
-import { onForgetChat, onMoved, onSent } from "../forgetChat";
+import { onAdded, onForgetChat, onMoved, onSent } from "../forgetChat";
 import { type CurrentPlan, type PlanId, planKnown, usePlanStore } from "../plans";
 import { type Retention, withChatsKept } from "../retention";
 import { ROOT_ID } from "../root";
-import { afterConfirmed, NEW_TASK, storable, type StoredSentDraft, withQueued } from "../sentDraft";
-import { actions, idAfterReload, type SessionView, useStore } from "../store";
+import { afterConfirmed, NEW_TASK, openUntil, storable, type StoredSentDraft, withQueued } from "../sentDraft";
+import { actions, idAfterReload, type SessionView, useStore, joined } from "../store";
+import { type StoredAdding, unsavedEdit } from "./messageQueue";
+import { addingToStore, bringBack } from "./queueActions";
 import { goBackTo } from "./address";
 import { consentPending } from "./consentReturn";
 import { LEAVE_KEY, RESULT_KEY } from "./keys";
@@ -33,6 +35,8 @@ type Leave = {
   /** The user's own words only. Of a message sent before, `sent` has the place it is read from again (also `NEW_TASK`), and of one sent without a clear answer its key. */
   drafts: Record<string, string>;
   sent?: Record<string, StoredSentDraft>;
+  /** New messages for the cloud's list that it isn't known to have, with their keys. */
+  queue?: Record<string, StoredAdding[]>;
   newTaskRepo: string | null;
 };
 
@@ -134,9 +138,14 @@ function snapshot(page: HostedPage | null, before: string): Leave {
   const s = useStore.getState();
   const each = <T,>(of: (view: SessionView) => T) => Object.fromEntries(Object.entries(s.views).map(([id, view]) => [id, of(view)]));
   // One that came from a sent message is stored as a queued one is: only the place of what it came from.
-  const queued = each(({ queued, outgoing }) => (outgoing?.sent && outgoing.state !== "accepted" ? [outgoing] : queued));
+  const queued = each(({ queued, outgoing, cloudQueue }) => (outgoing?.sent && outgoing.state !== "accepted" ? [{ ...outgoing, at: openUntil(outgoing) }] : [...queued, ...(cloudQueue?.adding.filter((a) => a.sent && a.state !== "accepted") ?? [])]));
   const unsent = withQueued({ ...s.drafts, ...(s.newTaskDraft ? { [NEW_TASK]: s.newTaskDraft } : {}) }, s.sentDrafts, queued);
   const kept = storable(unsent.drafts, unsent.sent, each((view) => view.outgoing));
+  // The cloud has only the old text of a message that is being edited.
+  for (const [id, view] of Object.entries(s.views)) {
+    const edited = unsavedEdit(view.cloudQueue);
+    if (edited) kept.drafts[id] = joined(edited, kept.drafts[id]);
+  }
   const reloaded = <T>(all: Record<string, T>) => Object.fromEntries(Object.entries(all).map(([id, value]) => [idAfterReload(s, id), value]));
   const workspace = s.selectedWorkspace;
   return {
@@ -147,6 +156,7 @@ function snapshot(page: HostedPage | null, before: string): Leave {
     workspaceId: workspace && idAfterReload(s, s.selectedSession[workspace], workspace),
     drafts: reloaded(kept.drafts),
     sent: reloaded(kept.sent),
+    queue: reloaded(addingToStore(s.views)),
     newTaskRepo: s.newTaskRepo,
   };
 }
@@ -154,7 +164,7 @@ function snapshot(page: HostedPage | null, before: string): Leave {
 onForgetChat(({ workspaceId, sessionIds }) => {
   const saved = read();
   if (!saved) return;
-  sessionStorage.setItem(LEAVE_KEY, JSON.stringify({ ...without(saved, sessionIds), workspaceId: [workspaceId, ...sessionIds].includes(saved.workspaceId ?? "") ? null : saved.workspaceId }));
+  sessionStorage.setItem(LEAVE_KEY, JSON.stringify({ ...without(saved, sessionIds), queue: Object.fromEntries(Object.entries(saved.queue ?? {}).filter(([id]) => !sessionIds.includes(id))), workspaceId: [workspaceId, ...sessionIds].includes(saved.workspaceId ?? "") ? null : saved.workspaceId }));
 });
 
 // A draft kept until the plan is there was sent before that.
@@ -164,7 +174,7 @@ onSent((sessionId, confirmed) => {
   // A chat started in this tab is stored under its task's ID.
   const ids = [sessionId, confirmed?.taskId ?? sessionId];
   const next = without(saved, ids);
-  const key = confirmed && ids.find((id) => [saved.sent?.[id]?.pending?.operation, saved.sent?.[id]?.message?.operation].includes(confirmed.operation));
+  const key = confirmed && ids.find((id) => [saved.sent?.[id]?.pending, saved.sent?.[id]?.message, saved.sent?.[id]?.message?.edits].map((one) => one?.operation).includes(confirmed.operation));
   if (key) {
     const { text, sent } = afterConfirmed(saved.drafts[key], saved.sent![key], confirmed);
     const id = idAfterReload(useStore.getState(), sessionId);
@@ -174,17 +184,26 @@ onSent((sessionId, confirmed) => {
   sessionStorage.setItem(LEAVE_KEY, JSON.stringify(next));
 });
 
+onAdded((operation) => {
+  const saved = read();
+  if (!saved?.queue) return;
+  const queue = Object.fromEntries(Object.entries(saved.queue).map(([id, all]) => [id, all.filter((a) => a.operation !== operation)]));
+  sessionStorage.setItem(LEAVE_KEY, JSON.stringify({ ...saved, queue }));
+});
+
 onMoved(({ workspaceId, sessionId }, taskId) => {
   const saved = read();
   if (!saved) return;
   const move = <T,>(kept: Record<string, T> = {}) => Object.fromEntries(Object.entries(kept).map(([id, value]) => [id === sessionId ? taskId : id, value]));
-  sessionStorage.setItem(LEAVE_KEY, JSON.stringify({ ...saved, workspaceId: saved.workspaceId === workspaceId ? taskId : saved.workspaceId, drafts: move(saved.drafts), sent: move(saved.sent) }));
+  sessionStorage.setItem(LEAVE_KEY, JSON.stringify({ ...saved, workspaceId: saved.workspaceId === workspaceId ? taskId : saved.workspaceId, drafts: move(saved.drafts), sent: move(saved.sent), queue: move(saved.queue) }));
 });
 
 function without(saved: Leave, sessionIds: string[]): Leave {
   const rest = <T,>(kept: Record<string, T>) => Object.fromEntries(Object.entries(kept).filter(([id]) => !sessionIds.includes(id)));
   return { ...saved, drafts: rest(saved.drafts), sent: rest(saved.sent ?? {}) };
 }
+
+const keepsText = ({ drafts, sent, queue }: Leave) => Object.keys({ ...drafts, ...sent, ...queue }).length > 0;
 
 async function keep(next: Leave) {
   await api.cloudKeepDrafts(true);
@@ -207,7 +226,7 @@ async function leave(page: HostedPage, target: () => Promise<string>) {
     const url = await target();
     const next = snapshot(page, planKey());
     await keep(next).catch(() => {
-      if (Object.keys({ ...next.drafts, ...next.sent }).length) throw { code: "draft_not_kept" };
+      if (keepsText(next)) throw { code: "draft_not_kept" };
     });
     browser.assign(url);
     // Normally this page is gone by then.
@@ -247,6 +266,7 @@ function restore(saved: Leave, archived: Set<string>) {
   // One that may have been sent is not an unsent draft until the cloud was asked.
   for (const [sessionId, text] of Object.entries(drafts)) if (open(sessionId) && !sent[sessionId]?.pending) actions.setDraft(sessionId, text);
   for (const [sessionId, one] of Object.entries(sent)) if (open(sessionId)) void actions.bringBackSent(sessionId, one, drafts[sessionId]);
+  for (const [sessionId, all] of Object.entries(saved.queue ?? {})) if (all.length && (s.views[sessionId] || archived.has(sessionId))) bringBack(sessionId, all);
   if (saved.workspaceId && s.workspaces.some((w) => w.id === saved.workspaceId)) goBackTo(() => actions.selectWorkspace(saved.workspaceId!));
   if (saved.newTaskRepo && s.repos.some((r) => r.id === saved.newTaskRepo)) {
     useStore.setState({ newTaskRepo: saved.newTaskRepo });
@@ -318,7 +338,7 @@ function watch() {
     if (!s.cloudAccount?.connected) return;
     const saved = read();
     const next = snapshot(saved?.page ?? null, saved?.before ?? planKey());
-    if (!saved && !Object.keys({ ...next.drafts, ...next.sent }).length) return;
+    if (!saved && !keepsText(next)) return;
     // The next page opens a chat only for a user who was in one, or on the way back to it.
     const inChat = s.page === "workspace" || (!!saved && (s.page === "billing" || s.page === "account"));
     void keep(inChat ? next : { ...next, workspaceId: null }).catch(() => {});

@@ -6,10 +6,13 @@ import { createServer } from "vite";
 /**
  * The whole web app in a real DOM, for tests: one browser with its own storage, store and module
  * graph. It takes over the globals of its process, so a second browser needs a process (webAppProcess.mjs).
+ * `mac`: the Mac app's build instead, with the web's connection to the cloud in place of the core (whose own tests are in Rust).
+ * `core`: and it says no more than the core does: an error is plain text, with a code only from the core's list, and no state tells
+ * that the task has ended.
  */
-export async function webApp({ width = 1280, height = 800 } = {}) {
+export async function webApp({ width = 1280, height = 800, mac = false, core = false } = {}) {
   const root = fileURLToPath(new URL("../..", import.meta.url));
-  const server = await createServer({ root, mode: "web", logLevel: "silent", appType: "custom", server: { middlewareMode: true, hmr: false, watch: null } });
+  const server = await createServer({ root, mode: mac ? "test" : "web", logLevel: "silent", appType: "custom", server: { middlewareMode: true, hmr: false, watch: null } });
   const win = new Window({ url: "https://app.test/", width, height });
   for (const name of ["document", "localStorage", "sessionStorage", "HTMLElement", "Element", "Node", "Event", "KeyboardEvent", "MouseEvent", "MutationObserver", "ResizeObserver", "getComputedStyle", "requestAnimationFrame", "cancelAnimationFrame", "innerWidth", "innerHeight"])
     Object.defineProperty(globalThis, name, { value: typeof win[name] === "function" && /^[a-z]/.test(name) ? win[name].bind(win) : win[name], configurable: true, writable: true });
@@ -24,10 +27,11 @@ export async function webApp({ width = 1280, height = 800 } = {}) {
   const { act, createElement } = await import("react");
   const { createRoot } = await import("react-dom/client");
   const load = (path) => server.ssrLoadModule(path);
-  const [{ setTransport }, { api }, { PhantomWebTransport }, { WebAuth }, store, { chatSync }, { App }, { setPlatform }, { webPlatform }, fake] = await Promise.all(
+  const [{ setTransport, UnsupportedCommand }, { api }, { PhantomWebTransport }, { WebAuth }, store, { chatSync }, { App }, { setPlatform }, { webPlatform }, fake] = await Promise.all(
     ["/src/lib/transport.ts", "/src/lib/api.ts", "/src/lib/web/phantomTransport.ts", "/src/lib/web/webAuth.ts", "/src/lib/store.ts", "/src/lib/web/chatSync.ts", "/src/App.tsx", "/src/lib/platform.ts", "/src/lib/web/platformWeb.ts", "/src/dev/fakePhantom.ts"].map(load),
   );
-  setPlatform(webPlatform);
+  const opened = [];
+  setPlatform(mac ? { ...webPlatform, kind: "desktop", openUrl: async (url) => void opened.push(url), notify: async () => {}, hasBadge: () => false, setBadgeCount: async () => {}, onMenu: () => () => {}, onUpdate: () => () => {}, onFileDrop: () => () => {} } : { ...webPlatform, openUrl: async (url) => (opened.push(url), webPlatform.openUrl(url)) });
   chatSync.atMostEveryMs = 0;
   const { actions, useStore, historyRetryMs } = store;
   historyRetryMs.splice(0, Infinity, 20);
@@ -42,22 +46,58 @@ export async function webApp({ width = 1280, height = 800 } = {}) {
     }
     assert.fail(`timed out: ${what}`);
   };
+  // A minute passes when a test says so (`minute`).
+  const clock = { passed: 0, waits: new Map(), now: Date.now, set: setTimeout, clear: clearTimeout };
+  Date.now = () => clock.now() + clock.passed;
+  globalThis.setTimeout = (go, ms, ...args) => {
+    if (!(ms > 30_000 && ms <= 60_000)) return clock.set.call(globalThis, go, ms, ...args);
+    const id = clock.set.call(globalThis, () => {}, 0);
+    clock.waits.set(id, go);
+    return id;
+  };
+  globalThis.clearTimeout = (id) => (clock.waits.delete(id), clock.clear.call(globalThis, id));
   let close = async () => {};
   let transport;
   const text = (el) => el?.textContent.replace(/\s+/g, " ").trim() ?? null;
 
+  /** What only the Mac's core answers. */
+  const MAC = { get_settings: () => ({ theme: "system", loadout: [], enabledAgents: ["claude"], opencodeModels: [] }), chrome_info: () => ({ available: false, extensionUrl: null, status: null }), session_accounts: () => ({}) };
+  const CODES = ["not_found", "workspace_busy", "workspace_unavailable", "resume_unavailable", "execution_allocation_expired", "execution_allocation_ending", "internal_error", "artifact_expired"];
+  const plain = (e) => (core ? (typeof e?.status === "number" ? `Suneiro Cloud refused this (${CODES.includes(e.code) ? e.code : "http_error"}, HTTP ${e.status}); it was not retried.` : String(e?.message ?? e)) : e);
+  const lessKnown = (e) => {
+    if (!core || !e) return e;
+    if (e.type === "cloudEvent") return { ...e, event: lessKnown(e.event) };
+    const { ended: _ended, failure: _failure, ...rest } = e;
+    return e.type === "sessionState" ? rest : e;
+  };
   const app = {
+    /** Every address that was opened outside the app. */
+    opened,
     win, doc, s, act, api, actions, fake, load, settle, until, text, useStore,
     $: (selector) => doc.querySelector(selector),
     button: (name, within = doc) => [...within.querySelectorAll("button")].find((b) => text(b) === name || b.getAttribute("aria-label") === name),
     click: (el) => act(async () => el.click()),
+    /** What talks to the cloud, with everything it keeps. */
+    transport: () => transport,
     /** Loads the page, signed in through the session cookie. The same storage again is a reload. `shown`: when it is there, if not signed in. */
     async open(endpoint, fetch = globalThis.fetch, shown = () => s().ready && s().cloudAccount?.connected && Object.keys(s().cloudFeatures).length > 0) {
       await close();
       useStore.setState(initial, true);
       const auth = new WebAuth({ endpoint, redirectUri: "https://app.test/", fetch, storage: sessionStorage, linkStorage: localStorage });
       const t = new PhantomWebTransport({ endpoint, auth, fetch: (...args) => fetch(...args), resolveRevision: fake.fakeResolver, reconnectMs: 5, storage: localStorage, draftStorage: sessionStorage });
-      setTransport(t);
+      setTransport(!mac ? t : {
+        kind: "tauri",
+        subscribe: (listener) => t.subscribe((events) => listener(events.map(lessKnown))),
+        stream: async () => {},
+        invoke: async (command, args) => {
+          if (MAC[command]) return MAC[command](args);
+          const answer = await t.invoke(command, args).catch((e) => {
+            if (!(e instanceof UnsupportedCommand)) throw plain(e);
+            return command.startsWith("list_") ? [] : null;
+          });
+          return command === "session_events" ? answer.map(lessKnown) : answer;
+        },
+      });
       transport = t;
       // As in boot.ts: no answer is the app's to say.
       await auth.resume().catch(() => {});
@@ -69,6 +109,8 @@ export async function webApp({ width = 1280, height = 800 } = {}) {
         close = async () => {};
         await act(async () => ui.unmount());
         container.remove();
+        // The store's module stays, where a real reload starts it anew: it must not remember which events it had, or the next page's replay is dropped.
+        t.emit(...Object.values(s().sessions).flat().map(({ id, workspaceId }) => ({ type: "sessionRemoved", sessionId: id, workspaceId })));
         t.close();
       };
       await until("the page", shown);
@@ -83,9 +125,24 @@ export async function webApp({ width = 1280, height = 800 } = {}) {
       });
       await settle(20);
     },
+    /** A minute later: what the app does up to a minute from now has come. */
+    minute: () =>
+      act(async () => {
+        clock.passed += 61_000;
+        const due = [...clock.waits.values()];
+        clock.waits.clear();
+        for (const go of due) go();
+      }),
+    /** The same, `ms` later, and the page is looked at again: a clock that slept catches up. */
+    pass: async (ms) => {
+      clock.passed += ms - 61_000;
+      await app.minute();
+      await act(async () => win.dispatchEvent(new win.Event("focus")));
+      await settle(10);
+    },
     sessionOf: (workspaceId) => s().selectedSession[workspaceId],
     async newChat(message) {
-      await act(() => actions.createWorkspace(s().repos.find((r) => !r.unavailable).id));
+      await act(() => actions.createWorkspace(s().repos.find((r) => !r.unavailable).id, "cloud"));
       const workspaceId = s().selectedWorkspace;
       if (message) await app.send(message);
       return workspaceId;

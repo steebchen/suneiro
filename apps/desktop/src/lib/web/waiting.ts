@@ -1,7 +1,7 @@
 import { create } from "zustand";
 import { ROOT_ID } from "../root";
 import { actions, readOnlyReason, useStore } from "../store";
-import { tellOf } from "./notifications";
+import { closeAll, tellOf } from "./notifications";
 import { useSignOut } from "./signOut";
 
 /**
@@ -28,7 +28,7 @@ function waitingQuestions(s: State): Waiting[] {
   return chats
     .flatMap((chat) => {
       const view = s.views[chat.sessionId];
-      if (!view || view.ended) return [];
+      if (!view) return [];
       return [...view.permissions.filter((p) => !p.answer), ...view.questions].map(({ requestId, askedAt = 0 }) => ({ requestId, ...chat, askedAt }));
     })
     .sort((a, b) => a.askedAt - b.askedAt);
@@ -75,12 +75,14 @@ export function startWaiting(): () => void {
   window.addEventListener("focus", tell);
   window.addEventListener("blur", tell);
   document.addEventListener("visibilitychange", tell);
+  window.addEventListener("pagehide", closeAll);
   show(waitingQuestions(useStore.getState()));
   return () => {
     for (const stop of stops) stop();
     window.removeEventListener("focus", tell);
     window.removeEventListener("blur", tell);
     document.removeEventListener("visibilitychange", tell);
+    window.removeEventListener("pagehide", closeAll);
     show([]);
   };
 }

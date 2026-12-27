@@ -313,6 +313,7 @@ impl Store {
                 session_id,
                 state,
                 error: Some(error),
+                ..
             } if state == "error" => Some((
                 session_id,
                 self.request_inbox_id("failure", session_id, "")?,

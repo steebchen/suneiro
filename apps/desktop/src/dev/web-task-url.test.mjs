@@ -806,6 +806,26 @@ browserTest("8. A signs out: the address is `/`, and no task is remembered", asy
   await again.at(`/tasks/${two}`);
 });
 
+browserTest("8. A signs out in another tab: this one names no task either, unless the cloud didn't confirm it", async (b) => {
+  b.session = "user_a";
+  const one = await make(b, "First thing");
+  const t = await signedIn(b, b.tab(), `/tasks/${one}`);
+  await t.shows("First thing");
+  b.answer = Object.assign((path) => (path === "/v1/web-auth/signout" ? refusal(500, "internal") : github(path)), { held: true });
+  await b.signsOutBeside();
+  await settled();
+  assert.equal(t.path(), `/tasks/${one}`, "the session goes on");
+  await t.shows("First thing");
+  b.answer = github;
+  await b.signsOutBeside();
+  await signInPage(t.p);
+  await t.at("/");
+  await settled();
+  assert.ok(!t.p.text().includes(TO_OPEN));
+  assert.deepEqual(t.h.paths(), ["/"]);
+  assert.ok(!kept(b, t.tab).includes(one));
+});
+
 // ---- 9 ----
 
 for (const elsewhere of [false, true])

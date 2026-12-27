@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { createElement } from "react";
+import React, { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import {
   checkoutUrl,
@@ -15,15 +15,20 @@ import {
   usageLabel,
   usePlanStore,
 } from "../lib/plans.ts";
+import * as plans from "../lib/plans.ts";
 import { Paywall, PlanLimitNotice, PlanRequiredHint, PlanStatus } from "../components/Paywall.tsx";
+
+// The stores as they are now, not as they started.
+const useSyncExternalStore = React.useSyncExternalStore;
+React.useSyncExternalStore = (subscribe, getSnapshot) => useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
 
 // Exactly what crates/core/src/cloud/http.rs reports for Phantom's 402.
 const PLAN_ERROR =
-  "Suneiro Cloud needs an active plan; choose one to run cloud tasks (Phantom plan_required, HTTP 402); the command was not accepted.";
+  "Suneiro Cloud needs an active plan; choose one to run cloud tasks (Suneiro Cloud plan_required, HTTP 402); the command was not accepted.";
 
 // Exactly what crates/core/src/cloud/http.rs reports for Phantom's 402 plan_limit_reached.
 const LIMIT_ERROR =
-  "You've used all 50 cloud turns of the last 24 hours. Each turn comes back 24 hours after you used it. No plan has more turns (Phantom plan_limit_reached, HTTP 402); the command was not accepted.";
+  "You've used all 50 cloud turns of the last 24 hours. Each turn comes back 24 hours after you used it. No plan has more turns (Suneiro Cloud plan_limit_reached, HTTP 402); the command was not accepted.";
 
 test("catalog has no free plan and only placeholder prices", () => {
   assert.deepEqual(PLANS.map((p) => p.id), ["cloud-starter", "cloud-pro", "cloud-team"]);
@@ -36,8 +41,8 @@ test("catalog has no free plan and only placeholder prices", () => {
 });
 
 // What Phantom's production gives every account today, whatever its plan (`scripts/provision-production.ts`).
-// Change it only together with steebchen/phantom#39 and steebchen/suneiro-waitlist#6.
-const PRODUCTION = { maxConcurrentTasks: 2, dailyTurns: 50, maxTurnSeconds: 600, maxModelRequests: 20 };
+// Change it only together with steebchen/phantom#92 and steebchen/suneiro-waitlist#10.
+const PRODUCTION = { maxConcurrentTasks: 2, dailyTurns: 50, maxTurnSeconds: 9000, maxModelRequests: 100 };
 
 test("catalog mirrors production's limits", () => {
   assert.deepEqual(Object.fromEntries(PLANS.map((p) => [p.id, p.entitlements])), {
@@ -79,6 +84,36 @@ test("every plan's text names its limits as upper limits, and only what Cloud ha
     );
 });
 
+const PER_TASK = "Up to 150 minutes per task, or 100 model requests if sooner";
+
+test("the time per task and its model requests are one sentence, the same on every plan", () => {
+  for (const { id, features } of PLANS) assert.equal(features[2], PER_TASK, id);
+});
+
+test("without a plan the card says the server's minutes, and only then", () => {
+  const caps = (status, maxExecutionSeconds) => ({
+    plan: { planId: status === "none" ? null : "cloud-starter", status, currentPeriodEnd: null, entitled: status === "active", plansUrl: PLANS_URL },
+    ...(maxExecutionSeconds === undefined ? {} : { limits: { maxExecutionSeconds } }),
+  });
+  for (const [what, capabilities, expected] of [
+    ["the same as the copy", caps("none", 9000), PER_TASK],
+    ["not reported", caps("none"), PER_TASK],
+    ["reported as nonsense", caps("none", -1), PER_TASK],
+    ["another number: nothing about the requests, which the server doesn't report", caps("none", 1800), "Up to 30 minutes per task"],
+    ["an ended plan", caps("canceled", 600), "Up to 10 minutes per task"],
+    ["the present plan's number is not the offered one's", caps("active", 1800), PER_TASK],
+    ["the plan can't be read", { plan: { status: "unknown" }, limits: { maxExecutionSeconds: 1800 } }, PER_TASK],
+    ["nothing read yet", null, PER_TASK],
+  ]) {
+    const store = usePlanStore.getState();
+    store.reset();
+    if (capabilities) store.setFromCapabilities(capabilities);
+    const lines = [...renderToStaticMarkup(createElement(Paywall, {})).matchAll(/<li[^>]*>.*?<\/li>/gs)].map(([li]) => li.replace(/<[^>]+>/g, ""));
+    assert.deepEqual(lines, ["Up to 2 cloud tasks at once", "Up to 50 turns per day", expected, "The model gpt-6-luna included", "Web app"], what);
+  }
+  usePlanStore.getState().reset();
+});
+
 test("recognizes plan_limit_reached and keeps only the core's explanation", () => {
   assert.equal(isPlanLimitReached(LIMIT_ERROR), true);
   assert.equal(isPlanLimitReached(new Error(LIMIT_ERROR)), true);
@@ -103,7 +138,7 @@ test("a plan limit refusal records the limit, not the no-plan paywall", () => {
 
 // Exactly what crates/core/src/cloud/http.rs reports for the limit that a larger plan raises.
 const MINUTES_ERROR =
-  "Sandbox minutes of your plan used up for this billing period (2405 of 2400 minutes); they reset at 2027-02-05 12:30 UTC (Phantom plan_limit_reached, HTTP 402); the command was not accepted.";
+  "Sandbox minutes of your plan used up for this billing period (2405 of 2400 minutes); they reset at 2027-02-05 12:30 UTC (Suneiro Cloud plan_limit_reached, HTTP 402); the command was not accepted.";
 
 test("a limit offers only the plans that raise it", () => {
   const shown = (error, currentPlanId) => renderToStaticMarkup(createElement(Paywall, { limitReason: planLimitReason(error), currentPlanId, compact: true }));
@@ -319,4 +354,67 @@ test("paywall offers only the plan on sale, with a placeholder price; the others
   }
   assert.match(html, /Price TBA/);
   assert.match(html, /needs an active plan/);
+});
+
+/** The two ways that the core and the web client have ended a refusal. Chats keep the old one for good. */
+const NAMES = ["Phantom", "Suneiro Cloud"];
+const refused = (name, words, code, status = 429) => `${words} (${name} ${code}, HTTP ${status}); the command was not accepted.`;
+
+test("a refusal means the same with the old suffix and with the new one", () => {
+  for (const [is, code] of [
+    [plans.isInviteRequired, "cloud_invite_required"],
+    [plans.isPlanRequired, "plan_required"],
+    [plans.isCloudFull, "project_budget_exhausted"],
+    [plans.isPlanLimitReached, "plan_limit_reached"],
+    [plans.isAccountLimit, "daily_limit"],
+    [plans.isAccountLimit, "concurrency_limit"],
+  ])
+    for (const name of NAMES) {
+      assert.equal(is(refused(name, "No", code)), true, `${name} ${code}`);
+      assert.equal(is(new Error(refused(name, "No", code))), true, `${name} ${code}`);
+      assert.equal(is(refused(name, "No", `other_${code}`)), false, `${name} other_${code}`);
+      assert.equal(is(refused("Somebody", "No", code)), false, code);
+      assert.equal(is(`${name} ${code}`), false, `only the whole suffix counts: ${code}`);
+    }
+  for (const name of NAMES) {
+    assert.equal(plans.accountChangesLimit(refused(name, "You've added repositories or changed connections too often. Try again in 3 minutes", "account_changes_rate_limited")), "You've added repositories or changed connections too often. Try again in 3 minutes.");
+    assert.equal(plans.accountChangesLimit(refused(name, "server text", "account_changes_rate_limited")), null);
+    assert.equal(plans.planLimitReason(refused(name, "Your plan runs 1 cloud task at a time; wait for it to finish", "plan_limit_reached", 402)), "Your plan runs 1 cloud task at a time; wait for it to finish.");
+    usePlanStore.getState().reset();
+    assert.equal(usePlanStore.getState().noteError(refused(name, "No plan", "plan_required", 402)), true, name);
+    assert.equal(usePlanStore.getState().required, true, name);
+    usePlanStore.getState().reset();
+  }
+});
+
+test("a stored error is shown in Suneiro's name, and nothing else is changed", () => {
+  const { customerText } = plans;
+  for (const [stored, shown] of [
+    ["Suneiro Cloud needs an active plan; choose one to run cloud tasks (Phantom plan_required, HTTP 402); the command was not accepted.", "Suneiro Cloud needs an active plan; choose one to run cloud tasks (Suneiro Cloud plan_required, HTTP 402); the command was not accepted."],
+    ["Cancel the active turn first (Phantom turn_active, HTTP 409)", "Cancel the active turn first (Suneiro Cloud turn_active, HTTP 409)"],
+    ["Phantom http_error (HTTP 409); command was not retried", "Suneiro Cloud refused this (http_error, HTTP 409); it was not retried."],
+    ["Phantom execution_allocation_ending (HTTP 409); This task is about to end. Its history stays. Command was not retried.", "Suneiro Cloud refused this (execution_allocation_ending, HTTP 409); This task is about to end. Its history stays. It was not retried."],
+    ["Phantom rejected this tenant key (HTTP 403)", "Suneiro Cloud rejected this key (HTTP 403)"],
+    ["A tenant-scoped Phantom key is required", "A tenant-scoped Suneiro Cloud key is required"],
+    ["Invalid Phantom event envelope", "Invalid Suneiro Cloud event envelope"],
+    ["Verify your email address (check your inbox for the Ploy link), then sign in again (Phantom email_verification_required, HTTP 403); the command was not accepted.", "Verify your email address (check your inbox for the link), then sign in again (Suneiro Cloud email_verification_required, HTTP 403); the command was not accepted."],
+    // What the browser makes of the web client's own error class.
+    ["PhantomError: No access (Phantom not_found, HTTP 404)", "No access (Suneiro Cloud not_found, HTTP 404)"],
+    // The server's own words, which some screens pass on.
+    ["PhantomError: Cloud growth requires a verified Ploy Auth sign-in or a configured operator key (Suneiro Cloud native_sign_in_required, HTTP 403)", "Sign in with your Suneiro account to do this (Suneiro Cloud native_sign_in_required, HTTP 403)"],
+    ["Error: Phantom unauthorized (HTTP 401); command was not retried", "Error: Suneiro Cloud refused this (unauthorized, HTTP 401); it was not retried."],
+  ]) {
+    assert.equal(customerText(stored), shown);
+    assert.equal(customerText(shown), shown, "it is new already");
+  }
+  for (const own of [
+    "Phantom of the Opera",
+    "Phantom rejected the offer (HTTP is not involved)",
+    "src/phantom.ts: class PhantomError extends Error",
+    "I renamed PhantomError: it is CloudError now",
+    "The branch phantom/1a2b3c4d is on GitHub (Phantom, HTTP 200)",
+    "The Ploy link is in the README",
+    "",
+  ])
+    assert.equal(customerText(own), own);
 });

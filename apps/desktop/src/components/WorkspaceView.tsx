@@ -42,7 +42,7 @@ export function WorkspaceView({ workspaceId }: { workspaceId: string }) {
   const editor = useStore((s) => s.settings?.editor);
   const cloudReview = useStore((s) => s.cloudFeatures.workspaceReview === true && s.cloudFeatures.workspaceCommands === true);
   // A diff the cloud saved can be read without the task's sandbox.
-  const savedChanges = useStore((s) => IS_WEB && s.cloudFeatures.savedChanges === true);
+  const savedChanges = useStore((s) => s.cloudFeatures.savedChanges === true);
   const readOnly = useStore((s) => readOnlyReason(s, workspaceId));
   const renamable = useStore((s) => !!ws && canRename(s, ws));
   const [renaming, setRenaming] = useState(false);
@@ -91,7 +91,7 @@ export function WorkspaceView({ workspaceId }: { workspaceId: string }) {
             <span className="max-w-64 truncate font-medium" title={title}>{title}</span>
           )}
           <span className={clsx("flex items-center gap-1 truncate text-xs text-muted", renaming && "max-md:hidden")} data-tauri-drag-region>
-            <LocationTag workspace={ws} chip /><GitBranch size={11} /> {ws.branch}{ws.baseBranch && ` → ${ws.baseBranch}`}
+            <LocationTag workspace={ws} chip />{ws.branch && <GitBranch size={11} />} {ws.branch}{ws.baseBranch && ws.baseBranch !== ws.branch && ` → ${ws.baseBranch}`}
           </span>
           {!cloud && ws.status !== "creating" && ws.status !== "failed" && <SyncBadge workspace={ws} sessionId={chatId} />}
         </div>
@@ -115,7 +115,7 @@ export function WorkspaceView({ workspaceId }: { workspaceId: string }) {
           <ChatMenu workspaceId={ws.id} title={title} readOnly={readOnly === "repository"} onRename={renamable ? () => setRenaming(true) : undefined} onArchive={ws.status === "archived" ? undefined : () => void actions.archiveWorkspace(ws.id)} />
         ) : (
           <button
-            title={cloud ? "Archive cloud task" : "Archive workspace (removes the worktree, keeps the branch)"}
+            title={cloud ? "Archive cloud task" : "Archive workspace (its folder stays as it is)"}
             onClick={() => actions.archiveWorkspace(ws.id)}
             className="rounded p-1.5 text-muted hover:bg-hover hover:text-fg"
           >

@@ -201,3 +201,20 @@ async fn cancellation_kills_an_uncooperative_agent_without_replaying_prompt() {
     );
     core.shutdown();
 }
+
+#[tokio::test]
+async fn a_local_chat_knows_nothing_of_the_clouds_states() {
+    let (_tmp, core, log, session) = core("ok");
+    core.send_prompt(&session, "one".into(), vec![], None).await.unwrap();
+    until(|| log.lock().iter().any(|e| matches!(e, Event::TurnEnd { .. }))).await;
+    let events: Vec<serde_json::Value> = log.lock().iter().map(|e| serde_json::to_value(e).unwrap()).collect();
+    let states: Vec<_> = events.iter().filter(|e| e["type"] == "sessionState").collect();
+    assert!(states.iter().any(|e| e["state"] == "running"));
+    for event in states {
+        let mut keys: Vec<_> = event.as_object().unwrap().keys().map(String::as_str).collect();
+        keys.sort_unstable();
+        assert_eq!(keys, ["error", "sessionId", "state", "type"], "{event}");
+    }
+    assert!(!events.iter().any(|e| e["type"] == "messageLookup"));
+    core.shutdown();
+}

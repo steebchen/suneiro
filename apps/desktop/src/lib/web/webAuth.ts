@@ -99,6 +99,8 @@ export type WebAuthOptions = {
   navigate?: (url: string) => void;
   /** The browser's session is another account's now. This page gets no token any more and has to go. */
   onAccountChange?: () => void;
+  /** The user signed out in another tab. */
+  onSignedOut?: () => void;
   /** Where a sign-in that starts now leads. It stays in this browser, beside the verifier. */
   destination?: () => Destination | null;
   now?: () => number;
@@ -353,7 +355,7 @@ export class WebAuth {
         if (!this.access || this.access.subject !== message.subject) return;
         this.sharing = false;
         // Suneiro Cloud decides: it refuses this tab, too, once the session has ended.
-        if (message.ended) void this.unauthorized().catch(() => {});
+        if (message.ended) void this.unauthorized().then((signedIn) => signedIn || this.options.onSignedOut?.()).catch(() => {});
         return;
       case "renewed":
         // A tab without an account takes it only if it is looking for one.
@@ -535,7 +537,7 @@ export class WebAuth {
 
   /** Development/testing: a tenant-scoped Phantom key, kept in memory for this tab only. */
   connectKey(token: string, subject: string) {
-    if (!token.trim() || /[\r\n]/.test(token)) throw new Error("A tenant-scoped Phantom key is required");
+    if (!token.trim() || /[\r\n]/.test(token)) throw new Error("A tenant-scoped Suneiro Cloud key is required");
     this.key = { token: token.trim(), subject };
     this.unanswered = null;
     this.changed();

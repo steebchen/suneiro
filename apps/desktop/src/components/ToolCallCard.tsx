@@ -4,7 +4,7 @@ import { Check, ChevronRight, CircleDashed, FileEdit, FileText, Globe, Loader2, 
 import type { ToolCall, ToolContent } from "../lib/transcript";
 import { chromeCallLabel } from "../lib/chrome";
 import { type CommandResult, endedByItself } from "../lib/commandResult";
-import { lineDiff } from "../lib/diff";
+import { fileDiff } from "../lib/diff";
 import { highlightLine, languageFor } from "../lib/highlight";
 
 const kindIcon: Record<string, typeof Wrench> = {
@@ -97,7 +97,7 @@ function DiffStat({ content }: { content: ToolContent[] }) {
   let del = 0;
   for (const c of content) {
     if (c.type !== "diff") continue;
-    for (const l of lineDiff(c.oldText ?? "", c.newText)) {
+    for (const l of fileDiff(c.oldText ?? "", c.newText)) {
       if (l.type === "add") add++;
       else if (l.type === "del") del++;
     }
@@ -116,7 +116,7 @@ function Code({ text, language }: { text: string; language: string | null }) {
 
 function ToolContentView({ content }: { content: ToolContent }) {
   if (content.type === "diff") {
-    const lines = lineDiff(content.oldText ?? "", content.newText);
+    const lines = fileDiff(content.oldText ?? "", content.newText);
     const language = languageFor(content.path);
     return (
       <div className="font-mono text-[11.5px] leading-[1.55]">

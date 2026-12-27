@@ -108,7 +108,7 @@ impl Fixture {
         id
     }
     pub async fn say(&self, chat: &str, text: &str) {
-        self.core.send_prompt(chat, text.into(), vec![]).await.unwrap();
+        self.core.send_prompt(chat, text.into(), vec![], None).await.unwrap();
         if !text.starts_with("ask") && !text.starts_with("slow") {
             wait("chat turn", || !self.core.agents.is_running(chat)).await;
         }
@@ -119,7 +119,7 @@ impl Fixture {
         std::fs::write(self.root.join("on-user.json"), calls.to_string()).unwrap();
         let before = lines(&self.root.join("results.jsonl")).len();
         // A note may wake Root at the same moment; the app queues the message then.
-        while let Err(e) = self.core.send_prompt(ROOT_ID, text.into(), vec![]).await {
+        while let Err(e) = self.core.send_prompt(ROOT_ID, text.into(), vec![], None).await {
             assert!(e.to_string().contains("still working"), "{e:#}");
             tokio::time::sleep(Duration::from_millis(50)).await;
         }

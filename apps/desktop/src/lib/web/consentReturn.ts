@@ -1,15 +1,16 @@
 import { api } from "../api";
+import { IS_WEB } from "../platform";
 import { onForgetChat, onMoved, onSent } from "../forgetChat";
 import { afterConfirmed, storable, type StoredSentDraft } from "../sentDraft";
 import { actions, idAfterReload, toast, useStore } from "../store";
+import { AFTER_LINK_MS, checkConnection, onConnectionEnd, resumeConnection, stopConnecting, useConnection } from "../repositoryConnect";
 import { goBackTo } from "./address";
 import { useDeleteChat } from "./deleteChat";
 import { LEAVE_KEY } from "./keys";
 
 /**
- * Web: the way back from granting GitHub access. GitHub opens in another tab; this one
- * checks the consent whenever it is looked at (and every few seconds while it is), then
- * refreshes the repository list and reopens the draft the user was writing. The browser
+ * Web: the way back from connecting a repository. GitHub opens in another tab, and
+ * `repositoryConnect.ts` looks whether it is done; then this reopens the draft the user was writing. The browser
  * may discard this tab meanwhile, so the draft's text and place are kept in
  * sessionStorage until then (the draft itself: `saveDrafts` in phantomTransport.ts).
  */
@@ -24,13 +25,8 @@ type Return = {
 };
 
 const KEY = "suneiro.web.consentReturn";
-const POLL_MS = 5_000;
-/** The approval can land a little after the browser ticket ends. */
-const GRACE_MS = 60_000;
 
 let current: Return | null = null;
-let timer: ReturnType<typeof setInterval> | null = null;
-let checking: Promise<void> | null = null;
 
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -94,31 +90,18 @@ onMoved(({ sessionId }, taskId) => {
   save(next);
 });
 
-const onLook = () => void checkConsentReturn();
-
-function watch(next: Return) {
-  stop();
-  current = next;
-  timer = setInterval(onLook, POLL_MS);
-  window.addEventListener("focus", onLook);
-  document.addEventListener("visibilitychange", onLook);
-}
-
-/** A grant is open on GitHub, so the kept drafts are still needed. */
+/** A repository is being connected on GitHub, so the kept drafts are still needed. */
 export const consentPending = () => current !== null;
 
-/** Stops waiting (approved, declined, expired, cancelled or signed out). */
-export function stop() {
+function forget() {
   current = null;
   try {
     sessionStorage.removeItem(KEY);
   } catch {}
-  if (!timer) return;
-  clearInterval(timer);
-  timer = null;
-  window.removeEventListener("focus", onLook);
-  document.removeEventListener("visibilitychange", onLook);
 }
+
+/** Stops waiting (cancelled or signed out). */
+export const stop = () => (forget(), stopConnecting());
 
 /** The user signed out: no text they wrote and didn't send stays, in storage or in the page. */
 export function forgetUnsent() {
@@ -136,7 +119,7 @@ export function waitForConsent(consentId: string, ticketExpiresAt: number | null
     expiresAt: ticketExpiresAt ?? Date.now() + 30 * 60_000,
     draft: unsentDraft(),
   };
-  watch(next);
+  current = next;
   try {
     save(next);
   } catch {}
@@ -145,12 +128,13 @@ export function waitForConsent(consentId: string, ticketExpiresAt: number | null
 /** After a reload while the consent was open: the draft is back, and the wait goes on. */
 export async function resumeConsentReturn() {
   const saved = stored();
-  if (!saved || !uuid.test(String(saved.consentId)) || !(saved.expiresAt + GRACE_MS > Date.now())) return stop();
+  if (!saved || !uuid.test(String(saved.consentId)) || !(saved.expiresAt + AFTER_LINK_MS > Date.now())) return stop();
   const account = await api.cloudAccount();
   // Signed out for now: the sign-in reloads this tab, and the wait resumes then.
   if (!account.connected) return;
   if (account.subject !== saved.subject) return stop();
-  watch(saved);
+  current = saved;
+  resumeConnection(saved.consentId, saved.expiresAt);
   const draft = saved.draft;
   if (draft && useStore.getState().workspaces.some((w) => w.id === draft.workspaceId)) {
     if (!useStore.getState().drafts[draft.sessionId]) {
@@ -163,28 +147,22 @@ export async function resumeConsentReturn() {
   await checkConsentReturn();
 }
 
-/** One read-only status check; on approval, refreshes the repositories and reopens the draft. */
-export function checkConsentReturn(): Promise<void> {
-  checking ??= check().finally(() => {
-    checking = null;
-  });
-  return checking;
-}
+/** One look, which changes nothing in the cloud. */
+export const checkConsentReturn = () => checkConnection();
 
-async function check() {
+// The browser is open, on whichever screen that was asked for.
+useConnection.subscribe(({ state }) => {
+  if (IS_WEB && state.status === "pending" && state.consentId) waitForConsent(state.consentId, state.ticketExpiresAt);
+});
+
+onConnectionEnd((answer) => {
   const waiting = current;
-  if (!waiting || document.hidden) return;
-  if (Date.now() > waiting.expiresAt + GRACE_MS) return stop();
-  const answer = (await api.cloudRepositoryConnection(waiting.consentId).catch(() => null)) as { status?: string; selection?: { repository?: { label?: string } } } | null;
-  // Unreachable or still pending: look again later. A status check never repeats the request.
-  if (current !== waiting || !answer || answer.status === "pending") return;
-  stop();
-  if (answer.status !== "active") return;
-  await actions.loadCloudCatalogs();
+  forget();
+  if (!waiting || answer?.status !== "active") return;
   const s = useStore.getState();
   const draft = waiting.draft;
   const back = !!draft && s.page === "settings" && s.workspaces.some((w) => w.id === draft.workspaceId);
   if (back) actions.selectWorkspace(draft.workspaceId);
-  const label = answer.selection?.repository?.label;
-  toast(`GitHub access granted. ${label ? `${label} is` : "The repository is"} now in your repository list.`, "info");
-}
+  if (answer.repository?.visibility === "private" && !s.cloudRepositoryPolicy.privateAvailable) return;
+  toast(`Connected. ${answer.repository ? `${answer.repository.label} is` : "The repository is"} now in your repository list.`, "info");
+});

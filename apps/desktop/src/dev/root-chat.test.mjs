@@ -47,6 +47,14 @@ test("Root's tool calls read as what it did, with the target chat", () => {
   const refused = rootStep(call("answer_question", "userQuote must repeat the user's own words"));
   assert.deepEqual([refused.tone, refused.label], ["failed", "Didn't answer the question"]);
   assert.equal(rootStep(call("list_chats", { total: 1, chats: [] })).label, "Looked across your chats (1 chat)");
+  // Suneiro Cloud took its text out: nobody knows any more what it was about, but how it went still counts.
+  const removed = "[Removed: this chat was deleted]";
+  for (const tool of ["start_chat", "message_chat", "clear_chats", "read_chat", "search_chats"]) {
+    const step = rootStep(call(tool, removed, { rawInput: { projectId: "p", chatId: "c" } }));
+    assert.deepEqual([step.tone, step.label, step.detail, step.chat], ["removed", "This part was removed because a chat was deleted.", null, null], tool);
+  }
+  const failed = rootStep(call("start_chat", removed, { status: "failed" }));
+  assert.deepEqual([failed.tone, failed.label, failed.detail], ["failed", "Didn't start a chat", "This part was removed because a chat was deleted."]);
   assert.equal(rootStep({ toolCallId: "t", title: "Edit file" }), null);
 });
 

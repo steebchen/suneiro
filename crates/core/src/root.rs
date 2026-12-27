@@ -164,7 +164,7 @@ pub(crate) fn observe(store: &Store, event: &Event) {
             Event::QuestionResolved { session_id, request_id } | Event::PermissionResolved { session_id, request_id } => {
                 state.asks.lock().remove(&(session_id.clone(), request_id.clone()));
             }
-            Event::TurnEnd { session_id, stop_reason, ts } => {
+            Event::TurnEnd { session_id, stop_reason, ts, .. } => {
                 state.asks.lock().retain(|(s, _), _| s != session_id);
                 let kind = match stop_reason.as_str() {
                     "end_turn" => "finished",
@@ -177,7 +177,7 @@ pub(crate) fn observe(store: &Store, event: &Event) {
                     store.root_note(session_id, kind, &text, Some(format!("turn:{session_id}:{ts}")))?;
                 }
             }
-            Event::SessionState { session_id, state: s, error: Some(error) } if s == "error" && store.root_follows(session_id, now())? => {
+            Event::SessionState { session_id, state: s, error: Some(error), .. } if s == "error" && store.root_follows(session_id, now())? => {
                 let turn: i64 = store
                     .conn
                     .lock()
@@ -840,7 +840,7 @@ impl Core {
                     if let Err(e) = self.steer(&session.id, text, vec![]).await {
                         return unsure(e);
                     }
-                } else if let Err(e) = self.send_prompt(&session.id, text, vec![]).await {
+                } else if let Err(e) = self.send_prompt(&session.id, text, vec![], None).await {
                     return if self.root_unconfirmed(ws) { unsure(e) } else { Err(e) };
                 }
                 "message sent"
@@ -886,9 +886,9 @@ impl Core {
         Ok(outcome(done, &act.repo, ws, session))
     }
 
-    /// Archive each target. Uncommitted work is stashed and comes back when the user restores it.
+    /// Archive each target. The folder of one on this Mac stays as it is.
     async fn root_clear(&self, act: &Act) -> Result<Value> {
-        let (mut cleared, mut unsure, mut problems) = (0, false, Vec::new());
+        let (mut cleared, mut unsure, mut problems, mut scripts) = (0, false, Vec::new(), Vec::new());
         for target in &act.clear {
             let ws = &target.ws;
             let result = match self.root_clearable(target) {
@@ -896,9 +896,12 @@ impl Core {
                 Ok(()) => self.archive_workspace(&ws.id).await.inspect_err(|_| unsure |= ws.is_cloud()),
                 Err(e) => Err(e),
             };
-            if let Err(e) = result {
-                problems.push(format!("{}: {}", target.lines().join(", "), clip(&format!("{e:#}"), 200)));
-                continue;
+            match result {
+                Ok(done) => scripts.extend(done.script_failed.map(|e| format!("{}: {e}", target.lines().join(", ")))),
+                Err(e) => {
+                    problems.push(format!("{}: {}", target.lines().join(", "), clip(&format!("{e:#}"), 200)));
+                    continue;
+                }
             }
             cleared += target.sessions.len();
             for s in &target.sessions {
@@ -914,6 +917,9 @@ impl Core {
         if total > 1 {
             value["title"] = json!(format!("{cleared} chats"));
             value["chatId"] = Value::Null;
+        }
+        if !scripts.is_empty() {
+            value["archiveScriptFailed"] = json!(scripts);
         }
         if problems.is_empty() {
             return Ok(value);
@@ -956,7 +962,7 @@ impl Core {
             Err(e) => return Ok(unfinished("partial", &e, &act.repo, &ws, None)),
         };
         let sent = match self.store.root_follow(&session.id, true) {
-            Ok(()) => self.send_prompt(&session.id, from_root(&act.text), vec![]).await,
+            Ok(()) => self.send_prompt(&session.id, from_root(&act.text), vec![], None).await,
             Err(e) => Err(e),
         };
         if let Err(e) = sent {

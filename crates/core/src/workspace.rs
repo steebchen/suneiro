@@ -12,7 +12,7 @@ pub struct Scripts {
     pub setup: Option<String>,
     /// Started from the "Run" button in a terminal (dev server, etc.).
     pub run: Option<String>,
-    /// Runs before a worktree is removed.
+    /// Runs when a workspace is archived, for example to stop its services. Its folder stays.
     pub archive: Option<String>,
 }
 

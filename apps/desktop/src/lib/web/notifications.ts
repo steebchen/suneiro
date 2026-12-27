@@ -9,6 +9,8 @@ const OFFER_KEY = "suneiro.web.notifyOffer";
 /** Held by a tab as long as the user looks at a question there. */
 const LOOKING = "suneiro.web.looking";
 const REMEMBERED = 200;
+/** The version of this browser that allows notifications but can't show one. */
+const BROKEN_KEY = "suneiro.web.cantNotify";
 
 const stored = (key: string) => {
   try {
@@ -23,8 +25,19 @@ const store = (key: string, value: string) => {
   } catch {}
 };
 
-/** Chrome on Android has the API, but there a page can't show one itself (it throws). */
-const supported = () => typeof Notification !== "undefined" && !/Android/i.test(navigator.userAgent);
+/** Chrome on Android has the API, but there a page can't show one itself (it throws). Others that do the same are known after the first one. */
+const supported = () => typeof Notification !== "undefined" && !/Android/i.test(navigator.userAgent) && stored(BROKEN_KEY) !== navigator.userAgent;
+/** Null where the browser can't. */
+export function show(title: string, options: NotificationOptions): Notification | null {
+  try {
+    return new Notification(title, options);
+  } catch {
+    store(BROKEN_KEY, navigator.userAgent);
+    // Settings may be open.
+    useOffer.setState({});
+    return null;
+  }
+}
 export const permission = (): NotificationPermission | "unsupported" => (supported() ? Notification.permission : "unsupported");
 /** Another tab or another window is in front. */
 const away = () => document.hidden || !document.hasFocus();
@@ -60,6 +73,8 @@ export type Told = { requestId: string; title: string };
 /** In this tab, also when the browser keeps nothing. */
 const told = new Set<string>();
 const open = new Map<string, Notification>();
+/** The page goes, for example in a reload. Nothing could close them after that, and a click would lead nowhere. */
+export const closeAll = () => open.forEach((notification) => notification.close());
 
 /** Once per question in this browser: over reloads, and whichever tab is first. */
 async function claim(requestId: string): Promise<boolean> {
@@ -91,7 +106,7 @@ function look(looking: boolean) {
 const lookedAtElsewhere = async () => !!(await navigator.locks?.query().catch(() => null))?.held?.some((lock) => lock.name === LOOKING);
 
 /** Closes those whose question is over, and tells of the others if the user is elsewhere. `waits`: whether it still does. */
-export async function tellOf(questions: Told[], waits: (requestId: string) => boolean, show: (requestId: string) => void) {
+export async function tellOf(questions: Told[], waits: (requestId: string) => boolean, go: (requestId: string) => void) {
   for (const [requestId, notification] of open) {
     if (questions.some((q) => q.requestId === requestId)) continue;
     notification.close();
@@ -104,13 +119,14 @@ export async function tellOf(questions: Told[], waits: (requestId: string) => bo
     if (told.has(requestId) || !away() || (await lookedAtElsewhere()) || told.has(requestId)) continue;
     told.add(requestId);
     if (!(await claim(requestId)) || !waits(requestId)) continue;
-    const notification = new Notification("The agent needs your answer", { body: title, tag: requestId });
+    const notification = show("The agent needs your answer", { body: title, tag: requestId });
+    if (!notification) return;
     open.set(requestId, notification);
     notification.onclick = () => {
       window.focus();
       notification.close();
       open.delete(requestId);
-      show(requestId);
+      go(requestId);
     };
   }
 }

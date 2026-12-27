@@ -11,7 +11,8 @@ const GROUPS: [string, [string, string][]][] = [
       ["⌘N", "New workspace"],
       ["⇧⌘N", "New workspace from a branch or PR"],
       ["⇧⌘O", "Add repository"],
-      ["⌘0", "Open Root"],
+      // On the web the key belongs to the browser.
+      ...(IS_WEB ? [] : [["⌘0", "Open Root"] satisfies [string, string]]),
       ["⌘1 – ⌘9", "Go to workspace"],
       ["⌘O", "Open workspace in editor"],
       ["⌘,", "Settings"],
@@ -31,6 +32,7 @@ const GROUPS: [string, [string, string][]][] = [
     "Composer",
     [
       ["↩", "Send (queues while the agent works)"],
+      ["⌘↩  ⌃↩", IS_WEB ? "Stop and send now, where offered" : "Send now instead of after this turn"],
       ["⇧↩", "New line"],
       ["Esc", "Stop the agent"],
       ["⇧⇥", IS_WEB ? "Turn Plan on or off" : "Switch Plan / Auto"],

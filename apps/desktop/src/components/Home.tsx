@@ -180,9 +180,13 @@ function Row({ ws, busy, onRun }: { ws: Workspace; busy: boolean; onRun: (fn: ()
         <div className="mt-0.5 flex items-center gap-1.5 text-[11px] text-muted">
           <LocationTag workspace={ws} />
           <span className="text-faint">·</span>
-          <GitBranch size={10} className="shrink-0" />
-          <span className="truncate">{ws.branch}</span>
-          <span className="text-faint">·</span>
+          {ws.branch && (
+            <>
+              <GitBranch size={10} className="shrink-0" />
+              <span className="truncate">{ws.branch}</span>
+              <span className="text-faint">·</span>
+            </>
+          )}
           <span className="shrink-0">
             {archived && ws.archivedAt ? `archived ${ago(ws.archivedAt)}` : ws.lastActivityAt ? `active ${ago(ws.lastActivityAt)}` : `created ${ago(ws.createdAt)}`}
           </span>
@@ -217,7 +221,7 @@ function Row({ ws, busy, onRun }: { ws: Workspace; busy: boolean; onRun: (fn: ()
                   if (restored) actions.selectWorkspace(restored.id);
                 });
               }}
-              title={menu ? "Restore the chat and continue where you left off" : "Check the branch out into a new worktree and continue where you left off"}
+              title={menu ? "Restore the chat and continue where you left off" : "Bring the workspace back and continue where you left off"}
               className="flex items-center gap-1.5 rounded-md border border-border px-2.5 py-1 text-xs hover:bg-hover"
             >
               <ArchiveRestore size={12} /> Restore
@@ -234,7 +238,7 @@ function Row({ ws, busy, onRun }: { ws: Workspace; busy: boolean; onRun: (fn: ()
                 e.stopPropagation();
                 onRun(() => actions.archiveWorkspace(ws.id));
               }}
-              title="Remove the worktree (the branch is kept, so it can be restored)"
+              title="Hide the workspace. Its folder stays as it is, so it can be restored"
               className="invisible flex items-center gap-1.5 rounded-md px-2 py-1 text-xs text-muted group-hover:visible hover:bg-bg hover:text-fg"
             >
               <Archive size={12} /> Archive

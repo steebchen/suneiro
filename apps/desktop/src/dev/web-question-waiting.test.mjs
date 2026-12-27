@@ -213,6 +213,41 @@ test("a question that couldn't be read is read with the next list, and its chat 
     assert.deepEqual(app.messages(), ["user: Add docs"]);
   }));
 
+test("a task whose question was read in the background has its full cost once it is opened, and later turns add only their own", () =>
+  run(async (p) => {
+    const second = await p.start("Add docs");
+    const spends = (amount, inputTokens) => tell(p, second, "usage", { model: "gpt-x", inputTokens, outputTokens: 0, cost: { amount, currency: "USD" } }, "t");
+    const cost = () => {
+      const rows = s().usage.filter((u) => u.sessionId === app.sessionOf(second));
+      return [rows.length, Number(rows.reduce((sum, u) => sum + u.cost, 0).toFixed(4)), $("main [title^='This chat:']")?.getAttribute("title").split("\n").slice(0, 2)];
+    };
+    spends(1, 100);
+    spends(0.5, 200);
+    ask(p, second, "q1");
+    await p.start("Fix the login");
+    await app.open(p.endpoint, stays(p));
+    await app.openChat("Fix the login");
+    await waits();
+    // Read in the background, and followed since.
+    spends(0.25, 300);
+    await app.settle(30);
+    await app.openChat("Add docs");
+    await until("its cost", () => $("main [title^='This chat:']"));
+    assert.deepEqual(cost(), [3, 1.75, ["This chat: 600 tokens", "$1.75 as reported by the agent"]]);
+    spends(2, 400);
+    await until("the next one", () => cost()[0] !== 3);
+    assert.deepEqual(cost(), [4, 3.75, ["This chat: 1.0k tokens", "$3.75 as reported by the agent"]]);
+    await app.openChat("Fix the login");
+    await app.openChat("Add docs");
+    await app.look();
+    assert.equal(cost()[1], 3.75);
+    await app.close();
+    await app.open(p.endpoint, stays(p));
+    await app.openChat("Add docs");
+    await until("its cost", () => $("main [title^='This chat:']"));
+    assert.deepEqual(cost(), [4, 3.75, ["This chat: 1.0k tokens", "$3.75 as reported by the agent"]]);
+  }));
+
 // ---- 2. The notification ----
 
 for (const place of ["hidden", "window"])
@@ -367,6 +402,47 @@ test("a browser that can't show notifications from a page is never asked", () =>
       Object.defineProperty(navigator, "userAgent", { configurable: true, value: userAgent });
     }
   }, { launch: () => undefined }));
+
+test("a browser that allows notifications but can't show one isn't called On in Settings any more", () =>
+  run(async (p) => {
+    const id = await one(p);
+    const setting = async () => (await act(async () => actions.openSettings(true)), text($("main")));
+    assert.match(await setting(), /On in this browser/);
+    globalThis.Notification = win.Notification = class {
+      static permission = "granted";
+      constructor() {
+        throw new TypeError("Illegal constructor");
+      }
+    };
+    await goes("hidden");
+    ask(p, id, "q1");
+    await waits();
+    await until("the truth, also in the open page", () => /This browser can't show notifications from Suneiro/.test(text($("main"))));
+    assert.doesNotMatch(text($("main")), /On in this browser/);
+    // Also for the next page.
+    await app.open(p.endpoint, stays(p));
+    assert.match(await setting(), /This browser can't show notifications from Suneiro/);
+    // Another version of the browser may.
+    const { userAgent } = navigator;
+    Object.defineProperty(navigator, "userAgent", { configurable: true, value: "Another/2.0" });
+    try {
+      await act(async () => app.useStore.setState({ page: "home" }));
+      assert.match(await setting(), /On in this browser/);
+    } finally {
+      Object.defineProperty(navigator, "userAgent", { configurable: true, value: userAgent });
+    }
+  }));
+
+test("a notification goes with its page: after a reload nothing could take it away or open its question", () =>
+  run(async (p) => {
+    const [, second] = await two(p);
+    await goes("hidden");
+    ask(p, second, "q1");
+    await until("told", () => os.shown.length);
+    assert.equal(os.shown[0].closed, false);
+    win.dispatchEvent(new win.Event("pagehide"));
+    assert.equal(os.shown[0].closed, true);
+  }));
 
 // ---- 3. The permission ----
 

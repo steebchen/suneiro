@@ -1,90 +1,48 @@
-import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import clsx from "clsx";
-import { Archive, Loader2, MoreHorizontal, Pencil, Trash2 } from "lucide-react";
+import { Archive, Brain, Loader2, MoreHorizontal, Pencil, Trash2 } from "lucide-react";
 import { api } from "../lib/api";
 import { NO_REPOSITORY_HINT } from "../lib/cloud";
+import { ROOT_ID } from "../lib/root";
 import { toast, useStore } from "../lib/store";
+import { usePlanStore } from "../lib/plans";
 import { askDeleteChat, deleteBlocked, deleteProblem, type DeleteTarget, useDeleteChat } from "../lib/web/deleteChat";
+import { isRefusedMemory, memoryProblem } from "../lib/web/rootMemory";
+import { useMenu } from "./useMenu";
 
 /** Web: what can be done with a Cloud chat, for mouse, touch and keyboard. */
-export function ChatMenu({ workspaceId, title, readOnly = false, onRename, onArchive }: { workspaceId: string; title: string; /** The account lost its repository: no renaming, no archiving. Deleting stays possible. */ readOnly?: boolean; onRename?: () => void; onArchive?: () => void }) {
-  const [open, setOpen] = useState(false);
-  const [pos, setPos] = useState<{ top: number; right: number }>();
-  const trigger = useRef<HTMLButtonElement>(null);
-  const list = useRef<HTMLDivElement>(null);
+export function ChatMenu({ workspaceId, title, readOnly = false, buttonClass = "rounded p-2.5 text-muted hover:bg-hover hover:text-fg md:p-1.5", onRename, onArchive, onMemory }: { workspaceId: string; title: string; /** The account lost its repository: no renaming, no archiving. Deleting stays possible. */ readOnly?: boolean; buttonClass?: string; onRename?: () => void; onArchive?: () => void; /** Root's chat: the page of what it remembers. */ onMemory?: () => void }) {
   const blocked = useStore((s) => deleteBlocked(s, workspaceId));
   const reason = useId();
+  const { open, triggerProps, menuProps, close } = useMenu("below");
 
-  useLayoutEffect(() => {
-    if (!open || !trigger.current || !list.current) return;
-    const r = trigger.current.getBoundingClientRect();
-    const height = list.current.offsetHeight;
-    setPos({ top: Math.max(8, Math.min(r.bottom + 4, window.innerHeight - height - 8)), right: Math.max(8, window.innerWidth - r.right) });
-    list.current.querySelector<HTMLElement>("[role=menuitem]")?.focus();
-  }, [open]);
-
-  useEffect(() => {
-    if (!open) return;
-    const outside = (e: Event) => {
-      if (!trigger.current?.contains(e.target as Node) && !list.current?.contains(e.target as Node)) setOpen(false);
-    };
-    const close = () => setOpen(false);
-    window.addEventListener("mousedown", outside);
-    window.addEventListener("scroll", outside, true);
-    window.addEventListener("resize", close);
-    return () => {
-      window.removeEventListener("mousedown", outside);
-      window.removeEventListener("scroll", outside, true);
-      window.removeEventListener("resize", close);
-    };
-  }, [open]);
-
-  const close = () => {
-    setOpen(false);
-    trigger.current?.focus();
-  };
-  const onKeyDown = (e: React.KeyboardEvent) => {
-    const items = [...(list.current?.querySelectorAll<HTMLElement>("[role=menuitem]") ?? [])];
-    const at = items.indexOf(document.activeElement as HTMLElement);
-    const next = { ArrowDown: at + 1, ArrowUp: at - 1, Home: 0, End: items.length - 1 }[e.key];
-    if (next !== undefined) items[(next + items.length) % items.length]?.focus();
-    else if (e.key === "Escape" || e.key === "Tab") close();
-    else return;
-    e.preventDefault();
-    e.stopPropagation();
-  };
-  const item = "flex w-full items-start gap-2 rounded px-2 py-2.5 text-left text-[13px] outline-none md:py-1.5";
+  const item = "flex w-full items-start gap-2 rounded px-2 py-2.5 text-left text-[13px] outline-none max-md:min-h-11 max-md:py-3 max-md:text-[0.8125rem] md:py-1.5";
 
   return (
     // Clicks in the portaled list bubble here too, not to the row that holds the menu.
     <div className="shrink-0" onClick={(e) => e.stopPropagation()}>
       <button
-        ref={trigger}
         type="button"
         aria-label={`Chat options: ${title}`}
         title="Chat options"
-        aria-haspopup="menu"
-        aria-expanded={open}
-        onClick={() => setOpen((o) => !o)}
-        className="rounded p-2.5 text-muted hover:bg-hover hover:text-fg md:p-1.5"
+        {...triggerProps}
+        className={buttonClass}
       >
         <MoreHorizontal size={14} />
       </button>
       {open &&
         createPortal(
           <div
-            ref={list}
-            role="menu"
+            {...menuProps}
             aria-label={`Chat options: ${title}`}
-            onKeyDown={onKeyDown}
-            style={pos ?? { top: 0, right: 0 }}
             className="fixed z-50 w-60 max-w-[calc(100vw-16px)] rounded-md border border-border bg-elevated p-1 text-fg shadow-xl"
           >
             {(
               [
                 ["Rename…", Pencil, onRename],
                 ["Archive", Archive, onArchive],
+                ["Memory", Brain, onMemory],
               ] as const
             ).map(
               ([label, Icon, run], i) =>
@@ -130,7 +88,7 @@ export function ChatMenu({ workspaceId, title, readOnly = false, onRename, onArc
             >
               <Trash2 size={13} className={clsx("mt-0.5 shrink-0", blocked ? "text-faint" : "text-del-fg")} />
               <span className="min-w-0">
-                <span className={blocked ? "text-muted" : "text-del-fg"}>Delete chat</span>
+                <span className={blocked ? "text-muted" : "text-del-fg"}>{workspaceId === ROOT_ID ? "Delete Root chat" : "Delete chat"}</span>
                 {blocked && (
                   <span id={reason} className="block text-[11px] text-muted">
                     {blocked}
@@ -148,12 +106,18 @@ export function ChatMenu({ workspaceId, title, readOnly = false, onRename, onArc
 /** Asks before a Cloud chat is deleted, and stays open with the reason when it was not. */
 export function DeleteChatDialog({ target }: { target: DeleteTarget }) {
   const { workspaceId, title } = target;
+  const root = workspaceId === ROOT_ID;
   const id = useId();
   const box = useRef<HTMLDivElement>(null);
   const cancel = useRef<HTMLButtonElement>(null);
-  const blocked = useStore((s) => deleteBlocked(s, workspaceId));
+  /** Root's chat: also what it remembers. `left`: the chat is gone, and only that is still to do. */
+  const [memory, setMemory] = useState(false);
+  const [left, setLeft] = useState(false);
+  const blocked = useStore((s) => (left ? null : deleteBlocked(s, workspaceId)));
   // A draft that was never sent exists only in this tab.
   const draft = useStore((s) => (s.sessions[workspaceId] ?? []).some((x) => s.views[x.id]?.cloudConnection?.connected === true && !s.views[x.id].cloudConnection?.taskId && !s.views[x.id].transcript.items.length));
+  // As long as the app has Root's entry.
+  const hasRoot = useStore((s) => !!s.sessions[ROOT_ID]);
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
   const open = useRef(true);
@@ -171,18 +135,26 @@ export function DeleteChatDialog({ target }: { target: DeleteTarget }) {
   const close = () => useDeleteChat.setState({ target: null });
   const remove = async () => {
     if (busy || blocked) return;
+    const { epoch } = usePlanStore.getState();
     setBusy(true);
     setProblem(null);
+    // `done`: never a second time. The chat that Root has now is a new one.
+    let done = left;
     try {
-      await api.deleteCloudChat(workspaceId);
+      if (!done) await (root ? api.deleteRootChat() : api.deleteCloudChat(workspaceId));
+      done = true;
+      if (root && memory) await api.clearRootMemory();
     } catch (e) {
-      const text = deleteProblem(e);
+      // Root is off meanwhile, or this is another account's page: there is nothing left to say.
+      if (root && (!useStore.getState().sessions[ROOT_ID] || usePlanStore.getState().epoch !== epoch)) return close();
+      const text = done ? `The chat is deleted, but what Root remembers ${isRefusedMemory(e) ? "is" : "may"} still ${isRefusedMemory(e) ? "" : "be "}there. ${memoryProblem(e)}` : deleteProblem(e, root);
+      setLeft(done);
       setBusy(false);
       if (open.current) setProblem(text);
       else toast(text);
       return;
     }
-    toast("Chat deleted.", "info");
+    toast(root && memory ? "Chat deleted. Root remembers nothing now." : "Chat deleted.", "info");
     close();
     // The chat's own button is gone or about to go.
     setTimeout(() => {
@@ -195,7 +167,7 @@ export function DeleteChatDialog({ target }: { target: DeleteTarget }) {
   const text = blocked ?? problem;
   return (
     <div
-      className="fixed inset-0 z-50 flex items-start justify-center bg-black/30 px-4 pt-24"
+      className="fixed inset-0 z-50 flex items-start justify-center overflow-y-auto bg-black/30 px-4 pb-4 pt-24"
       onMouseDown={close}
       onKeyDown={(e) => {
         // The app's own shortcuts wait until this is answered.
@@ -203,8 +175,8 @@ export function DeleteChatDialog({ target }: { target: DeleteTarget }) {
         if (e.key === "Escape") close();
         if (e.key !== "Tab") return;
         e.preventDefault();
-        const buttons = [...box.current!.querySelectorAll<HTMLElement>("button")];
-        buttons[(buttons.indexOf(document.activeElement as HTMLElement) + (e.shiftKey ? -1 : 1) + buttons.length) % buttons.length]?.focus();
+        const buttons = [...box.current!.querySelectorAll<HTMLButtonElement | HTMLInputElement>("button, input")].filter((el) => !el.disabled);
+        buttons[(buttons.indexOf(document.activeElement as HTMLButtonElement) + (e.shiftKey ? -1 : 1) + buttons.length) % buttons.length]?.focus();
       }}
     >
       <div
@@ -218,25 +190,34 @@ export function DeleteChatDialog({ target }: { target: DeleteTarget }) {
         onMouseDown={(e) => e.stopPropagation()}
       >
         <h2 id={`${id}t`} className="text-sm font-medium">
-          Delete this chat?
+          {left ? "Remove what Root remembers?" : root ? "Delete this Root chat?" : "Delete this chat?"}
         </h2>
         <div id={`${id}d`} className="space-y-2 text-muted">
-          <p className="line-clamp-2 break-words text-fg">{title}</p>
-          {draft ? (
+          {!root && <p className="line-clamp-2 break-words text-fg">{title}</p>}
+          {left ? null : root ? (
+            <p>Its messages and open requests are deleted. Your tasks stay.</p>
+          ) : draft ? (
             <p>This chat was not started. Its unsent text and images are deleted for good and can't be restored.</p>
           ) : (
             <>
               <p>The chat is deleted from Suneiro Cloud for good, with its messages, images, results and cloud workspace. It can't be restored.</p>
               <p>Work that wasn't pushed is lost. Branches and pull requests on GitHub stay.</p>
+              {hasRoot && <p>Root forgets this chat too. It may also forget other things you told it, even decisions about other chats. What you asked it to remember stays if it saved that right away, in your exact words.</p>}
             </>
           )}
         </div>
+        {root && !left && (
+          <label className="flex items-center gap-2 py-1">
+            <input type="checkbox" checked={memory} disabled={busy} onChange={(e) => setMemory(e.target.checked)} className="size-4 shrink-0 accent-accent" />
+            Also remove what Root remembers
+          </label>
+        )}
         <p role="alert" className={clsx("rounded-md bg-del-bg px-3 py-2 text-del-fg", !text && "hidden")}>
           {text}
         </p>
         <div className="flex flex-wrap justify-end gap-2">
           <button ref={cancel} type="button" onClick={close} className="rounded-md border border-border px-3 py-2.5 hover:bg-hover md:py-1.5">
-            {busy ? "Close" : "Cancel"}
+            {busy || left ? "Close" : "Cancel"}
           </button>
           <button
             type="button"
@@ -245,7 +226,7 @@ export function DeleteChatDialog({ target }: { target: DeleteTarget }) {
             className={clsx("flex items-center gap-1.5 rounded-md border border-del-fg/50 bg-del-bg px-3 py-2.5 font-medium text-del-fg md:py-1.5", busy || blocked ? "cursor-default opacity-60" : "hover:border-del-fg")}
           >
             {busy ? <Loader2 size={13} className="animate-spin" /> : <Trash2 size={13} />}
-            {busy ? "Deleting…" : problem ? "Try again" : "Delete chat"}
+            {busy ? "Deleting…" : problem ? "Try again" : root ? "Delete Root chat" : "Delete chat"}
           </button>
         </div>
       </div>

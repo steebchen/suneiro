@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import clsx from "clsx";
 import { GitBranch, GitPullRequest, Loader2, Search } from "lucide-react";
 import { api, type Branch, type OpenPr } from "../lib/api";
+import { isCloudWorkspace } from "../lib/cloud";
 import { useShallow } from "zustand/react/shallow";
 import { actions, useStore } from "../lib/store";
 import { ago } from "../lib/time";
@@ -15,7 +16,8 @@ type Row = { key: string; title: string; detail: string; tag?: string; branch?: 
 /** Start a workspace on an existing branch or a pull request. */
 export function NewWorkspaceDialog({ repoId, onClose, initialLocation = null }: { repoId: string; onClose: () => void; initialLocation?: TaskLocation | null }) {
   const repo = useStore((s) => s.repos.find((r) => r.id === repoId));
-  const used = useStore(useShallow((s) => s.workspaces.filter((w) => w.repoId === repoId).map((w) => w.branch)));
+  // Checked out here; a cloud task has no checkout.
+  const used = useStore(useShallow((s) => s.workspaces.filter((w) => w.repoId === repoId && !isCloudWorkspace(w)).map((w) => w.branch)));
   const [tab, setTab] = useState<"branch" | "pr">("branch");
   const [query, setQuery] = useState("");
   const [active, setActive] = useState(0);

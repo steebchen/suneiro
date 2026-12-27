@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import clsx from "clsx";
 import { GitBranch, GitCommitHorizontal, GitPullRequest, Loader2, Lock, Search } from "lucide-react";
 import { api, type PrivateRefs } from "../lib/api";
+import { customerText } from "../lib/plans";
 import { actions, useStore } from "../lib/store";
 import { PlanGate } from "./WebBilling";
 import { FORK_PR_REFUSED, revealInvisible } from "../lib/web/cloudOps";
@@ -54,7 +55,7 @@ export function PrivateTaskDialog({ repoId, onClose }: { repoId: string; onClose
     } catch (e) {
       if (kind === "branches") setBranches(EMPTY);
       else setPrs(EMPTY);
-      setLookupError(e instanceof Error ? e.message : String(e));
+      setLookupError(customerText(e instanceof Error ? e.message : String(e)));
       if (kind === "branches") setTab("commit");
     }
   };

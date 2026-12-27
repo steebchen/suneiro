@@ -1,8 +1,10 @@
 import type { RecoveryMetadata, RecoveryPreview, RecoveryNativeConfirmation } from "./cloudRecovery";
 import { transport } from "./transport";
-import type { TaskFailure } from "./taskFailure";
+import type { TaskFailure, Unsaved } from "./taskFailure";
 import type { Phase } from "./cloudStatus";
 import type { Asked } from "./transcript";
+import type { RootDraft, RootNoteRow } from "./root";
+import type { QueueChange, QueueItem } from "./web/messageQueue";
 
 /** Every command goes through the current transport (Tauri on desktop, Phantom on web). */
 const invoke = <T,>(command: string, args?: Record<string, unknown>) => transport().invoke<T>(command, args);
@@ -157,8 +159,12 @@ export type AgentStatus = {
   logoutCommand: string;
 };
 
-/** Web: the whole task's diff that Suneiro Cloud saved after a turn. `afterLastTurn`: no later turn is missing from it. */
-export type SavedChanges = { diff: string; savedAt: number; afterLastTurn: boolean };
+/**
+ * Cloud: the whole task's diff that Suneiro Cloud saved during or after a turn, against `base`, the task's start commit (null if that is no
+ * full hash). `savedAt`: when the files were read. `afterLastTurn`: it is the last turn's, so no later turn is missing from it.
+ * `duringTurn`: its turn was not over yet.
+ */
+export type SavedChanges = { diff: string; savedAt: number; afterLastTurn: boolean; duringTurn: boolean; base: string | null };
 
 export type ChangedFile = { path: string; status: string; additions: number | null; deletions: number | null };
 
@@ -210,12 +216,24 @@ export type SyncStatus = { ahead: number; behind: number; merging: boolean; conf
 
 export type PermissionOption = { optionId: string; name: string; kind: string };
 
+/** `name`: how the cloud calls it; null until it said so. */
+export type RootModel = { id: string; name: string | null };
+/** Web: one thing Root remembers. `source`: the user's own words, or what they allowed on a card; null when the cloud says something else. */
+export type RootMemory = { id: string; text: string; kind: "preference" | "project"; projectId: string | null; source: "user" | "task" | null; /** as text */ updatedAt: string };
+/** Web: what changes in an entry; `projectId` null is every project. */
+export type RootMemoryChange = Partial<Pick<RootMemory, "text" | "kind" | "projectId">>;
+/** Web: one of Root's models. `payer`: who pays for it if it isn't included; "other" is one this app doesn't know. `connect`: it answers once the user has connected Claude. */
+export type RootModelChoice = { id: string; name: string; payer?: "claude_plan" | "anthropic_key" | "other"; connect?: true };
+/** Web: the user's own Claude for Root, as the cloud tells it: never the token or key itself. */
+export type RootClaude = { kind: "api_key" | "plan_token"; /** as text */ addedAt: string; state: "connected" | "not_accepted" | "ended"; /** False: only stored. Root isn't there for it, so it can be removed and nothing else. */ inUse?: false };
+export type RootModels = { models: RootModelChoice[]; model: RootModel; /** The cloud still offers `model`; without it Root takes no message. */ offered: boolean };
+
 // Raw ACP session/update payload; the transcript reducer interprets it.
 export type AcpUpdate = { sessionUpdate: string; [key: string]: any };
 
 export type CoreEvent = (| { type: "cloudRecoveryState"; sessionId: string; state: RecoveryMetadata }
-  /** `taskId`: the started cloud task behind this chat (web only, for support details). */
-  | { type: "cloudConnection"; sessionId: string; connected: boolean; error: string | null; taskId?: string }
+  /** `taskId`: the started cloud task behind this chat (web only, for support details). `planPays`: web, whether the task says that it runs on the model the plan includes; left out when this event doesn't come from the task. */
+  | { type: "cloudConnection"; sessionId: string; connected: boolean; error: string | null; taskId?: string; planPays?: boolean }
   | { type: "cloudEvent"; sessionId: string; seq: number; event: CoreEvent }
   | { type: "cloudAccount"; account: CloudAccount }
   | { type: "accounts"; provider: string; accounts: Account[] }
@@ -224,16 +242,47 @@ export type CoreEvent = (| { type: "cloudRecoveryState"; sessionId: string; stat
   | { type: "workspaceAdded"; workspace: Workspace }
   | { type: "delegationChanged"; sessionId: string; task: DelegatedTask }
   | { type: "sessionUpdate"; sessionId: string; update: AcpUpdate }
-  | { type: "userMessage"; sessionId: string; text: string; ts: number; images?: string[] }
+  /** `queuedId`: web, the entry of the cloud's list (`cloudQueue`) that became this message. */
+  | { type: "userMessage"; sessionId: string; text: string; ts: number; images?: string[]; queuedId?: string }
+  /** Web: the messages that wait in Suneiro Cloud, and how many it takes; `items` null where it keeps none itself. */
+  | { type: "cloudQueue"; sessionId: string; items: QueueItem[] | null; /** The cloud's queue is switched off: what is still in it (`items` is null then). */ held?: QueueItem[]; limit: number | null }
+  /** Cloud: one of the commands that end in a pull request was taken, or has finished. A result can come with an error: then its work is done and only something after it failed. */
+  | { type: "workspaceCommand"; sessionId: string; commandId: string; operation: "commit" | "push" | "pr"; phase: "queued" | "done"; result?: { revision?: string; contentHash?: string; branch?: string; url?: string; number?: number }; error?: { code: string; url?: string; number?: number } }
+  /** Cloud: what the task says of its pull request, and until when its machine is there at the latest (ms). */
+  | { type: "cloudTask"; sessionId: string; taskId: string; repositoryId: string; publish: { branch: string; available: boolean; reason?: string } | null; executionExpiresAt: number | null; /** Nothing runs in it any more. */ ended: boolean }
   | { type: "checkpoint"; sessionId: string; commit: string }
   | { type: "checkpointRestored"; sessionId: string; commit: string; undo: string | null; ts: number }
-  /** `failure`: why a cloud task stopped (web only; the desktop core sends plain text). `unanswered`: web, what the agent had asked and got no answer to. */
-  | { type: "turnEnd"; sessionId: string; stopReason: string; ts: number; failure?: TaskFailure; unanswered?: Asked[] }
+  /** `failure`: why a cloud task stopped (web only; the desktop core sends plain text). `unanswered`: web, what the agent had asked and got no answer to. `waiting`: web, the steps that waited for a permission. */
+  | { type: "turnEnd"; sessionId: string; stopReason: string; ts: number; failure?: TaskFailure; unanswered?: Asked[]; waiting?: string[]; /** Chats on this Mac: the core stopped the turn for a message that goes out in its place, and the user pressed no Stop. */ forMessage?: boolean; /** Web: how long the turn waited for the user, in milliseconds. */ waited?: number }
   /** `ended`: web, whether the cloud task takes no more messages; left out when this event doesn't say. */
-  /** `phase`: web, what the cloud says about the task, for the line below the last message (lib/cloudStatus.ts). */
-  | { type: "sessionState"; sessionId: string; state: string; error: string | null; failure?: TaskFailure; ended?: boolean; phase?: Phase; unanswered?: Asked[] }
-  /** Web: a message without a clear answer. `checking`: the cloud is asked for it by its key. `missing`: the cloud doesn't have it (yet). */
-  | { type: "messageLookup"; sessionId: string; operation: string; state: "checking" | "missing" }
+  /** `phase`: cloud chats, what the cloud says about the task, for the line below the last message (lib/cloudStatus.ts). */
+  | { type: "sessionState"; sessionId: string; state: string; error: string | null; failure?: TaskFailure; ended?: boolean; phase?: Phase; unanswered?: Asked[]; waiting?: string[] }
+  /**
+   * Cloud chats: a message without a clear answer. `checking`: the cloud is asked for it by its key. `missing`: the cloud doesn't have it (yet).
+   * From the desktop core also `found`: the cloud has it, and `unsure`: nobody can say, with the message itself for a chat that doesn't show it
+   * any more (after a restart). `seen`: desktop, the last event that can't be this message.
+   */
+  | { type: "messageLookup"; sessionId: string; operation: string; state: "checking" | "missing" | "found" | /** Web: the cloud had it, in a Root chat that was deleted since */ "deleted"; seen?: number; /** Web: it can't arrive any more. */ final?: true }
+  | { type: "messageLookup"; sessionId: string; operation: string; state: "unsure"; seen: number; text: string; images: string[] }
+  /** Web, Root's chat: its model is another one now, or can't answer any more. */
+  | { type: "rootModel"; sessionId: string; change: "changed" | "gone"; model: RootModel; /** With "gone", whether it was the user's Claude connection that was missing. Not there: the cloud didn't say. */ needsClaude?: boolean }
+  /** Web, Root's chat: what a task told Root. */
+  | { type: "rootNote"; sessionId: string; note: RootNoteRow }
+  /** Web, Root's chat: Root remembers this from now on, or no longer. `text` null: it went with a chat that was deleted. */
+  | { type: "rootMemory"; sessionId: string; id: string; change: "saved"; text: string | null }
+  | { type: "rootMemory"; sessionId: string; id: string; change: "removed" }
+  /** Web, Root's chat: from here on Root works from a summary of the rows above (`compacted`), or without them (`reset`). */
+  | { type: "rootSummary"; sessionId: string; change: "compacted" | "reset" }
+  /** Web, Root's chat: a chat was deleted, and these rows of the past stand without its text from now on. */
+  | { type: "rootRemoved"; sessionId: string; rows: CoreEvent[] }
+  /** Web, Root's chat: what it is writing, the whole text so far; null when that is over. Never stored: only the rows of the turn count. */
+  | { type: "rootDraft"; sessionId: string; draft: RootDraft | null }
+  /** Web: the models Root can use and the one it has; null where the cloud offers no choice. */
+  | { type: "rootModels"; state: RootModels | null }
+  /** Web: Root's chat was deleted, and this is the new, empty one. `elsewhere`: this tab didn't ask for it. */
+  | { type: "rootReplaced"; session: Session; elsewhere: boolean }
+  /** Web: Suneiro Cloud has no Root for this account any more. */
+  | { type: "rootGone" }
   | { type: "sessionConfig"; sessionId: string; configOptions: ConfigOption[] }
   | { type: "sessionCapabilities"; sessionId: string; capabilities: SessionCapabilities }
   | { type: "sessionTitle"; sessionId: string; title: string }
@@ -258,6 +307,11 @@ export type CoreEvent = (| { type: "cloudRecoveryState"; sessionId: string; stat
       expiresAt?: number;
     }
   | { type: "questionResolved"; sessionId: string; requestId: string }
+  /** Cloud chats: the changes made after `since` could not be saved (null: the cloud names no time), and why; a later save worked, so none are missing. `failure`: web, with the task ID for support. */
+  | ({ type: "changesMissing"; sessionId: string; failure?: TaskFailure } & Unsaved)
+  | { type: "changesSaved"; sessionId: string }
+  /** Cloud: a new diff of the whole task is stored (`api.cloudSavedChanges`). One with the same changes as before comes without this. */
+  | { type: "changesStored"; sessionId: string }
   | { type: "verificationChanged"; workspaceId: string; run: CheckRun }
   | { type: "workspaceStatus"; workspaceId: string; status: string }
   /** Web: the chat no longer exists in Suneiro Cloud. `elsewhere`: this tab didn't ask for it. */
@@ -270,7 +324,7 @@ export type CoreEvent = (| { type: "cloudRecoveryState"; sessionId: string; stat
   /** Web: the account's repositories changed, or which of them it can still use. */
   | { type: "cloudRepositories"; repos: Repo[] }
   /** Web: whether Suneiro Cloud runs tasks at all right now, each time it says what it offers. */
-  | { type: "cloudTasks"; closed: boolean }
+  | { type: "cloudTasks"; closed: boolean; /** what capabilities say about the agents and their models */ agents?: unknown }
   /** `baseBranch`: web, once the repository's default branch is known. */
   | { type: "workspaceBranch"; workspaceId: string; branch: string; baseBranch?: string }
   | { type: "workspacePr"; workspaceId: string; pr: PrStatus | null }
@@ -309,15 +363,52 @@ export type InboxItem = { id: string; sessionId: string; workspaceId: string; re
 export type RepoControls = { maxConcurrent: number; paused: boolean; warningUsd: number | null; stopUsd: number | null; spendSince: number };
 export type ResourceUsage = { sessions: number; running: number; turns: number; inputTokens: number; cachedTokens: number; outputTokens: number; reportedUsd: number; estimatedUsd: number; unknownTurns: number };
 
+type Unsent = { outcome: "refused" | "unclear" | "stopped"; message: string; operation?: string; missing?: boolean; /** an image of it was changed or deleted, so it can't be sent again */ imageLost?: boolean };
+/**
+ * Desktop: a cloud message that the core couldn't send (`cloud/send.rs`). Without an `operation` it was refused, otherwise only the cloud can say, asked by that key.
+ * Or, in a chat on this Mac, one sent now that the user's Stop took back (`TakenBack` in `agent.rs`).
+ */
+class UnsentError extends Error {
+  readonly definite: boolean;
+  readonly operation?: string;
+  readonly missing?: boolean;
+  readonly imageLost?: boolean;
+  readonly stopped: boolean;
+  constructor({ outcome, message, operation, missing, imageLost }: Unsent) {
+    super(message);
+    this.definite = outcome === "refused";
+    this.stopped = outcome === "stopped";
+    Object.assign(this, outcome === "unclear" ? { operation, missing, imageLost } : {});
+  }
+  /** Toasts show the core's sentence. */
+  toString() {
+    return this.message;
+  }
+}
+const unsent = (e: unknown): never => {
+  throw typeof (e as Unsent | null)?.outcome === "string" ? new UnsentError(e as Unsent) : e;
+};
+
 export const api = {
   cloudRecoveryPreview: (workspaceId: string) => invoke<RecoveryPreview>("cloud_recovery_preview", { workspaceId }),
   cloudRequestRecovery: (workspaceId: string, request: RecoveryNativeConfirmation) => invoke<RecoveryMetadata>("cloud_request_recovery", { workspaceId, request }),
   cloudRecoveryStatus: (workspaceId: string) => invoke<RecoveryMetadata>("cloud_recovery_status", { workspaceId }),
+  /**
+   * Desktop: gives up a message without a clear answer that can't be sent again, after asking the cloud for it. Returns its images that are
+   * still as they were, or null when the cloud has the message. Throws the reason, for the user, when it can't be given up.
+   */
+  cloudGiveUp: (sessionId: string, operation: string) => invoke<string[] | null>("cloud_give_up", { sessionId, operation }),
   cloudCommand: (workspaceId: string, commandId: string) => invoke<unknown>("cloud_command", { workspaceId, commandId }),
   cloudWorkspaceState: (workspaceId: string) => invoke<unknown>("cloud_workspace_state", { workspaceId }),
   /** Web: null when Suneiro Cloud has none (or doesn't save any). */
   cloudSavedChanges: (workspaceId: string) => invoke<SavedChanges | null>("cloud_saved_changes", { workspaceId }),
   cloudWorkspaceOperation: (workspaceId: string, request: CloudWorkspaceRequest) => invoke<unknown>("cloud_workspace_operation", { workspaceId, request }),
+  /** One step of a pull request, sent once under the app's own key (`operation`) and then watched until it ends. Only an answer that nobody can use throws. */
+  cloudPublishStep: (workspaceId: string, request: CloudWorkspaceRequest, operation: string) => invoke<PublishOutcome>("cloud_publish_step", { workspaceId, request, operation }),
+  /** Reads the task's events to their end. Throws when Suneiro Cloud can't say. */
+  cloudPublishCheck: (workspaceId: string) => invoke<PublishCheck>("cloud_publish_check", { workspaceId }),
+  /** What the cloud was asked with one command, and what became of it. `wait`: once it has ended. */
+  cloudPublishCommand: (workspaceId: string, commandId: string, wait = false) => invoke<PublishCommand>("cloud_publish_command", { workspaceId, commandId, wait }),
   cloudCheckpoints: (workspaceId: string) => invoke<unknown>("cloud_checkpoints", { workspaceId }),
   configureCloudSession: (sessionId: string, agentId: string, model: string | null = null, effort: string | null = null) => invoke<Session>("configure_cloud_session", { sessionId, agentId, model, effort }),
   cloudBootstrap: () => invoke<CloudConfig>("cloud_bootstrap"),
@@ -350,8 +441,11 @@ export const api = {
   cloudBillingPortal: () => invoke<string>("cloud_billing_portal"),
   /** Web: the text of a message already sent, or null when it can't be read any more. */
   cloudSentMessage: (taskId: string, seq: number) => invoke<string | null>("cloud_sent_message", { taskId, seq }),
-  /** Web, after a reload: whether the cloud has the message that was sent under this key without a clear answer. Throws when it can't say. */
-  cloudMessageSent: (sessionId: string, operation: string, text?: string) => invoke<boolean>("cloud_message_sent", { sessionId, operation, text }),
+  /**
+   * Web, after a reload: whether the cloud has the message that was sent under this key without a clear answer, its request open until `at`.
+   * `not-yet`: it can still arrive, and `messageLookup` says when it can't any more. Throws when the cloud can't say.
+   */
+  cloudMessageSent: (sessionId: string, operation: string, text?: string, at?: number) => invoke<boolean | "not-yet">("cloud_message_sent", { sessionId, operation, text, at }),
   /** Web: keep (or stop keeping) this tab's unsent drafts while the user is on a hosted page. */
   cloudKeepDrafts: (keep: boolean) => invoke<void>("cloud_keep_drafts", { keep }),
   /**
@@ -379,6 +473,24 @@ export const api = {
   listAgents: () => invoke<AgentDef[]>("list_agents"),
   /** The user's one Root chat (created on first call) and how many notes wait for the user to write to it. */
   rootChat: () => invoke<{ session: Session; held: number } | null>("root_chat"),
+  /** Web: the model Root answers with from the next message on. */
+  setRootModel: (model: string) => invoke<void>("set_root_model", { model }),
+  /** Web: deletes Root's chat for good; resolves once it is gone and the new one is there (`rootReplaced`). */
+  deleteRootChat: () => invoke<void>("delete_root_chat"),
+  /** Web: what Root remembers, the newest first. */
+  rootMemories: () => invoke<RootMemory[]>("root_memories"),
+  addRootMemory: (text: string, projectId: string | null) => invoke<RootMemory>("add_root_memory", { text, projectId }),
+  changeRootMemory: (id: string, change: RootMemoryChange) => invoke<RootMemory>("change_root_memory", { id, change }),
+  /** Resolves once the entry is gone, also if it was before. */
+  removeRootMemory: (id: string) => invoke<void>("remove_root_memory", { id }),
+  /** All of them. Chats stay. */
+  clearRootMemory: () => invoke<void>("clear_root_memory"),
+  /** Web: the user's own Claude for Root, null without one; `allowed` false: this account can't connect one, so nothing says that it could. */
+  rootClaude: () => invoke<{ allowed: boolean; claude: RootClaude | null }>("root_claude"),
+  /** Web: takes the place of the one before. Nobody keeps `secret` after this call. */
+  connectRootClaude: (kind: RootClaude["kind"], secret: string) => invoke<RootClaude>("connect_root_claude", { kind, secret }),
+  /** Web: resolves once there is none, also if there was none before. */
+  disconnectRootClaude: () => invoke<void>("disconnect_root_claude"),
   /** Web: the workspace and chat that show a cloud task, or null when it is gone. The chat may be archived. */
   findTask: (taskId: string) => invoke<{ workspaceId: string; sessionId: string } | null>("find_task", { taskId }),
   listRepos: () => invoke<Repo[]>("list_repos"),
@@ -397,7 +509,8 @@ export const api = {
   openPrs: (repoId: string) => invoke<OpenPr[]>("open_prs", { repoId }),
   listAllWorkspaces: () => invoke<Workspace[]>("list_all_workspaces"),
   restoreWorkspace: (workspaceId: string) => invoke<Workspace>("restore_workspace", { workspaceId }),
-  archiveWorkspace: (workspaceId: string) => invoke<void>("archive_workspace", { workspaceId }),
+  /** `scriptFailed`: the project's archive script failed, with the last thing it said. The workspace is archived anyway. */
+  archiveWorkspace: (workspaceId: string) => invoke<{ scriptFailed?: string | null } | void>("archive_workspace", { workspaceId }),
   /** Web: deletes the Cloud chat for good; resolves only once it is gone. */
   deleteCloudChat: (workspaceId: string) => invoke<void>("delete_cloud_chat", { workspaceId }),
   /** Web: drops attached images that will not be sent. */
@@ -420,13 +533,21 @@ export const api = {
   detachSession: (sessionId: string) => invoke<Session>("detach_session", { sessionId }),
   deleteSession: (sessionId: string) => invoke<void>("delete_session", { sessionId }),
   sessionEvents: (sessionId: string) => invoke<CoreEvent[]>("session_events", { sessionId }),
-  /** `operation`: web, the message's Idempotency-Key. */
-  sendPrompt: (sessionId: string, text: string, images: string[] = [], operation?: string) => invoke<void>("send_prompt", { sessionId, text, images, ...(operation ? { operation } : {}) }),
+  /** `operation`: cloud chats, the message's Idempotency-Key, the same each time it is sent. */
+  sendPrompt: (sessionId: string, text: string, images: string[] = [], operation?: string) => invoke<{ queued: boolean } | undefined | void>("send_prompt", { sessionId, text, images, ...(operation ? { operation } : {}) }).catch(unsent),
   steer: (sessionId: string, text: string, images: string[] = []) =>
-    invoke<"injected" | "interrupted" | "sent">("steer", { sessionId, text, images }),
+    invoke<"injected" | "interrupted" | "sent">("steer", { sessionId, text, images }).catch(unsent),
+  /** Web, a cloud with `features.messageQueue` (lib/web/queueActions.ts). `again`: it was sent before, without a clear answer. */
+  queueMessage: (sessionId: string, text: string, images: string[], whenBusy: "queue" | "stop", operation: string, again: boolean) => invoke<{ queued: boolean }>("queue_message", { sessionId, text, images, whenBusy, operation, again }),
+  queueChange: (sessionId: string, itemId: string, change: QueueChange, operation: string, again: boolean) => invoke<{ sent: boolean }>("queue_change", { sessionId, itemId, change, operation, again }),
+  queueEditing: (sessionId: string, itemId: string, editId: string, hold: { expectedVersion: number } | { done: true }) => invoke<void>("queue_editing", { sessionId, itemId, editId, ...hold }),
+  queueLookup: (sessionId: string, operation: string) => invoke<boolean>("queue_lookup", { sessionId, operation }),
+  queueRefresh: (sessionId: string) => invoke<void>("queue_refresh", { sessionId }),
   saveAttachment: (mimeType: string, data: string) => invoke<string>("save_attachment", { mimeType, data }),
   importAttachment: (path: string) => invoke<string>("import_attachment", { path }),
   attachmentDataUrl: (path: string) => invoke<string>("attachment_data_url", { path }),
+  /** Web: an image for a message of this chat that has `beside` images already. */
+  saveCloudImage: (sessionId: string, beside: number, mimeType: string, data: string) => invoke<string>("save_attachment", { mimeType, data, sessionId, beside }),
   cancelPrompt: (sessionId: string) => invoke<void>("cancel_prompt", { sessionId }),
   respondPermission: (sessionId: string, requestId: string, optionId: string | null) =>
     invoke<void>("respond_permission", { sessionId, requestId, optionId }),
@@ -506,6 +627,17 @@ export type CloudProviderConnection = { id: string; family: CloudFamily; provide
 export type CloudConnections = { connections: CloudProviderConnection[]; agents: unknown[] };
 export type CloudWorkspaceOperation = "checkpoint" | "restore_checkpoint" | "revert_file" | "commit" | "push" | "pr";
 export type CloudWorkspaceRequest = { operation: CloudWorkspaceOperation; expectedRevision: string; expectedContentHash: string; confirm: true; path?: string; message?: string; checkpoint?: string; base?: string; title?: string; body?: string };
+/**
+ * What became of a step. `refused`: the cloud didn't take it. `failed`: it ran, and ended with this. `missing`: it never arrived, and can't any
+ * more. `interrupted`: its runner is gone, so nobody knows what it did. `lost`: the task is over, or can't be read any more.
+ */
+export type PublishOutcome =
+  | { outcome: "done"; result: { revision: string; contentHash?: string; url?: string; number?: number } }
+  | { outcome: "refused" | "failed" | "missing" | "interrupted" | "lost"; code?: string };
+/** `events`: the task's `workspaceCommand` and `turnEnd` events. `waiting`: a request for a pull request can still arrive, into this branch. `step`: the last one this device asked for, if nothing came after it. */
+export type PublishCheck = { events: CoreEvent[]; waiting?: { base: string }; step?: "commit" | "push" };
+/** `createdAt`: when the cloud took it. `expected…`: the files it was sent for. */
+export type PublishCommand = { status: "running" | "completed" | "interrupted" | "lost"; createdAt?: string; base?: string; title?: string; body?: string; expectedRevision?: string; expectedContentHash?: string; code?: string };
 export type CloudRepositoryPermission = "read" | "publish";
 
 

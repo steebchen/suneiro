@@ -39,6 +39,11 @@ impl Workspace {
     pub fn is_cloud(&self) -> bool {
         self.path.starts_with("phantom://")
     }
+    /// Until 0.12.1 the app made up a branch, `phantom/<8 hex digits>`, for a Cloud task that was started elsewhere.
+    fn has_made_up_branch(&self) -> bool {
+        let hex = |s: &str| s.len() == 8 && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
+        self.is_cloud() && self.branch.strip_prefix("phantom/").is_some_and(hex)
+    }
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -663,7 +668,7 @@ fn row_to_repo(r: &rusqlite::Row) -> rusqlite::Result<Repo> {
 }
 
 fn row_to_workspace(r: &rusqlite::Row) -> rusqlite::Result<Workspace> {
-    Ok(Workspace {
+    let mut workspace = Workspace {
         id: r.get(0)?,
         repo_id: r.get(1)?,
         name: r.get(2)?,
@@ -675,7 +680,11 @@ fn row_to_workspace(r: &rusqlite::Row) -> rusqlite::Result<Workspace> {
         title: r.get(8)?,
         archived_at: r.get(9)?,
         unread: r.get(10)?,
-    })
+    };
+    if workspace.has_made_up_branch() {
+        workspace.branch.clone_from(&workspace.base_branch);
+    }
+    Ok(workspace)
 }
 
 pub(crate) fn validate_parent(conn: &Connection, id: &str, workspace_id: &str, parent: Option<&str>, max_depth: u8) -> Result<()> {

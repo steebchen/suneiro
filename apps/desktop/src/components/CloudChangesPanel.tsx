@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
-import { Loader2, MessageSquarePlus, RefreshCw } from "lucide-react";
+import { Copy, Download, Loader2, MessageSquarePlus, RefreshCw } from "lucide-react";
 import clsx from "clsx";
 import { api, type CloudWorkspaceOperation, type SavedChanges } from "../lib/api";
+import { downloadPatch, isDamaged, type Moment, SAVED, savedText, savedWhen, type Shown } from "../lib/savedChanges";
 import {
   parseCloudCheckpoints,
   parseCloudReview,
@@ -12,24 +13,51 @@ import {
 } from "../lib/cloudReview";
 import { ARCHIVED_HINT, NO_REPOSITORY_HINT, type ReadOnly } from "../lib/cloud";
 import { filesInDiff } from "../lib/cloudReview";
+import { errorCode } from "../lib/cloudError";
+import { customerText } from "../lib/plans";
+import { publishChat, setPublish, usePublishStore } from "../lib/publishStore";
+import { CloudPullRequest, usePublishOffer } from "./CloudPullRequest";
 import { IS_WEB } from "../lib/platform";
-import { actions, toast, useStore } from "../lib/store";
+import { actions, taskStarted, toast, useStore } from "../lib/store";
+import { changesMissing, NOTHING_SAVED } from "../lib/taskFailure";
+import type { Item } from "../lib/transcript";
 
-/** Phantom's answers when a task has no workspace to read any more. */
-const WORKSPACE_GONE = new Set(["workspace_unavailable", "resume_unavailable", "execution_allocation_expired", "execution_allocation_ending", "repository_unavailable"]);
 /** A turn's end is told before everything of it is done; then the changes are read again a little later. */
-const isBusy = (e: any) => e?.code === "workspace_busy" || String(e).includes("(Phantom workspace_busy, ");
+const isBusy = (e: unknown) => errorCode(e) === "workspace_busy";
+/** The files are more than the cloud sends, or than this app takes. */
+const isTooLarge = (e: unknown) => errorCode(e) === "workspace_result_too_large" || /exceeded the (?:inline )?result budget/.test(String(e));
 const BUSY_RETRIES = 5;
-export const timing = { busyMs: 2_000 };
-const readsSaved = () => IS_WEB && useStore.getState().cloudFeatures.savedChanges === true;
+export const timing = {
+  busyMs: 2_000,
+  /** So long the machine has for its answer, until what the cloud saved is shown meanwhile. */
+  liveMs: 20_000,
+  /** Saves that come together are one read. */
+  savesMs: 100,
+  /** The save after a turn has come by then, also one that no event told of. */
+  lookMs: 45_000,
+};
+/** Suneiro Cloud gives out the changes it saved. Reading them needs no machine. */
+const readsSaved = () => useStore.getState().cloudFeatures.savedChanges === true;
+const viewOf = (sessionId: string | undefined) => (sessionId ? useStore.getState().views[sessionId] : undefined);
+const momentOf = (sessionId: string | undefined): Moment => {
+  const view = viewOf(sessionId);
+  return { running: view?.state === "running", turnEnds: view?.turnEnds ?? 0 };
+};
 
-const labels: Record<CloudWorkspaceOperation, string> = {
+/** The one sentence of the chat about changes that could not be saved. */
+function unsavedIn(items: Item[]) {
+  for (let i = items.length - 1; i >= 0; i--) {
+    const item = items[i];
+    if (item.kind === "error" && item.unsaved) return item.unsaved;
+  }
+}
+
+type Operation = Exclude<CloudWorkspaceOperation, "push" | "pr">;
+const labels: Record<Operation, string> = {
   checkpoint: "Take checkpoint",
   restore_checkpoint: "Restore checkpoint",
   revert_file: "Discard file changes",
   commit: "Commit changes",
-  push: "Push branch",
-  pr: "Create PR",
 };
 
 export function CloudChangesPanel({
@@ -45,20 +73,25 @@ export function CloudChangesPanel({
   const canWrite = useStore((s) => s.cloudScopes.includes("workspace:write"));
   const checkpoints = useStore((s) => s.cloudFeatures.checkpoints === true);
   const restore = useStore((s) => s.cloudFeatures.checkpointRestore === true);
-  const publish = useStore(
-    (s) =>
-      s.cloudFeatures.gitPublish === true &&
-      s.cloudScopes.includes("git:publish"),
-  );
+  const canPush = useStore((s) => s.cloudFeatures.gitPublish === true);
   const [review, setReview] = useState<CloudReview | null>(null);
-  /** Web: the task's sandbox is gone. What the cloud saved of its changes, or null when it saved nothing. */
-  const [saved, setSaved] = useState<SavedChanges | null | undefined>();
-  /** Web: they were saved, but the cloud doesn't have them any more. */
+  /** In place of the files as they are now: what the cloud saved last of the changes, or null when it saved nothing. */
+  const [saved, setSaved] = useState<Shown | null | undefined>();
+  /** They were saved, but the cloud doesn't have them any more. */
   const [expired, setExpired] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  /** The files as they are now were asked for and can't be shown. */
+  const [failed, setFailed] = useState(false);
+  /** Neither could be read, or an action on the files wasn't confirmed. */
+  const [error, setError] = useState<"unread" | "unconfirmed" | null>(null);
   const [busy, setBusy] = useState(false);
   const [blocked, setBlocked] = useState(false);
-  const [operation, setOperation] = useState<CloudWorkspaceOperation | null>(
+  const [large, setLarge] = useState(false);
+  const offer = usePublishOffer(sessionId);
+  /** A pull request is being made, bound to the files as they are: nothing else touches them meanwhile. */
+  const publishes = usePublishStore((s) => !!(sessionId && s.chats[sessionId]?.run));
+  /** The files as its steps read or left them. */
+  const reviewed = usePublishStore((s) => (sessionId ? (s.chats[sessionId]?.review ?? null) : null));
+  const [operation, setOperation] = useState<Operation | null>(
     null,
   );
   const [commentLine, setCommentLine] = useState<number | null>(null);
@@ -77,47 +110,88 @@ export function CloudChangesPanel({
   /** An action ended without a clear answer: that stays on screen until the user refreshes. */
   const [unclear, setUnclear] = useState(false);
   const hash = useRef<string | null>(null);
+  const running = useStore((s) => !!sessionId && s.views[sessionId]?.state === "running");
+  const turnEnds = useStore((s) => (sessionId ? (s.views[sessionId]?.turnEnds ?? 0) : 0));
+  /** A draft has no files yet. */
+  const started = useStore((s) => !sessionId || !s.views[sessionId]?.loaded || taskStarted(s.views[sessionId]));
+  const startedNow = useRef(started);
+  startedNow.current = started;
+  /** Saves that were told of, and looks for one that wasn't: each new number is a reason to read the saved changes again. */
+  const stored = useStore((s) => (sessionId ? (s.views[sessionId]?.changesStored ?? 0) : 0));
+  const [looks, setLooks] = useState(0);
+  const saves = stored + looks;
+  const savesNow = useRef(saves);
+  savesNow.current = saves;
+  const [savesRead, setSavesRead] = useState(saves);
+  const [storing, setStoring] = useState(false);
+  /** The saved diff that is on the screen: the same one stays where it was scrolled to. */
+  const savedDiff = useRef<string | null>(null);
+  /** Counts up when the files as they are now are put on the screen: a read of the saved changes from before must not replace them. */
+  const filesShown = useRef(0);
+  const patience = useRef<ReturnType<typeof setTimeout>>(undefined);
   /** An open action or comment is about what is shown. */
   const inUse = (!ended && !!operation) || commentLine !== null;
   const inUseNow = useRef(inUse);
   inUseNow.current = inUse;
+  const shown = useRef(review);
+  shown.current = review;
+  /** The files that were shown last, also if saved changes took their place since. */
+  const lookedAt = useRef<string | null>(null);
+  if (review) lookedAt.current = review.diff;
+  /** In place of the files. `asked`: the chat when the cloud was asked. */
+  const putSaved = useCallback(
+    (changes: SavedChanges | null, asked: Moment, gone = false) => {
+      setSaved(changes && { ...changes, asked });
+      setExpired(gone);
+      setReview(null);
+      setError(null);
+      setBlocked(false);
+      setOperation(null);
+      setCommentLine(null);
+      hash.current = null;
+      if (scroll.current && savedDiff.current !== (changes?.diff ?? null)) scroll.current.scrollTop = 0;
+      savedDiff.current = changes?.diff ?? null;
+      // The files of a pull request's last step are no longer what is shown.
+      if (sessionId && !publishChat(sessionId).run && publishChat(sessionId).review) setPublish(sessionId, { review: null });
+      // That nothing is saved says nothing about the files of a task that goes on.
+      if (changes || readOnly || viewOf(sessionId)?.ended) actions.setDiffStats(workspaceId, changes ? filesInDiff(changes.diff) : []);
+    },
+    [workspaceId, sessionId, readOnly],
+  );
+  /**
+   * Shows the files as they are now, or what the cloud saved last: at once while the agent works, when the machine refuses or fails for
+   * whatever reason, and when it hasn't answered for a while (then its answer still counts). `byItself`: nobody asked for it.
+   */
   const refresh = useCallback(
     async (reconnect = false, byItself = false, tried = 0) => {
       const current = ++epoch.current;
+      const isCurrent = () => current === epoch.current;
+      // Opened since: this is read again afterwards.
+      const mayShow = () => isCurrent() && !(byItself && inUseNow.current);
       const upTo = progressNow.current;
-      setBusy(true);
+      clearTimeout(patience.current);
       setError(null);
+      setLarge(false);
       setUnclear(false);
-      try {
-        if (reconnect && sessionId) await actions.reconnectCloud(sessionId);
-        const live = readOnly
-          ? undefined
-          : await api.cloudWorkspaceState(workspaceId).catch((e) => {
-              if (!readsSaved() || !WORKSPACE_GONE.has(e?.code)) throw e;
-            });
-        if (live === undefined) {
-          let gone = false;
-          const changes = await api.cloudSavedChanges(workspaceId).catch((e) => {
-            if (e?.code !== "artifact_expired") throw e;
-            gone = true;
-            return null;
-          });
-          // Opened since: this is read again afterwards.
-          if (current !== epoch.current || (byItself && inUseNow.current)) return;
-          setSaved(changes);
-          setExpired(gone);
-          setReview(null);
-          setOperation(null);
-          setCommentLine(null);
-          setBlocked(false);
-          hash.current = null;
-          setRead(upTo);
-          actions.setDiffStats(workspaceId, changes ? filesInDiff(changes.diff) : []);
-          return;
-        }
-        const snapshot = parseCloudReview(live);
-        if (current !== epoch.current || (byItself && inUseNow.current)) return;
+      if (!startedNow.current) {
+        setBusy(false);
+        return;
+      }
+      setBusy(true);
+      let live = false;
+      const showLive = (snapshot: CloudReview) => {
+        live = true;
+        filesShown.current++;
         setSaved(undefined);
+        savedDiff.current = null;
+        setFailed(false);
+        setError(null);
+        if (sessionId) {
+          const { open, run } = publishChat(sessionId);
+          // Somebody writes about what is shown, and that is something else now.
+          if (open && !run && lookedAt.current !== null && lookedAt.current !== snapshot.diff) setPublish(sessionId, { note: { kind: "changed", at: Date.now() } });
+          setPublish(sessionId, { review: null });
+        }
         setReview(snapshot);
         setBlocked(false);
         setCommentLine(null);
@@ -128,41 +202,141 @@ export function CloudChangesPanel({
         // Nobody asked for this read: the same changes stay where they are.
         if (scroll.current && !(byItself && hash.current === snapshot.contentHash)) scroll.current.scrollTop = 0;
         hash.current = snapshot.contentHash;
-      } catch (e) {
-        if (current === epoch.current) {
-          if (byItself && isBusy(e) && tried < BUSY_RETRIES) {
-            setRetries((n) => n + 1);
+      };
+      const showSaved = async (liveFailed: boolean) => {
+        const asked = momentOf(sessionId);
+        const upToSave = savesNow.current;
+        let changes: SavedChanges | null = null;
+        let gone = false;
+        try {
+          if (!readOnly && !readsSaved()) throw new Error("This cloud saves no changes");
+          changes = await api.cloudSavedChanges(workspaceId);
+        } catch (e) {
+          gone = errorCode(e) === "artifact_expired";
+          if (!gone) {
+            if (!isCurrent() || live) return;
+            // What is shown stays, with its time.
+            setRead(upTo);
+            setRetries(0);
+            setError("unread");
+            setBlocked(true);
             return;
           }
-          setRead(upTo);
-          setRetries(0);
-          setError(String(e));
-          setBlocked(true);
         }
-      } finally {
-        if (current === epoch.current) setBusy(false);
-      }
+        if (live || !mayShow()) return;
+        // A pull request is being made from the files on the screen: they stay. After a reload there are none.
+        if (shown.current && sessionId && publishChat(sessionId).run) return;
+        setFailed(liveFailed);
+        setRead(upTo);
+        setRetries(0);
+        setSavesRead(upToSave);
+        putSaved(changes, asked, gone);
+      };
+      const ask = async () => {
+        if (sessionId && (reconnect || (!readOnly && viewOf(sessionId)?.state === "disconnected"))) await actions.reconnectCloud(sessionId);
+        // While the agent works, the cloud refuses to look at its files.
+        if (readOnly || (readsSaved() && momentOf(sessionId).running)) return null;
+        return parseCloudReview(await api.cloudWorkspaceState(workspaceId));
+      };
+      const answer = ask();
+      const first = await new Promise<{ review: CloudReview | null } | { error: unknown } | "late">((done) => {
+        answer.then((review) => done({ review }), (error) => done({ error }));
+        patience.current = setTimeout(() => done("late"), timing.liveMs);
+      });
+      if (!isCurrent()) return;
+      clearTimeout(patience.current);
+      if (first === "late") {
+        // Its answer still counts, unless a turn has begun since: then it is older than what is shown.
+        answer.then((review) => { if (review && mayShow() && !momentOf(sessionId).running) showLive(review); }, () => {});
+        await showSaved(true);
+      } else if ("error" in first) {
+        if (byItself && isBusy(first.error) && tried < BUSY_RETRIES) setRetries((n) => n + 1);
+        else {
+          setLarge(isTooLarge(first.error));
+          await showSaved(true);
+        }
+      } else if (!first.review) await showSaved(false);
+      else if (mayShow()) showLive(first.review);
+      if (isCurrent()) setBusy(false);
     },
-    [workspaceId, sessionId, readOnly],
+    [workspaceId, sessionId, readOnly, putSaved],
   );
   useEffect(() => {
-    void refresh();
+    // A step is under way: its files come from there, or are read when it has ended.
+    if (!(sessionId && publishChat(sessionId).run)) void refresh();
     return () => {
       epoch.current++;
+      clearTimeout(patience.current);
     };
-  }, [refresh]);
+  }, [refresh, sessionId, started]);
+  useEffect(() => {
+    if (!reviewed) return;
+    epoch.current++;
+    setBusy(false);
+    setSaved(undefined);
+    savedDiff.current = null;
+    setFailed(false);
+    setError(null);
+    setBlocked(false);
+    setReview(reviewed);
+    setRead(progressNow.current);
+    hash.current = reviewed.contentHash;
+    actions.setDiffStats(workspaceId, reviewed.files);
+  }, [reviewed, workspaceId]);
+  const published = useRef(publishes);
+  useEffect(() => {
+    if (published.current && !publishes && !shown.current) void refresh();
+    published.current = publishes;
+  }, [publishes, refresh]);
   // Read again when a turn or the task ends, but not under the user's hands.
   useEffect(() => {
-    if (read === progress || busy || working || inUse || unclear || readOnly) return;
+    if (read === progress || busy || working || inUse || unclear || readOnly || publishes) return;
     // Nothing is left to read there; what is shown stays.
     if (ended && !readsSaved()) return;
     if (!retries) return void refresh(false, true);
     const timer = setTimeout(() => void refresh(false, true, retries), timing.busyMs);
     return () => clearTimeout(timer);
-  }, [read, progress, busy, working, inUse, unclear, readOnly, ended, retries, refresh]);
+  }, [read, progress, busy, working, inUse, unclear, readOnly, ended, retries, refresh, publishes]);
   useEffect(() => {
     if (ended) setOperation(null);
   }, [ended]);
+
+  /** The files as they are now aren't shown, and not only not yet. */
+  const noFiles = !review && (saved !== undefined || error !== null);
+  // A new save, while no files are shown: only what the cloud saved is read again, one read at a time. If that fails, what is shown stays.
+  useEffect(() => {
+    if (savesRead === saves || storing || busy || !noFiles || !readsSaved()) return;
+    const timer = setTimeout(() => {
+      const current = epoch.current;
+      const files = filesShown.current;
+      const asked = momentOf(sessionId);
+      setStoring(true);
+      void api
+        .cloudSavedChanges(workspaceId)
+        .then((changes) => { if (current === epoch.current && files === filesShown.current) putSaved(changes, asked); }, () => {})
+        .then(() => {
+          setSavesRead(saves);
+          setStoring(false);
+        });
+    }, timing.savesMs);
+    return () => clearTimeout(timer);
+  }, [savesRead, saves, storing, busy, noFiles, workspaceId, sessionId, putSaved]);
+  // The save after a turn comes up to 40 seconds later, and without an event if only its time is new: one more look finds it.
+  const endSeen = useRef(0);
+  useEffect(() => {
+    endSeen.current = Date.now();
+  }, [turnEnds]);
+  const looked = useRef<number | null>(null);
+  const isCut = !!saved && savedWhen(saved, { running, turnEnds }) === "cut";
+  useEffect(() => {
+    if (!isCut || ended || readOnly || looked.current === turnEnds) return;
+    const timer = setTimeout(() => {
+      looked.current = turnEnds;
+      setLooks((n) => n + 1);
+    }, Math.max(0, timing.lookMs - (Date.now() - endSeen.current)));
+    return () => clearTimeout(timer);
+  }, [isCut, ended, readOnly, turnEnds]);
+
   const lines = useMemo(
     () => {
       const diff = review?.diff ?? saved?.diff;
@@ -174,7 +348,17 @@ export function CloudChangesPanel({
     () => (saved ? filesInDiff(saved.diff).length : 0),
     [saved],
   );
-  const why = readOnly === "repository" ? NO_REPOSITORY_HINT : readOnly ? ARCHIVED_HINT : "The task's sandbox has ended";
+  /** Why nothing can be done here any more; null while the task lives, as far as this app knows. */
+  const over = readOnly === "repository" ? NO_REPOSITORY_HINT : readOnly ? ARCHIVED_HINT : ended ? "The task's sandbox has ended" : null;
+  const taskId = useStore((s) => (sessionId ? (s.views[sessionId]?.cloudTask?.taskId ?? s.views[sessionId]?.cloudConnection?.taskId) : undefined)) || workspaceId;
+  /** What the chat says of changes that could not be saved: then later ones really are missing. */
+  const unsaved = useStore((s) => (sessionId && s.views[sessionId] ? unsavedIn(s.views[sessionId].transcript.items) : undefined));
+  const missing = unsaved && changesMissing(unsaved);
+  /** Until the files as they are now were asked for in vain, it is the agent's work that they wait for. */
+  const waits = working || !failed;
+  const savedAt = saved ? savedText(saved, { running, turnEnds }) : null;
+  const notNow = !ended && readOnly !== "archived" ? SAVED.notNow : null;
+  const noActions = over ? `${over}, so its files can't be changed here.` : waits ? SAVED.agentWorks : SAVED.noLiveView;
   // The task can't take a comment on what is only a record.
   const commentable = !!sessionId && !saved && !ended;
   const virtual = useVirtualizer({
@@ -188,7 +372,6 @@ export function CloudChangesPanel({
       path?: string;
       message?: string;
       checkpoint?: string;
-      base?: string;
     },
     confirmed: boolean,
   ) => {
@@ -198,24 +381,24 @@ export function CloudChangesPanel({
     setError(null);
     setOperation(null);
     try {
-      const result = (await api.cloudWorkspaceOperation(workspaceId, request)) as { url?: unknown } | null;
-      toast(request.operation === "pr" && typeof result?.url === "string" ? `Pull request opened: ${result.url}` : "Cloud action completed", "info");
+      await api.cloudWorkspaceOperation(workspaceId, request);
+      toast("Cloud action completed", "info");
       await refresh();
-    } catch (e) {
-      setError(String(e));
+    } catch {
+      // Whatever it was: the server's words are for nobody, and only the files say what came of it.
+      setError("unconfirmed");
       setBlocked(true);
       setUnclear(true);
     } finally {
       setBusy(false);
     }
   };
-  const operations: CloudWorkspaceOperation[] = canWrite && saved === undefined && !readOnly && !ended
+  const operations: Operation[] = canWrite && saved === undefined && !readOnly && !ended
     ? [
         "commit",
         "revert_file",
         ...(checkpoints ? ["checkpoint" as const] : []),
         ...(checkpoints && restore ? ["restore_checkpoint" as const] : []),
-        ...(publish ? ["push" as const, "pr" as const] : []),
       ]
     : [];
   return (
@@ -233,8 +416,8 @@ export function CloudChangesPanel({
         <span className="flex-1" />
         <button
           aria-label="Refresh cloud review"
-          disabled={busy || !!operation}
-          onClick={() => void refresh(blocked)}
+          disabled={busy || !!operation || publishes}
+          onClick={() => void refresh(blocked || (failed && !ended))}
           className="rounded p-1 text-muted hover:bg-hover disabled:opacity-50"
         >
           {busy ? (
@@ -244,12 +427,13 @@ export function CloudChangesPanel({
           )}
         </button>
       </div>
+      {sessionId && offer && !readOnly && <CloudPullRequest sessionId={sessionId} offer={offer} review={review} large={large} hidden={noFiles && !publishes} />}
       {operations.length > 0 && (
         <div className="flex flex-wrap gap-1 border-b border-border px-2 py-1">
           {operations.map((item) => (
             <button
               key={item}
-              disabled={!review || busy || blocked}
+              disabled={!review || busy || blocked || publishes}
               onClick={() => setOperation(item)}
               className="rounded px-2 py-1 text-xs text-muted hover:bg-hover hover:text-fg disabled:opacity-40"
             >
@@ -258,35 +442,36 @@ export function CloudChangesPanel({
           ))}
         </div>
       )}
-      {error && (
-        <div
-          role="alert"
-          className="selectable border-b border-border px-3 py-2 text-xs text-danger"
-        >
-          {error}
-          <p className="mt-1 text-muted">
-            No action was replayed. Reconnect and refresh to inspect the task
-            before trying again.
-          </p>
+      {error && !(error === "unread" && large && offer?.kind === "button") && (
+        <div role="alert" className="selectable border-b border-border px-3 py-2 text-xs text-danger">
+          {SAVED[error]}
         </div>
       )}
       {saved && (
-        <div role="note" className="border-b border-border bg-hover/50 px-3 py-2 text-xs">
-          <p>
-            Saved after {saved.afterLastTurn ? "the last turn" : "an earlier turn"}, {new Date(saved.savedAt).toLocaleString()}.
-            {!saved.afterLastTurn && " Later changes are not in it."}
-          </p>
-          <p className="mt-0.5 text-muted">
-            {why}, so its files can't be changed here.
-          </p>
+        <div role="note" className="max-h-[60%] shrink-0 space-y-1 overflow-y-auto border-b border-border bg-hover/50 px-3 py-2 text-xs">
+          <p>{savedAt}</p>
+          {notNow && <p className="text-muted">{notNow}</p>}
+          {missing && <p>{missing}</p>}
+          <p className="text-muted">{noActions}</p>
+          <TakeAlong saved={saved} taskId={taskId} />
         </div>
       )}
+      <FirstSaid text={saved ? [savedAt, notNow, missing, noActions].filter(Boolean).join(" ") : null} />
       {saved === null && !error && (
-        <p className="p-4 text-xs text-muted">
-          {expired ? "The changes of this task are no longer stored." : `${why}, and Suneiro Cloud saved no diff of its changes. Pushed branches are on GitHub.`}
-        </p>
+        <div className="space-y-2 p-4 text-xs text-muted">
+          <p>
+            {expired
+              ? "The changes of this task are no longer stored."
+              : over
+                ? `${over}. ${unsaved?.saved === false ? missing : `${NOTHING_SAVED}.`}${canPush ? " Pushed branches are on GitHub." : ""}`
+                : waits
+                  ? SAVED.nothingYet
+                  : SAVED.nothing}
+          </p>
+          {!expired && !over && missing && missing !== `${NOTHING_SAVED}.` && <p>{missing}</p>}
+        </div>
       )}
-      {!review && saved === undefined && (
+      {!review && saved === undefined && !error && (
         <p className="p-4 text-xs text-muted">
           {busy
             ? "Loading a revision-bound review…"
@@ -405,6 +590,46 @@ export function CloudChangesPanel({
   );
 }
 
+/** Read out once, when it appears, and not at every save. */
+function FirstSaid({ text }: { text: string | null }) {
+  const [said, setSaid] = useState("");
+  const before = useRef(false);
+  useEffect(() => {
+    // Its words are those of the moment it appeared: once they aren't true any more, they are gone.
+    setSaid(text && !before.current ? text : "");
+    before.current = !!text;
+  }, [text]);
+  return <span data-saved-said role="status" className="sr-only">{said}</span>;
+}
+
+const SMALL = "flex items-center gap-1 rounded-md border border-border px-2 py-1 hover:bg-hover max-md:min-h-10";
+/** The saved diff as a patch, exactly as it is stored. */
+function TakeAlong({ saved, taskId }: { saved: SavedChanges; taskId: string }) {
+  const damaged = useMemo(() => isDamaged(saved.diff), [saved.diff]);
+  const copy = async () => {
+    try {
+      await navigator.clipboard.writeText(saved.diff);
+      toast("Copied", "info");
+    } catch {
+      toast("Couldn't copy");
+    }
+  };
+  return (
+    <>
+      <div className="flex flex-wrap gap-2 pt-1">
+        <button onClick={() => void copy()} className={SMALL}><Copy size={12} /> Copy patch</button>
+        {IS_WEB && <button onClick={() => downloadPatch(taskId, saved.diff)} className={SMALL}><Download size={12} /> Download patch</button>}
+      </div>
+      {saved.base && (
+        <p className="text-muted">
+          {SAVED.apply(saved.base.slice(0, 12)).split("`").map((part, i) => (i % 2 ? <code key={i}>{part}</code> : part))}
+        </p>
+      )}
+      {damaged && <p className="text-warn">{SAVED.damaged}</p>}
+    </>
+  );
+}
+
 function CloudOperationDialog({
   operation,
   workspaceId,
@@ -412,7 +637,7 @@ function CloudOperationDialog({
   onClose,
   onApply,
 }: {
-  operation: CloudWorkspaceOperation;
+  operation: Operation;
   workspaceId: string;
   review: CloudReview;
   onClose: () => void;
@@ -421,16 +646,11 @@ function CloudOperationDialog({
         path?: string;
         message?: string;
         checkpoint?: string;
-        base?: string;
     },
     confirmed: boolean,
   ) => Promise<void>;
   }) {
   const [message, setMessage] = useState("");
-  const defaultBase = useStore(
-    (s) => s.workspaces.find((w) => w.id === workspaceId)?.baseBranch ?? "",
-  );
-  const [base, setBase] = useState(defaultBase);
   const [path, setPath] = useState("");
   const [checkpoint, setCheckpoint] = useState("");
   const [manifests, setManifests] = useState<CloudCheckpoint[]>([]);
@@ -439,12 +659,12 @@ function CloudOperationDialog({
   useEffect(() => {
     if (operation !== "restore_checkpoint") return;
     let live = true;
-    void api.cloudCheckpoints(workspaceId).then(
+    void api.cloudCheckpoints(workspaceId).then(parseCloudCheckpoints).then(
       (value) => {
-        if (live) setManifests(parseCloudCheckpoints(value));
+        if (live) setManifests(value);
       },
-      (e) => {
-        if (live) setError(String(e));
+      () => {
+        if (live) setError(SAVED.noCheckpoints);
       },
     );
     return () => {
@@ -460,8 +680,7 @@ function CloudOperationDialog({
   }, [onClose]);
   const valid =
     confirmed &&
-    (!(["commit", "pr"] as string[]).includes(operation) || !!message.trim()) &&
-    (operation !== "pr" || !!base.trim()) &&
+    (operation !== "commit" || !!message.trim()) &&
     (operation !== "revert_file" || !!path) &&
     (operation !== "restore_checkpoint" || !!checkpoint);
   return (
@@ -478,8 +697,8 @@ function CloudOperationDialog({
         onSubmit={(e) => {
           e.preventDefault();
           if (!valid) return;
-          void onApply({ path, message, checkpoint, base }, confirmed).catch((e) =>
-            setError(String(e)),
+          void onApply({ path, message, checkpoint }, confirmed).catch((e) =>
+            setError(customerText(String(e))),
           );
         }}
       >
@@ -489,33 +708,14 @@ function CloudOperationDialog({
           <code>{review.revision.slice(0, 12)}</code>. If its contents changed,
           the server must reject this action.
         </p>
-        {(["commit", "pr"] as string[]).includes(operation) && (
+        {operation === "commit" && (
           <label className="block text-xs text-muted">
-            {operation === "pr" ? "Pull request title" : "Commit message"}
+            Commit message
             <input
               autoFocus
               value={message}
               onChange={(e) => setMessage(e.target.value)}
-              maxLength={operation === "pr" ? 200 : 10000}
-              className="selectable mt-1 w-full rounded border border-border bg-bg p-2 text-fg"
-            />
-          </label>
-        )}
-        {(operation === "push" || operation === "pr") && (
-          <p className="text-xs text-muted">
-            Pushes only this cloud task's own branch, never the default or a
-            chosen branch. Uses a single-use, repository-scoped credential that
-            the agent never sees.
-            {operation === "pr" && " Push the branch before creating the PR."}
-          </p>
-        )}
-        {operation === "pr" && (
-          <label className="block text-xs text-muted">
-            Base branch
-            <input
-              value={base}
-              onChange={(e) => setBase(e.target.value)}
-              maxLength={250}
+              maxLength={10000}
               className="selectable mt-1 w-full rounded border border-border bg-bg p-2 text-fg"
             />
           </label>

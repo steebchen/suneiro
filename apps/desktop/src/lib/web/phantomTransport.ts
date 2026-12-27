@@ -1,18 +1,29 @@
-import type { AgentDef, CloudAccount, CoreEvent, Repo, SavedChanges, Session, Settings, Workspace, Branch, OpenPr, PrivateRefs } from "../api";
-import { checkEnvelope, EventLog, eventTime, normalizeEvent, snapshotEvents, type RemoteEvent, type TaskSnapshot } from "../phantomEvents";
-import { fromRoot, ROOT_ID } from "../root";
+import type { AgentDef, PublishCheck, PublishCommand, PublishOutcome, CloudAccount, CoreEvent, Repo, RootClaude, RootMemory, RootMemoryChange, RootModelChoice, RootModels, SavedChanges, Session, Settings, Workspace, Branch, OpenPr, PrivateRefs } from "../api";
+import { checkEnvelope, cloudState, cloudTask, EventLog, eventTime, isAsk, isClosed, modelName, normalizeEvent, savedDiffOf, snapshotEvents, type RemoteEvent, type TaskSnapshot } from "../phantomEvents";
+import { fromRoot, ROOT_ID, type RootDraft } from "../root";
 import { UnsupportedCommand, type Transport } from "../transport";
-import { byActivity, isSafeCloudBrowserUrl, NO_REPOSITORY, NOT_RESTORABLE, TASKS_CLOSED, tasksClosed } from "../cloud";
+import { byActivity, isSafeCloudBrowserUrl, NO_REPOSITORY, NOT_RESTORABLE, TASKS_CLOSED, tasksClosed, withRealBranch } from "../cloud";
+import { KEEPS_MODEL, MODEL_NOT_OFFERED, modelGoneText } from "../cloudModel";
 import { cloudPause } from "../cloudPause";
 import { forgetSent, moveUnsent } from "../forgetChat";
-import { checkWorkspaceRequest, filePatch, FORK_PR_REFUSED, reviewFiles, safeRelativePath, stripInvisible, validBranch, validContentHash, validPrUrl, validSha, validUuid, checkConsentUrl, consentPermissions, trustedBrokerOrigin } from "./cloudOps";
+import { arrivesFor } from "../sentDraft";
+import { checkWorkspaceRequest, filePatch, FORK_PR_REFUSED, reviewFiles, safeRelativePath, stripInvisible, taskPublishBranches, validBranch, validContentHash, validPrUrl, validSha, validUuid, checkConsentUrl, consentPermissions, trustedBrokerOrigin } from "./cloudOps";
 import { canPlan } from "./agentMode";
+import { taskBranch as publishBranch } from "../cloudPublish";
+import { PublishMemory } from "./publishMemory";
+import { connectRefusal } from "../repositoryConsent";
+import { base64Bytes, imagesOver, isImage, MAX_TASK_IMAGES, NO_IMAGE, NO_ROOM, TASK_FULL, webImagePath } from "../cloudImages";
 import { canonicalUrl, githubDefaultBranch, githubResolver, parseGitHubRepo, type RevisionResolver } from "./github";
-import { accountChangesLimit, accountLimitText, taskTime } from "../plans";
+import { accountLimitText, type OwnPlace, taskTime } from "../plans";
 import { DRAFTS_KEY, LEAVE_KEY } from "./keys";
 import { type Retention, chatRetention, isDeletedTask } from "../retention";
 import { hasEnded } from "../taskFailure";
 import { forgetPlace } from "./address";
+import { type QueueChange, readQueue, SWITCHED_OFF } from "./messageQueue";
+import { readDraft, RootDrafts } from "./rootDrafts";
+import { payerOf, readClaude } from "./rootClaude";
+import { checkText, readMemory } from "./rootMemory";
+import { chatsIn, isAbout, losesText, type Scope, scopeOf } from "./rootForget";
 import { forgetUnsent } from "./consentReturn";
 import { CLOUD_NOT_OPEN } from "./errorText";
 import { noteCloudError } from "./support";
@@ -38,7 +49,7 @@ export type PhantomWebOptions = {
   /** Delay before reopening a closed event stream. */
   reconnectMs?: number;
   /** Per-device conveniences (theme); defaults to none. */
-  storage?: Pick<Storage, "getItem" | "setItem">;
+  storage?: Pick<Storage, "getItem" | "setItem" | "removeItem">;
   /** Per-tab storage that keeps unsent drafts across a reload while GitHub access is being granted. */
   draftStorage?: Pick<Storage, "getItem" | "setItem" | "removeItem">;
   uuid?: () => string;
@@ -62,6 +73,8 @@ type Link = {
   sync: Promise<void> | null;
   /** A prompt whose acknowledgement was lost: never resent by itself. `settle` asks the cloud for it; sent again by the user, it keeps its key. */
   uncertain: Unanswered | null;
+  /** Asks for it again once it can't arrive any more. */
+  again?: ReturnType<typeof setTimeout>;
   /** The cloud has that prompt, and its text is being taken out of the app. */
   confirming?: { asked: Unanswered; done: Promise<void> };
   /** Last result of each read-only workspace operation (review, list), for passive reads. */
@@ -71,8 +84,16 @@ type Link = {
   /** Related task: the source task and its frozen committed snapshot, sent when the task is created. */
   parentTaskId: string | null;
   sourceSnapshotId: string | null;
-  /** The account's Root chat (`/v1/root`): a task without a source, docs/ROOT-CLOUD.md. */
+  /** The account's Root chat (`/v1/root`): a task without a source, docs/ROOT-CLOUD.md. Deleting it gives another task ID, and another link (`follow`). */
   root?: boolean;
+  /** Root's model, as the app was last told; what the cloud calls its models; and a change on its way: why it failed, or null. */
+  models?: RootModels | null;
+  modelNames?: Map<string, string>;
+  changing?: Promise<unknown>;
+  /** What Root is writing. A task has none. */
+  drafts?: RootDrafts;
+  /** Which of Root's cards and turns are about deleted chats. */
+  forgotten?: Scope;
   /** Replaying stored history: recorded, not announced. */
   quiet?: boolean;
   /** The cloud deleted this expired task's events: there is nothing left to stream. */
@@ -96,14 +117,32 @@ type Link = {
   /** Prompts the cloud took whose event isn't in the chat yet: Idempotency-Key -> turn. */
   awaited?: Map<string, string>;
   deleting?: boolean;
+  /** The cloud keeps the messages that wait (`features.messageQueue`), as it last said. */
+  queue?: boolean;
+  /** Images already uploaded for a message of the queue, by its key: the same request goes out again. */
+  uploads?: Map<string, string[]>;
 };
 
-/** A prompt sent without a clear answer, by its Idempotency-Key. `reloaded`: by the page before this one; `missing`: the cloud then didn't have it. */
-type Unanswered = { operation: string; text?: string; images?: string[]; reloaded?: boolean; missing?: boolean; /** Images of the message the user sends now, perhaps the same one, edited: they stay in this tab. */ resent?: string[] };
+/**
+ * A prompt sent without a clear answer, by its Idempotency-Key. `at`: until when its request was open. `reloaded`: by the page before this
+ * one; `missing`: the cloud then didn't have it, and it can't arrive any more.
+ */
+type Unanswered = { operation: string; at?: number; text?: string; images?: string[]; reloaded?: boolean; missing?: boolean; /** Images of the message the user sends now, perhaps the same one, edited: they stay in this tab. */ resent?: string[] };
+/** Whether an item of the list `before` is not in `now` any more. */
+const missingFrom = (before: unknown, now: unknown) => {
+  const left = new Set(readQueue(now).map((i) => i.id));
+  return readQueue(before).some((i) => !left.has(i.id));
+};
+/** The messages that the cloud held because its queue was switched off. */
+const heldBySwitch = (task: TaskSnapshot["task"]) => readQueue(task?.queue).filter((i) => i.code === SWITCHED_OFF).map((i) => i.id);
 /** Until this is settled, the chat takes nothing new. */
 const unsure = (link: Link) => !!link.uncertain && !link.uncertain.missing;
 
 type Attachment = { mimeType: string; data: string };
+/** The images the task has, as far as this page knows, and these: the cloud takes no more. Without a status, because the app says it: it is no answer about an earlier try (`definite`). */
+function checkTaskImages(link: Link, more: number) {
+  if ((link.snapshot?.task?.attachments?.length ?? 0) + more > MAX_TASK_IMAGES) throw new PhantomError(0, "images_task_full", TASK_FULL);
+}
 /** A private repository's branches or open pull requests from the cloud's ref lookup (names and SHAs only). */
 type RefLookup = {
   at: number;
@@ -121,8 +160,7 @@ const MAX_REF_PAGES = 3;
 const MAX_REF_PAGES_LIMIT = 10;
 const REF_CACHE_MS = 60_000;
 type CloudRepo = Repo & { url: string; permissions: string[] };
-/** The whole diff Phantom saved after a turn (`<commandId>.changes.diff`). */
-const SAVED_DIFF = /^([0-9a-f-]{36})\.changes\.diff$/i;
+/** The whole diff Phantom saved during or after a turn (`<commandId>.changes.diff`). */
 const NO_REPOSITORY_NAME = "Repository not connected";
 const MAX_TITLE = 200;
 const oneLine = (text: string) => text.replace(/[\p{Cc}\p{Zl}\p{Zp}\s]+/gu, " ").trim();
@@ -142,16 +180,35 @@ function restorableUntil(task: any): number {
   return Math.min(...[task?.executionExpiresAt, task?.retentionUntil].filter((at) => typeof at === "number"), Infinity);
 }
 
-/** Slack between a task's creation and the start of its time, which the cloud doesn't publish. */
-const STARTS_WITHIN_S = 90;
+/**
+ * How much later than its limit a task may end, counted from its creation: Phantom adds 120 seconds for the start of a task
+ * above 600 seconds (its `sandboxLifetimeSeconds`), and reads the clock for the end a moment after the one for the creation.
+ */
+const STARTS_WITHIN_S = 121;
 /** How long a task could run, only if the limit the cloud reports now is the one this task got. */
 function timeLimit(times: Link["times"], seconds: number | undefined): string | undefined {
   const ran = typeof times?.executionExpiresAt === "number" ? (times.executionExpiresAt - Date.parse(String(times.createdAt))) / 1000 : NaN;
   return seconds !== undefined && ran >= seconds - 1 && ran <= seconds + STARTS_WITHIN_S ? taskTime(seconds) : undefined;
 }
 
+/** How long the refusal of a new task waits for the user's own places. */
+const PLACES_WITHIN_MS = 5_000;
+/** The places in Suneiro Cloud that these tasks hold: a finished one keeps its place until its end, archived or not. */
+function heldPlaces(tasks: unknown, now = Date.now()): OwnPlace[] {
+  if (!Array.isArray(tasks)) return [];
+  return tasks.flatMap((task) => {
+    const until = task?.executionExpiresAt;
+    const status = task?.status === ARCHIVED ? (task.archivedStatus ?? "idle") : task?.status;
+    if (typeof until !== "number" || !(until > now) || typeof status !== "string" || typeof task.availabilityReason === "string") return [];
+    return ["cancelled", "failed", "interrupted", "expired"].includes(status) ? [] : [{ until, running: status !== "idle" }];
+  });
+}
+
 const AGENT_NAMES: Record<string, string> = { claude: "Claude Code", codex: "Codex", opencode: "OpenCode" };
 const MODEL_UNAVAILABLE = "This model isn't available in Suneiro Cloud right now. Choose another one.";
+/** The model isn't offered (any more). `code` lets the app say it at the text box. A task that started keeps its model, so nobody can choose another one there. */
+const modelNotOffered = ({ taskId, session }: Link) =>
+  Object.assign(new Error(taskId ? modelGoneText(session.model, true) : MODEL_UNAVAILABLE), { code: MODEL_NOT_OFFERED });
 /** Why no task runs with this agent, for the user. */
 const agentUnavailable = (caps: any, family: string) => new Error(tasksClosed(caps) ? TASKS_CLOSED : `${AGENT_NAMES[family] ?? "This agent"} isn't available in Suneiro Cloud right now. Choose another model.`);
 /** Desktop features with no web implementation yet; hidden by reporting them unsupported. */
@@ -166,10 +223,18 @@ const WORKING = new Set(["queued", "provisioning", "ready", "running", "waiting_
 /** Phantom's refusals of a message to a task that can't go on. */
 const TASK_OVER = new Set(["execution_allocation_ending", "execution_allocation_expired", "resume_unavailable", "task_unavailable"]);
 /** Answers with a 503 that come before anything is kept: the repository couldn't be checked. */
-const REFUSED_BEFORE = new Set(["source_verification_rate_limited", "source_verification_unavailable"]);
+const REFUSED_BEFORE = new Set(["source_verification_rate_limited", "source_verification_unavailable", "root_unavailable", "root_history_full"]);
+/** Whether this is a clear no. Root refuses for want of room before it keeps anything, too. */
+const isRefusal = (link: Link, e: unknown): e is PhantomError => e instanceof PhantomError && (e.definite || (!!link.root && e.status === 507 && e.code === "storage_pressure"));
+/** The longest message to Root (its docs/ROOT-CLOUD.md). */
+const MAX_ROOT_PROMPT_BYTES = 32_768;
+/** Where a message to Root is: also its chat's ID, because after a deletion the same number is another message's. */
+const rootPlace = (taskId: string | null) => `${ROOT_ID}/${taskId}`;
+/** Root is off for this account. A card that is gone has a code of its own. */
+const isRootOff = (e: unknown) => e instanceof PhantomError && e.status === 404 && e.code === "not_found";
 /** Longer than a GitHub consent takes (its ticket lasts 30 minutes); older drafts are dropped. */
 const DRAFTS_TTL_MS = 3_600_000;
-type SavedDraft = Pick<Link, "workspace" | "session" | "repositoryId" | "revision" | "plan" | "parentTaskId" | "sourceSnapshotId"> & { /** Its first prompt was sent under this key, without a clear answer. */ operation?: string };
+type SavedDraft = Pick<Link, "workspace" | "session" | "repositoryId" | "revision" | "plan" | "parentTaskId" | "sourceSnapshotId"> & { /** Its first prompt was sent under this key, without a clear answer. */ operation?: string; /** Until when that request was open. */ sentAt?: number };
 
 export class PhantomError extends Error {
   constructor(readonly status: number, readonly code: string, message: string, readonly details: Record<string, unknown> = {}) {
@@ -223,6 +288,14 @@ const EMPTY: Record<string, () => unknown> = {
   repo_controls: () => ({ maxConcurrent: 0, paused: false, warningUsd: null, stopUsd: null, spendSince: 0 }),
 };
 
+/** The entry in the answer to a write. Without it nobody knows what the cloud has. */
+function savedMemory(answer: any): RootMemory {
+  const entry = readMemory(answer?.memory);
+  if (!entry) throw cloudUnreachable();
+  return entry;
+}
+
+const CLAUDE_PATH = "/v1/root/claude";
 const linkPath = (link: Link) => (link.root ? "/v1/root" : `/v1/tasks/${encodeURIComponent(link.taskId!)}`);
 /** Root did something to the task list: show it without a reload. */
 const changesTasks = (event: CoreEvent) => event.type === "sessionUpdate" && event.update?.sessionUpdate === "tool_call" && /__(start_chat|clear_chats)$/.test(event.update.title ?? "") && /"executed":\s*(true|"partial"|"unknown")/.test(event.update.content?.[0]?.content?.text ?? "");
@@ -232,6 +305,8 @@ export class PhantomWebTransport implements Transport {
   private listeners = new Set<(events: CoreEvent[]) => void>();
   private links = new Map<string, Link>();
   private root: Link | null = null;
+  /** Entries for Root's memory that were sent without a clear answer, by what was sent -> Idempotency-Key: the same once more is the same entry. */
+  private memoryKeys = new Map<string, string>();
   private repos = new Map<string, CloudRepo>();
   private attachments = new Map<string, Attachment>();
   /** Task and chat ids of deleted chats: an answer still in flight must not bring one back. */
@@ -256,11 +331,14 @@ export class PhantomWebTransport implements Transport {
   /** ... and how long a task may run. */
   private maxSeconds: number | undefined;
   private privateAvailable = false;
+  /** What this browser asked for of a task's pull request. */
+  private readonly published: PublishMemory;
   /** The browser repository consent in progress (metadata only; the one-time ticket URL is never kept). */
   private consent: Record<string, unknown> | null = null;
   private loaded: Promise<void> | null = null;
   /** The account's lists were read once. Until then each read has a limit (`startLimit`), because the app waits for it. */
   private started = false;
+  private closed = false;
   private settings: Settings;
   private readonly endpoint: string;
   private readonly fetch: typeof fetch;
@@ -270,6 +348,7 @@ export class PhantomWebTransport implements Transport {
   constructor(private options: PhantomWebOptions) {
     this.endpoint = options.endpoint.replace(/\/+$/, "");
     this.fetch = options.fetch ?? ((...args) => globalThis.fetch(...args));
+    this.published = new PublishMemory(options.storage, () => options.auth.account().subject ?? null);
     this.resolveRevision = options.resolveRevision ?? githubResolver(this.fetch, () => this.privateAvailable);
     this.uuid = options.uuid ?? (() => crypto.randomUUID());
     const theme = options.storage?.getItem("suneiro.web.theme");
@@ -322,6 +401,21 @@ export class PhantomWebTransport implements Transport {
       return link ? [{ ...link.session }] : [];
     },
     root_chat: () => this.rootChat(),
+    set_root_model: ({ model }: { model: string }) => this.setRootModel(model),
+    delete_root_chat: () => this.deleteRoot(),
+    root_memories: async (): Promise<RootMemory[]> => {
+      const entries = (await this.memory("GET"))?.memories;
+      if (!Array.isArray(entries)) throw cloudUnreachable();
+      return entries.flatMap((entry: unknown) => readMemory(entry) ?? []);
+    },
+    add_root_memory: ({ text, projectId }: { text: string; projectId: string | null }) => this.addMemory(text, projectId),
+    change_root_memory: async ({ id, change }: { id: string; change: RootMemoryChange }) => savedMemory(await this.memory("PATCH", id, { ...change, ...(change.text === undefined ? {} : { text: checkText(change.text) }) })),
+    remove_root_memory: ({ id }: { id: string }) => this.removeMemory(id),
+    // Never with a key from before: the cloud would only repeat that answer, and entries saved since would stay.
+    clear_root_memory: async () => void (await this.memory("DELETE", "", { confirm: "all" })),
+    root_claude: () => this.readClaude(),
+    connect_root_claude: ({ kind, secret }: { kind: RootClaude["kind"]; secret: string }) => this.connectClaude(kind, secret),
+    disconnect_root_claude: () => this.disconnectClaude(),
     find_task: ({ taskId }: { taskId: string }) => this.findTask(taskId),
     claim_notification: () => true,
     set_workspace_unread: ({ workspaceId, unread }: { workspaceId: string; unread: boolean }) => {
@@ -351,13 +445,14 @@ export class PhantomWebTransport implements Transport {
     cloud_sign_out: () => {
         this.options.draftStorage?.removeItem(DRAFTS_KEY);
         this.options.draftStorage?.removeItem(LEAVE_KEY);
+        this.published.clear();
         forgetUnsent();
         forgetPlace();
         return this.options.auth.signOut();
       },
     cloud_connect_key: async ({ apiKey }: { apiKey: string }) => {
       const response = await this.fetch(`${this.endpoint}/v1/capabilities`, { headers: { Authorization: `Bearer ${apiKey.trim()}` }, credentials: "omit" });
-      if (!response.ok) throw Object.assign(new Error(`Phantom rejected this tenant key (HTTP ${response.status})`), { code: response.status >= 500 ? "cloud_unavailable" : "key_rejected" });
+      if (!response.ok) throw Object.assign(new Error(`Suneiro Cloud rejected this key (HTTP ${response.status})`), { code: response.status >= 500 ? "cloud_unavailable" : "key_rejected" });
       const caps = await response.json();
       const tenant = caps?.auth?.tenantId;
       const key = caps?.auth?.keyId;
@@ -373,7 +468,7 @@ export class PhantomWebTransport implements Transport {
     cloud_billing_checkout: ({ planId }: { planId: string }) => this.hostedPage("checkout", { planId }),
     cloud_billing_portal: () => this.hostedPage("portal", {}),
     cloud_sent_message: ({ taskId, seq }: { taskId: string; seq: number }) => this.sentMessage(taskId, seq),
-    cloud_message_sent: ({ sessionId, operation, text }: { sessionId: string; operation: string; text?: string }) => this.messageSent(sessionId, operation, text),
+    cloud_message_sent: ({ sessionId, operation, text, at }: { sessionId: string; operation: string; text?: string; at?: number }) => this.messageSent(sessionId, operation, text, at),
     cloud_keep_drafts: ({ keep }: { keep: boolean }) => (keep ? this.saveDrafts(true) : this.options.draftStorage?.removeItem(DRAFTS_KEY)),
     // `recent`: only the first page, where whatever changed is on top.
     cloud_refresh: async ({ recent, unfollowed }: { recent?: boolean; unfollowed?: boolean } = {}) => {
@@ -406,15 +501,33 @@ export class PhantomWebTransport implements Transport {
       const link = this.bySession(sessionId);
       if (!link.taskId) return [];
       await this.syncOnce(link);
-      return [...link.history];
+      if (!this.isOld(link)) return [...link.history];
+      if (this.root) await this.syncOnce(this.root);
+      return [...(this.root?.history ?? [])];
     },
     send_prompt: ({ sessionId, text, images, operation }: { sessionId: string; text: string; images?: string[]; operation?: string }) => this.prompt(sessionId, text, images ?? [], operation),
     steer: ({ sessionId, text, images }: { sessionId: string; text: string; images?: string[] }) => this.steer(sessionId, text, images ?? []),
     cancel_prompt: async ({ sessionId }: { sessionId: string }) => {
       const link = this.bySession(sessionId);
       if (!link.taskId) throw new Error("The cloud task has not started yet.");
-      await this.mutate(link, "POST", "cancel", {});
+      await this.mutate(link, "POST", "cancel", {}).catch((e) => {
+        // The turn was over already, and nothing waits any more.
+        if (!link.queue || (e as PhantomError)?.code !== "turn_not_running") throw e;
+      });
+      // It also held what waits.
+      if (link.queue) await this.syncAgain(link);
     },
+    queue_message: (args: { sessionId: string; text: string; images?: string[]; whenBusy: "queue" | "stop"; operation: string; again?: boolean }) => this.queueMessage(args),
+    queue_change: (args: { sessionId: string; itemId: string; change: QueueChange; operation: string; again?: boolean }) => this.queueChange(args),
+    queue_editing: (args: { sessionId: string; itemId: string; editId: string; expectedVersion?: number; done?: boolean }) => this.queueEditing(args),
+    /** Whether the cloud has the message with this key. It can't say: this throws. */
+    queue_lookup: async ({ sessionId, operation }: { sessionId: string; operation: string }): Promise<boolean> => {
+      const link = this.bySession(sessionId);
+      const found = !!(await this.operation(operation));
+      if (found) await this.syncAgain(link);
+      return found;
+    },
+    queue_refresh: ({ sessionId }: { sessionId: string }) => this.syncAgain(this.bySession(sessionId)),
     answer_question: ({ sessionId, requestId, response }: { sessionId: string; requestId: string; response: Record<string, unknown> }) => this.answer(sessionId, requestId, "question", response),
     respond_permission: ({ sessionId, requestId, optionId }: { sessionId: string; requestId: string; optionId: string | null }) =>
       this.answer(sessionId, requestId, "permission", { outcome: optionId ? { outcome: "selected", optionId } : { outcome: "cancelled" } }),
@@ -429,7 +542,10 @@ export class PhantomWebTransport implements Transport {
       const field = configId === "model" ? "model" : configId === "effort" || configId === "reasoning_effort" ? "effort" : null;
       if (!field) throw new Error("Cloud config option is not supported by this protocol");
       if (typeof value !== "string" || !value) throw new Error("Cloud config option requires a string value");
-      if (field === "model" && !(await this.agent(link.session.agentId))?.models?.includes(value)) throw new Error("Selected cloud model is unavailable");
+      if (field === "model") {
+        if (link.taskId) throw new Error(KEEPS_MODEL);
+        return void (await this.configureDraft({ sessionId, agentId: link.session.agentId, model: value, effort: null }));
+      }
       if (link.taskId) await this.mutate(link, "PATCH", "config", { [field]: value });
     },
     archive_workspace: async ({ workspaceId }: { workspaceId: string }) => {
@@ -460,9 +576,10 @@ export class PhantomWebTransport implements Transport {
     discard_attachments: ({ paths }: { paths: string[] }) => {
       for (const path of paths) this.attachments.delete(path);
     },
-    save_attachment: ({ mimeType, data }: { mimeType: string; data: string }) => {
-      if (!["image/png", "image/jpeg", "image/webp", "image/gif"].includes(mimeType)) throw new Error("Only PNG, JPEG, WebP and GIF images can be attached");
-      const path = `web-attachment://${this.uuid()}`;
+    save_attachment: ({ mimeType, data, sessionId, beside = 0 }: { mimeType: string; data: string; sessionId?: string; /** how many the message has already */ beside?: number }) => {
+      if (!isImage(mimeType, Uint8Array.from(atob(data.slice(0, 16)), (c) => c.charCodeAt(0)))) throw new Error(NO_IMAGE);
+      if (sessionId) checkTaskImages(this.bySession(sessionId), beside + 1);
+      const path = webImagePath(this.uuid(), base64Bytes(data));
       this.attachments.set(path, { mimeType, data });
       return path;
     },
@@ -476,6 +593,9 @@ export class PhantomWebTransport implements Transport {
       if (!validSha(result.revision) || !validContentHash(result.contentHash) || typeof result.diff !== "string" || !Array.isArray(result.files)) throw new Error("Cloud workspace review omitted bound content or tokens");
       return result;
     },
+    cloud_publish_step: ({ workspaceId, request, operation }: { workspaceId: string; request: unknown; operation: string }) => this.publishStep(workspaceId, request, operation),
+    cloud_publish_check: ({ workspaceId }: { workspaceId: string }) => this.publishCheck(workspaceId),
+    cloud_publish_command: ({ workspaceId, commandId, wait }: { workspaceId: string; commandId: string; wait?: boolean }) => this.publishCommand(workspaceId, commandId, wait === true),
     cloud_saved_changes: ({ workspaceId }: { workspaceId: string }) => this.savedChanges(this.need(workspaceId)),
     cloud_checkpoints: async ({ workspaceId }: { workspaceId: string }) => {
       const link = this.need(workspaceId);
@@ -528,9 +648,12 @@ export class PhantomWebTransport implements Transport {
   private reset() {
     this.accounts++;
     this.known = null;
-    for (const link of this.links.values()) link.stream?.abort();
-    this.root?.stream?.abort();
+    for (const link of [...this.links.values(), this.root]) {
+      link?.stream?.abort();
+      clearTimeout(link?.again);
+    }
     this.root = null;
+    this.memoryKeys.clear();
     this.retention = undefined;
     this.maxSeconds = undefined;
     this.privateAvailable = false;
@@ -579,7 +702,7 @@ export class PhantomWebTransport implements Transport {
         if (value?.error?.details && typeof value.error.details === "object") details = value.error.details;
         // Same shape as the core's errors, so shared UI (e.g. the plan_required paywall) recognizes them.
         const said = code === "cloud_invite_required" ? CLOUD_NOT_OPEN.slice(0, -1) : (accountLimitText(code, details) ?? value?.error?.message);
-        if (typeof said === "string") message = `${said} (Phantom ${code}, HTTP ${response.status})`;
+        if (typeof said === "string") message = `${said} (Suneiro Cloud ${code}, HTTP ${response.status})`;
       } catch {}
       noteCloudError(code);
       throw new PhantomError(response.status, code, message, details);
@@ -616,6 +739,7 @@ export class PhantomWebTransport implements Transport {
 
   /** Phantom answers 404 to every write in a chat whose repository the account no longer has. */
   private async explainRefusal(link: Link, error: unknown): Promise<never> {
+    if (link.root && isRootOff(error)) this.rootOff(link);
     if (error instanceof PhantomError && error.status === 404 && !link.root) {
       this.caps = null;
       await this.connectedCaps().catch(() => {});
@@ -662,11 +786,14 @@ export class PhantomWebTransport implements Transport {
         this.retention = chatRetention(caps);
         const seconds = caps?.limits?.maxExecutionSeconds;
         this.maxSeconds = Number.isInteger(seconds) && seconds > 0 ? seconds : undefined;
-        this.privateAvailable = caps?.repositoryAccess?.connect?.available === true;
+        this.privateAvailable = caps?.repositoryAccess?.connect?.available === true && caps?.features?.privateRepositories === true;
         this.authorized = Array.isArray(caps?.repositories) ? new Set(caps.repositories.map((r: any) => r?.id)) : null;
         for (const repository of caps?.repositories ?? []) this.addRepository(repository);
         this.announceRepos();
-        this.emit({ type: "cloudTasks", closed: tasksClosed(caps) });
+        this.emit({ type: "cloudTasks", closed: tasksClosed(caps), agents: caps?.agents });
+        // The queue was switched on or off: every chat that is open has another list now.
+        const on = caps?.features?.messageQueue === true;
+        for (const link of this.links.values()) if (link.queue !== undefined && link.queue !== on) void this.syncAgain(link);
         return caps;
       },
       (e) => {
@@ -710,7 +837,8 @@ export class PhantomWebTransport implements Transport {
   /** The account's repositories, and those it lost while chats of them remain. */
   private repoList(): Repo[] {
     const used = new Set([...this.links.values()].map((l) => l.repositoryId));
-    return [...this.repos.values()].filter((r) => this.reachable(r.id) || used.has(r.id)).map((r) => this.toRepo(r));
+    const offered = (r: CloudRepo) => this.reachable(r.id) && (r.visibility !== "private" || this.privateAvailable);
+    return [...this.repos.values()].filter((r) => offered(r) || used.has(r.id)).map((r) => this.toRepo(r));
   }
 
   private announceRepos() {
@@ -743,7 +871,7 @@ export class PhantomWebTransport implements Transport {
     }
     for (const link of this.links.values()) {
       if (link.repositoryId !== repo.id || link.workspace.baseBranch) continue;
-      link.workspace = { ...link.workspace, baseBranch: branch };
+      link.workspace = { ...link.workspace, branch: link.workspace.branch || branch, baseBranch: branch };
       this.emit({ type: "workspaceBranch", workspaceId: link.workspace.id, branch: link.workspace.branch, baseBranch: branch });
     }
   }
@@ -835,6 +963,8 @@ export class PhantomWebTransport implements Transport {
 
   /** An agent waits in a chat that isn't open here: its question, and whatever ends it, comes from the task's own events. */
   private followQuestion(link: Link) {
+    // The list can know of an end that the chat's stream didn't bring.
+    if (link.status !== "waiting_for_input" && !link.sync && link.log?.open().length) return void this.syncOnce(link).catch(() => {});
     if (link.status !== "waiting_for_input" || !link.taskId || link.sync || link.stream || link.workspace.status === ARCHIVED) return;
     // What was said before is read with the chat, once it is opened.
     link.quiet = !link.log;
@@ -874,7 +1004,8 @@ export class PhantomWebTransport implements Transport {
       return typeof page.nextCursor === "string" ? page.nextCursor : undefined;
     };
     let cursor = await read();
-    if (recent && sorted) return;
+    // All of them are on the first page, or Root tells of one that isn't: then a missing one was perhaps deleted, and its text must not stay.
+    if (recent && sorted && cursor && [...this.namedByRoot()].every((id) => seen.has(id))) return;
     const cursors = new Set<string>();
     while (cursor) {
       if (cursors.has(cursor)) throw new Error("Cloud task pagination made no progress");
@@ -884,6 +1015,27 @@ export class PhantomWebTransport implements Transport {
     // A chat that became active meanwhile moved to the top, past the pages already read.
     if (cursors.size) await read();
     for (const link of [...this.links.values()]) if (link.taskId && !link.deleting && (link.since ?? 0) < askedAt && !seen.has(link.taskId)) await this.checkMissing(link);
+    await this.checkNamed();
+  }
+
+  private namedByRoot = () => chatsIn(this.root?.log?.rows() ?? []);
+
+  /** Root's rows can tell of a chat that this tab never had in its list, because it was deleted before: until the chat is erased, the cloud still sends its text. */
+  private async checkNamed() {
+    const { root } = this;
+    let found = false;
+    for (const id of this.namedByRoot()) {
+      if (this.removed.has(id) || this.byTask(id)) continue;
+      const gone = await this.read(`/v1/tasks/${encodeURIComponent(id)}`).then(
+        (snapshot) => snapshot?.task?.status === "expired",
+        // Not 404: a deleted task is still known there, so that ID was never a task.
+        (e) => e instanceof PhantomError && e.status === 410,
+      );
+      if (this.root !== root) return;
+      if (gone) this.removed.add(id);
+      found ||= gone;
+    }
+    if (found) this.forgetChats(root!);
   }
 
   /** The list leaves out deleted and expired chats. Only the task itself says which it was; anything else keeps the chat. */
@@ -947,7 +1099,8 @@ export class PhantomWebTransport implements Transport {
       id: task.id,
       repoId: repo.id,
       name: `Cloud · ${task.id.slice(0, 8)}`,
-      branch: `phantom/${task.id.slice(0, 8)}`,
+      // The cloud names no branch yet; the task's own one exists only once it is pushed.
+      branch: validBranch(task.source.branch) ? task.source.branch : repo.defaultBranch,
       baseBranch: repo.defaultBranch,
       path: `phantom://${task.id}`,
       status: archived ? ARCHIVED : "ready",
@@ -1000,16 +1153,259 @@ export class PhantomWebTransport implements Transport {
   private async rootChat() {
     if ((await this.knownCaps())?.features?.root !== true) return null;
     if (!this.root) {
-      const task = (await this.read("/v1/root"))?.task;
-      if (!validUuid(task?.id) || task.kind !== "root") throw new Error("Invalid Root chat");
-      const created = Date.parse(task.createdAt) || 0;
-      const workspace: Workspace = { id: ROOT_ID, repoId: ROOT_ID, name: "Root", branch: "", baseBranch: "", path: "", status: "ready", createdAt: created, title: "Root", archivedAt: null, unread: false };
-      const session: Session = { id: ROOT_ID, workspaceId: ROOT_ID, agentId: task.agent?.family ?? "claude", acpSessionId: null, title: "Root", createdAt: created, model: task.agent?.model ?? null, effort: null, parentSessionId: null };
-      this.root ??= { ...this.newLink(workspace, session, task.id, ROOT_ID, "", false), root: true, quiet: true };
+      const { accounts } = this;
+      const link = this.rootLink((await this.read("/v1/root"))?.task);
+      // Signed out meanwhile.
+      if (accounts !== this.accounts) return null;
+      this.root ??= { ...link, quiet: true };
     }
-    await this.syncOnce(this.root);
-    this.root.quiet = false;
-    return { session: { ...this.root.session }, held: 0 };
+    const link = this.root;
+    await this.syncOnce(link);
+    // Before anything is shown. Without an answer the next read of the list asks again.
+    await this.checkNamed().catch(() => {});
+    link.quiet = false;
+    return this.root ? { session: { ...this.root.session }, held: 0 } : null;
+  }
+
+  private rootLink(task: any): Link {
+    if (!validUuid(task?.id) || task.kind !== "root") throw new Error("Invalid Root chat");
+    const created = Date.parse(task.createdAt) || 0;
+    const workspace: Workspace = { id: ROOT_ID, repoId: ROOT_ID, name: "Root", branch: "", baseBranch: "", path: "", status: "ready", createdAt: created, title: "Root", archivedAt: null, unread: false };
+    const session: Session = { id: ROOT_ID, workspaceId: ROOT_ID, agentId: task.agent?.family ?? "codex", acpSessionId: null, title: "Root", createdAt: created, model: task.agent?.model ?? null, effort: null, parentSessionId: null };
+    return { ...this.newLink(workspace, session, task.id, ROOT_ID, "", false), root: true, drafts: new RootDrafts() };
+  }
+
+  /** Root's chat was deleted, here or elsewhere, and `/v1/root` is another one: nothing of the old one stays, and what still arrives for it is dropped (`isOld`). */
+  private async follow(old: Link, task: any) {
+    if (this.isOld(old)) return;
+    const link = this.rootLink(task);
+    old.stream?.abort();
+    clearTimeout(old.again);
+    // A message without a clear answer keeps its key, whichever chat it reached.
+    Object.assign(link, { uncertain: old.uncertain, awaited: old.awaited, modelNames: old.modelNames });
+    this.root = link;
+    const awaited = [...(link.awaited?.keys() ?? [])];
+    this.emit({ type: "rootReplaced", session: { ...link.session }, elsewhere: !old.deleting });
+    try {
+      await this.syncOnce(link);
+      // Accepted by the old chat, and deleted with it.
+      for (const operation of awaited) if (link.awaited?.delete(operation) && !this.isOld(link)) this.deletedWith(operation, old.taskId);
+      if (link.uncertain) await this.settle(link).catch(() => {});
+    } catch (e) {
+      if (!this.isOld(link)) this.emit({ type: "cloudConnection", sessionId: ROOT_ID, connected: false, error: String(e) });
+    }
+    this.startStream(link);
+  }
+
+  /** The link a chat has now: Root's is another one once its chat was deleted. */
+  private now = (link: Link) => (link.root && this.root) || link;
+
+  /** Another model, or this one is gone: the list is only in Root's snapshot, and one on its way may be from before. */
+  private async checkModels(link: Link, event: Extract<CoreEvent, { type: "rootModel" }>) {
+    for (let i = 0; i < 2; i++) {
+      await this.syncOnce(link);
+      if (!link.models || (event.change === "gone" ? !link.models.offered : link.models.model.id === event.model.id)) return;
+    }
+  }
+
+  /** A link of Root's chat that is no longer the account's: deleted, off or signed out. */
+  private isOld = (link: Link) => !!link.root && this.root !== link;
+
+  /** Root was there and is off now. */
+  private rootOff(link: Link) {
+    if (this.isOld(link)) return;
+    link.stream?.abort();
+    clearTimeout(link.again);
+    this.root = null;
+    this.caps = null;
+    this.emit({ type: "rootGone" });
+  }
+
+  /** What an answer about Root says of its models. `asked`: when it was asked for; one from before a change here says nothing. */
+  private learnModels(link: Link, answer: any, features: Record<string, unknown>, asked = Infinity) {
+    if (this.isOld(link) || asked < (link.asOf ?? 0)) return;
+    const names = (link.modelNames ??= new Map());
+    let state: RootModels | null = null;
+    if (features.rootModels === true && Array.isArray(answer?.models)) {
+      const models = answer.models.flatMap((m: any) => (typeof m?.id === "string" && m.id ? [{ id: m.id as string, name: modelName(m) ?? m.id, ...payerOf(m) }] : []));
+      for (const m of models) names.set(m.id, m.name);
+      const id = String(answer.task?.agent?.model ?? link.session.model ?? "");
+      state = { models, model: { id, name: names.get(id) ?? null }, offered: answer.modelOffered !== false && models.some((m: RootModelChoice) => m.id === id && !m.connect) };
+    }
+    if (JSON.stringify(state) === JSON.stringify(link.models ?? null)) return;
+    link.models = state;
+    this.emit({ type: "rootModels", state });
+  }
+
+  /** Root answers with this model from the next message on. Fails with the reason when the cloud doesn't have the change. */
+  private async setRootModel(model: string) {
+    const link = this.root;
+    if (!link?.models || typeof model !== "string") throw new Error("Root's model can't be chosen in Suneiro Cloud");
+    if (link.changing || link.deleting) throw new Error("Root's chat is being changed already. Try again in a moment.");
+    const change = this.changeModel(link, model);
+    // A message sent meanwhile waits for it (`promptRoot`).
+    link.changing = change.then(() => null, (e: unknown) => e ?? new Error());
+    try {
+      await change;
+    } catch (e) {
+      // What was read meanwhile didn't count.
+      void this.syncOnce(link).catch(() => {});
+      throw e;
+    } finally {
+      link.changing = undefined;
+    }
+  }
+
+  private async changeModel(link: Link, model: string) {
+    const known = link.models!;
+    const { features } = await this.capabilities();
+    let answer: any;
+    try {
+      answer = await this.holding(link, () => this.mutate(link, "PATCH", "", { model }));
+    } catch (e) {
+      if (e instanceof PhantomError && e.code === "unsupported_model" && Array.isArray(e.details.models)) this.learnModels(link, { models: e.details.models, task: { agent: { model: known.model.id } } }, features);
+      if (isRefusal(link, e)) throw e;
+      // No clear answer: which model it has now says it.
+      answer = await this.read("/v1/root").catch(() => {
+        throw new PhantomError(0, "root_model_unconfirmed", "Suneiro Cloud didn't confirm the model");
+      });
+      if (answer?.task?.agent?.model !== model) throw e;
+    }
+    if (answer?.task?.id === link.taskId) this.learnModels(link, answer, features);
+  }
+
+  /** Deletes Root's chat; returns once the new one is there. */
+  private async deleteRoot() {
+    const link = this.root;
+    if (!link) return;
+    if (link.sending || link.changing) throw new PhantomError(409, "message_sending", "A message is still being sent");
+    link.deleting = true;
+    try {
+      const answer = await this.mutate(link, "DELETE", "", { confirm: link.taskId }).catch(async (e) => {
+        // Refused, except that the chat the user confirmed may be gone already.
+        if (isRefusal(link, e) && e.code !== "confirmation_required") throw e;
+        return this.read("/v1/root").catch(() => {
+          throw e;
+        });
+      });
+      if (this.isOld(link)) return;
+      if (!validUuid(answer?.task?.id) || answer.task.id === link.taskId) throw new Error("Suneiro Cloud did not confirm the deletion");
+      await this.follow(link, answer.task);
+    } finally {
+      link.deleting = false;
+    }
+  }
+
+  /** What Root remembers belongs to the account, not to the chat: it stays when that is deleted. A write has a fresh key unless `key` says otherwise. */
+  private async memory(method: "GET" | "POST" | "PATCH" | "DELETE", id = "", body?: unknown, key?: string): Promise<any> {
+    const { accounts, root } = this;
+    const path = `/v1/root/memories${id && `/${encodeURIComponent(id)}`}`;
+    try {
+      if (!root) throw new PhantomError(404, "not_found", "Root is off");
+      const answer = await (method === "GET" ? this.read(path) : this.write(method, path, body, key));
+      // Signed out meanwhile: it is another account's.
+      if (accounts !== this.accounts) throw new PhantomError(0, "root_memory_unavailable", "Signed out");
+      return answer;
+    } catch (e) {
+      if (accounts !== this.accounts || !this.root || !isRootOff(e)) throw e;
+      // Root is off, or this is a cloud from before these routes.
+      const off = await this.read("/v1/root").then(() => false, isRootOff);
+      if (accounts !== this.accounts) throw e;
+      if (!off) throw new PhantomError(404, "root_memory_unavailable", "This cloud has no memory routes");
+      this.rootOff(this.root);
+      throw e;
+    }
+  }
+
+  private async addMemory(words: string, projectId: string | null) {
+    const body = { text: checkText(words), kind: projectId ? "project" : "preference", ...(projectId ? { projectId } : {}) };
+    const sent = JSON.stringify(body);
+    const before = this.memoryKeys.get(sent);
+    const { accounts } = this;
+    const add = async (key: string) => {
+      this.memoryKeys.set(sent, key);
+      try {
+        const entry = savedMemory(await this.memory("POST", "", body, key));
+        this.memoryKeys.delete(sent);
+        return entry;
+      } catch (e) {
+        if (accounts !== this.accounts || (e instanceof PhantomError && e.definite)) this.memoryKeys.delete(sent);
+        throw e;
+      }
+    };
+    return add(before ?? this.uuid()).catch((e) => {
+      // The first try had arrived, and its entry was removed since.
+      if (before && accounts === this.accounts && e instanceof PhantomError && e.code === "memory_not_found") return add(this.uuid());
+      throw e;
+    });
+  }
+
+  private async removeMemory(id: string) {
+    const { accounts } = this;
+    await this.memory("DELETE", id).catch((e) => {
+      if (!(e instanceof PhantomError && e.code === "memory_not_found")) throw e;
+    });
+    // Its event comes, too, but perhaps not now, and not in a chat that is newer than the entry.
+    if (accounts === this.accounts && this.root && !this.root.quiet) this.emit({ type: "rootMemory", sessionId: ROOT_ID, id, change: "removed" });
+  }
+
+  /** `/v1/root/claude`, for this account only, and also without Root: what is stored can always be removed. A write also changes Root's list of models. */
+  private async claude(method: "GET" | "PUT" | "DELETE", body?: unknown): Promise<any> {
+    const { accounts, root } = this;
+    const write = () => this.write(method, CLAUDE_PATH, body);
+    try {
+      return await (method === "GET" ? this.read(CLAUDE_PATH) : root ? this.holding(root, write) : write());
+    } finally {
+      // Also when nobody knows whether it arrived. A read on its way can be from before.
+      if (root && method !== "GET" && accounts === this.accounts) void this.syncAgain(root);
+      // Signed out meanwhile: it is another account's.
+      if (accounts !== this.accounts) throw new PhantomError(0, "signed_out", "Signed out");
+    }
+  }
+
+  /** What the cloud has now, and not what a read from before says. If that fails, the next read says it. */
+  private async syncAgain(link: Link) {
+    await link.sync?.catch(() => {});
+    if (!this.isOld(link)) await this.syncOnce(link).catch(() => {});
+  }
+
+  private async readClaude(): Promise<{ allowed: boolean; claude: RootClaude | null }> {
+    let answer: any;
+    try {
+      answer = await this.claude("GET");
+    } catch (e) {
+      if (!(e instanceof PhantomError) || e.status !== 404) throw e;
+      // Any other code: not for this account, or a cloud without this route.
+      return { allowed: e.code === "claude_not_connected", claude: null };
+    }
+    const claude = readClaude(answer);
+    if (!claude) throw cloudUnreachable();
+    return { allowed: true, claude };
+  }
+
+  /** Nothing here keeps `secret`: a try without an answer is not made again, and what the cloud has then says how it went. */
+  private async connectClaude(kind: RootClaude["kind"], secret: string): Promise<RootClaude> {
+    const answer = await this.claude("PUT", { kind, secret }).catch((e) => {
+      if (e instanceof PhantomError && (e.definite || e.code === "signed_out")) throw e;
+      return this.readClaude().then(
+        ({ claude }) => {
+          if (claude?.state !== "connected") throw e;
+          return claude;
+        },
+        () => {
+          throw e;
+        },
+      );
+    });
+    return readClaude(answer) ?? (await this.readClaude()).claude ?? Promise.reject(cloudUnreachable());
+  }
+
+  private async disconnectClaude() {
+    await this.claude("DELETE").catch(async (e) => {
+      if (e instanceof PhantomError && (e.definite || e.code === "signed_out")) throw e;
+      const now = await this.readClaude().catch(() => null);
+      if (!now || now.claude) throw e;
+    });
   }
 
   /** Where this app shows a task: Root's links carry task ids, and a task started here has other ones. */
@@ -1039,7 +1435,7 @@ export class PhantomWebTransport implements Transport {
     if (!storage || (!start && !storage.getItem(DRAFTS_KEY))) return;
     const drafts: SavedDraft[] = [...this.links.values()]
       .filter((l) => !l.taskId && l.workspace.status !== ARCHIVED)
-      .map(({ workspace, session, repositoryId, revision, plan, parentTaskId, sourceSnapshotId, uncertain, posting }) => ({ workspace, session, repositoryId, revision, plan, parentTaskId, sourceSnapshotId, operation: posting ?? uncertain?.operation }));
+      .map(({ workspace, session, repositoryId, revision, plan, parentTaskId, sourceSnapshotId, uncertain, posting }) => ({ workspace, session, repositoryId, revision, plan, parentTaskId, sourceSnapshotId, operation: posting ?? uncertain?.operation, sentAt: posting ? Date.now() : uncertain?.at }));
     storage.setItem(DRAFTS_KEY, JSON.stringify({ subject: this.options.auth.account().subject, at: Date.now(), drafts }));
   }
 
@@ -1054,11 +1450,11 @@ export class PhantomWebTransport implements Transport {
     if (!current || !Array.isArray(saved.drafts)) return storage!.removeItem(DRAFTS_KEY);
     for (const draft of saved.drafts) {
       if (!draft?.workspace?.id || this.links.has(draft.workspace.id) || !this.repos.has(draft.repositoryId) || !validSha(draft.revision)) continue;
-      const link = this.newLink(draft.workspace, draft.session, null, draft.repositoryId, draft.revision, draft.plan === true, draft);
+      const link = this.newLink(withRealBranch(draft.workspace), draft.session, null, draft.repositoryId, draft.revision, draft.plan === true, draft);
       this.links.set(draft.workspace.id, link);
       if (!draft.operation) continue;
       // It may have become a task, which is in the list then.
-      link.uncertain = { operation: draft.operation, reloaded: true };
+      link.uncertain = { operation: draft.operation, at: draft.sentAt, reloaded: true };
       await this.settle(link, true).catch(() => {});
     }
   }
@@ -1120,17 +1516,29 @@ export class PhantomWebTransport implements Transport {
 
   private async configureDraft({ sessionId, agentId, model, effort }: { sessionId: string; agentId: string; model: string | null; effort: string | null }) {
     const link = this.bySession(sessionId);
-    if (link.taskId || unsure(link)) throw new Error("Task creation is pending or the cloud task already started");
-    const agent = await this.agent(agentId);
-    if (agent?.available !== true) throw agentUnavailable(await this.knownCaps(), agentId);
-    if (model && !agent.models?.includes(model)) throw new Error(MODEL_UNAVAILABLE);
+    const fixed = () => {
+      if (link.taskId || link.sending || unsure(link)) throw new Error("Task creation is pending or the cloud task already started");
+    };
+    fixed();
+    const caps = await this.capabilities();
+    // Meanwhile the user may have sent the message, deleted the chat or signed out. From here on nothing waits: it is stored, or it has failed.
+    if (this.bySession(sessionId) !== link) throw new Error("Cloud chat not found");
+    fixed();
+    const agent = caps.agents?.find((a: any) => a.family === agentId);
+    if (agent?.available !== true) throw agentUnavailable(caps, agentId);
+    if (model && !agent.models?.includes(model)) throw modelNotOffered(link);
     link.session = { ...link.session, agentId, model, effort };
-    await this.emitDraftState(link);
+    this.saveDrafts(false);
+    this.emit({ type: "sessionChanged", session: { ...link.session } });
+    this.draftState(link, caps);
     return { ...link.session };
   }
 
   private async emitDraftState(link: Link) {
-    const caps = await this.capabilities();
+    this.draftState(link, await this.capabilities());
+  }
+
+  private draftState(link: Link, caps: any) {
     const agent = caps.agents?.find((a: any) => a.family === link.session.agentId);
     this.emit(
       { type: "sessionState", sessionId: link.session.id, state: "idle", error: null },
@@ -1198,6 +1606,29 @@ export class PhantomWebTransport implements Transport {
     for (const other of this.links.values()) if (other.session.parentSessionId === link.session.id) other.session = { ...other.session, parentSessionId: null };
     this.saveDrafts(false);
     this.emit({ type: "workspaceDeleted", workspaceId: link.workspace.id, sessionIds: [...new Set([link.session.id, link.taskId ?? link.session.id])], elsewhere: elsewhere && !link.deleting });
+    if (link.taskId && this.root?.log) this.forgetChats(this.root);
+  }
+
+  /**
+   * What Root's chat has of deleted chats goes at once, by the cloud's own rule (rootForget.ts). The cloud does the same later, and says so
+   * only to whoever reads the chat again. `fresh`: new events that the app hasn't seen yet; returned without the text.
+   */
+  private forgetChats(root: Link, fresh: CoreEvent[] = []): CoreEvent[] {
+    const log = this.ensureLog(root);
+    const rows = log.rows();
+    const scope = (root.forgotten = scopeOf(this.removed, rows, root.forgotten));
+    const bare = new Map(log.forget(rows.filter((row) => losesText(scope, row, log.isOpen))).map((e) => [e.cloudSeq, e]));
+    const without = (e: CoreEvent) => bare.get(e.cloudSeq) ?? e;
+    root.history = root.history.map(without);
+    if (root.snapshot) root.snapshot = log.settle(root.snapshot);
+    const drafting = root.drafts?.now;
+    const ended = [...scope.turns].filter((turn) => root.drafts?.end(turn)).length > 0;
+    const news = new Set(fresh.map((e) => e.cloudSeq));
+    const old = [...bare.values()].filter((e) => !news.has(e.cloudSeq));
+    if (!root.quiet) this.emit(...(old.length ? [{ type: "rootRemoved", sessionId: ROOT_ID, rows: old } as const] : []), ...log.closings(), ...(ended ? [{ type: "rootDraft", sessionId: ROOT_ID, draft: null } as const] : []));
+    // It can be from Root's memory of the chat, which no row says yet. The cloud has ended such a turn with the deletion.
+    if (drafting && !ended) void this.syncOnce(root).catch(() => {});
+    return fresh.map(without);
   }
 
   // ---- Event replay and live stream ----
@@ -1208,16 +1639,40 @@ export class PhantomWebTransport implements Transport {
     if (!link.taskId) return this.emitDraftState(link);
     this.learnDefaultBranch(link);
     await this.syncOnce(link);
-    if (!link.purged) this.startStream(link);
+    if (!link.purged && !this.isOld(link)) this.startStream(link);
   }
 
   private ensureLog(link: Link) {
-    link.log ??= new EventLog(link.taskId!, link.session.id, () => ({ root: link.root, agent: link.session.agentId, model: link.session.model, workspaceId: link.workspace.id, repoId: link.repositoryId, retention: this.retention, timeLimit: timeLimit(link.times, this.maxSeconds), availabilityReason: link.times?.availabilityReason, executionExpiresAt: link.times?.executionExpiresAt }));
+    link.log ??= new EventLog(link.taskId!, link.session.id, () => ({ root: link.root, agent: link.session.agentId, model: link.session.model, workspaceId: link.workspace.id, repoId: link.repositoryId, retention: this.retention, timeLimit: timeLimit(link.times, this.maxSeconds), maxDiffBytes: this.known?.caps?.limits?.maxArtifactBytes, availabilityReason: link.times?.availabilityReason, executionExpiresAt: link.times?.executionExpiresAt }));
     return link.log;
   }
 
-  private publish(link: Link, events: CoreEvent[]) {
-    if (!events.length) return;
+  /** `replay`: read page by page. Which questions are open is known after the last one, and from the task itself (`syncOnce`). */
+  private publish(link: Link, raw: RemoteEvent[], replay = false): CoreEvent[] {
+    const log = this.ensureLog(link);
+    const { cursor } = log;
+    let fresh = log.append(raw);
+    if (this.isOld(link)) return fresh;
+    if (link.root && this.removed.size) {
+      const scope = (link.forgotten ??= scopeOf(this.removed, []));
+      if (raw.some((row) => isAbout(scope, row))) fresh = this.forgetChats(link, fresh);
+    }
+    this.show(link, fresh, replay, link.drafts?.rows(raw.filter((e) => e.seq > cursor)) ? null : undefined);
+    // A chat that isn't in the list is new, or was deleted while this tab was away (`show` has asked already if Root started it).
+    if (link.root && !link.quiet && !fresh.some(changesTasks) && [...chatsIn(raw)].some((id) => !this.removed.has(id) && !this.byTask(id) && this.namedByRoot().has(id))) void this.refresh(false).catch(() => {});
+    return fresh;
+  }
+
+  /** What Root is writing: no event, so neither the log nor the cursor hears of it. */
+  private showDraft(link: Link, data: unknown) {
+    const draft = readDraft(data);
+    if (draft && !this.isOld(link) && link.drafts?.take(draft)) this.show(link, [], false, draft);
+  }
+
+  /** `draft`: what Root is writing from now on, in the same update. Left out, nothing changes there. */
+  private show(link: Link, events: CoreEvent[], replay: boolean, draft?: RootDraft | null) {
+    if (!events.length && draft === undefined) return;
+    for (const e of events) if (e.type === "rootModel" && e.model.name) (link.modelNames ??= new Map()).set(e.model.id, e.model.name);
     link.history.push(...events);
     // Phantom before titles, and chats Root started: the first message names the chat.
     if (!link.root && !link.workspace.title) {
@@ -1228,7 +1683,9 @@ export class PhantomWebTransport implements Transport {
     if (link.uncertain && events.some((e) => e.type === "userMessage" || e.type === "turnEnd")) void this.settle(link).catch(() => {});
     if (link.quiet) return;
     if (link.root && events.some(changesTasks)) void this.handlers.cloud_refresh().catch(() => {});
-    this.emit(...events.map((event) => ({ type: "cloudEvent", sessionId: link.session.id, seq: event.cloudSeq!, event }) as CoreEvent));
+    const sessionId = link.session.id;
+    const shown = events.map((e) => (isAsk(e) && (replay || !link.log!.isOpen(e.requestId)) ? ({ type: "cloudIgnored", sessionId, cloudSeq: e.cloudSeq } as unknown as CoreEvent) : e));
+    this.emit(...shown.map((event) => ({ type: "cloudEvent", sessionId, seq: event.cloudSeq!, event }) as CoreEvent), ...link.log!.closings(), ...(draft === undefined ? [] : [{ type: "rootDraft", sessionId, draft } as const]));
     this.arrived(link);
   }
 
@@ -1238,7 +1695,7 @@ export class PhantomWebTransport implements Transport {
       const seq = link.log?.prompts.get(turn);
       if (seq === undefined) continue;
       link.awaited!.delete(operation);
-      forgetSent(link.session.id, { operation, taskId: link.root ? ROOT_ID : link.taskId!, seq });
+      forgetSent(link.session.id, { operation, taskId: link.root ? rootPlace(link.taskId) : link.taskId!, seq });
     }
   }
 
@@ -1246,13 +1703,24 @@ export class PhantomWebTransport implements Transport {
   private syncOnce(link: Link): Promise<void> {
     link.sync ??= (async () => {
       const gone = await this.readEvents(link);
-      await this.reconcile(link);
+      await this.reconcile(link).catch((e) => {
+        // Without the task's own word the events count.
+        if (!link.quiet && !this.isOld(link)) this.emit(...this.ensureLog(link).open());
+        throw e;
+      });
+      // Its new chat has events of its own.
+      if (this.isOld(link)) return;
       // Without its events only the snapshot can tell what happened, and an expired task's does.
       if (gone && link.snapshot?.task?.status !== "expired") throw gone;
       link.purged = !!gone;
-    })().finally(() => {
-      link.sync = null;
-    });
+    })()
+      .catch((e) => {
+        if (!link.root || !isRootOff(e)) throw e;
+        this.rootOff(link);
+      })
+      .finally(() => {
+        link.sync = null;
+      });
     return link.sync;
   }
 
@@ -1268,8 +1736,10 @@ export class PhantomWebTransport implements Transport {
         throw e;
       }
       if (!Array.isArray(page?.events) || typeof page.hasMore !== "boolean" || typeof page.lastSeq !== "number") throw new Error("Invalid cloud event page");
+      // Root's new chat, already longer than the deleted one was: `reconcile` says so.
+      if (link.root && page.events.some((e: any) => validUuid(e?.taskId) && e.taskId !== link.taskId)) return null;
       const before = log.cursor;
-      this.publish(link, log.append(page.events as RemoteEvent[]));
+      this.publish(link, page.events as RemoteEvent[], true);
       if (page.lastSeq < log.cursor) throw new Error("Cloud server returned an invalid highwater cursor");
       if (!page.hasMore) return null;
       if (log.cursor <= before) throw new Error("Cloud replay made no progress");
@@ -1278,7 +1748,13 @@ export class PhantomWebTransport implements Transport {
 
   private async reconcile(link: Link) {
     const askedAt = ++this.clock;
-    const snapshot: TaskSnapshot = await this.read(linkPath(link));
+    let snapshot: TaskSnapshot = await this.read(linkPath(link));
+    if (this.isOld(link)) return;
+    if (link.root && validUuid(snapshot?.task?.id) && snapshot.task!.id !== link.taskId) {
+      // Not awaited: this read is the old chat's, and a new one must not wait in it.
+      void this.follow(link, snapshot.task);
+      return;
+    }
     if (snapshot?.task?.id !== link.taskId) throw new Error("Cloud snapshot task mismatch");
     if (this.removed.has(link.session.id)) return;
     if (!link.root && isDeletedTask(snapshot.task)) {
@@ -1286,32 +1762,57 @@ export class PhantomWebTransport implements Transport {
       return this.drop(link, true);
     }
     if (!link.root && (snapshot.task?.source?.repositoryId !== link.repositoryId || snapshot.task?.source?.revision !== link.revision)) throw new Error("Cloud snapshot source does not match pinned repository/revision");
-    const caps = await this.capabilities();
+    let caps = await this.capabilities();
+    // It was switched off since they were read.
+    if (!link.root && caps.features.messageQueue === true && heldBySwitch(snapshot.task).some((id) => !heldBySwitch(link.snapshot?.task).includes(id))) {
+      this.caps = null;
+      await this.connectedCaps().catch(() => {});
+      caps = await this.capabilities();
+    }
     // The task ended after its events were read: its last words come before the note that it is finished. Without an answer the note comes first, and moves (transcript.ts).
     if (snapshot.task!.status !== "expired" && hasEnded(snapshot.task!, link.log?.failure ?? null) && snapshot.lastSeq !== link.log?.cursor) await this.readEvents(link).catch(() => {});
-    if (this.removed.has(link.session.id)) return;
-    if (snapshot.pendingRequests) snapshot.pendingRequests = snapshot.pendingRequests.filter((r) => !link.log?.answered.has(r.id));
+    // A message left the list: its event is in the chat before that, so it is never in neither, nor taken for deleted.
+    else if (snapshot.lastSeq !== link.log?.cursor && missingFrom(link.snapshot?.task?.queue, snapshot.task?.queue)) await this.readEvents(link).catch(() => {});
+    if (this.removed.has(link.session.id) || this.isOld(link)) return;
+    if (link.root) this.learnModels(link, snapshot, caps.features ?? {}, askedAt);
+    // Nothing is written any more, and every row is here, also when the turn's end didn't name the turn.
+    if (link.drafts?.now && cloudState(snapshot.task!.status) === "idle" && snapshot.lastSeq === link.log?.cursor) {
+      link.drafts.now = null;
+      this.show(link, [], false, null);
+    }
+    snapshot = this.ensureLog(link).settle(snapshot);
     const previous = link.snapshot;
     link.snapshot = snapshot;
     const status = snapshot.task?.status === ARCHIVED ? ARCHIVED : "ready";
-    const events = snapshotEvents(link.session.id, snapshot, previous, caps.features ?? {}, link.log?.failure ?? null, this.retention, timeLimit(snapshot.task, this.maxSeconds), link.log?.late);
+    const events = snapshotEvents(link.session.id, snapshot, previous, caps.features ?? {}, link.log?.failure ?? null, this.retention, timeLimit(snapshot.task, this.maxSeconds), link.log?.start(snapshot.lastSeq ?? 0));
     if (!link.root && this.adopt(link, snapshot.task, askedAt) && link.workspace.status !== status) {
       link.workspace = { ...link.workspace, status, archivedAt: status === ARCHIVED ? Date.now() : null };
       events.unshift({ type: "workspaceStatus", workspaceId: link.workspace.id, status });
     }
+    if (!link.root) {
+      events.push(cloudTask(link.session.id, snapshot.task!, hasEnded(snapshot.task!, link.log?.failure ?? null)));
+      link.queue = caps.features?.messageQueue === true;
+      const { maxQueuedMessages } = caps.limits ?? {};
+      const items = readQueue(snapshot.task?.queue);
+      events.push({ type: "cloudQueue", sessionId: link.session.id, ...(link.queue ? { items } : { items: null, held: items }), limit: Number.isSafeInteger(maxQueuedMessages) ? maxQueuedMessages : null });
+    }
+    // Read after this copy of the task, and withheld until now.
+    events.push(...link.log!.open().filter((e) => !snapshot.pendingRequests?.some((r) => r.id === e.requestId)));
     for (const e of events) if (e.type === "question" || e.type === "permissionRequest") e.askedAt = link.log?.asked.get(e.requestId)?.at;
     if (typeof snapshot.task?.agent?.model === "string") link.session = { ...link.session, model: snapshot.task.agent.model, effort: snapshot.task.agent.effort ?? null };
-    this.emit(...events, { type: "cloudConnection", sessionId: link.session.id, connected: true, error: null, taskId: link.taskId! });
+    // Only the task says who pays for its model; any other word than this one, also none, is not the plan.
+    const planPays = snapshot.task?.agent?.credentialSource === "ploy_ai";
+    this.emit(...events, ...link.log!.closings(), { type: "cloudConnection", sessionId: link.session.id, connected: true, error: null, taskId: link.taskId!, planPays });
     if (!link.root && link.workspace.status === ARCHIVED) this.announceRestorable(link);
   }
 
   /**
    * Live events over SSE (`Accept: text/event-stream`), reopened from the cursor until aborted.
    * Refused (401), it asks once more at once with a new token, then after a growing pause.
-   * Called while it waits, it asks at once.
+   * Called while it waits, it asks at once, and so it does when the browser is back online, unless it was refused.
    */
   private startStream(link: Link) {
-    if ((link.stream && link.waiting !== link.stream) || link.workspace.status === ARCHIVED || this.removed.has(link.session.id)) return;
+    if (this.isOld(link) || (link.stream && link.waiting !== link.stream) || link.workspace.status === ARCHIVED || this.removed.has(link.session.id)) return;
     link.stream?.abort();
     const controller = new AbortController();
     link.stream = controller;
@@ -1331,7 +1832,9 @@ export class PhantomWebTransport implements Transport {
             if (isRefused(error)) throw streamFailed(401);
           }
           token = await this.options.auth.token();
-          const response = await this.fetch(`${this.endpoint}${linkPath(link)}/events?after=${this.ensureLog(link).cursor}`, {
+          const { cursor } = this.ensureLog(link);
+          // Root's last event once more: after a deletion the new chat can have just as many, and only the event says whose it is.
+          const response = await this.fetch(`${this.endpoint}${linkPath(link)}/events?after=${link.root ? `${Math.max(0, cursor - 1)}&drafts=1` : cursor}`, {
             headers: { Authorization: `Bearer ${token}`, Accept: "text/event-stream" },
             credentials: "omit",
             signal: controller.signal,
@@ -1340,18 +1843,23 @@ export class PhantomWebTransport implements Transport {
             renewed = true;
             continue;
           }
+          if (link.root && (response.status === 409 || response.status === 404)) await this.elsewhere(link, controller.signal, response.status);
           if (!response.ok || !response.body) throw streamFailed(response.status);
           failures = 0;
           renewed = false;
           let changed = false;
-          for await (const event of readSse(response.body)) {
-            const fresh = this.ensureLog(link).append([event]);
-            this.publish(link, fresh);
+          for await (const event of readSse(response.body, link.root ? (draft) => controller.signal.aborted || this.showDraft(link, draft) : undefined)) {
+            if (link.root && validUuid(event.taskId) && event.taskId !== link.taskId) await this.elsewhere(link, controller.signal, 409);
+            if (link.root && event.seq === cursor) continue;
+            const fresh = this.publish(link, [event]);
             if (!fresh.length) continue;
             changed = true;
             link.refusals = 0;
             // The time can be up with the turn, and then only the task says so. Of its end the event may only say that the workspace is gone.
             if (fresh.some((e) => e.type === "turnEnd" || (e.type === "sessionState" && e.ended))) await this.syncOnce(link);
+            if (event.type === "queue_changed") void this.syncAgain(link);
+            const model = fresh.find((e) => e.type === "rootModel");
+            if (model) void this.checkModels(link, model).catch(() => {});
             // Only the task says how long a question waits.
             if (fresh.some((e) => e.type === "question" || e.type === "permissionRequest")) void this.syncOnce(link).catch(() => {});
             // The agent refused a change of its controls: the task says what still holds, for example whether it plans.
@@ -1376,7 +1884,8 @@ export class PhantomWebTransport implements Transport {
             link.refusals = (link.refusals ?? 0) + 1;
           } else pause = Math.min(30_000, (this.options.reconnectMs ?? 1000) * 2 ** Math.min(++failures, 5));
           link.waiting = controller;
-          await sleep(pause, controller.signal).catch(() => {});
+          if (isRefused(error)) await sleep(pause, controller.signal).catch(() => {});
+          else if (await onlineWithin(pause, controller.signal)) failures = 0;
           if (link.waiting === controller) link.waiting = null;
           continue;
         }
@@ -1386,9 +1895,16 @@ export class PhantomWebTransport implements Transport {
     })();
   }
 
+  /** Root's chat was deleted or switched off, as its stream says: the next one has a stream of its own, and this one ends. */
+  private async elsewhere(link: Link, signal: AbortSignal, status: number) {
+    await this.syncOnce(link);
+    throw signal.aborted ? signal.reason : streamFailed(status);
+  }
+
   /** One message the user sent, from the task's stored events; null when it is not there any more. */
   private async sentMessage(taskId: string, seq: number): Promise<string | null> {
-    const root = taskId === ROOT_ID;
+    const [first, chat] = taskId.split("/");
+    const root = first === ROOT_ID;
     if (!(root || validUuid(taskId)) || !Number.isSafeInteger(seq) || seq < 1 || this.removed.has(taskId)) return null;
     let page: any;
     try {
@@ -1398,7 +1914,8 @@ export class PhantomWebTransport implements Transport {
       throw e;
     }
     const event = (Array.isArray(page?.events) ? page.events : []).find((e: any) => e?.seq === seq);
-    if (!event) return null;
+    // Root's chat was deleted since: this is a message of the new one.
+    if (!event || (root && chat && event.taskId !== chat)) return null;
     checkEnvelope(event, root ? event.taskId : taskId);
     const message = normalizeEvent(taskId, event, eventTime(event.ts));
     return message.type === "userMessage" ? message.text : null;
@@ -1412,6 +1929,10 @@ export class PhantomWebTransport implements Transport {
     const agent = await this.agent(link.session.agentId);
     if (caps.features?.imageUploads !== true || agent?.images !== true) throw new Error("Images are not supported by this cloud task.");
     if (link.snapshot && link.snapshot.task?.runtimeCapabilities?.images !== true) throw new Error("Images are not supported by this cloud task.");
+    // Before the first upload: nothing goes up for a message that the cloud will refuse.
+    const { reason } = imagesOver(images);
+    if (reason) throw new PhantomError(0, reason === NO_ROOM ? "images_too_large" : "images_too_many", reason);
+    checkTaskImages(link, images.length);
     return images.map((path, i) => {
       const image = this.attachments.get(path);
       if (!image) throw new Error("Attach the image again; it is no longer in this tab");
@@ -1425,8 +1946,10 @@ export class PhantomWebTransport implements Transport {
     if (link.deleting) throw new Error("This chat is being deleted. Your message was not sent.");
     link.sending = true;
     try {
-      await this.submit(sessionId, text, images, operation);
+      return await this.submit(sessionId, text, images, operation);
     } catch (e) {
+      // An image larger than the cloud reads gets one of these. It isn't the text, which was measured before (`submit`).
+      if (images.length && e instanceof PhantomError && ["validation_error", "body_too_large"].includes(e.code)) throw new PhantomError(e.status, "attachment_too_large", e.message);
       if (!(link.taskId && !link.root && e instanceof PhantomError && TASK_OVER.has(e.code))) throw e;
       // The task ended before this page heard of it: now the chat says so, too.
       await this.syncOnce(link).catch(() => {});
@@ -1437,8 +1960,10 @@ export class PhantomWebTransport implements Transport {
   }
 
   private async submit(sessionId: string, text: string, images: string[], operation?: string) {
-    if ((!text.trim() && !images.length) || new TextEncoder().encode(text).length > 100_000) throw new Error("Cloud prompt requires text or explicit images and at most 100000 text bytes");
     const link = this.bySession(sessionId);
+    const bytes = new TextEncoder().encode(text).length;
+    if (link.root && bytes > MAX_ROOT_PROMPT_BYTES) throw new PhantomError(0, "body_too_large", "Too long for Root");
+    if ((!text.trim() && !images.length) || bytes > 100_000) throw new Error("Cloud prompt requires text or explicit images and at most 100000 text bytes");
     if (link.workspace.status === ARCHIVED) throw new Error("Restore the cloud workspace before replying");
     const earlier = link.uncertain ?? link.confirming?.asked;
     let again = operation;
@@ -1449,33 +1974,26 @@ export class PhantomWebTransport implements Transport {
       const asked = await this.settle(link).then(() => true, () => false);
       await link.confirming?.done.catch(() => {});
       if (!link.uncertain) {
-        if (unchanged) return images.forEach((path) => this.attachments.delete(path));
+        if (unchanged) return void images.forEach((path) => this.attachments.delete(path));
         throw new Error("Your earlier message had reached Suneiro Cloud, so this one was not sent. Send it if you still need it.");
       }
       if (!asked && unchanged) throw Object.assign(new Error("Suneiro Cloud can't say right now whether it has this message, so it was not sent again. Try again in a moment. Your text is kept."), { operation: earlier.operation });
-      if (!asked || (!unchanged && unsure(link))) throw new Error("Suneiro Cloud hasn't confirmed your earlier message, so this one was not sent. Reload the page, then send it. Your text is kept.");
+      if (!asked || (!unchanged && unsure(link))) throw new Error(`Suneiro Cloud hasn't confirmed your earlier message, so this one was not sent. ${earlier.reloaded ? "Try again in a minute." : "Reload the page, then send it."} Your text is kept.`);
       // The first request can still arrive: under the same key the cloud takes only one of them.
       if (unchanged) again = earlier.operation;
     }
     if (link.root) return this.promptRoot(link, text, images, again);
-    const agent = await this.agent(link.session.agentId);
-    if (agent?.available !== true) throw agentUnavailable(await this.knownCaps(), link.session.agentId);
-    if (link.session.model && !agent.models?.includes(link.session.model)) throw new Error(MODEL_UNAVAILABLE);
+    await this.checkAgent(link);
     const prepared = await this.prepareImages(link, images);
     let chat = link;
+    let queued = false;
     try {
       if (link.taskId) {
         const body: Record<string, unknown> = { prompt: text };
-        if (prepared.length) {
-          const ids: string[] = [];
-          for (const image of prepared) {
-            const response = await this.mutate(link, "POST", "attachments", image);
-            if (typeof response?.attachment?.id !== "string") throw new Error("Cloud image acknowledgement omitted attachment ID");
-            ids.push(response.attachment.id);
-          }
-          body.attachmentIds = ids;
-        }
-        await this.deliver(link, text, images, again, (key) => this.mutate(link, "POST", "messages", body, key));
+        if (prepared.length) body.attachmentIds = await this.upload(link, prepared);
+        // Another device can be first with a turn: then it waits, instead of being refused.
+        if (link.queue) body.whenBusy = "queue";
+        queued = await this.deliver(link, text, images, again, (key) => this.mutate(link, "POST", "messages", body, key).catch((e) => this.noQueue(link, e)));
       } else {
         const agentConfig: Record<string, unknown> = { family: link.session.agentId, plan: link.plan && canPlan(link.session.agentId) };
         if (link.session.model) agentConfig.model = link.session.model;
@@ -1485,12 +2003,19 @@ export class PhantomWebTransport implements Transport {
         if (link.sourceSnapshotId) body.sourceSnapshotId = link.sourceSnapshotId;
         if (prepared.length) body.attachments = prepared;
         this.creating++;
+        const { accounts } = this;
         await this.deliver(link, text, images, again, async (key) => {
           const accepted = await this.write("POST", "/v1/tasks", body, key);
           if (typeof accepted?.task?.id !== "string") throw new Error("Cloud acceptance omitted task ID; reload to reconcile");
           chat = await this.begin(link, accepted.task);
           return accepted;
-        }).finally(() => this.creating--);
+        })
+          .finally(() => this.creating--)
+          .catch(async (e) => {
+            // The day's limit has nothing to do with places.
+            if (!(e instanceof PhantomError && e.code === "project_budget_exhausted" && e.details.limit !== "dailyTurns")) throw e;
+            throw Object.assign(e, { places: await this.ownPlaces(accounts) });
+          });
       }
     } finally {
       this.saveDrafts(false);
@@ -1499,6 +2024,147 @@ export class PhantomWebTransport implements Transport {
     for (const path of images) this.attachments.delete(path);
     // Acceptance is final even if the reader fails; reporting an error here would invite a duplicate send.
     await this.connect(chat.session.id).catch((e) => this.emit({ type: "cloudConnection", sessionId: chat.session.id, connected: false, error: String(e), ...(chat.taskId ? { taskId: chat.taskId } : {}) }));
+    return { queued };
+  }
+
+  private async checkAgent(link: Link) {
+    const agent = await this.agent(link.session.agentId);
+    if (agent?.available !== true) {
+      const caps = await this.knownCaps();
+      throw link.taskId && !tasksClosed(caps) ? modelNotOffered(link) : agentUnavailable(caps, link.session.agentId);
+    }
+    if (link.session.model && !agent.models?.includes(link.session.model)) throw modelNotOffered(link);
+  }
+
+  private async upload(link: Link, images: { name: string; mimeType: string; data: string }[]): Promise<string[]> {
+    const ids: string[] = [];
+    for (const image of images) {
+      const response = await this.mutate(link, "POST", "attachments", image);
+      if (typeof response?.attachment?.id !== "string") throw new Error("Cloud image acknowledgement omitted attachment ID");
+      ids.push(response.attachment.id);
+      // It counts in the task, whatever becomes of the message.
+      const task = link.snapshot?.task;
+      if (task) task.attachments = [...(task.attachments ?? []), response.attachment];
+    }
+    return ids;
+  }
+
+  // ---- Messages that wait in the cloud (`features.messageQueue`) ----
+
+  /**
+   * A write under the app's own key. Without a clear answer the cloud is asked for it by that key; `again`: it was sent before, so the cloud
+   * is asked first. `prepare`: what comes before it, and fails without a question. An error with `operation` says that nobody knows whether
+   * the cloud has it.
+   */
+  private async keyed(link: Link, operation: string, again: boolean | undefined, send: () => Promise<any>, prepare?: () => Promise<void>): Promise<any> {
+    const unclear = (e: unknown, missing: boolean) => Object.assign(e instanceof Error ? e : new Error(String(e)), { operation, missing });
+    if (again) {
+      const found = await this.operation(operation).catch((e) => {
+        throw unclear(e, false);
+      });
+      if (found) return found;
+    }
+    await prepare?.();
+    // Signed out meanwhile: it must not go out as the next account.
+    if (this.links.get(link.workspace.id) !== link) throw new Error("You signed out. Nothing was sent.");
+    try {
+      return await send();
+    } catch (e) {
+      if (e instanceof PhantomError && e.definite && e.code !== "idempotency_conflict") throw e;
+      const found = await this.operation(operation).catch(() => undefined);
+      if (found) return found;
+      throw unclear(e, found === null);
+    }
+  }
+
+  /** A write to the queue ends after `startLimit`: the list shows that it is on its way, and a stop can't be pressed twice meanwhile. */
+  private queueWrite(link: Link, method: string, path: string, body: unknown, key?: string) {
+    return this.json(method, `${linkPath(link)}/${path}`, body, key, startLimit()).catch((e) => (String((e as PhantomError)?.code).startsWith("queue_") ? this.noQueue(link, e) : this.explainRefusal(link, e)));
+  }
+
+  /** `queue_unavailable`: perhaps the cloud keeps no messages any more, which only its capabilities say. Nothing is sent again. */
+  private noQueue(link: Link, e: unknown): never {
+    if ((e as PhantomError)?.code === "queue_unavailable") {
+      this.caps = null;
+      void this.connectedCaps().then(() => this.syncAgain(link), () => {});
+    }
+    throw e;
+  }
+
+  /** A message for after this turn, or (`stop`) instead of it. `queued`: it is in the cloud's list; otherwise it is a turn. */
+  private async queueMessage({ sessionId, text, images = [], whenBusy, operation, again }: { sessionId: string; text: string; images?: string[]; whenBusy: "queue" | "stop"; operation: string; again?: boolean }): Promise<{ queued: boolean }> {
+    const link = this.bySession(sessionId);
+    if (link.deleting) throw new Error("This chat is being deleted. Your message was not sent.");
+    if ((!text.trim() && !images.length) || new TextEncoder().encode(text).length > 100_000) throw new PhantomError(0, "body_too_large", "Too long");
+    link.sending = true;
+    let answer: any;
+    let ids = link.uploads?.get(operation);
+    try {
+      answer = await this.keyed(
+        link,
+        operation,
+        again,
+        () => this.queueWrite(link, "POST", "messages", { prompt: text, ...(ids?.length ? { attachmentIds: ids } : {}), whenBusy }, operation),
+        async () => {
+          await this.checkAgent(link);
+          if (ids || !images.length) return;
+          ids = await this.upload(link, await this.prepareImages(link, images));
+          (link.uploads ??= new Map()).set(operation, ids);
+        },
+      );
+    } catch (e) {
+      if (images.length && e instanceof PhantomError && ["validation_error", "body_too_large"].includes(e.code)) throw new PhantomError(e.status, "attachment_too_large", e.message);
+      if (e instanceof PhantomError && TASK_OVER.has(e.code)) await this.syncOnce(link).catch(() => {});
+      throw e;
+    } finally {
+      link.sending = false;
+    }
+    link.uploads?.delete(operation);
+    for (const path of images) this.attachments.delete(path);
+    const queued = typeof answer?.queuedId === "string";
+    if (!queued) this.await(link, operation, answer);
+    await this.syncAgain(link);
+    return { queued };
+  }
+
+  /** `sent`: too late, the message went out before. */
+  private async queueChange({ sessionId, itemId, change, operation, again }: { sessionId: string; itemId: string; change: QueueChange; operation: string; again?: boolean }): Promise<{ sent: boolean }> {
+    const link = this.bySession(sessionId);
+    const path = `queue/${encodeURIComponent(itemId)}`;
+    const send = () => {
+      if (change.kind === "delete") return this.queueWrite(link, "DELETE", path, undefined, operation);
+      if (change.kind === "send") return this.queueWrite(link, "POST", `${path}/send`, change.now ? { whenBusy: "stop" } : {}, operation);
+      const { prompt, expectedVersion, editId } = change;
+      return this.queueWrite(link, "PATCH", path, { prompt, expectedVersion, editId }, operation);
+    };
+    try {
+      const answer = await this.keyed(link, operation, again, send);
+      return { sent: answer?.sent === true };
+    } finally {
+      // Whatever came of it: the list is the cloud's.
+      await this.syncAgain(link);
+    }
+  }
+
+  /** While somebody edits a message, it and those behind it are not sent. The only write without a key: the same `editId` counts once. */
+  private async queueEditing({ sessionId, itemId, editId, expectedVersion, done }: { sessionId: string; itemId: string; editId: string; expectedVersion?: number; done?: boolean }): Promise<void> {
+    const link = this.bySession(sessionId);
+    try {
+      await this.queueWrite(link, "POST", `queue/${encodeURIComponent(itemId)}/editing`, done ? { editId, done: true } : { editId, expectedVersion });
+    } catch (e) {
+      if (String((e as PhantomError)?.code).match(/queue_item/)) await this.syncAgain(link);
+      throw e;
+    }
+  }
+
+  /** The places the user's tasks hold, asked once; none when the cloud doesn't say in time, or when the account is another one by now. */
+  private async ownPlaces(accounts: number): Promise<OwnPlace[]> {
+    if (accounts !== this.accounts) return [];
+    const limit = AbortSignal.timeout(PLACES_WITHIN_MS);
+    // A session refresh on the way is never cut off (`request`), so its wait ends here.
+    const late = new Promise<null>((done) => limit.addEventListener("abort", () => done(null), { once: true }));
+    const page = await Promise.race([this.json("GET", "/v1/tasks?limit=100", undefined, undefined, limit).catch(() => null), late]);
+    return accounts === this.accounts ? heldPlaces(page?.tasks) : [];
   }
 
   /** The draft is this task now. If the list was first and the task has its chat already, the draft goes into that one. Returns the task's chat. */
@@ -1519,22 +2185,26 @@ export class PhantomWebTransport implements Transport {
   }
 
   /** Sends a prompt under its own key, or `again` under its first one. The error of a send that may have been accepted carries the key (`operation`); any other one was refused. */
-  private async deliver(link: Link, text: string, images: string[], again: string | undefined, send: (key: string) => Promise<any>) {
+  private async deliver(link: Link, text: string, images: string[], again: string | undefined, send: (key: string) => Promise<any>): Promise<boolean> {
     const operation = again ?? this.uuid();
     link.posting = operation;
     try {
       const accepted = await send(operation);
       link.uncertain = null;
+      if (typeof accepted?.queuedId === "string") return true;
       this.await(link, operation, accepted);
+      return false;
     } catch (error) {
       // Only a definite refusal is an answer; anything else may have been accepted. A conflict says that the cloud has a message under
       // this key already: the first request, whose images had other IDs.
-      if (error instanceof PhantomError && error.definite && error.code !== "idempotency_conflict") throw error;
-      link.uncertain = { operation, text, images };
+      if (isRefusal(link, error) && error.code !== "idempotency_conflict") throw error;
+      const chat = this.now(link);
+      chat.uncertain = { operation, at: Date.now(), text, images };
       this.emit({ type: "messageLookup", sessionId: link.session.id, operation, state: "checking" });
-      const asked = await this.settle(link).then(() => true, () => false);
+      const asked = await this.settle(chat).then(() => true, () => false);
       // `missing`: the cloud was asked and doesn't have it. The request can still be on its way.
-      if (link.uncertain) throw Object.assign(error as Error, { operation, missing: asked });
+      if (chat.uncertain) throw Object.assign(error as Error, { operation, missing: asked });
+      return false;
     } finally {
       link.posting = undefined;
     }
@@ -1544,9 +2214,21 @@ export class PhantomWebTransport implements Transport {
   private await(link: Link, operation: string, { task, commandId }: any) {
     const turn = task?.turns?.find((t: any) => t?.commandId === commandId)?.id ?? (link.root ? commandId : undefined);
     if (typeof turn !== "string") return;
-    const chat = link.root ? link : (this.byTask(task.id) ?? link);
+    const chat = link.root ? this.now(link) : (this.byTask(task.id) ?? link);
     (chat.awaited ??= new Map()).set(operation, turn);
     this.arrived(chat);
+  }
+
+  /** Root's chat was read after it took this message, and doesn't have it: the one that took it was deleted. */
+  private lost(operation: string, taskId: unknown) {
+    if (!this.root || !validUuid(taskId) || taskId === this.root.taskId || !this.root.awaited?.delete(operation)) return;
+    this.deletedWith(operation, taskId);
+  }
+
+  /** A message to Root that the cloud took went with its chat. */
+  private deletedWith(operation: string, taskId: string | null) {
+    forgetSent(ROOT_ID, { operation, taskId: rootPlace(taskId), seq: 0 });
+    this.emit({ type: "messageLookup", sessionId: ROOT_ID, operation, state: "deleted" });
   }
 
   /** What the cloud did with a write, by its Idempotency-Key; null when it doesn't have it (yet). */
@@ -1555,23 +2237,28 @@ export class PhantomWebTransport implements Transport {
       if (e instanceof PhantomError && e.status === 404) return null;
       throw e;
     });
-    if (answer && typeof answer.result?.commandId !== "string") throw new Error("Cloud operation reconciliation omitted result");
+    if (answer && typeof (answer.result?.commandId ?? answer.result?.queuedId) !== "string") throw new Error("Cloud operation reconciliation omitted result");
     return answer?.result ?? null;
   }
 
   /** Asks whether the cloud has the prompt that got no clear answer. If so, no copy of its text stays in the browser. Throws when it can't say. */
   private async settle(link: Link, loading = false) {
     const asked = link.uncertain;
-    const live = () => link === this.root || this.links.get(link.workspace.id) === link;
+    const live = () => !this.closed && (link.root ? link === this.root : this.links.get(link.workspace.id) === link);
     if (!asked || !live()) return;
     const found = await this.operation(asked.operation);
     // Settled, deleted or signed out meanwhile.
     if (link.uncertain !== asked || !live()) return;
     if (!found) {
+      // The request of a page that is gone hardly arrives any more after a while; one of this page still can.
+      const wait = arrivesFor(asked.at);
+      const final = asked.reloaded && !wait;
       // The event that came meanwhile was another one's.
-      this.emit({ type: "messageLookup", sessionId: link.session.id, operation: asked.operation, state: "missing" });
-      // The request of a page that is gone hardly arrives any more; one of this page still can. Without the repository a 404 says nothing.
-      if (asked.reloaded && (link.root || this.reachable(link.repositoryId))) asked.missing = true;
+      this.emit({ type: "messageLookup", sessionId: link.session.id, operation: asked.operation, state: "missing", ...(final ? { final } : {}) });
+      // Without the repository a 404 says nothing.
+      if (final && (link.root || this.reachable(link.repositoryId))) asked.missing = true;
+      clearTimeout(link.again);
+      if (asked.reloaded && wait) link.again = setTimeout(() => void this.settle(link).catch(() => {}), wait);
       return;
     }
     const id = link.root ? link.taskId : found.task?.id;
@@ -1592,25 +2279,50 @@ export class PhantomWebTransport implements Transport {
     const sessionId = chat.session.id;
     await this.connect(sessionId).catch((e) => this.emit({ type: "cloudConnection", sessionId, connected: false, error: String(e), ...(chat.taskId && !chat.root ? { taskId: chat.taskId } : {}) }));
     const turn = found.task?.turns?.find((t: any) => t?.commandId === found.commandId)?.id ?? found.commandId;
-    forgetSent(sessionId, { operation: asked.operation, taskId: link.root ? ROOT_ID : id, seq: chat.log?.prompts.get(turn) ?? 0 });
+    const place = link.root && this.root && validUuid(found.task?.id) && found.task.id !== this.root.taskId ? found.task.id : null;
+    if (place) return this.deletedWith(asked.operation, place);
+    forgetSent(sessionId, { operation: asked.operation, taskId: link.root ? rootPlace(id) : id, seq: chat.log?.prompts.get(turn) ?? 0, ...(typeof found.queuedId === "string" ? { queued: true } : {}) });
   }
 
   /** After a reload: whether the cloud has the message the page before sent without a clear answer. */
-  private async messageSent(sessionId: string, operation: string, text?: string): Promise<boolean> {
+  private async messageSent(sessionId: string, operation: string, text?: string, at?: number): Promise<boolean | "not-yet"> {
     if (sessionId === ROOT_ID) await this.rootChat();
     const link = this.bySession(sessionId);
-    if (link.uncertain?.operation === operation) link.uncertain.text = text;
-    else link.uncertain = { operation, text, reloaded: true };
+    if (link.uncertain?.operation === operation) Object.assign(link.uncertain, { text, at });
+    else link.uncertain = { operation, at, text, reloaded: true };
     await this.settle(link);
-    return !link.uncertain;
+    return !link.uncertain || (arrivesFor(at) > 0 && "not-yet");
   }
 
   /** The user's words to Root. Sent once, like any prompt. */
   private async promptRoot(link: Link, text: string, images: string[], again?: string) {
     if (images.length) throw new Error("Root can't read images yet");
-    await this.deliver(link, text, images, again, (key) => this.mutate(link, "POST", "messages", { prompt: text }, key));
+    // The user has just chosen another model: without it the message is not what they meant to send.
+    const { accounts } = this;
+    const failed = link.changing && (await link.changing);
+    if (failed) throw failed instanceof PhantomError && failed.code === "root_model_unconfirmed" ? failed : new PhantomError(0, "root_model_unchanged", "The model wasn't changed");
+    // Signed out while it waited: it must not reach the next account's Root.
+    if (accounts !== this.accounts) throw new Error("You signed out. Your message was not sent.");
+    let accepted: any;
+    const send = async (key: string) => (accepted = { key, answer: await this.mutate(link, "POST", "messages", { prompt: text }, key) }).answer;
+    await this.deliver(link, text, images, again, send).catch(async (e) => {
+      if (!(e instanceof PhantomError) || e.code !== "root_model_not_offered") throw e;
+      const { model, models } = e.details as { model?: any; models?: unknown };
+      if (typeof model?.id === "string" && modelName(model)) (link.modelNames ??= new Map()).set(model.id, modelName(model)!);
+      const { features } = await this.capabilities().catch(() => ({ features: undefined }));
+      // An answer asked for before this refusal may still say that the model is there.
+      link.asOf = ++this.clock;
+      if (Array.isArray(models)) this.learnModels(link, { models, modelOffered: false, task: { agent: { model: model?.id } } }, features ?? {});
+      // The chat has a line about it.
+      void this.syncOnce(link).catch(() => {});
+      throw e;
+    });
     forgetSent(ROOT_ID);
-    await this.connect(ROOT_ID).catch((e) => this.emit({ type: "cloudConnection", sessionId: ROOT_ID, connected: false, error: String(e) }));
+    if (!this.root) return;
+    await this.connect(ROOT_ID).then(
+      () => accepted && this.lost(accepted.key, accepted.answer?.task?.id),
+      (e) => this.emit({ type: "cloudConnection", sessionId: ROOT_ID, connected: false, error: String(e) }),
+    );
   }
 
   private async steer(sessionId: string, text: string, images: string[]): Promise<"injected" | "sent"> {
@@ -1660,8 +2372,8 @@ export class PhantomWebTransport implements Transport {
   private async sendAnswer(limit: AbortSignal, sessionId: string, requestId: string, kind: "question" | "permission", response: Record<string, unknown>) {
     const link = this.bySession(sessionId);
     if (!link.taskId) throw new Error("Cloud task not started");
-    const snapshot = await this.json("GET", linkPath(link), undefined, undefined, limit);
-    const pending = (snapshot?.pendingRequests ?? []).find((r: any) => r.id === requestId && r.kind === kind && r.resolvedAt == null);
+    const snapshot = await this.json("GET", linkPath(link), undefined, undefined, limit).catch((e) => (link.root ? this.explainRefusal(link, e) : Promise.reject(e)));
+    const pending = (snapshot?.pendingRequests ?? []).find((r: any) => r.id === requestId && r.kind === kind && !isClosed(r));
     if (!pending) {
       this.emit({ type: kind === "permission" ? "permissionResolved" : "questionResolved", sessionId: link.session.id, requestId });
       throw new PhantomError(409, "request_resolved", "This question is no longer pending");
@@ -1670,7 +2382,7 @@ export class PhantomWebTransport implements Transport {
     const optionId = (response.outcome as { optionId?: string } | undefined)?.optionId;
     if (kind === "permission" && optionId && !pending.options?.some((o: any) => o.optionId === optionId)) throw new Error("Permission option is not offered by the pending cloud request");
     await this.mutate(link, "POST", `${kind === "question" ? "questions" : "permissions"}/${encodeURIComponent(requestId)}/answer`, { expectedVersion: pending.version, response }, undefined, limit).catch((e) => {
-      throw e instanceof PhantomError && e.definite ? e : answerUnconfirmed();
+      throw isRefusal(link, e) ? e : answerUnconfirmed();
     });
   }
 
@@ -1692,24 +2404,46 @@ export class PhantomWebTransport implements Transport {
     return `data:${mime};base64,${btoa(binary)}`;
   }
 
-  /** The newest diff of the whole task that Phantom saved after a turn, or null: for a workspace that can't be read any more. */
-  private async savedChanges(link: Link): Promise<SavedChanges | null> {
+  /** The newest diff of the whole task that Phantom saved, or null. It needs no machine: `saved_changes` in `cloud/saved.rs`. */
+  private async savedChanges(link: Link, again = true): Promise<SavedChanges | null> {
     if (!link.taskId || (await this.capabilities()).features.savedChanges !== true) return null;
     const task = (await this.read(linkPath(link)))?.task;
-    let newest: any = null;
-    for (const artifact of Array.isArray(task?.artifacts) ? task.artifacts : [])
-      if (artifact?.kind === "diff" && SAVED_DIFF.test(artifact.name) && validUuid(artifact.id) && !(Date.parse(artifact.createdAt) < Date.parse(newest?.createdAt))) newest = artifact;
+    let newest: { artifact: any; savedAt: number } | null = null;
+    for (const artifact of Array.isArray(task?.artifacts) ? task.artifacts : []) {
+      if (!savedDiffOf(artifact) || !validUuid(artifact.id)) continue;
+      const savedAt = Date.parse(artifact.createdAt);
+      if (Number.isNaN(savedAt)) throw new Error("The saved changes have no time");
+      if (!newest || savedAt >= newest.savedAt) newest = { artifact, savedAt };
+    }
     if (!newest) return null;
-    const response = await this.request("GET", `${linkPath(link)}/artifacts/${newest.id}`);
+    const { artifact, savedAt } = newest;
+    let response: Response;
+    try {
+      response = await this.request("GET", `${linkPath(link)}/artifacts/${artifact.id}`);
+    } catch (e) {
+      // A newer save has replaced it since the task was read.
+      if (again && e instanceof PhantomError && e.status === 404) return this.savedChanges(link, false);
+      throw e;
+    }
     const bytes = new Uint8Array(await response.arrayBuffer());
-    if (!(await matches(bytes, newest.sha256))) throw new Error("The saved diff failed verification");
-    return { diff: new TextDecoder().decode(bytes), savedAt: Date.parse(newest.createdAt), afterLastTurn: task.turns?.at(-1)?.commandId === SAVED_DIFF.exec(newest.name)![1] };
+    if (!(await matches(bytes, artifact.sha256))) throw new Error("The saved diff failed verification");
+    const commandId = savedDiffOf(artifact);
+    const turn = task.turns?.find((t: any) => t.commandId === commandId);
+    // A turn that still runs has no `completedAt`.
+    const duringTurn = !!turn && !(savedAt >= Date.parse(turn.completedAt));
+    const base = task.source?.revision;
+    // To the byte, also a mark at its start.
+    const diff = new TextDecoder("utf-8", { ignoreBOM: true }).decode(bytes);
+    return { diff, savedAt, afterLastTurn: task.turns?.at(-1)?.commandId === commandId, duringTurn, base: validSha(base) ? base : null };
   }
 
       /** Stops every live event stream (page unload, tests). */
       close() {
-        for (const link of this.links.values()) link.stream?.abort();
-        this.root?.stream?.abort();
+        this.closed = true;
+        for (const link of [...this.links.values(), this.root]) {
+          link?.stream?.abort();
+          clearTimeout(link?.again);
+        }
       }
 
       // ---- Workspace commands (review, diffs, file index, commit, checkpoints, push, PR) ----
@@ -1731,73 +2465,218 @@ export class PhantomWebTransport implements Transport {
         return value.command;
       }
 
-      /**
-       * One revision-bound workspace command, as the core runs it: validated, submitted once
-       * with its own Idempotency-Key, then observed until it completes. Observation failures
-       * never resubmit; push/PR only ever target the task's own generated branch.
-       */
-      private async workspaceOperation(workspaceId: string, input: unknown): Promise<any> {
-        const link = this.need(workspaceId);
-        if (!link.taskId) throw new Error("Cloud task has not started; nothing to review yet");
-        const { request, mutation, publish } = checkWorkspaceRequest(input, link.taskId);
-        const operation = request.operation;
-        const caps = await this.requireFeature("workspaceCommands", publish ? "git:publish" : mutation ? "workspace:write" : undefined);
-        const limit = caps.limits?.maxWorkspaceResultBytes;
-        if (limit !== undefined && !(Number.isSafeInteger(limit) && limit > 0)) throw new Error("Cloud workspace result budget is invalid");
-        const budget = Math.min(limit ?? 1_000_000, 1_000_000);
-        const need = (feature: string, message: string) => {
-          if (caps.features?.[feature] !== true) throw new Error(message);
-        };
-        if (operation === "source_snapshot") need("sourceSnapshots", "Cloud source snapshots are not advertised");
-        if (operation === "review") need("workspaceReview", "Atomic cloud review is not advertised");
-        if (operation === "checkpoint") need("checkpoints", "Cloud checkpoints are not advertised");
-        if (operation === "restore_checkpoint") need("checkpointRestore", "Cloud checkpoint restore is not advertised");
-        if (publish) {
-          const repository = (caps.repositories ?? []).find((r: any) => r?.id === link.repositoryId);
-          if (!repository) throw new Error("Repository is not authorized for publishing");
-          const permissions: unknown[] = Array.isArray(repository.permissions) ? repository.permissions : [];
-          if (!permissions.includes("read") || !permissions.includes("publish")) throw new Error("This repository has no explicit publish permission; read consent does not authorize publishing");
-          need("gitPublish", "Cloud publishing is not advertised");
-        }
-        if (link.control) throw new Error("Cloud session has a control request in progress");
-        link.control = true;
-        let commandId: string;
-        try {
-          const accepted = await this.mutate(link, "POST", "workspace", request);
-          if (!validUuid(accepted?.commandId)) throw new Error("Cloud workspace acknowledgement omitted command ID; reconnect to reconcile, do not replay");
-          if (accepted.task?.id !== link.taskId) throw new Error("Cloud workspace acknowledgement task mismatch");
-          commandId = accepted.commandId;
-        } finally {
-          link.control = false;
-        }
-        for (;;) {
-          let command: any;
-          try {
-            command = await this.command(link, commandId);
-          } catch (e) {
-            throw new Error(`Cloud workspace command ${commandId} is durably accepted; observation failed, no mutation was replayed (${e instanceof Error ? e.message : e})`);
-          }
-          if (command.kind !== "workspace") throw new Error("Cloud command is not a workspace operation");
-          if (command.status === "completed") {
-            if (command.result?.error?.code === "workspace_result_too_large") throw new Error(`Cloud workspace command ${commandId} exceeded the inline result budget; no content was truncated and nothing was replayed`);
-            if (command.result?.error && typeof command.result.error === "object") throw new Error(`Cloud workspace command ${commandId} failed: ${String(command.result.error.message ?? command.result.error.code ?? "unknown error")}`);
-            const result = command.result?.result;
-            if (!result || typeof result !== "object" || Array.isArray(result)) throw new Error("Cloud workspace result is unavailable");
-            if (new TextEncoder().encode(JSON.stringify(result)).length > budget) throw new Error(`Cloud workspace command ${commandId} exceeded the result budget; nothing was truncated or replayed`);
-            if (result.operation !== operation) throw new Error("Cloud workspace result operation mismatch");
-            if (publish) {
-              if (result.branch !== request.branch || !validSha(result.revision)) throw new Error("Cloud publish result is not bound to the requested branch/revision");
-              const repo = this.repos.get(link.workspace.repoId);
-              if (operation === "pr" && !(repo && validPrUrl(result.url, repo.url, result.number))) throw new Error("Cloud PR result URL is not bound to this repository");
-            }
-            if (operation === "review" || operation === "list") link.results.set(operation, result);
-            return result;
-          }
-          if (command.status === "interrupted") throw new Error(`Cloud workspace command ${commandId} was interrupted; it was not replayed`);
-          if (command.status !== "accepted" && command.status !== "dispatched") throw new Error(`Cloud workspace command ${commandId} returned invalid status`);
-          await sleep(this.options.reconnectMs === undefined ? 250 : Math.min(250, this.options.reconnectMs));
-        }
+  /** Checks a workspace command against what the cloud allows, before anything is sent. */
+  private async prepared(workspaceId: string, input: unknown) {
+    const link = this.need(workspaceId);
+    if (!link.taskId) throw new Error("Cloud task has not started; nothing to review yet");
+    const { request, mutation, publish } = checkWorkspaceRequest(input, link.taskId);
+    const operation = request.operation;
+    const caps = await this.requireFeature("workspaceCommands", publish ? "git:publish" : mutation ? "workspace:write" : undefined);
+    const limit = caps.limits?.maxWorkspaceResultBytes;
+    if (limit !== undefined && !(Number.isSafeInteger(limit) && limit > 0)) throw new Error("Cloud workspace result budget is invalid");
+    const budget = Math.min(limit ?? 1_000_000, 1_000_000);
+    const need = (feature: string, message: string) => {
+      if (caps.features?.[feature] !== true) throw new Error(message);
+    };
+    if (operation === "source_snapshot") need("sourceSnapshots", "Cloud source snapshots are not advertised");
+    if (operation === "review") need("workspaceReview", "Atomic cloud review is not advertised");
+    if (operation === "checkpoint") need("checkpoints", "Cloud checkpoints are not advertised");
+    if (operation === "restore_checkpoint") need("checkpointRestore", "Cloud checkpoint restore is not advertised");
+    if (publish) {
+      const repository = (caps.repositories ?? []).find((r: any) => r?.id === link.repositoryId);
+      if (!repository) throw new Error("Repository is not authorized for publishing");
+      const permissions: unknown[] = Array.isArray(repository.permissions) ? repository.permissions : [];
+      if (!permissions.includes("read") || !permissions.includes("publish")) throw new Error("This repository has no explicit publish permission; read access does not authorize publishing");
+      need("gitPublish", "Cloud publishing is not advertised");
+    }
+    return { link, request, operation, publish, budget };
+  }
+
+  /** Sends a workspace command, once. */
+  private async submitWorkspace(link: Link, request: unknown, key?: string, limit?: AbortSignal): Promise<string> {
+    if (link.control) throw new Error("Cloud session has a control request in progress");
+    link.control = true;
+    try {
+      const accepted = await this.mutate(link, "POST", "workspace", request, key, limit);
+      if (!validUuid(accepted?.commandId)) throw new Error("Cloud workspace acknowledgement omitted command ID; reconnect to reconcile, do not replay");
+      if (accepted.task?.id !== link.taskId) throw new Error("Cloud workspace acknowledgement task mismatch");
+      return accepted.commandId;
+    } finally {
+      link.control = false;
+    }
+  }
+
+  /** The result of a command that has ended, or its error with the cloud's `code`. */
+  private workspaceResult(command: any, { link, operation, publish, budget }: { link: Link; operation: string; publish: boolean; budget: number }) {
+    const { id } = command;
+    const error = command.result?.error;
+    const result = command.result?.result;
+    const repo = this.repos.get(link.workspace.repoId);
+    const opened = operation === "pr" && !!repo && validPrUrl(result?.url, repo.url, result?.number);
+    // Its work is done, and only the clean-up after it isn't confirmed.
+    const done = opened || (operation === "push" && error?.code === "publish_revocation_pending" && !!result);
+    if (error?.code === "workspace_result_too_large") throw Object.assign(new Error(`Cloud workspace command ${id} exceeded the inline result budget; no content was truncated and nothing was replayed`), { code: error.code });
+    if (error && typeof error === "object" && !done) throw Object.assign(new Error(`Cloud workspace command ${id} failed: ${String(error.message ?? error.code ?? "unknown error")}`), { code: error.code });
+    if (!result || typeof result !== "object" || Array.isArray(result)) throw new Error("Cloud workspace result is unavailable");
+    if (new TextEncoder().encode(JSON.stringify(result)).length > budget) throw Object.assign(new Error(`Cloud workspace command ${id} exceeded the result budget; nothing was truncated or replayed`), { code: "workspace_result_too_large" });
+    if (result.operation !== operation) throw new Error("Cloud workspace result operation mismatch");
+    if (publish) {
+      if (!taskPublishBranches(link.taskId!).includes(result.branch) || !validSha(result.revision)) throw new Error("Cloud publish result is not bound to the requested branch/revision");
+      if (operation === "pr" && !opened) throw new Error("Cloud PR result URL is not bound to this repository");
+    }
+    if (operation === "review" || operation === "list") link.results.set(operation, result);
+    return result;
+  }
+
+  /**
+   * One revision-bound workspace command, as the core runs it: validated, submitted once
+   * with its own Idempotency-Key, then observed until it completes. Observation failures
+   * never resubmit; push/PR only ever target the task's own generated branch.
+   */
+  private async workspaceOperation(workspaceId: string, input: unknown): Promise<any> {
+    const prepared = await this.prepared(workspaceId, input);
+    const { link, request } = prepared;
+    const commandId = await this.submitWorkspace(link, request);
+    for (;;) {
+      let command: any;
+      try {
+        command = await this.command(link, commandId);
+      } catch (e) {
+        throw new Error(`Cloud workspace command ${commandId} is durably accepted; observation failed, no mutation was replayed (${e instanceof Error ? e.message : e})`);
       }
+      if (command.kind !== "workspace") throw new Error("Cloud command is not a workspace operation");
+      if (command.status === "completed") return this.workspaceResult(command, prepared);
+      if (command.status === "interrupted") throw new Error(`Cloud workspace command ${commandId} was interrupted; it was not replayed`);
+      if (command.status !== "accepted" && command.status !== "dispatched") throw new Error(`Cloud workspace command ${commandId} returned invalid status`);
+      await sleep(this.pause(0));
+    }
+  }
+
+  // ---- Pull requests (lib/publishRun.ts) ----
+
+  /** Between two looks at the same thing. */
+  private pause = (tried: number) => Math.min(250 * 1.5 ** Math.min(tried, 8), 5_000, this.options.reconnectMs ?? Infinity);
+  /** Signed out, or the chat was deleted: nothing of it goes on as another account. */
+  private stillHere(link: Link) {
+    if (this.closed || this.links.get(link.workspace.id) !== link) throw new Error("You signed out, or this chat is gone.");
+  }
+
+  /** A command until it has ended, however often a look at it fails. Null when the task is over or the cloud doesn't have it any more. */
+  private async watched(link: Link, commandId: string): Promise<any> {
+    for (let tried = 0; ; tried++) {
+      const over = hasEnded(link.snapshot?.task ?? {}, link.log?.failure ?? null);
+      try {
+        const command = await this.command(link, commandId);
+        if (command.kind !== "workspace") return null;
+        if (command.status === "completed" || command.status === "interrupted") return command;
+      } catch (e) {
+        if (e instanceof PhantomError && (e.status === 404 || e.status === 410)) return null;
+      }
+      this.stillHere(link);
+      // Looked at once more since: a machine that is gone finishes nothing.
+      if (over) return null;
+      await sleep(this.pause(tried));
+      this.stillHere(link);
+    }
+  }
+
+  /** Every event until now, not those of a read that had begun before. */
+  private async readToEnd(link: Link) {
+    await link.sync?.catch(() => {});
+    await this.syncOnce(link);
+    if (link.purged) throw new Error("Suneiro Cloud doesn't have this task's events any more");
+  }
+
+  /** One step of a pull request. It is sent once: without a clear answer the cloud is asked for it by its key, until it has it or it can't arrive any more. */
+  private async publishStep(workspaceId: string, input: unknown, operation: string): Promise<PublishOutcome> {
+    if (!validUuid(operation)) throw new Error("Invalid operation key");
+    const prepared = await this.prepared(workspaceId, input);
+    const { link, request } = prepared;
+    const step = prepared.operation;
+    if (step !== "commit" && step !== "push" && step !== "pr") throw new Error("Not a step of a pull request");
+    const taskId = link.taskId!;
+    const own = publishBranch(taskId);
+    if (step !== "commit") {
+      if (!link.snapshot) await this.syncOnce(link);
+      const offered = link.snapshot?.task?.publish;
+      // The cloud fills in the branch. One that would take another name than this never gets a request.
+      if (offered?.available !== true || offered.branch !== own) throw new Error("Suneiro Cloud doesn't offer a pull request for this task");
+      delete request.branch;
+    }
+    const earlier = this.published.get(taskId);
+    const note = () => this.published.set(taskId, { step, operation, at: Date.now(), ...(step === "pr" ? { base: String(request.base) } : {}) });
+    note();
+    let commandId: string | null = null;
+    try {
+      commandId = await this.submitWorkspace(link, request, operation, startLimit());
+    } catch (e) {
+      if (e instanceof PhantomError && e.definite && e.code !== "idempotency_conflict") {
+        this.published.set(taskId, earlier);
+        return { outcome: "refused", code: e.code };
+      }
+      this.stillHere(link);
+      note();
+      const { at } = this.published.get(taskId) ?? { at: Date.now() };
+      for (let tried = 0; !commandId; tried++) {
+        const late = !arrivesFor(at);
+        const found = await this.operation(operation).catch(() => undefined);
+        this.stillHere(link);
+        if (typeof found?.commandId === "string") commandId = found.commandId;
+        else if (found === null && late) {
+          this.published.set(taskId, earlier);
+          return { outcome: "missing" };
+        } else await sleep(this.pause(tried));
+        this.stillHere(link);
+      }
+    }
+    // From here on its events and the command itself say it, on every device.
+    if (step === "pr") this.published.set(taskId, null);
+    const command = await this.watched(link, commandId!);
+    await this.readToEnd(link).catch(() => {});
+    if (!command) return { outcome: "lost" };
+    if (command.status === "interrupted") return { outcome: "interrupted" };
+    try {
+      const { revision, contentHash, url, number, branch } = this.workspaceResult(command, prepared);
+      if (step !== "commit" && branch !== own) return { outcome: "failed" };
+      return { outcome: "done", result: { revision, ...(contentHash ? { contentHash } : {}), ...(url ? { url, number } : {}) } };
+    } catch (e) {
+      const { code } = e as { code?: unknown };
+      return { outcome: "failed", ...(typeof code === "string" ? { code } : {}) };
+    }
+  }
+
+  private async publishCheck(workspaceId: string): Promise<PublishCheck> {
+    const link = this.need(workspaceId);
+    if (!link.taskId) return { events: [] };
+    let asked = this.published.get(link.taskId);
+    let waiting: PublishCheck["waiting"];
+    if (asked?.step === "pr") {
+      const found = await this.operation(asked.operation);
+      if (!found && arrivesFor(asked.at)) waiting = { base: asked.base ?? "" };
+      else {
+        // The cloud has it, or never gets it: the branch had been sent before.
+        asked = found ? null : { step: "push", operation: asked.operation, at: asked.at };
+        this.published.set(link.taskId, asked);
+      }
+    }
+    await this.readToEnd(link);
+    this.stillHere(link);
+    return { events: link.history.filter((e) => e.type === "workspaceCommand" || e.type === "turnEnd"), ...(waiting ? { waiting } : {}), ...(asked && asked.step !== "pr" ? { step: asked.step } : {}) };
+  }
+
+  private async publishCommand(workspaceId: string, commandId: string, wait: boolean): Promise<PublishCommand> {
+    const link = this.need(workspaceId);
+    const command = wait ? await this.watched(link, commandId) : await this.command(link, commandId);
+    if (wait) await this.readToEnd(link).catch(() => {});
+    if (!command) return { status: "lost" };
+    const { base, title, body, expectedRevision, expectedContentHash } = command.payload ?? {};
+    const { createdAt } = command;
+    const { code } = command.result?.error ?? {};
+    return {
+      status: command.status === "completed" || command.status === "interrupted" ? command.status : "running",
+      ...Object.fromEntries(Object.entries({ createdAt, base, title, body, expectedRevision, expectedContentHash, code }).filter(([, value]) => typeof value === "string")),
+    };
+  }
 
       /**
        * Files for @-mentions: the reviewed files, a recorded `list` result, and live directory
@@ -1871,7 +2750,7 @@ export class PhantomWebTransport implements Transport {
         this.consent = { status: "unconfirmed", permissions: selected, requestedGrantTtlSeconds: ttlSeconds, createdAt: Date.now() };
         const response = await this.write("POST", "/v1/repositories/connect", { permissions: selected, ...(ttlSeconds !== null ? { ttlSeconds } : {}) }).catch((e) => {
           // Refused before anything began, so an earlier consent is still the one to check.
-          if (accountChangesLimit(e)) {
+          if (connectRefusal(e)) {
             this.consent = earlier;
             throw e;
           }
@@ -1895,7 +2774,7 @@ export class PhantomWebTransport implements Transport {
         const response = await this.read(`/v1/repositories/connect/${encodeURIComponent(consentId)}`);
         const status = response?.status;
         if (status !== "pending" && status !== "active" && status !== "revoked") throw new Error("Invalid repository consent status");
-        const output: Record<string, unknown> = { status };
+    const output: Record<string, unknown> = { status, ...(typeof response.reason === "string" ? { reason: response.reason } : {}) };
         const repository = response.selection?.repository;
         if (repository) {
           if (status !== "active") throw new Error("Inactive repository consent cannot return an active selection");
@@ -2037,25 +2916,57 @@ function sleep(ms: number, signal?: AbortSignal) {
   });
 }
 
-/** Parses `text/event-stream` frames into Phantom events (`data:` JSON per frame). */
-export async function* readSse(body: ReadableStream<Uint8Array>): AsyncGenerator<RemoteEvent> {
+/** Waits, but only until the browser is back online: true then. */
+async function onlineWithin(ms: number, signal: AbortSignal) {
+  const wake = new AbortController();
+  const stop = () => wake.abort();
+  signal.addEventListener("abort", stop, { once: true });
+  globalThis.window?.addEventListener("online", stop, { once: true });
+  try {
+    return await sleep(ms, wake.signal).then(() => false, () => !signal.aborted);
+  } finally {
+    signal.removeEventListener("abort", stop);
+    globalThis.window?.removeEventListener("online", stop);
+  }
+}
+
+/**
+ * Parses `text/event-stream` frames into Phantom events (`data:` JSON per frame), whatever name a frame has. Only a `draft` is no
+ * event: it goes to `onDraft`, and nowhere without it.
+ */
+export async function* readSse(body: ReadableStream<Uint8Array>, onDraft?: (data: unknown) => void): AsyncGenerator<RemoteEvent> {
   const reader = body.getReader();
   const decoder = new TextDecoder();
   let buffer = "";
+  /** The last piece ended between "\r" and "\n": together they are one line's end, not an empty line, which would part a frame from its name. */
+  let cut = false;
   try {
     for (;;) {
       const { done, value } = await reader.read();
       if (done) break;
-      buffer += decoder.decode(value, { stream: true }).replace(/\r\n?/g, "\n");
+      const piece = decoder.decode(value, { stream: true });
+      buffer += (cut ? piece.replace(/^\n/, "") : piece).replace(/\r\n?/g, "\n");
+      if (piece) cut = piece.endsWith("\r");
       let end: number;
       while ((end = buffer.indexOf("\n\n")) >= 0) {
         const frame = buffer.slice(0, end);
         buffer = buffer.slice(end + 2);
-        const data = frame
-          .split("\n")
+        const lines = frame.split("\n");
+        const data = lines
           .filter((line) => line.startsWith("data:"))
           .map((line) => line.slice(5).replace(/^ /, ""))
           .join("\n");
+        if (lines.some((line) => /^event: ?draft$/.test(line))) {
+          // Nothing depends on it, so a broken one is no reason to end the stream.
+          let draft: unknown;
+          try {
+            draft = JSON.parse(data);
+          } catch {
+            continue;
+          }
+          onDraft?.(draft);
+          continue;
+        }
         if (data) yield JSON.parse(data) as RemoteEvent;
       }
     }

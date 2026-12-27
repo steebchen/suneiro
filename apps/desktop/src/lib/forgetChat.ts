@@ -9,13 +9,18 @@ export const onForgetChat = (drop: (chat: ForgottenChat) => void) => void caches
 export const forgetCaches = (chat: ForgottenChat) => tell(caches, chat);
 
 /** A message whose send had no clear answer, and which the cloud turned out to have: its Idempotency-Key and its place. */
-export type ConfirmedSend = { operation: string; taskId: string; seq: number };
+export type ConfirmedSend = { operation: string; taskId: string; seq: number; /** It waits in the cloud's list, and has no place in the chat yet. */ queued?: boolean };
 
 const unsent = new Set<(sessionId: string, confirmed?: ConfirmedSend) => void>();
 
 /** Everything that keeps a chat's unsent text registers here how to drop it once it was sent (web). */
 export const onSent = (drop: (sessionId: string, confirmed?: ConfirmedSend) => void) => void unsent.add(drop);
 export const forgetSent = (sessionId: string, confirmed?: ConfirmedSend) => tell(unsent, sessionId, confirmed);
+
+const queued = new Set<(operation: string) => void>();
+/** Web: a new message for the cloud's list is there now, or the user deleted it: nothing of it is kept any more. */
+export const onAdded = (drop: (operation: string) => void) => void queued.add(drop);
+export const forgetAdded = (operation: string) => tell(queued, operation);
 
 const moved = new Set<(from: { workspaceId: string; sessionId: string }, taskId: string) => void>();
 

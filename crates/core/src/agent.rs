@@ -4,7 +4,7 @@
 
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 
 use anyhow::{anyhow, bail, Result};
@@ -82,6 +82,64 @@ struct LiveSession {
     transport: Mutex<Option<Arc<AcpConnection>>>,
     closed: AtomicBool,
     cancelled: AtomicBool,
+    /// An agent is being started for this chat, and a Stop ends it at once. Holding `conn` says nothing about that: every turn does so for a moment.
+    starting: AtomicBool,
+    /// The turn's prompt is written to the agent. Until then there is nothing there that could be stopped.
+    handed_over: AtomicBool,
+    /// Which turn it is: a stop is only for its own one.
+    turn: AtomicU64,
+    /// Whoever stops the turn, and `hand_over`, decide under this lock.
+    ending: Mutex<Ending>,
+    /// Messages that take the place of a turn: one after the other, in the order they were sent.
+    replacing: tokio::sync::Mutex<()>,
+}
+
+#[derive(Default)]
+struct Ending {
+    /// How often the user pressed Stop.
+    stops: u64,
+    /// The turn is being stopped for a message that goes out in its place, and not by the user.
+    for_message: bool,
+}
+
+/// A message that goes out in the place of a turn. The chat shows it only once it is handed over.
+struct Replacement {
+    images: Vec<String>,
+    handed_over: tokio::sync::oneshot::Sender<()>,
+}
+
+/// The message is the agent's, whatever comes of it. Dropped once its prompt is written, or can't be: then the next one may stop its turn.
+struct HandedOver(Option<tokio::sync::oneshot::Sender<()>>);
+impl Drop for HandedOver {
+    fn drop(&mut self) {
+        if let Some(tell) = self.0.take() {
+            let _ = tell.send(());
+        }
+    }
+}
+
+/// The user pressed Stop before the agent had the message: it was not sent, and nothing of it is in the chat.
+#[derive(Debug)]
+pub struct TakenBack;
+impl std::fmt::Display for TakenBack {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Not sent: the task was stopped.")
+    }
+}
+impl std::error::Error for TakenBack {}
+
+/// Until the agent is ready, or can't be.
+struct Starting<'a>(&'a AtomicBool);
+impl<'a> Starting<'a> {
+    fn new(starting: &'a AtomicBool) -> Self {
+        starting.store(true, Ordering::SeqCst);
+        Self(starting)
+    }
+}
+impl Drop for Starting<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::SeqCst);
+    }
 }
 
 struct Connecting(Option<Arc<AcpConnection>>);
@@ -214,6 +272,11 @@ impl Agents {
             transport: Mutex::new(None),
             closed: AtomicBool::new(false),
             cancelled: AtomicBool::new(false),
+            starting: AtomicBool::new(false),
+            handed_over: AtomicBool::new(false),
+            turn: AtomicU64::new(0),
+            ending: Mutex::default(),
+            replacing: tokio::sync::Mutex::default(),
         });
         Ok(self.sessions.lock().entry(session.id.clone()).or_insert(live).clone())
     }
@@ -234,7 +297,7 @@ impl Agents {
                 core.delegation_failure(&s.id, error.as_deref().unwrap_or("unknown agent error"));
             }
         }
-        self.emitter.emit(Event::SessionState { session_id: s.id.clone(), state: state.into(), error });
+        self.emitter.emit(Event::SessionState { session_id: s.id.clone(), state: state.into(), error, phase: None });
     }
 
     /// Start the agent in the background so config options (model, mode) are
@@ -262,6 +325,8 @@ impl Agents {
             if self.is_reviewer(&s.id) { self.apply_mode(s, conn).await?; }
             return Ok(conn.clone());
         }
+        // Whoever stopped before this is seen below, and whoever stops from now on ends the agent.
+        let starting = Starting::new(&s.starting);
         if !s.running.load(Ordering::SeqCst) {
             self.state(s, "connecting", None);
         }
@@ -273,6 +338,7 @@ impl Agents {
                 match self.store.workspace(&s.workspace_id)?.status.as_str() {
                     "creating" => tokio::time::sleep(std::time::Duration::from_millis(150)).await,
                     "failed" => bail!("the workspace's worktree could not be created (see the Setup tab)"),
+                    "archived" => bail!("this workspace is archived; restore it first"),
                     _ => break,
                 }
             }
@@ -398,8 +464,13 @@ impl Agents {
             }
             log::warn!("could not apply permission mode: {e:#}");
         }
-        if !conn.is_alive() || s.closed.load(Ordering::SeqCst) || s.cancelled.load(Ordering::SeqCst) {
-            bail!("agent disconnected or startup canceled before the session was ready");
+        {
+            // A Stop finds an agent that starts, or one that is ready, never something in between.
+            let _ending = s.ending.lock();
+            if !conn.is_alive() || s.closed.load(Ordering::SeqCst) || s.cancelled.load(Ordering::SeqCst) {
+                bail!("agent disconnected or startup canceled before the session was ready");
+            }
+            drop(starting);
         }
         if let Some(moving) = moving {
             crate::accounts::arrived(&self.core, &s.id, &s.agent.id, moving)?;
@@ -500,7 +571,8 @@ impl Agents {
                     for request_id in questions {
                         self.emitter.emit(Event::QuestionResolved { session_id: s.id.clone(), request_id });
                     }
-                    if s.running.load(Ordering::SeqCst) {
+                    // One that the app ended, for example at a Stop, is no crash: its turn says how it went.
+                    if s.running.load(Ordering::SeqCst) && !conn.was_killed() {
                         let tail = stderr_tail.lines().rev().take(8).collect::<Vec<_>>();
                         let tail = tail.into_iter().rev().collect::<Vec<_>>().join("\n");
                         self.state(&s, "error", Some(format!("Agent exited unexpectedly.\n{tail}")));
@@ -863,15 +935,35 @@ impl Agents {
 
     /// Prompt with attached images (paths of image files).
     pub fn prompt_with(self: &Arc<Self>, session_id: &str, text: String, images: Vec<String>) -> Result<()> {
-        self.prompt_with_options(session_id, text, images, true)
+        self.prompt_with_options(session_id, text, images, true, None)
     }
 
     /// Send an approved brief literally: no implicit @file attachments or queued context.
     pub fn prompt_brief(self: &Arc<Self>, session_id: &str, text: String) -> Result<()> {
-        self.prompt_with_options(session_id, text, Vec::new(), false)
+        self.prompt_with_options(session_id, text, Vec::new(), false, None)
     }
 
-    fn prompt_with_options(self: &Arc<Self>, session_id: &str, text: String, images: Vec<String>, expand_context: bool) -> Result<()> {
+    fn announce(self: &Arc<Self>, s: &Arc<LiveSession>, text: &str, images: Vec<String>) {
+        if !s.titled.load(Ordering::SeqCst) && !text.trim().is_empty() {
+            self.auto_title(s, text);
+        }
+        self.emitter.emit(Event::UserMessage { session_id: s.id.clone(), text: text.into(), ts: now(), images });
+    }
+
+    /// The one place where it is decided whether the agent gets a turn's message or a Stop came first. After `Some` a Stop stops the turn;
+    /// after `None` the agent never gets the message, and a `replacement` is still the sender's.
+    fn hand_over(self: &Arc<Self>, s: &Arc<LiveSession>, text: &str, replacement: &mut Option<Replacement>) -> Option<HandedOver> {
+        let _ending = s.ending.lock();
+        if s.closed.load(Ordering::SeqCst) || s.cancelled.load(Ordering::SeqCst) {
+            return None;
+        }
+        Some(HandedOver(replacement.take().map(|Replacement { images, handed_over }| {
+            self.announce(s, text, images);
+            handed_over
+        })))
+    }
+
+    fn prompt_with_options(self: &Arc<Self>, session_id: &str, text: String, images: Vec<String>, expand_context: bool, mut replacement: Option<Replacement>) -> Result<()> {
         let expand_context = expand_context && !self.is_reviewer(session_id);
         let s = self.get(session_id)?;
         let lock = self.workspace_lock(&s.workspace_id);
@@ -884,14 +976,18 @@ impl Agents {
             Some(chrome) if chrome.needs_restart(&s.id) => Some(!self.store.has_user_message(&s.id)?),
             _ => None,
         };
-        if s.running.swap(true, Ordering::SeqCst) {
-            bail!("agent is still working");
+        {
+            // A Stop finds either no turn or this one, never half of it. For a replacement, `steer_with` holds the lock already.
+            let _ending = replacement.is_none().then(|| s.ending.lock());
+            if s.running.swap(true, Ordering::SeqCst) {
+                bail!("agent is still working");
+            }
+            s.turn.fetch_add(1, Ordering::SeqCst);
+            s.cancelled.store(false, Ordering::SeqCst);
         }
-        s.cancelled.store(false, Ordering::SeqCst);
-        if !s.titled.load(Ordering::SeqCst) && !text.trim().is_empty() {
-            self.auto_title(&s, &text);
+        if replacement.is_none() {
+            self.announce(&s, &text, images.clone());
         }
-        self.emitter.emit(Event::UserMessage { session_id: s.id.clone(), text: text.clone(), ts: now(), images: images.clone() });
         self.state(&s, "running", None);
         self.emitter.emit(Event::WorkspaceStatus { workspace_id: s.workspace_id.clone(), status: "dirty".into() });
 
@@ -907,22 +1003,31 @@ impl Agents {
                     this.restart_for_chrome(&s, unused).await?;
                 }
                 let conn = this.connect(&s).await?;
-                this.checkpoint(&s).await;
+                let checkpoint = this.checkpoint(&s).await;
                 let acp_id = s.acp_session_id.lock().clone().unwrap_or_default();
                 let literal = !expand_context || this.is_reviewer(&s.id) || this.store.setting(&format!("literal_context:{}", s.id))?.is_some();
                 let mut blocks = if literal { json!([{"type": "text", "text": text}]) } else { prompt_blocks(&text, &s.cwd) };
                 if let Some(list) = blocks.as_array_mut() {
                     list.extend(image_blocks(&images, s.images.load(Ordering::SeqCst)));
                 }
+                let handed_over = this.hand_over(&s, &text, &mut replacement);
+                // It belongs to the message before it in the chat.
+                if let (Some(commit), None) = (checkpoint, &replacement) {
+                    this.emitter.emit(Event::Checkpoint { session_id: s.id.clone(), commit });
+                }
                 let notes: Vec<String> = if expand_context { s.notes.lock().drain(..).collect() } else { Vec::new() };
                 if let (false, Some(list)) = (notes.is_empty(), blocks.as_array_mut()) {
                     list.push(json!({"type": "text", "text": format!("<system-reminder>\n{}\n</system-reminder>", notes.join("\n"))}));
                 }
 
-                let r = if s.closed.load(Ordering::SeqCst) || s.cancelled.load(Ordering::SeqCst) {
-                    Err(anyhow!("prompt canceled before it was sent"))
+                let r = if let Some(handed_over) = handed_over {
+                    let written = || {
+                        s.handed_over.store(true, Ordering::SeqCst);
+                        drop(handed_over);
+                    };
+                    conn.request_then("session/prompt", json!({"sessionId": acp_id, "prompt": blocks}), None, written).await
                 } else {
-                    conn.request("session/prompt", json!({"sessionId": acp_id, "prompt": blocks})).await
+                    Err(anyhow!("prompt canceled before it was sent"))
                 };
                 let r = match r { Ok(value) => conn.drain().await.map(|()| value), Err(error) => Err(error) };
 
@@ -953,18 +1058,40 @@ impl Agents {
                     conn.drain().await.map(|()| r)
                 }.await;
             }
+            // The agent couldn't be reached: the chat shows the message with the reason, unless a Stop came first.
+            let taken_back = replacement.is_some() && this.hand_over(&s, &text, &mut replacement).is_none();
+            // The Stop came before the agent had the message, and the agent is as ready as before.
+            let never_sent = result.is_err()
+                && !s.handed_over.load(Ordering::SeqCst)
+                && s.cancelled.load(Ordering::SeqCst)
+                && !s.closed.load(Ordering::SeqCst)
+                && s.transport.lock().as_ref().is_some_and(|conn| conn.is_alive());
+            s.handed_over.store(false, Ordering::SeqCst);
             s.running.store(false, Ordering::SeqCst);
             if let Ok(r) = &result {
                 this.record_usage(&s, r);
             }
+            let for_message = std::mem::take(&mut s.ending.lock().for_message);
             match result {
+                _ if taken_back => this.state(&s, "idle", None),
                 Ok(r) => {
                     let stop_reason = r.get("stopReason").and_then(Value::as_str).unwrap_or("end_turn");
                     this.emitter.emit(Event::TurnEnd {
                         session_id: s.id.clone(),
                         stop_reason: stop_reason.into(),
                         ts: now(),
+                        for_message,
                     });
+                    this.state(&s, "idle", None);
+                }
+                Err(_) if never_sent => {
+                    this.emitter.emit(Event::TurnEnd { session_id: s.id.clone(), stop_reason: "cancelled".into(), ts: now(), for_message });
+                    this.state(&s, "idle", None);
+                }
+                // The agent didn't stop, or stopped with an error: it was asked to, and the next turn says whether it still works.
+                Err(e) if for_message => {
+                    log::info!("turn ended for the next message: {e:#}");
+                    this.emitter.emit(Event::TurnEnd { session_id: s.id.clone(), stop_reason: "cancelled".into(), ts: now(), for_message });
                     this.state(&s, "idle", None);
                 }
                 Err(e) => this.state(&s, "error", Some(format!("{e:#}"))),
@@ -976,16 +1103,19 @@ impl Agents {
 
     /// Snapshot the worktree before a turn so the user can go back to it.
     /// Best-effort: a failure only means there's no restore point.
-    async fn checkpoint(&self, s: &LiveSession) {
+    async fn checkpoint(&self, s: &LiveSession) -> Option<String> {
         if is_root(&s.id) {
-            return; // no files of its own
+            return None; // no files of its own
         }
         let lock = self.workspace_lock(&s.workspace_id);
         let _guard = lock.lock().await;
         let refname = format!("refs/runner/checkpoints/{}/{}", s.id, now());
         match crate::git::checkpoint(&s.cwd, &refname).await {
-            Ok(commit) => self.emitter.emit(Event::Checkpoint { session_id: s.id.clone(), commit }),
-            Err(e) => log::warn!("checkpoint failed: {e:#}"),
+            Ok(commit) => Some(commit),
+            Err(e) => {
+                log::warn!("checkpoint failed: {e:#}");
+                None
+            }
         }
     }
 
@@ -1015,7 +1145,7 @@ impl Agents {
     /// Deliver a message now. If a turn is running, agents that support
     /// steering get it injected into that turn; others are stopped and then
     /// prompted. With no turn running it's an ordinary prompt.
-    /// Returns "injected", "interrupted" or "sent".
+    /// Returns "injected", "interrupted" or "sent", or fails with `TakenBack`.
     pub async fn steer(self: &Arc<Self>, session_id: &str, text: String) -> Result<&'static str> {
         self.steer_with(session_id, text, Vec::new()).await
     }
@@ -1027,7 +1157,9 @@ impl Agents {
         images: Vec<String>,
     ) -> Result<&'static str> {
         let s = self.get(session_id)?;
-        if !s.running.load(Ordering::SeqCst) {
+        let stops = s.ending.lock().stops;
+        // While a message is on its way in the place of a turn, the next one goes behind it.
+        if s.replacing.try_lock().is_ok() && !s.running.load(Ordering::SeqCst) {
             self.prompt_with(session_id, text, images)?;
             return Ok("sent");
         }
@@ -1063,34 +1195,85 @@ impl Agents {
             };
         }
         // No steering support: stop the turn, then send.
-        self.cancel(session_id).await?;
-        for _ in 0..300 {
-            if !s.running.load(Ordering::SeqCst) {
-                self.prompt_with(session_id, text, images)?;
-                return Ok("interrupted");
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        let _replacing = s.replacing.lock().await;
+        let taken_back = |ending: &Ending| if ending.stops == stops { Ok(()) } else { Err(TakenBack) };
+        // The message before this one reaches the agent first, or stopping its turn would lose it.
+        while s.running.load(Ordering::SeqCst) && !s.handed_over.load(Ordering::SeqCst) {
+            taken_back(&s.ending.lock())?;
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
         }
-        bail!("the agent didn't stop in time; the message is still queued")
+        let (running, turn) = {
+            let mut ending = s.ending.lock();
+            taken_back(&ending)?;
+            let running = s.running.load(Ordering::SeqCst);
+            // A turn that the user has stopped already stays stopped by the user.
+            if running && !s.cancelled.swap(true, Ordering::SeqCst) {
+                ending.for_message = true;
+            }
+            (running, s.turn.load(Ordering::SeqCst))
+        };
+        if running {
+            self.withdraw_chrome(session_id);
+            self.stop_turn(&s, turn).await?;
+        }
+        // Its last events are out once it doesn't count any more.
+        let ended = || self.admissions.running(&[s.id.clone()].into()) == 0 && !s.running.load(Ordering::SeqCst);
+        for _ in 0..600 {
+            if ended() {
+                break;
+            }
+            taken_back(&s.ending.lock())?;
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+        if !ended() {
+            bail!("the agent didn't stop in time; the message is still queued");
+        }
+        let (handed_over, done) = tokio::sync::oneshot::channel();
+        {
+            // From here on a Stop finds a turn, whose message `hand_over` gives to the agent or not.
+            let ending = s.ending.lock();
+            taken_back(&ending)?;
+            self.prompt_with_options(session_id, text, images.clone(), true, Some(Replacement { images, handed_over }))?;
+        }
+        done.await.map_err(|_| TakenBack)?;
+        Ok("interrupted")
     }
 
+    /// The user's Stop: it ends the turn, and takes back what was to go out in its place.
     pub async fn cancel(&self, session_id: &str) -> Result<()> {
+        self.withdraw_chrome(session_id);
+        let s = self.get(session_id)?;
+        let turn = {
+            let mut ending = s.ending.lock();
+            ending.stops += 1;
+            ending.for_message = false;
+            let starting = s.starting.load(Ordering::SeqCst);
+            if !starting && !s.running.load(Ordering::SeqCst) {
+                return Ok(());
+            }
+            s.cancelled.store(true, Ordering::SeqCst);
+            if starting {
+                // Before it is spawned there is none, and `connect` sees the Stop right after that.
+                if let Some(conn) = s.transport.lock().as_ref() {
+                    conn.kill();
+                }
+                return Ok(());
+            }
+            s.turn.load(Ordering::SeqCst)
+        };
+        self.stop_turn(&s, turn).await
+    }
+
+    fn withdraw_chrome(&self, _session_id: &str) {
         #[cfg(unix)]
         if let Some(chrome) = self.chrome() {
-            chrome.withdraw(session_id);
+            chrome.withdraw(_session_id);
         }
-        let s = self.get(session_id)?;
-        let connecting = s.conn.try_lock().is_err();
-        if !connecting && !s.running.load(Ordering::SeqCst) {
-            return Ok(());
-        }
-        s.cancelled.store(true, Ordering::SeqCst);
+    }
+
+    async fn stop_turn(&self, s: &LiveSession, turn: u64) -> Result<()> {
         let conn = s.transport.lock().clone();
         let Some(conn) = conn else { return Ok(()) };
-        if connecting {
-            conn.kill();
-            return Ok(());
-        }
         let permissions: Vec<(String, Value)> = s.permissions.lock().drain().collect();
         for (request_id, _) in &permissions {
             self.emitter.emit(Event::PermissionResolved { session_id: s.id.clone(), request_id: request_id.clone() });
@@ -1099,6 +1282,7 @@ impl Agents {
         for (request_id, _) in &questions {
             self.emitter.emit(Event::QuestionResolved { session_id: s.id.clone(), request_id: request_id.clone() });
         }
+        let runs = || s.running.load(Ordering::SeqCst) && s.turn.load(Ordering::SeqCst) == turn;
         let cancel = async {
             for (_, id) in permissions {
                 conn.respond(id, json!({"outcome": {"outcome": "cancelled"}})).await?;
@@ -1106,9 +1290,16 @@ impl Agents {
             for (_, id) in questions {
                 conn.respond(id, json!({"action": "cancel"})).await?;
             }
+            // Overtaking the prompt it would be ignored, and the agent would work on.
+            while runs() && !s.handed_over.load(Ordering::SeqCst) {
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            }
+            if !runs() {
+                return Ok(());
+            }
             let acp_id = s.acp_session_id.lock().clone().unwrap_or_default();
             conn.notify("session/cancel", json!({"sessionId": acp_id})).await?;
-            while s.running.load(Ordering::SeqCst) {
+            while runs() {
                 tokio::time::sleep(std::time::Duration::from_millis(25)).await;
             }
             Ok::<(), anyhow::Error>(())
@@ -1120,10 +1311,23 @@ impl Agents {
                 conn.kill();
                 Err(e)
             }
-            Err(_) => {
-                conn.kill();
+            // For a message that goes out in its place: the agent is started again for it, and didn't crash.
+            Err(_) if s.ending.lock().for_message => {
+                crate::accounts::disconnect(&s.transport, &s.conn).await;
                 Ok(())
             }
+            Err(_) => {
+                self.end_agent_of(s, turn, &conn);
+                Ok(())
+            }
+        }
+    }
+
+    /// Only while that turn runs: it may have ended after all, and the next one begun.
+    fn end_agent_of(&self, s: &LiveSession, turn: u64, conn: &AcpConnection) {
+        let _ending = s.ending.lock();
+        if s.running.load(Ordering::SeqCst) && s.turn.load(Ordering::SeqCst) == turn {
+            conn.kill();
         }
     }
 
@@ -1408,5 +1612,216 @@ mod tests {
     fn picks_allow_always() {
         let opts = json!([{"optionId": "a", "kind": "allow_once"}, {"optionId": "b", "kind": "allow_always"}, {"optionId": "c", "kind": "reject_once"}]);
         assert_eq!(auto_allow_option(&opts).as_deref(), Some("b"));
+    }
+}
+
+/// A Stop in the middle of a step that lasts microseconds: each test holds that step open.
+#[cfg(test)]
+mod stop_tests {
+    use super::*;
+    use crate::{Repo, Workspace};
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    /// Says who it is, and takes a prompt that begins with "slow" as work until it is stopped.
+    const AGENT: &str = r#"
+const send = (m) => console.log(JSON.stringify({ jsonrpc: "2.0", ...m }));
+let end;
+require("readline").createInterface({ input: process.stdin }).on("line", (line) => {
+  const { id, method, params } = JSON.parse(line);
+  if (method === "initialize") return send({ id, result: { protocolVersion: 1, agentCapabilities: {} } });
+  if (method === "session/new") return send({ id, result: { sessionId: "s" } });
+  if (method === "session/cancel") return end?.();
+  const { text } = params.prompt[0];
+  send({ method: "session/update", params: { sessionId: "s", update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: `${process.pid} ${text}` } } } });
+  end = () => { end = null; send({ id, result: { stopReason: "cancelled" } }); };
+  if (!text.startsWith("slow")) send({ id, result: { stopReason: "end_turn" } });
+});
+"#;
+
+    type Hook = Arc<Mutex<Option<Box<dyn FnOnce() + Send>>>>;
+
+    struct Chat {
+        core: Arc<crate::Core>,
+        s: Arc<LiveSession>,
+        log: Arc<Mutex<Vec<Event>>>,
+        /// Runs once, when the next turn has begun and before its task does anything.
+        begun: Hook,
+        _dir: tempfile::TempDir,
+    }
+
+    impl Chat {
+        async fn new() -> Self {
+            std::env::set_var("SUNEIRO_NO_AI_TITLES", "1");
+            let dir = tempfile::tempdir().unwrap();
+            let (log, begun): (Arc<Mutex<Vec<Event>>>, Hook) = Default::default();
+            let (sink, hook) = (log.clone(), begun.clone());
+            let core = crate::Core::new(&dir.path().join("data"), Arc::new(move |e| {
+                // The last thing before the turn's task starts. There is one more after a turn's end.
+                let begins = matches!(sink.lock().last(), Some(Event::SessionState { state, .. }) if state == "running");
+                if begins && matches!(&e, Event::WorkspaceStatus { .. }) {
+                    if let Some(run) = hook.lock().take() {
+                        run();
+                    }
+                }
+                sink.lock().push(e);
+            })).unwrap();
+            core.agents.register(AgentDef { id: "fake".into(), name: "Fake".into(), command: "node".into(), args: vec!["-e".into(), AGENT.into()] });
+            let path = dir.path().display().to_string();
+            core.store.add_repo(&Repo { id: "r".into(), name: "r".into(), path: path.clone(), default_branch: "main".into() }).unwrap();
+            core.store.add_workspace(&Workspace {
+                id: "w".into(), repo_id: "r".into(), name: "w".into(), branch: "b".into(), base_branch: "main".into(), path,
+                status: "ready".into(), created_at: 0, title: String::new(), archived_at: None, unread: false,
+            }).unwrap();
+            let sid = core.create_session("w", "fake", None, None).unwrap().id;
+            let s = core.agents.get(&sid).unwrap();
+            let c = Self { core, s, log, begun, _dir: dir };
+            // The agent runs and has nothing to do.
+            c.core.agents.connect(&c.s).await.unwrap();
+            c
+        }
+        /// What reached an agent, as "<its process> <text>".
+        fn received(&self) -> Vec<String> {
+            self.log.lock().iter().filter_map(|e| match e { Event::SessionUpdate { update, .. } => update["content"]["text"].as_str().map(str::to_owned), _ => None }).collect()
+        }
+        fn states(&self) -> Vec<(String, Option<String>)> {
+            self.log.lock().iter().filter_map(|e| match e { Event::SessionState { state, error, .. } => Some((state.clone(), error.clone())), _ => None }).collect()
+        }
+        fn ends(&self) -> Vec<(String, bool)> {
+            self.log.lock().iter().filter_map(|e| match e { Event::TurnEnd { stop_reason, for_message, .. } => Some((stop_reason.clone(), *for_message)), _ => None }).collect()
+        }
+        /// Sleeps without tokio: the worker that would wake it can be the one that waits for the database.
+        fn until(&self, what: &str, done: impl Fn(&Self) -> bool) {
+            for _ in 0..2000 {
+                if done(self) {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            panic!("timed out waiting for {what}; got {:#?}", self.log.lock());
+        }
+        fn say(&self, text: &str) -> String {
+            self.core.agents.prompt(&self.s.id, text.into()).unwrap();
+            self.until(text, |c| c.received().iter().any(|t| t.ends_with(text)));
+            self.received().last().unwrap().split(' ').next().unwrap().to_owned()
+        }
+        fn at_rest(&self) {
+            self.until("the turn's end", |c| !c.s.running.load(Ordering::SeqCst) && c.states().last().unwrap().0 != "running");
+        }
+        /// The next turn's `connect` waits for the database, holding the connection's lock, until the answer is dropped.
+        fn hold_the_next_connect(&self) -> mpsc::Sender<()> {
+            let (release, wait) = mpsc::channel::<()>();
+            let store = self.core.store.clone();
+            *self.begun.lock() = Some(Box::new(move || {
+                let (held, is_held) = mpsc::channel();
+                std::thread::spawn(move || {
+                    let _db = store.conn.lock();
+                    held.send(()).unwrap();
+                    let _ = wait.recv();
+                });
+                is_held.recv().unwrap();
+            }));
+            release
+        }
+        /// The user's Stop while `connect` is held.
+        async fn stop_while(&self, release: mpsc::Sender<()>) {
+            self.until("the turn at the agent's connection", |c| c.s.conn.try_lock().is_err());
+            let (agents, sid) = (self.core.agents.clone(), self.s.id.clone());
+            let stop = tokio::spawn(async move { agents.cancel(&sid).await });
+            self.until("the Stop", |c| c.s.cancelled.load(Ordering::SeqCst));
+            std::thread::sleep(Duration::from_millis(50));
+            drop(release);
+            stop.await.unwrap().unwrap();
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_stop_while_a_message_looks_for_its_running_agent_leaves_the_agent_alone() {
+        let c = Chat::new().await;
+        let agent = c.say("one");
+        c.at_rest();
+        let release = c.hold_the_next_connect();
+        c.core.agents.prompt(&c.s.id, "two".into()).unwrap();
+        c.stop_while(release).await;
+        c.at_rest();
+        assert_eq!(c.received(), [format!("{agent} one")], "the agent never gets it");
+        assert!(c.states().iter().all(|(state, error)| state != "error" && error.is_none()), "{:?}", c.states());
+        assert_eq!(c.ends().last().unwrap(), &("cancelled".into(), false), "it ends as a Stop");
+        assert_eq!(c.say("three"), agent, "the same process");
+        c.core.shutdown();
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_stop_while_a_message_sent_now_looks_for_its_running_agent_takes_it_back() {
+        let c = Chat::new().await;
+        let agent = c.say("slow one");
+        let release = c.hold_the_next_connect();
+        let (agents, sid) = (c.core.agents.clone(), c.s.id.clone());
+        let two = tokio::spawn(async move { agents.steer(&sid, "two".into()).await });
+        c.until("its turn", |c| c.ends().len() == 1 && c.s.running.load(Ordering::SeqCst));
+        c.stop_while(release).await;
+        assert!(two.await.unwrap().unwrap_err().is::<TakenBack>());
+        c.at_rest();
+        assert_eq!(c.received(), [format!("{agent} slow one")]);
+        assert!(c.states().iter().all(|(state, error)| state != "error" && error.is_none()), "{:?}", c.states());
+        assert_eq!(c.say("three"), agent, "the same process");
+        c.core.shutdown();
+    }
+
+    /// Anything that looks at the connection holds its lock for a moment, also in the middle of a turn.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_stop_while_something_else_looks_at_the_connection_is_an_ordinary_stop() {
+        let c = Chat::new().await;
+        let agent = c.say("slow one");
+        let looks = c.s.conn.lock().await;
+        c.core.agents.cancel(&c.s.id).await.unwrap();
+        c.at_rest();
+        drop(looks);
+        assert_eq!((c.ends(), c.states().last().unwrap()), (vec![("cancelled".into(), false)], &("idle".into(), None)));
+        assert_eq!(c.say("two"), agent, "the same process");
+        c.core.shutdown();
+    }
+
+    /// A Stop that has to end the agent (while it starts, or because it doesn't react) is no crash. One that ends by itself is.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn only_an_agent_that_the_app_didnt_end_has_exited_unexpectedly() {
+        for ended_by_app in [true, false] {
+            let c = Chat::new().await;
+            c.say("slow one");
+            let conn = c.s.transport.lock().clone().unwrap();
+            if ended_by_app {
+                conn.kill();
+                c.at_rest();
+            }
+            // Told only now, when the next turn has begun already.
+            c.s.running.store(true, Ordering::SeqCst);
+            c.s.cancelled.store(false, Ordering::SeqCst);
+            let before = c.states().len();
+            let (tell, rx) = tokio::sync::mpsc::unbounded_channel();
+            tell.send(Incoming::Closed { stderr_tail: "the end".into() }).unwrap();
+            c.core.agents.clone().handle_incoming(c.s.clone(), conn, rx).await;
+            let crash = ("error".to_string(), Some("Agent exited unexpectedly.\nthe end".to_string()));
+            assert_eq!(c.states()[before..], if ended_by_app { vec![] } else { vec![crash] });
+            c.core.shutdown();
+        }
+    }
+
+    /// The five seconds for an agent that doesn't react are over just as its turn ends and the next one begins.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_late_stop_never_ends_the_agent_of_the_next_turn() {
+        let c = Chat::new().await;
+        let agent = c.say("slow one");
+        let turn = c.s.turn.load(Ordering::SeqCst);
+        c.core.agents.cancel(&c.s.id).await.unwrap();
+        c.at_rest();
+        c.say("slow two");
+        let conn = c.s.transport.lock().clone().unwrap();
+        c.core.agents.end_agent_of(&c.s, turn, &conn);
+        assert!(conn.is_alive());
+        assert_eq!(c.states().last().unwrap(), &("running".into(), None));
+        c.core.agents.cancel(&c.s.id).await.unwrap();
+        c.at_rest();
+        assert_eq!(c.say("three"), agent, "the same process");
+        c.core.shutdown();
     }
 }
