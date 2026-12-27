@@ -53,6 +53,7 @@ function Elapsed({ since }: { since: number }) {
 export function SendProblem({ sessionId, message, readOnly }: { sessionId: string; message: Outgoing; readOnly: boolean }) {
   const billing = useStore((s) => s.cloudFeatures.billing === true);
   const planNeeded = usePlanStore((s) => s.required);
+  const waits = useStore((s) => s.modelChoices[sessionId]?.held?.operation === message.operation);
   const { state, reason, action, lost } = message;
   if (state !== "refused" && state !== "unsure") return null;
   const images = lost ? ` Its ${lost === 1 ? "image was" : "images were"} lost with the reload. Choose Edit and attach ${lost === 1 ? "it" : "them"} again.` : "";
@@ -79,8 +80,8 @@ export function SendProblem({ sessionId, message, readOnly }: { sessionId: strin
           </button>
         )}
         {(!action || (!IS_WEB && action === "edit") || (action === "plans" && !planNeeded)) && !lost && (
-          <button type="button" onClick={() => void actions.sendAgain(sessionId)} title="Sends this message. The cloud takes it only once." className={button}>
-            <RotateCw size={12} /> Try again
+          <button type="button" onClick={() => void actions.sendAgain(sessionId)} disabled={waits} aria-busy={waits} title="Sends this message. The cloud takes it only once." className={button}>
+            <RotateCw size={12} className={clsx(waits && "animate-spin")} /> Try again
           </button>
         )}
         {/* The desktop core takes no other message before the cloud has an answer to this one, or the user gives it up. */}

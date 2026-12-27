@@ -168,6 +168,11 @@ export function fakePhantom(options: { legacy?: boolean; /** Reads without the r
     { family: "claude", available: true, models: ["claude-cheap"], images: true },
     { family: "codex", available: true, models: ["gpt-cheap"], images: false },
   ];
+  /** A model that no available agent of this family offers gets no task and no message. */
+  const modelRefusal = (agent?: { family?: string; model?: string }) => {
+    const models = agents.find((a) => a.family === agent?.family && a.available === true)?.models ?? [];
+    return agent?.model && !models.includes(agent.model) ? error(400, "unsupported_model", "internal model detail", { models }) : null;
+  };
   /** Who pays for a task's model: `ploy_ai` is the included one, `api_key` the user's own key. In every answer about the task. */
   const credentialSource = "credentialSource" in options ? options.credentialSource : "ploy_ai";
   /** protocol `lastActivityAt`: the end of the last turn, or the last event while one runs. */
@@ -379,6 +384,8 @@ export function fakePhantom(options: { legacy?: boolean; /** Reads without the r
         const refused = planRefusal();
         if (refused) return refused;
         if (!repositories.some((r) => r.id === body?.source?.repositoryId)) return error(403, "repository_forbidden", "Repository not authorized");
+        const unknown = modelRefusal(body.agent);
+        if (unknown) return unknown;
         if (capacity.refuse) return json({ error: capacity.refuse }, capacity.refuse.status);
         if (capacity.full) return error(429, "project_budget_exhausted", "Project-wide beta capacity or request budget exhausted", capacity.why);
         const task: Task = { id: uuid(), ...(body.parentTaskId ? { parentTaskId: body.parentTaskId } : {}), source: body.source, agent: { ...(credentialSource === undefined ? {} : { credentialSource }), ...body.agent }, status: "queued", lastSeq: 0, createdAt: now(), updatedAt: now(), retentionUntil: 0, title: chatTitle(body.prompt, body.attachments), artifacts: [], turns: [], pendingRequests: [], configOptions: [], runtimeCapabilities: { images: true, steering: false }, events: [] };
@@ -506,6 +513,8 @@ export function fakePhantom(options: { legacy?: boolean; /** Reads without the r
       if (images.reduce((sum: number, a: any) => sum + a.size, 0) > IMAGE_BYTES) return error(413, "attachment_too_large", "Combined prompt images exceed limit");
       const refused = planRefusal();
       if (refused) return refused;
+      const unknown = modelRefusal(task.agent);
+      if (unknown) return unknown;
       if (capacity.refuse) return json({ error: capacity.refuse }, capacity.refuse.status);
       if (task.availabilityReason === "execution_allocation_expired") return error(410, task.availabilityReason, "internal allocation detail");
       if (task.sandboxDeleted) return error(409, "task_unavailable", "Task unavailable");
@@ -560,6 +569,7 @@ export function fakePhantom(options: { legacy?: boolean; /** Reads without the r
       push(task, "status", { status: task.status });
       return json({ task: publicTask(task), commandId: uuid() });
     }
+    if (action === "config" && method === "PATCH" && "model" in body) return error(409, "immutable_gateway_model", "A task keeps its model");
     if (action === "config" && method === "PATCH" && controls.refuse) return error(409, "turn_active", "Configure only at safe idle boundary");
     if (action === "config" && method === "PATCH" && (controls.reject || planned(task.agent, body))) {
       push(task, "error", { code: "config_rejected", message: "Unsupported control" });
