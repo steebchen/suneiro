@@ -105,6 +105,21 @@ test("Enter, ⌘Enter and Ctrl+Enter wait for the end of the turn, Shift+Enter s
     await until("stopped", () => cancels(p) === 1);
   }));
 
+test("a machine that takes a message while it works, without the cloud's own queue: a picture waits, and nothing is ever stopped for it", () =>
+  run(async (p) => {
+    await until("images allowed", () => view().capabilities?.images);
+    await act(async () => app.useStore.setState({ views: { ...s().views, [sessionId()]: { ...view(), capabilities: { ...view().capabilities, steering: true } } } }));
+    await type("Look");
+    assert.ok(button("More ways to send"), "text can go into the turn");
+    const path = await api.saveAttachment("image/png", "iVBORw0KGgo=");
+    await act(async () => actions.setAttachments(sessionId(), [path]));
+    assert.ok(!button("More ways to send"));
+    await press("Enter", { metaKey: true });
+    assert.deepEqual(list(), [["Look", "Waiting · 1 of 1"]]);
+    assert.ok(!button("Stop and send now") && !button("Send now"));
+    assert.deepEqual([messages(p), cancels(p)], [[], 0]);
+  }));
+
 test("the list says that the page must stay open, and that a question comes first", () =>
   run(async (p, id) => {
     await enter("And docs");

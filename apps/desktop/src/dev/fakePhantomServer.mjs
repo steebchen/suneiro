@@ -236,7 +236,7 @@ createServer(async (req, res) => {
       noPlace: () => (phantom.places.refuse = { code: "plan_limit_reached", limit: q.limit ?? "maxConcurrentTasks" }),
       place: () => phantom.placeFree(id),
       holdRanOut: () => phantom.holdRanOut(id),
-      ask: () => phantom.ask(id, crypto.randomUUID(), "question"),
+      ask: () => phantom.ask(id, "question", crypto.randomUUID()),
     })[q.do]?.();
     return res.writeHead(204, cors).end();
   }

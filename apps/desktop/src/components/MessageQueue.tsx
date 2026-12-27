@@ -6,12 +6,12 @@ import { actions, isCloudSession, type Queued, type SessionView, useStore } from
 import { type Adding, addingState, isStopping, itemState, type MessageQueue as Queue, type QueueEditor, type QueueItem, shownAdding, TEXTS } from "../lib/web/messageQueue";
 import * as cloudQueue from "../lib/web/queueActions";
 
-/** Whether a message can go out while the agent works: into the running turn, or in its place. */
-export function nowOffered(s: ReturnType<typeof useStore.getState>, sessionId: string): boolean {
+/** Whether a message can go out while the agent works: into the running turn, or in its place. `pictures`: it has some. */
+export function nowOffered(s: ReturnType<typeof useStore.getState>, sessionId: string, pictures: boolean): boolean {
   const view = s.views[sessionId];
   if (view?.cloudQueue) return cloudQueue.canSendNow(view);
-  // A cloud machine without live steering: the app never stops a turn there to send something.
-  return view?.state === "running" && (!isCloudSession(sessionId) || view.capabilities?.steering === true);
+  // Without its own list the cloud has no way to put a message in the place of a turn, and only text can go into one.
+  return view?.state === "running" && (!isCloudSession(sessionId) || (view.capabilities?.steering === true && !pictures));
 }
 
 /** The composer's message goes out now (`nowOffered`). */
@@ -28,7 +28,7 @@ const ICON = clsx(SMALL, "max-md:min-w-10");
 /** The messages that wait for this turn to end: those of this page, or those that Suneiro Cloud keeps. */
 export function MessageQueue({ sessionId, cloud, planNeeded }: { sessionId: string; cloud: boolean; planNeeded: boolean }) {
   const view = useStore((s) => s.views[sessionId]);
-  const now = useStore((s) => nowOffered(s, sessionId));
+  const now = useStore((s) => nowOffered(s, sessionId, false));
   // An editor whose page is gone must not hold what waits.
   useEffect(() => {
     cloudQueue.comeBack(sessionId);
@@ -77,7 +77,7 @@ function Row({ text, images = 0, state, problem, children, onEdit }: { text: str
   return (
     <li data-queued className="flex items-start gap-2 py-1.5 max-md:flex-wrap">
       <Clock size={11} aria-hidden className="mt-0.5 shrink-0" />
-      <div className="min-w-0 flex-1">
+      <div className="min-w-0 flex-1 max-md:basis-40">
         <p data-queued-text onClick={onEdit} className={clsx("line-clamp-2 whitespace-pre-wrap wrap-anywhere text-fg", onEdit && "cursor-text")}>
           {text}
         </p>
@@ -91,7 +91,7 @@ function Row({ text, images = 0, state, problem, children, onEdit }: { text: str
         </p>
         {problem && <p role="alert" className="text-[11px] text-warn">{problem}</p>}
       </div>
-      <div className="flex shrink-0 flex-wrap items-center justify-end gap-0.5 max-md:w-full">{children}</div>
+      <div className="flex shrink-0 flex-wrap items-center justify-end gap-0.5 max-md:ml-auto">{children}</div>
     </li>
   );
 }
@@ -165,7 +165,7 @@ function LocalRow({ sessionId, view, now, planNeeded, cloud, index, item }: RowP
           <CornerDownLeft size={11} aria-hidden /> {returned ? "Send again" : "Send"}
         </button>
       ) : (
-        now && <NowButton steers={view.capabilities?.steering === true} disabled={recoveryBlocked || planNeeded} onClick={() => void actions.steerQueued(sessionId, index)} />
+        now && !(cloud && images.length) && <NowButton steers={view.capabilities?.steering === true} disabled={recoveryBlocked || planNeeded} onClick={() => void actions.steerQueued(sessionId, index)} />
       )}
       <EditButton onClick={start} />
       <DeleteButton onClick={() => actions.unqueue(sessionId, index)} />

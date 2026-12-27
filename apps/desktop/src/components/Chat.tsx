@@ -754,7 +754,7 @@ function Composer({ sessionId, workspaceId }: { sessionId: string; workspaceId: 
   // The chat is at work: a turn runs, or a message goes next. Both can be stopped.
   const busy = useStore((s) => (root ? running : canStop(s.views[sessionId])));
   // Where a message can go out in place of the running turn, or into it. Everywhere else it waits.
-  const ways = useStore((s) => nowOffered(s, sessionId));
+  const ways = useStore((s) => nowOffered(s, sessionId, images.length > 0));
   const stopping = useStore((s) => !!s.views[sessionId]?.cloudQueue && isStopping(s.views[sessionId].cloudQueue!));
   const steers = useStore((s) => s.views[sessionId]?.capabilities?.steering === true) && !(cloud && images.length);
   const commands = useStore((s) => s.views[sessionId]?.commands) ?? EMPTY_COMMANDS;
