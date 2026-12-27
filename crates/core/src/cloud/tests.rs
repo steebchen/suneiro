@@ -3,6 +3,8 @@ use super::*;
 mod account_changes_tests;
 #[path = "endpoint_tests.rs"]
 mod endpoint_tests;
+#[path = "publish_tests.rs"]
+mod publish_tests;
 #[path = "send_tests.rs"]
 mod send_tests;
 include!("recovery_tests.rs");
@@ -161,6 +163,12 @@ fn draft_capabilities() -> Value {
 }
 fn fixture_task(id: &str, status: &str, last_seq: u64) -> Value {
     json!({"id":id,"source":{"repositoryId":"authorized-repo","revision":"a".repeat(40)},"agent":{"family":"opencode","model":"fixture/model","plan":false},"status":status,"lastSeq":last_seq,"pendingRequests":[],"configOptions":[]})
+}
+/// A task of a cloud that offers pull requests.
+fn published_task(id: &str, status: &str, last_seq: u64) -> Value {
+    let mut task = fixture_task(id, status, last_seq);
+    task["publish"] = json!({"branch":format!("suneiro/task-{id}"),"available":true});
+    task
 }
 fn snapshot(task: Value) -> Value {
     json!({"lastSeq":task["lastSeq"],"pendingRequests":task["pendingRequests"],"task":task})
@@ -1611,12 +1619,13 @@ async fn publish_transport_requires_explicit_scope_pins_and_repository_bound_pr_
     let fixture=server(move|r|{
         if r.path=="/v1/capabilities" {let mut caps=capabilities();caps["features"]=json!({"workspaceCommands":true,"gitPublish":available.load(Ordering::SeqCst)});caps["auth"]["capabilities"]=json!(["tasks:read","git:publish"]);caps["repositories"][0]["permissions"]=if permissions.load(Ordering::SeqCst){json!(["read","publish"])}else{json!(["read"])};return Reply::ok(caps);}
         if r.path=="/v1/tasks?limit=100" {return Reply::ok(json!({"tasks":[]}));}
-        if r.method=="POST" && r.path.ends_with("/workspace") {assert_eq!(r.body["operation"],"pr");assert_eq!(r.body["expectedRevision"],"a".repeat(40));assert_eq!(r.body["confirm"],true);assert_eq!(r.body["branch"],format!("phantom/task-{remote}"));return Reply::ok(json!({"task":fixture_task(&remote,"idle",0),"commandId":cmd}));}
-        if r.path.ends_with(&format!("/commands/{cmd}")) {return Reply::ok(json!({"command":{"id":cmd,"taskId":remote,"kind":"workspace","status":"completed","result":{"result":{"operation":"pr","revision":"a".repeat(40),"branch":format!("phantom/task-{remote}"),"url":"https://github.com/org/repo/pull/7","number":7}}}}));}Reply::error(404)
+        if r.method=="POST" && r.path.ends_with("/workspace") {assert_eq!(r.body["operation"],"pr");assert_eq!(r.body["expectedRevision"],"a".repeat(40));assert_eq!(r.body["confirm"],true);assert!(r.body.get("branch").is_none(),"the cloud fills in the task's branch");return Reply::ok(json!({"task":published_task(&remote,"idle",0),"commandId":cmd}));}
+        if r.path.ends_with(&format!("/commands/{cmd}")) {return Reply::ok(json!({"command":{"id":cmd,"taskId":remote,"kind":"workspace","status":"completed","result":{"result":{"operation":"pr","revision":"a".repeat(40),"branch":format!("suneiro/task-{remote}"),"url":"https://github.com/org/repo/pull/7","number":7}}}}));}Reply::error(404)
     }).await;
     let (_dir, store, cloud, _, _) = setup(&fixture.endpoint);
     cloud.connect_key("tenant-secret").await?;
     let (workspace, _) = attach(&store, &cloud, Some(&task));
+    store.cloud_snapshot(&workspace.id, &snapshot(published_task(&task, "idle", 0)))?;
     let request = json!({"operation":"pr","base":"main","title":"Reviewed change","body":"Explicit test request","expectedRevision":"a".repeat(40),"expectedContentHash":"c".repeat(64),"confirm":true});
     assert!(cloud
         .workspace_operation(&workspace.id, request.clone())
@@ -1631,8 +1640,9 @@ async fn publish_transport_requires_explicit_scope_pins_and_repository_bound_pr_
     // Default, chosen or self-targeted branches are refused before any request is sent.
     for (key, value) in [
         ("branch", "main".to_string()),
-        ("branch", "phantom/reviewed".to_string()),
-        ("base", format!("phantom/task-{task}")),
+        ("branch", "suneiro/reviewed".to_string()),
+        ("branch", format!("phantom/task-{task}")),
+        ("base", format!("suneiro/task-{task}")),
     ] {
         let mut bad = request.clone();
         bad[key] = json!(value);
