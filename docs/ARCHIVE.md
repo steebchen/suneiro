@@ -31,9 +31,10 @@ Each keeps the whole workspace, and is the reason the archive shows (`Keep` in `
   introduced, also those that an older version archived and whose folder it removed then.
 - Something is uncommitted: changed, staged or new files, also ones git was told to overlook, or an unfinished merge or
   rebase.
-- A commit on its branch or checked out isn't in the project's default branch at `origin`. A squashed or rebased merge
-  makes new commits, so it counts as not merged. Commits that were replaced or dropped (`--amend`, `reset`) and are on
-  no branch any more are not looked for.
+- A commit on its branch or checked out isn't in the project's default branch at `origin`, and GitHub didn't merge
+  exactly this work with a pull request (see below). Commits that were replaced or dropped (`--amend`, `reset`) and are
+  on no branch any more are not looked for.
+- GitHub couldn't be asked about such a commit.
 - There is a stash from one of its branches. No stash is ever deleted.
 - Another repository, worktree, workspace or disk is inside the folder.
 - The folder isn't the one Suneiro made: moved, replaced, a link, or another worktree.
@@ -43,14 +44,37 @@ Each keeps the whole workspace, and is the reason the archive shows (`Keep` in `
 If the reason goes away, for example because the work is merged later, the archive shows a date that is at least a
 week ahead.
 
+## Squashed and rebased merges
+
+"Squash and merge" makes a new commit, so git alone can't tell that the work of a branch is in the default branch. For
+commits that aren't there Suneiro asks GitHub, through the `gh` command that it uses for pull requests anyway. The work
+counts as merged only if all of this is true at that moment (`merged_on_github`):
+
+- `origin` is a repository on github.com, by the address git itself uses for it. A host name of the user's own in the SSH
+  settings isn't recognized.
+- There is exactly one pull request from a branch of this name, open or closed, and it is merged. It is from this
+  repository into this repository; one from a fork doesn't count.
+- What GitHub merged is the same commit that is checked out here, on the branch Suneiro made (or the one the workspace
+  was started from). One commit more or less, or another version of it, and everything stays.
+- The branch at `origin` is deleted or still at that commit: nobody pushed to it after the merge.
+- The commit of the merge is in the default branch. A pull request into another branch counts once that branch was merged
+  into the default one with its commits; if that branch was squashed itself, the workspace stays.
+
+If GitHub says no, everything stays, and the archive says that the work isn't in the main branch, or that a pull request
+was merged but may not have had all of it. A project whose `origin` still has a name from before it was renamed counts as
+not merged. If there is no answer (signed out, offline, refused, too many requests, no `gh`), nothing is deleted: a
+workspace without a date gets none, one with a date keeps it, and Suneiro asks again at a later look. GitHub is asked at
+archiving, to name the date at once, at every look, and again right before the deletion. All other reasons to stay are
+the same with a merged pull request.
+
 ## When
 
 The app looks through the archive ten minutes after it starts and then every hour, at each workspace about once a day.
 When a date has passed, that is only noticed; the deletion comes a day later at the earliest, after all checks were made
-again with the default branch asked of `origin` at that moment. Nothing is deleted while `origin` can't be reached, while
-an agent, terminal, script or check of Suneiro's is at work in the repository, or in a second app at the same time. After
-two weeks without a look, passed dates are noticed anew. At most three are deleted per look. The project's archive script
-runs at archiving and never here.
+again with the default branch asked of `origin` at that moment, and GitHub where it is needed. Nothing is deleted while
+one of them doesn't answer, while an agent, terminal, script or check of Suneiro's is at work in the repository, or in a
+second app at the same time. After two weeks without a look, passed dates are noticed anew. At most three are deleted
+per look. The project's archive script runs at archiving and never here.
 
 ## How
 
