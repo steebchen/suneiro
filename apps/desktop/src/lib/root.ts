@@ -97,12 +97,13 @@ export function rootStep(call: ToolCall): RootStep | null {
   if (call.status === "failed" || (out === null && raw && call.status === "completed")) return step(FAILED[tool] ?? "That didn't work", "failed", raw || null);
   if (out?.status === "waiting_for_user") return step("Held for your OK, not done yet", "ask", out.why ?? null);
   // Half done or unconfirmed: never shown as done, and never as if nothing happened.
-  if (tool === "clear_chats" && (out?.executed === "partial" || out?.executed === "unknown")) return step("Not everything was cleared", "failed", out.problem ?? null);
-  if (tool === "clear_chats" && out?.done && !chat) return step(`Cleared ${out.title}`, "done");
+  const afterwards = tool === "clear_chats" && typeof out?.afterwards === "string" ? out.afterwards : null;
+  if (tool === "clear_chats" && (out?.executed === "partial" || out?.executed === "unknown")) return step("Not everything was cleared", "failed", [out.problem, afterwards].filter(Boolean).join(" ") || null);
+  if (tool === "clear_chats" && out?.done && !chat) return step(`Cleared ${out.title}`, "done", afterwards);
   if (out?.executed === "partial") return step("Chat created, but it didn't get its message", "failed", out.problem ?? null);
   if (out?.executed === "unknown") return step("Not confirmed, check the chat", "failed", out.problem ?? null);
   if (tool === "remember" && out?.done && out.executed === false) return step("Already in Root's memory", "read");
-  if (out?.done) return step(DONE[out.done] ?? out.done, "done", typeof sent === "string" ? sent : null);
+  if (out?.done) return step(DONE[out.done] ?? out.done, "done", typeof sent === "string" ? sent : afterwards);
   const count = (n: unknown, one: string) => (typeof n === "number" ? ` (${n} ${one}${n === 1 ? "" : "s"})` : "");
   switch (tool) {
     case "list_projects":
