@@ -133,12 +133,12 @@ export function RootModelGone() {
 
 const gone = (name: string | null) => `${name ?? "This model"} is no longer offered in Suneiro Cloud.`;
 const needsClaude = (name: string | null) => `${name ?? "This model"} needs your Claude connection.`;
-/** The cloud's event has no reason. A model that its list has only with the user's Claude was missing the connection, also when that is back. */
+/** For an event that doesn't say why (a service from before steebchen/phantom#129). A model that the list has only with the user's Claude was missing the connection, also when that is back. */
 const isOwnClaude = (id: string, models: RootModels | null) => !!models?.models.some((m) => m.id === id && (m.connect || m.payer === "claude_plan" || m.payer === "anthropic_key"));
 
 /** What a line in the chat says about Root's model. */
-export function rootModelText({ change, id, name, later }: Extract<Item, { kind: "rootModel" }>, models: RootModels | null) {
-  if (change === "gone") return isOwnClaude(id, models) ? needsClaude(name) : gone(name);
+export function rootModelText({ change, id, name, later, needsClaude: said }: Extract<Item, { kind: "rootModel" }>, models: RootModels | null) {
+  if (change === "gone") return (said ?? isOwnClaude(id, models)) ? needsClaude(name) : gone(name);
   return `${name ? `Model changed to ${name}.` : "Model changed."}${later ? " It applies from your next message." : ""}`;
 }
 
