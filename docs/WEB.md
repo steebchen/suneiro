@@ -50,6 +50,7 @@ browser shows the same.
 | In the browser | Kept where | What it is |
 | --- | --- | --- |
 | `suneiro.web.drafts`, `suneiro.web.leave`, `suneiro.web.consentReturn` | sessionStorage, over a reload and while the user is on GitHub or a hosted page, at most an hour and for the same account | Text and start point of what was **not sent** yet, in every chat; of a sent message that is back in the composer only its task and event ID, and a message that was refused or got **no clear answer** only until the cloud is known to have it (below) |
+| `suneiro.web.pullRequests` | localStorage, for the same account, at most 50 tasks | Per task the last step of its pull request that was asked for: step, idempotency key, time and target branch. Never a title, a description or a file (*Pull requests* below) |
 | Attached images, and waiting messages where the cloud keeps none (`queued` in `lib/store.ts`) | memory | **Not sent** yet; a reload loses them, except the text of the one message that was refused or got no clear answer, which is kept as above. Dropped on sign-out |
 | Waiting messages with `features.messageQueue` (`cloudQueue`; `cloudHeld` once it is switched off) | memory | Copy of the cloud's list, which sends them also with the page closed. In sessionStorage, as above, is only what the cloud isn't known to have: a message that was refused, is on its way or got no clear answer (`queue`, with its key), and the changed text of an open editor (as a draft) |
 | Which task is open: its ID | the address, and so the browser's own history (next section) | View. Never a title, a message or an account |
@@ -249,15 +250,13 @@ These are served by Phantom exactly as for the desktop (`cloud/workspace.rs`,
   Phantom's production configuration does not advertise it, so on the web
   @-mentions normally offer the reviewed files. The index never holds more than
   5000 paths, however large one listing is, and skips dependency folders.
-- **Push and PR**: `push`/`pr` workspace commands, only when the repository
-  carries the `publish` permission, `gitPublish` is advertised and the account
-  has `git:publish`. They always target the task's own `phantom/task-<id>`
-  branch, and a PR result must be `https://github.com/<this repo>/pull/<n>`. The
-  credential is a short-lived broker grant inside Phantom; the browser never sees it.
-- **Private repositories**: Settings → Cloud → *Give access on GitHub in your
-  browser* posts `/v1/repositories/connect` (signed-in account owner only;
-  tenant keys cannot), opens the broker's one-time consent page and polls its
-  status; connected repositories then appear in capabilities. No GitHub token is
+- **Pull requests**: one button in the changes panel (*Pull requests* below).
+  "Push branch" and "Create PR" are gone; *Commit changes* stays, because a
+  related chat starts from committed files.
+- **Connecting a repository**: Settings → Cloud, and in place of the button
+  (*Connecting a repository* below). It posts `/v1/repositories/connect`
+  (signed-in account owner only; tenant keys cannot), opens the one-time page
+  and polls its status; connected repositories then appear in capabilities. No GitHub token is
   ever stored in or readable from the browser. A private task starts from a
   branch or open pull request picked in `PrivateTaskDialog`, which reads
   Phantom's owner-only ref lookup through the web-only `private_repository_refs`
@@ -622,8 +621,9 @@ store) plus about 1,260 web-only lines (`lib/web/*`, `WebSignIn`,
   chat from the store and, through `lib/forgetChat.ts`, from every cache and from the
   browser's storage. An older Phantom lists a deleted task until it is erased; `isDeletedTask`
   (`lib/retention.ts`) leaves it out, and tells it from a task whose period ran out.
-- **Back from GitHub**: while a repository consent is open, `lib/web/consentReturn.ts`
-  checks it when the tab is looked at and every five seconds. On approval it
+- **Back from GitHub**: while a repository is being connected, `lib/web/consentReturn.ts`
+  checks it when the tab is looked at and every five seconds, until 31 minutes after the link's
+  end: the link lives 5 minutes, but the browser that opened it then has 30. On approval it
   refreshes the repository list and reopens the unsent draft the user came from.
   The browser may discard the tab meanwhile, so the draft and its text are kept in
   `sessionStorage` until GitHub is done or the user signs out (images are not).
@@ -633,6 +633,51 @@ store) plus about 1,260 web-only lines (`lib/web/*`, `WebSignIn`,
   (`PhoneRow` in `Sidebar.tsx`, chosen by `lib/narrow.ts`). The title keeps its space: the
   model's short name (`shortModelName`), or "Needs your answer" in its place, shows only when
   it fits beside the title in full. A screen reader always hears the full name.
+
+## Pull requests
+
+A cloud task ends in a pull request: one button, one form, one click. Web and Mac use the same
+components (`CloudPullRequest.tsx`), words and rules (`lib/cloudPublish.ts`), and run
+(`lib/publishRun.ts`, state in `lib/publishStore.ts`). Only sending and watching a step exists twice:
+`publishStep` in `lib/web/phantomTransport.ts` and `crates/core/src/cloud/publish.rs`.
+
+- **Shown only when the cloud offers it**: `features.gitPublish`, the scope `git:publish`, a
+  repository with `read` and `publish`, and `task.publish.available` with a `branch` that is exactly
+  `suneiro/task-<task id>`. Any other name counts as not offered, and nothing is asked for then. With
+  `reason: "connected_later"`, or a repository that isn't connected, there is a row with *Connect on
+  GitHub* instead, if connecting is offered.
+- **The steps** are commit, push and `pr`, each bound to the revision and content hash the one before
+  returned. No request has a `branch`: the cloud fills in its own, and only `task.publish.branch` is
+  accepted in the answer. Before the first one the review is read again; if the files aren't the ones
+  that were shown, nothing is sent. Closing the panel stops nothing; a reload ends after the running
+  command, and nothing is tried again without a click. Meanwhile this chat sends no message.
+- **Never twice**: GitHub refuses a second pull request for the same branch and target, and accepts
+  one for another target. So as soon as the task has a `pr` command, its target is locked, whatever
+  became of it. It is read from that command's `payload.base` (when the form opens, before *Try again*
+  and right before step 3), never from the page; if it can't be read, nothing is sent. Only the code
+  `base_not_found` unlocks it, never a text. A request without an answer is asked for under its key
+  (`GET /v1/operations/{key}`) and not sent again; its key, step and target are stored before it goes
+  out (`lib/web/publishMemory.ts`, on the Mac `cloud_commands`). What only the cloud can close: two
+  devices with different targets, where the first pull request is finished between the other one's
+  last read and its request.
+- **What is done** comes from the task's events `workspace_queued` and `workspace_result`
+  (`workspaceCommand` in `lib/phantomEvents.ts` and `cloud/cache.rs`), so the row with the link is there
+  after a reload, on another device and when the machine is gone. A result with `url` **and** an error
+  counts as opened. Only `https://github.com/<owner>/<name>/pull/<number>` becomes a link.
+- **Update pull request** is there once a later turn changed something: steps 1 and 2 only.
+- **Time**: `executionExpiresAt` of the task. Under 2 minutes the button is off; an ended task says so.
+- Codes choose the words, never the cloud's text. Without them (an older service) the words are those
+  for a step that wasn't confirmed, and the target stays locked. The code and the time are in *Copy
+  support details*.
+
+### Connecting a repository
+
+`ConnectRepository.tsx` and `lib/repositoryConnect.ts`, web and Mac. It asks for `read` and `publish`, or
+only `read` where publishing isn't offered. The one-time address is opened once and never stored. Private
+repositories count as available only with `connect.available` **and** `features.privateRepositories`; a
+private one that comes back without it isn't offered. *Manage or disconnect* opens
+`<connect origin>/github/repositories`: there is no API for disconnecting. A task that started before its
+repository was connected can't open a pull request.
 
 ## Not feasible in a browser
 
@@ -816,9 +861,14 @@ Each deploy is a fast-forward of the Ploy repository's `main` from the new
   fake's own ones, which are Phantom's.
 - `src/dev/web-gaps.test.mjs`: review, per-file diffs and the mention index;
   revision-bound commands; push/PR on the task branch only with a bound PR URL;
-  private-repository consent (owner only, no ticket kept, no GitHub lookups) and
+  private-repository connections (owner only, no ticket kept, no GitHub lookups) and
   explicit start commits; related tasks from source snapshots and their
   hierarchy after a reload.
+- `src/dev/web-pull-request.test.mjs`: the whole way, each step failing before and after its work, no answer, a slow one, a reload, two
+  tabs, changed files, a message meanwhile, *Update*; `web-pull-request-target.test.mjs`: the locked target against a GitHub that takes a
+  second pull request for another one; `web-pull-request-offer.test.mjs`: when nothing is shown or asked for, time, texts, keyboard;
+  `desktop-pull-request.test.mjs`: the Mac's side, with `cloud/publish_tests.rs` for its core.
+- `src/dev/{web,desktop}-connect-repository.test.mjs`: connecting, late and after a reload, stopped, refused, another account, private.
 - `src/dev/web-open.test.mjs`: hosted account pages and the email link's tab,
   support details, one specific message per failed task, the way back from GitHub
   (also after a reload), and the sidebar on narrow screens.
@@ -897,7 +947,9 @@ To click through the web build against the same fake in a real browser:
 cd apps/desktop
 npx tsx src/dev/fakePhantomServer.mjs                                  # http://127.0.0.1:8787 (127.0.0.1 only)
 VITE_SUNEIRO_CLOUD_ENDPOINT=http://127.0.0.1:8787 pnpm dev:web         # sign in with "Use a tenant API key": phantom-test-key
-curl -X POST 127.0.0.1:8787/__approve                                  # approve pending private-repo consents
+curl -X POST 127.0.0.1:8787/__approve                                  # approve waiting repository connections (public=1: the public one)
+# FAKE_PUBLISH=1 (before the first command) offers pull requests; FAKE_CONNECTED=0 without a connection, FAKE_REASON=connected_later or access_ended
+curl -X POST '127.0.0.1:8787/__publish?step=pr&fails=after&code=publish_uncertain' # what the next step does; also fails=before, silent=1, slow=2000, minutes=9, do=change
 # FAKE_SESSION=1 FAKE_BILLING=1 FAKE_PLAN=none (before the first command) starts signed in, with billing and no plan
 curl -X POST '127.0.0.1:8787/__plan?status=active'                     # what a payment's webhook would do; also past_due, canceled, cancel=1, billing=0
 curl -X POST '127.0.0.1:8787/__archive?unavailable=1'                  # histories can't be read; also /__sandbox?task=<id> (keeps=1: it keeps its state; reason=runner_stopped) and /__forget (repositories)
