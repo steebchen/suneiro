@@ -487,6 +487,55 @@ test("Root's Claude model without its connection: the notice says what is missin
     assert.ok(!r.events.some((e) => e.type === "user_message"), "never by itself");
   }));
 
+const sayWithout = async (r) => {
+  await type($("[data-composer]"), "What needs me?");
+  await act(async () => void $("[data-composer]").dispatchEvent(new win.KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true })));
+  await until("told", () => $("[data-model-gone]") && $("main [data-root-line]") && r.events.some((e) => e.type === "model_unavailable"));
+};
+const lines = () => [...doc.querySelectorAll("main [data-root-line]")].map(text);
+const NEEDS = `${LARGE.name} needs your Claude connection.`;
+const NOT_OFFERED = `${LARGE.name} is no longer offered in Suneiro Cloud.`;
+
+for (const state of ["ended", "not_accepted", "disconnected"])
+  test(`the line in the chat when Claude is ${state}: the model needs the connection, also once it is back`, () =>
+    run({ before: (r) => (connected()(r), (r.cloud.model = LARGE.id)) }, async (r) => {
+      await openRoot();
+      if (state === "disconnected") r.cloud.claude = null;
+      else r.cloud.claude.state = state;
+      await sayWithout(r);
+      assert.deepEqual(lines(), [NEEDS]);
+      assert.doesNotMatch(text($("main")), /no longer offered/);
+      // Find in chat finds what is there to see.
+      await act(async () => void win.dispatchEvent(new win.KeyboardEvent("keydown", { key: "f", metaKey: true, bubbles: true })));
+      const find = $("[placeholder='Find in chat']");
+      await type(find, "needs your claude");
+      assert.match(text(find.parentElement), /1\/1/);
+      await type(find, "no longer offered");
+      assert.doesNotMatch(text(find.parentElement), /1\/1/);
+      // The line stays when the user has connected Claude again, also after a reload.
+      await openPage();
+      await save("Anthropic API key");
+      await until("connected", () => /Connected$/.test(text($("[data-claude]"))));
+      await openRoot();
+      await until("it goes on", () => !$("[data-model-gone]") && box() === `${LARGE.name} · your Anthropic key`);
+      assert.deepEqual(lines(), [NEEDS]);
+      await app.close();
+      await app.open(r.p.endpoint, r.fetch);
+      await openRoot();
+      await until("the line", () => lines().length === 1 && s().rootModels);
+      assert.deepEqual(lines(), [NEEDS]);
+    }));
+
+test("a Claude model that is really no longer offered: the line and the notice say that", () =>
+  run({ before: (r) => (connected()(r), (r.cloud.model = LARGE.id)) }, async (r) => {
+    await openRoot();
+    r.cloud.claudeModels = false;
+    await sayWithout(r);
+    assert.deepEqual(lines(), [NOT_OFFERED]);
+    assert.equal(text($("[data-model-gone] p")), `${NOT_OFFERED} Choose another model to go on.`);
+    assert.doesNotMatch(text($("main")), /Claude connection/);
+  }));
+
 // ---- In the chat ----
 
 const FAILURES = {
