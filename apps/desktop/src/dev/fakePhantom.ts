@@ -7,7 +7,7 @@
  * build before it (100ba1e), which has none of that.
  *
  * `features: { messageQueue: true }` turns on the message queue: `whenBusy` on a message, the routes under
- * `/v1/tasks/{id}/queue`, `task.queue` and the event `queue_changed`, as in steebchen/phantom#131 (273dd8f: docs/API.md, "Messages
+ * `/v1/tasks/{id}/queue`, `task.queue` and the event `queue_changed`, as in steebchen/phantom#131 (ce6e46a: docs/API.md, "Messages
  * while a turn runs", and `queue-service.ts`). Left out: the tries of its passes, the account's storage, and who may send at the end of a turn.
  */
 import { createHash } from "node:crypto";
@@ -242,7 +242,7 @@ export function fakePhantom(options: { legacy?: boolean; /** Reads without the r
   };
 
   // ---- The message queue ----
-  /** For signed-in accounts only. */
+  /** For signed-in accounts only. Set to false later, it is switched off: what waits is held, still shown, and can only be deleted. */
   const queueOn = () => options.features?.messageQueue === true && options.nativeOwner !== false;
   /** `slow`: a stop takes until `stopped`. */
   const stops = { slow: false };
@@ -279,6 +279,7 @@ export function fakePhantom(options: { legacy?: boolean; /** Reads without the r
   };
   /** The cloud's own try: the first waiting message becomes a turn, if none runs and nobody edits it. */
   const advance = (task: Task) => {
+    if (!queueOn()) return holdAll(task, "queue_unavailable");
     const next = queueOf(task).find((i) => i.state === "waiting");
     if (!next || turnRuns(task) || editing(next)) return;
     if (closed(task)) return holdAll(task, "task_ended");
@@ -320,6 +321,8 @@ export function fakePhantom(options: { legacy?: boolean; /** Reads without the r
     task.status = "failed";
     holdAll(task, "task_ended");
   };
+  /** The cloud's regular pass over a task. */
+  const pass = (taskId: string) => advance(tasks.get(taskId)!);
   /** A place is free again. */
   const placeFree = (taskId: string) => {
     places.refuse = undefined;
@@ -749,12 +752,12 @@ export function fakePhantom(options: { legacy?: boolean; /** Reads without the r
       return json({ attachment }, 201);
     }
     if (action === "queue" && sub && !legacy) {
-      if (!queueOn()) return error(409, "queue_unavailable", "Messages wait for a turn only for a signed-in account");
+      if (!queueOn() && (method !== "DELETE" || options.nativeOwner === false)) return error(409, "queue_unavailable", "Messages wait for a turn only for a signed-in account");
       const key = headers["idempotency-key"];
       const request = `${method} ${asked}`;
       return (key ? queueRepeated(key, request) : null) ?? queueRoute(task, method, sub, subAction, body, key, request);
     }
-    if (action === "cancel" && method === "POST" && queueOn()) {
+    if (action === "cancel" && method === "POST" && (queueOn() || task.queue?.length)) {
       const key = headers["idempotency-key"];
       const again = repeated(key, asked);
       if (again) return again;
@@ -935,7 +938,7 @@ export function fakePhantom(options: { legacy?: boolean; /** Reads without the r
     push(task, kind, { request }, task.turns.at(-1).id);
   };
 
-  return { endpoint, changes, controls, answers, github, saved, say, emit, configure, network, capacity, archive, endSandbox, saveChanges, deletion, stops, places, editors, stopped, finish, placeFree, holdRanOut, fetch: fetch as typeof globalThis.fetch, accounts, requests, tasks, ask, expire, repositories, approve, consents, branches, pulls };
+  return { endpoint, changes, controls, answers, github, saved, say, emit, configure, network, capacity, archive, endSandbox, saveChanges, deletion, stops, places, editors, stopped, finish, pass, placeFree, holdRanOut, fetch: fetch as typeof globalThis.fetch, accounts, requests, tasks, ask, expire, repositories, approve, consents, branches, pulls };
 }
 
 /** GitHub stand-in: every ref resolves to `REVISION`. */
