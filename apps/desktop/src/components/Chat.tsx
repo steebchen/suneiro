@@ -1,8 +1,8 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import clsx from "clsx";
-import { ArrowDown, ArrowUp, Brain, Check, ChevronDown, ChevronRight, ChevronUp, ChevronsRight, Circle, CircleCheck, CircleDot, Clock, Copy, CornerDownLeft, History, Image as ImageIcon, ListChecks, Paperclip, RotateCw, Search, Pencil, ShieldQuestion, Square, X, Zap } from "lucide-react";
-import { actions, formatCost, formatTokens, isCloudSession, isLive, shownOutgoing, totals, readOnlyReason, rootNeedsModel, useStore, type PendingQuestion, type Permission, type Queued, type SlashCommand, toast } from "../lib/store";
+import { ArrowDown, ArrowUp, Brain, Check, ChevronDown, ChevronRight, ChevronUp, ChevronsRight, Circle, CircleCheck, CircleDot, Clock, Copy, CornerDownLeft, History, Image as ImageIcon, ListChecks, Loader2, Paperclip, RotateCw, Search, Pencil, ShieldQuestion, Square, X, Zap } from "lucide-react";
+import { actions, formatCost, formatTokens, isCloudSession, isLive, shownOutgoing, totals, readOnlyReason, rootNeedsModel, cloudModel, heldInComposer, taskStarted, useStore, type PendingQuestion, type Permission, type Queued, type SlashCommand, toast } from "../lib/store";
 import { ImageThumb } from "./ImageThumb";
 import { useShallow } from "zustand/react/shallow";
 import { QuestionCard } from "./QuestionCard";
@@ -12,6 +12,8 @@ import { Markdown } from "./Markdown";
 import { ToolCallCard } from "./ToolCallCard";
 import { ChromeBar, ChromeButton } from "./ChromeUse";
 import { ModelPicker, cycleEffort, toggleFast } from "./ModelPicker";
+import { CloudModelNotice } from "./CloudModel";
+import { modelGoneText } from "../lib/cloudModel";
 import { effortOption, fastOption, modelOption } from "../lib/models";
 import { canPlan, cloudMode } from "../lib/web/agentMode";
 import { mentionAt, rankFiles, workspaceFiles } from "../lib/mentions";
@@ -765,7 +767,7 @@ function Composer({ sessionId, workspaceId }: { sessionId: string; workspaceId: 
   const imageInput = useStore((s) => s.views[sessionId]?.capabilities?.images);
   const recoveryBlocked = useStore((state) => recoveryBlocksSend(state.views[sessionId] ?? {}));
   // Web: without a plan neither a task starts nor a message goes to one that ran. It stays here instead of being sent and refused.
-  const started = useStore((s) => !!s.views[sessionId]?.cloudConnection?.taskId || (s.views[sessionId]?.transcript.items.length ?? 0) > 0);
+  const started = useStore((s) => taskStarted(s.views[sessionId]));
   const planNeeded = usePlanStore((s) => IS_WEB && s.required) && cloud;
   const mode = IS_WEB && cloud ? cloudMode(agentId, plan, config) : null;
   const planOffered = !(IS_WEB && cloud) || canPlan(agentId);
@@ -776,12 +778,16 @@ function Composer({ sessionId, workspaceId }: { sessionId: string; workspaceId: 
   const { over, reason: noRoom } = useMemo(() => (IS_WEB && cloud ? imagesOver(images) : imagesOver([])), [images, cloud]);
   // Web: the model of Suneiro Cloud's Root is gone. Only the user picks another one, and only they send what they wrote.
   const modelGone = useStore((s) => root && rootNeedsModel(s));
-  const canSend = !modelGone && !ended && !planNeeded && !(closed && !started) && !recoveryBlocked && (!cloud || imageInput === true || images.length === 0) && !over.length && (!!draft.trim() || images.length > 0);
+  const cloudGone = useStore((s) => { const { gone, name } = cloudModel(s, workspaceId, sessionId); return cloud && gone ? modelGoneText(name, taskStarted(s.views[sessionId])) : null; });
+  // The user sent while a choice of the model was being stored (`held`): once it is ("stored"), the message goes out.
+  const waiting = useStore((s) => heldInComposer(s, sessionId));
+  const canSend = !modelGone && !cloudGone && !ended && !planNeeded && !(closed && !started) && !recoveryBlocked && (!cloud || imageInput === true || images.length === 0) && !over.length && (!!draft.trim() || images.length > 0);
   const send = () => {
     const text = draft.trim();
     // Sent already: a second click can come before the empty text box is drawn.
     const now = useStore.getState();
     if (!canSend || !(now.drafts[sessionId]?.trim() || now.attachments[sessionId]?.length)) return;
+    if (actions.holdForModel(sessionId)) return;
     if (IS_WEB) offerNotifications();
     actions.takeDraft(sessionId);
     actions.setAttachments(sessionId, []);
@@ -789,6 +795,14 @@ function Composer({ sessionId, workspaceId }: { sessionId: string; workspaceId: 
     if (running) actions.queue(sessionId, text, images);
     else void actions.send(sessionId, text, images);
   };
+  useEffect(() => {
+    if (waiting !== "stored") return;
+    send();
+    // It couldn't go out, for a reason that the composer shows, such as an image that the new agent can't read.
+    actions.dropHeld(sessionId);
+  }, [waiting]); // eslint-disable-line react-hooks/exhaustive-deps
+  // A text box that is gone, as in an archived chat, doesn't send once it is back.
+  useEffect(() => () => actions.dropHeld(sessionId), [sessionId]);
 
   const onPaste = (e: React.ClipboardEvent) => {
     const files = [...e.clipboardData.files].filter((f) => f.type.startsWith("image/"));
@@ -903,6 +917,7 @@ function Composer({ sessionId, workspaceId }: { sessionId: string; workspaceId: 
     <>
     {IS_WEB && <SentDraftNote sessionId={sessionId} />}
     {IS_WEB && root && <RootModelGone />}
+    {cloud && !ended && <CloudModelNotice sessionId={sessionId} workspaceId={workspaceId} />}
     {IS_WEB && cloud && <PlanGate where={ended ? "ended" : started ? "task" : "draft"} className="mb-2" />}
     <div
       onDragOver={(e) => { if (dropsHere && e.dataTransfer.types.includes("Files")) e.preventDefault(); }}
@@ -1040,11 +1055,12 @@ function Composer({ sessionId, workspaceId }: { sessionId: string; workspaceId: 
         ) : (
           <button
             onClick={send}
-            disabled={!canSend}
-            title={modelGone ? "Choose another model to go on" : ended ? `This task has ended${planNeeded ? "" : ". Start a new task to go on"}` : planNeeded ? (started ? "New messages need an active Cloud plan" : "Starting a Cloud task needs an active plan") : closed && !started ? TASKS_CLOSED : "Send (Enter)"}
+            disabled={!canSend || !!waiting}
+            aria-busy={!!waiting}
+            title={modelGone ? "Choose another model to go on" : cloudGone && !ended ? cloudGone : ended ? `This task has ended${planNeeded ? "" : ". Start a new task to go on"}` : planNeeded ? (started ? "New messages need an active Cloud plan" : "Starting a Cloud task needs an active plan") : closed && !started ? TASKS_CLOSED : "Send (Enter)"}
             className="rounded-md bg-accent p-1.5 text-accent-fg disabled:opacity-40"
           >
-            <ArrowUp size={14} />
+            {waiting ? <Loader2 size={14} className="animate-spin" /> : <ArrowUp size={14} />}
           </button>
         )}
       </div>

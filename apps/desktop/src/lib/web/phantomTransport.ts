@@ -3,6 +3,7 @@ import { checkEnvelope, cloudState, EventLog, eventTime, isAsk, isClosed, modelN
 import { fromRoot, ROOT_ID, type RootDraft } from "../root";
 import { UnsupportedCommand, type Transport } from "../transport";
 import { byActivity, isSafeCloudBrowserUrl, NO_REPOSITORY, NOT_RESTORABLE, TASKS_CLOSED, tasksClosed } from "../cloud";
+import { KEEPS_MODEL, MODEL_NOT_OFFERED, modelGoneText } from "../cloudModel";
 import { cloudPause } from "../cloudPause";
 import { forgetSent, moveUnsent } from "../forgetChat";
 import { arrivesFor } from "../sentDraft";
@@ -192,6 +193,9 @@ function heldPlaces(tasks: unknown, now = Date.now()): OwnPlace[] {
 
 const AGENT_NAMES: Record<string, string> = { claude: "Claude Code", codex: "Codex", opencode: "OpenCode" };
 const MODEL_UNAVAILABLE = "This model isn't available in Suneiro Cloud right now. Choose another one.";
+/** The model isn't offered (any more). `code` lets the app say it at the text box. A task that started keeps its model, so nobody can choose another one there. */
+const modelNotOffered = ({ taskId, session }: Link) =>
+  Object.assign(new Error(taskId ? modelGoneText(session.model, true) : MODEL_UNAVAILABLE), { code: MODEL_NOT_OFFERED });
 /** Why no task runs with this agent, for the user. */
 const agentUnavailable = (caps: any, family: string) => new Error(tasksClosed(caps) ? TASKS_CLOSED : `${AGENT_NAMES[family] ?? "This agent"} isn't available in Suneiro Cloud right now. Choose another model.`);
 /** Desktop features with no web implementation yet; hidden by reporting them unsupported. */
@@ -505,7 +509,10 @@ export class PhantomWebTransport implements Transport {
       const field = configId === "model" ? "model" : configId === "effort" || configId === "reasoning_effort" ? "effort" : null;
       if (!field) throw new Error("Cloud config option is not supported by this protocol");
       if (typeof value !== "string" || !value) throw new Error("Cloud config option requires a string value");
-      if (field === "model" && !(await this.agent(link.session.agentId))?.models?.includes(value)) throw new Error("Selected cloud model is unavailable");
+      if (field === "model") {
+        if (link.taskId) throw new Error(KEEPS_MODEL);
+        return void (await this.configureDraft({ sessionId, agentId: link.session.agentId, model: value, effort: null }));
+      }
       if (link.taskId) await this.mutate(link, "PATCH", "config", { [field]: value });
     },
     archive_workspace: async ({ workspaceId }: { workspaceId: string }) => {
@@ -747,7 +754,7 @@ export class PhantomWebTransport implements Transport {
         this.authorized = Array.isArray(caps?.repositories) ? new Set(caps.repositories.map((r: any) => r?.id)) : null;
         for (const repository of caps?.repositories ?? []) this.addRepository(repository);
         this.announceRepos();
-        this.emit({ type: "cloudTasks", closed: tasksClosed(caps) });
+        this.emit({ type: "cloudTasks", closed: tasksClosed(caps), agents: caps?.agents });
         return caps;
       },
       (e) => {
@@ -1468,17 +1475,29 @@ export class PhantomWebTransport implements Transport {
 
   private async configureDraft({ sessionId, agentId, model, effort }: { sessionId: string; agentId: string; model: string | null; effort: string | null }) {
     const link = this.bySession(sessionId);
-    if (link.taskId || unsure(link)) throw new Error("Task creation is pending or the cloud task already started");
-    const agent = await this.agent(agentId);
-    if (agent?.available !== true) throw agentUnavailable(await this.knownCaps(), agentId);
-    if (model && !agent.models?.includes(model)) throw new Error(MODEL_UNAVAILABLE);
+    const fixed = () => {
+      if (link.taskId || link.sending || unsure(link)) throw new Error("Task creation is pending or the cloud task already started");
+    };
+    fixed();
+    const caps = await this.capabilities();
+    // Meanwhile the user may have sent the message, deleted the chat or signed out. From here on nothing waits: it is stored, or it has failed.
+    if (this.bySession(sessionId) !== link) throw new Error("Cloud chat not found");
+    fixed();
+    const agent = caps.agents?.find((a: any) => a.family === agentId);
+    if (agent?.available !== true) throw agentUnavailable(caps, agentId);
+    if (model && !agent.models?.includes(model)) throw modelNotOffered(link);
     link.session = { ...link.session, agentId, model, effort };
-    await this.emitDraftState(link);
+    this.saveDrafts(false);
+    this.emit({ type: "sessionChanged", session: { ...link.session } });
+    this.draftState(link, caps);
     return { ...link.session };
   }
 
   private async emitDraftState(link: Link) {
-    const caps = await this.capabilities();
+    this.draftState(link, await this.capabilities());
+  }
+
+  private draftState(link: Link, caps: any) {
     const agent = caps.agents?.find((a: any) => a.family === link.session.agentId);
     this.emit(
       { type: "sessionState", sessionId: link.session.id, state: "idle", error: null },
@@ -1908,8 +1927,11 @@ export class PhantomWebTransport implements Transport {
     }
     if (link.root) return this.promptRoot(link, text, images, again);
     const agent = await this.agent(link.session.agentId);
-    if (agent?.available !== true) throw agentUnavailable(await this.knownCaps(), link.session.agentId);
-    if (link.session.model && !agent.models?.includes(link.session.model)) throw new Error(MODEL_UNAVAILABLE);
+    if (agent?.available !== true) {
+      const caps = await this.knownCaps();
+      throw link.taskId && !tasksClosed(caps) ? modelNotOffered(link) : agentUnavailable(caps, link.session.agentId);
+    }
+    if (link.session.model && !agent.models?.includes(link.session.model)) throw modelNotOffered(link);
     const prepared = await this.prepareImages(link, images);
     let chat = link;
     try {
