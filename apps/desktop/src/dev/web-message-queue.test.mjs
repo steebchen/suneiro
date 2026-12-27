@@ -230,6 +230,22 @@ test("this task can't keep messages: the row says why", () =>
     await until("told", () => list()[0]?.[1] === "Not sent. Messages can't wait in this task right now. Send it again after this turn.");
   }));
 
+for (const [how, change] of [
+  ["one goes out", (p, id) => finish(p, id)],
+  ["another window shortens one", (p, id) => elsewhere(p, id, "PATCH", `queue/${view().cloudQueue.items[0].id}`, { prompt: "Short", expectedVersion: 1 })],
+])
+  test(`too long together, until ${how}`, () =>
+    run(async (p, id) => {
+      const [a, b] = ["a", "b"].map((letter) => letter.repeat(99_000));
+      await enter(a);
+      await enter(b);
+      await until("both", () => list().length === 2 && list().every(([, state]) => /^Waiting/.test(state)));
+      await enter("c".repeat(5_000));
+      await until("told", () => note() === TOO_LONG);
+      await change(p, id);
+      await until("room", () => note() === null);
+    }));
+
 for (const [what, refuse, reason] of [
   ["no plan", { status: 402, code: "plan_required" }, /^Not sent\. Suneiro Cloud needs an active plan\./],
   ["the day's turns", { status: 402, code: "plan_limit_reached", details: { limit: "dailyTurns", allowed: 100 } }, /^Not sent\. You've used all 100 cloud turns of the last 24 hours\./],
@@ -321,26 +337,27 @@ test("a waiting message can go now, too", () =>
     assert.deepEqual(turns(p, id), ["Fix it", "Two"]);
   }));
 
-test("the turn has not begun in the cloud: it is not stopped, and the message doesn't quietly wait instead", () =>
-  run(async (p, id) => {
-    const early = "The agent is still starting. Try again in a moment.";
-    await enter("One");
-    await until("waiting", () => list()[0]?.[1] === "Waiting · 1 of 1");
-    // The page doesn't know yet.
-    const task = p.tasks.get(id);
-    task.status = "queued";
-    await click(inRow("One", NOW));
-    await until("told", () => text(rows()[0]).includes(early));
-    assert.deepEqual(sent(p, "POST", /\/send$/).map((r) => r.body), [{ whenBusy: "stop" }]);
-    await stopSend("Two");
-    await until("told", () => list()[1]?.[1] === `Not sent. ${early}`);
-    assert.deepEqual([queued(p, id), cancels(p).length], [["One"], 0]);
-    task.status = "running";
-    await until("offered", () => inRow("Two", "Try again"));
-    await click(inRow("Two", "Try again"));
-    await until("its turn", () => app.messages().includes("user: Two"));
-    assert.deepEqual(turns(p, id), ["Fix it", "Two"]);
-  }));
+for (const from of ["the text box", "its row"])
+  test(`the turn has not begun in the cloud, "Stop and send now" from ${from}: it is not stopped, and the message doesn't quietly wait instead`, () =>
+    run(async (p, id) => {
+      const early = "The agent is still starting. Try again in a moment.";
+      const row = from === "its row";
+      if (row) {
+        await enter("One");
+        await until("waiting", () => list()[0]?.[1] === "Waiting · 1 of 1");
+      }
+      // The page doesn't know yet.
+      p.tasks.get(id).status = "queued";
+      await (row ? click(inRow("One", NOW)) : stopSend("One"));
+      await until("told", () => text(rows()[0] ?? doc.body).includes(early));
+      assert.deepEqual([sent(p, "POST", /\/(send|messages)$/).at(-1).body.whenBusy, queued(p, id), cancels(p).length], ["stop", row ? ["One"] : [], 0]);
+      assert.equal(sent(p, "POST", /\/send$/).length, row ? 1 : 0, "not sent again without a word");
+      await act(async () => p.emit(id, "status", { status: "running" }));
+      await until("running", () => view().state === "running" && inRow("One", row ? NOW : "Try again"));
+      await click(inRow("One", row ? NOW : "Try again"));
+      await until("its turn", () => app.messages().includes("user: One"));
+      assert.deepEqual(turns(p, id), ["Fix it", "One"]);
+    }));
 
 for (const way of ["the button", "Esc"])
   for (const when of ["while the turn is being stopped", "after it has ended"])

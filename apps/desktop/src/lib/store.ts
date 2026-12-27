@@ -722,8 +722,7 @@ function handleEvents(events: CoreEvent[]) {
         case "userMessage":
           // The one that waited is in the chat now, in the same update.
           if (e.queuedId && v.cloudQueue) {
-            const id = e.queuedId;
-            v.cloudQueue = { ...v.cloudQueue, items: v.cloudQueue.items.filter((i) => i.id !== id), sent: [...v.cloudQueue.sent, id] };
+            v.cloudQueue = cloudQueue.leaves(v.cloudQueue, e.queuedId);
             queues.push(sessionId);
           }
           // A turn that begins after it says that the message sent into the chat is there.
