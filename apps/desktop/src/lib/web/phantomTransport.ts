@@ -1334,15 +1334,15 @@ export class PhantomWebTransport implements Transport {
     if (accounts === this.accounts && this.root && !this.root.quiet) this.emit({ type: "rootMemory", sessionId: ROOT_ID, id, change: "removed" });
   }
 
-  /** `/v1/root/claude`, for this account only. A write also changes Root's list of models. */
+  /** `/v1/root/claude`, for this account only, and also without Root: what is stored can always be removed. A write also changes Root's list of models. */
   private async claude(method: "GET" | "PUT" | "DELETE", body?: unknown): Promise<any> {
     const { accounts, root } = this;
-    if (!root) throw new PhantomError(404, "not_found", "Root is off");
+    const write = () => this.write(method, CLAUDE_PATH, body);
     try {
-      return await (method === "GET" ? this.read(CLAUDE_PATH) : this.holding(root, () => this.write(method, CLAUDE_PATH, body)));
+      return await (method === "GET" ? this.read(CLAUDE_PATH) : root ? this.holding(root, write) : write());
     } finally {
       // Also when nobody knows whether it arrived. A read on its way can be from before.
-      if (method !== "GET" && accounts === this.accounts) void this.syncAgain(root);
+      if (root && method !== "GET" && accounts === this.accounts) void this.syncAgain(root);
       // Signed out meanwhile: it is another account's.
       if (accounts !== this.accounts) throw new PhantomError(0, "signed_out", "Signed out");
     }
