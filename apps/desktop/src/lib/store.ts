@@ -9,7 +9,7 @@ import type { CloudAccount, TaskLocation } from "./api";
 import { isCloudWorkspace, cloudCatalogs, mergeCloudHistory, cloudFeatures, CLOUD_IMAGE_REASON, cloudScopes, tasksClosed, byActivity, NO_REPOSITORY, ARCHIVED_NOTE, type ReadOnly } from "./cloud";
 import { noRepositoryPolicy, repositoryPolicy, RepositoryPolicy } from "./repositoryConsent";
 import { type CloudRepository, cloudRepositories, type CloudTask, MESSAGE_WAITS } from "./cloudPublish";
-import { forgetPublish, publishChat, publishing } from "./publishStore";
+import { forgetPublish, publishChat, publishing, waitsFor } from "./publishStore";
 import { leaveConnection } from "./repositoryConnect";
 import { acknowledgeRecoverySend, foldRecoveryMetadata, parseRecoveryMetadata, parseRecoveryPreview, recoveryBlocksSend, recoveryIdentityMatches, recoveryPausesQueue, recoveryResourcesMatch, RecoveryConfirmation, RecoveryIdentity, RecoveryMetadata } from "./cloudRecovery";
 import { IS_WEB, platform } from "./platform";
@@ -845,7 +845,7 @@ const offering = (catalogs: Record<string, Catalog>) => ({ cloudCatalogs: catalo
 
 /** Cloud: a pull request is being made, and its steps are about the files as they are. The chat sends nothing until that has ended. */
 function staysHere(sessionId: string): boolean {
-  const { run } = publishChat(sessionId);
+  const run = waitsFor(publishChat(sessionId));
   if (run) toast(MESSAGE_WAITS[run.update ? "update" : "create"], "info");
   return !!run;
 }

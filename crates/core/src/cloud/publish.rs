@@ -340,10 +340,19 @@ impl Cloud {
             .into_iter()
             .find(|status| command["status"] == *status);
         let mut answer = json!({"status":ended.unwrap_or("running")});
-        for name in ["base", "title", "body"] {
+        for name in [
+            "base",
+            "title",
+            "body",
+            "expectedRevision",
+            "expectedContentHash",
+        ] {
             if let Some(text) = command["payload"][name].as_str() {
                 answer[name] = json!(text);
             }
+        }
+        if let Some(at) = command["createdAt"].as_str() {
+            answer["createdAt"] = json!(at);
         }
         if let Some(code) = command["result"]["error"]["code"].as_str() {
             answer["code"] = json!(code);

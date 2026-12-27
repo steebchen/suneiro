@@ -2656,11 +2656,12 @@ export class PhantomWebTransport implements Transport {
     const command = wait ? await this.watched(link, commandId) : await this.command(link, commandId);
     if (wait) await this.readToEnd(link).catch(() => {});
     if (!command) return { status: "lost" };
-    const { base, title, body } = command.payload ?? {};
+    const { base, title, body, expectedRevision, expectedContentHash } = command.payload ?? {};
+    const { createdAt } = command;
     const { code } = command.result?.error ?? {};
     return {
       status: command.status === "completed" || command.status === "interrupted" ? command.status : "running",
-      ...Object.fromEntries(Object.entries({ base, title, body, code }).filter(([, value]) => typeof value === "string")),
+      ...Object.fromEntries(Object.entries({ createdAt, base, title, body, expectedRevision, expectedContentHash, code }).filter(([, value]) => typeof value === "string")),
     };
   }
 

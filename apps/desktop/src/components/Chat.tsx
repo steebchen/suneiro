@@ -1,6 +1,6 @@
 import { PullRequestRow } from "./CloudPullRequest";
-import { MESSAGE_WAITS } from "../lib/cloudPublish";
-import { usePublishStore } from "../lib/publishStore";
+import { CAN_WRITE, MESSAGE_WAITS } from "../lib/cloudPublish";
+import { newPublish, usePublishStore, waitsFor } from "../lib/publishStore";
 import { MessageQueue, nowOffered, SendWays, sendNow } from "./MessageQueue";
 import { canStop, refusesMore } from "../lib/web/queueActions";
 import { isStopping } from "../lib/web/messageQueue";
@@ -788,7 +788,8 @@ function Composer({ sessionId, workspaceId }: { sessionId: string; workspaceId: 
   // The user sent while a choice of the model was being stored (`held`): once it is ("stored"), the message goes out.
   const waiting = useStore((s) => heldInComposer(s, sessionId));
   /** Cloud: a pull request is being made ("create") or updated. Until that has ended, what is written stays here. */
-  const publishes = usePublishStore((s) => { const run = s.chats[sessionId]?.run; return run ? (run.update ? "update" : "create") : null; });
+  const publishes = usePublishStore((s) => { const run = waitsFor(s.chats[sessionId] ?? newPublish); return run ? (run.update ? "update" : "create") : null; });
+  const unfinished = usePublishStore((s) => !!s.chats[sessionId]?.run?.unfinished);
   const canSend = !publishes && !modelGone && !cloudGone && !ended && !planNeeded && !(closed && !started) && !recoveryBlocked && (!cloud || imageInput === true || images.length === 0) && !over.length && (!!draft.trim() || images.length > 0);
   /** `soon`: now, where that is offered, and otherwise after this turn like any other. */
   const send = (soon = false) => {
@@ -1029,7 +1030,7 @@ function Composer({ sessionId, workspaceId }: { sessionId: string; workspaceId: 
         placeholder={ended ? `This task has ended.${planNeeded ? "" : " Start a new task to go on."}` : running ? (root ? "Queue a follow-up… (Esc to stop)" : "Add a message for after this turn…") : root ? "Ask about your chats, or say what to start" : `Ask the agent to do something · @ to mention a file${commands.length ? " · / for commands" : ""}`}
         className="selectable block max-h-72 w-full resize-none bg-transparent px-3.5 pt-3 pb-1 text-[13.5px] leading-relaxed outline-none placeholder:text-faint"
       />
-      {publishes && <p role="status" className="px-3.5 pb-1 text-xs text-muted">{MESSAGE_WAITS[publishes]}</p>}
+      {(publishes || unfinished) && <p role="status" className="px-3.5 pb-1 text-xs text-muted">{publishes ? MESSAGE_WAITS[publishes] : CAN_WRITE}</p>}
       <div className="flex flex-wrap items-center gap-1 px-2 pb-2 whitespace-nowrap">
         {!root && !planOffered && mode && <span title={mode.title} className="flex shrink-0 items-center gap-1 px-1.5 py-1 text-xs font-medium text-muted"><ChevronsRight size={12} />{mode.label}</span>}
         {!root && planOffered && <button

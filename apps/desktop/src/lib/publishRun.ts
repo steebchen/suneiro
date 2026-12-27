@@ -7,10 +7,10 @@
  * (`readTarget`), never remembered; and if it can't be read, nothing is sent.
  */
 import { api, type CloudWorkspaceRequest, type PublishCheck } from "./api";
-import { cleanBody, cleanTitle, isCommitted, isTarget, noteFromEvents, noteKind, type Note, type PublishState, publishState, type Step, titleInput } from "./cloudPublish";
+import { cleanBody, cleanTitle, isCommitted, isTarget, noteFromEvents, noteKind, type Note, type PublishState, publishState, type Step, titleInput, UNFINISHED_MS } from "./cloudPublish";
 import { errorCode } from "./cloudError";
 import { type CloudReview, parseCloudReview, reviewedCloudRequest } from "./cloudReview";
-import { newPublish, publishChat, setPublish, usePublishStore } from "./publishStore";
+import { lifeOf, newPublish, publishChat, type Run, setPublish, usePublishStore } from "./publishStore";
 import { actions, useStore } from "./store";
 
 const workspaceOf = (sessionId: string) => {
@@ -20,13 +20,29 @@ const workspaceOf = (sessionId: string) => {
 /** Whether this is still about the same chat of the same account. */
 function here(sessionId: string) {
   const { subject } = useStore.getState().cloudAccount ?? {};
-  return () => useStore.getState().cloudAccount?.subject === subject && !!workspaceOf(sessionId);
+  const life = lifeOf(sessionId);
+  return () => useStore.getState().cloudAccount?.subject === subject && lifeOf(sessionId) === life && !!workspaceOf(sessionId);
 }
 const isOver = (sessionId: string) => {
   const view = useStore.getState().views[sessionId];
   return !!(view?.ended || view?.cloudTask?.ended);
 };
 const note = (kind: Note["kind"], more: Partial<Note> = {}): Note => ({ kind, at: Date.now(), ...more });
+/** The chats whose run is timed. */
+const timed = new Set<string>();
+/** A step begins. When it takes too long, the chat's text box is open again; a request for a pull request may have opened one, so its target stays. */
+function begin(sessionId: string, run: Run) {
+  setPublish(sessionId, { run });
+  if (timed.has(sessionId)) return;
+  timed.add(sessionId);
+  const timer = setInterval(() => {
+    const { run, target } = publishChat(sessionId);
+    if (!run) {
+      timed.delete(sessionId);
+      clearInterval(timer);
+    } else if (!run.unfinished && Date.now() - run.since >= UNFINISHED_MS) setPublish(sessionId, { run: { ...run, unfinished: true }, target: run.step === "pr" ? "locked" : target });
+  }, 1_000);
+}
 type Known = { state: PublishState; check: PublishCheck };
 /** The task's events, read to their end. */
 async function readEvents(workspaceId: string): Promise<Known> {
@@ -126,7 +142,14 @@ export async function watch(sessionId: string, commandId: string, step: Step, as
   const ws = workspaceOf(sessionId);
   if (!ws || publishChat(sessionId).run) return;
   const same = here(sessionId);
-  setPublish(sessionId, { run: { step, update: isOpened(sessionId), since: Date.now(), commandId }, note: null });
+  setPublish(sessionId, { note: null });
+  begin(sessionId, { step, update: isOpened(sessionId), since: Date.now(), commandId });
+  // It began before this page watched it, and before a reload.
+  void api.cloudPublishCommand(ws.id, commandId).then(({ createdAt }) => {
+    const { run } = publishChat(sessionId);
+    const since = Date.parse(createdAt ?? "");
+    if (same() && run?.commandId === commandId && since < run.since) setPublish(sessionId, { run: { ...run, since } });
+  }, () => {});
   const command = await api.cloudPublishCommand(ws.id, commandId, true).catch(() => null);
   const known = command && (await readEvents(ws.id).catch(() => null));
   if (!same()) return;
@@ -161,13 +184,16 @@ export async function publish(sessionId: string, shown: CloudReview) {
   if (!ws || chat.run || !cleanTitle(chat.title ?? "")) return;
   const update = isOpened(sessionId);
   if (!update && (chat.target === "reading" || chat.target === "unreadable" || !isTarget(chat.base))) return;
-  setPublish(sessionId, { run: { step: "commit", update, since: Date.now() }, note: null });
+  setPublish(sessionId, { note: null });
+  begin(sessionId, { step: "commit", update, since: Date.now() });
   const same = here(sessionId);
   let stopped: Stop | null = null;
   let step: Step = "commit";
   const at = (next: Step) => {
+    // The person was told that the step before didn't end, and may have gone on in the chat. What is left waits for a click, as after a reload.
+    if (publishChat(sessionId).run?.unfinished) throw new Stop(note(next));
     step = next;
-    setPublish(sessionId, { run: { step, update, since: Date.now() } });
+    begin(sessionId, { step, update, since: Date.now() });
   };
   const steps = () => run({ workspaceId: ws.id, sessionId, shown, update, title: cleanTitle(chat.title ?? ""), body: cleanBody(chat.body), base: chat.base ?? "" }, at, same);
   try {
@@ -188,6 +214,13 @@ export async function publish(sessionId: string, shown: CloudReview) {
   const over = stopped.note.kind === "over" || isOver(sessionId);
   setPublish(sessionId, { ...stopped.change, run: null, note: over ? null : { ...stopped.note, update } });
   actions.flushQueue(sessionId);
+}
+
+/** The task's last commit is these files, and was asked for with exactly those that were shown. */
+async function isCommitOf(workspaceId: string, { commit }: PublishState, shown: CloudReview, now: CloudReview) {
+  if (commit?.revision !== now.revision || commit.contentHash !== now.contentHash) return false;
+  const command = await api.cloudPublishCommand(workspaceId, commit.id).catch(() => null);
+  return command?.expectedRevision === shown.revision && command.expectedContentHash === shown.contentHash;
 }
 
 type Input = { workspaceId: string; sessionId: string; shown: CloudReview; update: boolean; title: string; body: string; base: string };
@@ -224,9 +257,10 @@ async function run({ workspaceId, sessionId, shown, update, title, body, base }:
   if (first.opened) return;
   let review = parseCloudReview(await api.cloudWorkspaceState(workspaceId));
   alive();
-  // A commit changes the revision and not what was looked at.
-  // Of a file that isn't text the diff says no more than that it is another one.
-  if (review.diff !== shown.diff || (review.revision === shown.revision && review.contentHash !== shown.contentHash)) throw new Stop(note("changed"), { review });
+  // Of a file that isn't text the diff says no more than that it is another one. So another revision is only taken when it is the commit of what was looked at.
+  const seen = review.revision === shown.revision ? review.contentHash === shown.contentHash : await isCommitOf(workspaceId, first.known.state, shown, review);
+  alive();
+  if (review.diff !== shown.diff || !seen) throw new Stop(note("changed"), { review });
   setPublish(sessionId, { review });
 
   const take = async (step: Step, request: CloudWorkspaceRequest) => {
