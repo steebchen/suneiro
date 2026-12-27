@@ -335,10 +335,11 @@ impl Cloud {
         let Some(command) = command else {
             return Ok(json!({"status":"lost"}));
         };
-        let mut answer = json!({"status":match command["status"].as_str() {
-            Some(status @ ("completed" | "interrupted")) => status,
-            _ => "running",
-        }});
+        // Whatever else the cloud calls it, it hasn't ended.
+        let ended = ["completed", "interrupted"]
+            .into_iter()
+            .find(|status| command["status"] == *status);
+        let mut answer = json!({"status":ended.unwrap_or("running")});
         for name in ["base", "title", "body"] {
             if let Some(text) = command["payload"][name].as_str() {
                 answer[name] = json!(text);

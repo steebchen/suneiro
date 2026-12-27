@@ -534,6 +534,12 @@ async fn a_refusal_has_its_code_and_a_task_that_is_over_ends_the_wait() -> Resul
         s.commands[0]["status"] = json!("dispatched");
         id
     };
+    // Before it has ended it runs, whatever the cloud calls that.
+    for status in ["queued", "dispatched"] {
+        shared.lock().commands[0]["status"] = json!(status);
+        let command = p.cloud.publish_command(&p.workspace, &id, false).await?;
+        assert_eq!(command["status"], "running", "{status}");
+    }
     let waiting = {
         let (cloud, workspace) = (p.cloud.clone(), p.workspace.clone());
         tokio::spawn(async move { cloud.publish_command(&workspace, &id, true).await })
