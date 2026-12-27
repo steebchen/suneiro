@@ -349,7 +349,8 @@ impl Core {
             .store
             .workspaces()?
             .iter()
-            .find(|w| w.repo_id == repo.id && w.branch == branch)
+            // A cloud task has no checkout here.
+            .find(|w| w.repo_id == repo.id && w.branch == branch && !w.is_cloud())
         {
             bail!(
                 "`{branch}` is already open in workspace {}",

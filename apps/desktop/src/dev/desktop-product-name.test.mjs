@@ -180,3 +180,20 @@ test("a refused change of the files, and a lost connection", () =>
     await until("told", () => /Suneiro Cloud refused this \(http_error, HTTP 409\); it was not retried\./.test(said()));
     unnamed("the changes");
   }));
+
+test("a branch that only a cloud task is on can still be opened on this Mac", () =>
+  run({}, async () => {
+    const [cloud] = COMMANDS.list_workspaces();
+    COMMANDS.list_branches = () => ["feature/cloud", "feature/mac"].map((name) => ({ name, subject: "", remote: true, updatedAt: 1 }));
+    useStore.setState({ workspaces: [{ ...cloud, branch: "feature/cloud" }, { ...cloud, id: "mac", path: "/Users/dev/oslo", branch: "feature/mac" }] });
+    const { NewWorkspaceDialog } = await load("/src/components/NewWorkspaceDialog.tsx");
+    const dialog = doc.body.appendChild(doc.createElement("div"));
+    const root = createRoot(dialog);
+    await act(async () => root.render(createElement(NewWorkspaceDialog, { repoId: "repo", onClose: () => {}, initialLocation: "local" })));
+    const listed = () => text(dialog);
+    await until("the branches", () => /feature\//.test(listed()));
+    assert.match(listed(), /feature\/cloud/);
+    assert.doesNotMatch(listed(), /feature\/mac/, "that one has a checkout already");
+    await act(async () => root.unmount());
+    dialog.remove();
+  }));
