@@ -125,10 +125,53 @@ test("a screen reader hears the model's full name once, and nothing where none i
     assert.deepEqual(said(chat("Any model")), ["Any model"]);
     assert.deepEqual(seen(chat("Any model")), ["Any model"]);
     assert.equal(chat("Any model").querySelectorAll(".flex-wrap > *").length, 1, "no gap for it");
-    // The picker's name, when the cloud sends one.
-    await act(async () => useStore.setState({ cloudCatalogs: { codex: { ...s().cloudCatalogs.codex, models: [{ value: "deepseek-v4.1-flash-latest", name: "6 Astra" }] } } }));
-    assert.deepEqual([said(chat("Fix the login")), seen(chat("Fix the login"))], [["Fix the login", "Model GPT-6 Astra"], ["Fix the login", "GPT-6 Astra"]]);
   }));
+
+test("the model is called what the message box calls it: as the cloud names it, while it is chosen, and when it is gone", () => {
+  const luna = { id: "gpt-6-luna", name: "GPT-6 Luna" };
+  const agents = [
+    { family: "codex", available: true, images: true, models: [luna.id, "gpt-6-astra"], modelDetails: [luna, { id: "gpt-6-astra", name: "GPT-6 Astra" }] },
+    { family: "opencode", available: true, images: true, models: ["z"], modelDetails: [{ id: "z", name: "Z.ai/GLM-5.3 Flash" }] },
+  ];
+  return run({ agents }, async (p) => {
+    const same = (title, full, short, why) => {
+      assert.equal(text($("main [data-cloud-model]")), full, `${why}: the message box`);
+      assert.deepEqual([said(chat(title)).at(-1), seen(chat(title)).at(-1)], [`Model ${full}`, short], `${why}: the row`);
+    };
+    await p.start("Fix the login", luna.id);
+    await p.start("Add docs", "z", "opencode");
+    await app.open(p.endpoint, p.fetch);
+    await app.openChat("Add docs");
+    same("Add docs", "Z.ai/GLM-5.3 Flash", "GLM-5.3 Flash", "a name with its provider");
+    await app.openChat("Fix the login");
+    same("Fix the login", "GPT-6 Luna", "GPT-6 Luna", "a name from the cloud");
+
+    // The cloud stops offering it: the chat keeps its model, and the model its name.
+    agents[0].models = ["gpt-6-astra"];
+    agents[0].modelDetails = agents[0].modelDetails.slice(1);
+    await app.look();
+    assert.ok(!s().cloudCatalogs.codex.models.some((m) => m.value === luna.id));
+    same("Fix the login", "GPT-6 Luna", "GPT-6 Luna", "a model that is gone");
+
+    // A new chat: what the user chooses shows at once, also while the cloud hasn't stored it.
+    const { configureCloudSession } = app.api;
+    let store;
+    const stored = new Promise((resolve) => (store = resolve));
+    app.api.configureCloudSession = async (...args) => (await stored, configureCloudSession(...args));
+    try {
+      await app.newChat();
+      const title = text(chats().find((r) => !/Fix the login|Add docs/.test(text(r))).querySelector(".flex-wrap > *"));
+      await click($('main button[aria-label^="Model: "]'));
+      await click([...doc.querySelectorAll("[role=menuitemradio]")].find((c) => text(c) === "GPT-6 Astra"));
+      same(title, "GPT-6 Astra", "GPT-6 Astra", "a choice on its way");
+      store();
+      await until("the choice is stored", () => !s().modelChoices[app.sessionOf(s().selectedWorkspace)]);
+      same(title, "GPT-6 Astra", "GPT-6 Astra", "the choice");
+    } finally {
+      app.api.configureCloudSession = configureCloudSession;
+    }
+  });
+});
 
 test("every state has its mark and its word", () =>
   run({}, async (p) => {

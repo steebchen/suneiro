@@ -27,14 +27,14 @@ import { checkSummary, prAppearance } from "../lib/pr";
 import { useResizable } from "../lib/resize";
 import { ResizeHandle } from "./ResizeHandle";
 import { RenameInput } from "./RenameInput";
-import { actions, canRename, formatCost, inList, repositoryLost, useStore, workspaceActivity, workspaceStatus } from "../lib/store";
+import { actions, canRename, cloudModel, formatCost, inList, repositoryLost, useStore, workspaceActivity, workspaceStatus } from "../lib/store";
 import { type PrStatus, type Repo, type Workspace } from "../lib/api";
 import { BrandMark } from "./BrandMark";
 import { AddRepoMenu } from "./AddRepoMenu";
 import { RootButton } from "./RootChat";
 import { openRepoSettings } from "./RepoSettings";
 import { isCloudWorkspace, NO_REPOSITORY, NO_REPOSITORY_HINT } from "../lib/cloud";
-import { findModel, modelName, shortModelName } from "../lib/models";
+import { shortModelName } from "../lib/models";
 import { useNarrow } from "../lib/narrow";
 import { IS_WEB } from "../lib/platform";
 import { askDeleteChat, deleteBlocked } from "../lib/web/deleteChat";
@@ -494,11 +494,8 @@ function PhoneRow({ ws, title, titleClass, selected, activity, status, menu, onC
   /** Its title is being changed. */
   onRename?: (value: string | null) => void;
 }) {
-  // One chat per task, so it has one model.
-  const model = useStore((s) => {
-    const session = s.sessions[ws.id]?.[0];
-    return session?.model ? modelName(session.agentId, findModel(s.cloudCatalogs, session.agentId, session.model), session.model) : "";
-  });
+  // One chat per task, so it has one model. Its name is the one at the message box.
+  const model = useStore((s) => cloudModel(s, ws.id, s.sessions[ws.id]?.[0]?.id ?? "").name ?? "");
   const asks = activity === "needs-input";
   // As `StatusDot` chooses its dot, for whoever doesn't see it.
   const starts = ws.status === "creating" || (ws.status === "setting_up" && activity === "idle");
