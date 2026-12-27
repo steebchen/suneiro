@@ -82,8 +82,8 @@ export function checkConsentUrl(value: unknown, id: string, origin: string, expi
 }
 
 /**
- * The names of the one branch a cloud task may push, which Phantom generates. The first is the one it takes today; new
- * tasks will have the second. Mirrored in crates/core/src/cloud/workspace.rs.
+ * The names that the one branch a cloud task may push can have, by Phantom's version. Only to check what is asked for
+ * and what comes back: never send one of them unasked. Mirrored in crates/core/src/cloud/workspace.rs.
  */
 export const taskPublishBranches = (taskId: string) => [`phantom/task-${taskId}`, `suneiro/task-${taskId}`];
 
@@ -108,10 +108,10 @@ export function checkWorkspaceRequest(input: unknown, taskId: string): { request
     if (request.confirm !== true) throw new Error("Cloud mutation requires explicit confirmation");
   }
   if (publish) {
-    // Installation tokens are repository-scoped, not branch-scoped: only the task's own branch is ever pushed.
+    // Installation tokens are repository-scoped, not branch-scoped: only the task's own branch is ever pushed. Without one
+    // in the request Phantom fills it in; each version takes only the name it makes itself.
     const own: unknown[] = taskPublishBranches(taskId);
     if (request.branch !== undefined && !own.includes(request.branch)) throw new Error("Cloud publishing only pushes this task's own branch, never a default or chosen branch");
-    request.branch ??= own[0];
     if (operation === "pr") {
       if (own.includes(request.base)) throw new Error("Cloud PR base must differ from the task branch");
       if (!validBranch(request.base) || typeof request.title !== "string" || !request.title.trim() || request.title.length > 200) throw new Error("Cloud PR requires an explicit base branch and title");

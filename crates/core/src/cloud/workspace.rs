@@ -115,7 +115,7 @@ impl Cloud {
         workspace_id: &str,
         input: Value,
     ) -> Result<Value> {
-        let mut request: Request =
+        let request: Request =
             serde_json::from_value(input).context("Invalid cloud workspace operation")?;
         let link = self.owned_workspace(workspace_id)?;
         let mutation = !matches!(
@@ -229,7 +229,8 @@ impl Cloud {
         }
         if publish {
             // Installation tokens are repository-scoped, not branch-scoped: the only
-            // branch a cloud task may push is its own server-generated task branch.
+            // branch a cloud task may push is its own server-generated task branch. Without
+            // one in the request the server fills it in; each takes only the name it makes itself.
             let task = link
                 .task_id
                 .as_deref()
@@ -239,11 +240,6 @@ impl Cloud {
             ensure!(
                 request.branch.as_deref().is_none_or(is_own),
                 "Cloud publishing only pushes this task's own branch, never a default or chosen branch"
-            );
-            request.branch.get_or_insert_with(|| own[0].clone());
-            ensure!(
-                request.branch.as_deref().is_some_and(valid_branch),
-                "Cloud publishing requires a non-option repository branch"
             );
             if request.operation == Operation::Pr {
                 ensure!(
@@ -509,8 +505,8 @@ fn valid_pr_url(value: &str, repository: &str, number: Option<u64>) -> bool {
             .parse::<u64>()
             .is_ok_and(|n| n > 0 && number.is_none_or(|expected| expected == n))
 }
-/// The names of the one branch a task may push, which the server generates. The first is the one it takes
-/// today; new tasks will have the second. Mirrored in `lib/web/cloudOps.ts`.
+/// The names that the one branch a task may push can have, by the server's version. Only to check what is
+/// asked for and what comes back: never send one of them unasked. Mirrored in `lib/web/cloudOps.ts`.
 fn task_publish_branches(task_id: &str) -> [String; 2] {
     [
         format!("phantom/task-{task_id}"),
