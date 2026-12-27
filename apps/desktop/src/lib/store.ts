@@ -14,6 +14,7 @@ import { leaveConnection } from "./repositoryConnect";
 import { acknowledgeRecoverySend, foldRecoveryMetadata, parseRecoveryMetadata, parseRecoveryPreview, recoveryBlocksSend, recoveryIdentityMatches, recoveryPausesQueue, recoveryResourcesMatch, RecoveryConfirmation, RecoveryIdentity, RecoveryMetadata } from "./cloudRecovery";
 import { IS_WEB, platform } from "./platform";
 import { cloudFullText, customerText, isAccountLimit, isCloudFull, isPlanLimitReached, isPlanRequired, planKnown, planLimitReason, usePlanStore } from "./plans";
+import { type ArchiveDays, archiveDays } from "./archive";
 import { type Retention, chatRetention } from "./retention";
 import { useRepoAccess } from "./taskLocation";
 import { ROOT_ID, type RootDraft } from "./root";
@@ -71,19 +72,23 @@ const chatRepositoryLost = (s: Pick<State, "repos" | "workspaces">, workspaceId:
 /** Web: how a reload knows this chat, or its workspace (`id`). A task started in this tab has its cloud ID then. */
 export const idAfterReload = (s: Pick<State, "views">, sessionId: string, id = sessionId) => (sessionId === ROOT_ID ? id : (s.views[sessionId]?.cloudConnection?.taskId ?? id));
 
-/** A chat of the list. An archived one the user opened to read (web, `openArchived`) is only in the store. */
+/** A chat of the list. An archived one the user opened to read (`openArchived`) is only in the store. */
 export const inList = (workspace: Workspace) => workspace.status !== "archived";
 const firstListed = (workspaces: Workspace[]) => workspaces.find(inList)?.id ?? null;
 
-/** Web: why this chat can only be read, or null. */
+/** Why this Cloud chat can only be read, or null. */
 export function readOnlyReason(s: Pick<State, "repos" | "workspaces">, workspaceId: string): ReadOnly | null {
-  const workspace = IS_WEB ? s.workspaces.find((w) => w.id === workspaceId) : undefined;
-  return !workspace ? null : repositoryLost(s, workspace.repoId) ? "repository" : inList(workspace) ? null : "archived";
+  const workspace = s.workspaces.find((w) => w.id === workspaceId);
+  return !workspace || !(IS_WEB || isCloudWorkspace(workspace)) ? null : repositoryLost(s, workspace.repoId) ? "repository" : inList(workspace) ? null : "archived";
 }
 
 /** Cloud titles are the cloud's: without its rename there is nothing to change (web). */
 export const canRename = (s: Pick<State, "cloudFeatures">, workspace: Workspace) => !IS_WEB || !isCloudWorkspace(workspace) || s.cloudFeatures.rename === true;
 
+
+export type HomeFilter = "active" | "archived" | "all";
+/** `dates`: when each of them will be deleted, null where Suneiro Cloud names no date. `selected`: the one that was open. */
+export type ArchiveNotice = { kind: "archived"; ids: string[]; dates: (number | null)[]; restorable: boolean; failed: number; selected: string | null } | { kind: "gone" };
 
 export type Permission = {
   requestId: string;
@@ -253,6 +258,16 @@ type State = {
   cloudFeatures: Record<string, boolean>;
   /** how long Suneiro Cloud keeps chats, as it last said */
   cloudRetention: Retention;
+  /** After how many days Suneiro Cloud deletes an archived chat, as it says itself (lib/archive.ts). */
+  archiveDays: ArchiveDays;
+  /** The question before the very first archiving; `answer` goes on, or not. */
+  archiveAsk: { count: number; days: number; answer: (go: boolean) => void } | null;
+  /** What came of the last archiving, or that the open chat was deleted from the archive. */
+  archiveNotice: ArchiveNotice | null;
+  /** Goes up when something came into the archive, out of it or was deleted. */
+  archiveChanged: number;
+  /** Which workspaces Home lists. */
+  homeFilter: HomeFilter;
   cloudScopes: string[];
   cloudRepositoryPolicy: RepositoryPolicy;
   /** Cloud: the account's repositories, with what may be done there. */
@@ -328,6 +343,11 @@ export const useStore = create<State>(() => ({
   modelChoices: {},
   cloudFeatures: {},
   cloudRetention: undefined,
+  archiveDays: undefined,
+  archiveAsk: null,
+  archiveNotice: null,
+  archiveChanged: 0,
+  homeFilter: "active",
   cloudScopes: [],
   cloudRepositoryPolicy: { ...noRepositoryPolicy },
   cloudRepositories: [],
@@ -476,7 +496,7 @@ function handleEvents(events: CoreEvent[]) {
   for (const e of events) {
     if (e.type === "cloudAccount") {
       const before = get().cloudAccount;
-      set({ cloudAccount: e.account, ...(!e.account.connected ? { startProblem: null, cloudTasksClosed: false, cloudCatalogs: {}, cloudFeatures: {}, cloudRetention: undefined, cloudScopes: [], cloudRepositoryPolicy: { ...noRepositoryPolicy }, cloudRepositories: [] } : {}) });
+      set({ cloudAccount: e.account, ...(!e.account.connected ? { startProblem: null, cloudTasksClosed: false, cloudCatalogs: {}, cloudFeatures: {}, cloudRetention: undefined, archiveDays: undefined, archiveNotice: null, cloudScopes: [], cloudRepositoryPolicy: { ...noRepositoryPolicy }, cloudRepositories: [] } : {}) });
       // Plan, invite and repository answers belong to one account: forget them on sign-out or an account switch.
       if (!e.account.connected || before?.subject !== e.account.subject || before?.endpoint !== e.account.endpoint) {
         set({ modelChoices: {}, cloudModelNames: {} });
@@ -625,7 +645,7 @@ function handleEvents(events: CoreEvent[]) {
       const catalogs = cloudCatalogs({ agents: e.agents });
       // A new object for the same models would make the app check its repositories again, which reads this again.
       const listed = (all: Record<string, Catalog>) => JSON.stringify(Object.entries(all).map(([family, { models }]) => [family, models]));
-      set({ cloudTasksClosed: e.closed, ...(listed(catalogs) === listed(get().cloudCatalogs) ? {} : offering(catalogs)) });
+      set({ cloudTasksClosed: e.closed, ...(e.archiveDays === undefined ? {} : { archiveDays: e.archiveDays }), ...(listed(catalogs) === listed(get().cloudCatalogs) ? {} : offering(catalogs)) });
       continue;
     }
     if (e.type === "delegationChanged") {
@@ -656,24 +676,26 @@ function handleEvents(events: CoreEvent[]) {
       set({ workspaces: get().workspaces.map((w) => (w.id === e.workspaceId ? { ...w, branch: e.branch, ...(e.baseBranch === undefined ? {} : { baseBranch: e.baseBranch }) } : w)) });
       continue;
     }
+    if (e.type === "workspaceArchive" || e.type === "workspaceDeleted" || (e.type === "workspaceStatus" && ["archived", "ready"].includes(e.status))) set({ archiveChanged: get().archiveChanged + 1 });
     if (e.type === "workspaceStatus") {
       if (changesTick === s.changesTick) changesTick = { ...changesTick };
       changesTick[e.workspaceId] = (changesTick[e.workspaceId] ?? 0) + 1;
       if (e.status === "archived") {
-        // Cleared by Root or on another device. On the web a chat that is open stays open, to be read: another one in its place would take what the user is typing.
+        // Cleared by Root or on another device. A Cloud chat that is open stays open, to be read: another one in its place would take what the user is typing.
         const { workspaces, selectedWorkspace } = get();
         const open = selectedWorkspace === e.workspaceId;
         const left = workspaces.filter((w) => w.id !== e.workspaceId);
-        if (IS_WEB && open) set({ workspaces: workspaces.map((w) => (w.id === e.workspaceId ? { ...w, status: e.status } : w)) });
+        if (open && isCloudWorkspace(workspaces.find((w) => w.id === e.workspaceId))) set({ workspaces: workspaces.map((w) => (w.id === e.workspaceId ? { ...w, status: e.status } : w)) });
         else set({ workspaces: left, selectedWorkspace: open ? firstListed(left) : selectedWorkspace });
       } else if (e.status !== "dirty") {
         set({ workspaces: get().workspaces.map((w) => (w.id === e.workspaceId ? { ...w, status: e.status } : w)) });
       }
       continue;
     }
-    if (e.type === "workspaceRestorable") {
-      if (get().workspaces.some((w) => w.id === e.workspaceId && w.restorable !== e.restorable))
-        set({ workspaces: get().workspaces.map((w) => (w.id === e.workspaceId ? { ...w, restorable: e.restorable } : w)) });
+    if (e.type === "workspaceArchive") {
+      const { archivedAt, deleteAt, restorable } = e;
+      if (get().workspaces.some((w) => w.id === e.workspaceId && (w.restorable !== restorable || w.archivedAt !== archivedAt || w.deleteAt !== deleteAt)))
+        set({ workspaces: get().workspaces.map((w) => (w.id === e.workspaceId ? { ...w, archivedAt, deleteAt, restorable } : w)) });
       continue;
     }
     if (e.type === "workspaceDeleted") {
@@ -703,7 +725,9 @@ function handleEvents(events: CoreEvent[]) {
       const open = cur.selectedWorkspace === id;
       set({
         workspaces: left,
-        ...(open ? { selectedWorkspace: firstListed(left), ...(cur.page === "workspace" ? { page: "home" as const } : {}) } : {}),
+        ...(open ? { selectedWorkspace: firstListed(left), ...(cur.page === "workspace" ? { page: "home" as const, homeFilter: e.fromArchive ? ("archived" as const) : ("active" as const) } : {}) } : {}),
+        // Its day has come: only whoever had it open wonders where it is, and that stays until they have read it.
+        ...(e.fromArchive && open ? { archiveNotice: { kind: "gone" as const } } : forgetNotice(cur.archiveNotice, id)),
         drafts: without(cur.drafts, chats),
         modelChoices: without(cur.modelChoices, chats),
         sentDrafts: without(cur.sentDrafts, chats),
@@ -715,7 +739,7 @@ function handleEvents(events: CoreEvent[]) {
       forgetPublish(chats);
       forgetCaches({ workspaceId: id, sessionIds: [...chats], images });
       if (images.length) void api.discardAttachments(images).catch(() => {});
-      if (e.elsewhere) toast("This chat was deleted from Suneiro Cloud.", "info");
+      if (e.elsewhere && !e.fromArchive) toast("This chat was deleted from Suneiro Cloud.", "info");
       continue;
     }
     if (e.type === "accounts" || e.type === "sessionAccount" || e.type === "chrome") continue; // handled above
@@ -1136,7 +1160,7 @@ export const actions = {
     if (generation !== cloudCatalogGeneration || !current?.connected || current.endpoint !== account.endpoint || current.subject !== account.subject) return;
     if (capabilities) {
       cloudFailures = 0;
-      set({ cloudTasksClosed: IS_WEB && tasksClosed(capabilities), ...offering(cloudCatalogs(capabilities)), cloudFeatures: cloudFeatures(capabilities), cloudRetention: chatRetention(capabilities), cloudScopes: cloudScopes(capabilities), cloudRepositoryPolicy: repositoryPolicy(capabilities), cloudRepositories: cloudRepositories(capabilities) });
+      set({ cloudTasksClosed: IS_WEB && tasksClosed(capabilities), ...offering(cloudCatalogs(capabilities)), cloudFeatures: cloudFeatures(capabilities), cloudRetention: chatRetention(capabilities), archiveDays: archiveDays(capabilities), cloudScopes: cloudScopes(capabilities), cloudRepositoryPolicy: repositoryPolicy(capabilities), cloudRepositories: cloudRepositories(capabilities) });
       // The plan is shown in the sidebar and picks the default task location, so read it with the rest.
       usePlanStore.getState().setFromCapabilities(capabilities, epoch);
       // On the web the repository list is the cloud's: newly connected private repositories appear here.
@@ -1158,7 +1182,7 @@ export const actions = {
       const capabilities = await api.cloudCapabilities(true);
       if (epoch !== usePlanStore.getState().epoch) return false;
       usePlanStore.getState().setFromCapabilities(capabilities, epoch);
-      set({ cloudFeatures: cloudFeatures(capabilities), cloudRetention: chatRetention(capabilities) });
+      set({ cloudFeatures: cloudFeatures(capabilities), cloudRetention: chatRetention(capabilities), archiveDays: archiveDays(capabilities) });
       return true;
     } catch (e) {
       usePlanStore.getState().loadFailed(e, epoch);
@@ -1305,7 +1329,7 @@ export const actions = {
       if (found) ({ workspaceId, sessionId } = found);
     }
     const known = get().workspaces.some((w) => w.id === workspaceId);
-    if (!known && !(IS_WEB && (await actions.openArchived(workspaceId)))) {
+    if (!known && !(await actions.openArchived(workspaceId))) {
       toast(IS_WEB ? "This chat was deleted." : "This chat is archived. Restore it from Home to open it.", "info");
       return;
     }
@@ -1539,30 +1563,33 @@ export const actions = {
     else await actions.createSession(workspaceId, get().settings?.defaultAgent ?? "claude");
   },
 
-  async archiveWorkspace(workspaceId: string) {
-    // Optimistic: disappear right away, come back if archiving fails.
-    const before = get();
-    if (chatRepositoryLost(before, workspaceId)) { toast(NO_REPOSITORY, "info"); return false; }
-    const ws = before.workspaces.find((w) => w.id === workspaceId);
-    const workspaces = before.workspaces.filter((w) => w.id !== workspaceId);
-    set({
-      workspaces,
-      selectedWorkspace: before.selectedWorkspace === workspaceId ? firstListed(workspaces) : before.selectedWorkspace,
-    });
-    const done = await guard(api.archiveWorkspace(workspaceId).then((d) => d ?? {}));
-    if (done?.scriptFailed) {
-      const name = ws?.title || before.sessions[workspaceId]?.find((x) => x.title)?.title || ws?.name;
-      const text = `“${name}” is archived, but its archive script failed: ${done.scriptFailed}`;
-      const shown = get().toast?.text;
-      // Of several archived at once, every one is named. It stays until it is clicked: what the script should have stopped may still be running.
-      set({ toast: { kind: "error", text: shown?.includes("its archive script failed") ? `${shown}\n${text}` : text } });
+  /** False when it isn't archived: it failed, or the user thought better of it. */
+  archiveWorkspace: async (workspaceId: string) => (await actions.archiveWorkspaces([workspaceId])) === 1,
+
+  /** Every way to archive goes through here, so that the same is said each time. Returns how many were archived. */
+  async archiveWorkspaces(ids: string[]) {
+    const cloud = ids.filter((id) => isCloudWorkspace(get().workspaces.find((w) => w.id === id)) && !neverSent(get(), id));
+    const days = get().archiveDays;
+    if (cloud.length && typeof days === "number" && !toldOnce()) {
+      if (get().archiveAsk) return 0;
+      const go = await new Promise<boolean>((answer) => set({ archiveAsk: { count: cloud.length, days, answer } }));
+      set({ archiveAsk: null });
+      if (!go) return 0;
+      told();
     }
-    if (!done && ws) {
-      const back = [ws, ...get().workspaces.filter((w) => w.id !== ws.id)];
-      set({ workspaces: IS_WEB ? inOrder(back) : back.sort((a, b) => b.createdAt - a.createdAt) });
-      return false;
+    const { selectedWorkspace: selected } = get();
+    const shown: { id: string; deleteAt: number | null; restorable: boolean }[] = [];
+    let archived = 0;
+    for (const id of ids) {
+      const done = await archiveOne(id);
+      if (!done) continue;
+      archived++;
+      // A workspace on this Mac says nothing here: nobody deletes it.
+      if (cloud.includes(id)) shown.push({ id, deleteAt: get().archiveDays === null ? null : (done.deleteAt ?? null), restorable: done.restorable !== false });
     }
-    return true;
+    if (shown.length)
+      set({ archiveNotice: { kind: "archived", ids: shown.map((x) => x.id), dates: shown.map((x) => x.deleteAt), restorable: shown.every((x) => x.restorable), failed: ids.length > 1 ? ids.length - archived : 0, selected: shown.some((x) => x.id === selected) && get().page === "workspace" ? selected : null } });
+    return archived;
   },
 
   async saveSettings(patch: Partial<Settings>) {
@@ -1625,8 +1652,8 @@ export const actions = {
     set({ page: "account" });
   },
 
-  openHome() {
-    set({ page: "home" });
+  openHome(homeFilter: HomeFilter = "active") {
+    set({ page: "home", homeFilter });
   },
 
   async restoreWorkspace(workspaceId: string) {
@@ -1636,11 +1663,26 @@ export const actions = {
       toast(e.message, "info");
       return undefined;
     }));
-    if (ws) await showWorkspace(ws);
+    if (ws) {
+      set(forgetNotice(get().archiveNotice, workspaceId));
+      await showWorkspace(ws);
+    }
     return ws;
   },
 
-  /** Web: opens an archived chat to read it. False when there is no such chat (any more). */
+  /** "Undo" after archiving: all of them are back, and the one that was open is open again. */
+  async undoArchive() {
+    const notice = get().archiveNotice;
+    if (notice?.kind !== "archived") return;
+    set({ archiveNotice: null });
+    const wanted = asksFor();
+    for (const id of notice.ids) {
+      const ws = await actions.restoreWorkspace(id);
+      if (ws && id === notice.selected && wanted()) actions.selectWorkspace(id);
+    }
+  },
+
+  /** Opens an archived chat to read it. False when there is no such chat (any more). */
   async openArchived(workspaceId: string) {
     const wanted = asksFor();
     if (!(await guard(actions.showArchived(workspaceId)))) return false;
@@ -1648,9 +1690,10 @@ export const actions = {
     return true;
   },
 
-  /** Web: puts a chat that isn't in the list into the store, without opening it. False when there is none. */
+  /** Puts a chat that isn't in the list into the store, without opening it. False when there is none. */
   async showArchived(workspaceId: string) {
-    const ws = (await api.listAllWorkspaces()).find((w) => w.id === workspaceId);
+    // An archived workspace of this Mac has no folder to work in until it is restored.
+    const ws = (await api.listAllWorkspaces()).find((w) => w.id === workspaceId && isCloudWorkspace(w));
     if (ws) await showWorkspace(ws);
     return !!ws;
   },
@@ -1671,7 +1714,7 @@ export const actions = {
   },
 
   selectWorkspace(workspaceId: string) {
-    // A tab of a related chat that is archived.
+    // A chat that is archived.
     if (IS_WEB && !get().workspaces.some((w) => w.id === workspaceId)) return void actions.openArchived(workspaceId);
     set({ selectedWorkspace: workspaceId, page: "workspace" });
     if (get().workspaces.find((w) => w.id === workspaceId)?.unread) void actions.markUnread(workspaceId, false);
@@ -2131,7 +2174,7 @@ export function startBadgeSync() {
   let last = -1;
   const update = async () => {
     const s = get();
-    const count = s.workspaces.filter((w) => w.unread || workspaceActivity(s, w.id) === "needs-input").length;
+    const count = s.workspaces.filter((w) => inList(w) && (w.unread || workspaceActivity(s, w.id) === "needs-input")).length;
     if (count === last) return;
     last = count;
     await platform.setBadgeCount(count);
@@ -2489,6 +2532,59 @@ onMoved(({ workspaceId, sessionId }, taskId) => {
   if (page === "workspace") actions.selectWorkspace(taskId);
   else if (workspaces.some((w) => w.id === taskId)) set({ selectedWorkspace: taskId });
 });
+
+/** Optimistic: it disappears right away, and comes back if archiving fails. */
+async function archiveOne(workspaceId: string): Promise<{ deleteAt?: number | null; restorable?: boolean } | null> {
+  const before = get();
+  if (chatRepositoryLost(before, workspaceId)) {
+    toast(NO_REPOSITORY, "info");
+    return null;
+  }
+  const ws = before.workspaces.find((w) => w.id === workspaceId);
+  const workspaces = before.workspaces.filter((w) => w.id !== workspaceId);
+  set({
+    workspaces,
+    selectedWorkspace: before.selectedWorkspace === workspaceId ? firstListed(workspaces) : before.selectedWorkspace,
+  });
+  const done = await guard(api.archiveWorkspace(workspaceId).then((answer) => answer ?? {}));
+  if (done?.scriptFailed) {
+    const name = ws?.title || before.sessions[workspaceId]?.find((x) => x.title)?.title || ws?.name;
+    const text = `“${name}” is archived, but its archive script failed: ${done.scriptFailed}`;
+    const shown = get().toast?.text;
+    // Of several archived at once, every one is named. It stays until it is clicked: what the script should have stopped may still be running.
+    set({ toast: { kind: "error", text: shown?.includes("its archive script failed") ? `${shown}\n${text}` : text } });
+  }
+  if (done || !ws) return done ?? null;
+  const back = [ws, ...get().workspaces.filter((w) => w.id !== ws.id)];
+  set({ workspaces: IS_WEB ? inOrder(back) : back.sort((a, b) => b.createdAt - a.createdAt) });
+  return null;
+}
+
+/** Whether the first archiving was explained on this device. */
+const ARCHIVE_TOLD = "suneiro.archiveTold";
+const toldOnce = () => {
+  try {
+    return localStorage.getItem(ARCHIVE_TOLD) !== null;
+  } catch {
+    return archiveTold;
+  }
+};
+let archiveTold = false;
+const told = () => {
+  archiveTold = true;
+  try {
+    localStorage.setItem(ARCHIVE_TOLD, "1");
+  } catch {
+    /* Said again the next time the app starts. */
+  }
+};
+
+/** What was said about a chat that isn't archived any more goes away, "Undo" with it. */
+const forgetNotice = (notice: ArchiveNotice | null, id: string) => (notice?.kind === "archived" && notice.ids.includes(id) ? { archiveNotice: null } : {});
+
+/** A Cloud chat that only this tab has: Suneiro Cloud knows nothing of it. */
+export const neverSent = (s: Pick<State, "sessions" | "views">, workspaceId: string) =>
+  (s.sessions[workspaceId] ?? []).some(({ id }) => s.views[id]?.cloudConnection?.connected === true && !s.views[id].cloudConnection?.taskId && !s.views[id].transcript.items.length);
 
 /** Puts a workspace that was not in the list, and its chats, into the store. */
 async function showWorkspace(ws: Workspace) {

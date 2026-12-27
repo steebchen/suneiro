@@ -15,6 +15,7 @@ function waitingFor({ agents, workspaces }: UpdateStatus["activity"]) {
 function busy() {
   const s = useStore.getState();
   return s.workspaces.some((w) => {
+    if (w.status === "archived") return false;
     const a = workspaceActivity(s, w.id);
     return a === "running" || a === "needs-input" || w.status === "creating" || w.status === "setting_up";
   });

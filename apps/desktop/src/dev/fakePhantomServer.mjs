@@ -39,7 +39,9 @@
  * ends a waiting link, and `POST /__connect?status=403&code=repository_identity_required` refuses the next ones (without `code`: no more).
  *
  * Chats: FAKE_LEGACY=1 is the build before server titles (100ba1e). `POST /__archive?unavailable=1`
- * makes stored histories unreadable (0 ends it), `POST /__sandbox?task=<id>&keeps=1&reason=runner_stopped` ends a task's sandbox (both optional) and
+ * makes stored histories unreadable (0 ends it). FAKE_ARCHIVE_DAYS=30 deletes archived chats after that many days (`off`: the server knows
+ * about it, but deletes none; without it: a server from before that), and `POST /__archive?age=27` moves the archiving of the newest archived
+ * chat (or `task=<id>`) that many days into the past; one over its date is deleted three hours later. `POST /__sandbox?task=<id>&keeps=1&reason=runner_stopped` ends a task's sandbox (both optional) and
  * `POST /__forget?repo=<id>` takes a repository away from the account (all of them without `repo`).
  * A message starting with `fail:waits` starts a task that stays queued. `POST /__status?status=provisioning&step=sandbox`
  * (then `repository`, `agent`; `status=ready`, `running`) moves the newest task on, and `POST /__say?text=Hello` lets its agent speak.
@@ -93,6 +95,7 @@ const phantom = fakePhantom({
   endpoint,
   clock: Date.now,
   legacy: !!process.env.FAKE_LEGACY,
+  ...(process.env.FAKE_ARCHIVE_DAYS ? { archiveDays: Number(process.env.FAKE_ARCHIVE_DAYS) || null } : {}),
   privateAvailable: process.env.FAKE_PRIVATE !== "off",
   ...(process.env.FAKE_RETENTION ? { retentionDays: process.env.FAKE_RETENTION === "forever" ? null : Number(process.env.FAKE_RETENTION) } : {}),
   launch: (body) => /^fail:([a-z-]+)/.exec(body.prompt)?.[1] ?? (runs ? "keeps-running" : undefined),
@@ -233,7 +236,10 @@ createServer(async (req, res) => {
   const control = new URL(req.url, endpoint);
   if (req.method === "POST" && ["/__archive", "/__sandbox", "/__forget"].includes(control.pathname)) {
     const query = control.searchParams;
-    if (control.pathname === "/__archive") phantom.archive.unavailable = query.get("unavailable") === "1";
+    if (control.pathname === "/__archive" && query.has("age")) {
+      const task = phantom.tasks.get(query.get("task")) ?? [...phantom.tasks.values()].findLast((t) => t.status === "archived");
+      if (task) task.archivedAt = Date.now() - Number(query.get("age")) * 86_400_000;
+    } else if (control.pathname === "/__archive") phantom.archive.unavailable = query.get("unavailable") === "1";
     else if (control.pathname === "/__sandbox") phantom.endSandbox(query.get("task") ?? [...phantom.tasks.keys()].at(-1), { keeps: query.get("keeps") === "1", ...(query.get("reason") ? { reason: query.get("reason") } : {}) });
     else phantom.repositories.splice(0, Infinity, ...phantom.repositories.filter((r) => query.has("repo") && r.id !== query.get("repo")));
     return res.writeHead(204, cors).end();

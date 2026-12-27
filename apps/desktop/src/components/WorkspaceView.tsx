@@ -113,7 +113,7 @@ export function WorkspaceView({ workspaceId }: { workspaceId: string }) {
         />}
         {IS_WEB && cloud ? (
           <ChatMenu workspaceId={ws.id} title={title} readOnly={readOnly === "repository"} onRename={renamable ? () => setRenaming(true) : undefined} onArchive={ws.status === "archived" ? undefined : () => void actions.archiveWorkspace(ws.id)} />
-        ) : (
+        ) : ws.status === "archived" ? null : (
           <button
             title={cloud ? "Archive cloud task" : "Archive workspace (its folder stays as it is)"}
             onClick={() => actions.archiveWorkspace(ws.id)}

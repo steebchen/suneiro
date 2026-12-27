@@ -9,6 +9,7 @@ import { api } from "./lib/api";
 import { BrandMark } from "./components/BrandMark";
 import { Sidebar } from "./components/Sidebar";
 import { WorkspaceView } from "./components/WorkspaceView";
+import { ArchiveMessage, FirstArchiveDialog } from "./components/ArchiveMessages";
 import { Toast } from "./components/Toast";
 import { UpdateToast } from "./components/UpdateToast";
 import type { UpdateStatus } from "./lib/api";
@@ -138,6 +139,7 @@ export function App() {
   const cloudConnected = useStore((s) => s.cloudAccount?.connected ?? false);
   const signOut = useSignOut((s) => s.state);
   const deleting = useDeleteChat((s) => s.target);
+  const asksArchive = useStore((s) => s.archiveAsk !== null);
   // Web on a narrow screen: the sidebar is a drawer behind the menu button.
   const [drawer, setDrawer] = useState(false);
   useEffect(() => setDrawer(false), [page, selected]);
@@ -274,10 +276,12 @@ export function App() {
       <div className={clsx("fixed right-4 bottom-4 z-50 flex flex-col items-end gap-2", IS_WEB && "max-md:top-28 max-md:bottom-auto max-md:left-4")}>
         <UpdateToast />
         <Toast />
+        <ArchiveMessage />
       </div>
       {palette && <CommandPalette onClose={() => setPalette(false)} onShortcuts={() => setShortcuts(true)} />}
       {shortcuts && <Shortcuts onClose={() => setShortcuts(false)} />}
       {newTaskRepo && (IS_WEB ? page !== "billing" && page !== "account" && <PrivateTaskDialog repoId={newTaskRepo} onClose={actions.closeNewTask} /> : <NewTaskDialog repoId={newTaskRepo} onClose={() => useStore.setState({ newTaskRepo: null })} />)}
+      {asksArchive && <FirstArchiveDialog />}
       {IS_WEB && deleting && <DeleteChatDialog key={deleting.workspaceId} target={deleting} />}
       {newFromRepo && <NewWorkspaceDialog repoId={newFromRepo} onClose={() => actions.openNewFrom(null)} />}
       {conductorImport && <ConductorImportDialog onClose={() => actions.openConductorImport(false)} />}
