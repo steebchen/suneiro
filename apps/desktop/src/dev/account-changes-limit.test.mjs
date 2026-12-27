@@ -29,6 +29,7 @@ const reported = (words) => `${words} (Suneiro Cloud account_changes_rate_limite
 
 const ORIGIN = "https://broker.test";
 let refusal = "";
+let reads = 0;
 const { setTransport } = await load("/src/lib/transport.ts");
 setTransport({
   kind: "tauri",
@@ -39,6 +40,7 @@ setTransport({
       case "cloud_account":
         return { configured: true, connected: true, endpoint: "https://cloud.test", subject: "dev@example.com", error: null };
       case "cloud_capabilities":
+        reads++;
         return {
           schemaVersion: 1,
           agents: [],
@@ -96,9 +98,7 @@ const register = () =>
   });
 const connectRepository = () =>
   shown(createElement(CloudRepositoryAccess, { repoId: "repo-1" }), async (container) => {
-    const button = [...container.querySelectorAll("button")].find((b) => b.textContent === "Open browser to give access on GitHub");
-    await click(button.closest("details").querySelector('input[type="checkbox"]'));
-    await click(button);
+    await click([...container.querySelectorAll("button")].find((b) => b.textContent === "Connect on GitHub"));
     await settle();
   });
 const connectProvider = () =>
@@ -127,12 +127,17 @@ for (const [name, change] of [
     }
   });
 
+test("opening the screen reads the catalogs once, not over and over", async () => {
+  reads = 0;
+  await shown(createElement(CloudRepositoryAccess, { repoId: "repo-1" }), () => new Promise((resolve) => setTimeout(resolve, 200)));
+  assert.equal(reads, 1);
+});
+
 test("other failures keep their words, and words that aren't the app's own are not taken for the limit", async () => {
   for (const other of ["Suneiro Cloud refused this (http_error, HTTP 500); it was not retried.", reported("server text")]) {
     refusal = other;
     assert.match((await register()).alerts.join(), /^Public registration could not be confirmed\./);
-    const { alerts, text } = await connectRepository();
-    assert.match(alerts.join(), /^Repository consent could not be confirmed\./);
-    assert.match(text, /Consent acknowledgement unconfirmed/);
+    const { alerts } = await connectRepository();
+    assert.deepEqual(alerts, ["Suneiro Cloud didn't answer, so nothing was opened. Try again."]);
   }
 });

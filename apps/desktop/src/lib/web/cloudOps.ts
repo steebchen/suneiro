@@ -4,6 +4,7 @@
  * repository credential: push/PR are server commands on the task's own branch.
  */
 import type { ChangedFile } from "../api";
+import { MAX_BODY } from "../cloudPublish";
 import { MAX_TICKET_WINDOW_MS } from "../repositoryConsent";
 
 export const WORKSPACE_OPERATIONS = ["checkpoint", "restore_checkpoint", "revert_file", "commit", "file_diff", "list", "read", "review", "source_snapshot", "push", "pr"] as const;
@@ -113,10 +114,11 @@ export function checkWorkspaceRequest(input: unknown, taskId: string): { request
     const own: unknown[] = taskPublishBranches(taskId);
     if (request.branch !== undefined && !own.includes(request.branch)) throw new Error("Cloud publishing only pushes this task's own branch, never a default or chosen branch");
     if (operation === "pr") {
-      if (own.includes(request.base)) throw new Error("Cloud PR base must differ from the task branch");
+      // Nor another task's.
+      if (typeof request.base === "string" && /^(?:phantom|suneiro)\/task-/.test(request.base)) throw new Error("Cloud PR base must differ from the task branch");
       if (!validBranch(request.base) || typeof request.title !== "string" || !request.title.trim() || request.title.length > 200) throw new Error("Cloud PR requires an explicit base branch and title");
     }
-    if (request.body !== undefined && (typeof request.body !== "string" || request.body.length > 100000)) throw new Error("Cloud PR body exceeds safe limit");
+    if (request.body !== undefined && (typeof request.body !== "string" || request.body.length > MAX_BODY)) throw new Error("Cloud PR body exceeds safe limit");
   } else if (request.branch !== undefined || request.base !== undefined || request.title !== undefined || request.body !== undefined) {
     throw new Error("Publish parameters are not valid for this cloud operation");
   }

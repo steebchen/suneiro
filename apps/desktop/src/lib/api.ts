@@ -245,6 +245,10 @@ export type CoreEvent = (| { type: "cloudRecoveryState"; sessionId: string; stat
   | { type: "userMessage"; sessionId: string; text: string; ts: number; images?: string[]; queuedId?: string }
   /** Web: the messages that wait in Suneiro Cloud, and how many it takes; `items` null where it keeps none itself. */
   | { type: "cloudQueue"; sessionId: string; items: QueueItem[] | null; /** The cloud's queue is switched off: what is still in it (`items` is null then). */ held?: QueueItem[]; limit: number | null }
+  /** Cloud: one of the commands that end in a pull request was taken, or has finished. A result can come with an error: then its work is done and only something after it failed. */
+  | { type: "workspaceCommand"; sessionId: string; commandId: string; operation: "commit" | "push" | "pr"; phase: "queued" | "done"; result?: { revision?: string; contentHash?: string; branch?: string; url?: string; number?: number }; error?: { code: string; url?: string; number?: number } }
+  /** Cloud: what the task says of its pull request, and until when its machine is there at the latest (ms). */
+  | { type: "cloudTask"; sessionId: string; taskId: string; repositoryId: string; publish: { branch: string; available: boolean; reason?: string } | null; executionExpiresAt: number | null; /** Nothing runs in it any more. */ ended: boolean }
   | { type: "checkpoint"; sessionId: string; commit: string }
   | { type: "checkpointRestored"; sessionId: string; commit: string; undo: string | null; ts: number }
   /** `failure`: why a cloud task stopped (web only; the desktop core sends plain text). `unanswered`: web, what the agent had asked and got no answer to. `waiting`: web, the steps that waited for a permission. */
@@ -396,6 +400,12 @@ export const api = {
   /** Web: null when Suneiro Cloud has none (or doesn't save any). */
   cloudSavedChanges: (workspaceId: string) => invoke<SavedChanges | null>("cloud_saved_changes", { workspaceId }),
   cloudWorkspaceOperation: (workspaceId: string, request: CloudWorkspaceRequest) => invoke<unknown>("cloud_workspace_operation", { workspaceId, request }),
+  /** One step of a pull request, sent once under the app's own key (`operation`) and then watched until it ends. Only an answer that nobody can use throws. */
+  cloudPublishStep: (workspaceId: string, request: CloudWorkspaceRequest, operation: string) => invoke<PublishOutcome>("cloud_publish_step", { workspaceId, request, operation }),
+  /** Reads the task's events to their end. Throws when Suneiro Cloud can't say. */
+  cloudPublishCheck: (workspaceId: string) => invoke<PublishCheck>("cloud_publish_check", { workspaceId }),
+  /** What the cloud was asked with one command, and what became of it. `wait`: once it has ended. */
+  cloudPublishCommand: (workspaceId: string, commandId: string, wait = false) => invoke<PublishCommand>("cloud_publish_command", { workspaceId, commandId, wait }),
   cloudCheckpoints: (workspaceId: string) => invoke<unknown>("cloud_checkpoints", { workspaceId }),
   configureCloudSession: (sessionId: string, agentId: string, model: string | null = null, effort: string | null = null) => invoke<Session>("configure_cloud_session", { sessionId, agentId, model, effort }),
   cloudBootstrap: () => invoke<CloudConfig>("cloud_bootstrap"),
@@ -613,6 +623,16 @@ export type CloudProviderConnection = { id: string; family: CloudFamily; provide
 export type CloudConnections = { connections: CloudProviderConnection[]; agents: unknown[] };
 export type CloudWorkspaceOperation = "checkpoint" | "restore_checkpoint" | "revert_file" | "commit" | "push" | "pr";
 export type CloudWorkspaceRequest = { operation: CloudWorkspaceOperation; expectedRevision: string; expectedContentHash: string; confirm: true; path?: string; message?: string; checkpoint?: string; base?: string; title?: string; body?: string };
+/**
+ * What became of a step. `refused`: the cloud didn't take it. `failed`: it ran, and ended with this. `missing`: it never arrived, and can't any
+ * more. `interrupted`: its runner is gone, so nobody knows what it did. `lost`: the task is over, or can't be read any more.
+ */
+export type PublishOutcome =
+  | { outcome: "done"; result: { revision: string; contentHash?: string; url?: string; number?: number } }
+  | { outcome: "refused" | "failed" | "missing" | "interrupted" | "lost"; code?: string };
+/** `events`: the task's `workspaceCommand` and `turnEnd` events. `waiting`: a request for a pull request can still arrive, into this branch. `step`: the last one this device asked for, if nothing came after it. */
+export type PublishCheck = { events: CoreEvent[]; waiting?: { base: string }; step?: "commit" | "push" };
+export type PublishCommand = { status: "running" | "completed" | "interrupted" | "lost"; base?: string; title?: string; body?: string; code?: string };
 export type CloudRepositoryPermission = "read" | "publish";
 
 

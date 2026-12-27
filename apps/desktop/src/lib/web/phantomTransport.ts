@@ -1,5 +1,5 @@
-import type { AgentDef, CloudAccount, CoreEvent, Repo, RootClaude, RootMemory, RootMemoryChange, RootModelChoice, RootModels, SavedChanges, Session, Settings, Workspace, Branch, OpenPr, PrivateRefs } from "../api";
-import { checkEnvelope, cloudState, EventLog, eventTime, isAsk, isClosed, modelName, normalizeEvent, snapshotEvents, type RemoteEvent, type TaskSnapshot } from "../phantomEvents";
+import type { AgentDef, PublishCheck, PublishCommand, PublishOutcome, CloudAccount, CoreEvent, Repo, RootClaude, RootMemory, RootMemoryChange, RootModelChoice, RootModels, SavedChanges, Session, Settings, Workspace, Branch, OpenPr, PrivateRefs } from "../api";
+import { checkEnvelope, cloudState, cloudTask, EventLog, eventTime, isAsk, isClosed, modelName, normalizeEvent, snapshotEvents, type RemoteEvent, type TaskSnapshot } from "../phantomEvents";
 import { fromRoot, ROOT_ID, type RootDraft } from "../root";
 import { UnsupportedCommand, type Transport } from "../transport";
 import { byActivity, isSafeCloudBrowserUrl, NO_REPOSITORY, NOT_RESTORABLE, TASKS_CLOSED, tasksClosed, withRealBranch } from "../cloud";
@@ -9,9 +9,12 @@ import { forgetSent, moveUnsent } from "../forgetChat";
 import { arrivesFor } from "../sentDraft";
 import { checkWorkspaceRequest, filePatch, FORK_PR_REFUSED, reviewFiles, safeRelativePath, stripInvisible, taskPublishBranches, validBranch, validContentHash, validPrUrl, validSha, validUuid, checkConsentUrl, consentPermissions, trustedBrokerOrigin } from "./cloudOps";
 import { canPlan } from "./agentMode";
+import { taskBranch as publishBranch } from "../cloudPublish";
+import { PublishMemory } from "./publishMemory";
+import { connectRefusal } from "../repositoryConsent";
 import { base64Bytes, imagesOver, isImage, MAX_TASK_IMAGES, NO_IMAGE, NO_ROOM, TASK_FULL, webImagePath } from "../cloudImages";
 import { canonicalUrl, githubDefaultBranch, githubResolver, parseGitHubRepo, type RevisionResolver } from "./github";
-import { accountChangesLimit, accountLimitText, type OwnPlace, taskTime } from "../plans";
+import { accountLimitText, type OwnPlace, taskTime } from "../plans";
 import { DRAFTS_KEY, LEAVE_KEY } from "./keys";
 import { type Retention, chatRetention, isDeletedTask } from "../retention";
 import { hasEnded } from "../taskFailure";
@@ -46,7 +49,7 @@ export type PhantomWebOptions = {
   /** Delay before reopening a closed event stream. */
   reconnectMs?: number;
   /** Per-device conveniences (theme); defaults to none. */
-  storage?: Pick<Storage, "getItem" | "setItem">;
+  storage?: Pick<Storage, "getItem" | "setItem" | "removeItem">;
   /** Per-tab storage that keeps unsent drafts across a reload while GitHub access is being granted. */
   draftStorage?: Pick<Storage, "getItem" | "setItem" | "removeItem">;
   uuid?: () => string;
@@ -329,6 +332,8 @@ export class PhantomWebTransport implements Transport {
   /** ... and how long a task may run. */
   private maxSeconds: number | undefined;
   private privateAvailable = false;
+  /** What this browser asked for of a task's pull request. */
+  private readonly published: PublishMemory;
   /** The browser repository consent in progress (metadata only; the one-time ticket URL is never kept). */
   private consent: Record<string, unknown> | null = null;
   private loaded: Promise<void> | null = null;
@@ -344,6 +349,7 @@ export class PhantomWebTransport implements Transport {
   constructor(private options: PhantomWebOptions) {
     this.endpoint = options.endpoint.replace(/\/+$/, "");
     this.fetch = options.fetch ?? ((...args) => globalThis.fetch(...args));
+    this.published = new PublishMemory(options.storage, () => options.auth.account().subject ?? null);
     this.resolveRevision = options.resolveRevision ?? githubResolver(this.fetch, () => this.privateAvailable);
     this.uuid = options.uuid ?? (() => crypto.randomUUID());
     const theme = options.storage?.getItem("suneiro.web.theme");
@@ -440,6 +446,7 @@ export class PhantomWebTransport implements Transport {
     cloud_sign_out: () => {
         this.options.draftStorage?.removeItem(DRAFTS_KEY);
         this.options.draftStorage?.removeItem(LEAVE_KEY);
+        this.published.clear();
         forgetUnsent();
         forgetPlace();
         return this.options.auth.signOut();
@@ -587,6 +594,9 @@ export class PhantomWebTransport implements Transport {
       if (!validSha(result.revision) || !validContentHash(result.contentHash) || typeof result.diff !== "string" || !Array.isArray(result.files)) throw new Error("Cloud workspace review omitted bound content or tokens");
       return result;
     },
+    cloud_publish_step: ({ workspaceId, request, operation }: { workspaceId: string; request: unknown; operation: string }) => this.publishStep(workspaceId, request, operation),
+    cloud_publish_check: ({ workspaceId }: { workspaceId: string }) => this.publishCheck(workspaceId),
+    cloud_publish_command: ({ workspaceId, commandId, wait }: { workspaceId: string; commandId: string; wait?: boolean }) => this.publishCommand(workspaceId, commandId, wait === true),
     cloud_saved_changes: ({ workspaceId }: { workspaceId: string }) => this.savedChanges(this.need(workspaceId)),
     cloud_checkpoints: async ({ workspaceId }: { workspaceId: string }) => {
       const link = this.need(workspaceId);
@@ -777,7 +787,7 @@ export class PhantomWebTransport implements Transport {
         this.retention = chatRetention(caps);
         const seconds = caps?.limits?.maxExecutionSeconds;
         this.maxSeconds = Number.isInteger(seconds) && seconds > 0 ? seconds : undefined;
-        this.privateAvailable = caps?.repositoryAccess?.connect?.available === true;
+        this.privateAvailable = caps?.repositoryAccess?.connect?.available === true && caps?.features?.privateRepositories === true;
         this.authorized = Array.isArray(caps?.repositories) ? new Set(caps.repositories.map((r: any) => r?.id)) : null;
         for (const repository of caps?.repositories ?? []) this.addRepository(repository);
         this.announceRepos();
@@ -828,7 +838,8 @@ export class PhantomWebTransport implements Transport {
   /** The account's repositories, and those it lost while chats of them remain. */
   private repoList(): Repo[] {
     const used = new Set([...this.links.values()].map((l) => l.repositoryId));
-    return [...this.repos.values()].filter((r) => this.reachable(r.id) || used.has(r.id)).map((r) => this.toRepo(r));
+    const offered = (r: CloudRepo) => this.reachable(r.id) && (r.visibility !== "private" || this.privateAvailable);
+    return [...this.repos.values()].filter((r) => offered(r) || used.has(r.id)).map((r) => this.toRepo(r));
   }
 
   private announceRepos() {
@@ -1780,6 +1791,7 @@ export class PhantomWebTransport implements Transport {
       events.unshift({ type: "workspaceStatus", workspaceId: link.workspace.id, status });
     }
     if (!link.root) {
+      events.push(cloudTask(link.session.id, snapshot.task!, hasEnded(snapshot.task!, link.log?.failure ?? null)));
       link.queue = caps.features?.messageQueue === true;
       const { maxQueuedMessages } = caps.limits ?? {};
       const items = readQueue(snapshot.task?.queue);
@@ -2440,73 +2452,217 @@ export class PhantomWebTransport implements Transport {
         return value.command;
       }
 
-      /**
-       * One revision-bound workspace command, as the core runs it: validated, submitted once
-       * with its own Idempotency-Key, then observed until it completes. Observation failures
-       * never resubmit; push/PR only ever target the task's own generated branch.
-       */
-      private async workspaceOperation(workspaceId: string, input: unknown): Promise<any> {
-        const link = this.need(workspaceId);
-        if (!link.taskId) throw new Error("Cloud task has not started; nothing to review yet");
-        const { request, mutation, publish } = checkWorkspaceRequest(input, link.taskId);
-        const operation = request.operation;
-        const caps = await this.requireFeature("workspaceCommands", publish ? "git:publish" : mutation ? "workspace:write" : undefined);
-        const limit = caps.limits?.maxWorkspaceResultBytes;
-        if (limit !== undefined && !(Number.isSafeInteger(limit) && limit > 0)) throw new Error("Cloud workspace result budget is invalid");
-        const budget = Math.min(limit ?? 1_000_000, 1_000_000);
-        const need = (feature: string, message: string) => {
-          if (caps.features?.[feature] !== true) throw new Error(message);
-        };
-        if (operation === "source_snapshot") need("sourceSnapshots", "Cloud source snapshots are not advertised");
-        if (operation === "review") need("workspaceReview", "Atomic cloud review is not advertised");
-        if (operation === "checkpoint") need("checkpoints", "Cloud checkpoints are not advertised");
-        if (operation === "restore_checkpoint") need("checkpointRestore", "Cloud checkpoint restore is not advertised");
-        if (publish) {
-          const repository = (caps.repositories ?? []).find((r: any) => r?.id === link.repositoryId);
-          if (!repository) throw new Error("Repository is not authorized for publishing");
-          const permissions: unknown[] = Array.isArray(repository.permissions) ? repository.permissions : [];
-          if (!permissions.includes("read") || !permissions.includes("publish")) throw new Error("This repository has no explicit publish permission; read consent does not authorize publishing");
-          need("gitPublish", "Cloud publishing is not advertised");
-        }
-        if (link.control) throw new Error("Cloud session has a control request in progress");
-        link.control = true;
-        let commandId: string;
-        try {
-          const accepted = await this.mutate(link, "POST", "workspace", request);
-          if (!validUuid(accepted?.commandId)) throw new Error("Cloud workspace acknowledgement omitted command ID; reconnect to reconcile, do not replay");
-          if (accepted.task?.id !== link.taskId) throw new Error("Cloud workspace acknowledgement task mismatch");
-          commandId = accepted.commandId;
-        } finally {
-          link.control = false;
-        }
-        for (;;) {
-          let command: any;
-          try {
-            command = await this.command(link, commandId);
-          } catch (e) {
-            throw new Error(`Cloud workspace command ${commandId} is durably accepted; observation failed, no mutation was replayed (${e instanceof Error ? e.message : e})`);
-          }
-          if (command.kind !== "workspace") throw new Error("Cloud command is not a workspace operation");
-          if (command.status === "completed") {
-            if (command.result?.error?.code === "workspace_result_too_large") throw new Error(`Cloud workspace command ${commandId} exceeded the inline result budget; no content was truncated and nothing was replayed`);
-            if (command.result?.error && typeof command.result.error === "object") throw new Error(`Cloud workspace command ${commandId} failed: ${String(command.result.error.message ?? command.result.error.code ?? "unknown error")}`);
-            const result = command.result?.result;
-            if (!result || typeof result !== "object" || Array.isArray(result)) throw new Error("Cloud workspace result is unavailable");
-            if (new TextEncoder().encode(JSON.stringify(result)).length > budget) throw new Error(`Cloud workspace command ${commandId} exceeded the result budget; nothing was truncated or replayed`);
-            if (result.operation !== operation) throw new Error("Cloud workspace result operation mismatch");
-            if (publish) {
-              if (!taskPublishBranches(link.taskId).includes(result.branch) || !validSha(result.revision)) throw new Error("Cloud publish result is not bound to the requested branch/revision");
-              const repo = this.repos.get(link.workspace.repoId);
-              if (operation === "pr" && !(repo && validPrUrl(result.url, repo.url, result.number))) throw new Error("Cloud PR result URL is not bound to this repository");
-            }
-            if (operation === "review" || operation === "list") link.results.set(operation, result);
-            return result;
-          }
-          if (command.status === "interrupted") throw new Error(`Cloud workspace command ${commandId} was interrupted; it was not replayed`);
-          if (command.status !== "accepted" && command.status !== "dispatched") throw new Error(`Cloud workspace command ${commandId} returned invalid status`);
-          await sleep(this.options.reconnectMs === undefined ? 250 : Math.min(250, this.options.reconnectMs));
-        }
+  /** Checks a workspace command against what the cloud allows, before anything is sent. */
+  private async prepared(workspaceId: string, input: unknown) {
+    const link = this.need(workspaceId);
+    if (!link.taskId) throw new Error("Cloud task has not started; nothing to review yet");
+    const { request, mutation, publish } = checkWorkspaceRequest(input, link.taskId);
+    const operation = request.operation;
+    const caps = await this.requireFeature("workspaceCommands", publish ? "git:publish" : mutation ? "workspace:write" : undefined);
+    const limit = caps.limits?.maxWorkspaceResultBytes;
+    if (limit !== undefined && !(Number.isSafeInteger(limit) && limit > 0)) throw new Error("Cloud workspace result budget is invalid");
+    const budget = Math.min(limit ?? 1_000_000, 1_000_000);
+    const need = (feature: string, message: string) => {
+      if (caps.features?.[feature] !== true) throw new Error(message);
+    };
+    if (operation === "source_snapshot") need("sourceSnapshots", "Cloud source snapshots are not advertised");
+    if (operation === "review") need("workspaceReview", "Atomic cloud review is not advertised");
+    if (operation === "checkpoint") need("checkpoints", "Cloud checkpoints are not advertised");
+    if (operation === "restore_checkpoint") need("checkpointRestore", "Cloud checkpoint restore is not advertised");
+    if (publish) {
+      const repository = (caps.repositories ?? []).find((r: any) => r?.id === link.repositoryId);
+      if (!repository) throw new Error("Repository is not authorized for publishing");
+      const permissions: unknown[] = Array.isArray(repository.permissions) ? repository.permissions : [];
+      if (!permissions.includes("read") || !permissions.includes("publish")) throw new Error("This repository has no explicit publish permission; read access does not authorize publishing");
+      need("gitPublish", "Cloud publishing is not advertised");
+    }
+    return { link, request, operation, publish, budget };
+  }
+
+  /** Sends a workspace command, once. */
+  private async submitWorkspace(link: Link, request: unknown, key?: string, limit?: AbortSignal): Promise<string> {
+    if (link.control) throw new Error("Cloud session has a control request in progress");
+    link.control = true;
+    try {
+      const accepted = await this.mutate(link, "POST", "workspace", request, key, limit);
+      if (!validUuid(accepted?.commandId)) throw new Error("Cloud workspace acknowledgement omitted command ID; reconnect to reconcile, do not replay");
+      if (accepted.task?.id !== link.taskId) throw new Error("Cloud workspace acknowledgement task mismatch");
+      return accepted.commandId;
+    } finally {
+      link.control = false;
+    }
+  }
+
+  /** The result of a command that has ended, or its error with the cloud's `code`. */
+  private workspaceResult(command: any, { link, operation, publish, budget }: { link: Link; operation: string; publish: boolean; budget: number }) {
+    const { id } = command;
+    const error = command.result?.error;
+    const result = command.result?.result;
+    const repo = this.repos.get(link.workspace.repoId);
+    const opened = operation === "pr" && !!repo && validPrUrl(result?.url, repo.url, result?.number);
+    // Its work is done, and only the clean-up after it isn't confirmed.
+    const done = opened || (operation === "push" && error?.code === "publish_revocation_pending" && !!result);
+    if (error?.code === "workspace_result_too_large") throw Object.assign(new Error(`Cloud workspace command ${id} exceeded the inline result budget; no content was truncated and nothing was replayed`), { code: error.code });
+    if (error && typeof error === "object" && !done) throw Object.assign(new Error(`Cloud workspace command ${id} failed: ${String(error.message ?? error.code ?? "unknown error")}`), { code: error.code });
+    if (!result || typeof result !== "object" || Array.isArray(result)) throw new Error("Cloud workspace result is unavailable");
+    if (new TextEncoder().encode(JSON.stringify(result)).length > budget) throw Object.assign(new Error(`Cloud workspace command ${id} exceeded the result budget; nothing was truncated or replayed`), { code: "workspace_result_too_large" });
+    if (result.operation !== operation) throw new Error("Cloud workspace result operation mismatch");
+    if (publish) {
+      if (!taskPublishBranches(link.taskId!).includes(result.branch) || !validSha(result.revision)) throw new Error("Cloud publish result is not bound to the requested branch/revision");
+      if (operation === "pr" && !opened) throw new Error("Cloud PR result URL is not bound to this repository");
+    }
+    if (operation === "review" || operation === "list") link.results.set(operation, result);
+    return result;
+  }
+
+  /**
+   * One revision-bound workspace command, as the core runs it: validated, submitted once
+   * with its own Idempotency-Key, then observed until it completes. Observation failures
+   * never resubmit; push/PR only ever target the task's own generated branch.
+   */
+  private async workspaceOperation(workspaceId: string, input: unknown): Promise<any> {
+    const prepared = await this.prepared(workspaceId, input);
+    const { link, request } = prepared;
+    const commandId = await this.submitWorkspace(link, request);
+    for (;;) {
+      let command: any;
+      try {
+        command = await this.command(link, commandId);
+      } catch (e) {
+        throw new Error(`Cloud workspace command ${commandId} is durably accepted; observation failed, no mutation was replayed (${e instanceof Error ? e.message : e})`);
       }
+      if (command.kind !== "workspace") throw new Error("Cloud command is not a workspace operation");
+      if (command.status === "completed") return this.workspaceResult(command, prepared);
+      if (command.status === "interrupted") throw new Error(`Cloud workspace command ${commandId} was interrupted; it was not replayed`);
+      if (command.status !== "accepted" && command.status !== "dispatched") throw new Error(`Cloud workspace command ${commandId} returned invalid status`);
+      await sleep(this.pause(0));
+    }
+  }
+
+  // ---- Pull requests (lib/publishRun.ts) ----
+
+  /** Between two looks at the same thing. */
+  private pause = (tried: number) => Math.min(250 * 1.5 ** Math.min(tried, 8), 5_000, this.options.reconnectMs ?? Infinity);
+  /** Signed out, or the chat was deleted: nothing of it goes on as another account. */
+  private stillHere(link: Link) {
+    if (this.closed || this.links.get(link.workspace.id) !== link) throw new Error("You signed out, or this chat is gone.");
+  }
+
+  /** A command until it has ended, however often a look at it fails. Null when the task is over or the cloud doesn't have it any more. */
+  private async watched(link: Link, commandId: string): Promise<any> {
+    for (let tried = 0; ; tried++) {
+      const over = hasEnded(link.snapshot?.task ?? {}, link.log?.failure ?? null);
+      try {
+        const command = await this.command(link, commandId);
+        if (command.kind !== "workspace") return null;
+        if (command.status === "completed" || command.status === "interrupted") return command;
+      } catch (e) {
+        if (e instanceof PhantomError && (e.status === 404 || e.status === 410)) return null;
+      }
+      this.stillHere(link);
+      // Looked at once more since: a machine that is gone finishes nothing.
+      if (over) return null;
+      await sleep(this.pause(tried));
+      this.stillHere(link);
+    }
+  }
+
+  /** Every event until now, not those of a read that had begun before. */
+  private async readToEnd(link: Link) {
+    await link.sync?.catch(() => {});
+    await this.syncOnce(link);
+    if (link.purged) throw new Error("Suneiro Cloud doesn't have this task's events any more");
+  }
+
+  /** One step of a pull request. It is sent once: without a clear answer the cloud is asked for it by its key, until it has it or it can't arrive any more. */
+  private async publishStep(workspaceId: string, input: unknown, operation: string): Promise<PublishOutcome> {
+    if (!validUuid(operation)) throw new Error("Invalid operation key");
+    const prepared = await this.prepared(workspaceId, input);
+    const { link, request } = prepared;
+    const step = prepared.operation;
+    if (step !== "commit" && step !== "push" && step !== "pr") throw new Error("Not a step of a pull request");
+    const taskId = link.taskId!;
+    const own = publishBranch(taskId);
+    if (step !== "commit") {
+      if (!link.snapshot) await this.syncOnce(link);
+      const offered = link.snapshot?.task?.publish;
+      // The cloud fills in the branch. One that would take another name than this never gets a request.
+      if (offered?.available !== true || offered.branch !== own) throw new Error("Suneiro Cloud doesn't offer a pull request for this task");
+      delete request.branch;
+    }
+    const earlier = this.published.get(taskId);
+    const note = () => this.published.set(taskId, { step, operation, at: Date.now(), ...(step === "pr" ? { base: String(request.base) } : {}) });
+    note();
+    let commandId: string | null = null;
+    try {
+      commandId = await this.submitWorkspace(link, request, operation, startLimit());
+    } catch (e) {
+      if (e instanceof PhantomError && e.definite && e.code !== "idempotency_conflict") {
+        this.published.set(taskId, earlier);
+        return { outcome: "refused", code: e.code };
+      }
+      this.stillHere(link);
+      note();
+      const { at } = this.published.get(taskId) ?? { at: Date.now() };
+      for (let tried = 0; !commandId; tried++) {
+        const late = !arrivesFor(at);
+        const found = await this.operation(operation).catch(() => undefined);
+        this.stillHere(link);
+        if (typeof found?.commandId === "string") commandId = found.commandId;
+        else if (found === null && late) {
+          this.published.set(taskId, earlier);
+          return { outcome: "missing" };
+        } else await sleep(this.pause(tried));
+        this.stillHere(link);
+      }
+    }
+    // From here on its events and the command itself say it, on every device.
+    if (step === "pr") this.published.set(taskId, null);
+    const command = await this.watched(link, commandId!);
+    await this.readToEnd(link).catch(() => {});
+    if (!command) return { outcome: "lost" };
+    if (command.status === "interrupted") return { outcome: "interrupted" };
+    try {
+      const { revision, contentHash, url, number, branch } = this.workspaceResult(command, prepared);
+      if (step !== "commit" && branch !== own) return { outcome: "failed" };
+      return { outcome: "done", result: { revision, ...(contentHash ? { contentHash } : {}), ...(url ? { url, number } : {}) } };
+    } catch (e) {
+      const { code } = e as { code?: unknown };
+      return { outcome: "failed", ...(typeof code === "string" ? { code } : {}) };
+    }
+  }
+
+  private async publishCheck(workspaceId: string): Promise<PublishCheck> {
+    const link = this.need(workspaceId);
+    if (!link.taskId) return { events: [] };
+    let asked = this.published.get(link.taskId);
+    let waiting: PublishCheck["waiting"];
+    if (asked?.step === "pr") {
+      const found = await this.operation(asked.operation);
+      if (!found && arrivesFor(asked.at)) waiting = { base: asked.base ?? "" };
+      else {
+        // The cloud has it, or never gets it: the branch had been sent before.
+        asked = found ? null : { step: "push", operation: asked.operation, at: asked.at };
+        this.published.set(link.taskId, asked);
+      }
+    }
+    await this.readToEnd(link);
+    this.stillHere(link);
+    return { events: link.history.filter((e) => e.type === "workspaceCommand" || e.type === "turnEnd"), ...(waiting ? { waiting } : {}), ...(asked && asked.step !== "pr" ? { step: asked.step } : {}) };
+  }
+
+  private async publishCommand(workspaceId: string, commandId: string, wait: boolean): Promise<PublishCommand> {
+    const link = this.need(workspaceId);
+    const command = wait ? await this.watched(link, commandId) : await this.command(link, commandId);
+    if (wait) await this.readToEnd(link).catch(() => {});
+    if (!command) return { status: "lost" };
+    const { base, title, body } = command.payload ?? {};
+    const { code } = command.result?.error ?? {};
+    return {
+      status: command.status === "completed" || command.status === "interrupted" ? command.status : "running",
+      ...Object.fromEntries(Object.entries({ base, title, body, code }).filter(([, value]) => typeof value === "string")),
+    };
+  }
 
       /**
        * Files for @-mentions: the reviewed files, a recorded `list` result, and live directory
@@ -2580,7 +2736,7 @@ export class PhantomWebTransport implements Transport {
         this.consent = { status: "unconfirmed", permissions: selected, requestedGrantTtlSeconds: ttlSeconds, createdAt: Date.now() };
         const response = await this.write("POST", "/v1/repositories/connect", { permissions: selected, ...(ttlSeconds !== null ? { ttlSeconds } : {}) }).catch((e) => {
           // Refused before anything began, so an earlier consent is still the one to check.
-          if (accountChangesLimit(e)) {
+          if (connectRefusal(e)) {
             this.consent = earlier;
             throw e;
           }
@@ -2604,7 +2760,7 @@ export class PhantomWebTransport implements Transport {
         const response = await this.read(`/v1/repositories/connect/${encodeURIComponent(consentId)}`);
         const status = response?.status;
         if (status !== "pending" && status !== "active" && status !== "revoked") throw new Error("Invalid repository consent status");
-        const output: Record<string, unknown> = { status };
+    const output: Record<string, unknown> = { status, ...(typeof response.reason === "string" ? { reason: response.reason } : {}) };
         const repository = response.selection?.repository;
         if (repository) {
           if (status !== "active") throw new Error("Inactive repository consent cannot return an active selection");

@@ -9,6 +9,8 @@ export type CloudReview = {
   contentHash: string;
   files: ChangedFile[];
   diff: string;
+  /** Whether a commit doesn't have everything of it; missing when the cloud doesn't say. */
+  uncommitted?: boolean;
 };
 export type CloudCheckpoint = { sha: string; createdAt?: string | number };
 const sha = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/;
@@ -21,7 +23,8 @@ const pathSafe = (value: string) =>
   !value.includes(String.fromCharCode(92)) &&
   !/[\u0000-\u001f]/.test(value) &&
   !value.split("/").some((part) => !part || part === "." || part === "..");
-const branchSafe = (value: string) =>
+/** A branch that a pull request can go into, never the own one of a cloud task. */
+export const cloudBranch = (value: string) =>
   value.length <= 250 &&
   /^[A-Za-z0-9][A-Za-z0-9._/-]*$/.test(value) &&
   !value.includes("..") &&
@@ -75,6 +78,9 @@ export function parseCloudReview(value: unknown): CloudReview {
     contentHash: value.contentHash,
     files,
     diff: value.diff,
+    ...(typeof value.uncommitted === "boolean"
+      ? { uncommitted: value.uncommitted }
+      : {}),
   };
 }
 
@@ -130,6 +136,7 @@ export function reviewedCloudRequest(
     message?: string;
     checkpoint?: string;
     base?: string;
+    body?: string;
   },
   confirmed: boolean,
 ): CloudWorkspaceRequest {
@@ -182,10 +189,13 @@ export function reviewedCloudRequest(
         "A pull request title of at most 200 characters is required.",
       );
     const base = input.base?.trim();
-    if (!base || !branchSafe(base))
+    if (!base || !cloudBranch(base))
       throw new Error("Choose a valid base branch for the pull request.");
+    if (input.body !== undefined && (input.body.length > 65_536 || input.body.includes("\0")))
+      throw new Error("A description of at most 65,536 characters is required.");
     request.title = title;
     request.base = base;
+    if (input.body) request.body = input.body;
   }
   if (operation === "restore_checkpoint") {
     if (!input.checkpoint || !sha.test(input.checkpoint))

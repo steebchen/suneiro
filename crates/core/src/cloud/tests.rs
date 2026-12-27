@@ -3,6 +3,8 @@ use super::*;
 mod account_changes_tests;
 #[path = "endpoint_tests.rs"]
 mod endpoint_tests;
+#[path = "publish_tests.rs"]
+mod publish_tests;
 #[path = "product_name_tests.rs"]
 mod product_name_tests;
 #[path = "send_tests.rs"]
@@ -163,6 +165,12 @@ fn draft_capabilities() -> Value {
 }
 fn fixture_task(id: &str, status: &str, last_seq: u64) -> Value {
     json!({"id":id,"source":{"repositoryId":"authorized-repo","revision":"a".repeat(40)},"agent":{"family":"opencode","model":"fixture/model","plan":false},"status":status,"lastSeq":last_seq,"pendingRequests":[],"configOptions":[]})
+}
+/// A task of a cloud that offers pull requests.
+fn published_task(id: &str, status: &str, last_seq: u64) -> Value {
+    let mut task = fixture_task(id, status, last_seq);
+    task["publish"] = json!({"branch":format!("suneiro/task-{id}"),"available":true});
+    task
 }
 fn snapshot(task: Value) -> Value {
     json!({"lastSeq":task["lastSeq"],"pendingRequests":task["pendingRequests"],"task":task})

@@ -1,15 +1,15 @@
 //! Revision-bound Phantom workspace operations. Mutations are submitted once;
 //! command observation can stop without cancelling or replaying remote work.
-use super::{cache::Link, http, safe_relative_path, valid_sha, Cloud};
+use super::{cache::Link, http, publish, safe_relative_path, valid_sha, Cloud};
 use anyhow::{bail, ensure, Context, Result};
 use reqwest::Method;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{sync::Arc, time::Duration};
 
-#[derive(Clone, Copy, Deserialize, Serialize, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
-enum Operation {
+pub(super) enum Operation {
     Checkpoint,
     RestoreCheckpoint,
     RevertFile,
@@ -48,6 +48,14 @@ struct Request {
     title: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     body: Option<String>,
+}
+/// A workspace command that may be sent: checked against what the cloud allows and offers.
+pub(super) struct Prepared {
+    pub link: Link,
+    pub session: String,
+    pub operation: Operation,
+    pub body: Value,
+    max_result_bytes: usize,
 }
 impl Cloud {
     pub(super) fn owned_workspace(&self, workspace_id: &str) -> Result<Link> {
@@ -110,11 +118,11 @@ impl Cloud {
         );
         Ok(value["command"].clone())
     }
-    pub async fn workspace_operation(
-        self: &Arc<Self>,
+    pub(super) async fn prepare_workspace(
+        &self,
         workspace_id: &str,
         input: Value,
-    ) -> Result<Value> {
+    ) -> Result<Prepared> {
         let request: Request =
             serde_json::from_value(input).context("Invalid cloud workspace operation")?;
         let link = self.owned_workspace(workspace_id)?;
@@ -236,14 +244,17 @@ impl Cloud {
                 .as_deref()
                 .context("Cloud task has not started; nothing to publish")?;
             let own = task_publish_branches(task);
-            let is_own = |branch: &str| own.iter().any(|name| name == branch);
             ensure!(
-                request.branch.as_deref().is_none_or(is_own),
+                request
+                    .branch
+                    .as_deref()
+                    .is_none_or(|branch| own.iter().any(|name| name == branch)),
                 "Cloud publishing only pushes this task's own branch, never a default or chosen branch"
             );
             if request.operation == Operation::Pr {
                 ensure!(
-                    !request.base.as_deref().is_some_and(is_own),
+                    // Nor another task's.
+                    !request.base.as_deref().is_some_and(publish::is_task_branch),
                     "Cloud PR base must differ from the task branch"
                 );
                 ensure!(
@@ -251,12 +262,15 @@ impl Cloud {
                         && request
                             .title
                             .as_deref()
-                            .is_some_and(|s| !s.trim().is_empty() && s.len() <= 200),
+                            .is_some_and(|s| !s.trim().is_empty() && s.encode_utf16().count() <= 200),
                     "Cloud PR requires an explicit base branch and title"
                 );
             }
             ensure!(
-                request.body.as_ref().is_none_or(|s| s.len() <= 100000),
+                request
+                    .body
+                    .as_ref()
+                    .is_none_or(|s| s.encode_utf16().count() <= 65_536 && !s.contains('\0')),
                 "Cloud PR body exceeds safe limit"
             );
         } else {
@@ -270,26 +284,40 @@ impl Cloud {
         }
         let session = link
             .session_id
-            .as_deref()
+            .clone()
             .context("Cloud workspace has no primary chat")?;
-        let lock = self.lock(session);
+        Ok(Prepared {
+            body: serde_json::to_value(&request)?,
+            operation: request.operation,
+            link,
+            session,
+            max_result_bytes,
+        })
+    }
+    pub async fn workspace_operation(
+        self: &Arc<Self>,
+        workspace_id: &str,
+        input: Value,
+    ) -> Result<Value> {
+        let prepared = self.prepare_workspace(workspace_id, input).await?;
+        let lock = self.lock(&prepared.session);
         let guard = lock
             .try_lock()
             .context("Cloud session has a control request in progress")?;
         self.start_watcher(
-            session,
+            &prepared.session,
             self.reader_epoch.load(std::sync::atomic::Ordering::SeqCst),
         );
-        let body = serde_json::to_value(&request)?;
         let accepted = self
-            .mutate(&link, "workspace", "workspace", Method::POST, body)
+            .mutate(
+                &prepared.link,
+                "workspace",
+                "workspace",
+                Method::POST,
+                prepared.body.clone(),
+            )
             .await?;
-        let command_id=accepted["commandId"].as_str().context("Cloud workspace acknowledgement omitted command ID; reconnect to reconcile, do not replay")?.to_owned();
-        uuid::Uuid::parse_str(&command_id).context("Invalid accepted cloud command ID")?;
-        ensure!(
-            accepted["task"]["id"].as_str() == link.task_id.as_deref(),
-            "Cloud workspace acknowledgement task mismatch"
-        );
+        let command_id = accepted_command(&accepted, &prepared.link)?;
         drop(guard);
         loop {
             let command=self.command(workspace_id,&command_id).await.with_context(||format!("Cloud workspace command {command_id} is durably accepted; observation failed, no mutation was replayed"))?;
@@ -298,54 +326,7 @@ impl Cloud {
                 "Cloud command is not a workspace operation"
             );
             match command["status"].as_str() {
-                Some("completed") => {
-                    if command["result"]["error"]["code"] == "workspace_result_too_large" {
-                        bail!("Cloud workspace command {command_id} exceeded the inline result budget; no content was truncated and no fallback or replay was attempted");
-                    }
-                    ensure!(!command["result"]["error"].is_object(),"Cloud workspace command {command_id} failed; reconnect to inspect its committed result");
-                    let result = command["result"]["result"]
-                        .as_object()
-                        .context("Cloud workspace result is unavailable")?;
-                    ensure!(serde_json::to_vec(result)?.len()<=max_result_bytes,"Cloud workspace command {command_id} exceeded the serialized UTF-8 result budget; no content was truncated and no fallback or replay was attempted");
-                    ensure!(
-                        result.get("operation") == Some(&serde_json::to_value(request.operation)?),
-                        "Cloud workspace result operation mismatch"
-                    );
-                    if publish {
-                        ensure!(
-                            result
-                                .get("branch")
-                                .and_then(Value::as_str)
-                                .zip(link.task_id.as_deref())
-                                .is_some_and(|(branch, task)| task_publish_branches(task)
-                                    .iter()
-                                    .any(|own| own == branch))
-                                && result
-                                    .get("revision")
-                                    .and_then(Value::as_str)
-                                    .is_some_and(valid_sha),
-                            "Cloud publish result is not bound to the requested branch/revision"
-                        );
-                        if request.operation == Operation::Pr {
-                            let url = result
-                                .get("url")
-                                .and_then(Value::as_str)
-                                .context("Cloud PR completed without an authorized PR URL")?;
-                            ensure!(
-                                valid_pr_url(
-                                    url,
-                                    &link.remote_url,
-                                    result.get("number").and_then(Value::as_u64)
-                                ),
-                                "Cloud PR result URL is not bound to this repository"
-                            );
-                        }
-                    }
-                    let result = Value::Object(result.clone());
-                    self.store
-                        .cache_cloud_workspace_result(workspace_id, &result)?;
-                    return Ok(result);
-                }
+                Some("completed") => return self.workspace_result(&prepared, &command),
                 Some("interrupted") => bail!(
                     "Cloud workspace command {command_id} was interrupted; it was not replayed"
                 ),
@@ -355,6 +336,68 @@ impl Cloud {
                 _ => bail!("Cloud workspace command {command_id} returned invalid status"),
             }
         }
+    }
+    /// The result of a command that has ended, or why there is none.
+    pub(super) fn workspace_result(&self, prepared: &Prepared, command: &Value) -> Result<Value> {
+        let Prepared {
+            link,
+            operation,
+            max_result_bytes,
+            ..
+        } = prepared;
+        let command_id = command["id"].as_str().unwrap_or("");
+        let error = &command["result"]["error"];
+        let result = &command["result"]["result"];
+        let opened = *operation == Operation::Pr
+            && result["url"].as_str().is_some_and(|url| {
+                result["number"]
+                    .as_u64()
+                    .is_some_and(|number| valid_pr_url(url, &link.remote_url, Some(number)))
+            });
+        // Its work is done, and only the clean-up after it isn't confirmed.
+        let done = opened
+            || (*operation == Operation::Push
+                && error["code"] == "publish_revocation_pending"
+                && result.is_object());
+        if error["code"] == "workspace_result_too_large" {
+            bail!("Cloud workspace command {command_id} exceeded the inline result budget; no content was truncated and no fallback or replay was attempted");
+        }
+        ensure!(
+            !error.is_object() || done,
+            "Cloud workspace command {command_id} failed; reconnect to inspect its committed result"
+        );
+        let result = result
+            .as_object()
+            .context("Cloud workspace result is unavailable")?;
+        ensure!(serde_json::to_vec(result)?.len()<=*max_result_bytes,"Cloud workspace command {command_id} exceeded the serialized UTF-8 result budget; no content was truncated and no fallback or replay was attempted");
+        ensure!(
+            result.get("operation") == Some(&serde_json::to_value(operation)?),
+            "Cloud workspace result operation mismatch"
+        );
+        if matches!(operation, Operation::Push | Operation::Pr) {
+            ensure!(
+                result
+                    .get("branch")
+                    .and_then(Value::as_str)
+                    .zip(link.task_id.as_deref())
+                    .is_some_and(|(branch, task)| task_publish_branches(task)
+                        .iter()
+                        .any(|own| own == branch))
+                    && result
+                        .get("revision")
+                        .and_then(Value::as_str)
+                        .is_some_and(valid_sha),
+                "Cloud publish result is not bound to the requested branch/revision"
+            );
+            ensure!(
+                opened || *operation != Operation::Pr,
+                "Cloud PR result URL is not bound to this repository"
+            );
+        }
+        let result = Value::Object(result.clone());
+        self.store
+            .cache_cloud_workspace_result(&link.workspace_id, &result)?;
+        Ok(result)
     }
     pub async fn checkpoint(self: &Arc<Self>, workspace_id: &str) -> Result<Value> {
         let result = self
@@ -504,6 +547,16 @@ fn valid_pr_url(value: &str, repository: &str, number: Option<u64>) -> bool {
         && parts[3]
             .parse::<u64>()
             .is_ok_and(|n| n > 0 && number.is_none_or(|expected| expected == n))
+}
+/// The ID of the command that the cloud took for this chat's task.
+pub(super) fn accepted_command(accepted: &Value, link: &Link) -> Result<String> {
+    let command_id=accepted["commandId"].as_str().context("Cloud workspace acknowledgement omitted command ID; reconnect to reconcile, do not replay")?.to_owned();
+    uuid::Uuid::parse_str(&command_id).context("Invalid accepted cloud command ID")?;
+    ensure!(
+        accepted["task"]["id"].as_str() == link.task_id.as_deref(),
+        "Cloud workspace acknowledgement task mismatch"
+    );
+    Ok(command_id)
 }
 /// The names that the one branch a task may push can have, by the server's version. Only to check what is
 /// asked for and what comes back: never send one of them unasked. Mirrored in `lib/web/cloudOps.ts`.

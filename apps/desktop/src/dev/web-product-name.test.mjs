@@ -154,40 +154,42 @@ test("a push comes back under either name of the task's own branch, and goes now
 
 // Phantom's `main` takes only the first name and steebchen/phantom#138 only the second one. Both fill in their own.
 for (const publishes of ["phantom", "suneiro"])
-  test(`push and pull request from the Changes panel, where the cloud takes only ${publishes}/task-<id>`, () =>
-    run({ publishes }, async (p) => {
+  test(`the pull request from the Changes panel, where the cloud takes only ${publishes}/task-<id>`, () =>
+    run({ publish: true, publishes }, async (p) => {
       p.repositories[0] = { ...fake.FAKE_REPO, permissions: ["read", "publish"] };
       const id = await p.start("Greet by name");
       const t = await app.open(p.endpoint, p.fetch);
       await app.openChat("Greet by name");
       await click($('[aria-label="Show changes and terminal"]'));
-      const publish = async (label, title) => {
-        await until(label, () => button(label) && !button(label).disabled);
-        await click(button(label));
-        const dialog = $(`[role="dialog"][aria-label="${label}"]`);
-        await act(async () => {
-          for (const [input, value] of title ? [[dialog.querySelector("input"), title]] : []) {
-            Object.getOwnPropertyDescriptor(win.HTMLInputElement.prototype, "value").set.call(input, value);
-            input.dispatchEvent(new win.Event("input", { bubbles: true }));
-          }
-        });
-        await click(dialog.querySelector('input[type="checkbox"]'));
-        await act(async () => void dialog.dispatchEvent(new win.Event("submit", { bubbles: true, cancelable: true })));
-        await until(`${label}: an end`, () => s().toast || /HTTP \d{3}/.test(said()));
-        assert.doesNotMatch(said(), /HTTP \d{3}/, label);
-        const told = s().toast.text;
-        await act(async () => app.useStore.setState({ toast: null }));
-        return told;
-      };
-      assert.equal(await publish("Push branch"), "Cloud action completed");
-      assert.equal(await publish("Create PR", "Greet politely"), "Pull request opened: https://github.com/octo/hello/pull/7");
-      const sent = p.requests.filter((r) => ["push", "pr"].includes(r.body?.operation));
-      assert.deepEqual(sent.map((r) => [r.body.operation, "branch" in r.body]), [["push", false], ["pr", false]]);
-      // The fake is as strict as the cloud: the other name is refused there.
+      await until("the changes", () => /src\/hello\.ts/.test(said()));
+      await settle(20);
       const state = await t.invoke("cloud_workspace_state", { workspaceId: id });
+      const request = { operation: "push", expectedRevision: state.revision, expectedContentHash: state.contentHash, confirm: true };
+      const asked = () => p.requests.filter((r) => ["commit", "push", "pr"].includes(r.body?.operation));
+      if (publishes === "phantom") {
+        // Its branch would have the old name, so nothing is offered and nothing asked for.
+        assert.equal(button("Create pull request"), undefined);
+        await assert.rejects(api.cloudPublishStep(id, request, crypto.randomUUID()), /doesn't offer a pull request/);
+        assert.deepEqual(asked(), []);
+      } else {
+        await until("the button", () => button("Create pull request") && !button("Create pull request").disabled);
+        await click(button("Create pull request"));
+        const form = await until("the form", () => $("[data-pr-form]")).then(() => $("[data-pr-form]"));
+        await until("the target", () => !form.querySelector("button[type=submit]").disabled);
+        await click(form.querySelector("button[type=submit]"));
+        await until("the link", () => button("Open pull request #7"));
+        assert.deepEqual(asked().map((r) => [r.body.operation, "branch" in r.body]), [["commit", false], ["push", false], ["pr", false]]);
+        assert.deepEqual(p.publishing.pulls.map((pull) => pull.head), [`suneiro/task-${id}`]);
+      }
+      unnamed("the changes");
+      // The fake is as strict as the cloud: the other name is refused there.
+      const now = await t.invoke("cloud_workspace_state", { workspaceId: id });
       const other = publishes === "phantom" ? "suneiro" : "phantom";
-      const request = { operation: "push", expectedRevision: state.revision, expectedContentHash: state.contentHash, confirm: true, branch: `${other}/task-${id}` };
-      await assert.rejects(t.invoke("cloud_workspace_operation", { workspaceId: id, request }), { status: 403, code: "branch_scope_mismatch" });
+      const wrong = { ...request, expectedRevision: now.revision, expectedContentHash: now.contentHash, branch: `${other}/task-${id}` };
+      await assert.rejects(t.invoke("cloud_workspace_operation", { workspaceId: id, request: wrong }), { status: 403, code: "branch_scope_mismatch" });
+      // And without a name it takes the command.
+      const { branch: _branch, ...unnamedOne } = wrong;
+      assert.equal((await t.invoke("cloud_workspace_operation", { workspaceId: id, request: unnamedOne })).branch, `${publishes}/task-${id}`);
     }));
 
 test("the whole app, page by page", () =>

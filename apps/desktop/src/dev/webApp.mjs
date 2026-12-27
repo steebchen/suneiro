@@ -6,10 +6,11 @@ import { createServer } from "vite";
 /**
  * The whole web app in a real DOM, for tests: one browser with its own storage, store and module
  * graph. It takes over the globals of its process, so a second browser needs a process (webAppProcess.mjs).
+ * `mac`: the Mac app's build instead, with the web's connection to the cloud in place of the core (whose own tests are in Rust).
  */
-export async function webApp({ width = 1280, height = 800 } = {}) {
+export async function webApp({ width = 1280, height = 800, mac = false } = {}) {
   const root = fileURLToPath(new URL("../..", import.meta.url));
-  const server = await createServer({ root, mode: "web", logLevel: "silent", appType: "custom", server: { middlewareMode: true, hmr: false, watch: null } });
+  const server = await createServer({ root, mode: mac ? "test" : "web", logLevel: "silent", appType: "custom", server: { middlewareMode: true, hmr: false, watch: null } });
   const win = new Window({ url: "https://app.test/", width, height });
   for (const name of ["document", "localStorage", "sessionStorage", "HTMLElement", "Element", "Node", "Event", "KeyboardEvent", "MouseEvent", "MutationObserver", "ResizeObserver", "getComputedStyle", "requestAnimationFrame", "cancelAnimationFrame", "innerWidth", "innerHeight"])
     Object.defineProperty(globalThis, name, { value: typeof win[name] === "function" && /^[a-z]/.test(name) ? win[name].bind(win) : win[name], configurable: true, writable: true });
@@ -24,10 +25,11 @@ export async function webApp({ width = 1280, height = 800 } = {}) {
   const { act, createElement } = await import("react");
   const { createRoot } = await import("react-dom/client");
   const load = (path) => server.ssrLoadModule(path);
-  const [{ setTransport }, { api }, { PhantomWebTransport }, { WebAuth }, store, { chatSync }, { App }, { setPlatform }, { webPlatform }, fake] = await Promise.all(
+  const [{ setTransport, UnsupportedCommand }, { api }, { PhantomWebTransport }, { WebAuth }, store, { chatSync }, { App }, { setPlatform }, { webPlatform }, fake] = await Promise.all(
     ["/src/lib/transport.ts", "/src/lib/api.ts", "/src/lib/web/phantomTransport.ts", "/src/lib/web/webAuth.ts", "/src/lib/store.ts", "/src/lib/web/chatSync.ts", "/src/App.tsx", "/src/lib/platform.ts", "/src/lib/web/platformWeb.ts", "/src/dev/fakePhantom.ts"].map(load),
   );
-  setPlatform(webPlatform);
+  const opened = [];
+  setPlatform(mac ? { ...webPlatform, kind: "desktop", openUrl: async (url) => void opened.push(url), notify: async () => {}, hasBadge: () => false, setBadgeCount: async () => {}, onMenu: () => () => {}, onUpdate: () => () => {}, onFileDrop: () => () => {} } : { ...webPlatform, openUrl: async (url) => (opened.push(url), webPlatform.openUrl(url)) });
   chatSync.atMostEveryMs = 0;
   const { actions, useStore, historyRetryMs } = store;
   historyRetryMs.splice(0, Infinity, 20);
@@ -56,7 +58,11 @@ export async function webApp({ width = 1280, height = 800 } = {}) {
   let transport;
   const text = (el) => el?.textContent.replace(/\s+/g, " ").trim() ?? null;
 
+  /** What only the Mac's core answers. */
+  const MAC = { get_settings: () => ({ theme: "system", loadout: [], enabledAgents: ["claude"], opencodeModels: [] }), chrome_info: () => ({ available: false, extensionUrl: null, status: null }), session_accounts: () => ({}) };
   const app = {
+    /** Every address that was opened outside the app. */
+    opened,
     win, doc, s, act, api, actions, fake, load, settle, until, text, useStore,
     $: (selector) => doc.querySelector(selector),
     button: (name, within = doc) => [...within.querySelectorAll("button")].find((b) => text(b) === name || b.getAttribute("aria-label") === name),
@@ -69,7 +75,18 @@ export async function webApp({ width = 1280, height = 800 } = {}) {
       useStore.setState(initial, true);
       const auth = new WebAuth({ endpoint, redirectUri: "https://app.test/", fetch, storage: sessionStorage, linkStorage: localStorage });
       const t = new PhantomWebTransport({ endpoint, auth, fetch: (...args) => fetch(...args), resolveRevision: fake.fakeResolver, reconnectMs: 5, storage: localStorage, draftStorage: sessionStorage });
-      setTransport(t);
+      setTransport(!mac ? t : {
+        kind: "tauri",
+        subscribe: (listener) => t.subscribe(listener),
+        stream: async () => {},
+        invoke: async (command, args) => {
+          if (MAC[command]) return MAC[command](args);
+          return t.invoke(command, args).catch((e) => {
+            if (!(e instanceof UnsupportedCommand)) throw e;
+            return command.startsWith("list_") ? [] : null;
+          });
+        },
+      });
       transport = t;
       // As in boot.ts: no answer is the app's to say.
       await auth.resume().catch(() => {});
@@ -105,9 +122,16 @@ export async function webApp({ width = 1280, height = 800 } = {}) {
         clock.waits.clear();
         for (const go of due) go();
       }),
+    /** The same, `ms` later, and the page is looked at again: a clock that slept catches up. */
+    pass: async (ms) => {
+      clock.passed += ms - 61_000;
+      await app.minute();
+      await act(async () => win.dispatchEvent(new win.Event("focus")));
+      await settle(10);
+    },
     sessionOf: (workspaceId) => s().selectedSession[workspaceId],
     async newChat(message) {
-      await act(() => actions.createWorkspace(s().repos.find((r) => !r.unavailable).id));
+      await act(() => actions.createWorkspace(s().repos.find((r) => !r.unavailable).id, "cloud"));
       const workspaceId = s().selectedWorkspace;
       if (message) await app.send(message);
       return workspaceId;

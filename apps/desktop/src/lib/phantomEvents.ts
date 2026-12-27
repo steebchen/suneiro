@@ -258,12 +258,51 @@ export function normalizeEvent(session: string, event: RemoteEvent, ts: number, 
     case "memory_reset":
       value = context.root ? { type: "rootSummary", sessionId: session, change: event.type === "compacted" ? "compacted" : "reset" } : { type: "cloudIgnored", sessionId: session };
       break;
+    case "workspace_queued":
+    case "workspace_result":
+      value = workspaceCommand(session, event) ?? { type: "cloudIgnored", sessionId: session };
+      break;
     // Phantom adds types; one this app doesn't know only counts.
     default:
       value = { type: "cloudIgnored", sessionId: session };
   }
   value.cloudSeq = event.seq;
   return value as CoreEvent;
+}
+
+const PUBLISH_STEPS = ["commit", "push", "pr"];
+const PR_NUMBER = (value: unknown) => typeof value === "number" && Number.isSafeInteger(value) && value > 0;
+
+/** A command that ends in a pull request, without the cloud's own words; null for any other one. `workspace_command` in `cloud/cache.rs`. */
+function workspaceCommand(sessionId: string, { type, payload: p }: RemoteEvent) {
+  const commandId = str(p.commandId);
+  if (!commandId || !PUBLISH_STEPS.includes(p.operation)) return null;
+  const base = { type: "workspaceCommand", sessionId, commandId, operation: p.operation };
+  if (type === "workspace_queued") return { ...base, phase: "queued" };
+  const known = (from: any, texts: string[]) => {
+    if (!from || typeof from !== "object" || Array.isArray(from)) return null;
+    const out: Record<string, unknown> = {};
+    for (const name of texts) if (typeof from[name] === "string") out[name] = from[name];
+    if (PR_NUMBER(from.number)) out.number = from.number;
+    return out;
+  };
+  const result = known(p.result, ["revision", "contentHash", "branch", "url"]);
+  const error = known(p.error, ["code", "url"]);
+  return { ...base, phase: "done", ...(result ? { result } : {}), ...(error ? { error: { ...error, code: str(error.code) ?? "workspace_failed" } } : {}) };
+}
+
+/** What the task says of its pull request; the app checks it (`publishOffer`). `cloud_task` in `cloud.rs`. */
+export function cloudTask(sessionId: string, task: Record<string, any>, ended: boolean): CoreEvent {
+  const { publish, executionExpiresAt: end } = task;
+  return {
+    type: "cloudTask",
+    sessionId,
+    taskId: str(task.id) ?? "",
+    repositoryId: str(task.source?.repositoryId) ?? "",
+    publish: str(publish?.branch) !== null && typeof publish.available === "boolean" ? { branch: publish.branch, available: publish.available, ...(str(publish.reason) ? { reason: publish.reason } : {}) } : null,
+    executionExpiresAt: Number.isSafeInteger(end) && end > 0 ? end : null,
+    ended,
+  };
 }
 
 /** The cloud closed this request itself, whether somebody answered or not. */

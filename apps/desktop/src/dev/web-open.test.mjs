@@ -286,7 +286,7 @@ test("private repositories: the way to give access only where the cloud can conn
       const settings = text(renderToStaticMarkup(createElement(CloudRepositoryAccess)));
       const unavailable = "Private repositories aren't available in Suneiro Cloud yet.";
       assert.equal(/Give access on GitHub<\/button>/.test(menu), available);
-      assert.equal(/[Gg]ive access/.test(settings), available);
+      assert.equal(/Connect on GitHub<\/button>/.test(settings), available);
       assert.equal(menu.includes(unavailable), !available);
       assert.equal(settings.includes(unavailable), !available);
 
@@ -317,11 +317,12 @@ async function openGitHub(phantom) {
   const draft = open();
   actions.setDraft(draft.sessionId, "Use the secret API client");
   actions.openSettings(true);
-  const { api } = await mod("/src/lib/api.ts");
-  const started = await api.cloudBeginRepositoryConnection(["read"], null);
-  consent.waitForConsent(started.consentId, started.ticketExpiresAt);
-  assert.ok(phantom.consents.has(started.consentId));
-  return { ...draft, consentId: started.consentId };
+  const connect = await mod("/src/lib/repositoryConnect.ts");
+  await until("connecting is offered", () => useStore.getState().cloudRepositoryPolicy.connections);
+  await connect.connectRepository();
+  const { consentId } = connect.useConnection.getState().state;
+  assert.ok(phantom.consents.has(consentId));
+  return { ...draft, consentId };
 }
 
 test("after GitHub access is granted the draft reopens and the repository list is fresh", async () => {
@@ -340,7 +341,7 @@ test("after GitHub access is granted the draft reopens and the repository list i
     assert.equal(open().sessionId, draft.sessionId);
     assert.equal(open().draft, "Use the secret API client");
     assert.ok(useStore.getState().repos.some((r) => r.id === fake.PRIVATE_REPO.id && r.visibility === "private"));
-    await until("told", () => /GitHub access granted\. octo\/secret/.test(useStore.getState().toast?.text ?? ""));
+    await until("told", () => /^Connected\. octo\/secret is now in your repository list\./.test(useStore.getState().toast?.text ?? ""));
     assert.equal(sessionStorage.getItem("suneiro.web.consentReturn"), null);
     assert.equal(phantom.requests.filter((r) => r.method === "POST" && r.path === "/v1/repositories/connect").length, 1, "the request is never repeated");
   } finally {

@@ -377,14 +377,15 @@ test(
 );
 function testDefaultRepositoryControls() {
   const html = renderToStaticMarkup(createElement(CloudRepositoryAccess));
-  assert.ok(!html.includes("Open browser to give access on GitHub"));
+  assert.ok(!html.includes("Connect on GitHub"));
   assert.ok(!html.includes("Register public source"));
   assert.ok(html.includes("API keys cannot expand repository access"));
   const source = readFileSync(
     new URL("../components/CloudRepositoryAccess.tsx", import.meta.url),
     "utf8",
   );
-  assert.ok(source.includes("{policy.connections &&"));
+  const connect = readFileSync(new URL("../components/ConnectRepository.tsx", import.meta.url), "utf8");
+  assert.ok(connect.includes("if (!policy.connections) return null;"));
   assert.ok(source.includes("{policy.publicRegistration &&"));
 }
 

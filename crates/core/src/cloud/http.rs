@@ -227,6 +227,14 @@ fn admission_message(code: &str, details: Option<&Value>) -> Option<String> {
     Some(text.to_owned())
 }
 
+/// The cloud's code in an error of `response`: "(Suneiro Cloud <code>, HTTP <n>)", or "(<code>, HTTP <n>)".
+pub(super) fn code(error: &anyhow::Error) -> Option<String> {
+    let text = error.to_string();
+    let end = text.rfind(", HTTP ")?;
+    let start = text[..end].rfind(|c: char| !c.is_ascii_lowercase() && !c.is_ascii_digit() && c != '_')? + 1;
+    (start < end).then(|| text[start..end].to_owned())
+}
+
 /// A rejection the server made before accepting the command.
 pub(super) fn definite_rejection(error: &anyhow::Error) -> bool {
     let text = error.to_string();
@@ -314,6 +322,11 @@ pub async fn response(
                         | "internal_error"
                         | "service_unavailable"
                         | "plan_admission_unavailable"
+                        | "workspace_unavailable"
+                        | "repository_publish_forbidden"
+                        | "repository_identity_required"
+                        | "repository_broker_unavailable"
+                        | "repository_connect_rate_limited"
                         | "execution_allocation_ending"
                         | "execution_allocation_expired"
                 ) || ADMISSION_REJECTIONS.contains(code)

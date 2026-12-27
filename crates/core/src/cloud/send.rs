@@ -60,10 +60,10 @@ enum Sent {
 pub(super) const EARLIER: &str = "Your earlier message had reached Suneiro Cloud after all, so this one was not sent. Send it if you still need it.";
 /// How long after it was sent a request can still reach the cloud: this app ends it after 30 seconds, and the web gives it
 /// another minute (`ARRIVES_WITHIN_MS` in `sentDraft.ts`).
-const ARRIVES_WITHIN_MS: u64 = 90_000;
+pub(super) const ARRIVES_WITHIN_MS: u64 = 90_000;
 
 /// The cloud has a request under this key already, and doesn't say what came of it.
-fn known_to_the_cloud(error: &anyhow::Error) -> bool {
+pub(super) fn known_to_the_cloud(error: &anyhow::Error) -> bool {
     ["idempotency_conflict", "operation_uncertain"]
         .iter()
         .any(|code| http::refused_with(error, code))

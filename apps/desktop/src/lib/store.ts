@@ -8,6 +8,9 @@ import { notifyOnce } from "./notifications";
 import type { CloudAccount, TaskLocation } from "./api";
 import { isCloudWorkspace, cloudCatalogs, mergeCloudHistory, cloudFeatures, CLOUD_IMAGE_REASON, cloudScopes, tasksClosed, byActivity, NO_REPOSITORY, ARCHIVED_NOTE, type ReadOnly } from "./cloud";
 import { noRepositoryPolicy, repositoryPolicy, RepositoryPolicy } from "./repositoryConsent";
+import { type CloudRepository, cloudRepositories, type CloudTask, MESSAGE_WAITS } from "./cloudPublish";
+import { forgetPublish, publishChat, publishing } from "./publishStore";
+import { leaveConnection } from "./repositoryConnect";
 import { acknowledgeRecoverySend, foldRecoveryMetadata, parseRecoveryMetadata, parseRecoveryPreview, recoveryBlocksSend, recoveryIdentityMatches, recoveryPausesQueue, recoveryResourcesMatch, RecoveryConfirmation, RecoveryIdentity, RecoveryMetadata } from "./cloudRecovery";
 import { IS_WEB, platform } from "./platform";
 import { cloudFullText, customerText, isAccountLimit, isCloudFull, isPlanLimitReached, isPlanRequired, planKnown, planLimitReason, usePlanStore } from "./plans";
@@ -123,6 +126,8 @@ export type SessionView = {
   config: ConfigOption[];
   capabilities: SessionCapabilities | null;
   cloudConnection: { connected: boolean; error: string | null; taskId?: string; /** web: the task runs on the model the plan includes, so what it costs is no extra charge */ planPays?: boolean } | null;
+  /** Cloud: what the task says of its pull request, and when its machine ends. */
+  cloudTask: CloudTask | null;
   cloudRecovery: RecoveryMetadata | null;
   cloudRecoveryHold: boolean;
   cloudRecoveryPending: "requesting" | "unconfirmed" | null;
@@ -209,6 +214,7 @@ const newView = (loaded: boolean): SessionView => ({
   config: [],
   capabilities: null,
   cloudConnection: null,
+  cloudTask: null,
   cloudRecovery: null,
   cloudRecoveryHold: false,
   cloudRecoveryPending: null,
@@ -246,6 +252,8 @@ type State = {
   cloudRetention: Retention;
   cloudScopes: string[];
   cloudRepositoryPolicy: RepositoryPolicy;
+  /** Cloud: the account's repositories, with what may be done there. */
+  cloudRepositories: CloudRepository[];
   newTaskRepo: string | null;
   /** Web: a failed task's message, put into the composer of the next task the user starts (never sent). */
   newTaskDraft: string | null;
@@ -319,6 +327,7 @@ export const useStore = create<State>(() => ({
   cloudRetention: undefined,
   cloudScopes: [],
   cloudRepositoryPolicy: { ...noRepositoryPolicy },
+  cloudRepositories: [],
   newTaskRepo: null,
   newTaskDraft: null,
   newTaskFrom: null,
@@ -459,12 +468,14 @@ function handleEvents(events: CoreEvent[]) {
   for (const e of events) {
     if (e.type === "cloudAccount") {
       const before = get().cloudAccount;
-      set({ cloudAccount: e.account, ...(!e.account.connected ? { startProblem: null, cloudTasksClosed: false, cloudCatalogs: {}, cloudFeatures: {}, cloudRetention: undefined, cloudScopes: [], cloudRepositoryPolicy: { ...noRepositoryPolicy } } : {}) });
+      set({ cloudAccount: e.account, ...(!e.account.connected ? { startProblem: null, cloudTasksClosed: false, cloudCatalogs: {}, cloudFeatures: {}, cloudRetention: undefined, cloudScopes: [], cloudRepositoryPolicy: { ...noRepositoryPolicy }, cloudRepositories: [] } : {}) });
       // Plan, invite and repository answers belong to one account: forget them on sign-out or an account switch.
       if (!e.account.connected || before?.subject !== e.account.subject || before?.endpoint !== e.account.endpoint) {
         set({ modelChoices: {}, cloudModelNames: {} });
         usePlanStore.getState().reset();
         useRepoAccess.getState().reset();
+        forgetPublish();
+        leaveConnection();
         if (IS_WEB) {
           // Root belongs to the account too. What the user wrote there and didn't send went with the sign-out (`eraseUnsent`), if there was one.
           const subject = e.account.connected ? e.account.subject : null;
@@ -693,6 +704,7 @@ function handleEvents(events: CoreEvent[]) {
         diffStats: without(cur.diffStats, [id]),
         prs: without(cur.prs, [id]),
       });
+      forgetPublish(chats);
       forgetCaches({ workspaceId: id, sessionIds: [...chats], images });
       if (images.length) void api.discardAttachments(images).catch(() => {});
       if (e.elsewhere) toast("This chat was deleted from Suneiro Cloud.", "info");
@@ -714,6 +726,13 @@ function handleEvents(events: CoreEvent[]) {
           // A chat never becomes another task's, whether or not the event names it. Who pays stays, too, until the task says otherwise.
           v.cloudConnection = { ...v.cloudConnection, connected: e.connected, error: e.error, ...(e.taskId ? { taskId: e.taskId } : {}), ...(e.planPays === undefined ? {} : { planPays: e.planPays }) };
           break;
+        case "cloudTask": {
+          const { taskId, repositoryId, publish, executionExpiresAt, ended } = e;
+          const cloudTask = { taskId, repositoryId, publish, executionExpiresAt, ended };
+          // It comes with every read of the task: the same one renders nothing again.
+          if (JSON.stringify(v.cloudTask) !== JSON.stringify(cloudTask)) v.cloudTask = cloudTask;
+          break;
+        }
         case "sessionState":
           v.state = e.state as SessionView["state"];
           v.error = e.error;
@@ -798,7 +817,7 @@ function handleEvents(events: CoreEvent[]) {
       attention.push({ sessionId, kind: finished?.type === "turnEnd" && finished.unanswered?.length ? "unanswered" : asks ? "input" : "done", notificationId: finished?.type === "turnEnd" ? `turn:${sessionId}:${finished.ts}` : "" });
     }
     // Send the next queued follow-up once a turn ends normally.
-    if (end && end.type === "turnEnd" && end.stopReason === "end_turn" && !taken && v.queued.some((q) => !q.held) && !v.queueHeld && !v.queueEditing && !v.cloudQueue && !unsettled(v) && v.cloudConnection?.connected !== false && !recoveryPausesQueue(v)) {
+    if (end && end.type === "turnEnd" && end.stopReason === "end_turn" && !taken && v.queued.some((q) => !q.held) && !v.queueHeld && !v.queueEditing && !v.cloudQueue && !publishing(sessionId) && !unsettled(v) && v.cloudConnection?.connected !== false && !recoveryPausesQueue(v)) {
       if (isLive(sessionId)) {
         setTimeout(() => void actions.sendCloudQueued(sessionId), 0);
       } else {
@@ -823,6 +842,13 @@ function handleEvents(events: CoreEvent[]) {
 
 /** What the cloud offers, with the names of its models. */
 const offering = (catalogs: Record<string, Catalog>) => ({ cloudCatalogs: catalogs, cloudModelNames: learnNames(get().cloudModelNames, catalogs) });
+
+/** Cloud: a pull request is being made, and its steps are about the files as they are. The chat sends nothing until that has ended. */
+function staysHere(sessionId: string): boolean {
+  const { run } = publishChat(sessionId);
+  if (run) toast(MESSAGE_WAITS[run.update ? "update" : "create"], "info");
+  return !!run;
+}
 
 /** Texts one under the other, without the empty ones. */
 export const joined = (...texts: (string | undefined)[]) => texts.filter((t) => t?.trim()).join("\n\n");
@@ -1101,7 +1127,7 @@ export const actions = {
     if (generation !== cloudCatalogGeneration || !current?.connected || current.endpoint !== account.endpoint || current.subject !== account.subject) return;
     if (capabilities) {
       cloudFailures = 0;
-      set({ cloudTasksClosed: IS_WEB && tasksClosed(capabilities), ...offering(cloudCatalogs(capabilities)), cloudFeatures: cloudFeatures(capabilities), cloudRetention: chatRetention(capabilities), cloudScopes: cloudScopes(capabilities), cloudRepositoryPolicy: repositoryPolicy(capabilities) });
+      set({ cloudTasksClosed: IS_WEB && tasksClosed(capabilities), ...offering(cloudCatalogs(capabilities)), cloudFeatures: cloudFeatures(capabilities), cloudRetention: chatRetention(capabilities), cloudScopes: cloudScopes(capabilities), cloudRepositoryPolicy: repositoryPolicy(capabilities), cloudRepositories: cloudRepositories(capabilities) });
       // The plan is shown in the sidebar and picks the default task location, so read it with the rest.
       usePlanStore.getState().setFromCapabilities(capabilities, epoch);
       // On the web the repository list is the cloud's: newly connected private repositories appear here.
@@ -1762,7 +1788,7 @@ export const actions = {
   async steerQueued(sessionId: string, index: number) {
     const v = get().views[sessionId];
     const item = v?.queued[index];
-    if (!v || item === undefined) return;
+    if (!v || item === undefined || staysHere(sessionId)) return;
     if (recoveryBlocksSend(v)) { toast("Resource recovery is still pending or uncertain. Check status before sending.", "info"); return; }
     if (v.cloudConnection?.connected === false) { toast("Reconnect the cloud task before sending follow-ups.", "info"); return; }
     if (isCloudSession(sessionId) && v.capabilities?.steering !== true) { toast("Live steering is unavailable. This follow-up will wait for the current turn to finish.", "info"); return; }
@@ -1809,6 +1835,7 @@ export const actions = {
 
   /** The composer's message goes out now, instead of after this turn: into the running turn, or, without live steering, in its place (chats on this Mac). */
   async sendNow(sessionId: string, text: string, images: string[] = []) {
+    if (publishing(sessionId)) return void actions.send(sessionId, text, images);
     actions.queue(sessionId, text, images);
     await actions.steerQueued(sessionId, (get().views[sessionId]?.queued.length ?? 0) - 1);
   },
@@ -1817,7 +1844,7 @@ export const actions = {
   async sendQueued(sessionId: string, index: number) {
     const v = get().views[sessionId];
     const item = v?.queued[index];
-    if (!v || !item) return;
+    if (!v || !item || staysHere(sessionId)) return;
     if (v.state === "running" || v.state === "connecting") return set({ views: { ...get().views, [sessionId]: { ...v, queued: v.queued.map((q) => (q === item ? { ...q, held: undefined } : q)) } } });
     if (isLive(sessionId)) return actions.sendCloudQueued(sessionId, index);
     actions.unqueue(sessionId, index);
@@ -1844,7 +1871,7 @@ export const actions = {
     if (!isCloudSession(sessionId)) return;
     const view = get().views[sessionId];
     const item = view?.queued[index];
-    if (!view || !item) return;
+    if (!view || !item || staysHere(sessionId)) return;
     if (recoveryBlocksSend(view) || view.state === "running" || view.state === "connecting" || view.cloudConnection?.connected === false) { toast("Wait for confirmed resource recovery and existing server work before explicitly sending this follow-up.", "info"); return; }
     if (behindFailed(view)) return;
     actions.unqueue(sessionId, index);
@@ -1857,7 +1884,7 @@ export const actions = {
     const at = index ?? v?.queued.findIndex((q) => !q.held) ?? -1;
     const next = v?.queued[at];
     if (!v || !next || recoveryPausesQueue(v) || v.cloudConnection?.connected === false || (index === undefined && (unsettled(v) || v.queueHeld || v.queueEditing || v.ended || next.returned))) return;
-    if (behindFailed(v)) return;
+    if (behindFailed(v) || publishing(sessionId)) return;
     if (sessionId === ROOT_ID && rootNeedsModel(get()) && !next.operation) return rootToComposer();
     set({ views: { ...get().views, [sessionId]: { ...v, queued: v.queued.filter((q) => q !== next), queueHeld: false } } });
     // Another device's turn was first: it waits on in its place, for the end of that one, which may have come already.
@@ -1874,7 +1901,7 @@ export const actions = {
   /** Send the next queued message if the agent is idle (e.g. it finished while the queue was held). */
   flushQueue(sessionId: string) {
     const v = get().views[sessionId];
-    if (!v || unsettled(v) || recoveryPausesQueue(v) || v.cloudConnection?.connected === false || v.queueHeld || v.queueEditing || v.cloudQueue || !v.queued.some((q) => !q.held) || v.state === "running" || v.state === "connecting") return;
+    if (!v || publishing(sessionId) || unsettled(v) || recoveryPausesQueue(v) || v.cloudConnection?.connected === false || v.queueHeld || v.queueEditing || v.cloudQueue || !v.queued.some((q) => !q.held) || v.state === "running" || v.state === "connecting") return;
     if (isLive(sessionId)) { void actions.sendCloudQueued(sessionId); return; }
     const next = v.queued.find((q) => !q.held)!;
     set({ views: { ...get().views, [sessionId]: { ...v, queued: v.queued.filter((q) => q !== next) } } });
@@ -1884,6 +1911,12 @@ export const actions = {
   async send(sessionId: string, text: string, images: string[] = []) {
     const then = erased;
     const before = get().views[sessionId];
+    // The composer doesn't send meanwhile. What comes around it goes into the composer.
+    if (staysHere(sessionId)) {
+      actions.setDraft(sessionId, joined(get().drafts[sessionId], text));
+      if (images.length) actions.setAttachments(sessionId, [...(get().attachments[sessionId] ?? []), ...images]);
+      return;
+    }
     if (IS_WEB && before && isLive(sessionId)) {
       if (sessionId === ROOT_ID && rootNeedsModel(get())) return actions.setDraft(sessionId, joined(text, get().drafts[sessionId]));
       // One at a time, and none past a message that failed.
@@ -1909,7 +1942,7 @@ export const actions = {
   /** A message that wasn't sent, or isn't confirmed, goes out once more, under its own key: the cloud takes it only once. */
   async sendAgain(sessionId: string) {
     const out = get().views[sessionId]?.outgoing;
-    if ((out?.state !== "refused" && out?.state !== "unsure") || out.lost) return;
+    if ((out?.state !== "refused" && out?.state !== "unsure") || out.lost || staysHere(sessionId)) return;
     if (sessionId === ROOT_ID && out.state === "refused" && rootNeedsModel(get())) return rootToComposer();
     if (out.state === "refused" && actions.holdForModel(sessionId, out.operation)) return;
     if (out.state === "refused" && modelGone(sessionId)) return actions.editFailed(sessionId);

@@ -1,4 +1,5 @@
 import type { CoreEvent } from "./api";
+import { foldPublish, openedBy, type PublishState } from "./cloudPublish";
 import { type CommandResult, recordedStep } from "./commandResult";
 import { stepCommand } from "./permission";
 import type { RootNoteRow } from "./root";
@@ -43,6 +44,8 @@ export type Item =
   | { kind: "rootMemory"; key: string; id: string; text: string | null; removed?: true; seq?: number }
   /** Web, Root's chat: Root works from a summary of what is above, or without it. */
   | { kind: "rootSummary"; key: string; change: "compacted" | "reset" }
+  /** Cloud: a pull request with the task's changes, where it was opened. One per address. */
+  | { kind: "pullRequest"; key: string; number: number; url: string }
   /** Web: a question that ended without an answer. */
   | { kind: "unanswered"; key: string; asked: Asked }
   | { kind: "error"; key: string; text: string; failure?: TaskFailure; /** Only about changes that were not saved: a later save takes it back. */ unsaved?: Unsaved; /** What ran when the connection to the task's machine was lost, ready to be shown. Not in `text`, by which the same failure is found again. */ command?: string };
@@ -55,6 +58,8 @@ export type Transcript = {
   planIndex: number | null;
   usage: { used: number; size: number } | null;
   seq: number;
+  /** Cloud: how far the task's changes are on their way to GitHub; missing before the first such command. */
+  publish?: PublishState;
 };
 
 export const emptyTranscript = (): Transcript => ({ items: [], toolIndex: {}, planIndex: null, usage: null, seq: 0 });
@@ -71,7 +76,7 @@ const isUnsaved = (item: Item | undefined) => item?.kind === "error" && !!item.u
 export function applyEvents(t: Transcript, events: CoreEvent[]): Transcript {
   const items = t.items.slice();
   let toolIndex = t.toolIndex;
-  let { planIndex, usage, seq } = t;
+  let { planIndex, usage, seq, publish } = t;
   const key = () => `i${++seq}`;
   /** The newest command that ran when the turn ended, whose end is the last item if `ends`. An end without a reason can come before the one that has it; a turn that failed by itself ran nothing any more. */
   const cutCommand = (ends: boolean) => {
@@ -133,6 +138,7 @@ export function applyEvents(t: Transcript, events: CoreEvent[]): Transcript {
     const end = items[items.length - 1];
     const note = end?.kind === "error" && end.failure?.finished && e.cloudSeq !== undefined && e.type !== "sessionState" ? end : null;
     if (note) items.pop();
+    publish = foldPublish(publish, e);
     switch (e.type) {
       case "userMessage":
         items.push({ kind: "user", key: key(), text: e.text, ts: e.ts, images: e.images?.length ? e.images : undefined, ...(e.cloudSeq === undefined ? {} : { seq: e.cloudSeq }) });
@@ -240,6 +246,11 @@ export function applyEvents(t: Transcript, events: CoreEvent[]): Transcript {
         // Every save has the changes of the whole task, so nothing said before it is true any more.
         for (let i = items.length - 1; i >= 0; i--) if (isUnsaved(items[i])) remove(i);
         break;
+      case "workspaceCommand": {
+        const opened = e.phase === "done" ? openedBy(e) : null;
+        if (opened && !items.some((it) => it.kind === "pullRequest" && it.url === opened.url)) items.push({ kind: "pullRequest", key: key(), ...opened });
+        break;
+      }
       case "sessionState":
         if (e.ended && e.state !== "running") stop(e.waiting);
         unanswered(e.unanswered);
@@ -311,5 +322,5 @@ export function applyEvents(t: Transcript, events: CoreEvent[]): Transcript {
     if (note && e.type === "turnEnd" && e.failure) fail(note.failure!);
     else if (note) items.push(note);
   }
-  return { items, toolIndex, planIndex, usage, seq };
+  return { items, toolIndex, planIndex, usage, seq, ...(publish ? { publish } : {}) };
 }

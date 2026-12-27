@@ -139,7 +139,7 @@ test("a workspace command whose reply is lost is not resent", async () => {
 
 test("a tampered PR link is refused", async () => {
   let url = null;
-  const env = await signedIn(undefined, fakeResolver, (fetch) => async (input, init = {}) => {
+  const env = await signedIn({ publish: true }, fakeResolver, (fetch) => async (input, init = {}) => {
     const response = await fetch(input, init);
     if (url && new URL(String(input)).pathname.includes("/commands/")) {
       const body = await response.json();
@@ -152,6 +152,7 @@ test("a tampered PR link is refused", async () => {
     env.phantom.repositories[0] = { ...FAKE_REPO, permissions: ["read", "publish"] };
     const { ws } = await startedTask(env);
     const review = parseCloudReview(await env.t.invoke("cloud_workspace_state", { workspaceId: ws.id }));
+    await env.t.invoke("cloud_workspace_operation", { workspaceId: ws.id, request: reviewedCloudRequest(review, "push", {}, true) });
     const pr = () => env.t.invoke("cloud_workspace_operation", { workspaceId: ws.id, request: reviewedCloudRequest(review, "pr", { message: "Greet", base: "main" }, true) });
     for (const tampered of [
       "https://github.com/evil/hello/pull/7",
@@ -165,9 +166,11 @@ test("a tampered PR link is refused", async () => {
       "javascript:alert(1)",
     ]) {
       url = tampered;
+      env.phantom.publishing.pulls.length = 0;
       await assert.rejects(pr(), /not bound to this repository/, tampered);
     }
     url = null;
+    env.phantom.publishing.pulls.length = 0;
     assert.equal((await pr()).url, "https://github.com/octo/hello/pull/7");
   } finally {
     env.t.close();
@@ -219,7 +222,7 @@ test("a tampered repository consent link is refused and never kept", async () =>
 });
 
 test("push and PR publish only the task's own branch and accept only this repository's PR URL", async () => {
-  const env = await signedIn();
+  const env = await signedIn({ publish: true });
   try {
     const { ws, taskId } = await startedTask(env);
     const review = parseCloudReview(await env.t.invoke("cloud_workspace_state", { workspaceId: ws.id }));
@@ -230,7 +233,7 @@ test("push and PR publish only the task's own branch and accept only this reposi
     await env.t.invoke("cloud_refresh");
     await assert.rejects(env.t.invoke("cloud_workspace_operation", { workspaceId: ws.id, request: { ...reviewedCloudRequest(review, "push", {}, true), branch: "main" } }), /own branch/);
     const pushed = await env.t.invoke("cloud_workspace_operation", { workspaceId: ws.id, request: reviewedCloudRequest(review, "push", {}, true) });
-    assert.equal(pushed.branch, `phantom/task-${taskId}`);
+    assert.equal(pushed.branch, `suneiro/task-${taskId}`);
     const pr = await env.t.invoke("cloud_workspace_operation", { workspaceId: ws.id, request: reviewedCloudRequest(review, "pr", { message: "Greet politely", base: "main" }, true) });
     assert.equal(pr.url, "https://github.com/octo/hello/pull/7");
     const sent = env.phantom.requests.filter((r) => r.path.endsWith("/workspace") && ["push", "pr"].includes(r.body.operation));
