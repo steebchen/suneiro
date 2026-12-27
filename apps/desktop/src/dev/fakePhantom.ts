@@ -1062,13 +1062,36 @@ export function fakePhantom(options: { /** Archived chats are deleted this many 
     if (runs) push(task, "interrupted", { code, message: ENDED[code] }, turn.id);
     else if (!silent) push(task, "status", { status: task.status, reason: code });
   };
+  /**
+   * The task ends before its limit, and its files are kept: its machine is stopping until `pauseDone`. `failed`: its turn did, with the
+   * agent's own `message`. `exited`: the agent's program ended, in its turn or after it. `stopped`: the cloud's next look after the person's
+   * Stop, of which no event tells.
+   */
+  const endsEarly = (taskId: string, how: "failed" | "exited" | "stopped", { message = "The model is overloaded" }: { message?: string } = {}) => {
+    const task = tasks.get(taskId)!;
+    const turn = task.turns.at(-1);
+    const runs = turnRuns(task);
+    holdAll(task, "task_ended");
+    Object.assign(task, { pauseState: "pausing", pauseReason: "task_ended", pendingRequests: [] });
+    if (how === "failed") {
+      task.status = "failed";
+      push(task, "turn_failed", { message }, turn.id);
+    } else if (how === "exited" && runs) {
+      task.status = "interrupted";
+      push(task, "interrupted", { code: "runner_stopped", message: "Runner stopped or launch could not be established; no prompt replay" }, turn.id);
+    } else if (how === "exited") {
+      task.availabilityReason = "runner_stopped";
+      push(task, "status", { status: task.status, reason: "runner_stopped" });
+    }
+  };
   /** Its machine has stopped, and its files are kept, or not (`gone`). */
   const pauseDone = (taskId: string, { gone = false, silent = false }: { gone?: boolean; silent?: boolean } = {}) => {
     const task = tasks.get(taskId)!;
     Object.assign(task, { pauseState: gone ? "files_gone" : "paused", ...(gone ? { sandboxDeleted: true } : { keptUntil: Date.now() + 7 * DAY }) });
     if (silent) return;
-    push(task, "status", { status: task.status, reason: "sandbox_released" });
-    push(task, "status", { status: task.status, reason: gone ? "files_gone" : task.pauseReason });
+    push(task, "status", { status: task.status, reason: gone ? "files_gone" : task.pauseReason, ...(gone ? {} : { keptUntil: task.keptUntil }) });
+    // Only files that are deleted end the sandbox.
+    if (gone) push(task, "status", { status: task.status, reason: "sandbox_released" });
   };
   /** The cloud took the message, and then the machine didn't start: the task stops again. */
   const continueFails = (taskId: string) => {
@@ -1116,7 +1139,7 @@ export function fakePhantom(options: { /** Archived chats are deleted this many 
     push(task, kind, { request }, task.turns.at(-1).id);
   };
 
-  return { endpoint, publishing, connecting, change, finishStep, commands, revoke, changes, controls, answers, github, saved, say, emit, configure, network, capacity, archive, endSandbox, reachLimit, pauseDone, continueFails, saveChanges, missSave, deletion, stops, places, editors, stopped, finish, pass, placeFree, holdRanOut, fetch: fetch as typeof globalThis.fetch, accounts, requests, tasks, ask, expire, repositories, approve, consents, branches, pulls };
+  return { endpoint, publishing, connecting, change, finishStep, commands, revoke, changes, controls, answers, github, saved, say, emit, configure, network, capacity, archive, endSandbox, reachLimit, endsEarly, pauseDone, continueFails, saveChanges, missSave, deletion, stops, places, editors, stopped, finish, pass, placeFree, holdRanOut, fetch: fetch as typeof globalThis.fetch, accounts, requests, tasks, ask, expire, repositories, approve, consents, branches, pulls };
 }
 
 /** GitHub stand-in: every ref resolves to `REVISION`. */

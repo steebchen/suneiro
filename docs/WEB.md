@@ -559,11 +559,11 @@ store) plus about 1,260 web-only lines (`lib/web/*`, `WebSignIn`,
   wins when the workspace was gone no more than 25 seconds before `executionExpiresAt`
   (`endedByTimeLimit` in `lib/taskFailure.ts`; a runner ends itself 15 seconds before it). An earlier
   reason, and that of a task the user stopped, stays. These sentences are for a task without a `pauseState`; with one, the next point counts.
-- **Paused at the time limit, and Continue**: the cloud can keep the files of a task whose time is up, and of one whose machine stopped answering. The task's own
+- **Paused at the time limit, and Continue**: the cloud can keep the files of a task whose time is up, of one whose machine stopped answering, and of one that ended in any other way. The task's own
   `pauseState` alone decides (`pauseOf` in `lib/taskFailure.ts`), never its status, a code, a clock or an event's text:
   `pausing` (the machine is stopping; Send is off), `paused` (**Continue**) or `files_gone` (it has ended; *Start a new task*).
   The first two are a quiet note above the text box (`PauseNote` in `Chat.tsx`). An event at the limit names no failure until the task was read.
-  The task's `pauseReason` only chooses the words (`pauseText`): `paused_at_limit`, `paused_machine_lost`, and for any other one a text without a cause.
+  The task's `pauseReason` only chooses the words (`pauseText`): `paused_at_limit`, `paused_machine_lost`, `task_ended`, and for any other one a text without a cause.
   A cloud that sends no `pauseState` changes nothing: the task ends at its limit as above. So the web app and the cloud can go live in any order.
   - **Continue** is the person's next message: the text in the box, or "Continue" (`actions.continueTask`). It is a paid turn, so nothing sends it
     by itself: no timer, reload, reconnect or queue. Right before it the transport reads the task again (`stillPaused`), and the message goes out
@@ -576,7 +576,13 @@ store) plus about 1,260 web-only lines (`lib/web/*`, `WebSignIn`,
   - Archived, such a chat has no Continue, and one that is restored is paused as before. Archived or deleted in another window counts more than
     `paused`: Continue then sends nothing, and an old answer that still says `paused` brings no deleted chat back. A cloud that says nothing about its
     archive restores a `paused` one, however it ended (`restorableUntil`).
-  - Tests: `src/dev/web-continue.test.mjs`. By hand: `POST /__sandbox?do=limit`, then `do=paused` or `do=gone` (`fakePhantomServer.mjs`).
+  - **`task_ended`** is any end before the limit: a Stop, a failure, or the agent's program ended. The note says when it goes on
+    while it stops (`GO_ON_IN` in `lib/taskFailure.ts`, the only place for that time), and then until when the files are kept: the cloud's own `keptUntil`, with its time, and no date without one.
+    After a failure the task's own error stays in the chat beside the note, also once the task goes on; it offers no new task, because this one goes on
+    (`snapshotFailure`, `stays` in `lib/transcript.ts`). After a Stop nothing failed, also when the machine was gone before the turn could end as stopped.
+    The cloud begins with this pause about a minute after a Stop, and no event says so: the page reads a stopped task ten times, every 30 seconds
+    (`watchPause`). A message in that minute goes out as always; one after it is refused with `pause_pending`, and then the note is the whole answer.
+  - Tests: `src/dev/{web-continue,web-ended-task}.test.mjs`. By hand: `POST /__sandbox?do=limit` (or `stopped`, `failed`, `exited`), then `do=paused` or `do=gone` (`fakePhantomServer.mjs`).
 - **Too much output**: `turn_log_limit` on an `interrupted` event reads "This task stopped because one
   turn produced more output than Suneiro Cloud can store", with what to ask for next time. The cloud's
   other storage codes (`storage_pressure`, `storage_limit`) have no sentence of their own yet: the chat says that

@@ -131,6 +131,8 @@ export type SessionView = {
   pause?: Pause | null;
   /** ... for this reason, as the cloud says it */
   pauseReason?: string;
+  /** ... with its files until then (ms) */
+  keptUntil?: number;
   /** ... and why their last one was not taken */
   pauseProblem?: string | null;
   /** turns that ended while the app was looking */
@@ -784,6 +786,7 @@ function handleEvents(events: CoreEvent[]) {
           if (e.ended !== undefined) {
             if ((v.pause ?? null) !== (e.pause ?? null)) Object.assign(v, { pause: e.pause ?? null, pauseProblem: null });
             if (v.pauseReason !== e.pauseReason) v.pauseReason = e.pauseReason;
+            if (v.keptUntil !== e.keptUntil) v.keptUntil = e.keptUntil;
           }
           if (e.error) usePlanStore.getState().noteError(e.error);
           break;

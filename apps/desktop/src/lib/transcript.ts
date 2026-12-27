@@ -3,7 +3,7 @@ import { foldPublish, openedBy, type PublishState } from "./cloudPublish";
 import { type CommandResult, recordedStep } from "./commandResult";
 import { stepCommand } from "./permission";
 import type { RootNoteRow } from "./root";
-import { changesMissing, CONNECTION_LOST, saysMore, shortCommand, type TaskFailure, type Unsaved } from "./taskFailure";
+import { changesMissing, CONNECTION_LOST, saysMore, shortCommand, TASK_ENDED, type TaskFailure, type Unsaved } from "./taskFailure";
 
 export type ToolContent =
   | { type: "content"; content: { type: string; text?: string } }
@@ -48,7 +48,7 @@ export type Item =
   | { kind: "pullRequest"; key: string; number: number; url: string }
   /** Web: a question that ended without an answer. */
   | { kind: "unanswered"; key: string; asked: Asked }
-  | { kind: "error"; key: string; text: string; failure?: TaskFailure; /** Only about changes that were not saved: a later save takes it back. */ unsaved?: Unsaved; /** What ran when the connection to the task's machine was lost, ready to be shown. Not in `text`, by which the same failure is found again. */ command?: string };
+  | { kind: "error"; key: string; text: string; failure?: TaskFailure; /** Only about changes that were not saved: a later save takes it back. */ unsaved?: Unsaved; /** What ran when the connection to the task's machine was lost, ready to be shown. Not in `text`, by which the same failure is found again. */ command?: string; /** Web: why a task ended whose files are kept. That it goes on doesn't change it. */ stays?: true };
 
 export type Transcript = {
   items: Item[];
@@ -133,11 +133,13 @@ export function applyEvents(t: Transcript, events: CoreEvent[]): Transcript {
     if (planIndex !== null && planIndex > i) planIndex--;
   };
 
-  /** The task goes on after its time limit, or can: what the chat said of its end isn't true any more. That an attempt to go on failed stays. */
-  const forgetEnds = () => {
+  /** The task goes on after its time limit, or can: what the chat said of its end isn't true any more. That an attempt to go on failed stays, and so does (`failed`) what went wrong before the limit. */
+  const forgetEnds = (failed = false) => {
     for (let i = items.length - 1; i >= 0 && items[i].kind !== "user"; i--) {
       const it = items[i];
-      if (it.kind === "error" && it.failure?.next === "new-task" && !["turn_failed", "files_gone"].includes(it.failure.code)) remove(i);
+      if (it.kind !== "error" || it.stays || it.failure?.next !== "new-task" || ["turn_failed", "files_gone"].includes(it.failure.code)) continue;
+      if (failed && !it.failure.finished) items[i] = { ...it, stays: true };
+      else remove(i);
     }
   };
 
@@ -263,9 +265,9 @@ export function applyEvents(t: Transcript, events: CoreEvent[]): Transcript {
       case "sessionState":
         if (e.ended && e.state !== "running") stop(e.waiting);
         unanswered(e.unanswered);
-        if (e.pause || e.failure?.code === "files_gone") forgetEnds();
-        if (e.failure && (e.state === "error" || e.failure.finished)) fail(e.failure);
+        if (e.failure && (e.state === "error" || e.pause || e.failure.finished)) fail(e.failure);
         else if (e.state === "error" && e.error) items.push({ kind: "error", key: key(), text: e.error });
+        if (e.pause || e.pauseReason || e.failure?.code === "files_gone") forgetEnds(e.pauseReason === TASK_ENDED);
         break;
       case "sessionUpdate": {
         const u = e.update;

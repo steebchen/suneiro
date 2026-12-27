@@ -38,7 +38,7 @@ import { CommandPermission } from "./CommandPermission";
 import { EditPermission } from "./EditPermission";
 import { editPermission } from "../lib/editPermission";
 import { commandPermission } from "../lib/permission";
-import { changesMissing, LOST_WHILE, type Pause, PAUSE, pauseText } from "../lib/taskFailure";
+import { changesMissing, CONTINUE_FAILED, LOST_WHILE, type Pause, PAUSE, pauseText, TASK_ENDED } from "../lib/taskFailure";
 import { CloudTaskFailure } from "./CloudTaskFailure";
 import { CloudAccessPendingNotice, PlanLimitNotice, PlanRequiredNotice } from "./Paywall";
 import { PlanGate } from "./WebBilling";
@@ -1104,12 +1104,14 @@ function Composer({ sessionId, workspaceId }: { sessionId: string; workspaceId: 
 /** A paused task, above its text box: nothing went wrong. `busy`: the person has gone on, and the cloud hasn't answered yet. */
 function PauseNote({ sessionId, pause, disabled, busy, onContinue }: { sessionId: string; pause: Pause; disabled: boolean; busy: boolean; onContinue: () => void }) {
   const problem = useStore((s) => s.views[sessionId]?.pauseProblem);
-  const reason = useStore((s) => s.views[sessionId]?.pauseReason);
+  // After a Continue that didn't start, the machine can run up to its full time.
+  const reason = useStore((s) => (pause === "pausing" && s.views[sessionId]?.pauseReason === TASK_ENDED && s.views[sessionId].transcript.items.some((it, i, all) => it.kind === "error" && it.failure?.code === CONTINUE_FAILED && !all.slice(i).some((x) => x.kind === "user")) ? null : s.views[sessionId]?.pauseReason));
+  const keptUntil = useStore((s) => s.views[sessionId]?.keptUntil);
   return (
     <div role="note" data-pause={pause} className="mb-2 rounded-lg border border-border bg-elevated px-3 py-2.5 text-xs">
       <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
         <div className="min-w-0 flex-1 basis-56 leading-relaxed">
-          <p>{pauseText(pause, reason)}</p>
+          <p>{pauseText(pause, reason, keptUntil)}</p>
           {pause === "paused" && <p className="text-[11px] text-muted">{PAUSE.costs}</p>}
         </div>
         {pause === "paused" && (
