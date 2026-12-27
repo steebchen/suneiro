@@ -277,6 +277,20 @@ test("Stop just after the handover: it stops the message's own turn, and the mes
     assert.deepEqual([list(), sent()], [held("One"), []]);
   }));
 
+test("Stop, and then a message sent now while the agent is still stopping: it goes out, and the others stay held", () =>
+  run(LOCAL, async () => {
+    const answer = answers();
+    await wait("One");
+    await press("Escape");
+    await now("Now");
+    // The end is the user's Stop, whatever came after it.
+    await events(...end("cancelled"), at("running"), theirs("Now"));
+    await answer("Now").ok();
+    await events(...end());
+    await settle(20);
+    assert.deepEqual([list(), sent(), steered()], [held("One"), [], ["Now"]]);
+  }));
+
 test("two messages sent now shortly after each other: the others wait on, and go out after the last one's turn", () =>
   run(LOCAL, async () => {
     const answer = answers();

@@ -1,5 +1,6 @@
 //! Agents without live steering: a message sent "now" stops the turn and goes out in its place. The user's Stop takes it back, as long as the
 //! agent doesn't have it.
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -13,6 +14,8 @@ struct Chat {
     log: Arc<Mutex<Vec<Event>>>,
     sid: String,
     dir: tempfile::TempDir,
+    /// Saving the checkpoint's event takes a while: between the decision for the message and its prompt.
+    slow_saving: Arc<AtomicBool>,
 }
 
 impl Chat {
@@ -20,8 +23,16 @@ impl Chat {
         std::env::set_var("SUNEIRO_NO_AI_TITLES", "1");
         let dir = tempfile::tempdir().unwrap();
         let log: Arc<Mutex<Vec<Event>>> = Arc::default();
-        let sink = log.clone();
-        let core = Core::new(&dir.path().join("data"), Arc::new(move |e| sink.lock().push(e))).unwrap();
+        let slow_saving: Arc<AtomicBool> = Arc::default();
+        let (sink, slow) = (log.clone(), slow_saving.clone());
+        let sink = move |e| {
+            if matches!(e, Event::Checkpoint { .. }) && slow.load(Ordering::SeqCst) {
+                // Everything else runs on meanwhile.
+                tokio::task::block_in_place(|| std::thread::sleep(Duration::from_millis(300)));
+            }
+            sink.lock().push(e);
+        };
+        let core = Core::new(&dir.path().join("data"), Arc::new(sink)).unwrap();
         let repo = dir.path().join("repo");
         std::fs::create_dir(&repo).unwrap();
         let script = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fake_agent.mjs").to_string();
@@ -35,7 +46,7 @@ impl Chat {
         };
         core.store.add_workspace(&ws).unwrap();
         let sid = core.create_session("w", "fake", None, None).unwrap().id;
-        let chat = Self { core, log, sid, dir };
+        let chat = Self { core, log, sid, dir, slow_saving };
         chat.until("connected", |c| c.has(|e| matches!(e, Event::SessionConfig { .. }))).await;
         chat
     }
@@ -88,12 +99,20 @@ impl Chat {
     async fn stop(&self) {
         self.core.cancel_prompt(&self.sid).await.unwrap();
     }
+    fn git(&self, args: &[&str]) {
+        assert!(suneiro_core::env::std_command("git").args(args).current_dir(self.dir.path().join("repo")).status().unwrap().success());
+    }
+    /// From now on there are checkpoints.
+    fn checkpoints(&self) {
+        for args in [&["init", "-q"][..], &["config", "user.name", "Test"], &["config", "user.email", "test@example.invalid"], &["commit", "-q", "--allow-empty", "-m", "start"]] {
+            self.git(args);
+        }
+    }
     /// From now on a checkpoint takes a second.
     async fn slow_checkpoints(&self) {
+        self.checkpoints();
+        self.git(&["config", "filter.slow.clean", "sleep 1; cat"]);
         let repo = self.dir.path().join("repo");
-        for args in [&["init", "-q"][..], &["config", "user.name", "Test"], &["config", "user.email", "test@example.invalid"], &["commit", "-q", "--allow-empty", "-m", "start"], &["config", "filter.slow.clean", "sleep 1; cat"]] {
-            assert!(suneiro_core::env::std_command("git").args(args).current_dir(&repo).status().unwrap().success());
-        }
         std::fs::write(repo.join(".gitattributes"), "*.txt filter=slow\n").unwrap();
         std::fs::write(repo.join("a.txt"), "a\n").unwrap();
     }
@@ -232,6 +251,59 @@ async fn a_message_sent_now_lets_the_one_before_it_reach_the_agent_first() {
     c.reached("slow two").await;
     assert_eq!((c.received(), c.errors()), (vec!["slow one".to_string(), "slow two".into()], vec![]));
     assert_eq!(c.ends(), [cancelled(true)]);
+    c.core.shutdown();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_message_sent_now_after_the_users_stop_doesnt_undo_the_stop() {
+    let c = Chat::new(false).await;
+    c.start("slow to stop one").await;
+    let (core, sid) = (c.core.clone(), c.sid.clone());
+    let stop = tokio::spawn(async move { core.cancel_prompt(&sid).await });
+    pause(100).await;
+    // The agent is still stopping.
+    assert!(c.ends().is_empty());
+    assert_eq!(c.now("slow two").await.unwrap().unwrap(), "interrupted");
+    stop.await.unwrap().unwrap();
+    c.reached("slow two").await;
+    // By this end the app holds the other waiting messages.
+    assert_eq!((c.ends(), c.errors()), (vec![cancelled(false)], vec![]));
+    c.core.shutdown();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_next_messages_stop_never_overtakes_the_prompt_before_it() {
+    let c = Chat::new(false).await;
+    c.start("slow one").await;
+    c.checkpoints();
+    c.slow_saving.store(true, Ordering::SeqCst);
+    let two = c.now("slow two");
+    pause(50).await;
+    let three = c.now("slow three");
+    assert_eq!(two.await.unwrap().unwrap(), "interrupted");
+    assert_eq!(three.await.unwrap().unwrap(), "interrupted");
+    c.reached("slow three").await;
+    assert_eq!(c.received(), ["slow one", "slow two", "slow three"]);
+    // An agent that gets the stop before the prompt works on to the end.
+    assert_eq!((c.ends(), c.errors()), (vec![cancelled(true), cancelled(true)], vec![]));
+    c.core.shutdown();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_users_stop_never_overtakes_the_prompt() {
+    let c = Chat::new(false).await;
+    c.start("slow one").await;
+    c.checkpoints();
+    c.slow_saving.store(true, Ordering::SeqCst);
+    let two = c.now("slow two");
+    // Decided for the message, but its prompt isn't written yet.
+    c.until("the message in the chat", |c| c.shown().len() == 2).await;
+    assert_eq!(c.received(), ["slow one"]);
+    c.stop().await;
+    assert_eq!(two.await.unwrap().unwrap(), "interrupted");
+    c.at_rest().await;
+    assert_eq!(c.received(), ["slow one", "slow two"]);
+    assert_eq!((c.ends(), c.errors()), (vec![cancelled(true), cancelled(false)], vec![]));
     c.core.shutdown();
 }
 
