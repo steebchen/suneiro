@@ -93,7 +93,16 @@ impl Terminals {
     }
 
     pub fn kill_all(&self) {
-        let ids: Vec<String> = self.map.lock().keys().cloned().collect();
+        self.kill_where(|_| true)
+    }
+
+    /// The terminals of one workspace: the app names them `<workspace id>:<its own part>`.
+    pub fn kill_workspace(&self, workspace_id: &str) {
+        self.kill_where(|id| id.split_once(':').is_some_and(|(workspace, _)| workspace == workspace_id))
+    }
+
+    fn kill_where(&self, which: impl Fn(&str) -> bool) {
+        let ids: Vec<String> = self.map.lock().keys().filter(|id| which(id)).cloned().collect();
         for id in ids {
             self.kill(&id);
         }

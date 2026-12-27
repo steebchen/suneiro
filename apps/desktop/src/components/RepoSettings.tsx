@@ -29,7 +29,7 @@ export function RepoSettings() {
 const SCRIPTS: { key: keyof RepoConfig["scripts"]; label: string; hint: string; placeholder: string }[] = [
   { key: "setup", label: "Setup script", hint: "Runs in each new workspace, e.g. to install dependencies.", placeholder: "pnpm install" },
   { key: "run", label: "Run script", hint: "Started by the Run button in the terminal panel.", placeholder: "pnpm dev --port $SUNEIRO_PORT" },
-  { key: "archive", label: "Archive script", hint: "Runs before a workspace's worktree is removed.", placeholder: "docker compose down" },
+  { key: "archive", label: "Archive script", hint: "Runs when a workspace is archived, for example to stop its services. The workspace's folder stays.", placeholder: "docker compose down" },
 ];
 
 function RepoCard({ repo }: { repo: Repo }) {

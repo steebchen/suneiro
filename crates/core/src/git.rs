@@ -1,7 +1,7 @@
 //! Thin wrappers over the git CLI. We shell out instead of using libgit2 so
 //! worktree semantics, credentials and config match the user's terminal.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use anyhow::{bail, Context, Result};
 use serde::Serialize;
@@ -167,16 +167,6 @@ pub async fn ensure_local_branch(repo: &Path, branch: &str) -> Result<()> {
     Ok(())
 }
 
-/// Stash uncommitted work (including untracked, not ignored, files) under a
-/// recognizable message. Returns false when there was nothing to save.
-pub async fn stash_save(wt: &Path, message: &str) -> Result<bool> {
-    if !has_uncommitted(wt).await? {
-        return Ok(false);
-    }
-    git(wt, &["stash", "push", "--include-untracked", "-m", message]).await?;
-    Ok(true)
-}
-
 /// The `stash@{n}` whose message contains `marker`, if any. Stashes are shared
 /// by all worktrees of a repository.
 pub async fn stash_find(repo: &Path, marker: &str) -> Option<String> {
@@ -192,25 +182,17 @@ pub async fn stash_pop(wt: &Path, reference: &str) -> Result<()> {
     Ok(())
 }
 
-/// Remove a worktree quickly: move the directory aside (instant on the same
-/// disk), let git forget it, and delete the files in the background.
-pub async fn discard_worktree(repo: &Path, path: &Path, trash: &Path) -> Result<()> {
-    let _ = tokio::fs::create_dir_all(trash).await;
-    let name = format!(
-        "{}-{}",
-        path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default(),
-        crate::store::now()
-    );
-    let target = trash.join(name);
-    if tokio::fs::rename(path, &target).await.is_err() {
-        // Different volume or similar: fall back to git doing the deletion.
-        return remove_worktree(repo, path).await;
-    }
-    git(repo, &["worktree", "prune"]).await?;
-    tokio::task::spawn_blocking(move || {
-        let _ = std::fs::remove_dir_all(&target);
-    });
-    Ok(())
+/// Where git keeps what belongs to the worktree at `path` alone (`<repo>/.git/worktrees/<name>`), if there is one of `repo` right there.
+/// It goes when the worktree is removed, and another worktree at the same path gets a new one.
+pub async fn worktree_dir(repo: &Path, path: &Path) -> Option<PathBuf> {
+    let ask = async |at: &Path, what: &str| {
+        let out = git(at, &["rev-parse", what]).await.ok()?;
+        std::fs::canonicalize(at.join(out.trim_end_matches('\n'))).ok()
+    };
+    let common = ask(repo, "--git-common-dir").await?;
+    let own = ask(path, "--git-dir").await?;
+    let here = ask(path, "--show-toplevel").await? == std::fs::canonicalize(path).ok()?;
+    (here && own != common && ask(path, "--git-common-dir").await? == common).then_some(own)
 }
 
 pub async fn remove_worktree(repo: &Path, path: &Path) -> Result<()> {

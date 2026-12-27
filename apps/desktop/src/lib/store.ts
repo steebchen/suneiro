@@ -1549,8 +1549,15 @@ export const actions = {
       workspaces,
       selectedWorkspace: before.selectedWorkspace === workspaceId ? firstListed(workspaces) : before.selectedWorkspace,
     });
-    const ok = await guard(api.archiveWorkspace(workspaceId).then(() => true));
-    if (!ok && ws) {
+    const done = await guard(api.archiveWorkspace(workspaceId).then((d) => d ?? {}));
+    if (done?.scriptFailed) {
+      const name = ws?.title || before.sessions[workspaceId]?.find((x) => x.title)?.title || ws?.name;
+      const text = `“${name}” is archived, but its archive script failed: ${done.scriptFailed}`;
+      const shown = get().toast?.text;
+      // Of several archived at once, every one is named. It stays until it is clicked: what the script should have stopped may still be running.
+      set({ toast: { kind: "error", text: shown?.includes("its archive script failed") ? `${shown}\n${text}` : text } });
+    }
+    if (!done && ws) {
       const back = [ws, ...get().workspaces.filter((w) => w.id !== ws.id)];
       set({ workspaces: IS_WEB ? inOrder(back) : back.sort((a, b) => b.createdAt - a.createdAt) });
       return false;

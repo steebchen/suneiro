@@ -886,9 +886,9 @@ impl Core {
         Ok(outcome(done, &act.repo, ws, session))
     }
 
-    /// Archive each target. Uncommitted work is stashed and comes back when the user restores it.
+    /// Archive each target. The folder of one on this Mac stays as it is.
     async fn root_clear(&self, act: &Act) -> Result<Value> {
-        let (mut cleared, mut unsure, mut problems) = (0, false, Vec::new());
+        let (mut cleared, mut unsure, mut problems, mut scripts) = (0, false, Vec::new(), Vec::new());
         for target in &act.clear {
             let ws = &target.ws;
             let result = match self.root_clearable(target) {
@@ -896,9 +896,12 @@ impl Core {
                 Ok(()) => self.archive_workspace(&ws.id).await.inspect_err(|_| unsure |= ws.is_cloud()),
                 Err(e) => Err(e),
             };
-            if let Err(e) = result {
-                problems.push(format!("{}: {}", target.lines().join(", "), clip(&format!("{e:#}"), 200)));
-                continue;
+            match result {
+                Ok(done) => scripts.extend(done.script_failed.map(|e| format!("{}: {e}", target.lines().join(", ")))),
+                Err(e) => {
+                    problems.push(format!("{}: {}", target.lines().join(", "), clip(&format!("{e:#}"), 200)));
+                    continue;
+                }
             }
             cleared += target.sessions.len();
             for s in &target.sessions {
@@ -914,6 +917,9 @@ impl Core {
         if total > 1 {
             value["title"] = json!(format!("{cleared} chats"));
             value["chatId"] = Value::Null;
+        }
+        if !scripts.is_empty() {
+            value["archiveScriptFailed"] = json!(scripts);
         }
         if problems.is_empty() {
             return Ok(value);

@@ -186,7 +186,7 @@ async fn restore_workspace(app: State<'_, App>, workspace_id: String) -> Res<Wor
 }
 
 #[tauri::command]
-async fn archive_workspace(app: State<'_, App>, workspace_id: String) -> Res<()> {
+async fn archive_workspace(app: State<'_, App>, workspace_id: String) -> Res<suneiro_core::Archived> {
     app.core.archive_workspace(&workspace_id).await.map_err(err)
 }
 
