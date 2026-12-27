@@ -336,3 +336,98 @@ async fn a_push_may_come_back_under_either_name_of_the_tasks_own_branch() -> Res
     cloud.detach();
     Ok(())
 }
+
+/// A push and a pull request, for which nobody chose a branch, against a cloud that takes only `<name>/task-<id>`.
+async fn publish_where_the_cloud_takes_only(name: &str) -> Result<()> {
+    let task = uuid::Uuid::new_v4().to_string();
+    let own = format!("{name}/task-{task}");
+    let (remote, branch) = (task.clone(), own.clone());
+    let done = Arc::new(Mutex::new(HashMap::<String, Value>::new()));
+    let commands = done.clone();
+    let fixture = server(move |r| {
+        if r.path == "/v1/capabilities" {
+            let mut caps = capabilities();
+            caps["features"] = json!({"workspaceCommands":true,"gitPublish":true});
+            caps["auth"]["capabilities"] = json!(["tasks:read","git:publish"]);
+            caps["repositories"][0]["permissions"] = json!(["read","publish"]);
+            return Reply::ok(caps);
+        }
+        if r.path == "/v1/tasks?limit=100" {
+            return Reply::ok(json!({"tasks":[]}));
+        }
+        if r.method == "POST" && r.path.ends_with("/workspace") {
+            // `normalizePublishPayload` in the cloud's repositories.ts: also `null` is another name.
+            if r.body.get("branch").is_some_and(|b| *b != json!(branch)) {
+                return Reply {
+                    status: 403,
+                    body: json!({"error":{"code":"branch_scope_mismatch","message":"Publish only the generated task branch"}}),
+                    drop: false,
+                };
+            }
+            let id = uuid::Uuid::new_v4().to_string();
+            let mut result = json!({"operation":r.body["operation"],"revision":r.body["expectedRevision"],"branch":branch});
+            if r.body["operation"] == "pr" {
+                result["url"] = json!("https://github.com/org/repo/pull/7");
+                result["number"] = json!(7);
+            }
+            commands.lock().insert(id.clone(), json!({"command":{"id":id,"taskId":remote,"kind":"workspace","status":"completed","result":{"result":result}}}));
+            return Reply::ok(json!({"task":fixture_task(&remote,"idle",0),"commandId":id}));
+        }
+        let id = r.path.rsplit('/').next().unwrap_or_default();
+        match commands.lock().get(id) {
+            Some(command) => Reply::ok(command.clone()),
+            None => Reply::error(404),
+        }
+    })
+    .await;
+    let (_dir, store, cloud, _, _) = setup(&fixture.endpoint);
+    cloud.connect_key("tenant-secret").await?;
+    let (workspace, _) = attach(&store, &cloud, Some(&task));
+    let bound = json!({"expectedRevision":"a".repeat(40),"expectedContentHash":"c".repeat(64),"confirm":true});
+    let with = |more: Value| {
+        let mut request = bound.clone();
+        for (key, value) in more.as_object().unwrap() {
+            request[key] = value.clone();
+        }
+        request
+    };
+    for request in [
+        json!({"operation":"push"}),
+        // The same again, and as a caller that says it has none.
+        json!({"operation":"push"}),
+        json!({"operation":"push","branch":null}),
+        json!({"operation":"pr","title":"Change","base":"main"}),
+    ] {
+        let result = cloud
+            .workspace_operation(&workspace.id, with(request.clone()))
+            .await
+            .with_context(|| format!("{name}: {request}"))?;
+        assert_eq!(result["branch"], json!(own), "{name}: {request}");
+    }
+    for r in fixture.requests.lock().iter() {
+        assert!(r.body.get("branch").is_none(), "{name}: {}", r.raw_body);
+    }
+    // The fixture is as strict as the cloud: the other name is refused there.
+    let other = if name == "phantom" { "suneiro" } else { "phantom" };
+    let refused = cloud
+        .workspace_operation(
+            &workspace.id,
+            with(json!({"operation":"push","branch":format!("{other}/task-{task}")})),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(refused.to_string(), "Suneiro Cloud refused this (http_error, HTTP 403); it was not retried.");
+    cloud.detach();
+    Ok(())
+}
+
+/// As Phantom's `main`.
+#[tokio::test]
+async fn a_push_and_a_pull_request_where_the_cloud_takes_only_the_old_name() -> Result<()> {
+    publish_where_the_cloud_takes_only("phantom").await
+}
+/// As from steebchen/phantom#138.
+#[tokio::test]
+async fn a_push_and_a_pull_request_where_the_cloud_takes_only_the_new_name() -> Result<()> {
+    publish_where_the_cloud_takes_only("suneiro").await
+}

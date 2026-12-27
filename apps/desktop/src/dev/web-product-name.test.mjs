@@ -152,6 +152,44 @@ test("a push comes back under either name of the task's own branch, and goes now
     assert.equal(p.requests.slice(before).filter((r) => r.path.endsWith("/workspace")).length, 0);
   }));
 
+// Phantom's `main` takes only the first name and steebchen/phantom#138 only the second one. Both fill in their own.
+for (const publishes of ["phantom", "suneiro"])
+  test(`push and pull request from the Changes panel, where the cloud takes only ${publishes}/task-<id>`, () =>
+    run({ publishes }, async (p) => {
+      p.repositories[0] = { ...fake.FAKE_REPO, permissions: ["read", "publish"] };
+      const id = await p.start("Greet by name");
+      const t = await app.open(p.endpoint, p.fetch);
+      await app.openChat("Greet by name");
+      await click($('[aria-label="Show changes and terminal"]'));
+      const publish = async (label, title) => {
+        await until(label, () => button(label) && !button(label).disabled);
+        await click(button(label));
+        const dialog = $(`[role="dialog"][aria-label="${label}"]`);
+        await act(async () => {
+          for (const [input, value] of title ? [[dialog.querySelector("input"), title]] : []) {
+            Object.getOwnPropertyDescriptor(win.HTMLInputElement.prototype, "value").set.call(input, value);
+            input.dispatchEvent(new win.Event("input", { bubbles: true }));
+          }
+        });
+        await click(dialog.querySelector('input[type="checkbox"]'));
+        await act(async () => void dialog.dispatchEvent(new win.Event("submit", { bubbles: true, cancelable: true })));
+        await until(`${label}: an end`, () => s().toast || /HTTP \d{3}/.test(said()));
+        assert.doesNotMatch(said(), /HTTP \d{3}/, label);
+        const told = s().toast.text;
+        await act(async () => app.useStore.setState({ toast: null }));
+        return told;
+      };
+      assert.equal(await publish("Push branch"), "Cloud action completed");
+      assert.equal(await publish("Create PR", "Greet politely"), "Pull request opened: https://github.com/octo/hello/pull/7");
+      const sent = p.requests.filter((r) => ["push", "pr"].includes(r.body?.operation));
+      assert.deepEqual(sent.map((r) => [r.body.operation, "branch" in r.body]), [["push", false], ["pr", false]]);
+      // The fake is as strict as the cloud: the other name is refused there.
+      const state = await t.invoke("cloud_workspace_state", { workspaceId: id });
+      const other = publishes === "phantom" ? "suneiro" : "phantom";
+      const request = { operation: "push", expectedRevision: state.revision, expectedContentHash: state.contentHash, confirm: true, branch: `${other}/task-${id}` };
+      await assert.rejects(t.invoke("cloud_workspace_operation", { workspaceId: id, request }), { status: 403, code: "branch_scope_mismatch" });
+    }));
+
 test("the whole app, page by page", () =>
   run({ billing: true }, async (p) => {
     p.repositories.push(fake.PRIVATE_REPO);
