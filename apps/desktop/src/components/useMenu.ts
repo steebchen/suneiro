@@ -16,7 +16,7 @@ export function useMenu(side: "below" | "above") {
     const r = trigger.current.getBoundingClientRect();
     const { offsetHeight: height, offsetWidth: width } = list.current;
     if (side === "above") setPos({ top: Math.max(8, r.top - height - 4), left: Math.max(8, Math.min(r.left, window.innerWidth - width - 8)) });
-    else setPos({ top: Math.max(8, Math.min(r.bottom + 4, window.innerHeight - height - 8)), right: Math.max(8, window.innerWidth - r.right) });
+    else setPos({ top: Math.max(8, Math.min(r.bottom + 4, window.innerHeight - height - 8)), right: Math.max(8, Math.min(window.innerWidth - r.right, window.innerWidth - width - 8)) });
   };
   useLayoutEffect(() => {
     if (!open) return;

@@ -109,8 +109,7 @@ test("a chat is its title and its model's short name, and nothing else", () =>
     assert.deepEqual(seen(chat("Fix the login")), ["Fix the login", "DeepSeek V4.1"]);
     assert.deepEqual(seen(chat("Add docs")), ["Add docs", "Sonnet 5.6"]);
     for (const row of chats()) assert.doesNotMatch(row.parentElement.outerHTML, /Cloud|phantom|⌘|Archive workspace/);
-    assert.doesNotMatch($("aside").textContent, /⌘/);
-    assert.doesNotMatch($("aside").outerHTML, /phantom|ploy|gateway/i);
+    assert.doesNotMatch($("aside").outerHTML, /⌘|phantom|ploy|gateway/i);
     // The line that lets the model go away as a whole: both wrap in a box of one line.
     const [title, model] = [...chat("Fix the login").querySelectorAll(".flex-wrap > *")];
     assert.deepEqual([text(title), text(model)], ["Fix the login", "DeepSeek V4.1"]);
@@ -222,6 +221,28 @@ test("the menu is beside the chat: it opens without going there, and gives the f
       await openDrawer();
       await key(name, chat("Fix the login"));
       assert.deepEqual([s().page, drawer()], ["workspace", false], JSON.stringify(name));
+    }
+  }));
+
+test("the menu stays on the screen when large text makes it as wide as that", () =>
+  run({}, async (p) => {
+    await p.start("Fix the login");
+    await app.open(p.endpoint, p.fetch);
+    await openDrawer();
+    const trigger = menuOf("Fix the login");
+    trigger.getBoundingClientRect = () => ({ left: 268, right: 312, top: 100, bottom: 144 });
+    const width = Object.getOwnPropertyDescriptor(win.HTMLElement.prototype, "offsetWidth");
+    let menu = 240;
+    Object.defineProperty(win.HTMLElement.prototype, "offsetWidth", { configurable: true, get: () => menu });
+    try {
+      for (const [is, right] of [[240, "78px"], [374, "8px"]]) {
+        menu = is;
+        await click(trigger);
+        assert.equal($("[role=menu]").style.right, right);
+        await key("Escape");
+      }
+    } finally {
+      Object.defineProperty(win.HTMLElement.prototype, "offsetWidth", width);
     }
   }));
 

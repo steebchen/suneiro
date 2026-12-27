@@ -12,12 +12,12 @@ import { isRefusedMemory, memoryProblem } from "../lib/web/rootMemory";
 import { useMenu } from "./useMenu";
 
 /** Web: what can be done with a Cloud chat, for mouse, touch and keyboard. */
-export function ChatMenu({ workspaceId, title, readOnly = false, onRename, onArchive, onMemory }: { workspaceId: string; title: string; /** The account lost its repository: no renaming, no archiving. Deleting stays possible. */ readOnly?: boolean; onRename?: () => void; onArchive?: () => void; /** Root's chat: the page of what it remembers. */ onMemory?: () => void }) {
+export function ChatMenu({ workspaceId, title, readOnly = false, buttonClass = "rounded p-2.5 text-muted hover:bg-hover hover:text-fg md:p-1.5", onRename, onArchive, onMemory }: { workspaceId: string; title: string; /** The account lost its repository: no renaming, no archiving. Deleting stays possible. */ readOnly?: boolean; buttonClass?: string; onRename?: () => void; onArchive?: () => void; /** Root's chat: the page of what it remembers. */ onMemory?: () => void }) {
   const blocked = useStore((s) => deleteBlocked(s, workspaceId));
   const reason = useId();
   const { open, triggerProps, menuProps, close } = useMenu("below");
 
-  const item = "flex w-full items-start gap-2 rounded px-2 py-2.5 text-left text-[13px] outline-none md:py-1.5";
+  const item = "flex w-full items-start gap-2 rounded px-2 py-2.5 text-left text-[13px] outline-none max-md:min-h-11 max-md:py-3 max-md:text-[0.8125rem] md:py-1.5";
 
   return (
     // Clicks in the portaled list bubble here too, not to the row that holds the menu.
@@ -27,7 +27,7 @@ export function ChatMenu({ workspaceId, title, readOnly = false, onRename, onArc
         aria-label={`Chat options: ${title}`}
         title="Chat options"
         {...triggerProps}
-        className="rounded p-2.5 text-muted hover:bg-hover hover:text-fg md:p-1.5"
+        className={buttonClass}
       >
         <MoreHorizontal size={14} />
       </button>

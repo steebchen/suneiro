@@ -18,6 +18,7 @@ import {
   Loader2,
   Mail,
   MailOpen,
+  MessageCircleQuestion,
   Pencil,
   Plus,
   Settings as SettingsIcon,
@@ -33,8 +34,11 @@ import { AddRepoMenu } from "./AddRepoMenu";
 import { RootButton } from "./RootChat";
 import { openRepoSettings } from "./RepoSettings";
 import { isCloudWorkspace, NO_REPOSITORY, NO_REPOSITORY_HINT } from "../lib/cloud";
+import { findModel, modelName, shortModelName } from "../lib/models";
+import { useNarrow } from "../lib/narrow";
 import { IS_WEB } from "../lib/platform";
 import { askDeleteChat, deleteBlocked } from "../lib/web/deleteChat";
+import { ChatMenu } from "./DeleteChat";
 import { LocationTag } from "./LocationTag";
 import { planName, planUnread, statusLabel, usePlanStore } from "../lib/plans";
 import { SupportButton } from "./WebSupport";
@@ -110,7 +114,11 @@ function useRepoDrag(listRef: React.RefObject<HTMLDivElement | null>) {
 }
 
 /** Web below the `md` width: a drawer over the content instead of a fixed column. */
-const DRAWER = "max-md:fixed max-md:inset-y-0 max-md:left-0 max-md:z-40 max-md:w-[min(300px,85vw)]! max-md:shadow-2xl";
+const DRAWER = "max-md:fixed max-md:inset-y-0 max-md:left-0 max-md:z-40 max-md:w-[min(20rem,85vw)]! max-md:overflow-y-auto max-md:shadow-2xl";
+/** Its rows and buttons are big enough for a finger, and their text follows the browser's text size. */
+const ROW = IS_WEB && "max-md:min-h-11 max-md:text-sm";
+/** One with only an icon. Its width doesn't follow the text size, because the row's text needs that space. */
+const ICON = "flex h-11 w-[44px] shrink-0 items-center justify-center rounded-md text-muted hover:bg-hover hover:text-fg";
 
 export function Sidebar({ drawer = false, onNavigate }: { drawer?: boolean; onNavigate?: () => void } = {}) {
   const repos = useStore((s) => s.repos);
@@ -121,6 +129,23 @@ export function Sidebar({ drawer = false, onNavigate }: { drawer?: boolean; onNa
   // Dropping right before or after itself leaves the order unchanged: no indicator.
   const drop = drag && drag.drop !== from && drag.drop !== from + 1 ? drag.drop : -1;
   const { width, ref, onPointerDown } = useResizable("runner.sidebarWidth", 280, 200, 480, "right");
+  const narrow = useNarrow();
+  const add = (
+    <AddRepoMenu
+      align="right"
+      trigger={(open) => (
+        <button onClick={open} title={IS_WEB ? "Add GitHub repository" : "Add repository"} className={narrow ? ICON : "rounded p-1.5 text-muted hover:bg-hover hover:text-fg"}>
+          <FolderPlus size={narrow ? 18 : 15} />
+        </button>
+      )}
+    />
+  );
+  const brand = (
+    <>
+      <BrandMark size={26} />
+      <span className="suneiro-wordmark text-base">Suneiro</span>
+    </>
+  );
   return (
     <aside
       ref={ref as React.RefObject<HTMLElement>}
@@ -132,31 +157,34 @@ export function Sidebar({ drawer = false, onNavigate }: { drawer?: boolean; onNa
         if (hit?.matches("[role=button], [data-navigates]")) onNavigate?.();
       }}
     >
-      <ResizeHandle edge="right" onPointerDown={onPointerDown} />
-      <div className="flex h-13 shrink-0 items-center justify-end px-2" data-tauri-drag-region>
-        <AddRepoMenu
-          align="right"
-          trigger={(open) => (
-            <button onClick={open} title={IS_WEB ? "Add GitHub repository" : "Add repository"} className="rounded p-1.5 text-muted hover:bg-hover hover:text-fg">
-              <FolderPlus size={15} />
-            </button>
-          )}
-        />
-      </div>
-      <div className="mb-3 flex items-center gap-2 px-4 text-fg" data-tauri-drag-region>
-        <BrandMark size={26} />
-        <span className="suneiro-wordmark text-base">Suneiro</span>
-      </div>
+      {narrow ? (
+        <div className="flex h-12 shrink-0 items-center gap-2 pr-2 pl-4 text-fg">
+          {brand}
+          <span className="ml-auto flex">{add}</span>
+        </div>
+      ) : (
+        <>
+          <ResizeHandle edge="right" onPointerDown={onPointerDown} />
+          <div className="flex h-13 shrink-0 items-center justify-end px-2" data-tauri-drag-region>
+            {add}
+          </div>
+          <div className="mb-3 flex items-center gap-2 px-4 text-fg" data-tauri-drag-region>
+            {brand}
+          </div>
+        </>
+      )}
       <div className="space-y-0.5 px-2 pb-2">
         <RootButton />
         <HomeButton />
                   {!IS_WEB && <InsightsButton />}
       </div>
-      <div ref={listRef} className="flex-1 overflow-y-auto px-2 pb-3">
+      {/* On a low screen it keeps a repository's header and three chats, and the whole drawer scrolls. */}
+      <div ref={listRef} className={clsx("flex-1 overflow-y-auto px-2 pb-3", IS_WEB && "max-md:min-h-45")}>
         {repos.map((r, i) => (
           <RepoGroup
             key={r.id}
             repo={r}
+            narrow={narrow}
             collapsed={collapsed.includes(r.id)}
             dragging={drag?.id === r.id}
             dropBefore={drop === i}
@@ -173,14 +201,14 @@ export function Sidebar({ drawer = false, onNavigate }: { drawer?: boolean; onNa
         <CloudMovedNote />
         <CloudAccountButton />
         {IS_WEB && <AccountButton />}
-        {IS_WEB && <SupportButton />}
+        {IS_WEB && <SupportButton className={clsx("flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-muted hover:bg-hover hover:text-fg", ROW)} />}
         <button
           data-navigates
           onClick={() => actions.openSettings(useStore.getState().page !== "settings")}
-          className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-muted hover:bg-hover hover:text-fg"
+          className={clsx("flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-muted hover:bg-hover hover:text-fg", ROW)}
         >
           <SettingsIcon size={14} /> Settings
-          <span className="ml-auto text-[10px] text-faint">⌘,</span>
+          {!narrow && <span className="ml-auto text-[10px] text-faint">⌘,</span>}
         </button>
       </div>
     </aside>
@@ -217,12 +245,13 @@ function HomeButton() {
       onClick={() => actions.openHome()}
       className={clsx(
         "flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left",
+        ROW,
         active ? "bg-hover font-medium text-fg" : "text-fg/90 hover:bg-hover/60",
       )}
     >
       <House size={14} className="shrink-0 text-muted" />
       <span className="flex-1">Home</span>
-      <span className="text-[11px] text-faint">{count}</span>
+      <span className={clsx("text-[11px] text-faint", IS_WEB && "max-md:text-xs")}>{count}</span>
     </button>
   );
 }
@@ -254,6 +283,7 @@ function InsightsButton() {
 
 function RepoGroup({
   repo,
+  narrow,
   collapsed,
   dragging,
   dropBefore,
@@ -262,6 +292,7 @@ function RepoGroup({
   onPointerDown,
 }: {
   repo: Repo;
+  narrow: boolean;
   collapsed: boolean;
   dragging: boolean;
   dropBefore: boolean;
@@ -279,25 +310,25 @@ function RepoGroup({
       )}
       <div
         onPointerDown={onPointerDown}
-        className="group flex h-7 items-center gap-1 pr-2 pl-1 text-[11px] font-semibold tracking-wide text-muted uppercase"
+        className={clsx("group flex h-7 items-center gap-1 pr-2 pl-1 text-[11px] font-semibold tracking-wide text-muted uppercase", IS_WEB && "max-md:h-auto max-md:min-h-11 max-md:pr-0 max-md:text-[0.6875rem]")}
       >
         <button
           onClick={onToggle}
           aria-expanded={!collapsed}
           title={repo.unavailable ? NO_REPOSITORY : repo.path}
-          className="flex min-w-0 flex-1 items-center gap-1 rounded py-1 text-left tracking-wide uppercase hover:text-fg"
+          className={clsx("flex min-w-0 flex-1 items-center gap-1 rounded py-1 text-left tracking-wide uppercase hover:text-fg", IS_WEB && "max-md:min-h-11")}
         >
           <ChevronRight size={12} className={clsx("shrink-0 text-faint transition-transform", !collapsed && "rotate-90")} />
           <span className="truncate">{repo.name}</span>
           {collapsed && list.length > 0 && <span className="font-normal text-faint">{list.length}</span>}
         </button>
-        {repo.unavailable && <EyeOff size={12} aria-label={NO_REPOSITORY_HINT} className="shrink-0 text-faint" />}
+        {repo.unavailable && <EyeOff size={12} aria-label={NO_REPOSITORY_HINT} className={clsx("shrink-0 text-faint", IS_WEB && "max-md:mx-[16px]")} />}
         {list.length === 0 && !repo.unavailable && (
           <button
             data-no-drag
             onClick={() => actions.removeRepo(repo.id)}
             title="Remove repository"
-            className="hidden rounded p-1 hover:bg-hover hover:text-fg group-hover:block"
+            className={clsx("hidden rounded p-1 hover:bg-hover hover:text-fg group-hover:block", IS_WEB && "max-md:h-11 max-md:w-[44px] max-md:items-center max-md:justify-center max-md:group-hover:flex")}
           >
             <Trash2 size={12} />
           </button>
@@ -321,20 +352,20 @@ function RepoGroup({
         {!repo.unavailable && <button
           data-no-drag
           onClick={() => actions.createWorkspace(repo.id)}
-          title="New workspace (⌘N)"
-          className="rounded p-1 hover:bg-hover hover:text-fg"
+          title={narrow ? "New workspace" : "New workspace (⌘N)"}
+          className={narrow ? ICON : "rounded p-1 hover:bg-hover hover:text-fg"}
         >
-          <Plus size={13} />
+          <Plus size={narrow ? 16 : 13} />
         </button>}
       </div>
-      {!collapsed && list.map((w) => <WorkspaceRow key={w.id} ws={w} index={workspaces.indexOf(w)} />)}
+      {!collapsed && list.map((w) => <WorkspaceRow key={w.id} ws={w} index={workspaces.indexOf(w)} narrow={narrow} />)}
     </div>
   );
 }
 
 const NEEDS_ANSWER = "Needs your answer";
 
-const WorkspaceRow = memo(function WorkspaceRow({ ws, index }: { ws: Workspace; index: number }) {
+const WorkspaceRow = memo(function WorkspaceRow({ ws, index, narrow }: { ws: Workspace; index: number; narrow: boolean }) {
   const selected = useStore((s) => s.page === "workspace" && s.selectedWorkspace === ws.id);
   const activity = useStore((s) => workspaceActivity(s, ws.id));
   const asks = IS_WEB && activity === "needs-input";
@@ -351,16 +382,54 @@ const WorkspaceRow = memo(function WorkspaceRow({ ws, index }: { ws: Workspace; 
   const renamable = useStore((s) => canRename(s, ws));
   const off = readOnly ? NO_REPOSITORY_HINT : null;
   const showArchive = !renaming && !readOnly && ws.status !== "creating";
+  const titleClass = clsx(ws.unread ? "font-semibold text-fg" : selected ? "font-medium text-fg" : "text-fg/90", !title && !ws.unread && "text-muted");
+  const openMenu = (e: React.MouseEvent) => {
+    e.preventDefault();
+    setMenu({ x: e.clientX, y: e.clientY });
+  };
+  const rename = (value: string | null) => {
+    setRenaming(false);
+    if (value !== null && value.trim() && value.trim() !== display) void actions.renameWorkspace(ws.id, value);
+  };
 
+  const contextMenu = menu && (
+    <ContextMenu
+      at={menu}
+      onClose={() => setMenu(null)}
+      items={[
+        ws.unread
+          ? { label: "Mark as read", icon: MailOpen, onSelect: () => actions.markUnread(ws.id, false) }
+          : { label: "Mark as unread", icon: Mail, onSelect: () => actions.markUnread(ws.id, true) },
+        ...(renamable ? [{ label: "Rename…", icon: Pencil, disabled: off, onSelect: () => setRenaming(true) }] : []),
+        { label: "Archive", icon: Archive, disabled: off, onSelect: () => actions.archiveWorkspace(ws.id) },
+        ...(deletable ? [{ label: "Delete chat", icon: Trash2, disabled: blocked, onSelect: () => askDeleteChat(ws.id, display) }] : []),
+      ]}
+    />
+  );
+
+  if (narrow)
+    return (
+      <>
+        <PhoneRow
+          ws={ws}
+          title={display}
+          titleClass={titleClass}
+          selected={selected}
+          activity={activity}
+          status={status}
+          onContextMenu={openMenu}
+          onRename={renaming ? rename : undefined}
+          menu={<ChatMenu workspaceId={ws.id} title={display} readOnly={readOnly} buttonClass={ICON} onRename={renamable ? () => setRenaming(true) : undefined} onArchive={() => void actions.archiveWorkspace(ws.id)} />}
+        />
+        {contextMenu}
+      </>
+    );
   return (
     <>
       <div
         role="button"
         onClick={() => !renaming && actions.selectWorkspace(ws.id)}
-        onContextMenu={(e) => {
-          e.preventDefault();
-          setMenu({ x: e.clientX, y: e.clientY });
-        }}
+        onContextMenu={openMenu}
         className={clsx(
           "group relative flex w-full flex-col rounded-md px-2 py-1.5 text-left",
           selected ? "bg-hover" : "hover:bg-hover/60",
@@ -370,23 +439,9 @@ const WorkspaceRow = memo(function WorkspaceRow({ ws, index }: { ws: Workspace; 
         <div className="flex w-full items-center gap-2">
           <StatusDot activity={activity} setup={ws.status} label={asks ? NEEDS_ANSWER : status} />
           {renaming ? (
-            <RenameInput
-              initial={display}
-              onDone={(value) => {
-                setRenaming(false);
-                if (value !== null && value.trim() && value.trim() !== display) void actions.renameWorkspace(ws.id, value);
-              }}
-            />
+            <RenameInput initial={display} onDone={rename} />
           ) : (
-            <span
-              className={clsx(
-                "flex-1 truncate",
-                ws.unread ? "font-semibold text-fg" : selected ? "font-medium text-fg" : "text-fg/90",
-                !title && !ws.unread && "text-muted",
-              )}
-            >
-              {display}
-            </span>
+            <span className={clsx("flex-1 truncate", titleClass)}>{display}</span>
           )}
           <span className={clsx("shrink-0", showArchive && "group-hover:invisible")}>
             {pr ? <PrBadge pr={pr} /> : index < 9 && <span className="text-[10px] text-faint">⌘{index + 1}</span>}
@@ -415,23 +470,83 @@ const WorkspaceRow = memo(function WorkspaceRow({ ws, index }: { ws: Workspace; 
           </button>
         )}
       </div>
-      {menu && (
-        <ContextMenu
-          at={menu}
-          onClose={() => setMenu(null)}
-          items={[
-            ws.unread
-              ? { label: "Mark as read", icon: MailOpen, onSelect: () => actions.markUnread(ws.id, false) }
-              : { label: "Mark as unread", icon: Mail, onSelect: () => actions.markUnread(ws.id, true) },
-            ...(renamable ? [{ label: "Rename…", icon: Pencil, disabled: off, onSelect: () => setRenaming(true) }] : []),
-            { label: "Archive", icon: Archive, disabled: off, onSelect: () => actions.archiveWorkspace(ws.id) },
-            ...(deletable ? [{ label: "Delete chat", icon: Trash2, disabled: blocked, onSelect: () => askDeleteChat(ws.id, display) }] : []),
-          ]}
-        />
-      )}
+      {contextMenu}
     </>
   );
 });
+
+/** What the dot says without words of its own. */
+const STATE_WORDS = { "needs-input": NEEDS_ANSWER, running: "Working", error: "Failed", unread: "Unread", idle: null };
+
+/**
+ * Web below the `md` width: a chat on one line, `status · title · model · menu`. The title keeps its space: what doesn't fit
+ * beside it in full wraps to a second line, which is cut off. So the model is there as a whole or not at all.
+ */
+function PhoneRow({ ws, title, titleClass, selected, activity, status, menu, onContextMenu, onRename }: {
+  ws: Workspace;
+  title: string;
+  titleClass: string;
+  selected: boolean;
+  activity: ReturnType<typeof workspaceActivity>;
+  status: string | null;
+  menu: React.ReactNode;
+  onContextMenu: (e: React.MouseEvent) => void;
+  /** Its title is being changed. */
+  onRename?: (value: string | null) => void;
+}) {
+  // One chat per task, so it has one model.
+  const model = useStore((s) => {
+    const session = s.sessions[ws.id]?.[0];
+    return session?.model ? modelName(session.agentId, findModel(s.cloudCatalogs, session.agentId, session.model), session.model) : "";
+  });
+  const asks = activity === "needs-input";
+  // As `StatusDot` chooses its dot, for whoever doesn't see it.
+  const starts = ws.status === "creating" || (ws.status === "setting_up" && activity === "idle");
+  const failed = ws.status === "setup_failed" || ws.status === "failed";
+  const state = asks ? NEEDS_ANSWER : (status ?? (starts ? "Working" : failed ? "Failed" : (STATE_WORDS[activity] ?? (ws.unread ? "Unread" : null))));
+  const short = shortModelName(model);
+  const mark = (
+    <span className="flex w-[16px] shrink-0 items-center justify-center" {...(state ? { role: "img", "aria-label": state, title: state, "data-workspace-status": "" } : {})}>
+      {asks ? <MessageCircleQuestion size={14} className="text-warn" /> : <StatusDot activity={activity} setup={ws.status} label={null} />}
+    </span>
+  );
+  const open = () => actions.selectWorkspace(ws.id);
+  return (
+    <div onContextMenu={onContextMenu} className={clsx("flex items-center rounded-md not-last:mb-0.5", selected ? "bg-hover" : "hover:bg-hover/60")}>
+      {onRename ? (
+        <div className="flex min-h-11 min-w-0 flex-1 items-center gap-2 pl-2">
+          {mark}
+          {/* Safari zooms into a field with smaller text. */}
+          <RenameInput initial={title} onDone={onRename} className="py-1 max-md:text-base" />
+        </div>
+      ) : (
+        <div
+          role="button"
+          tabIndex={0}
+          onClick={open}
+          onKeyDown={(e) => {
+            if (e.key !== "Enter" && e.key !== " ") return;
+            e.preventDefault();
+            e.currentTarget.click();
+          }}
+          className="relative flex min-h-11 min-w-0 flex-1 items-center gap-2 rounded-md pl-2 text-left"
+        >
+          {mark}
+          <span className="flex h-lh min-w-0 flex-1 flex-wrap content-start items-baseline gap-x-2 overflow-hidden text-sm">
+            <span className={clsx("max-w-full min-w-0 grow truncate", titleClass)}>{title}</span>
+            {(asks || short) && (
+              <span aria-hidden className={clsx("shrink-0 text-xs leading-[inherit]", asks ? "font-medium text-warn" : "text-muted")}>
+                {asks ? NEEDS_ANSWER : short}
+              </span>
+            )}
+          </span>
+          {model && <span className="sr-only">{` Model ${model}`}</span>}
+        </div>
+      )}
+      {menu}
+    </div>
+  );
+}
 
 function DiffStat({ workspaceId }: { workspaceId: string }) {
   const stats = useStore((s) => s.diffStats[workspaceId]);
@@ -555,7 +670,7 @@ export function CloudMovedNote() {
 function AccountButton() {
   const active = useStore((s) => s.page === "account");
   return (
-    <button data-navigates onClick={() => actions.openAccount()} className={clsx("flex w-full items-center gap-2 rounded-md px-2 py-1.5 hover:bg-hover hover:text-fg", active ? "bg-hover text-fg" : "text-muted")}>
+    <button data-navigates onClick={() => actions.openAccount()} className={clsx("flex w-full items-center gap-2 rounded-md px-2 py-1.5 hover:bg-hover hover:text-fg", ROW, active ? "bg-hover text-fg" : "text-muted")}>
       <UserRound size={14} className="shrink-0" /> Account
     </button>
   );
@@ -581,9 +696,9 @@ function CloudAccountButton() {
       data-navigates
       onClick={() => (IS_WEB ? actions.openBilling() : actions.openSettings(true))}
       title={IS_WEB ? "Billing" : account.connected ? `Suneiro Cloud${account.subject ? " · " + account.subject : ""}` : "Sign in or create a Suneiro account"}
-      className={clsx("flex w-full items-center gap-2 rounded-md px-2 py-1.5 hover:bg-hover", required ? "text-warn" : account.connected ? "text-fg" : "text-accent")}
+      className={clsx("flex w-full items-center gap-2 rounded-md px-2 py-1.5 hover:bg-hover", ROW, required ? "text-warn" : account.connected ? "text-fg" : "text-accent")}
     >
-      <Cloud size={14} /> <span className="truncate">{label}</span>
+      <Cloud size={14} className={IS_WEB ? "max-md:shrink-0" : undefined} /> <span className="truncate">{label}</span>
       {account.connected && !required && <span className="ml-auto size-1.5 shrink-0 rounded-full bg-accent" aria-label="Signed in" />}
     </button>
   );
