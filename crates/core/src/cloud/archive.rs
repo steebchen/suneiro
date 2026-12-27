@@ -332,7 +332,7 @@ fn lock_key(link: &Link) -> &str {
     link.session_id.as_deref().unwrap_or(&link.workspace_id)
 }
 
-pub(super) struct Forgotten {
+pub(crate) struct Forgotten {
     pub sessions: Vec<String>,
     /// Names of files in the app's attachment folder that no other chat uses.
     pub images: Vec<String>,
@@ -357,6 +357,12 @@ fn forget_rows(conn: &mut rusqlite::Connection, workspace_id: &str) -> Result<Fo
         |r| r.get(0),
     )?;
     ensure!(is_cloud, "Only a cloud chat can be forgotten");
+    let forgotten = forget_chats(&tx, workspace_id)?;
+    tx.commit()?;
+    Ok(forgotten)
+}
+/// Removes a workspace, of the cloud or of this Mac, with its chats and everything that is known about them.
+pub(crate) fn forget_chats(tx: &rusqlite::Transaction, workspace_id: &str) -> Result<Forgotten> {
     let strings = |sql: &str, id: &str| -> rusqlite::Result<Vec<String>> {
         tx.prepare(sql)?.query_map([id], |r| r.get(0))?.collect()
     };
@@ -366,6 +372,12 @@ fn forget_rows(conn: &mut rusqlite::Connection, workspace_id: &str) -> Result<Fo
          UNION SELECT json_extract(request,'$.name') FROM cloud_commands WHERE workspace_id=?1 AND kind='attachment' AND json_extract(request,'$.name') IS NOT NULL",
         workspace_id,
     )?;
+    // Messages of a chat on this Mac keep the whole path. Only the app's own copies are meant.
+    let paths = strings(
+        "SELECT i.value FROM events e JOIN sessions s ON s.id=e.session_id, json_each(CASE WHEN json_valid(e.data) THEN e.data ELSE '{}' END,'$.images') i WHERE s.workspace_id=?1 AND i.type='text'",
+        workspace_id,
+    )?;
+    images.extend(paths.iter().map(Path::new).filter(|p| p.parent().and_then(Path::file_name) == Some("attachments".as_ref())).filter_map(|p| p.file_name()?.to_str().map(Into::into)));
     let tables: HashSet<String> = tx
         .prepare("SELECT name FROM sqlite_master WHERE type='table'")?
         .query_map([], |r| r.get(0))?
@@ -407,7 +419,6 @@ fn forget_rows(conn: &mut rusqlite::Connection, workspace_id: &str) -> Result<Fo
             unused.push(name);
         }
     }
-    tx.commit()?;
     Ok(Forgotten {
         sessions,
         images: unused,

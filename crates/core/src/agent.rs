@@ -918,6 +918,7 @@ impl Agents {
             return;
         }
         let _ = self.store.set_workspace_branch(workspace_id, &branch);
+        let _ = self.store.made_branch_renamed(workspace_id, &ws.branch, &branch);
         self.emitter.emit(Event::WorkspaceBranch { workspace_id: workspace_id.into(), branch });
     }
 
