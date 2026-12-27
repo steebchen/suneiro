@@ -38,7 +38,7 @@ import { CommandPermission } from "./CommandPermission";
 import { EditPermission } from "./EditPermission";
 import { editPermission } from "../lib/editPermission";
 import { commandPermission } from "../lib/permission";
-import { changesMissing, LOST_WHILE, type Pause, PAUSE } from "../lib/taskFailure";
+import { changesMissing, LOST_WHILE, type Pause, PAUSE, pauseText } from "../lib/taskFailure";
 import { CloudTaskFailure } from "./CloudTaskFailure";
 import { CloudAccessPendingNotice, PlanLimitNotice, PlanRequiredNotice } from "./Paywall";
 import { PlanGate } from "./WebBilling";
@@ -790,7 +790,7 @@ function Composer({ sessionId, workspaceId }: { sessionId: string; workspaceId: 
   /** Cloud: a pull request is being made ("create") or updated. Until that has ended, what is written stays here. */
   const publishes = usePublishStore((s) => { const run = waitsFor(s.chats[sessionId] ?? newPublish); return run ? (run.update ? "update" : "create") : null; });
   const unfinished = usePublishStore((s) => !!s.chats[sessionId]?.run?.unfinished);
-  // At its time limit: only the person's own message goes on, also an empty one, and one at a time.
+  // Paused: only the person's own message goes on, also an empty one, and one at a time.
   const pause = useStore((s) => (IS_WEB && s.views[sessionId]?.pause) || null);
   const onItsWay = useStore((s) => ["sending", "checking", "accepted"].includes(s.views[sessionId]?.outgoing?.state ?? ""));
   const canSend = !publishes && !modelGone && !cloudGone && !ended && !planNeeded && !(closed && !started) && !recoveryBlocked && (!cloud || imageInput === true || images.length === 0) && !over.length && (pause ? pause === "paused" && !onItsWay && !images.length : !!draft.trim() || images.length > 0);
@@ -1101,14 +1101,15 @@ function Composer({ sessionId, workspaceId }: { sessionId: string; workspaceId: 
   );
 }
 
-/** A task at its time limit, above its text box: nothing went wrong. `busy`: the person has gone on, and the cloud hasn't answered yet. */
+/** A paused task, above its text box: nothing went wrong. `busy`: the person has gone on, and the cloud hasn't answered yet. */
 function PauseNote({ sessionId, pause, disabled, busy, onContinue }: { sessionId: string; pause: Pause; disabled: boolean; busy: boolean; onContinue: () => void }) {
   const problem = useStore((s) => s.views[sessionId]?.pauseProblem);
+  const reason = useStore((s) => s.views[sessionId]?.pauseReason);
   return (
     <div role="note" data-pause={pause} className="mb-2 rounded-lg border border-border bg-elevated px-3 py-2.5 text-xs">
       <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
         <div className="min-w-0 flex-1 basis-56 leading-relaxed">
-          <p>{PAUSE[pause]}</p>
+          <p>{pauseText(pause, reason)}</p>
           {pause === "paused" && <p className="text-[11px] text-muted">{PAUSE.costs}</p>}
         </div>
         {pause === "paused" && (

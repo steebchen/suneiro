@@ -568,3 +568,224 @@ test("an archived chat whose task is paused can be restored, and is paused then"
     await works("Continue");
     assert.equal(posts(p).length, 1);
   }, { retentionDays: null }));
+
+// ---- 7. The archive, which deletes a chat after some days ----
+
+const archives = { archiveDays: 30, retentionDays: null, clock: () => Date.now() };
+const DAY = 86_400_000;
+const main = () => text($("main")) ?? "";
+const onlyRead = () => {
+  assert.deepEqual([note(), go(), composer()], [null, undefined, null]);
+  assert.match(main(), /archived/);
+};
+const openArchived = async (id) => {
+  await act(() => actions.openArchived(id));
+  await until("the archived chat", () => s().page === "workspace" && view()?.loaded && button("Restore", $("main")));
+};
+/** The next reads of this task are answered as the cloud has it then, and come only once `release` is called. */
+const slowReads = (p, id) => {
+  const slow = { on: false, waiting: 0 };
+  const released = new Promise((r) => (slow.release = r));
+  slow.fetch = async (url, init) => {
+    const answer = await p.fetch(url, init);
+    if (slow.on && (init?.method ?? "GET") === "GET" && String(url).endsWith(`/v1/tasks/${id}`)) {
+      slow.waiting++;
+      await released;
+    }
+    return answer;
+  };
+  return slow;
+};
+
+for (const [name, stopped] of [["paused", true], ["still stopping", false]])
+  test(`a task that is ${name} is archived: no Continue there, and restored it is paused, with Continue`, () =>
+    run(async (p, id) => {
+      if (stopped) await paused(p, id);
+      else {
+        await act(async () => p.reachLimit(id));
+        await isStopping();
+      }
+      const ws = s().selectedWorkspace;
+      localStorage.setItem("suneiro.archiveTold", "1");
+      await act(() => actions.archiveWorkspace(ws));
+      assert.equal(p.tasks.get(id).status, "archived");
+      if (!stopped) await act(async () => p.pauseDone(id));
+      await openArchived(ws);
+      onlyRead();
+      await reload(p);
+      await openArchived(id);
+      onlyRead();
+      assert.deepEqual(alarms(), []);
+      await click(button("Restore", $("main")));
+      await isPaused();
+      quiet();
+      assert.deepEqual(posts(p), []);
+      await click(go());
+      await works("Continue");
+      assert.equal(posts(p).length, 1);
+    }, archives));
+
+test("Undo right after archiving shows the pause again", () =>
+  run(async (p, id) => {
+    await paused(p, id);
+    localStorage.setItem("suneiro.archiveTold", "1");
+    await act(() => actions.archiveWorkspace(s().selectedWorkspace));
+    await until("Undo", () => button("Undo"));
+    await click(button("Undo"));
+    await isPaused();
+    await click(go());
+    await works("Continue");
+  }, archives));
+
+test("archived in another window just before the click: nothing is sent, and the text is still there after Restore", () =>
+  run(async (p, id) => {
+    await paused(p, id);
+    await type("Go on");
+    // This page has not heard of it.
+    Object.assign(p.tasks.get(id), { archivedStatus: p.tasks.get(id).status, status: "archived", archivedAt: Date.now() });
+    await click(go());
+    await until("read only", () => !composer());
+    onlyRead();
+    assert.deepEqual([posts(p), view().outgoing], [[], null]);
+    assert.match(main(), /Go on/);
+    await click(button("Restore", $("main")));
+    await isPaused();
+    assert.equal(composer().value, "Go on");
+    assert.deepEqual(posts(p), []);
+  }, archives));
+
+test("deleted in another window just before the click: nothing is sent, and the chat is gone", () =>
+  run(async (p, id) => {
+    await paused(p, id);
+    await type("Go on");
+    Object.assign(p.tasks.get(id), { status: "expired", retentionUntil: Date.now() - 1000, events: [], purgedAt: new Date().toISOString() });
+    assert.equal(p.tasks.get(id).pauseState, "paused");
+    await click(go());
+    await until("gone", () => !s().workspaces.some((w) => w.id === id) && s().page === "home");
+    await settle(30);
+    assert.deepEqual([posts(p), note(), go()], [[], null, undefined]);
+  }, archives));
+
+test("deleted by the cloud after its days in the archive, a paused task is gone, and an old answer that says paused doesn't bring it back", () =>
+  run(async (p, id) => {
+    await paused(p, id);
+    const slow = slowReads(p, id);
+    const ws = s().selectedWorkspace;
+    localStorage.setItem("suneiro.archiveTold", "1");
+    await act(() => actions.archiveWorkspace(ws));
+    await app.close();
+    await app.open(p.endpoint, slow.fetch);
+    await openArchived(id);
+    const chat = sessionId();
+    slow.on = true;
+    const read = actions.reconnectCloud(chat);
+    await until("the read", () => slow.waiting > 0);
+    slow.on = false;
+    await app.pass(30 * DAY + 4 * 3_600_000);
+    await app.look();
+    assert.equal(p.tasks.get(id).status, "expired");
+    await until("gone", () => !s().workspaces.some((w) => w.id === id));
+    await act(async () => (slow.release(), await read));
+    await settle(50);
+    assert.deepEqual([s().workspaces.some((w) => w.id === id), s().views[chat]?.pause ?? null, note(), go(), posts(p)], [false, null, null, undefined, []]);
+    assert.deepEqual((await app.api.listAllWorkspaces()).filter((w) => w.id === id), []);
+  }, archives));
+
+test("a message that the cloud took as the chat was deleted doesn't bring the chat back", () =>
+  run(async (p, id) => {
+    await paused(p, id);
+    const slow = { release: null };
+    const answered = new Promise((r) => (slow.release = r));
+    await app.close();
+    await app.open(p.endpoint, async (url, init) => {
+      const answer = await p.fetch(url, init);
+      if (init?.method === "POST" && /\/messages$/.test(String(url))) await answered;
+      return answer;
+    });
+    await isPaused();
+    const chat = sessionId();
+    await click(go());
+    await until("the message", () => posts(p).length === 1);
+    Object.assign(p.tasks.get(id), { status: "expired", retentionUntil: Date.now() - 1000, events: [], purgedAt: new Date().toISOString() });
+    await app.look();
+    await until("gone", () => !s().workspaces.some((w) => w.id === id));
+    await act(async () => slow.release());
+    await settle(50);
+    assert.deepEqual([s().workspaces.some((w) => w.id === id), !!s().views[chat], posts(p).length], [false, false, 1]);
+  }, archives));
+
+// ---- 8. Why it is paused, and a cloud that can't pause ----
+
+const seenErrors = () => {
+  const seen = new Set();
+  const stop = app.useStore.subscribe(() => view()?.transcript.items.forEach((it) => it.kind === "error" && seen.add(it.text)));
+  return () => (stop(), [...seen]);
+};
+const L1 = "This task is stopping because its machine stopped answering. If its files can be kept, you can continue here.";
+const L2 = "Paused because its machine stopped answering. Its files are kept.";
+const L3 = "The machine of this task stopped answering, and its files are no longer kept. The chat and its saved changes stay. To go on, start a new task.";
+
+for (const [name, before] of [["in a turn", async () => {}], ["idle", idle]])
+  test(`the machine of a task that is ${name} stops answering: the pause says so, never looks like a failure, and goes on`, () =>
+    run(async (p, id) => {
+      await before(p, id);
+      const errors = seenErrors();
+      await act(async () => p.reachLimit(id, { lost: true }));
+      await until("L1", () => said().includes(L1));
+      assert.equal(go(), undefined);
+      await act(async () => p.pauseDone(id));
+      await until("L2", () => said().includes(L2) && !!go());
+      assert.deepEqual(errors(), []);
+      quiet();
+      await reload(p);
+      await until("L2 again", () => said().includes(L2) && !!go());
+      quiet();
+      assert.doesNotMatch(text(doc.body), /time limit/);
+      await click(go());
+      await works("Continue");
+      // Its next pause is another one.
+      await paused(p, id);
+      assert.doesNotMatch(text(doc.body), /stopped answering/);
+      quiet();
+    }));
+
+test("the files of a task whose machine stopped answering are gone: the chat doesn't blame the time limit", () =>
+  run(async (p, id) => {
+    await act(async () => p.reachLimit(id, { lost: true }));
+    await act(async () => p.pauseDone(id, { gone: true }));
+    await until("L3", () => text(doc.body).includes(L3) && !note());
+    assert.doesNotMatch(text(doc.body), /time limit/);
+    assert.equal(go(), undefined);
+  }));
+
+test("a pause for a reason this app doesn't know names no cause", () =>
+  run(async (p, id) => {
+    await act(async () => p.reachLimit(id, { why: "paused_for_repairs" }));
+    await until("stopping", () => said().includes("This task is stopping. If its files can be kept, you can continue here."));
+    await act(async () => p.pauseDone(id));
+    await until("paused", () => said().includes("This task is paused. Its files are kept.") && !!go());
+    quiet();
+    assert.doesNotMatch(text(doc.body), /time limit|stopped answering|repairs/);
+    await click(go());
+    await works("Continue");
+  }));
+
+// The sentences are those of the app before it knew of a pause.
+for (const [name, before, ends] of [
+  ["in a turn", async () => {}, "This task reached its time limit before the agent was done, so it was stopped. Your message was not sent again."],
+  ["idle", idle, "This task reached its time limit, and its cloud workspace has ended. To go on, start a new task."],
+])
+  test(`a cloud that says nothing of a pause: a task that is ${name} ends at its limit as before, live and after a reload`, () =>
+    run(async (p, id) => {
+      await before(p, id);
+      await act(async () => p.endSandbox(id));
+      assert.ok(!("pauseState" in p.tasks.get(id)));
+      for (const again of [false, true]) {
+        if (again) await reload(p);
+        await until("the end", () => main().includes(ends) && view().ended);
+        assert.deepEqual([note(), go(), view().pause ?? null], [null, undefined, null]);
+        assert.match(main(), /Start a new task/);
+        assert.doesNotMatch(main(), /paused|is stopping|files are/i);
+      }
+      assert.deepEqual(posts(p), []);
+    }));

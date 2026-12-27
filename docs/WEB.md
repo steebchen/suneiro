@@ -557,10 +557,12 @@ store) plus about 1,260 web-only lines (`lib/web/*`, `WebSignIn`,
   wins when the workspace was gone no more than 25 seconds before `executionExpiresAt`
   (`endedByTimeLimit` in `lib/taskFailure.ts`; a runner ends itself 15 seconds before it). An earlier
   reason, and that of a task the user stopped, stays. These sentences are for a task without a `pauseState`; with one, the next point counts.
-- **Paused at the time limit, and Continue**: the cloud can keep the files of a task whose time is up. The task's own
+- **Paused at the time limit, and Continue**: the cloud can keep the files of a task whose time is up, and of one whose machine stopped answering. The task's own
   `pauseState` alone decides (`pauseOf` in `lib/taskFailure.ts`), never its status, a code, a clock or an event's text:
   `pausing` (the machine is stopping; Send is off), `paused` (**Continue**) or `files_gone` (it has ended; *Start a new task*).
   The first two are a quiet note above the text box (`PauseNote` in `Chat.tsx`). An event at the limit names no failure until the task was read.
+  The task's `pauseReason` only chooses the words (`pauseText`): `paused_at_limit`, `paused_machine_lost`, and for any other one a text without a cause.
+  A cloud that sends no `pauseState` changes nothing: the task ends at its limit as above. So the web app and the cloud can go live in any order.
   - **Continue** is the person's next message: the text in the box, or "Continue" (`actions.continueTask`). It is a paid turn, so nothing sends it
     by itself: no timer, reload, reconnect or queue. Right before it the transport reads the task again (`stillPaused`), and the message goes out
     without `whenBusy`, so that a second window's message is refused instead of waiting for a turn of its own. An unclear answer is treated like that of every
@@ -569,7 +571,9 @@ store) plus about 1,260 web-only lines (`lib/web/*`, `WebSignIn`,
   - While `pausing` the task is read every 30 seconds (`pauseTiming`), for as long as it takes. A copy of the task from before an accepted message is read again.
   - Images can't be sent to a paused task. Waiting messages say "Not sent: the task is paused." and have no Send until it goes on; then the person sends them.
     Changes shows what was saved last and asks no machine, and no pull request is offered.
-  - An archived chat whose task is `paused` can be restored, however it ended (`restorableUntil`).
+  - Archived, such a chat has no Continue, and one that is restored is paused as before. Archived or deleted in another window counts more than
+    `paused`: Continue then sends nothing, and an old answer that still says `paused` brings no deleted chat back. A cloud that says nothing about its
+    archive restores a `paused` one, however it ended (`restorableUntil`).
   - Tests: `src/dev/web-continue.test.mjs`. By hand: `POST /__sandbox?do=limit`, then `do=paused` or `do=gone` (`fakePhantomServer.mjs`).
 - **Too much output**: `turn_log_limit` on an `interrupted` event reads "This task stopped because one
   turn produced more output than Suneiro Cloud can store", with what to ask for next time. The cloud's

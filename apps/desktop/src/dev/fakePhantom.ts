@@ -1050,15 +1050,17 @@ export function fakePhantom(options: { /** Archived chats are deleted this many 
   /**
    * The task is at its time limit (docs/API.md "Paused tasks and Continue"): the events are those of `endSandbox`, and its machine is stopping
    * until `pauseDone`. `status`: which one it has beside that. `silent`: nothing says it but the task.
+   * `lost`: not the limit, but its machine stopped answering. `why`: the task's `pauseReason`.
    */
-  const reachLimit = (taskId: string, { status, silent = false }: { status?: "idle" | "cancelled" | "interrupted"; silent?: boolean } = {}) => {
+  const reachLimit = (taskId: string, { status, silent = false, lost = false, why = lost ? "paused_machine_lost" : "paused_at_limit" }: { status?: "idle" | "cancelled" | "interrupted"; silent?: boolean; lost?: boolean; why?: string } = {}) => {
+    const code = lost ? "runner_lease_expired" : LIMIT;
     const task = tasks.get(taskId)!;
     const turn = task.turns.at(-1);
     const runs = turnRuns(task);
     holdAll(task, "task_ended");
-    Object.assign(task, { status: status ?? (runs ? "interrupted" : task.status), availabilityReason: LIMIT, pauseState: "pausing", pauseReason: "time_limit", pendingRequests: [] });
-    if (runs) push(task, "interrupted", { code: LIMIT, message: ENDED[LIMIT] }, turn.id);
-    else if (!silent) push(task, "status", { status: task.status, reason: LIMIT });
+    Object.assign(task, { status: status ?? (runs ? "interrupted" : task.status), availabilityReason: code, pauseState: "pausing", pauseReason: why, pendingRequests: [] });
+    if (runs) push(task, "interrupted", { code, message: ENDED[code] }, turn.id);
+    else if (!silent) push(task, "status", { status: task.status, reason: code });
   };
   /** Its machine has stopped, and its files are kept, or not (`gone`). */
   const pauseDone = (taskId: string, { gone = false, silent = false }: { gone?: boolean; silent?: boolean } = {}) => {
@@ -1066,12 +1068,12 @@ export function fakePhantom(options: { /** Archived chats are deleted this many 
     Object.assign(task, { pauseState: gone ? "files_gone" : "paused", ...(gone ? { sandboxDeleted: true } : { keptUntil: Date.now() + 7 * DAY }) });
     if (silent) return;
     push(task, "status", { status: task.status, reason: "sandbox_released" });
-    push(task, "status", { status: task.status, reason: gone ? "files_gone" : "paused_at_limit" });
+    push(task, "status", { status: task.status, reason: gone ? "files_gone" : task.pauseReason });
   };
   /** The cloud took the message, and then the machine didn't start: the task stops again. */
   const continueFails = (taskId: string) => {
     const task = tasks.get(taskId)!;
-    Object.assign(task, { status: "interrupted", availabilityReason: LIMIT, pauseState: "pausing", pauseReason: "time_limit" });
+    Object.assign(task, { status: "interrupted", availabilityReason: LIMIT, pauseState: "pausing", pauseReason: "paused_at_limit" });
     push(task, "interrupted", { code: "continue_failed", message: "internal start detail" }, task.turns.at(-1).id);
   };
 

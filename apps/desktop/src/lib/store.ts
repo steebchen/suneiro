@@ -127,8 +127,10 @@ export type SessionView = {
   phase: Phase | null;
   /** web: the cloud task takes no more messages; the way on is a new task */
   ended: boolean;
-  /** web: the task is at its time limit, and goes on only with the person's own message (`continueTask`) */
+  /** web: the task is paused, and goes on only with the person's own message (`continueTask`) */
   pause?: Pause | null;
+  /** ... for this reason, as the cloud says it */
+  pauseReason?: string;
   /** ... and why their last one was not taken */
   pauseProblem?: string | null;
   /** turns that ended while the app was looking */
@@ -776,7 +778,10 @@ function handleEvents(events: CoreEvent[]) {
           v.phase = e.phase ?? null;
           if (e.ended !== undefined) v.ended = e.ended;
           // Only the task's own copy tells of a pause, and every one says whether the task has ended.
-          if (e.ended !== undefined && (v.pause ?? null) !== (e.pause ?? null)) Object.assign(v, { pause: e.pause ?? null, pauseProblem: null });
+          if (e.ended !== undefined) {
+            if ((v.pause ?? null) !== (e.pause ?? null)) Object.assign(v, { pause: e.pause ?? null, pauseProblem: null });
+            if (v.pauseReason !== e.pauseReason) v.pauseReason = e.pauseReason;
+          }
           if (e.error) usePlanStore.getState().noteError(e.error);
           break;
         case "cloudQueue":
@@ -1977,7 +1982,7 @@ export const actions = {
     void actions.send(sessionId, next.text, next.images);
   },
 
-  /** Web: the person goes on with a task that is paused at its time limit, with what is in the text box. It is a message like any other. */
+  /** Web: the person goes on with a paused task, with what is in the text box. It is a message like any other. */
   async continueTask(sessionId: string) {
     const view = get().views[sessionId];
     // One wish, one message: a second click can come before the first is drawn.
@@ -2371,7 +2376,7 @@ async function post(sessionId: string, { text, images, sent, edits, lost, operat
       cloudQueue.noteFull(chat, e);
       return "refused";
     }
-    // A task at its time limit, or one that wasn't there any more when it was asked: the text goes back to its box, and why is said beside it.
+    // A paused task, or one that wasn't there any more when it was asked: the text goes back to its box, and why is said beside it.
     if (IS_WEB && !unsure && (view.pause || get().views[chatNow(sessionId)]?.pause)) {
       const chat = chatNow(sessionId);
       continuing.delete(sessionId);
@@ -2381,7 +2386,7 @@ async function post(sessionId: string, { text, images, sent, edits, lost, operat
       showOutgoing(chat, blank ? null : { ...out, state: "refused" });
       if (!blank) actions.editFailed(chat);
       const after = get().views[chat];
-      if (after.pause) set({ views: { ...get().views, [chat]: { ...after, pauseProblem: pauseProblem(e, after.pause) } } });
+      if (after.pause) set({ views: { ...get().views, [chat]: { ...after, pauseProblem: pauseProblem(e, after.pause, after.pauseReason) } } });
       else if (!after.ended) toast("This task already went on. Your message was not sent.", "info");
       return "refused";
     }

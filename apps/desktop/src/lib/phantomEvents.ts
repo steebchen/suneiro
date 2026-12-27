@@ -158,7 +158,7 @@ export function normalizeEvent(session: string, event: RemoteEvent, ts: number, 
       value = {
         type: "sessionState",
         sessionId: session,
-        // At the time limit nothing failed. The task itself says what becomes of it.
+        // At a pause nothing failed. The task itself says what becomes of it.
         state: PAUSE_NEWS.has(p.reason) ? "idle" : cloudState(status),
         error: failure?.message ?? null,
         ...failed,
@@ -428,7 +428,7 @@ export function snapshotEvents(session: string, snapshot: TaskSnapshot, previous
       state: cloudState(phase === start ? start.status : settledStatus(task, known)),
       error: finished ? null : (failure?.message ?? null),
       ended: hasEnded(task, known),
-      ...(pause === "pausing" || pause === "paused" ? { pause } : {}),
+      ...(pause === "pausing" || pause === "paused" ? { pause, ...(typeof task.pauseReason === "string" ? { pauseReason: task.pauseReason } : {}) } : {}),
       phase: pause ? undefined : phase,
       ...(failure ? { failure } : {}),
     },

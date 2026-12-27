@@ -49,7 +49,7 @@ const GO_ON = " To go on, start a new task.";
 export const withoutWayOn = (message: string) => (message.endsWith(GO_ON) ? message.slice(0, -GO_ON.length) : message);
 const TIME_UP = "execution_allocation_expired";
 /**
- * Web: a task at its time limit. `pausing`: its machine is stopping. `paused`: its files are kept, and a message goes on with them.
+ * Web: a task at its time limit, or one whose machine stopped answering. `pausing`: its machine is stopping. `paused`: its files are kept, and a message goes on with them.
  * `files_gone`: they are not, and the task is over. Only the task's own `pauseState` says so, never a code, a clock or an event.
  */
 export type Pause = "pausing" | "paused";
@@ -57,16 +57,37 @@ export function pauseOf(task: Record<string, any> | null | undefined): Pause | "
   const state = task?.status === "expired" ? null : task?.pauseState;
   return state === "pausing" || state === "paused" || state === "files_gone" ? state : null;
 }
-export const FILES_GONE = `This task reached its time limit, and its files are no longer kept. The chat and its saved changes stay.${GO_ON}`;
-/** What a paused task's text box and its waiting messages say. */
+const GONE = `The chat and its saved changes stay.${GO_ON}`;
+const KEPT = " Its files are kept.";
+const MAY = " If its files can be kept, you can continue here.";
+/** What the chat says by the task's `pauseReason`. */
+const PAUSE_TEXTS: Record<string, Record<Pause | "files_gone", string>> = {
+  paused_at_limit: {
+    pausing: `This task reached its time limit and is stopping.${MAY}`,
+    paused: `Paused at the time limit.${KEPT}`,
+    files_gone: `This task reached its time limit, and its files are no longer kept. ${GONE}`,
+  },
+  paused_machine_lost: {
+    pausing: `This task is stopping because its machine stopped answering.${MAY}`,
+    paused: `Paused because its machine stopped answering.${KEPT}`,
+    files_gone: `The machine of this task stopped answering, and its files are no longer kept. ${GONE}`,
+  },
+};
+/** For a reason this app doesn't know: no cause is made up. */
+const PAUSE_PLAIN: Record<Pause | "files_gone", string> = {
+  pausing: `This task is stopping.${MAY}`,
+  paused: `This task is paused.${KEPT}`,
+  files_gone: `The files of this task are no longer kept. ${GONE}`,
+};
+export const pauseText = (pause: Pause | "files_gone", reason: unknown): string =>
+  (typeof reason === "string" && Object.hasOwn(PAUSE_TEXTS, reason) ? PAUSE_TEXTS[reason] : PAUSE_PLAIN)[pause];
+/** What else a paused task's text box says. */
 export const PAUSE = {
-  pausing: "This task reached its time limit and is stopping. If its files can be kept, you can continue here.",
-  paused: "Paused at the time limit. Its files are kept.",
   costs: "Uses time of your plan. Programs that were running have stopped.",
   images: "Images can't be sent while the task is paused. Continue first, then add them.",
 };
 /** Reasons of a status event that the task has news of its pause. */
-export const PAUSE_NEWS = new Set<unknown>(["paused_at_limit", "files_gone"]);
+export const PAUSE_NEWS = new Set<unknown>(["paused_at_limit", "paused_machine_lost", "files_gone"]);
 export const CONTINUE_FAILED = "continue_failed";
 /** Only that the workspace is gone: the task itself can say why. */
 const RELEASED = "sandbox_released";
@@ -254,7 +275,7 @@ const AFTER: Record<string, string> = { completed: "idle", cancelled: "cancelled
 /** A task's status by its last turn: one that had ended stays so, also while and after its workspace is taken down. */
 export function settledStatus(task: Record<string, any>, known: TaskFailure | null): string {
   const status = text(task.status) || "interrupted";
-  // At its time limit a task can have any status, and nothing failed.
+  // A paused task can have any status, and nothing failed.
   if (status !== "archived" && pauseOf(task)) return "idle";
   if (status !== "interrupted" && status !== "cancelling") return status;
   const turn = Array.isArray(task.turns) ? task.turns.at(-1) : undefined;
@@ -311,7 +332,7 @@ export function eventCause(event: FailedEvent, availabilityReason?: unknown, ret
 /** Why a task that is over stopped: the cause its events named, else what the snapshot says. */
 export function snapshotFailure(task: Record<string, any>, known: TaskFailure | null, retention?: Retention): TaskFailure | null {
   const pause = task.status === "archived" ? null : pauseOf(task);
-  if (pause) return pause === "files_gone" ? { taskId: text(task.id), code: pause, at: known?.at ?? null, message: FILES_GONE, next: "new-task", finished: true } : null;
+  if (pause) return pause === "files_gone" ? { taskId: text(task.id), code: pause, at: known?.at ?? null, message: pauseText(pause, task.pauseReason), next: "new-task", finished: true } : null;
   const status = settledStatus(task, known);
   const over = Object.hasOwn(STATUS, status);
   if (!over && !(["idle", "cancelled"].includes(status) && hasEnded(task, known))) return null;

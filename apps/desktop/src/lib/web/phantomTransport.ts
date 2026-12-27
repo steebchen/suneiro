@@ -19,7 +19,7 @@ import { accountLimitText, type OwnPlace, taskTime } from "../plans";
 import { DRAFTS_KEY, LEAVE_KEY } from "./keys";
 import { type Retention, chatRetention, isDeletedTask } from "../retention";
 import { phaseOf } from "../cloudStatus";
-import { hasEnded, PAUSE_NEWS, pauseOf } from "../taskFailure";
+import { CONNECTION_LOST, hasEnded, PAUSE_NEWS, pauseOf } from "../taskFailure";
 import { forgetPlace } from "./address";
 import { type QueueChange, readQueue, SWITCHED_OFF } from "./messageQueue";
 import { readDraft, RootDrafts } from "./rootDrafts";
@@ -239,8 +239,8 @@ const ARCHIVED = "archived";
 const WORKING = new Set(["queued", "provisioning", "ready", "running", "waiting_for_input"]);
 /** Phantom's refusals of a message to a task that can't go on. */
 const TASK_OVER = new Set(["pause_pending", "files_gone", "execution_allocation_ending", "execution_allocation_expired", "resume_unavailable", "task_unavailable"]);
-/** What the events say of a workspace that is gone. Whether the task is over with it, or paused at its time limit, only the task itself says. */
-const MAY_GO_ON = new Set(["execution_allocation_expired", "resume_unavailable", "sandbox_released", "runner_stopped"]);
+/** What the events say of a workspace that is gone. Whether the task is over with it, or paused, only the task itself says. */
+const MAY_GO_ON = new Set(["execution_allocation_expired", "resume_unavailable", "sandbox_released", "runner_stopped", CONNECTION_LOST]);
 /** Such an event without its cause, which comes with the task's own copy a moment later: a paused task never looks failed until then. */
 function withoutEnd(event: CoreEvent): CoreEvent {
   if ((event.type !== "turnEnd" && event.type !== "sessionState") || !MAY_GO_ON.has(event.failure?.code ?? "")) return event;
@@ -2143,6 +2143,9 @@ export class PhantomWebTransport implements Transport {
     // One that began before the click can be old.
     await link.sync?.catch(() => {});
     await this.syncOnce(link);
+    // Deleted or archived meanwhile, which counts more than that its files are kept.
+    if (this.removed.has(link.session.id)) throw new PhantomError(0, "chat_deleted", "This chat was deleted, so nothing was sent");
+    if (link.workspace.status === ARCHIVED) throw new PhantomError(0, "task_unavailable", "This chat is archived, so nothing was sent");
     const pause = link.times?.pause;
     if (pause !== "paused") throw new PhantomError(0, pause === "pausing" ? "pause_pending" : (pause ?? "turn_active"), "The task isn't paused any more, so nothing was sent");
   }
