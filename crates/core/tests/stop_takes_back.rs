@@ -272,6 +272,38 @@ async fn a_message_sent_now_after_the_users_stop_doesnt_undo_the_stop() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_message_sent_now_after_a_stop_the_agent_ignores_still_reaches_it() {
+    let c = Chat::new(false).await;
+    c.start("slow and deaf").await;
+    let (core, sid) = (c.core.clone(), c.sid.clone());
+    let stop = tokio::spawn(async move { core.cancel_prompt(&sid).await });
+    pause(100).await;
+    assert_eq!(c.now("slow two").await.unwrap().unwrap(), "interrupted");
+    stop.await.unwrap().unwrap();
+    c.reached("slow two").await;
+    assert_eq!(c.received(), ["slow and deaf", "slow two"]);
+    // Whatever the stopped turn ends as, it holds the other waiting messages.
+    assert!(!c.ends().contains(&cancelled(true)), "{:?}", c.ends());
+    c.core.shutdown();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stop_is_over_with_its_own_turn_and_never_ends_the_next_one() {
+    let c = Chat::new(false).await;
+    c.start("slow to stop one").await;
+    let (core, sid) = (c.core.clone(), c.sid.clone());
+    let stop = tokio::spawn(async move { core.cancel_prompt(&sid).await });
+    pause(100).await;
+    // Its turn goes on for longer than a stop waits for the agent.
+    assert_eq!(c.now("slow and deaf").await.unwrap().unwrap(), "interrupted");
+    c.reached("slow and deaf").await;
+    tokio::time::timeout(Duration::from_secs(2), stop).await.expect("the Stop still waits, now for the next turn").unwrap().unwrap();
+    assert!(c.core.agents.is_running(&c.sid));
+    assert_eq!((c.ends(), c.errors()), (vec![cancelled(false)], vec![]));
+    c.core.shutdown();
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn the_next_messages_stop_never_overtakes_the_prompt_before_it() {
     let c = Chat::new(false).await;
     c.start("slow one").await;

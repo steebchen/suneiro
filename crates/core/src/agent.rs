@@ -4,7 +4,7 @@
 
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 
 use anyhow::{anyhow, bail, Result};
@@ -82,8 +82,10 @@ struct LiveSession {
     transport: Mutex<Option<Arc<AcpConnection>>>,
     closed: AtomicBool,
     cancelled: AtomicBool,
-    /// The turn's message is with the agent, or on the wire to it. Until then a turn can be canceled, but not stopped.
+    /// The turn's prompt is written to the agent. Until then there is nothing there that could be stopped.
     handed_over: AtomicBool,
+    /// Which turn it is: a stop is only for its own one.
+    turn: AtomicU64,
     /// Whoever stops the turn, and `hand_over`, decide under this lock.
     ending: Mutex<Ending>,
     /// Messages that take the place of a turn: one after the other, in the order they were sent.
@@ -102,6 +104,16 @@ struct Ending {
 struct Replacement {
     images: Vec<String>,
     handed_over: tokio::sync::oneshot::Sender<()>,
+}
+
+/// The message is the agent's, whatever comes of it. Dropped once its prompt is written, or can't be: then the next one may stop its turn.
+struct HandedOver(Option<tokio::sync::oneshot::Sender<()>>);
+impl Drop for HandedOver {
+    fn drop(&mut self) {
+        if let Some(tell) = self.0.take() {
+            let _ = tell.send(());
+        }
+    }
 }
 
 /// The user pressed Stop before the agent had the message: it was not sent, and nothing of it is in the chat.
@@ -245,6 +257,7 @@ impl Agents {
             closed: AtomicBool::new(false),
             cancelled: AtomicBool::new(false),
             handed_over: AtomicBool::new(false),
+            turn: AtomicU64::new(0),
             ending: Mutex::default(),
             replacing: tokio::sync::Mutex::default(),
         });
@@ -911,19 +924,17 @@ impl Agents {
         self.emitter.emit(Event::UserMessage { session_id: s.id.clone(), text: text.into(), ts: now(), images });
     }
 
-    /// The one place where it is decided whether the agent gets a turn's message or a Stop came first. After `true` a Stop stops the turn;
-    /// after `false` the agent never gets the message, and a `replacement` is still the sender's.
-    fn hand_over(self: &Arc<Self>, s: &Arc<LiveSession>, text: &str, replacement: &mut Option<Replacement>) -> bool {
+    /// The one place where it is decided whether the agent gets a turn's message or a Stop came first. After `Some` a Stop stops the turn;
+    /// after `None` the agent never gets the message, and a `replacement` is still the sender's.
+    fn hand_over(self: &Arc<Self>, s: &Arc<LiveSession>, text: &str, replacement: &mut Option<Replacement>) -> Option<HandedOver> {
         let _ending = s.ending.lock();
         if s.closed.load(Ordering::SeqCst) || s.cancelled.load(Ordering::SeqCst) {
-            return false;
+            return None;
         }
-        if let Some(Replacement { images, handed_over }) = replacement.take() {
+        Some(HandedOver(replacement.take().map(|Replacement { images, handed_over }| {
             self.announce(s, text, images);
-            let _ = handed_over.send(());
-        }
-        s.handed_over.store(true, Ordering::SeqCst);
-        true
+            handed_over
+        })))
     }
 
     fn prompt_with_options(self: &Arc<Self>, session_id: &str, text: String, images: Vec<String>, expand_context: bool, mut replacement: Option<Replacement>) -> Result<()> {
@@ -939,10 +950,15 @@ impl Agents {
             Some(chrome) if chrome.needs_restart(&s.id) => Some(!self.store.has_user_message(&s.id)?),
             _ => None,
         };
-        if s.running.swap(true, Ordering::SeqCst) {
-            bail!("agent is still working");
+        {
+            // A Stop finds either no turn or this one, never half of it. For a replacement, `steer_with` holds the lock already.
+            let _ending = replacement.is_none().then(|| s.ending.lock());
+            if s.running.swap(true, Ordering::SeqCst) {
+                bail!("agent is still working");
+            }
+            s.turn.fetch_add(1, Ordering::SeqCst);
+            s.cancelled.store(false, Ordering::SeqCst);
         }
-        s.cancelled.store(false, Ordering::SeqCst);
         if replacement.is_none() {
             self.announce(&s, &text, images.clone());
         }
@@ -978,8 +994,12 @@ impl Agents {
                     list.push(json!({"type": "text", "text": format!("<system-reminder>\n{}\n</system-reminder>", notes.join("\n"))}));
                 }
 
-                let r = if handed_over {
-                    conn.request("session/prompt", json!({"sessionId": acp_id, "prompt": blocks})).await
+                let r = if let Some(handed_over) = handed_over {
+                    let written = || {
+                        s.handed_over.store(true, Ordering::SeqCst);
+                        drop(handed_over);
+                    };
+                    conn.request_then("session/prompt", json!({"sessionId": acp_id, "prompt": blocks}), None, written).await
                 } else {
                     Err(anyhow!("prompt canceled before it was sent"))
                 };
@@ -1013,7 +1033,7 @@ impl Agents {
                 }.await;
             }
             // The agent couldn't be reached: the chat shows the message with the reason, unless a Stop came first.
-            let taken_back = replacement.is_some() && !this.hand_over(&s, &text, &mut replacement);
+            let taken_back = replacement.is_some() && this.hand_over(&s, &text, &mut replacement).is_none();
             s.handed_over.store(false, Ordering::SeqCst);
             s.running.store(false, Ordering::SeqCst);
             if let Ok(r) = &result {
@@ -1146,19 +1166,19 @@ impl Agents {
             taken_back(&s.ending.lock())?;
             tokio::time::sleep(std::time::Duration::from_millis(25)).await;
         }
-        let running = {
+        let (running, turn) = {
             let mut ending = s.ending.lock();
             taken_back(&ending)?;
             let running = s.running.load(Ordering::SeqCst);
-            if running {
+            // A turn that the user has stopped already stays stopped by the user.
+            if running && !s.cancelled.swap(true, Ordering::SeqCst) {
                 ending.for_message = true;
-                s.cancelled.store(true, Ordering::SeqCst);
             }
-            running
+            (running, s.turn.load(Ordering::SeqCst))
         };
         if running {
             self.withdraw_chrome(session_id);
-            self.stop_turn(&s, false).await?;
+            self.stop_turn(&s, turn, false).await?;
         }
         // Its last events are out once it doesn't count any more.
         let ended = || self.admissions.running(&[s.id.clone()].into()) == 0 && !s.running.load(Ordering::SeqCst);
@@ -1187,7 +1207,7 @@ impl Agents {
     pub async fn cancel(&self, session_id: &str) -> Result<()> {
         self.withdraw_chrome(session_id);
         let s = self.get(session_id)?;
-        let connecting = {
+        let (connecting, turn) = {
             let mut ending = s.ending.lock();
             ending.stops += 1;
             ending.for_message = false;
@@ -1196,9 +1216,9 @@ impl Agents {
                 return Ok(());
             }
             s.cancelled.store(true, Ordering::SeqCst);
-            connecting
+            (connecting, s.turn.load(Ordering::SeqCst))
         };
-        self.stop_turn(&s, connecting).await
+        self.stop_turn(&s, turn, connecting).await
     }
 
     fn withdraw_chrome(&self, _session_id: &str) {
@@ -1208,7 +1228,7 @@ impl Agents {
         }
     }
 
-    async fn stop_turn(&self, s: &LiveSession, connecting: bool) -> Result<()> {
+    async fn stop_turn(&self, s: &LiveSession, turn: u64, connecting: bool) -> Result<()> {
         let conn = s.transport.lock().clone();
         let Some(conn) = conn else { return Ok(()) };
         if connecting {
@@ -1223,6 +1243,7 @@ impl Agents {
         for (request_id, _) in &questions {
             self.emitter.emit(Event::QuestionResolved { session_id: s.id.clone(), request_id: request_id.clone() });
         }
+        let runs = || s.running.load(Ordering::SeqCst) && s.turn.load(Ordering::SeqCst) == turn;
         let cancel = async {
             for (_, id) in permissions {
                 conn.respond(id, json!({"outcome": {"outcome": "cancelled"}})).await?;
@@ -1230,9 +1251,16 @@ impl Agents {
             for (_, id) in questions {
                 conn.respond(id, json!({"action": "cancel"})).await?;
             }
+            // Overtaking the prompt it would be ignored, and the agent would work on.
+            while runs() && !s.handed_over.load(Ordering::SeqCst) {
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            }
+            if !runs() {
+                return Ok(());
+            }
             let acp_id = s.acp_session_id.lock().clone().unwrap_or_default();
             conn.notify("session/cancel", json!({"sessionId": acp_id})).await?;
-            while s.running.load(Ordering::SeqCst) {
+            while runs() {
                 tokio::time::sleep(std::time::Duration::from_millis(25)).await;
             }
             Ok::<(), anyhow::Error>(())
