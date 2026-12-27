@@ -653,6 +653,7 @@ pub fn run() {
             cloud::cloud_publish_check,
             cloud::cloud_publish_command,
             cloud::cloud_checkpoints,
+            cloud::cloud_saved_changes,
             cloud::cloud_command,
             cloud::cloud_refresh,
             cloud::cloud_connections,

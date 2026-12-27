@@ -193,6 +193,16 @@ pub async fn cloud_workspace_state(app: State<'_, App>, workspace_id: String) ->
         .map_err(err)
 }
 #[tauri::command]
+pub async fn cloud_saved_changes(
+    app: State<'_, App>,
+    workspace_id: String,
+) -> Res<Option<suneiro_core::cloud::SavedChanges>> {
+    app.core
+        .cloud_saved_changes(&workspace_id)
+        .await
+        .map_err(err)
+}
+#[tauri::command]
 pub async fn cloud_workspace_operation(
     app: State<'_, App>,
     workspace_id: String,

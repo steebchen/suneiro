@@ -890,6 +890,10 @@ fn normalize(session: &str, event: &RemoteEvent, ts: i64) -> Value {
         "error" => {
             json!({"type":"sessionState","sessionId":session,"state":"error","error":"Cloud execution reported an error; reconnect to reconcile server state"})
         }
+        // Only that there is a new one: `Cloud::saved_changes` reads it.
+        "artifact" if super::saved::saved_diff_of(&p["artifact"]).is_some() => {
+            json!({"type":"changesStored","sessionId":session})
+        }
         _ => workspace_command(session, event)
             .unwrap_or_else(|| json!({"type":"cloudIgnored","sessionId":session})),
     };

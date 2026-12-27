@@ -301,7 +301,7 @@ fn durable_image(image: &Value) -> Result<Value> {
         json!({"name":image["name"],"mimeType":image["mimeType"],"size":bytes.len(),"sha256":sha256(&bytes)}),
     )
 }
-fn sha256(bytes: &[u8]) -> String {
+pub(super) fn sha256(bytes: &[u8]) -> String {
     Sha256::digest(bytes)
         .iter()
         .map(|b| format!("{b:02x}"))
