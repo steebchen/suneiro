@@ -123,6 +123,8 @@ export type SessionView = {
   ended: boolean;
   /** turns that ended while the app was looking */
   turnEnds: number;
+  /** Cloud: saves of its changes that were told while the app was looking */
+  changesStored: number;
   config: ConfigOption[];
   capabilities: SessionCapabilities | null;
   cloudConnection: { connected: boolean; error: string | null; taskId?: string; /** web: the task runs on the model the plan includes, so what it costs is no extra charge */ planPays?: boolean } | null;
@@ -211,6 +213,7 @@ const newView = (loaded: boolean): SessionView => ({
   phase: null,
   ended: false,
   turnEnds: 0,
+  changesStored: 0,
   config: [],
   capabilities: null,
   cloudConnection: null,
@@ -796,6 +799,7 @@ function handleEvents(events: CoreEvent[]) {
     v.transcript = applyEvents(v.transcript, list);
     const finished = list.find((e) => e.type === "turnEnd");
     if (finished) v.turnEnds++;
+    if (list.some((e) => e.type === "changesStored")) v.changesStored++;
     // What waited for a turn that was stopped, or that failed, isn't sent by itself any more. A message sent now without live steering
     // ends the turn, too, but that is no Stop.
     const bad = list.find((e) => (e.type === "turnEnd" && e.stopReason !== "end_turn" && !e.forMessage) || (e.type === "sessionState" && e.state === "error"));

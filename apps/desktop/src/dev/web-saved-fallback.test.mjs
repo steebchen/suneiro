@@ -23,6 +23,7 @@ for (const [name, large, small] of [["offsetHeight", 5000, 40], ["offsetWidth", 
   Object.defineProperty(win.HTMLElement.prototype, name, { configurable: true, get() { return /overflow/.test(this.className) ? large : small; } });
 const { timing } = await app.load("/src/components/CloudChangesPanel.tsx");
 timing.busyMs = 5;
+timing.savesMs = 10;
 
 const T4 = "This is the last saved state. The files in the task can be newer.";
 const T5 = "You can discard or commit changes once the agent has finished and the current files can be shown.";
@@ -111,7 +112,8 @@ const panel = () => text($("#workspace-details"));
 const note = () => text($("#workspace-details [role=note]"));
 const alerts = () => [...doc.querySelectorAll("#workspace-details [role=alert]")].map(text);
 const lines = () => [...doc.querySelectorAll('[aria-label^="Comment on diff line"]')];
-const diff = () => lines().map((b) => b.querySelector("span:nth-child(2)").textContent).join("\n");
+/** An empty line is drawn as one space. */
+const diff = () => lines().map((b) => b.querySelector("span:nth-child(2)").textContent.replace(/^ $/, "")).join("\n");
 const refreshButton = () => $('[aria-label="Refresh cloud review"]');
 const openPanel = async () => {
   await click($('[aria-label="Show changes and terminal"]'));
@@ -348,6 +350,24 @@ test("4. a file is discarded, then the live view fails: nobody says that the dif
     noActions("after the discard");
   }));
 
+test("4. which sentence: 'while the agent is working' only if nothing speaks against it", async () => {
+  const { savedWhen } = await app.load("/src/lib/savedChanges.ts");
+  const when = (duringTurn, afterLastTurn, asked, now) => savedWhen({ duringTurn, afterLastTurn, asked: { running: asked[0], turnEnds: asked[1] } }, { running: now[0], turnEnds: now[1] });
+  for (const during of [true, false])
+    for (const last of [true, false])
+      for (const wasRunning of [true, false])
+        for (const running of [true, false])
+          for (const ended of [0, 1, 2]) {
+            const got = when(during, last, [wasRunning, 3], [running, 3 + ended]);
+            const what = JSON.stringify({ during, last, wasRunning, running, ended });
+            assert.equal(got === "working", during && last && wasRunning && running && ended === 0, what);
+            if (during) assert.ok(["working", "cut"].includes(got), what);
+            else assert.equal(got, last && !running && (ended === 0 || (ended === 1 && wasRunning)) ? "finished" : "earlier", what);
+          }
+  // Read after its turn had ended, and before the next one began.
+  assert.equal(when(true, true, [false, 1], [true, 1]), "cut");
+});
+
 const connected = { ...fake.FAKE_REPO, permissions: ["read", "publish"] };
 const pr = () => $("[data-pr]");
 test("5. no action with saved changes: the pull request is off with its reason, and an open one keeps its link", { timeout: 60_000 }, async () => {
@@ -480,6 +500,32 @@ test("6. no answer from the machine: the saved changes, and the late answer take
     plain("a late answer");
   }));
 
+test("6. a saved read that ends after the late answer doesn't take its place", () =>
+  run({}, async (p) => {
+    await p.start("Fix it");
+    p.save("10:05:40");
+    let held = null;
+    let hold = false;
+    await p.open(stays(p, async (url, init) => {
+      if (hold && /\/artifacts\/[^/]+$/.test(new URL(url).pathname)) await new Promise((go) => (held = go));
+      return p.fetch(url, init);
+    }));
+    timing.liveMs = 30;
+    p.breaks({ silent: true });
+    await refresh();
+    await says(done("3:35 PM"), T4, T6);
+    hold = true;
+    p.save("10:07:00", file("new.md", "a new save"));
+    await until("the new save is being read", () => held);
+    p.finishStep([...p.commands.values()].at(-1).id);
+    await live("the late answer");
+    held();
+    await settle(40);
+    assert.equal(note(), null);
+    await live("still the files");
+    assert.ok(!button("Commit changes").disabled);
+  }));
+
 test("6. a late answer after Refresh, or after another chat was opened, does nothing", () =>
   run({}, async (p) => {
     await p.start("Other");
@@ -510,8 +556,11 @@ test("6. a late answer after Refresh, or after another chat was opened, does not
 const replacing = (p, times) => {
   let left = times;
   return async (url, init) => {
-    // Replaced just before it is asked for.
-    if (/\/artifacts\/[^/]+$/.test(new URL(url).pathname) && left-- > 0) p.save(`10:0${7 + left}:00`, file("new.md", `replaced ${left}`));
+    // Replaced just before it is asked for; with another one after this one, its own id is old again by then.
+    if (/\/artifacts\/[^/]+$/.test(new URL(url).pathname) && left-- > 0) {
+      if (times === 1) p.save("10:07:00", file("new.md", "replaced"));
+      else p.task.artifacts[0].id = crypto.randomUUID();
+    }
     return p.fetch(url, init);
   };
 };
@@ -524,7 +573,7 @@ test("7. a save that is replaced between the two reads: the new one, without an 
       await p.open(stays(p, replacing(p, times)));
       if (shown) {
         await says(done("3:37 PM"), T4, T6);
-        assert.match(diff(), /\+replaced 0/);
+        assert.match(diff(), /\+replaced/);
         assert.deepEqual(alerts(), []);
       } else {
         assert.deepEqual(alerts(), [T9]);
@@ -547,7 +596,7 @@ test("7. another SHA-256: no line of it is shown; what was shown stays with its 
     assert.deepEqual(alerts(), [T9]);
     assert.deepEqual(lines(), []);
     assert.ok(!panel().includes("hello.ts"));
-    noActions("neither");
+    assert.ok(ACTIONS.every((name) => !button(name) || button(name).disabled));
     plain("a wrong hash");
     p.task.artifacts[0].sha256 = sha256;
     await refresh();

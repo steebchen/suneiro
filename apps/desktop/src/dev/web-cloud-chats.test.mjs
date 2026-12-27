@@ -615,7 +615,8 @@ test("today's cloud has none of this: its own order, titles from the first messa
     const task = [...p.tasks.values()].at(-1);
     p.endSandbox(task.id);
     const panel = await openPanel();
-    await until("as before", () => /workspace_unavailable/.test(panel()));
+    await until("one plain sentence", () => panel().includes("The changes can't be shown right now. Try again in a moment."));
+    assert.doesNotMatch(panel(), /workspace_unavailable/);
     await app.look();
     assert.equal(s().workspaces.find((w) => w.id === id).title, "Fix the login");
     assert.ok(!p.requests.some((r) => r.method === "PATCH" || r.path.includes("/artifacts")));

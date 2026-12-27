@@ -58,9 +58,10 @@ const open = (url: string) => void platform.openUrl(url);
 
 /**
  * The one way from a cloud task's changes to a pull request, above the changes in the panel. `review`: the files as they are shown.
- * `offer`: only where there is one is anything asked for. `large`: they are too many to show. What runs is in `publishRun.ts`, and goes on without this.
+ * `offer`: only where there is one is anything asked for. `large`: they are too many to show. `hidden`: they can't be shown for any other
+ * reason, and there may be saved changes in their place. What runs is in `publishRun.ts`, and goes on without this.
  */
-export function CloudPullRequest({ sessionId, offer, review, large }: { sessionId: string; offer: NonNullable<Offer>; review: CloudReview | null; large: boolean }) {
+export function CloudPullRequest({ sessionId, offer, review, large, hidden }: { sessionId: string; offer: NonNullable<Offer>; review: CloudReview | null; large: boolean; hidden: boolean }) {
   const chat = usePublishStore((s) => s.chats[sessionId]) ?? newPublish;
   const state = useStore((s) => s.views[sessionId]?.transcript.publish) ?? NOTHING;
   const loaded = useStore((s) => s.views[sessionId]?.loaded ?? false);
@@ -80,7 +81,8 @@ export function CloudPullRequest({ sessionId, offer, review, large }: { sessionI
   useEffect(() => {
     if (loaded && offer.kind !== "connect") void resume(sessionId);
   }, [loaded, offer.kind, sessionId]);
-  const formShown = button && chat.open && (!opened || update || !!run?.update);
+  // Its texts stay, and it comes back with the files.
+  const formShown = button && chat.open && !hidden && (!opened || update || !!run?.update);
 
   // Back to the button when the form closes, to the message when a run ended with one, and never out of the text box of the chat.
   const wasOpen = useRef(formShown);
@@ -132,7 +134,7 @@ export function CloudPullRequest({ sessionId, offer, review, large }: { sessionI
     );
   }
 
-  const reason = asks ? OFF.question : working ? OFF.working : left !== null && left < 2 ? OFF.time : large ? OFF.large : !review ? null : !review.files.length ? OFF.none : changesWorkflows(review) ? OFF.workflows : null;
+  const reason = asks ? OFF.question : working ? OFF.working : left !== null && left < 2 ? OFF.time : large ? OFF.large : hidden ? OFF.hidden : !review ? null : !review.files.length ? OFF.none : changesWorkflows(review) ? OFF.workflows : null;
   const off = !!reason || !review || !!run || (!opened && chat.target === "unreadable");
   const name = opened ? "Update pull request" : "Create pull request";
   const ready = !off && !!cleanTitle(chat.title ?? "") && (!!opened || ((chat.target === "free" || chat.target === "locked") && isTarget(chat.base)));

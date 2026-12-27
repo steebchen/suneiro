@@ -33,6 +33,8 @@
  * (or access_ended) is a task that can't open one, and FAKE_CONNECTED=0 a repository that isn't connected. What the next step does:
  * `POST /__publish?step=commit|push|pr` with `fails=before|after` (its work), `code=…`, `silent=1` (no result until `do=finish`), `interrupted=1` or
  * `cleanup=1`. `slow=2000` keeps every step waiting that long. `do=change` changes the files, `minutes=9` is what is left of every task's machine.
+ * Changes: `POST /__changes?do=break` lets every live view fail (`message=…`, `code=…`), `do=silent` leaves it without an answer, `do=works` ends both, and
+ * `do=save` saves the newest task's changes now (or those of `task=<id>`; `do=save&nothing=1`: there are none any more).
  * Connecting: `POST /__approve?public=1` connects the public repository until in 30 days (without `public`: a private one), `POST /__revoke?reason=link_expired`
  * ends a waiting link, and `POST /__connect?status=403&code=repository_identity_required` refuses the next ones (without `code`: no more).
  *
@@ -106,6 +108,8 @@ phantom.repositories[0] = { ...FAKE_REPO, url: process.env.FAKE_PUBLIC_REPO ?? "
 // The default branch of the repository above.
 phantom.publishing.bases.add("master");
 if (process.env.FAKE_REASON) Object.assign(phantom.publishing, { available: false, reason: process.env.FAKE_REASON });
+/** What every live view does (`/__changes`); null: it works. */
+let liveView = null;
 /** How long each step takes (`slow`). */
 let slow = 0;
 // FAKE_PRIVATE_CONNECTED=1 starts with the private repository already connected (skips the consent step).
@@ -256,6 +260,12 @@ createServer(async (req, res) => {
     if (q.do === "finish") for (const command of [...phantom.commands.values()]) if (command.step) phantom.finishStep(command.id);
     return res.writeHead(204, cors).end();
   }
+  if (req.method === "POST" && control.pathname === "/__changes") {
+    const q = Object.fromEntries(control.searchParams);
+    if (q.do === "save") phantom.saveChanges(phantom.tasks.get(q.task ?? [...phantom.tasks.keys()].at(-1)), ...(q.nothing ? [""] : []));
+    else liveView = q.do === "break" ? { fails: "before", message: q.message ?? "Symlinks and special files are not allowed", ...(q.code ? { code: q.code } : {}) } : q.do === "silent" ? { silent: true } : null;
+    return res.writeHead(204, cors).end();
+  }
   if (req.method === "POST" && control.pathname === "/__turn") {
     const q = Object.fromEntries(control.searchParams);
     const id = q.task ?? [...phantom.tasks.keys()].at(-1);
@@ -284,14 +294,15 @@ createServer(async (req, res) => {
   }
   const chunks = [];
   for await (const chunk of req) chunks.push(chunk);
-  const step = slow && /\/workspace$/.test(control.pathname) && JSON.parse(Buffer.concat(chunks).toString("utf8") || "{}").operation;
-  if (["commit", "push", "pr"].includes(step) && !phantom.publishing.next[step]) {
+  const step = (slow || liveView) && /\/workspace$/.test(control.pathname) && JSON.parse(Buffer.concat(chunks).toString("utf8") || "{}").operation;
+  if (slow && ["commit", "push", "pr"].includes(step) && !phantom.publishing.next[step]) {
     phantom.publishing.next[step] = { silent: true };
     setTimeout(() => {
       const command = [...phantom.commands.values()].find((c) => c.step && c.payload.operation === step);
       if (command) phantom.finishStep(command.id, {});
     }, slow);
   }
+  if (step === "review" && liveView) phantom.publishing.next.review = liveView;
   const headers = Object.fromEntries(Object.entries(req.headers).flatMap(([k, v]) => (typeof v === "string" ? [[k, v]] : [])));
   const response = await (root ?? phantom).fetch(`${endpoint}${req.url}`, { method: req.method, headers, body: chunks.length ? Buffer.concat(chunks).toString("utf8") : undefined });
   res.writeHead(response.status, { ...cors, "Content-Type": response.headers.get("content-type") ?? "application/json" });

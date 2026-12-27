@@ -2,7 +2,7 @@
 import { mockAccounts } from "./accountsMock";
 import { mockChrome } from "./chromeMock";
 import { mockSupervision } from "./supervision";
-import type { CloudConfig, CloudAccount, CloudProviderConnection } from "../lib/api";
+import type { CloudConfig, CloudAccount, CloudProviderConnection, SavedChanges } from "../lib/api";
 import { isCloudWorkspace } from "../lib/cloud";
 import { createPublishMock } from "./publishMock";
 import { createRepositoryConsentMock } from "./repositoryConsentMock";
@@ -299,7 +299,15 @@ const handlers: Record<string, (a: any) => any> = {
   },
   cloud_bootstrap: () => ({ ...cloudConfig }),
   "plugin:opener|open_url": () => {},
-  cloud_workspace_state: (a) => ({ operation: "review", ...structuredClone(previewReview(a.workspaceId)) }),
+  // `?cloud-review=saved`: the live view fails, so Changes shows what was saved last.
+  cloud_workspace_state: (a) => {
+    if (new URLSearchParams(location.search).get("cloud-review") === "saved") throw new Error("Suneiro Cloud's workspace command failed.");
+    return { operation: "review", ...structuredClone(previewReview(a.workspaceId)) };
+  },
+  cloud_saved_changes: (a): SavedChanges => {
+    const { diff, revision } = previewReview(a.workspaceId);
+    return { diff, savedAt: Date.now() - 4 * 60_000, afterLastTurn: true, duringTurn: false, base: revision };
+  },
   cloud_checkpoints: (a) => ({ checkpoints: structuredClone(previewReview(a.workspaceId).checkpoints) }),
   cloud_workspace_operation: (a) => {
     const state = previewReview(a.workspaceId);
@@ -325,7 +333,7 @@ const handlers: Record<string, (a: any) => any> = {
   cloud_resend_verification: () => undefined,
   cloud_forgot_password_url: () => cloudConfig.endpoint + "/_ploy/auth/forgot-password",
   cloud_sign_out: () => { repositoryPreview.setNativeOwner(false); cloudAccount = { ...cloudAccount, connected: false, subject: null }; emit({ type: "cloudAccount", account: cloudAccount }); },
-  cloud_capabilities: () => { if (!cloudAccount.connected) throw new Error("Connect to Suneiro Cloud first."); return { schemaVersion: 1, agents: [{ family: "claude", available: true, models: previewCloudModels.claude, credentialMode: "preview" }, { family: "codex", available: providerConnections.some((c) => c.family === "codex"), models: previewCloudModels.codex }, { family: "opencode", available: providerConnections.some((c) => c.family === "opencode"), models: previewCloudModels.opencode }], features: { providerConnections: true, subscriptionConnections: false, workspaceCommands: new URLSearchParams(location.search).has("cloud-review"), workspaceReview: new URLSearchParams(location.search).has("cloud-review"), checkpoints: new URLSearchParams(location.search).has("cloud-review"), checkpointRestore: new URLSearchParams(location.search).has("cloud-review"), relatedTasks: false, ...repositoryPreview.capabilities().features, ...publishPreview.features, recovery: new URLSearchParams(location.search).has("cloud-recovery") }, repositories: publishPreview.repositories, repositoryAccess: repositoryPreview.capabilities().repositoryAccess, plan: mockCloudPlan(), auth: { ...repositoryPreview.capabilities().auth, capabilities: [...repositoryPreview.capabilities().auth.capabilities, ...publishPreview.scopes, ...(new URLSearchParams(location.search).has("cloud-recovery") ? ["tasks:read", "tasks:write"] : [])] } }; },
+  cloud_capabilities: () => { if (!cloudAccount.connected) throw new Error("Connect to Suneiro Cloud first."); return { schemaVersion: 1, agents: [{ family: "claude", available: true, models: previewCloudModels.claude, credentialMode: "preview" }, { family: "codex", available: providerConnections.some((c) => c.family === "codex"), models: previewCloudModels.codex }, { family: "opencode", available: providerConnections.some((c) => c.family === "opencode"), models: previewCloudModels.opencode }], features: { providerConnections: true, subscriptionConnections: false, workspaceCommands: new URLSearchParams(location.search).has("cloud-review"), workspaceReview: new URLSearchParams(location.search).has("cloud-review"), savedChanges: new URLSearchParams(location.search).has("cloud-review"), checkpoints: new URLSearchParams(location.search).has("cloud-review"), checkpointRestore: new URLSearchParams(location.search).has("cloud-review"), relatedTasks: false, ...repositoryPreview.capabilities().features, ...publishPreview.features, recovery: new URLSearchParams(location.search).has("cloud-recovery") }, repositories: publishPreview.repositories, repositoryAccess: repositoryPreview.capabilities().repositoryAccess, plan: mockCloudPlan(), auth: { ...repositoryPreview.capabilities().auth, capabilities: [...repositoryPreview.capabilities().auth.capabilities, ...publishPreview.scopes, ...(new URLSearchParams(location.search).has("cloud-recovery") ? ["tasks:read", "tasks:write"] : [])] } }; },
   create_cloud_workspace: (a) => { if (!cloudAccount.connected) throw new Error("Connect to Suneiro Cloud first."); const ws = handlers.create_workspace(a); const target = workspaces.find((w) => w.id === ws.id)!; target.path = ws.path = "phantom://preview/" + ws.id; target.branch = ws.branch = a.branch ?? (a.pr ? "pr-" + a.pr : ws.branch); mockCreateSession({ workspaceId: ws.id, agentId: "claude", model: "claude-sonnet-4-6", effort: null }); return ws; },
   delegation_tasks: () => [],
   // Web-only (the private task picker reads the cloud's ref lookup); the desktop lists refs with git.

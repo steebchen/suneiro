@@ -171,7 +171,7 @@ test("the cloud settings: the key form, the provider's consent, and both errors"
   }));
 
 test("a refused change of the files, and a lost connection", () =>
-  run({ refuse: { cloud_workspace_state: "Phantom http_error (HTTP 409); command was not retried" } }, async () => {
+  run({ history: [asked], refuse: { cloud_workspace_state: "Phantom http_error (HTTP 409); command was not retried" } }, async () => {
     await act(async () => core.emit([{ sessionId: "chat", type: "cloudConnection", connected: false, error: "Invalid Phantom event envelope" }]));
     await until("lost", () => /Cloud connection interrupted/.test(said()));
     assert.match(said(), /Invalid Suneiro Cloud event envelope/);

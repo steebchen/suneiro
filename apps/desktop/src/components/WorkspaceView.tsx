@@ -42,7 +42,7 @@ export function WorkspaceView({ workspaceId }: { workspaceId: string }) {
   const editor = useStore((s) => s.settings?.editor);
   const cloudReview = useStore((s) => s.cloudFeatures.workspaceReview === true && s.cloudFeatures.workspaceCommands === true);
   // A diff the cloud saved can be read without the task's sandbox.
-  const savedChanges = useStore((s) => IS_WEB && s.cloudFeatures.savedChanges === true);
+  const savedChanges = useStore((s) => s.cloudFeatures.savedChanges === true);
   const readOnly = useStore((s) => readOnlyReason(s, workspaceId));
   const renamable = useStore((s) => !!ws && canRename(s, ws));
   const [renaming, setRenaming] = useState(false);

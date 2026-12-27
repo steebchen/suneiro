@@ -1,5 +1,5 @@
 import type { AgentDef, PublishCheck, PublishCommand, PublishOutcome, CloudAccount, CoreEvent, Repo, RootClaude, RootMemory, RootMemoryChange, RootModelChoice, RootModels, SavedChanges, Session, Settings, Workspace, Branch, OpenPr, PrivateRefs } from "../api";
-import { checkEnvelope, cloudState, cloudTask, EventLog, eventTime, isAsk, isClosed, modelName, normalizeEvent, snapshotEvents, type RemoteEvent, type TaskSnapshot } from "../phantomEvents";
+import { checkEnvelope, cloudState, cloudTask, EventLog, eventTime, isAsk, isClosed, modelName, normalizeEvent, savedDiffOf, snapshotEvents, type RemoteEvent, type TaskSnapshot } from "../phantomEvents";
 import { fromRoot, ROOT_ID, type RootDraft } from "../root";
 import { UnsupportedCommand, type Transport } from "../transport";
 import { byActivity, isSafeCloudBrowserUrl, NO_REPOSITORY, NOT_RESTORABLE, TASKS_CLOSED, tasksClosed, withRealBranch } from "../cloud";
@@ -161,7 +161,6 @@ const MAX_REF_PAGES_LIMIT = 10;
 const REF_CACHE_MS = 60_000;
 type CloudRepo = Repo & { url: string; permissions: string[] };
 /** The whole diff Phantom saved during or after a turn (`<commandId>.changes.diff`). */
-const SAVED_DIFF = /^([0-9a-f-]{36})\.changes\.diff$/i;
 const NO_REPOSITORY_NAME = "Repository not connected";
 const MAX_TITLE = 200;
 const oneLine = (text: string) => text.replace(/[\p{Cc}\p{Zl}\p{Zp}\s]+/gu, " ").trim();
@@ -2405,23 +2404,37 @@ export class PhantomWebTransport implements Transport {
     return `data:${mime};base64,${btoa(binary)}`;
   }
 
-  /** The newest diff of the whole task that Phantom saved, or null: for a workspace that can't be read any more. */
-  private async savedChanges(link: Link): Promise<SavedChanges | null> {
+  /** The newest diff of the whole task that Phantom saved, or null. It needs no machine: `saved_changes` in `cloud/saved.rs`. */
+  private async savedChanges(link: Link, again = true): Promise<SavedChanges | null> {
     if (!link.taskId || (await this.capabilities()).features.savedChanges !== true) return null;
     const task = (await this.read(linkPath(link)))?.task;
-    let newest: any = null;
-    for (const artifact of Array.isArray(task?.artifacts) ? task.artifacts : [])
-      if (artifact?.kind === "diff" && SAVED_DIFF.test(artifact.name) && validUuid(artifact.id) && !(Date.parse(artifact.createdAt) < Date.parse(newest?.createdAt))) newest = artifact;
+    let newest: { artifact: any; savedAt: number } | null = null;
+    for (const artifact of Array.isArray(task?.artifacts) ? task.artifacts : []) {
+      if (!savedDiffOf(artifact) || !validUuid(artifact.id)) continue;
+      const savedAt = Date.parse(artifact.createdAt);
+      if (Number.isNaN(savedAt)) throw new Error("The saved changes have no time");
+      if (!newest || savedAt >= newest.savedAt) newest = { artifact, savedAt };
+    }
     if (!newest) return null;
-    const response = await this.request("GET", `${linkPath(link)}/artifacts/${newest.id}`);
+    const { artifact, savedAt } = newest;
+    let response: Response;
+    try {
+      response = await this.request("GET", `${linkPath(link)}/artifacts/${artifact.id}`);
+    } catch (e) {
+      // A newer save has replaced it since the task was read.
+      if (again && e instanceof PhantomError && e.status === 404) return this.savedChanges(link, false);
+      throw e;
+    }
     const bytes = new Uint8Array(await response.arrayBuffer());
-    if (!(await matches(bytes, newest.sha256))) throw new Error("The saved diff failed verification");
-    const savedAt = Date.parse(newest.createdAt);
-    const commandId = SAVED_DIFF.exec(newest.name)![1];
+    if (!(await matches(bytes, artifact.sha256))) throw new Error("The saved diff failed verification");
+    const commandId = savedDiffOf(artifact);
     const turn = task.turns?.find((t: any) => t.commandId === commandId);
     // A turn that still runs has no `completedAt`.
     const duringTurn = !!turn && !(savedAt >= Date.parse(turn.completedAt));
-    return { diff: new TextDecoder().decode(bytes), savedAt, afterLastTurn: task.turns?.at(-1)?.commandId === commandId, duringTurn };
+    const base = task.source?.revision;
+    // To the byte, also a mark at its start.
+    const diff = new TextDecoder("utf-8", { ignoreBOM: true }).decode(bytes);
+    return { diff, savedAt, afterLastTurn: task.turns?.at(-1)?.commandId === commandId, duringTurn, base: validSha(base) ? base : null };
   }
 
       /** Stops every live event stream (page unload, tests). */
