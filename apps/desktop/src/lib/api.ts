@@ -1,6 +1,6 @@
 import type { RecoveryMetadata, RecoveryPreview, RecoveryNativeConfirmation } from "./cloudRecovery";
 import { transport } from "./transport";
-import type { TaskFailure, Unsaved } from "./taskFailure";
+import type { Pause, TaskFailure, Unsaved } from "./taskFailure";
 import type { Phase } from "./cloudStatus";
 import type { Asked } from "./transcript";
 import type { RootDraft, RootNoteRow } from "./root";
@@ -260,7 +260,7 @@ export type CoreEvent = (| { type: "cloudRecoveryState"; sessionId: string; stat
   | { type: "turnEnd"; sessionId: string; stopReason: string; ts: number; failure?: TaskFailure; unanswered?: Asked[]; waiting?: string[]; /** Chats on this Mac: the core stopped the turn for a message that goes out in its place, and the user pressed no Stop. */ forMessage?: boolean; /** Web: how long the turn waited for the user, in milliseconds. */ waited?: number }
   /** `ended`: web, whether the cloud task takes no more messages; left out when this event doesn't say. */
   /** `phase`: cloud chats, what the cloud says about the task, for the line below the last message (lib/cloudStatus.ts). */
-  | { type: "sessionState"; sessionId: string; state: string; error: string | null; failure?: TaskFailure; ended?: boolean; phase?: Phase; unanswered?: Asked[]; waiting?: string[] }
+  | { type: "sessionState"; sessionId: string; state: string; error: string | null; failure?: TaskFailure; ended?: boolean; /** Web, only from the task itself: it is paused, and can go on or may. */ pause?: Pause | null; /** ... and why, as the cloud says it (`pauseText`). */ pauseReason?: string; phase?: Phase; unanswered?: Asked[]; waiting?: string[] }
   /**
    * Cloud chats: a message without a clear answer. `checking`: the cloud is asked for it by its key. `missing`: the cloud doesn't have it (yet).
    * From the desktop core also `found`: the cloud has it, and `unsure`: nobody can say, with the message itself for a chat that doesn't show it

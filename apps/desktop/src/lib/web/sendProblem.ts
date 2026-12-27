@@ -1,4 +1,5 @@
 import { NO_ROOM, OVER_COUNT, TASK_FULL } from "../cloudImages";
+import { type Pause, PAUSE, pauseText } from "../taskFailure";
 import { CLOUD_NOT_OPEN, errorText, rootLimitText } from "./errorText";
 import { accountLimitText, cloudFullText, type OwnPlace } from "../plans";
 
@@ -62,7 +63,23 @@ const REFUSALS: Record<string, SendProblem> = {
   execution_allocation_expired: ENDED,
   resume_unavailable: ENDED,
   task_unavailable: ENDED,
+  // A paused task (`Pause` in taskFailure.ts).
+  pause_pending: { reason: "This task is still stopping. You can send your message as soon as it has stopped." },
+  files_gone: { reason: pauseText("files_gone", null), action: "new-task" },
+  connection_unavailable: { reason: "The API key this task was started with was removed or replaced, so this task can't go on. To go on, start a new task.", action: "new-task" },
+  // The app's own: the cloud doesn't have the message, and a message can't wait in a paused task.
+  continue_unconfirmed: { reason: "Suneiro Cloud doesn't have this message. Send it again." },
+  images_paused: { reason: PAUSE.images },
+  task_paused: { reason: "The task was paused." },
 };
+/** Codes for a task that takes nothing, which isn't true of a paused one. */
+const NOT_OVER = new Set<unknown>(["execution_allocation_ending", "execution_allocation_expired", "resume_unavailable", "task_unavailable"]);
+/** Why a message didn't go to a task that is paused, or stopping for it. */
+export function pauseProblem(error: unknown, pause: Pause, why?: string): string {
+  const code = (error as { code?: unknown } | null)?.code;
+  if (code === "files_gone") return pauseText(code, why);
+  return NOT_OVER.has(code) ? (pause === "pausing" ? REFUSALS.pause_pending : OTHER).reason : sendProblem(error).reason;
+}
 
 /** Web: why the cloud refused a message, as one sentence, and the step that helps. */
 export function sendProblem(error: unknown): SendProblem {

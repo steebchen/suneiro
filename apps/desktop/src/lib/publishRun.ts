@@ -25,7 +25,7 @@ function here(sessionId: string) {
 }
 const isOver = (sessionId: string) => {
   const view = useStore.getState().views[sessionId];
-  return !!(view?.ended || view?.cloudTask?.ended);
+  return !!(view?.ended || view?.pause || view?.cloudTask?.ended);
 };
 const note = (kind: Note["kind"], more: Partial<Note> = {}): Note => ({ kind, at: Date.now(), ...more });
 /** The chats whose run is timed. */

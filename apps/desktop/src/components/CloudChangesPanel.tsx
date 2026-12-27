@@ -99,10 +99,11 @@ export function CloudChangesPanel({
   const scroll = useRef<HTMLDivElement>(null);
   const epoch = useRef(0);
   // Web: over as soon as the cloud says so, before its files are gone.
-  const ended = useStore((s) => (sessionId ? (s.views[sessionId]?.ended ?? false) : false));
+  const paused = useStore((s) => !!sessionId && !!s.views[sessionId]?.pause);
+  const ended = useStore((s) => (sessionId ? (s.views[sessionId]?.ended ?? false) : false)) || paused;
   const working = useStore((s) => !!sessionId && ["running", "connecting"].includes(s.views[sessionId]?.state ?? ""));
   /** What the shown changes could miss: turns that ended, and the task's end. */
-  const progress = useStore((s) => (sessionId ? `${s.views[sessionId]?.turnEnds ?? 0}${s.views[sessionId]?.ended ? " ended" : ""}` : ""));
+  const progress = useStore((s) => (sessionId ? `${s.views[sessionId]?.turnEnds ?? 0}${s.views[sessionId]?.ended || s.views[sessionId]?.pause ? " ended" : ""}` : ""));
   const progressNow = useRef(progress);
   progressNow.current = progress;
   const [read, setRead] = useState(progress);
@@ -154,7 +155,7 @@ export function CloudChangesPanel({
       // The files of a pull request's last step are no longer what is shown.
       if (sessionId && !publishChat(sessionId).run && publishChat(sessionId).review) setPublish(sessionId, { review: null });
       // That nothing is saved says nothing about the files of a task that goes on.
-      if (changes || readOnly || viewOf(sessionId)?.ended) actions.setDiffStats(workspaceId, changes ? filesInDiff(changes.diff) : []);
+      if (changes || readOnly || viewOf(sessionId)?.ended || viewOf(sessionId)?.pause) actions.setDiffStats(workspaceId, changes ? filesInDiff(changes.diff) : []);
     },
     [workspaceId, sessionId, readOnly],
   );
@@ -234,8 +235,8 @@ export function CloudChangesPanel({
       };
       const ask = async () => {
         if (sessionId && (reconnect || (!readOnly && viewOf(sessionId)?.state === "disconnected"))) await actions.reconnectCloud(sessionId);
-        // While the agent works, the cloud refuses to look at its files.
-        if (readOnly || (readsSaved() && momentOf(sessionId).running)) return null;
+        // While the agent works, the cloud refuses to look at its files. A paused task has no machine to ask.
+        if (readOnly || viewOf(sessionId)?.pause || (readsSaved() && momentOf(sessionId).running)) return null;
         return parseCloudReview(await api.cloudWorkspaceState(workspaceId));
       };
       const answer = ask();
@@ -349,7 +350,7 @@ export function CloudChangesPanel({
     [saved],
   );
   /** Why nothing can be done here any more; null while the task lives, as far as this app knows. */
-  const over = readOnly === "repository" ? NO_REPOSITORY_HINT : readOnly ? ARCHIVED_HINT : ended ? "The task's sandbox has ended" : null;
+  const over = readOnly === "repository" ? NO_REPOSITORY_HINT : readOnly ? ARCHIVED_HINT : paused ? "The task is paused" : ended ? "The task's sandbox has ended" : null;
   const taskId = useStore((s) => (sessionId ? (s.views[sessionId]?.cloudTask?.taskId ?? s.views[sessionId]?.cloudConnection?.taskId) : undefined)) || workspaceId;
   /** What the chat says of changes that could not be saved: then later ones really are missing. */
   const unsaved = useStore((s) => (sessionId && s.views[sessionId] ? unsavedIn(s.views[sessionId].transcript.items) : undefined));
@@ -357,7 +358,7 @@ export function CloudChangesPanel({
   /** Until the files as they are now were asked for in vain, it is the agent's work that they wait for. */
   const waits = working || !failed;
   const savedAt = saved ? savedText(saved, { running, turnEnds }) : null;
-  const notNow = !ended && readOnly !== "archived" ? SAVED.notNow : null;
+  const notNow = (!ended || paused) && readOnly !== "archived" ? SAVED.notNow : null;
   const noActions = over ? `${over}, so its files can't be changed here.` : waits ? SAVED.agentWorks : SAVED.noLiveView;
   // The task can't take a comment on what is only a record.
   const commentable = !!sessionId && !saved && !ended;

@@ -133,11 +133,20 @@ export function applyEvents(t: Transcript, events: CoreEvent[]): Transcript {
     if (planIndex !== null && planIndex > i) planIndex--;
   };
 
+  /** The task goes on after its time limit, or can: what the chat said of its end isn't true any more. That an attempt to go on failed stays. */
+  const forgetEnds = () => {
+    for (let i = items.length - 1; i >= 0 && items[i].kind !== "user"; i--) {
+      const it = items[i];
+      if (it.kind === "error" && it.failure?.next === "new-task" && !["turn_failed", "files_gone"].includes(it.failure.code)) remove(i);
+    }
+  };
+
   for (const e of events) {
     // The note that the task is finished stays the last thing, also when the last events come after it. Taken out first, it doesn't split a text.
     const end = items[items.length - 1];
     const note = end?.kind === "error" && end.failure?.finished && e.cloudSeq !== undefined && e.type !== "sessionState" ? end : null;
     if (note) items.pop();
+    if (e.type === "userMessage" && e.cloudSeq !== undefined) forgetEnds();
     publish = foldPublish(publish, e);
     switch (e.type) {
       case "userMessage":
@@ -254,6 +263,7 @@ export function applyEvents(t: Transcript, events: CoreEvent[]): Transcript {
       case "sessionState":
         if (e.ended && e.state !== "running") stop(e.waiting);
         unanswered(e.unanswered);
+        if (e.pause || e.failure?.code === "files_gone") forgetEnds();
         if (e.failure && (e.state === "error" || e.failure.finished)) fail(e.failure);
         else if (e.state === "error" && e.error) items.push({ kind: "error", key: key(), text: e.error });
         break;
@@ -320,7 +330,7 @@ export function applyEvents(t: Transcript, events: CoreEvent[]): Transcript {
     }
     // A turn's end can bring a better reason.
     if (note && e.type === "turnEnd" && e.failure) fail(note.failure!);
-    else if (note) items.push(note);
+    else if (note && e.type !== "userMessage") items.push(note);
   }
   return { items, toolIndex, planIndex, usage, seq, ...(publish ? { publish } : {}) };
 }

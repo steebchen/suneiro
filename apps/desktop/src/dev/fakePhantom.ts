@@ -121,6 +121,9 @@ const ENDED: Record<string, string> = {
   runner_lease_expired: "Runner lease expired",
   runner_stopped: "Runner stopped or launch could not be established; no prompt replay",
 };
+const LIMIT = "execution_allocation_expired";
+/** How long a task can run. */
+export const TASK_MS = 150 * 60_000;
 const TERMINAL = ["completed", "failed", "cancelled", "interrupted"];
 const oneLine = (text: string) => text.replace(/[\p{Cc}\p{Zl}\p{Zp}\s]+/gu, " ").trim();
 /** chat-list.ts `chatTitle`. */
@@ -303,6 +306,10 @@ export function fakePhantom(options: { /** Archived chats are deleted this many 
   };
   /** Starts a turn that runs until `finish`, or answers at once. */
   const begin = (task: Task, text: string, attachments: { id: string }[], queuedId?: string) => {
+    if (task.pauseState) {
+      for (const field of ["pauseState", "pauseReason", "keptUntil", "availabilityReason"]) delete task[field];
+      task.executionExpiresAt = Date.now() + TASK_MS;
+    }
     const commandId = startTurn(task, text);
     const turn = task.turns.at(-1).id;
     push(task, "user_message", { text, attachments, ...(queuedId ? { queuedId } : {}) }, turn);
@@ -317,6 +324,8 @@ export function fakePhantom(options: { /** Archived chats are deleted this many 
   /** The cloud's own try: the first waiting message becomes a turn, if none runs and nobody edits it. */
   const advance = (task: Task) => {
     if (!queueOn()) return holdAll(task, "queue_unavailable");
+    // Only the person goes on.
+    if (task.pauseState) return holdAll(task, "task_ended");
     const next = queueOf(task).find((i) => i.state === "waiting");
     if (!next || turnRuns(task) || editing(next)) return;
     if (closed(task)) return holdAll(task, "task_ended");
@@ -373,6 +382,10 @@ export function fakePhantom(options: { /** Archived chats are deleted this many 
   };
   /** service.ts `followupAvailable`: why the task takes no message, whichever. */
   const closed = (task: Task): Response | null => {
+    if (task.pauseState === "pausing") return error(409, "pause_pending", "internal pause detail");
+    if (task.pauseState === "files_gone") return error(410, "files_gone", "internal pause detail");
+    // A message goes on with its files.
+    if (task.pauseState === "paused" && task.status !== "archived") return null;
     if (task.availabilityReason === "execution_allocation_expired") return error(410, task.availabilityReason, "internal allocation detail");
     if (task.sandboxDeleted || task.status === "archived") return error(409, "task_unavailable", "Task unavailable");
     if (task.availabilityReason || ["interrupted", "failed"].includes(task.status)) return error(409, "resume_unavailable", "internal lease detail");
@@ -798,6 +811,7 @@ export function fakePhantom(options: { /** Archived chats are deleted this many 
     if (action === "attachments" && method === "POST") {
       if (Buffer.byteLength(String(init.body)) > ATTACHMENT_BODY) return error(413, "body_too_large", "Request exceeds byte limit");
       if ((task.attachments?.length ?? 0) >= TASK_IMAGES) return error(429, "attachment_limit", "Task attachment limit reached");
+      if (task.pauseState) return error(410, LIMIT, "internal allocation detail");
       const image = checkedImage(body);
       if ("code" in image) return error(image.status, image.code, "internal");
       const attachment = { id: `0b6e4a52-3f7c-4f0e-9a51-${String(++ids).padStart(12, "0")}`, name: body.name, mimeType: body.mimeType, size: image.size };
@@ -1033,6 +1047,36 @@ export function fakePhantom(options: { /** Archived chats are deleted this many 
     push(task, "status", { status: task.status, reason: "sandbox_released" });
   };
 
+  /**
+   * The task is at its time limit (docs/API.md "Paused tasks and Continue"): the events are those of `endSandbox`, and its machine is stopping
+   * until `pauseDone`. `status`: which one it has beside that. `silent`: nothing says it but the task.
+   * `lost`: not the limit, but its machine stopped answering. `why`: the task's `pauseReason`.
+   */
+  const reachLimit = (taskId: string, { status, silent = false, lost = false, why = lost ? "paused_machine_lost" : "paused_at_limit" }: { status?: "idle" | "cancelled" | "interrupted"; silent?: boolean; lost?: boolean; why?: string } = {}) => {
+    const code = lost ? "runner_lease_expired" : LIMIT;
+    const task = tasks.get(taskId)!;
+    const turn = task.turns.at(-1);
+    const runs = turnRuns(task);
+    holdAll(task, "task_ended");
+    Object.assign(task, { status: status ?? (runs ? "interrupted" : task.status), availabilityReason: code, pauseState: "pausing", pauseReason: why, pendingRequests: [] });
+    if (runs) push(task, "interrupted", { code, message: ENDED[code] }, turn.id);
+    else if (!silent) push(task, "status", { status: task.status, reason: code });
+  };
+  /** Its machine has stopped, and its files are kept, or not (`gone`). */
+  const pauseDone = (taskId: string, { gone = false, silent = false }: { gone?: boolean; silent?: boolean } = {}) => {
+    const task = tasks.get(taskId)!;
+    Object.assign(task, { pauseState: gone ? "files_gone" : "paused", ...(gone ? { sandboxDeleted: true } : { keptUntil: Date.now() + 7 * DAY }) });
+    if (silent) return;
+    push(task, "status", { status: task.status, reason: "sandbox_released" });
+    push(task, "status", { status: task.status, reason: gone ? "files_gone" : task.pauseReason });
+  };
+  /** The cloud took the message, and then the machine didn't start: the task stops again. */
+  const continueFails = (taskId: string) => {
+    const task = tasks.get(taskId)!;
+    Object.assign(task, { status: "interrupted", availabilityReason: LIMIT, pauseState: "pausing", pauseReason: "paused_at_limit" });
+    push(task, "interrupted", { code: "continue_failed", message: "internal start detail" }, task.turns.at(-1).id);
+  };
+
   /** The changes of the running turn could not be saved. `saved`: whether any of this task are, from before; an older cloud doesn't say it. */
   const missSave = (taskId: string, { since = now(), reason }: { since?: string; reason?: string } = {}) => {
     const task = tasks.get(taskId)!;
@@ -1072,7 +1116,7 @@ export function fakePhantom(options: { /** Archived chats are deleted this many 
     push(task, kind, { request }, task.turns.at(-1).id);
   };
 
-  return { endpoint, publishing, connecting, change, finishStep, commands, revoke, changes, controls, answers, github, saved, say, emit, configure, network, capacity, archive, endSandbox, saveChanges, missSave, deletion, stops, places, editors, stopped, finish, pass, placeFree, holdRanOut, fetch: fetch as typeof globalThis.fetch, accounts, requests, tasks, ask, expire, repositories, approve, consents, branches, pulls };
+  return { endpoint, publishing, connecting, change, finishStep, commands, revoke, changes, controls, answers, github, saved, say, emit, configure, network, capacity, archive, endSandbox, reachLimit, pauseDone, continueFails, saveChanges, missSave, deletion, stops, places, editors, stopped, finish, pass, placeFree, holdRanOut, fetch: fetch as typeof globalThis.fetch, accounts, requests, tasks, ask, expire, repositories, approve, consents, branches, pulls };
 }
 
 /** GitHub stand-in: every ref resolves to `REVISION`. */

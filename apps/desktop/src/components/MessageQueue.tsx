@@ -154,13 +154,13 @@ function LocalRow({ sessionId, view, now, planNeeded, cloud, index, item }: RowP
   };
   if (editing) return <EditorRow value={value} onChange={setValue} onSave={() => finish(true)} onCancel={() => finish(false)} hint={TEXTS.editing} />;
   const all = view.queued.filter((q) => !q.held);
-  const state = view.ended ? TEXTS.ended : returned ? "Not confirmed." : held ? (held === "stopped" ? TEXTS.stopped : "Not sent.") : `Waiting · ${all.indexOf(item) + 1} of ${all.length}`;
+  const state = view.ended ? TEXTS.ended : returned ? "Not confirmed." : view.pause ? TEXTS.paused : held ? (held === "stopped" ? TEXTS.stopped : "Not sent.") : `Waiting · ${all.indexOf(item) + 1} of ${all.length}`;
   const offline = cloud && view.cloudConnection?.connected === false;
   return (
     <Row text={text} images={images.length} state={state} onEdit={start}>
       {view.ended ? (
         cloud && <NewTaskButton sessionId={sessionId} text={text} item={item} />
-      ) : recoveryHeld && !running ? (
+      ) : view.pause ? null : recoveryHeld && !running ? (
         <button type="button" disabled={recoveryBlocked || planNeeded} onClick={() => void actions.sendHeldCloudQueued(sessionId, index)} title="Explicitly send this held follow-up after verified resource recovery. No automatic queue replay." className={SMALL}>
           <CornerDownLeft size={11} aria-hidden /> Send explicitly
         </button>
@@ -202,13 +202,13 @@ function CloudRows({ sessionId, view, queue, adding, now, planNeeded, off = fals
         queue.editor?.itemId === item.id && queue.editor.state !== "opening" && queue.editor.state !== "away" ? (
           <CloudEditor key={item.id} sessionId={sessionId} editor={queue.editor} ended={view.ended} />
         ) : (
-          <CloudRow key={item.id} {...{ sessionId, view, queue, item, now, planNeeded, off }} state={itemState(item, { at: all.indexOf(item) + 1, of: all.length, next: item === first, ended: view.ended, off })} />
+          <CloudRow key={item.id} {...{ sessionId, view, queue, item, now, planNeeded, off }} state={itemState(item, { at: all.indexOf(item) + 1, of: all.length, next: item === first, ended: view.ended, paused: !!view.pause, off })} />
         ),
       )}
       {adding.map((a) => (
-        <Row key={a.operation} text={a.text} images={a.images.length || a.lost} state={addingState(a, view.ended)}>
+        <Row key={a.operation} text={a.text} images={a.images.length || a.lost} state={addingState(a, view.ended, !!view.pause)}>
           {a.state === "refused" && view.ended && <NewTaskButton sessionId={sessionId} text={a.text} pictures={a.images.length > 0} />}
-          {(a.state === "unsure" || (a.state === "refused" && !view.ended && !a.lost)) && (
+          {!view.pause && (a.state === "unsure" || (a.state === "refused" && !view.ended && !a.lost)) && (
             <button type="button" onClick={() => cloudQueue.sendAgain(sessionId, a.operation)} className={SMALL}>
               Try again
             </button>
@@ -233,13 +233,13 @@ function CloudRow({ sessionId, view, queue, item, now, planNeeded, state, off }:
   const editable = !off && !item.now && !elsewhere && !view.ended;
   return (
     <Row text={item.text} whole={off} images={item.images} state={elsewhere ? TEXTS.elsewhere : state} problem={queue.problems[item.id]} onEdit={editable && !queue.editor && !action ? edit : undefined}>
-      {action?.state === "unsure" ? (
+      {action?.state === "unsure" && !(view.pause && action.kind !== "delete") ? (
         <button type="button" onClick={() => cloudQueue.tryItemAgain(sessionId, item.id)} className={SMALL}>
           Try again
         </button>
       ) : view.ended ? (
         <NewTaskButton sessionId={sessionId} text={item.text} pictures={item.images > 0} />
-      ) : off ? null : (
+      ) : off || view.pause ? null : (
         <>
           {item.state === "held" && (
             <button type="button" disabled={offline || planNeeded || !!sending || elsewhere} aria-busy={sending === "send"} onClick={() => void cloudQueue.sendItem(sessionId, item.id)} title={view.state === "running" ? "Sends it after this turn" : "Send"} className={SMALL}>

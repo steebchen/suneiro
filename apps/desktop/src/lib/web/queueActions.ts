@@ -143,6 +143,8 @@ export function changed(sessionId: string) {
     change(sessionId, (q) => ({ adding: [...q.adding, ...adding] }));
     void pump(sessionId);
   }
+  // Nothing goes to a paused task by itself.
+  if (view.pause) change(sessionId, (q) => ({ adding: q.adding.map(holdNew) }));
   const { adding, items } = queueOf(sessionId)!;
   for (const a of adding) if (a.state === "unsure" && items.some((i) => i.text === a.text && !a.known.includes(i.id))) void look(sessionId, a.operation);
   checkEditor(sessionId);
@@ -175,8 +177,12 @@ export function add(sessionId: string, text: string, images: string[], whenBusy:
   void pump(sessionId);
 }
 
+/** It hasn't gone out, and now waits for the user. */
+const holdNew = (a: Adding): Adding => (a.state === "new" ? { ...a, state: a.doubt ? "unsure" : "refused", reason: a.doubt ? CANT_SAY : undefined } : a);
+
 /** One after the other, in the order they were written. */
 async function pump(sessionId: string): Promise<void> {
+  if (viewOf(sessionId)?.pause) return change(sessionId, (q) => ({ adding: q.adding.map(holdNew) }));
   const queue = queueOf(sessionId);
   const next = queue?.adding.find((a) => a.state === "new");
   if (!queue || !next || queue.adding.some((a) => a.state === "sending")) return;
@@ -254,7 +260,7 @@ function focusComposer(sessionId: string) {
 /** "Try again" under a new message. */
 export function sendAgain(sessionId: string, operation: string) {
   const mine = addingOf(sessionId, operation);
-  if (!mine || (mine.state !== "unsure" && mine.state !== "refused")) return;
+  if (!mine || (mine.state !== "unsure" && mine.state !== "refused") || viewOf(sessionId)?.pause) return;
   // Without its images it would be another message.
   if (mine.lost) return void look(sessionId, operation);
   patch(sessionId, operation, { state: "new", reason: undefined, stopped: undefined, doubt: mine.state === "unsure" || mine.doubt });
@@ -317,7 +323,7 @@ export async function steer(sessionId: string, text: string) {
 
 /** The user's Stop: every message is held, also one that is on its way. Each press is a request of its own. */
 export function stop(sessionId: string): Promise<void> {
-  const mark = <T extends Adding>(a: T): T => (a.state === "new" ? { ...a, state: a.doubt ? "unsure" : "refused", reason: a.doubt ? CANT_SAY : undefined, stopped: true } : a.state === "sending" ? { ...a, stopped: true } : a);
+  const mark = <T extends Adding>(a: T): T => (a.state === "new" ? { ...a, ...holdNew(a), stopped: true } : a.state === "sending" ? { ...a, stopped: true } : a);
   change(sessionId, (q) => ({ adding: q.adding.map(mark), actions: Object.fromEntries(Object.entries(q.actions).map(([id, a]) => [id, a.state === "sending" ? { ...a, stopped: true } : a])), note: null }));
   return api.cancelPrompt(sessionId);
 }
@@ -334,8 +340,8 @@ const itemOf = (sessionId: string, itemId: string) => listOf(viewOf(sessionId))?
 async function act(sessionId: string, itemId: string, kind: RowAction["kind"], again?: RowAction): Promise<boolean> {
   const queue = listOf(viewOf(sessionId));
   if (!queue || !itemOf(sessionId, itemId) || queue.actions[itemId]?.state === "sending") return false;
-  /** The queue is switched off: a message can only be deleted, and its row says so. */
-  const refused = () => kind !== "delete" && !queueOf(sessionId);
+  /** The queue is switched off, or the task is paused: a message can only be deleted, and its row says so. */
+  const refused = () => kind !== "delete" && (!queueOf(sessionId) || !!viewOf(sessionId)?.pause);
   if (refused()) return false;
   // One stop at a time: until it is answered nobody knows which turn runs.
   if (kind === "now" && isStopping(queue)) return false;
