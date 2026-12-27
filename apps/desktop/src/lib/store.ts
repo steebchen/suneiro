@@ -1692,7 +1692,7 @@ export const actions = {
 
   /** Puts a chat that isn't in the list into the store, without opening it. False when there is none. */
   async showArchived(workspaceId: string) {
-    // An archived workspace of this Mac has no folder to work in until it is restored.
+    // An archived workspace of this Mac is restored first: chats, terminals and scripts belong to one in the list.
     const ws = (await api.listAllWorkspaces()).find((w) => w.id === workspaceId && isCloudWorkspace(w));
     if (ws) await showWorkspace(ws);
     return !!ws;
