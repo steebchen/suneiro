@@ -600,7 +600,7 @@ pub fn convert_messages(session_id: &str, rows: &[(String, String, Option<i64>)]
                     continue;
                 }
                 if open_turn {
-                    events.push(Event::TurnEnd { session_id: session_id.into(), stop_reason: "end_turn".into(), ts });
+                    events.push(Event::TurnEnd { session_id: session_id.into(), stop_reason: "end_turn".into(), ts, for_message: false });
                 }
                 events.push(Event::UserMessage { session_id: session_id.into(), text: text.into(), ts, images: Vec::new() });
                 open_turn = true;
@@ -651,7 +651,7 @@ pub fn convert_messages(session_id: &str, rows: &[(String, String, Option<i64>)]
                         }
                     }
                     Some("result") if open_turn => {
-                        events.push(Event::TurnEnd { session_id: session_id.into(), stop_reason: "end_turn".into(), ts });
+                        events.push(Event::TurnEnd { session_id: session_id.into(), stop_reason: "end_turn".into(), ts, for_message: false });
                         open_turn = false;
                     }
                     Some("error") => {
@@ -665,7 +665,7 @@ pub fn convert_messages(session_id: &str, rows: &[(String, String, Option<i64>)]
         }
     }
     if open_turn {
-        events.push(Event::TurnEnd { session_id: session_id.into(), stop_reason: "end_turn".into(), ts: last_ts });
+        events.push(Event::TurnEnd { session_id: session_id.into(), stop_reason: "end_turn".into(), ts: last_ts, for_message: false });
     }
     let mut values: Vec<Value> = events.into_iter().filter_map(|e| serde_json::to_value(e).ok()).collect();
     if values.len() > MAX_EVENTS {

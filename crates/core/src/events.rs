@@ -65,6 +65,9 @@ pub enum Event {
         session_id: String,
         stop_reason: String,
         ts: i64,
+        /// Local chats: the app stopped the turn for a message that goes out in its place. The user pressed no Stop.
+        #[serde(skip_serializing_if = "std::ops::Not::not")]
+        for_message: bool,
     },
     SessionState {
         session_id: String,

@@ -45,7 +45,7 @@ use anyhow::{anyhow, bail, Result};
 use serde_json::Value;
 use tokio::io::AsyncReadExt;
 
-pub use agent::{builtin_agents, AgentDef, Agents};
+pub use agent::{builtin_agents, AgentDef, Agents, TakenBack};
 pub use events::{Event, Sink};
 pub use store::{Repo, Session, Store, Workspace};
 

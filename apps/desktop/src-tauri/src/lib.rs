@@ -30,6 +30,9 @@ fn err(e: anyhow::Error) -> String {
 
 /// A message that wasn't sent: text, or for a cloud task whether it was refused or is unclear (`cloud::Unsent`).
 fn unsent(e: anyhow::Error) -> Value {
+    if e.is::<suneiro_core::TakenBack>() {
+        return serde_json::json!({ "outcome": "stopped", "message": e.to_string() });
+    }
     match e.downcast_ref::<suneiro_core::cloud::Unsent>() {
         Some(unsent) => serde_json::to_value(unsent).unwrap_or_else(|_| Value::String(unsent.to_string())),
         None => Value::String(err(e)),
@@ -801,6 +804,8 @@ mod tests {
         );
         let lost = Unsent::Unclear { message: "Changed".into(), operation: "key".into(), missing: true, image_lost: true };
         assert_eq!(unsent(lost.into())["imageLost"], true);
+        // `api.ts` knows by this that the user's Stop took a message back.
+        assert_eq!(unsent(suneiro_core::TakenBack.into()), json!({"outcome": "stopped", "message": "Not sent: the task was stopped."}));
         // A local chat's error stays the text it was.
         assert_eq!(unsent(anyhow::anyhow!("inner").context("outer")), json!("outer: inner"));
     }

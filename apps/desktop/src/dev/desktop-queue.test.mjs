@@ -94,7 +94,9 @@ const cloud = (event) => ({ type: "cloudEvent", seq: ++seq, event: { sessionId: 
 const theirs = (words) => ({ type: "userMessage", text: words, ts: 1 });
 
 const run = async (path, body, steering = false) => {
-  Object.assign(core, { calls: [], path, connect: () => null, send: async () => null, steer: async () => "sent" });
+  // A message that the core has taken is in the chat.
+  const steer = async (args) => (core.emit([{ sessionId: "chat", ...theirs(args.text) }]), "sent");
+  Object.assign(core, { calls: [], path, connect: () => null, send: async () => null, steer });
   seq += 100;
   useStore.setState(initial, true);
   const container = doc.createElement("div");
