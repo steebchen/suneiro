@@ -5,7 +5,7 @@ import { forgetAdded } from "../forgetChat";
 import { isPlanRequired, usePlanStore } from "../plans";
 import { arrivesFor, inComposer, type Outgoing } from "../sentDraft";
 import { actions, arrived, joined, lastSeen, markSent, sessionImagesAllowed, type SessionView, showOutgoing, unanswered, unclearReason, useStore } from "../store";
-import { type Adding, emptyQueue, goesNext, inFlight, isStopping, type MessageQueue, type QueueEditor, type QueueItem, type RowAction, shownAdding, type StoredAdding, storedAdding, TEXTS, unsavedEdit } from "./messageQueue";
+import { type Adding, emptyQueue, goesNext, inFlight, isStopping, type MessageQueue, type QueueEditor, type QueueItem, type RowAction, shownAdding, type StoredAdding, storedAdding, SWITCHED_OFF, TEXTS, unsavedEdit } from "./messageQueue";
 import { CANT_SAY, NOT_THERE, NOT_THERE_YET, sendProblem } from "./sendProblem";
 
 /**
@@ -16,11 +16,14 @@ export const queueTiming = { /** The cloud holds a message for 120 seconds, coun
 
 const viewOf = (sessionId: string): SessionView | undefined => useStore.getState().views[sessionId];
 const queueOf = (sessionId: string) => viewOf(sessionId)?.cloudQueue ?? null;
+/** The cloud's list, also while its queue is switched off: then only to be read and deleted. */
+export const listOf = (view: SessionView | undefined): MessageQueue | null => view?.cloudQueue ?? view?.cloudHeld ?? null;
 /** Without its list the chat has nothing to change: signed out, or deleted. */
 function change(sessionId: string, next: (queue: MessageQueue) => Partial<MessageQueue>) {
   const { views } = useStore.getState();
-  const queue = views[sessionId]?.cloudQueue;
-  if (queue) useStore.setState({ views: { ...views, [sessionId]: { ...views[sessionId], cloudQueue: { ...queue, ...next(queue) } } } });
+  const view = views[sessionId];
+  const queue = listOf(view);
+  if (queue) useStore.setState({ views: { ...views, [sessionId]: { ...view, [view.cloudQueue ? "cloudQueue" : "cloudHeld"]: { ...queue, ...next(queue) } } } });
 }
 const without = <T>(record: Record<string, T>, key: string) => Object.fromEntries(Object.entries(record).filter(([k]) => k !== key));
 const codeOf = (e: unknown) => (e as { code?: string } | null)?.code;
@@ -83,11 +86,27 @@ const textSize = (items: QueueItem[]) => items.reduce((sum, i) => sum + i.text.l
 /** One of them is in the chat now. */
 export const leaves = (queue: MessageQueue, id: string): MessageQueue => ({ ...queue, items: queue.items.filter((i) => i.id !== id), sent: [...queue.sent, id], note: queue.note === TEXTS.tooLong ? null : queue.note });
 
+/** An answer from before its event can still name a message that is in the chat. */
+const notSent = (queue: MessageQueue, items: QueueItem[]) => items.filter((i) => !queue.sent.includes(i.id));
+const among = (items: QueueItem[]) => <T>(record: Record<string, T>): Record<string, T> => Object.fromEntries(Object.entries(record).filter(([id]) => items.some((i) => i.id === id)));
+/** The list of a queue that is switched off. Of what the user did with its messages only a deletion can still go on. */
+function stillThere(view: SessionView, items: QueueItem[]): MessageQueue | null {
+  const before = listOf(view);
+  if (!items.length && !before?.items.length) return null;
+  const queue = before ?? emptyQueue();
+  const now = notSent(queue, items);
+  const there = among(now);
+  const actions = Object.fromEntries(Object.entries(there(queue.actions)).filter(([, a]) => a.kind === "delete"));
+  const problems = Object.fromEntries(Object.entries(there(queue.problems)).filter(([id]) => !view.cloudQueue || actions[id]));
+  return { ...emptyQueue(), items: now, sent: queue.sent, actions, problems };
+}
+
 /** The task was read: its list, in the same update as everything else that the read brought. */
-export function took(view: SessionView, sessionId: string, { items, limit }: Extract<CoreEvent, { type: "cloudQueue" }>): SessionView {
-  const old = view.cloudQueue;
+export function took(before: SessionView, sessionId: string, { items, held, limit }: Extract<CoreEvent, { type: "cloudQueue" }>): SessionView {
+  const old = before.cloudQueue;
   if (!items) {
-    if (!old && !reloaded.has(sessionId)) return view;
+    const view = { ...before, cloudHeld: stillThere(before, held ?? []) };
+    if (!old && !reloaded.has(sessionId)) return view.cloudHeld || before.cloudHeld ? view : before;
     // The cloud keeps no messages any more. Those it doesn't have are the page's again, and wait for the user.
     const mine = [...(old?.adding.filter((a) => a.state !== "accepted") ?? []), ...(reloaded.get(sessionId) ?? []).map((a) => ({ ...a, images: [] as string[], state: a.refused ? "refused" : "unsure", sent: undefined }))];
     reloaded.delete(sessionId);
@@ -96,17 +115,17 @@ export function took(view: SessionView, sessionId: string, { items, limit }: Ext
     if (edited) setTimeout(() => actions.setDraft(sessionId, joined(edited, useStore.getState().drafts[sessionId])), 0);
     return { ...view, cloudQueue: null, queued: [...view.queued, ...mine.map(({ text, images, operation, at, state, sent }) => ({ text, images, held: "failed" as const, ...(state === "refused" ? {} : { operation, at, returned: true }), ...(sent ? { sent } : {}) }))] };
   }
-  const queue = old ?? emptyQueue();
-  // An answer from before its event can still name a message that is in the chat.
-  const now = items.filter((i) => !queue.sent.includes(i.id));
-  const there = <T>(record: Record<string, T>) => Object.fromEntries(Object.entries(record).filter(([id]) => now.some((i) => i.id === id)));
+  const queue = listOf(before) ?? emptyQueue();
+  const now = notSent(queue, items);
+  const there = among(now);
   const full = (queue.limit !== null && queue.note === TEXTS.full(queue.limit) && (limit === null || now.length < limit)) || (queue.note === TEXTS.tooLong && textSize(now) < textSize(queue.items));
-  return { ...view, cloudQueue: { ...queue, items: now, limit, adding: queue.adding.filter((a) => a.state !== "accepted"), actions: there(queue.actions), problems: there(queue.problems), note: full ? null : queue.note } };
+  return { ...before, cloudHeld: null, cloudQueue: { ...queue, items: now, limit, adding: queue.adding.filter((a) => a.state !== "accepted"), actions: there(queue.actions), problems: there(queue.problems), note: full ? null : queue.note } };
 }
 
 /** After such an update, or after a message of the list came into the chat. */
 export function changed(sessionId: string) {
   const view = viewOf(sessionId);
+  if (view?.cloudHeld) for (const q of view.queued) if (q.operation && view.cloudHeld.items.some((i) => i.text === q.text)) void lookBack(sessionId, q.operation);
   const queue = view?.cloudQueue;
   if (!queue) return;
   const before = reloaded.get(sessionId);
@@ -268,6 +287,17 @@ async function look(sessionId: string, operation: string) {
   if (wait > 0) setTimeout(() => void look(sessionId, operation), wait);
 }
 
+/** The queue was switched off while one was on its way, and now the page has it and the list a message like it: whether it is the same one. */
+async function lookBack(sessionId: string, operation: string) {
+  if (looking.has(operation)) return;
+  looking.add(operation);
+  const found = await api.queueLookup(sessionId, operation).catch(() => null);
+  looking.delete(operation);
+  const { views } = useStore.getState();
+  const view = views[sessionId];
+  if (found && view) useStore.setState({ views: { ...views, [sessionId]: { ...view, queued: view.queued.filter((q) => q.operation !== operation) } } });
+}
+
 /** Into the running turn, on a machine that can take it. */
 export async function steer(sessionId: string, text: string) {
   const mine: Adding = { ...fromComposer(sessionId, text, [], "queue"), state: "sending", known: queueOf(sessionId)?.items.map((i) => i.id) ?? [], seen: lastSeen(sessionId) };
@@ -298,12 +328,15 @@ const stopAgain = (sessionId: string) => api.cancelPrompt(sessionId).catch(() =>
 
 const setAction = (sessionId: string, itemId: string, action: RowAction | null) => change(sessionId, (q) => ({ actions: action ? { ...q.actions, [itemId]: action } : without(q.actions, itemId) }));
 const setProblem = (sessionId: string, itemId: string, problem: string | null) => change(sessionId, (q) => ({ problems: problem ? { ...q.problems, [itemId]: problem } : without(q.problems, itemId) }));
-const itemOf = (sessionId: string, itemId: string) => queueOf(sessionId)?.items.find((i) => i.id === itemId);
+const itemOf = (sessionId: string, itemId: string) => listOf(viewOf(sessionId))?.items.find((i) => i.id === itemId);
 
 /** Returns whether the cloud did it. */
 async function act(sessionId: string, itemId: string, kind: RowAction["kind"], again?: RowAction): Promise<boolean> {
-  const queue = queueOf(sessionId);
+  const queue = listOf(viewOf(sessionId));
   if (!queue || !itemOf(sessionId, itemId) || queue.actions[itemId]?.state === "sending") return false;
+  /** The queue is switched off: a message can only be deleted, and its row says so. */
+  const refused = () => kind !== "delete" && !queueOf(sessionId);
+  if (refused()) return false;
   // One stop at a time: until it is answered nobody knows which turn runs.
   if (kind === "now" && isStopping(queue)) return false;
   const operation = again?.operation ?? crypto.randomUUID();
@@ -311,7 +344,7 @@ async function act(sessionId: string, itemId: string, kind: RowAction["kind"], a
   setProblem(sessionId, itemId, null);
   setNote(sessionId, null);
   const over = () => {
-    const stopped = queueOf(sessionId)?.actions[itemId]?.stopped;
+    const stopped = listOf(viewOf(sessionId))?.actions[itemId]?.stopped;
     setAction(sessionId, itemId, null);
     return stopped === true;
   };
@@ -326,6 +359,7 @@ async function act(sessionId: string, itemId: string, kind: RowAction["kind"], a
     return !sent;
   } catch (e) {
     const code = codeOf(e);
+    if (refused()) return false;
     if (unanswered(e) === operation) {
       setAction(sessionId, itemId, { kind, operation, state: "unsure" });
       setProblem(sessionId, itemId, "Not confirmed. Suneiro Cloud didn't answer. Trying again is safe.");
@@ -350,12 +384,15 @@ export async function sendItemNow(sessionId: string, itemId: string) {
   if (!item) return;
   if (!steers(viewOf(sessionId)) || item.images) return void (await act(sessionId, itemId, "now"));
   // Out of the list first, so that it can't go out twice.
-  if (await act(sessionId, itemId, "delete")) await steer(sessionId, item.text);
+  if (!(await act(sessionId, itemId, "delete"))) return;
+  // Without the list nothing would show what becomes of it.
+  if (queueOf(sessionId)) await steer(sessionId, item.text);
+  else toComposer(sessionId, [{ text: item.text, images: [] }]);
 }
 export const steers = (view: SessionView | undefined) => view?.capabilities?.steering === true && view.state === "running";
 export const deleteItem = (sessionId: string, itemId: string) => act(sessionId, itemId, "delete");
 export function tryItemAgain(sessionId: string, itemId: string) {
-  const action = queueOf(sessionId)?.actions[itemId];
+  const action = listOf(viewOf(sessionId))?.actions[itemId];
   if (action?.state === "unsure") void act(sessionId, itemId, action.kind, action);
 }
 
@@ -389,7 +426,7 @@ async function release(sessionId: string, { itemId, editId }: Pick<QueueEditor, 
 
 export async function edit(sessionId: string, itemId: string, second = false): Promise<void> {
   const item = itemOf(sessionId, itemId);
-  if (!item || item.now || queueOf(sessionId)?.editor) return;
+  if (!item || item.now || !queueOf(sessionId) || queueOf(sessionId)?.editor) return;
   const editor: QueueEditor = { itemId, editId: crypto.randomUUID(), version: item.version, before: item.text, value: item.text, images: item.images, state: "opening" };
   if (viewOf(sessionId)?.cloudConnection?.connected === false) return setProblem(sessionId, itemId, TEXTS.cantEdit);
   setProblem(sessionId, itemId, null);
@@ -407,8 +444,8 @@ export async function edit(sessionId: string, itemId: string, second = false): P
     if (code === "queue_item_sending" || code === "queue_item_not_found") return;
     if (code === "queue_item_editing") return setProblem(sessionId, itemId, itemOf(sessionId, itemId)?.editingUntil ? null : TEXTS.elsewhere);
     setProblem(sessionId, itemId, TEXTS.cantEdit);
-    // The cloud may hold it all the same.
-    return void release(sessionId, editor);
+    // The cloud may hold it all the same, unless its queue is switched off.
+    if (code !== SWITCHED_OFF) return void release(sessionId, editor);
   }
   if (editorOf(sessionId)?.editId !== editor.editId) return;
   patchEditor(sessionId, editor.editId, { state: "open" });

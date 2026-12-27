@@ -227,7 +227,7 @@ test("this task can't keep messages: the row says why", () =>
   run(async (p) => {
     p.network.refuse = { status: 409, code: "queue_unavailable" };
     await enter("One");
-    await until("told", () => list()[0]?.[1] === "Not sent. Messages can't wait in this task right now. Send it again after this turn.");
+    await until("told", () => list()[0]?.[1] === "Not sent. Messages can't wait in this task right now. Send it again once the agent is done.");
   }));
 
 for (const [how, change] of [
@@ -538,6 +538,191 @@ test("why a message is held, in the cloud's codes", async () => {
   assert.equal(says("native_sign_in_required"), "Not sent. It waited too long. Send it again.");
   assert.match(says("plan_required"), /^Not sent\. Suneiro Cloud needs an active plan\./);
   assert.match(says("plan_limit_reached", { limit: "dailyTurns" }), /^Not sent\. You've used all your cloud turns of the last 24 hours\./);
+});
+
+// ---- The queue is switched off (the emergency way), with messages in it ----
+
+const OFF = "Not sent. Messages can't wait in Suneiro Cloud right now. To send it, copy it into the text box.";
+const BACK = "Not sent. Messages couldn't wait in Suneiro Cloud for a while. Send it again.";
+const LONG = ["First line", "second line", "third line", "the end"].join("\n");
+/** A task with these messages waiting, whose cloud can switch its queue off and on. `calls`: what the app asked of the queue since `off`. */
+const switched = (body, messages = ["One", LONG]) => {
+  const features = { ...FEATURES };
+  let from = Infinity;
+  return run(async (p, id) => {
+    for (const words of messages) await enter(words);
+    await until("waiting", () => list().length === messages.length && list().every(([, state]) => /^Waiting/.test(state)));
+    await body(p, id, {
+      off: () => ((from = p.requests.length), (features.messageQueue = false)),
+      on: () => (features.messageQueue = true),
+      calls: () => p.requests.slice(from).filter((r) => /\/queue\//.test(r.path)).map((r) => r.method),
+    });
+  }, { features });
+};
+const pass = (p, id) => act(async () => p.pass(id));
+const names = (at) => [...rows()[at].querySelectorAll("button")].map((b) => b.getAttribute("aria-label") ?? text(b));
+const isOff = () => view().cloudQueue === null && list().length > 0 && list().every(([, state]) => state === OFF);
+
+for (const [when, how] of [
+  ["the cloud's next pass, while the turn runs", pass],
+  ["the end of the turn", (p, id) => finish(p, id)],
+])
+  test(`switched off with the page open, noticed at ${when}: the messages stay with their whole text and Delete, and nothing else`, () =>
+    switched(async (p, id, queue) => {
+      queue.off();
+      await how(p, id);
+      await until("held", isOff);
+      assert.deepEqual(rows().map((r) => r.querySelector("[data-queued-text]").textContent), ["One", LONG]);
+      const long = rows()[1].querySelector("[data-queued-text]");
+      assert.match(long.className, /selectable/);
+      assert.doesNotMatch(long.className, /line-clamp|cursor-text/);
+      assert.deepEqual([names(0), names(1)], [[DELETE], [DELETE]]);
+      await click(long);
+      assert.equal(editor(), null);
+      await click(inRow("One", DELETE));
+      await until("deleted", () => list().length === 1);
+      assert.deepEqual([queued(p, id), queue.calls()], [[LONG], ["DELETE"]]);
+    }));
+
+test("while it is off, a new message is the page's own: it goes out after the turn, and the held ones don't", () =>
+  switched(async (p, id, queue) => {
+    queue.off();
+    await pass(p, id);
+    await until("held", isOff);
+    await enter("New");
+    assert.deepEqual(list(), [["One", OFF], ["New", "Waiting · 1 of 1"]]);
+    // That line is only true of the page's own messages.
+    assert.ok(said().indexOf("copy it into") < said().indexOf("Keep this page open") && said().indexOf("Keep this page open") < said().indexOf("New"), said());
+    await finish(p, id);
+    await until("sent", () => app.messages().includes("user: New"));
+    assert.equal(posts(p).at(-1).body.whenBusy, undefined);
+    assert.deepEqual(list(), [["One", OFF]]);
+    await click(button("Stop"));
+    await until("stopped", () => view().state === "idle");
+    assert.deepEqual([list(), turns(p, id), queue.calls()], [[["One", OFF]], ["Fix it", "New"], []]);
+  }, ["One"]));
+
+test("a reload while it is off: the messages are there, and stay deletable", () =>
+  switched(async (p, id, queue) => {
+    queue.off();
+    await pass(p, id);
+    await reload(p);
+    await until("held", () => isOff() && list().length === 2);
+    assert.deepEqual([names(0), names(1)], [[DELETE], [DELETE]]);
+    await click(inRow("One", DELETE));
+    await until("deleted", () => list().length === 1);
+    await finish(p, id);
+    await until("idle", () => view().state === "idle");
+    assert.deepEqual([queued(p, id), turns(p, id), queue.calls()], [[LONG], ["Fix it"], ["DELETE"]]);
+  }));
+
+for (const running of [true, false])
+  test(`on again ${running ? "while a turn runs" : "with no turn"}: the messages stay held, and Send works again`, () =>
+    switched(async (p, id, queue) => {
+      queue.off();
+      await (running ? pass(p, id) : finish(p, id));
+      await until("held", isOff);
+      queue.on();
+      // The app reads the list of tasks again every few minutes.
+      await act(async () => api.cloudRefresh());
+      await until("on again", () => view().cloudQueue !== null && list().every(([, state]) => state === BACK));
+      assert.deepEqual([list().map(([w]) => w), turns(p, id), queue.calls()], [["One", "Two"], ["Fix it"], []]);
+      assert.equal(inRow("One", "Send").title, running ? "Sends it after this turn" : "Send");
+      await click(inRow("One", "Send"));
+      if (running) {
+        await until("waiting", () => list().some(([w, state]) => w === "One" && state === "Waiting · 1 of 1"));
+        await finish(p, id);
+      }
+      await until("sent", () => app.messages().includes("user: One"));
+      assert.deepEqual([list(), turns(p, id)], [[["Two", BACK]], ["Fix it", "One"]]);
+    }, ["One", "Two"]));
+
+test("a cloud without a queue, whose task says nothing of one: no list, and the page keeps its own", () =>
+  run(async (p, id) => {
+    await until("read", () => view().cloudConnection?.connected);
+    assert.deepEqual([view().cloudQueue, view().cloudHeld, $("[data-queue]")], [null, null, null]);
+    await enter("Mine");
+    assert.deepEqual(list(), [["Mine", "Waiting · 1 of 1"]]);
+    assert.ok(!("queue" in p.tasks.get(id)) || !p.tasks.get(id).queue.length);
+    await finish(p, id);
+    await until("sent", () => app.messages().includes("user: Mine"));
+  }, { features: {} }));
+
+test("switched off under an open editor: the changed text goes into the text box, the old one stays in the list, and nothing asks for the message any more", () =>
+  switched(async (p, id, queue) => {
+    await edit("One");
+    await set(editor(), "One, but better");
+    queueTiming.holdEveryMs = 20;
+    queue.off();
+    await pass(p, id);
+    await until("held", isOff);
+    const before = queue.calls().length;
+    await settle(80);
+    assert.deepEqual([composer().value, list(), queue.calls().length], ["One, but better", [["One", OFF]], before]);
+  }, ["One"]));
+
+test("switched off, and Delete gets no clear answer: Try again has the same key", () =>
+  switched(async (p, id, queue) => {
+    queue.off();
+    await pass(p, id);
+    await until("held", isOff);
+    Object.assign(p.network, { on: /^DELETE /, lose: "request", noLookup: true });
+    await click(inRow("One", DELETE));
+    await until("unclear", () => /Not confirmed/.test(said()));
+    assert.deepEqual(names(0), ["Try again"]);
+    p.network.noLookup = false;
+    await click(inRow("One", "Try again"));
+    await until("deleted", () => list().length === 0);
+    const all = sent(p, "DELETE", /\/queue\//);
+    assert.deepEqual([queued(p, id), new Set(keys(all)).size, new Set(queue.calls())], [[], 1, new Set(["DELETE"])]);
+  }, ["One"]));
+
+test("a message that the cloud took without an answer, and then the queue is switched off: it is there once, and not sent twice", () =>
+  switched(async (p, id, queue) => {
+    Object.assign(p.network, { lose: "answer", noLookup: true });
+    await enter("Two");
+    await until("unclear", () => list().some(([, state]) => /^Not confirmed\./.test(state)));
+    p.network.noLookup = false;
+    queue.off();
+    await pass(p, id);
+    await until("once", () => isOff() && list().length === 2);
+    assert.deepEqual([list().map(([w]) => w), queued(p, id)], [["One", "Two"], ["One", "Two"]]);
+    await finish(p, id);
+    await until("idle", () => view().state === "idle");
+    await settle(20);
+    assert.deepEqual([turns(p, id), queue.calls()], [["Fix it"], []]);
+  }, ["One"]));
+
+test("switched off, and the task has ended: its messages can go into a new task", () =>
+  switched(async (p, id, queue) => {
+    queue.off();
+    await act(async () => p.endSandbox(id));
+    await until("ended", () => view().ended && list().every(([, state]) => state === "Not sent: the task has ended."));
+    assert.deepEqual(names(0), ["Start a new task with it", DELETE]);
+    await click(button("Start a new task with all"));
+    await until("in the text box", () => composer()?.value === "One\n\nTwo");
+    assert.deepEqual(queue.calls(), []);
+  }, ["One", "Two"]));
+
+test("switched off, and signed out: nothing of the list stays", () =>
+  switched(async (p, id, queue) => {
+    queue.off();
+    await pass(p, id);
+    await until("held", isOff);
+    const chat = sessionId();
+    await act(() => api.cloudSignOut());
+    assert.equal(s().views[chat]?.cloudHeld ?? null, null);
+    assert.doesNotMatch(app.stored(), /One/);
+  }, ["One"]));
+
+test("what a held message says while the queue is off, and on again", async () => {
+  const { itemState } = await app.load("/src/lib/web/messageQueue.ts");
+  const says = (state, code, more) => itemState({ id: "1", text: "One", images: 0, version: 1, state, ...(code ? { code } : {}) }, { at: 1, of: 1, next: false, ended: false, ...more });
+  // Before the cloud's next pass it still calls them waiting, but it sends none.
+  for (const [state, code] of [["waiting"], ["held", "queue_unavailable"], ["held", "native_sign_in_required"], ["held", "task_ended"]]) assert.equal(says(state, code, { off: true }), OFF);
+  assert.equal(says("held", "task_stopped", { off: true }), STOPPED);
+  assert.equal(says("held", "queue_unavailable", { off: true, ended: true }), "Not sent: the task has ended.");
+  assert.equal(says("held", "queue_unavailable"), BACK);
 });
 
 for (const [name, method] of [[DELETE, "DELETE"], [NOW, "POST"]])

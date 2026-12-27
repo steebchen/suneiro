@@ -40,7 +40,7 @@
  *
  * Messages while a turn runs: FAKE_RUNS=1 lets every turn run until `POST /__turn?do=finish` (or `fail`), and FAKE_QUEUE=1 does that and keeps
  * the waiting messages in the cloud (`features.messageQueue`). `do=stopSlowly` makes a stop take until `do=stopped`, `do=noPlace` leaves the next message without a place
- * (`limit=dailyTurns`: refused for the day) until `do=place`, `do=holdRanOut` ends every editor's hold, and `do=ask` asks a question. All are about the newest task, or `task=<id>`.
+ * (`limit=dailyTurns`: refused for the day) until `do=place`, `do=holdRanOut` ends every editor's hold, `do=queueOff` switches the queue off as an operator does (`do=queueOn`: on again), and `do=ask` asks a question. All are about the newest task, or `task=<id>`.
  *
  * What a turn used: `POST /__usage?usd=0.42&tokens=12000` reports it in the newest task (or `task=<id>`); without `usd` only the
  * tokens, and `context=28500` fills the context window, too. FAKE_PAYER=api_key makes new tasks run on the user's own key
@@ -76,6 +76,7 @@ const LUNA = ["gpt-6-luna", "GPT-6 Luna"];
 const ASTRA = ["gpt-6-astra", "GPT-6 Astra"];
 const agents = { 1: [named("codex", LUNA)], 2: [named("codex", LUNA, ASTRA)], 3: [named("codex", LUNA, ASTRA), named("claude", ["claude-haiku-5", "Claude Haiku 5"])] }[process.env.FAKE_MODELS];
 const runs = !!(process.env.FAKE_RUNS || process.env.FAKE_QUEUE);
+const features = process.env.FAKE_QUEUE ? { messageQueue: true } : undefined;
 const phantom = fakePhantom({
   ...(agents ? { agents } : {}),
   endpoint,
@@ -85,7 +86,7 @@ const phantom = fakePhantom({
   ...(process.env.FAKE_RETENTION ? { retentionDays: process.env.FAKE_RETENTION === "forever" ? null : Number(process.env.FAKE_RETENTION) } : {}),
   launch: (body) => /^fail:([a-z-]+)/.exec(body.prompt)?.[1] ?? (runs ? "keeps-running" : undefined),
   ...(runs ? { repliesRun: true } : {}),
-  ...(process.env.FAKE_QUEUE ? { features: { messageQueue: true }, limits: { maxQueuedMessages: 5 } } : {}),
+  ...(process.env.FAKE_QUEUE ? { features, limits: { maxQueuedMessages: 5 } } : {}),
   plan: process.env.FAKE_PLAN === "off" ? undefined : plan(process.env.FAKE_PLAN ?? "active"),
   billing: !!process.env.FAKE_BILLING,
   ...(process.env.FAKE_PAYER ? { credentialSource: process.env.FAKE_PAYER === "none" ? undefined : process.env.FAKE_PAYER } : {}),
@@ -238,6 +239,8 @@ createServer(async (req, res) => {
       noPlace: () => (phantom.places.refuse = { code: "plan_limit_reached", limit: q.limit ?? "maxConcurrentTasks" }),
       place: () => phantom.placeFree(id),
       holdRanOut: () => phantom.holdRanOut(id),
+      queueOff: () => features && ((features.messageQueue = false), [...phantom.tasks.keys()].forEach(phantom.pass)),
+      queueOn: () => features && (features.messageQueue = true),
       ask: () => phantom.ask(id, "question", crypto.randomUUID()),
     })[q.do]?.();
     return res.writeHead(204, cors).end();

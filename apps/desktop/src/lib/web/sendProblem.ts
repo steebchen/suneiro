@@ -43,7 +43,7 @@ const REFUSALS: Record<string, SendProblem> = {
   private_execution_unavailable: NOT_NOW,
   turn_active: BUSY,
   turn_not_running: { reason: "The agent is still starting. Try again in a moment." },
-  queue_unavailable: { reason: "Messages can't wait in this task right now. Send it again after this turn." },
+  queue_unavailable: { reason: "Messages can't wait in this task right now. Send it again once the agent is done." },
   workspace_busy: BUSY,
   recovery_busy: BUSY,
   execution_not_enabled: { reason: CLOUD_NOT_OPEN },

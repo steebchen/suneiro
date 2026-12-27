@@ -51,7 +51,7 @@ browser shows the same.
 | --- | --- | --- |
 | `suneiro.web.drafts`, `suneiro.web.leave`, `suneiro.web.consentReturn` | sessionStorage, over a reload and while the user is on GitHub or a hosted page, at most an hour and for the same account | Text and start point of what was **not sent** yet, in every chat; of a sent message that is back in the composer only its task and event ID, and a message that was refused or got **no clear answer** only until the cloud is known to have it (below) |
 | Attached images, and waiting messages where the cloud keeps none (`queued` in `lib/store.ts`) | memory | **Not sent** yet; a reload loses them, except the text of the one message that was refused or got no clear answer, which is kept as above. Dropped on sign-out |
-| Waiting messages with `features.messageQueue` (`cloudQueue`) | memory | Copy of the cloud's list, which sends them also with the page closed. In sessionStorage, as above, is only what the cloud isn't known to have: a message that was refused, is on its way or got no clear answer (`queue`, with its key), and the changed text of an open editor (as a draft) |
+| Waiting messages with `features.messageQueue` (`cloudQueue`; `cloudHeld` once it is switched off) | memory | Copy of the cloud's list, which sends them also with the page closed. In sessionStorage, as above, is only what the cloud isn't known to have: a message that was refused, is on its way or got no clear answer (`queue`, with its key), and the changed text of an open editor (as a draft) |
 | Which task is open: its ID | the address, and so the browser's own history (next section) | View. Never a title, a message or an account |
 | Unread marks, selected tab | memory | View |
 | Theme, panel widths, collapsed groups and chats (by id), dismissed desktop hint, last task location | localStorage | View |
@@ -179,6 +179,10 @@ writes and at the event `queue_changed`, never taken from that event's numbers. 
   key. If one fails, those written behind it aren't sent past it. `queue_full` puts the text back in the text box:
   with `details.allowed` too many wait, without it their texts are too long together (200,000 bytes; a *Save* can be refused for that, too).
   `queue_unavailable` makes the app read the capabilities again.
+- **Switched off** (the operator's emergency way): the cloud sends nothing that waits any more and holds it (`code: "queue_unavailable"`), but `task.queue` still
+  shows it. While `features.messageQueue` is false and that list isn't empty, the chat shows it (`cloudHeld`) with its whole text and *Delete*, without *Send* and without
+  editing; `DELETE` is the only route of the queue that the app calls then. New messages are the page's (`queued`), as without the feature. The app notices it when a message is newly held for
+  this reason, at a refusal, and whenever it reads the capabilities: then every open chat reads its task again. Switched on again, the messages stay held, with *Send*.
 - **A sent one** leaves the list in the update that brings its `user_message`, matched by `queuedId`. An answer from before that can't bring it back (`sent`).
 - **Stop and send now** is `whenBusy: "stop"`, for a waiting message `POST …/send`. One at a time: until it is answered every such button is off
   and ⌘Enter leaves the text in the text box. Not offered while the task starts, without a connection, or once it has ended. A 409 `turn_not_running` says that the turn has not
