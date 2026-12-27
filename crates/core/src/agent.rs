@@ -338,6 +338,7 @@ impl Agents {
                 match self.store.workspace(&s.workspace_id)?.status.as_str() {
                     "creating" => tokio::time::sleep(std::time::Duration::from_millis(150)).await,
                     "failed" => bail!("the workspace's worktree could not be created (see the Setup tab)"),
+                    "archived" => bail!("this workspace is archived; restore it first"),
                     _ => break,
                 }
             }

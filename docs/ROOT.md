@@ -16,7 +16,7 @@ Root runs on Claude Code with the user's own login, in `<data dir>/root`. The se
 | `start_chat`, `message_chat`, `stop_chat`, `clear_chats`, `answer_question` | Act; checked first |
 | `follow_chat` | Get notes about a chat |
 
-`clear_chats` archives up to 20 chats at once, local or Cloud: the workspace leaves the list with all its chats, and its branch and history stay. On this Mac uncommitted work is stashed and a restore from Home brings it back. A Cloud task often can't be restored once its run has ended, so clearing one always asks and the card says so. A chat that runs or waits is refused, also when it started after the card was made. The card lists every chat of each workspace; if another one was opened there before the click, that workspace is left alone.
+`clear_chats` archives up to 20 chats at once, local or Cloud: the workspace leaves the list with all its chats, and its branch and history stay. On this Mac its folder stays as it is, and a restore from Home shows it again. A Cloud task often can't be restored once its run has ended, so clearing one always asks and the card says so. A chat that runs or waits is refused, also when it started after the card was made. The card lists every chat of each workspace; if another one was opened there before the click, that workspace is left alone.
 
 There is no tool to approve a permission request, push, merge, deploy or delete. Ordinary chats have `suneiro_note_root {kind, text}`.
 
