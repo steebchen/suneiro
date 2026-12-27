@@ -48,6 +48,26 @@ const GO_ON = " To go on, start a new task.";
 /** The same without the way on, for someone who can't start a task. */
 export const withoutWayOn = (message: string) => (message.endsWith(GO_ON) ? message.slice(0, -GO_ON.length) : message);
 const TIME_UP = "execution_allocation_expired";
+/**
+ * Web: a task at its time limit. `pausing`: its machine is stopping. `paused`: its files are kept, and a message goes on with them.
+ * `files_gone`: they are not, and the task is over. Only the task's own `pauseState` says so, never a code, a clock or an event.
+ */
+export type Pause = "pausing" | "paused";
+export function pauseOf(task: Record<string, any> | null | undefined): Pause | "files_gone" | null {
+  const state = task?.status === "expired" ? null : task?.pauseState;
+  return state === "pausing" || state === "paused" || state === "files_gone" ? state : null;
+}
+export const FILES_GONE = `This task reached its time limit, and its files are no longer kept. The chat and its saved changes stay.${GO_ON}`;
+/** What a paused task's text box and its waiting messages say. */
+export const PAUSE = {
+  pausing: "This task reached its time limit and is stopping. If its files can be kept, you can continue here.",
+  paused: "Paused at the time limit. Its files are kept.",
+  costs: "Uses time of your plan. Programs that were running have stopped.",
+  images: "Images can't be sent while the task is paused. Continue first, then add them.",
+};
+/** Reasons of a status event that the task has news of its pause. */
+export const PAUSE_NEWS = new Set<unknown>(["paused_at_limit", "files_gone"]);
+export const CONTINUE_FAILED = "continue_failed";
 /** Only that the workspace is gone: the task itself can say why. */
 const RELEASED = "sandbox_released";
 /** The desktop still says `allocationMessage`. `limit` ("30 minutes") only as the cloud reports it. */
@@ -170,6 +190,7 @@ const CAUSES: Record<string, Known> = {
   retention_expired: over(STORAGE_ENDED),
   // The web chat shows this one as a status (lib/cloudStatus.ts), never as a failure.
   launch_uncertain: notice("Suneiro Cloud could not confirm yet that this task started. It keeps checking and does not send your message twice."),
+  [CONTINUE_FAILED]: notice("This task could not be continued, and the agent didn't get your message. If its files can still be kept, you can try again once the task has stopped. That can take up to its full time limit."),
   config_rejected: notice("The agent did not accept this setting. The task keeps the previous one."),
   diff_unavailable: notice(changesMissing({ since: null })),
   container_user_unmapped: notice("A container this task started uses a user ID that cloud workspaces don't support."),
@@ -233,6 +254,8 @@ const AFTER: Record<string, string> = { completed: "idle", cancelled: "cancelled
 /** A task's status by its last turn: one that had ended stays so, also while and after its workspace is taken down. */
 export function settledStatus(task: Record<string, any>, known: TaskFailure | null): string {
   const status = text(task.status) || "interrupted";
+  // At its time limit a task can have any status, and nothing failed.
+  if (status !== "archived" && pauseOf(task)) return "idle";
   if (status !== "interrupted" && status !== "cancelling") return status;
   const turn = Array.isArray(task.turns) ? task.turns.at(-1) : undefined;
   if (turn?.outcome === undefined) return known?.finished ? "idle" : status;
@@ -241,6 +264,8 @@ export function settledStatus(task: Record<string, any>, known: TaskFailure | nu
 /** The task takes no more messages. One that is idle or cancelled says so only with its reason, or by the event that its workspace was deleted. */
 export function hasEnded(task: Record<string, any>, known: TaskFailure | null): boolean {
   if (task.status === "archived") return false;
+  const pause = pauseOf(task);
+  if (pause) return pause === "files_gone";
   const status = text(task.status) || "interrupted";
   return Object.hasOwn(STATUS, status) || !!text(task.availabilityReason) || known?.finished === true || settledStatus(task, known) !== status;
 }
@@ -255,6 +280,7 @@ export function eventCause(event: FailedEvent, availabilityReason?: unknown, ret
     const at = Date.parse(event.ts);
     return { failure: { taskId: event.taskId, code: errorCode(p.code) ?? "turn_failed", at: Number.isFinite(at) ? at : null, message: readable(p.message) || "Root's answer failed. Try again.", next: null }, named: true, ends: false };
   }
+  if (event.type === "status" && PAUSE_NEWS.has(p.reason)) return null;
   const status = event.type === "status" ? text(p.status) : "";
   if (status === "idle" || status === "cancelled") {
     // Nothing failed, but the reason says that the task can't go on.
@@ -268,7 +294,7 @@ export function eventCause(event: FailedEvent, availabilityReason?: unknown, ret
   const base = { taskId: event.taskId, at: Number.isFinite(at) ? at : null };
   // An ended allocation is the cause behind `resume_unavailable`.
   const ended = event.type !== "error" || p.code === "resume_unavailable" ? named(p.availabilityReason, p.reason, availabilityReason) : null;
-  const code = (ended && allocationMessage(ended) ? ended : null) ?? named(p.message) ?? named(p.code, p.reason);
+  const code = (p.code === CONTINUE_FAILED || p.reason === CONTINUE_FAILED ? CONTINUE_FAILED : null) ?? (ended && allocationMessage(ended) ? ended : null) ?? named(p.message) ?? named(p.code, p.reason);
   if (code) {
     const known = CAUSES[code];
     return { failure: { ...base, code, message: code === "resume_unavailable" ? withChatsKept(known.message, retention) : known.message, next: known.next }, named: true, ends: known.ends };
@@ -284,6 +310,8 @@ export function eventCause(event: FailedEvent, availabilityReason?: unknown, ret
 
 /** Why a task that is over stopped: the cause its events named, else what the snapshot says. */
 export function snapshotFailure(task: Record<string, any>, known: TaskFailure | null, retention?: Retention): TaskFailure | null {
+  const pause = task.status === "archived" ? null : pauseOf(task);
+  if (pause) return pause === "files_gone" ? { taskId: text(task.id), code: pause, at: known?.at ?? null, message: FILES_GONE, next: "new-task", finished: true } : null;
   const status = settledStatus(task, known);
   const over = Object.hasOwn(STATUS, status);
   if (!over && !(["idle", "cancelled"].includes(status) && hasEnded(task, known))) return null;

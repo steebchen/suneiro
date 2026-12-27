@@ -31,9 +31,11 @@ export function usePublishOffer(sessionId: string | undefined): Offer {
       canConnect: s.cloudRepositoryPolicy.publish,
       task: sessionId ? s.views[sessionId]?.cloudTask : null,
       ended: sessionId ? (s.views[sessionId]?.ended ?? false) : false,
+      paused: sessionId ? !!s.views[sessionId]?.pause : false,
     })),
   );
-  return useMemo(() => publishOffer(s, s.task, s.ended), [s]);
+  // Without a machine there is nothing to send. Once the task goes on, it is offered again.
+  return useMemo(() => (s.paused ? null : publishOffer(s, s.task, s.ended)), [s]);
 }
 
 /** The time that is left, which moves on by itself. */

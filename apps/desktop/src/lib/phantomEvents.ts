@@ -23,7 +23,7 @@ import type { Retention } from "./retention";
 import { noteRow, REMOVED } from "./root";
 import type { Asked } from "./transcript";
 import { withoutText } from "./web/rootForget";
-import { afterFinish, allocationMessage, endedWell, endedByTimeLimit, eventCause, hasEnded, hasExpired, settledStatus, snapshotFailure, type TaskFailure, withTimeLimit } from "./taskFailure";
+import { afterFinish, allocationMessage, endedWell, endedByTimeLimit, eventCause, hasEnded, hasExpired, PAUSE_NEWS, pauseOf, settledStatus, snapshotFailure, type TaskFailure, withTimeLimit } from "./taskFailure";
 export { allocationMessage, SOURCE_REVISION_UNAVAILABLE } from "./taskFailure";
 
 /** Envelope of `GET /v1/tasks/{id}/events` (schema version 1). */
@@ -158,10 +158,11 @@ export function normalizeEvent(session: string, event: RemoteEvent, ts: number, 
       value = {
         type: "sessionState",
         sessionId: session,
-        state: cloudState(status),
+        // At the time limit nothing failed. The task itself says what becomes of it.
+        state: PAUSE_NEWS.has(p.reason) ? "idle" : cloudState(status),
         error: failure?.message ?? null,
         ...failed,
-        phase: phaseOf(p),
+        phase: PAUSE_NEWS.has(p.reason) ? null : phaseOf(p),
       };
       break;
     }
@@ -345,6 +346,12 @@ export function projectEvent(snapshot: TaskSnapshot, event: RemoteEvent): TaskSn
     if (typeof p.executionExpiresAt === "number") task.executionExpiresAt = p.executionExpiresAt;
   };
   switch (event.type) {
+    case "user_message":
+      // The task goes on: that its time was up is no reason for anything that follows.
+      if (p.steering === true) break;
+      delete task.availabilityReason;
+      delete task.executionExpiresAt;
+      break;
     case "status":
       if (p.reason === CHANGES_SAVED) break;
       task.status = p.status;
@@ -412,6 +419,7 @@ export function snapshotEvents(session: string, snapshot: TaskSnapshot, previous
   const failure = cause && withTimeLimit(cause, timeLimit);
   const finished = failure?.finished === true;
   // The task knows less of a start than its events.
+  const pause = pauseOf(task);
   const phase = start && isStart(status) && (start.status === "idle" || status === "provisioning") ? start : phaseOf(task);
   const out: CoreEvent[] = [
     {
@@ -420,7 +428,8 @@ export function snapshotEvents(session: string, snapshot: TaskSnapshot, previous
       state: cloudState(phase === start ? start.status : settledStatus(task, known)),
       error: finished ? null : (failure?.message ?? null),
       ended: hasEnded(task, known),
-      phase,
+      ...(pause === "pausing" || pause === "paused" ? { pause } : {}),
+      phase: pause ? undefined : phase,
       ...(failure ? { failure } : {}),
     },
     {

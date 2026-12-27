@@ -116,6 +116,7 @@ export function readQueue(value: unknown): QueueItem[] {
 export const TEXTS = {
   stopped: "Not sent: the task was stopped.",
   ended: "Not sent: the task has ended.",
+  paused: "Not sent: the task is paused.",
   place: "Goes out when a place is free.",
   already: "This message was already sent.",
   lateSent: "This message was already sent with its old text. Your new text is in the text box.",
@@ -138,8 +139,9 @@ export const SWITCHED_OFF = "queue_unavailable";
 const NO_PLACE = new Set(["plan_limit_reached", "concurrency_limit", "project_budget_exhausted"]);
 
 /** What the row of a message in the cloud's list says. `at` and `of` count the waiting ones. */
-export function itemState(item: QueueItem, { at, of, next, ended, off }: { at: number; of: number; /** it is the first of those that go now */ next: boolean; ended: boolean; /** the queue is switched off */ off?: boolean }): string {
+export function itemState(item: QueueItem, { at, of, next, ended, paused, off }: { at: number; of: number; /** it is the first of those that go now */ next: boolean; ended: boolean; /** at its time limit: the cloud holds them, and only the person sends them after it */ paused?: boolean; /** the queue is switched off */ off?: boolean }): string {
   if (ended) return TEXTS.ended;
+  if (paused) return TEXTS.paused;
   const { code, limit } = item;
   // The cloud sends none now, also not one that it still calls waiting.
   if (off) return code === "task_stopped" ? TEXTS.stopped : TEXTS.off;
@@ -158,10 +160,10 @@ export function itemState(item: QueueItem, { at, of, next, ended, off }: { at: n
 }
 
 /** ... and that of a new one, which only this page has. */
-export function addingState({ state, reason, stopped }: Adding, ended: boolean): string {
+export function addingState({ state, reason, stopped }: Adding, ended: boolean, paused = false): string {
   if (state === "unsure") return `Not confirmed. ${reason ?? ""}`.trim();
   if (state !== "refused") return "Sending…";
-  return ended ? TEXTS.ended : stopped ? TEXTS.stopped : `Not sent. ${reason ?? ""}`.trim();
+  return ended ? TEXTS.ended : paused ? TEXTS.paused : stopped ? TEXTS.stopped : `Not sent. ${reason ?? ""}`.trim();
 }
 
 export const inFlight = (a: Adding) => a.state === "new" || a.state === "sending" || a.state === "accepted";
