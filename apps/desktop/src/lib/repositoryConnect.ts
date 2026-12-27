@@ -54,7 +54,8 @@ function watch() {
   document.addEventListener("visibilitychange", look);
 }
 function unwatch() {
-  if (timer) clearInterval(timer);
+  if (!timer) return;
+  clearInterval(timer);
   timer = null;
   window.removeEventListener("focus", look);
   document.removeEventListener("visibilitychange", look);

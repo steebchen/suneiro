@@ -180,9 +180,13 @@ function Row({ ws, busy, onRun }: { ws: Workspace; busy: boolean; onRun: (fn: ()
         <div className="mt-0.5 flex items-center gap-1.5 text-[11px] text-muted">
           <LocationTag workspace={ws} />
           <span className="text-faint">·</span>
-          <GitBranch size={10} className="shrink-0" />
-          <span className="truncate">{ws.branch}</span>
-          <span className="text-faint">·</span>
+          {ws.branch && (
+            <>
+              <GitBranch size={10} className="shrink-0" />
+              <span className="truncate">{ws.branch}</span>
+              <span className="text-faint">·</span>
+            </>
+          )}
           <span className="shrink-0">
             {archived && ws.archivedAt ? `archived ${ago(ws.archivedAt)}` : ws.lastActivityAt ? `active ${ago(ws.lastActivityAt)}` : `created ${ago(ws.createdAt)}`}
           </span>

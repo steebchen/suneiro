@@ -237,7 +237,7 @@ test("push and PR publish only the task's own branch and accept only this reposi
     const pr = await env.t.invoke("cloud_workspace_operation", { workspaceId: ws.id, request: reviewedCloudRequest(review, "pr", { message: "Greet politely", base: "main" }, true) });
     assert.equal(pr.url, "https://github.com/octo/hello/pull/7");
     const sent = env.phantom.requests.filter((r) => r.path.endsWith("/workspace") && ["push", "pr"].includes(r.body.operation));
-    assert.ok(sent.every((r) => !("branch" in r.body)), "the cloud fills in the task's own branch");
+    assert.deepEqual(sent.map((r) => "branch" in r.body), [false, false], "nobody chose one, so the cloud names it");
     assert.ok(sent.every((r) => !JSON.stringify(r).match(/token|ghs_|github_pat/i)), "no credential travels from the browser");
   } finally {
     env.t.close();

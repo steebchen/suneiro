@@ -96,6 +96,22 @@ async fn workspace_from_an_existing_branch() {
     // The main checkout's branch can't be checked out twice.
     assert!(core.create_workspace_from(&r.id, Some("main"), None).await.is_err());
 
+    // A cloud task on that branch is no checkout here.
+    core.store
+        .add_workspace(&suneiro_core::Workspace {
+            id: "cloud".into(),
+            repo_id: r.id.clone(),
+            name: "Cloud".into(),
+            branch: "feature/login".into(),
+            base_branch: "main".into(),
+            path: "phantom://task".into(),
+            status: "ready".into(),
+            created_at: 0,
+            title: String::new(),
+            archived_at: None,
+            unread: false,
+        })
+        .unwrap();
     let ws = core.create_workspace_from(&r.id, Some("feature/login"), None).await.unwrap();
     assert_eq!(ws.branch, "feature/login");
     wait_status(&core, &ws.id, "ready").await;

@@ -14,6 +14,7 @@ import { ARCHIVED_HINT, NO_REPOSITORY_HINT, type ReadOnly } from "../lib/cloud";
 import { filesInDiff } from "../lib/cloudReview";
 import { WORKSPACE_GONE } from "../lib/cloudPublish";
 import { errorCode } from "../lib/cloudError";
+import { customerText } from "../lib/plans";
 import { publishChat, setPublish, usePublishStore } from "../lib/publishStore";
 import { CloudPullRequest, usePublishOffer } from "./CloudPullRequest";
 import { IS_WEB } from "../lib/platform";
@@ -150,7 +151,7 @@ export function CloudChangesPanel({
           setRead(upTo);
           setRetries(0);
           setLarge(isTooLarge(e));
-          setError(String(e));
+          setError(customerText(String(e)));
           setBlocked(true);
         }
       } finally {
@@ -235,7 +236,7 @@ export function CloudChangesPanel({
       toast("Cloud action completed", "info");
       await refresh();
     } catch (e) {
-      setError(String(e));
+      setError(customerText(String(e)));
       setBlocked(true);
       setUnclear(true);
     } finally {
@@ -472,7 +473,7 @@ function CloudOperationDialog({
         if (live) setManifests(parseCloudCheckpoints(value));
       },
       (e) => {
-        if (live) setError(String(e));
+        if (live) setError(customerText(String(e)));
       },
     );
     return () => {
@@ -506,7 +507,7 @@ function CloudOperationDialog({
           e.preventDefault();
           if (!valid) return;
           void onApply({ path, message, checkpoint }, confirmed).catch((e) =>
-            setError(String(e)),
+            setError(customerText(String(e))),
           );
         }}
       >

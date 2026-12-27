@@ -64,10 +64,9 @@ pub(super) const ARRIVES_WITHIN_MS: u64 = 90_000;
 
 /// The cloud has a request under this key already, and doesn't say what came of it.
 pub(super) fn known_to_the_cloud(error: &anyhow::Error) -> bool {
-    let text = error.to_string();
     ["idempotency_conflict", "operation_uncertain"]
         .iter()
-        .any(|code| text.contains(&format!("Phantom {code} (HTTP ")))
+        .any(|code| http::refused_with(error, code))
 }
 
 impl Cloud {
@@ -347,7 +346,7 @@ impl Cloud {
                         return Ok(true);
                     }
                 }
-                Err(error) if error.to_string().contains("(HTTP 404)") => {}
+                Err(error) if http::has_status(&error, 404) => {}
                 Err(error) => return Err(error),
             }
         }

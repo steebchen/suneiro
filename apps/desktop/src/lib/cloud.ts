@@ -6,6 +6,10 @@ export function isCloudWorkspace(
   return workspace?.path.startsWith("phantom://") ?? false;
 }
 
+/** Until 0.12.1 the app made up a branch, `phantom/<8 hex digits>`, for a Cloud task from elsewhere (`has_made_up_branch` in crates/core/src/store.rs). */
+export const withRealBranch = (workspace: Workspace): Workspace =>
+  isCloudWorkspace(workspace) && /^phantom\/[0-9a-f]{8}$/.test(workspace.branch) ? { ...workspace, branch: workspace.baseBranch } : workspace;
+
 /** Why nothing can be written in a Cloud chat whose repository the account lost (web). */
 export const NO_REPOSITORY =
   "Your account no longer has access to this chat's repository. You can read the chat, but not change it.";

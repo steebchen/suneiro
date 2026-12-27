@@ -575,7 +575,7 @@ impl Store {
                 || event.seq > i64::MAX as u64
                 || event.id.is_empty()
             {
-                bail!("Invalid Phantom event envelope");
+                bail!("Invalid Suneiro Cloud event envelope");
             }
             let raw = serde_json::to_string(event)?;
             if event.seq <= cursor {

@@ -123,7 +123,7 @@ impl Cloud {
         workspace_id: &str,
         input: Value,
     ) -> Result<Prepared> {
-        let mut request: Request =
+        let request: Request =
             serde_json::from_value(input).context("Invalid cloud workspace operation")?;
         let link = self.owned_workspace(workspace_id)?;
         let mutation = !matches!(
@@ -237,25 +237,23 @@ impl Cloud {
         }
         if publish {
             // Installation tokens are repository-scoped, not branch-scoped: the only
-            // branch a cloud task may push is its own. The cloud fills it in, so no
-            // request names it; a cloud that would take another one gets no request.
+            // branch a cloud task may push is its own server-generated task branch. Without
+            // one in the request the server fills it in; each takes only the name it makes itself.
             let task = link
                 .task_id
                 .as_deref()
                 .context("Cloud task has not started; nothing to publish")?;
+            let own = task_publish_branches(task);
             ensure!(
                 request
                     .branch
-                    .take()
-                    .is_none_or(|b| b == publish::branch(task)),
+                    .as_deref()
+                    .is_none_or(|branch| own.iter().any(|name| name == branch)),
                 "Cloud publishing only pushes this task's own branch, never a default or chosen branch"
-            );
-            ensure!(
-                publish::offered(&link.projection["task"], task),
-                "Suneiro Cloud doesn't offer a pull request for this task"
             );
             if request.operation == Operation::Pr {
                 ensure!(
+                    // Nor another task's.
                     !request.base.as_deref().is_some_and(publish::is_task_branch),
                     "Cloud PR base must differ from the task branch"
                 );
@@ -377,10 +375,14 @@ impl Cloud {
             "Cloud workspace result operation mismatch"
         );
         if matches!(operation, Operation::Push | Operation::Pr) {
-            let branch = link.task_id.as_deref().map(publish::branch);
             ensure!(
-                branch.is_some()
-                    && result.get("branch").and_then(Value::as_str) == branch.as_deref()
+                result
+                    .get("branch")
+                    .and_then(Value::as_str)
+                    .zip(link.task_id.as_deref())
+                    .is_some_and(|(branch, task)| task_publish_branches(task)
+                        .iter()
+                        .any(|own| own == branch))
                     && result
                         .get("revision")
                         .and_then(Value::as_str)
@@ -556,7 +558,15 @@ pub(super) fn accepted_command(accepted: &Value, link: &Link) -> Result<String> 
     );
     Ok(command_id)
 }
-fn valid_branch(value: &str) -> bool {
+/// The names that the one branch a task may push can have, by the server's version. Only to check what is
+/// asked for and what comes back: never send one of them unasked. Mirrored in `lib/web/cloudOps.ts`.
+fn task_publish_branches(task_id: &str) -> [String; 2] {
+    [
+        format!("phantom/task-{task_id}"),
+        format!("suneiro/task-{task_id}"),
+    ]
+}
+pub(super) fn valid_branch(value: &str) -> bool {
     !value.is_empty()
         && value.len() <= 250
         && !value.starts_with('-')

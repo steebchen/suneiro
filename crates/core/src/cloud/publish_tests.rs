@@ -111,9 +111,12 @@ async fn nothing_sent_has_the_old_name_or_a_branch_and_only_the_tasks_own_one_is
 ) -> Result<()> {
     let p = published().await?;
     *p.answer.lock() = json!({"result":opened(&p.task)});
-    p.cloud
-        .workspace_operation(&p.workspace, pr_request())
-        .await?;
+    let mut own = pr_request();
+    own["branch"] = json!(format!("suneiro/task-{}", p.task));
+    for request in [pr_request(), own] {
+        let answer = p.cloud.publish_step(&p.workspace, request, &key()).await?;
+        assert_eq!(answer["outcome"], "done");
+    }
     for post in p.posts() {
         assert!(!post.raw_body.to_lowercase().contains("phantom"));
         assert!(post.body.get("branch").is_none());
@@ -122,11 +125,11 @@ async fn nothing_sent_has_the_old_name_or_a_branch_and_only_the_tasks_own_one_is
         let mut other = opened(&p.task);
         other["branch"] = json!(branch);
         *p.answer.lock() = json!({ "result": other });
-        assert!(p
+        let answer = p
             .cloud
-            .workspace_operation(&p.workspace, pr_request())
-            .await
-            .is_err());
+            .publish_step(&p.workspace, pr_request(), &key())
+            .await?;
+        assert_eq!(answer, json!({"outcome":"failed"}));
     }
     // A cloud that names another branch, or none, offers no pull requests: nothing is sent.
     let sent = p.posts().len();
@@ -141,7 +144,7 @@ async fn nothing_sent_has_the_old_name_or_a_branch_and_only_the_tasks_own_one_is
         p.store.cloud_snapshot(&p.workspace, &snapshot(task))?;
         assert!(p
             .cloud
-            .workspace_operation(&p.workspace, pr_request())
+            .publish_step(&p.workspace, pr_request(), &key())
             .await
             .is_err());
     }
@@ -510,8 +513,6 @@ async fn a_refusal_has_its_code_and_a_task_that_is_over_ends_the_wait() -> Resul
         (403, "repository_publish_forbidden"),
         (409, "repository_broker_unavailable"),
         (409, "execution_allocation_ending"),
-        // Neither the old name of the branch nor the new one is ever sent, so this is about something else.
-        (403, "branch_scope_mismatch"),
     ] {
         shared.lock().refuse = Some((status, code));
         let answer = p

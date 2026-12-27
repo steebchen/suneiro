@@ -123,7 +123,7 @@ impl Cloud {
         key: &str,
     ) -> Result<Value> {
         uuid::Uuid::parse_str(key).context("Invalid operation key")?;
-        let prepared = self.prepare_workspace(workspace_id, input).await?;
+        let mut prepared = self.prepare_workspace(workspace_id, input).await?;
         ensure!(
             matches!(
                 prepared.operation,
@@ -131,6 +131,17 @@ impl Cloud {
             ),
             "Not a step of a pull request"
         );
+        if prepared.operation != Operation::Commit {
+            let task = prepared.link.task_id.as_deref().unwrap_or("");
+            // The cloud fills in the branch. One that would take another name than this never gets a request.
+            ensure!(
+                offered(&prepared.link.projection["task"], task),
+                "Suneiro Cloud doesn't offer a pull request for this task"
+            );
+            if let Some(body) = prepared.body.as_object_mut() {
+                body.remove("branch");
+            }
+        }
         let link = &prepared.link;
         let task = link.task_id.as_deref().context("Cloud task not created")?;
         let step = prepared.body["operation"].as_str().unwrap_or("").to_owned();
@@ -189,6 +200,11 @@ impl Cloud {
             return Ok(outcome("interrupted", None));
         }
         match self.workspace_result(&prepared, &command) {
+            Ok(result)
+                if prepared.operation != Operation::Commit && result["branch"] != branch(task) =>
+            {
+                Ok(outcome("failed", None))
+            }
             Ok(result) => Ok(json!({"outcome":"done","result":result})),
             Err(_) => Ok(outcome(
                 "failed",
@@ -223,7 +239,7 @@ impl Cloud {
                     .context("Cloud operation reconciliation omitted result")?
                     .clone(),
             )),
-            Err(error) if error.to_string().contains("(HTTP 404)") => Ok(None),
+            Err(error) if http::has_status(&error, 404) => Ok(None),
             Err(error) => Err(error),
         }
     }
@@ -249,9 +265,9 @@ impl Cloud {
                     return Ok(Some(command))
                 }
                 Err(error)
-                    if ["(HTTP 404)", "(HTTP 410)"]
+                    if [404, 410]
                         .iter()
-                        .any(|status| error.to_string().contains(status)) =>
+                        .any(|status| http::has_status(&error, *status)) =>
                 {
                     return Ok(None)
                 }

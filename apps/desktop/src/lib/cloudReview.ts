@@ -180,7 +180,8 @@ export function reviewedCloudRequest(
       throw new Error("A message of at most 10,000 bytes is required.");
     request.message = message;
   }
-  // Push/PR never name the task's branch: the cloud fills in the only one it takes.
+  // Push/PR never choose the destination branch: the cloud task publishes only its
+  // own generated branch, which the server fills in and enforces.
   if (operation === "pr") {
     const title = input.message?.trim();
     if (!title || title.length > 200 || /[\u0000-\u001f\u007f]/.test(title))

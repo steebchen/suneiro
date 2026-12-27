@@ -95,7 +95,7 @@ export function checkEnvelope(event: RemoteEvent, taskId: string) {
     !event.payload ||
     typeof event.payload !== "object"
   )
-    throw new Error("Invalid Phantom event envelope");
+    throw new Error("Invalid Suneiro Cloud event envelope");
 }
 
 /**

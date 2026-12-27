@@ -4,7 +4,7 @@
  * repository credential: push/PR are server commands on the task's own branch.
  */
 import type { ChangedFile } from "../api";
-import { MAX_BODY, taskBranch } from "../cloudPublish";
+import { MAX_BODY } from "../cloudPublish";
 import { MAX_TICKET_WINDOW_MS } from "../repositoryConsent";
 
 export const WORKSPACE_OPERATIONS = ["checkpoint", "restore_checkpoint", "revert_file", "commit", "file_diff", "list", "read", "review", "source_snapshot", "push", "pr"] as const;
@@ -82,6 +82,11 @@ export function checkConsentUrl(value: unknown, id: string, origin: string, expi
   if (typeof expires !== "number" || !Number.isSafeInteger(expires) || expires <= now || expires > now + MAX_TICKET_WINDOW_MS) throw new Error("Repository browser ticket is expired or exceeds the short consent window");
 }
 
+/**
+ * The names that the one branch a cloud task may push can have, by Phantom's version. Only to check what is asked for
+ * and what comes back: never send one of them unasked. Mirrored in crates/core/src/cloud/workspace.rs.
+ */
+export const taskPublishBranches = (taskId: string) => [`phantom/task-${taskId}`, `suneiro/task-${taskId}`];
 
 export type WorkspaceRequest = Record<string, unknown> & { operation: WorkspaceOperation };
 
@@ -104,11 +109,12 @@ export function checkWorkspaceRequest(input: unknown, taskId: string): { request
     if (request.confirm !== true) throw new Error("Cloud mutation requires explicit confirmation");
   }
   if (publish) {
-    // Installation tokens are repository-scoped, not branch-scoped: only the task's own branch is ever pushed.
-    // The cloud fills it in, so no request names it.
-    if (request.branch !== undefined && request.branch !== taskBranch(taskId)) throw new Error("Cloud publishing only pushes this task's own branch, never a default or chosen branch");
-    delete request.branch;
+    // Installation tokens are repository-scoped, not branch-scoped: only the task's own branch is ever pushed. Without one
+    // in the request Phantom fills it in; each version takes only the name it makes itself.
+    const own: unknown[] = taskPublishBranches(taskId);
+    if (request.branch !== undefined && !own.includes(request.branch)) throw new Error("Cloud publishing only pushes this task's own branch, never a default or chosen branch");
     if (operation === "pr") {
+      // Nor another task's.
       if (typeof request.base === "string" && /^(?:phantom|suneiro)\/task-/.test(request.base)) throw new Error("Cloud PR base must differ from the task branch");
       if (!validBranch(request.base) || typeof request.title !== "string" || !request.title.trim() || request.title.length > 200) throw new Error("Cloud PR requires an explicit base branch and title");
     }
