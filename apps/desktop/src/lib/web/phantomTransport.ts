@@ -1,4 +1,4 @@
-import type { AgentDef, CloudAccount, CoreEvent, Repo, RootMemory, RootMemoryChange, RootModels, SavedChanges, Session, Settings, Workspace, Branch, OpenPr, PrivateRefs } from "../api";
+import type { AgentDef, CloudAccount, CoreEvent, Repo, RootClaude, RootMemory, RootMemoryChange, RootModelChoice, RootModels, SavedChanges, Session, Settings, Workspace, Branch, OpenPr, PrivateRefs } from "../api";
 import { checkEnvelope, cloudState, EventLog, eventTime, isAsk, isClosed, modelName, normalizeEvent, snapshotEvents, type RemoteEvent, type TaskSnapshot } from "../phantomEvents";
 import { fromRoot, ROOT_ID, type RootDraft } from "../root";
 import { UnsupportedCommand, type Transport } from "../transport";
@@ -17,6 +17,7 @@ import { type Retention, chatRetention, isDeletedTask } from "../retention";
 import { hasEnded } from "../taskFailure";
 import { forgetPlace } from "./address";
 import { readDraft, RootDrafts } from "./rootDrafts";
+import { payerOf, readClaude } from "./rootClaude";
 import { checkText, readMemory } from "./rootMemory";
 import { chatsIn, isAbout, losesText, type Scope, scopeOf } from "./rootForget";
 import { forgetUnsent } from "./consentReturn";
@@ -281,6 +282,7 @@ function savedMemory(answer: any): RootMemory {
   return entry;
 }
 
+const CLAUDE_PATH = "/v1/root/claude";
 const linkPath = (link: Link) => (link.root ? "/v1/root" : `/v1/tasks/${encodeURIComponent(link.taskId!)}`);
 /** Root did something to the task list: show it without a reload. */
 const changesTasks = (event: CoreEvent) => event.type === "sessionUpdate" && event.update?.sessionUpdate === "tool_call" && /__(start_chat|clear_chats)$/.test(event.update.title ?? "") && /"executed":\s*(true|"partial"|"unknown")/.test(event.update.content?.[0]?.content?.text ?? "");
@@ -395,6 +397,9 @@ export class PhantomWebTransport implements Transport {
     remove_root_memory: ({ id }: { id: string }) => this.removeMemory(id),
     // Never with a key from before: the cloud would only repeat that answer, and entries saved since would stay.
     clear_root_memory: async () => void (await this.memory("DELETE", "", { confirm: "all" })),
+    root_claude: () => this.readClaude(),
+    connect_root_claude: ({ kind, secret }: { kind: RootClaude["kind"]; secret: string }) => this.connectClaude(kind, secret),
+    disconnect_root_claude: () => this.disconnectClaude(),
     find_task: ({ taskId }: { taskId: string }) => this.findTask(taskId),
     claim_notification: () => true,
     set_workspace_unread: ({ workspaceId, unread }: { workspaceId: string; unread: boolean }) => {
@@ -1181,10 +1186,10 @@ export class PhantomWebTransport implements Transport {
     const names = (link.modelNames ??= new Map());
     let state: RootModels | null = null;
     if (features.rootModels === true && Array.isArray(answer?.models)) {
-      const models = answer.models.flatMap((m: any) => (typeof m?.id === "string" && m.id ? [{ id: m.id as string, name: modelName(m) ?? m.id }] : []));
+      const models = answer.models.flatMap((m: any) => (typeof m?.id === "string" && m.id ? [{ id: m.id as string, name: modelName(m) ?? m.id, ...payerOf(m) }] : []));
       for (const m of models) names.set(m.id, m.name);
       const id = String(answer.task?.agent?.model ?? link.session.model ?? "");
-      state = { models, model: { id, name: names.get(id) ?? null }, offered: answer.modelOffered !== false && models.some((m: { id: string }) => m.id === id) };
+      state = { models, model: { id, name: names.get(id) ?? null }, offered: answer.modelOffered !== false && models.some((m: RootModelChoice) => m.id === id && !m.connect) };
     }
     if (JSON.stringify(state) === JSON.stringify(link.models ?? null)) return;
     link.models = state;
@@ -1301,6 +1306,65 @@ export class PhantomWebTransport implements Transport {
     });
     // Its event comes, too, but perhaps not now, and not in a chat that is newer than the entry.
     if (accounts === this.accounts && this.root && !this.root.quiet) this.emit({ type: "rootMemory", sessionId: ROOT_ID, id, change: "removed" });
+  }
+
+  /** `/v1/root/claude`, for this account only. A write also changes Root's list of models. */
+  private async claude(method: "GET" | "PUT" | "DELETE", body?: unknown): Promise<any> {
+    const { accounts, root } = this;
+    if (!root) throw new PhantomError(404, "not_found", "Root is off");
+    try {
+      return await (method === "GET" ? this.read(CLAUDE_PATH) : this.holding(root, () => this.write(method, CLAUDE_PATH, body)));
+    } finally {
+      // Also when nobody knows whether it arrived. A read on its way can be from before.
+      if (method !== "GET" && accounts === this.accounts) void this.syncAgain(root);
+      // Signed out meanwhile: it is another account's.
+      if (accounts !== this.accounts) throw new PhantomError(0, "signed_out", "Signed out");
+    }
+  }
+
+  /** What Root has now, and not what a read from before says. If that fails, the next read of Root says it. */
+  private async syncAgain(link: Link) {
+    await link.sync?.catch(() => {});
+    if (!this.isOld(link)) await this.syncOnce(link).catch(() => {});
+  }
+
+  private async readClaude(): Promise<{ allowed: boolean; claude: RootClaude | null }> {
+    let answer: any;
+    try {
+      answer = await this.claude("GET");
+    } catch (e) {
+      if (!(e instanceof PhantomError) || e.status !== 404) throw e;
+      // Any other code: not for this account, or a cloud without this route.
+      return { allowed: e.code === "claude_not_connected", claude: null };
+    }
+    const claude = readClaude(answer);
+    if (!claude) throw cloudUnreachable();
+    return { allowed: true, claude };
+  }
+
+  /** Nothing here keeps `secret`: a try without an answer is not made again, and what the cloud has then says how it went. */
+  private async connectClaude(kind: RootClaude["kind"], secret: string): Promise<RootClaude> {
+    const answer = await this.claude("PUT", { kind, secret }).catch((e) => {
+      if (e instanceof PhantomError && (e.definite || e.code === "signed_out")) throw e;
+      return this.readClaude().then(
+        ({ claude }) => {
+          if (claude?.state !== "connected") throw e;
+          return claude;
+        },
+        () => {
+          throw e;
+        },
+      );
+    });
+    return readClaude(answer) ?? (await this.readClaude()).claude ?? Promise.reject(cloudUnreachable());
+  }
+
+  private async disconnectClaude() {
+    await this.claude("DELETE").catch(async (e) => {
+      if (e instanceof PhantomError && (e.definite || e.code === "signed_out")) throw e;
+      const now = await this.readClaude().catch(() => null);
+      if (!now || now.claude) throw e;
+    });
   }
 
   /** Where this app shows a task: Root's links carry task ids, and a task started here has other ones. */

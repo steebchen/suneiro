@@ -59,7 +59,7 @@ test("the web cloud subset uses the desktop command names and argument shapes", 
   // The Mac's Root has its own model setting, and no chat in the cloud to delete.
   webOnly.add("set_root_model").add("delete_root_chat");
   // What the cloud's Root remembers is the cloud's, too.
-  for (const command of ["root_memories", "add_root_memory", "change_root_memory", "remove_root_memory", "clear_root_memory"]) webOnly.add(command);
+  for (const command of ["root_memories", "add_root_memory", "change_root_memory", "remove_root_memory", "clear_root_memory", "root_claude", "connect_root_claude", "disconnect_root_claude"]) webOnly.add(command);
   // The desktop knows its sign-in without asking the cloud.
   webOnly.add("cloud_resume");
   for (const command of Object.keys(t.handlers)) {

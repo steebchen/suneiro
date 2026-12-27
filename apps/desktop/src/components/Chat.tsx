@@ -7,7 +7,7 @@ import { ImageThumb } from "./ImageThumb";
 import { useShallow } from "zustand/react/shallow";
 import { QuestionCard } from "./QuestionCard";
 import type { Asked, Item } from "../lib/transcript";
-import type { ConfigOption, SelectOption } from "../lib/api";
+import type { ConfigOption, RootModels, SelectOption } from "../lib/api";
 import { Markdown } from "./Markdown";
 import { ToolCallCard } from "./ToolCallCard";
 import { ChromeBar, ChromeButton } from "./ChromeUse";
@@ -116,11 +116,13 @@ export function Chat({ sessionId, workspaceId }: { sessionId: string; workspaceI
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, []);
+  // Only while Root's chat is searched: its lines about a model go by the list.
+  const rootModels = useStore((s) => (search !== null && sessionId === ROOT_ID ? s.rootModels : null));
   const matches = useMemo(() => {
     const q = search?.trim().toLowerCase();
     if (!q) return [];
-    return items.flatMap((it, i) => ((noted && isNoteList(it) ? "" : itemText(it)).toLowerCase().includes(q) ? [i] : []));
-  }, [items, search, noted]);
+    return items.flatMap((it, i) => ((noted && isNoteList(it) ? "" : itemText(it, rootModels)).toLowerCase().includes(q) ? [i] : []));
+  }, [items, search, noted, rootModels]);
   const current = matches.length ? matches[Math.min(matchIndex, matches.length - 1)] : null;
   useEffect(() => setMatchIndex(Math.max(0, matches.length - 1)), [search]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => {
@@ -268,7 +270,7 @@ const BESIDE: Item["kind"][] = ["rootModel", "rootMemory", "rootSummary"];
 const isNoteList = (it: Item) => it.kind === "user" && chatNotes(it.text) !== null;
 
 /** Searchable text of a transcript item. */
-function itemText(it: Item): string {
+function itemText(it: Item, rootModels: RootModels | null): string {
   switch (it.kind) {
     case "user":
     case "assistant":
@@ -280,7 +282,7 @@ function itemText(it: Item): string {
     case "plan":
       return it.entries.map((e) => e.content).join("\n");
     case "rootModel":
-      return rootModelText(it);
+      return rootModelText(it, rootModels);
     case "rootMemory":
       return rootMemoryText(it);
     case "rootSummary":

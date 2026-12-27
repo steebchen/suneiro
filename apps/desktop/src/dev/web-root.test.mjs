@@ -14,6 +14,8 @@ for (const [name, large, small] of [["offsetHeight", 5000, 40], ["offsetWidth", 
   Object.defineProperty(win.HTMLElement.prototype, name, { configurable: true, get() { return /overflow/.test(this.className) ? large : small; } });
 
 const [FLASH, AIR, CODER] = ROOT_MODELS;
+/** An entry of the choice says who pays for it. */
+const choice = (m) => `${m.name} · included in Suneiro Cloud`;
 const GONE = `${FLASH.name} is no longer offered in Suneiro Cloud. Choose another model to go on.`;
 let runs = 500;
 const click = (el, what = "what to click") => (assert.ok(el, `${what} isn't there`), app.click(el));
@@ -98,7 +100,7 @@ const chosen = () => text($("main [data-root-model]"));
 const notice = () => $("main [data-model-gone]");
 const pick = async (name) => {
   await click(picker(), "Root's model picker");
-  await click(choices().find((c) => text(c) === name));
+  await click(choices().find((c) => text(c) === choice({ name })));
 };
 
 // ---- The model ----
@@ -107,12 +109,12 @@ test("the picker has the service's models by name, marks the chosen one, and wor
   run({}, async (r) => {
     assert.equal(chosen(), FLASH.name);
     await click(picker(), "Root's model picker");
-    assert.deepEqual(choices().map(text), ROOT_MODELS.map((m) => m.name));
-    assert.deepEqual(checked(), [FLASH.name]);
+    assert.deepEqual(choices().map(text), ROOT_MODELS.map(choice));
+    assert.deepEqual(checked(), [choice(FLASH)]);
     assert.ok(doc.activeElement === choices()[0], "the chosen one has the focus");
     assert.doesNotMatch(text(menu()), /[$€]|free|cheap|fast|best|token/i, "no price, no promise");
     await press(doc.activeElement, "ArrowUp");
-    assert.equal(text(doc.activeElement), CODER.name, "around the end");
+    assert.equal(text(doc.activeElement), choice(CODER), "around the end");
     await press(doc.activeElement, "Escape");
     assert.ok(!menu());
     assert.ok(doc.activeElement === picker(), "the focus goes back");
@@ -120,7 +122,7 @@ test("the picker has the service's models by name, marks the chosen one, and wor
 
     await click(picker(), "Root's model picker");
     await press(doc.activeElement, "ArrowDown");
-    assert.equal(text(doc.activeElement), AIR.name);
+    assert.equal(text(doc.activeElement), choice(AIR));
     await click(doc.activeElement);
     await until("changed", () => r.cloud.model === AIR.id && chosen() === AIR.name);
     assert.ok(!menu());
@@ -168,7 +170,7 @@ for (const [what, prepare, why] of [
     run({}, async (r) => {
       await click(picker(), "Root's model picker");
       prepare(r);
-      await click(choices().find((c) => text(c) === AIR.name));
+      await click(choices().find((c) => text(c) === choice(AIR)));
       await until("told", () => s().toast);
       assert.match(s().toast.text, why);
       assert.doesNotMatch(s().toast.text, /raw server words|HTTP|_/);
@@ -177,7 +179,7 @@ for (const [what, prepare, why] of [
       assert.equal(items("rootModel").length, 0);
       if (what !== "not offered any more") return;
       await click(picker(), "Root's model picker");
-      assert.deepEqual(choices().map(text), [FLASH.name, CODER.name], "the list is the new one");
+      assert.deepEqual(choices().map(text), [FLASH, CODER].map(choice), "the list is the new one");
     }));
 
 test("a change whose answer is lost, but that the service has, is no failure", () =>
@@ -277,7 +279,7 @@ test("a model that is gone: the text stays, the notice has the others, and nothi
     assert.equal(r.cloud.model, FLASH.id);
     await type("What needs me today?");
     const offers = [...notice().querySelectorAll("button")];
-    assert.deepEqual(offers.map(text), [AIR.name, CODER.name]);
+    assert.deepEqual(offers.map(text), [AIR, CODER].map(choice));
     await click(offers[1]);
     await until("chosen", () => !notice() && chosen() === CODER.name);
     await settle(30);
@@ -298,7 +300,7 @@ test("a model that went while the page was closed: the notice is there at once, 
     await settle(20);
     assert.equal(composer().value, "What needs me?");
     assert.equal(writes(r, "POST").length, 0);
-    await click(button(AIR.name, notice()));
+    await click(button(choice(AIR), notice()));
     await until("chosen", () => !notice());
     assert.deepEqual(sent(r), []);
   }));
@@ -317,7 +319,7 @@ test("a model that goes while a message waits behind the answer: the message com
     await until("over", () => items("turnEnd").length === 1);
     await until("back", () => composer().value === "Second\n\nThird");
     assert.equal(s().views.root.queued.length, 0);
-    await click(button(AIR.name, notice()));
+    await click(button(choice(AIR), notice()));
     await until("chosen", () => !notice());
     await settle(30);
     assert.deepEqual(sent(r), ["First"]);

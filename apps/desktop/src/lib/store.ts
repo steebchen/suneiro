@@ -270,6 +270,8 @@ type State = {
   wantedTask: { taskId: string | null; state: "looking" | "missing" | "unanswered" } | null;
   /** notes to Root waiting until the user writes to it */
   rootHeld: number;
+  /** Web: the settings open at the user's AI plans. */
+  toAiPlans: boolean;
   /** Web: the models of Suneiro Cloud's Root; null where there is nothing to choose. `choosing`: the user's choice, until the cloud has it. */
   rootModels: (RootModels & { choosing?: string }) | null;
   /** Web, for the page of what Root remembers: `revision` goes up when it may have changed, `deletions` when a chat was deleted, whose entries go with it. */
@@ -328,6 +330,7 @@ export const useStore = create<State>(() => ({
   page: "workspace",
   wantedTask: null,
   rootHeld: 0,
+  toAiPlans: false,
   rootModels: null,
   rootMemory: { revision: 0, deletions: 0 },
   prs: {},
@@ -1502,7 +1505,12 @@ export const actions = {
   },
 
   openSettings(open = true) {
-    set({ page: open ? "settings" : "workspace" });
+    set({ page: open ? "settings" : "workspace", toAiPlans: false });
+  },
+
+  /** Web: where the user connects their own Claude for Root. */
+  openAiPlans() {
+    set({ page: "settings", toAiPlans: true });
   },
 
   /** Web only, like `openAccount`. */

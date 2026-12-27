@@ -50,6 +50,9 @@
  * `do=delete` (as on another device), `do=event&type=compacted`, `do=off`, `do=on`, and
  * `do=note&kind=finished|failed|waiting|question&text=…` (of the newest task, or `task=<id>`). Root answers a note, unless its limit is
  * reached (`do=refuse&code=root_limit_reached`), its model is gone or it is busy. FAKE_ROOT_NOTES=0 is a service from before the rows.
+ * FAKE_ROOT_CLAUDE=1 lets the account connect its own Claude: a made-up text does, `sk-ant-api` or `sk-ant-oat` and
+ * 20 characters more, and nothing is sent to Anthropic. Never paste a real token or key. `do=claude&state=connected|not_accepted|ended` (`kind=api_key`; `state=none` takes it away, `next=not_accepted` is for the next one),
+ * `do=refuse&on=claude&code=claude_refused` refuses a change, and `on=claudeRead` the page.
  * What Root remembers: it saves the words after "Remember that". `do=save&text=…&project=1&source=task&task=<id>` adds an entry (all but the
  * text optional; `task` is the chat it came from, and deleting that takes it along), `do=event&type=compacted` and
  * `do=event&type=memory_reset` are the rows about Root's own memory, `do=refuse&on=memory&status=507&code=root_memory_full` refuses every
@@ -132,7 +135,7 @@ const answer = async (text, call, show) => {
   return held.held ? "I'll start it once you allow it." : `That didn't work: ${held.error}`;
 };
 const offered = { 1: ROOT_MODELS.slice(0, 1), none: null }[process.env.FAKE_ROOT_MODELS];
-const root = process.env.FAKE_ROOT ? fakeRoot(phantom, answer, undefined, { atOnce: true, clock: Date.now, noteRows: process.env.FAKE_ROOT_NOTES !== "0", drafts: process.env.FAKE_ROOT_DRAFTS !== "0", ...(offered === undefined ? {} : { models: offered }) }) : null;
+const root = process.env.FAKE_ROOT ? fakeRoot(phantom, answer, undefined, { atOnce: true, clock: Date.now, noteRows: process.env.FAKE_ROOT_NOTES !== "0", drafts: process.env.FAKE_ROOT_DRAFTS !== "0", claude: !!process.env.FAKE_ROOT_CLAUDE, ...(offered === undefined ? {} : { models: offered }) }) : null;
 const controlRoot = ({ cloud, notes }, q) => {
   switch (q.do) {
     case "withdraw":
@@ -149,6 +152,10 @@ const controlRoot = ({ cloud, notes }, q) => {
       return void cloud.emit(q.type ?? "compacted", {});
     case "save":
       return void cloud.save(q.text ?? "Use tabs, not spaces.", { source: q.source, ...(q.project ? { projectId: phantom.repositories[0].id } : {}), chats: q.task ? [q.task] : [] });
+    case "claude":
+      if (q.next) cloud.claudeState = q.next;
+      if (q.state) cloud.claude = q.state === "none" ? null : { kind: q.kind ?? "plan_token", addedAt: new Date().toISOString(), state: q.state };
+      return;
     case "note":
       // Its turn goes on after this answer.
       return void notes([{ taskId: q.task ?? [...phantom.tasks.keys()].at(-1), kind: q.kind ?? "finished", text: q.text ?? "Done." }]).catch(console.error);
@@ -167,7 +174,7 @@ createServer(async (req, res) => {
     ...(origin ? { "Access-Control-Allow-Origin": origin, Vary: "Origin" } : {}),
     // As Phantom: credentials only on the cookie routes.
     ...(origin && req.url?.startsWith("/v1/web-auth/") ? { "Access-Control-Allow-Credentials": "true" } : {}),
-    "Access-Control-Allow-Methods": "GET, POST, PATCH, DELETE, OPTIONS",
+    "Access-Control-Allow-Methods": "GET, POST, PUT, PATCH, DELETE, OPTIONS",
     "Access-Control-Allow-Headers": "Authorization, Content-Type, Accept, Idempotency-Key, X-Phantom-Web",
   };
   if (req.method === "OPTIONS") return res.writeHead(204, cors).end();
