@@ -400,6 +400,8 @@ test("a stored error is shown in Suneiro's name, and nothing else is changed", (
     ["Verify your email address (check your inbox for the Ploy link), then sign in again (Phantom email_verification_required, HTTP 403); the command was not accepted.", "Verify your email address (check your inbox for the link), then sign in again (Suneiro Cloud email_verification_required, HTTP 403); the command was not accepted."],
     // What the browser makes of the web client's own error class.
     ["PhantomError: No access (Phantom not_found, HTTP 404)", "No access (Suneiro Cloud not_found, HTTP 404)"],
+    // The server's own words, which some screens pass on.
+    ["PhantomError: Cloud growth requires a verified Ploy Auth sign-in or a configured operator key (Suneiro Cloud native_sign_in_required, HTTP 403)", "Sign in with your Suneiro account to do this (Suneiro Cloud native_sign_in_required, HTTP 403)"],
     ["Error: Phantom unauthorized (HTTP 401); command was not retried", "Error: Suneiro Cloud refused this (unauthorized, HTTP 401); it was not retried."],
   ]) {
     assert.equal(customerText(stored), shown);

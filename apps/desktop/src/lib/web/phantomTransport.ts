@@ -2,12 +2,12 @@ import type { AgentDef, CloudAccount, CoreEvent, Repo, RootClaude, RootMemory, R
 import { checkEnvelope, cloudState, EventLog, eventTime, isAsk, isClosed, modelName, normalizeEvent, snapshotEvents, type RemoteEvent, type TaskSnapshot } from "../phantomEvents";
 import { fromRoot, ROOT_ID, type RootDraft } from "../root";
 import { UnsupportedCommand, type Transport } from "../transport";
-import { byActivity, isSafeCloudBrowserUrl, NO_REPOSITORY, NOT_RESTORABLE, TASKS_CLOSED, tasksClosed } from "../cloud";
+import { byActivity, isSafeCloudBrowserUrl, NO_REPOSITORY, NOT_RESTORABLE, TASKS_CLOSED, tasksClosed, withRealBranch } from "../cloud";
 import { KEEPS_MODEL, MODEL_NOT_OFFERED, modelGoneText } from "../cloudModel";
 import { cloudPause } from "../cloudPause";
 import { forgetSent, moveUnsent } from "../forgetChat";
 import { arrivesFor } from "../sentDraft";
-import { checkWorkspaceRequest, filePatch, FORK_PR_REFUSED, reviewFiles, safeRelativePath, stripInvisible, validBranch, validContentHash, validPrUrl, validSha, validUuid, checkConsentUrl, consentPermissions, trustedBrokerOrigin } from "./cloudOps";
+import { checkWorkspaceRequest, filePatch, FORK_PR_REFUSED, reviewFiles, safeRelativePath, stripInvisible, taskPublishBranches, validBranch, validContentHash, validPrUrl, validSha, validUuid, checkConsentUrl, consentPermissions, trustedBrokerOrigin } from "./cloudOps";
 import { canPlan } from "./agentMode";
 import { base64Bytes, imagesOver, isImage, MAX_TASK_IMAGES, NO_IMAGE, NO_ROOM, TASK_FULL, webImagePath } from "../cloudImages";
 import { canonicalUrl, githubDefaultBranch, githubResolver, parseGitHubRepo, type RevisionResolver } from "./github";
@@ -132,7 +132,6 @@ const missingFrom = (before: unknown, now: unknown) => {
 };
 /** The messages that the cloud held because its queue was switched off. */
 const heldBySwitch = (task: TaskSnapshot["task"]) => readQueue(task?.queue).filter((i) => i.code === SWITCHED_OFF).map((i) => i.id);
-const taskBranch = (taskId: string) => `phantom/${taskId.slice(0, 8)}`;
 /** Until this is settled, the chat takes nothing new. */
 const unsure = (link: Link) => !!link.uncertain && !link.uncertain.missing;
 
@@ -447,7 +446,7 @@ export class PhantomWebTransport implements Transport {
       },
     cloud_connect_key: async ({ apiKey }: { apiKey: string }) => {
       const response = await this.fetch(`${this.endpoint}/v1/capabilities`, { headers: { Authorization: `Bearer ${apiKey.trim()}` }, credentials: "omit" });
-      if (!response.ok) throw Object.assign(new Error(`Phantom rejected this tenant key (HTTP ${response.status})`), { code: response.status >= 500 ? "cloud_unavailable" : "key_rejected" });
+      if (!response.ok) throw Object.assign(new Error(`Suneiro Cloud rejected this key (HTTP ${response.status})`), { code: response.status >= 500 ? "cloud_unavailable" : "key_rejected" });
       const caps = await response.json();
       const tenant = caps?.auth?.tenantId;
       const key = caps?.auth?.keyId;
@@ -694,7 +693,7 @@ export class PhantomWebTransport implements Transport {
         if (value?.error?.details && typeof value.error.details === "object") details = value.error.details;
         // Same shape as the core's errors, so shared UI (e.g. the plan_required paywall) recognizes them.
         const said = code === "cloud_invite_required" ? CLOUD_NOT_OPEN.slice(0, -1) : (accountLimitText(code, details) ?? value?.error?.message);
-        if (typeof said === "string") message = `${said} (Phantom ${code}, HTTP ${response.status})`;
+        if (typeof said === "string") message = `${said} (Suneiro Cloud ${code}, HTTP ${response.status})`;
       } catch {}
       noteCloudError(code);
       throw new PhantomError(response.status, code, message, details);
@@ -862,7 +861,7 @@ export class PhantomWebTransport implements Transport {
     }
     for (const link of this.links.values()) {
       if (link.repositoryId !== repo.id || link.workspace.baseBranch) continue;
-      link.workspace = { ...link.workspace, baseBranch: branch };
+      link.workspace = { ...link.workspace, branch: link.workspace.branch || branch, baseBranch: branch };
       this.emit({ type: "workspaceBranch", workspaceId: link.workspace.id, branch: link.workspace.branch, baseBranch: branch });
     }
   }
@@ -1090,7 +1089,8 @@ export class PhantomWebTransport implements Transport {
       id: task.id,
       repoId: repo.id,
       name: `Cloud · ${task.id.slice(0, 8)}`,
-      branch: taskBranch(task.id),
+      // The cloud names no branch yet; the task's own one exists only once it is pushed.
+      branch: validBranch(task.source.branch) ? task.source.branch : repo.defaultBranch,
       baseBranch: repo.defaultBranch,
       path: `phantom://${task.id}`,
       status: archived ? ARCHIVED : "ready",
@@ -1440,7 +1440,7 @@ export class PhantomWebTransport implements Transport {
     if (!current || !Array.isArray(saved.drafts)) return storage!.removeItem(DRAFTS_KEY);
     for (const draft of saved.drafts) {
       if (!draft?.workspace?.id || this.links.has(draft.workspace.id) || !this.repos.has(draft.repositoryId) || !validSha(draft.revision)) continue;
-      const link = this.newLink(draft.workspace, draft.session, null, draft.repositoryId, draft.revision, draft.plan === true, draft);
+      const link = this.newLink(withRealBranch(draft.workspace), draft.session, null, draft.repositoryId, draft.revision, draft.plan === true, draft);
       this.links.set(draft.workspace.id, link);
       if (!draft.operation) continue;
       // It may have become a task, which is in the list then.
@@ -2495,7 +2495,7 @@ export class PhantomWebTransport implements Transport {
             if (new TextEncoder().encode(JSON.stringify(result)).length > budget) throw new Error(`Cloud workspace command ${commandId} exceeded the result budget; nothing was truncated or replayed`);
             if (result.operation !== operation) throw new Error("Cloud workspace result operation mismatch");
             if (publish) {
-              if (result.branch !== request.branch || !validSha(result.revision)) throw new Error("Cloud publish result is not bound to the requested branch/revision");
+              if (!taskPublishBranches(link.taskId).includes(result.branch) || !validSha(result.revision)) throw new Error("Cloud publish result is not bound to the requested branch/revision");
               const repo = this.repos.get(link.workspace.repoId);
               if (operation === "pr" && !(repo && validPrUrl(result.url, repo.url, result.number))) throw new Error("Cloud PR result URL is not bound to this repository");
             }

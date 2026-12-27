@@ -3,9 +3,9 @@ import { create } from "zustand";
 /**
  * Suneiro Cloud plans. There is no free plan: Phantom answers new cloud work
  * without an active plan with 402 `plan_required`, which the core reports as
- * "(Phantom plan_required, HTTP 402)". An entitled plan that used up one of
+ * "(Suneiro Cloud plan_required, HTTP 402)". An entitled plan that used up one of
  * its limits gets 402 `plan_limit_reached`; the core reports which limit and
- * when it frees, ending in "(Phantom plan_limit_reached, HTTP 402)".
+ * when it frees, ending in "(Suneiro Cloud plan_limit_reached, HTTP 402)".
  *
  * IDs and names mirror the accounts service catalog (`suneiro-waitlist/src/plans.ts`,
  * served at `GET /v1/plans`). Prices and limits are placeholders until pricing
@@ -125,14 +125,40 @@ export type CurrentPlan =
     }
   | { status: "unknown"; plansUrl: string };
 
+/**
+ * How the core and the web client end a refusal: "(Suneiro Cloud <code>, HTTP <n>)". Until 0.12.1 it
+ * said "Phantom" there, and chats keep the errors they got, so both names count (`has_marker` in
+ * crates/core/src/cloud/http.rs).
+ */
+export const cloudMarker = (code: string) => new RegExp(`\\((?:Phantom|Suneiro Cloud) ${code}, HTTP `);
+const refusedWith = (error: unknown, code: string) => cloudMarker(code).test(String(error ?? ""));
+
+/**
+ * An error of the cloud as the user reads it: in one that was stored until 0.12.1 the name of the service behind Suneiro
+ * Cloud is replaced. Only the app's own exact words are, so the same name in anything else stays.
+ */
+export function customerText(text: string): string {
+  return text
+    .replace(/^PhantomError: /, "")
+    .replace(/ \(Phantom ([a-z0-9_]+), HTTP (\d{3})\)/g, " (Suneiro Cloud $1, HTTP $2)")
+    .replace(/\bPhantom ([a-z0-9_]+) \(HTTP (\d{3})\); command was not retried\.?/g, "Suneiro Cloud refused this ($1, HTTP $2); it was not retried.")
+    .replace(/\bPhantom ([a-z0-9_]+) \(HTTP (\d{3})\); (.*?) Command was not retried\./gs, "Suneiro Cloud refused this ($1, HTTP $2); $3 It was not retried.")
+    .replace(/\bPhantom rejected this tenant key \(HTTP (\d{3})\)/g, "Suneiro Cloud rejected this key (HTTP $1)")
+    .replace("A tenant-scoped Phantom key is required", "A tenant-scoped Suneiro Cloud key is required")
+    .replace("Invalid Phantom event envelope", "Invalid Suneiro Cloud event envelope")
+    .replace("(check your inbox for the Ploy link)", "(check your inbox for the link)")
+    // The server's own words.
+    .replace("Cloud growth requires a verified Ploy Auth sign-in or a configured operator key", "Sign in with your Suneiro account to do this");
+}
+
 /** True when a cloud error says Suneiro Cloud isn't open for this account yet. */
 export function isInviteRequired(error: unknown): boolean {
-  return String(error ?? "").includes("(Phantom cloud_invite_required, ");
+  return refusedWith(error, "cloud_invite_required");
 }
 
 /** True when a cloud error is Phantom's paid-plan refusal. */
 export function isPlanRequired(error: unknown): boolean {
-  return String(error ?? "").includes("(Phantom plan_required, ");
+  return refusedWith(error, "plan_required");
 }
 
 /** A place in Suneiro Cloud that a task of the user holds: until when (milliseconds), and whether the task still runs. */
@@ -180,7 +206,7 @@ function renewsAt(value: unknown, now: number): number {
 
 /** True when a cloud error says that Suneiro Cloud as a whole is full (429), not this account's plan. */
 export function isCloudFull(error: unknown): boolean {
-  return String(error ?? "").includes("(Phantom project_budget_exhausted, ");
+  return refusedWith(error, "project_budget_exhausted");
 }
 
 /** A time as Phantom writes it, in milliseconds; null for anything else. */
@@ -190,16 +216,14 @@ function utcTime(value: unknown): number | null {
   return Number.isNaN(at) ? null : at;
 }
 
-const PLAN_LIMIT_MARKER = " (Phantom plan_limit_reached, ";
-
 /** True when a cloud error is Phantom's refusal for a used-up plan limit. */
 export function isPlanLimitReached(error: unknown): boolean {
-  return String(error ?? "").includes(PLAN_LIMIT_MARKER);
+  return refusedWith(error, "plan_limit_reached");
 }
 
 /** True for a refusal over what every account gets, whatever its plan (429): turns in 24 hours, or tasks at once. */
 export function isAccountLimit(error: unknown): boolean {
-  return /\(Phantom (daily_limit|concurrency_limit), /.test(String(error ?? ""));
+  return refusedWith(error, "(?:daily_limit|concurrency_limit)");
 }
 
 /** The web app's words for that refusal, the same as the core's (`account_changes_message`): only whole seconds up to a day are used. */
@@ -214,13 +238,13 @@ function accountChangesText({ retryAfterSeconds: seconds }: Record<string, unkno
  * taken from the error (`account_changes_message` in crates/core/src/cloud/http.rs).
  */
 export function accountChangesLimit(error: unknown): string | null {
-  const said = /(You've added repositories or changed connections too often\. Try again (?:in \d+ minutes?|later))\.? \(Phantom account_changes_rate_limited, /.exec(String(error ?? ""));
+  const said = /(You've added repositories or changed connections too often\. Try again (?:in \d+ minutes?|later))\.? \((?:Phantom|Suneiro Cloud) account_changes_rate_limited, /.exec(String(error ?? ""));
   return said && `${said[1]}.`;
 }
 
 /** The explanation of a limit refusal (which limit, when it frees), without the protocol suffix, as a sentence. */
 export function planLimitReason(error: unknown): string {
-  const text = String(error ?? "").replace(/ \(Phantom [a-z_]+, .*$/s, "").replace(/^\w*Error:\s*/, "").trim();
+  const text = String(error ?? "").replace(/ \((?:Phantom|Suneiro Cloud) [a-z_]+, .*$/s, "").replace(/^\w*Error:\s*/, "").trim();
   return /[.!?]$/.test(text) ? text : `${text}.`;
 }
 

@@ -27,7 +27,8 @@ const run = async (options, body) => {
 const header = () => text($("main header"));
 /** Everything on the page that a person reads, hovers or hears. */
 const said = () => [doc.body.textContent, ...[...doc.querySelectorAll("*")].flatMap((el) => ["title", "aria-label", "alt", "placeholder"].map((name) => el.getAttribute(name) ?? ""))].filter(Boolean).join("\n");
-const unnamed = (where) => assert.doesNotMatch(said(), /phantom|\bploy\b|\bboat\b/i, where);
+/** The settings show the address, which is the fake's own here and `api.cloud.suneiro.com` in the app. */
+const unnamed = (where) => assert.doesNotMatch(said().replaceAll("https://phantom.test", "https://cloud.test"), /phantom|\bploy\b|\bboat\b/i, where);
 const json = (status, code, message) => new Response(JSON.stringify({ error: { code, message } }), { status, headers: { "Content-Type": "application/json" } });
 /** `p.fetch`, but the requests that `which` picks are answered by it. */
 const answering = (p, which) => async (url, init) => which(new URL(url).pathname, init) ?? p.fetch(url, init);
@@ -121,8 +122,9 @@ test("a key that isn't taken: the sentence has no other name either", () =>
   run({ session: null }, async (p) => {
     const t = await app.open(p.endpoint, p.fetch, () => s().ready);
     unnamed("the sign-in");
-    for (const [key, message] of [["", "A tenant-scoped Suneiro Cloud key is required"], ["two\nlines", "A tenant-scoped Suneiro Cloud key is required"], ["wrong", "Suneiro Cloud rejected this key (HTTP 401)"]])
-      await assert.rejects(t.invoke("cloud_connect_key", { apiKey: key }), (e) => (assert.equal(e.message, message), key !== "wrong" || e.code === "key_rejected"));
+    await assert.rejects(t.invoke("cloud_connect_key", { apiKey: "wrong" }), { message: "Suneiro Cloud rejected this key (HTTP 401)", code: "key_rejected" });
+    // One that the cloud would take, but that can't be sent on.
+    for (const key of ["", "two\nlines"]) assert.throws(() => t.options.auth.connectKey(key, "key"), { message: "A tenant-scoped Suneiro Cloud key is required" });
   }));
 
 test("a push comes back under either name of the task's own branch, and goes nowhere else", () =>

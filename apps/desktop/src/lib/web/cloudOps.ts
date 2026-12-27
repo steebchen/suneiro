@@ -81,8 +81,11 @@ export function checkConsentUrl(value: unknown, id: string, origin: string, expi
   if (typeof expires !== "number" || !Number.isSafeInteger(expires) || expires <= now || expires > now + MAX_TICKET_WINDOW_MS) throw new Error("Repository browser ticket is expired or exceeds the short consent window");
 }
 
-/** Phantom's generated per-task publish branch: the only branch a cloud task may push. */
-export const taskPublishBranch = (taskId: string) => `phantom/task-${taskId}`;
+/**
+ * The names of the one branch a cloud task may push, which Phantom generates. The first is the one it takes today; new
+ * tasks will have the second. Mirrored in crates/core/src/cloud/workspace.rs.
+ */
+export const taskPublishBranches = (taskId: string) => [`phantom/task-${taskId}`, `suneiro/task-${taskId}`];
 
 export type WorkspaceRequest = Record<string, unknown> & { operation: WorkspaceOperation };
 
@@ -106,11 +109,11 @@ export function checkWorkspaceRequest(input: unknown, taskId: string): { request
   }
   if (publish) {
     // Installation tokens are repository-scoped, not branch-scoped: only the task's own branch is ever pushed.
-    const branch = taskPublishBranch(taskId);
-    if (request.branch !== undefined && request.branch !== branch) throw new Error(`Cloud publishing only pushes this task's own branch ${branch}, never a default or chosen branch`);
-    request.branch = branch;
+    const own: unknown[] = taskPublishBranches(taskId);
+    if (request.branch !== undefined && !own.includes(request.branch)) throw new Error("Cloud publishing only pushes this task's own branch, never a default or chosen branch");
+    request.branch ??= own[0];
     if (operation === "pr") {
-      if (request.base === request.branch) throw new Error("Cloud PR base must differ from the task branch");
+      if (own.includes(request.base)) throw new Error("Cloud PR base must differ from the task branch");
       if (!validBranch(request.base) || typeof request.title !== "string" || !request.title.trim() || request.title.length > 200) throw new Error("Cloud PR requires an explicit base branch and title");
     }
     if (request.body !== undefined && (typeof request.body !== "string" || request.body.length > 100000)) throw new Error("Cloud PR body exceeds safe limit");

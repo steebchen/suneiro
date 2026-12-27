@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import clsx from "clsx";
 import { CreditCard, GitBranch, Pencil, Plus, RotateCw } from "lucide-react";
 import { chatStatus, elapsed, lastTurn } from "../lib/cloudStatus";
-import { usePlanStore } from "../lib/plans";
+import { customerText, usePlanStore } from "../lib/plans";
 import { IS_WEB } from "../lib/platform";
 import type { Outgoing } from "../lib/sentDraft";
 import { actions, shownOutgoing, useStore } from "../lib/store";
@@ -60,7 +60,7 @@ export function SendProblem({ sessionId, message, readOnly }: { sessionId: strin
   return (
     <div role="alert" data-send-problem className="flex max-w-[85%] flex-col items-end gap-2 pt-1.5 pb-2 text-right text-xs">
       <p className="wrap-anywhere text-muted">
-        <span className="font-medium text-del-fg">{state === "refused" ? "Not sent." : "Not confirmed."}</span> {reason}
+        <span className="font-medium text-del-fg">{state === "refused" ? "Not sent." : "Not confirmed."}</span> {reason && customerText(reason)}
         {images}
       </p>
       {!readOnly && <div className="flex flex-wrap justify-end gap-2">

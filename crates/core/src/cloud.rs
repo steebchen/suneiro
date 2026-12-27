@@ -669,7 +669,7 @@ impl Cloud {
                 if let Err(error) = result {
                     cloud.set_connection(&session, false);
                     // A refused session: read again after a sign-in or a reconnect by the user.
-                    if error.to_string().contains("(HTTP 401)") {
+                    if http::has_status(&error, 401) {
                         return;
                     }
                     tokio::time::sleep(Duration::from_secs(4)).await;
@@ -989,7 +989,7 @@ impl Cloud {
                     self.accept(link, &kind, &command, result)?;
                 }
                 // A 404 can race an in-flight request and is NOT proof of rejection.
-                Err(error) if error.to_string().contains("(HTTP 404)") => {
+                Err(error) if http::has_status(&error, 404) => {
                     let message = matches!(kind.as_str(), "create" | "message");
                     if let (true, Some(session)) =
                         (message && state == "uncertain", link.session_id.as_deref())
@@ -1436,7 +1436,12 @@ impl Cloud {
                     id: wid.clone(),
                     repo_id: repo.id.clone(),
                     name: format!("Cloud · {}", &id[..8]),
-                    branch: format!("phantom/{}", &id[..8]),
+                    // The cloud names no branch yet; the task's own one exists only once it is pushed.
+                    branch: task["source"]["branch"]
+                        .as_str()
+                        .filter(|branch| workspace::valid_branch(branch))
+                        .unwrap_or(&repo.default_branch)
+                        .to_owned(),
                     base_branch: repo.default_branch.clone(),
                     path: format!("phantom://{wid}"),
                     status: if task["status"] == "archived" {

@@ -234,19 +234,20 @@ impl Cloud {
                 .task_id
                 .as_deref()
                 .context("Cloud task has not started; nothing to publish")?;
-            let branch = task_publish_branch(task);
+            let own = task_publish_branches(task);
+            let is_own = |branch: &str| own.iter().any(|name| name == branch);
             ensure!(
-                request.branch.as_deref().is_none_or(|b| b == branch),
-                "Cloud publishing only pushes this task's own branch {branch}, never a default or chosen branch"
+                request.branch.as_deref().is_none_or(is_own),
+                "Cloud publishing only pushes this task's own branch, never a default or chosen branch"
             );
-            request.branch = Some(branch);
+            request.branch.get_or_insert_with(|| own[0].clone());
             ensure!(
                 request.branch.as_deref().is_some_and(valid_branch),
                 "Cloud publishing requires a non-option repository branch"
             );
             if request.operation == Operation::Pr {
                 ensure!(
-                    request.base != request.branch,
+                    !request.base.as_deref().is_some_and(is_own),
                     "Cloud PR base must differ from the task branch"
                 );
                 ensure!(
@@ -316,8 +317,13 @@ impl Cloud {
                     );
                     if publish {
                         ensure!(
-                            result.get("branch").and_then(Value::as_str)
-                                == request.branch.as_deref()
+                            result
+                                .get("branch")
+                                .and_then(Value::as_str)
+                                .zip(link.task_id.as_deref())
+                                .is_some_and(|(branch, task)| task_publish_branches(task)
+                                    .iter()
+                                    .any(|own| own == branch))
                                 && result
                                     .get("revision")
                                     .and_then(Value::as_str)
@@ -503,11 +509,15 @@ fn valid_pr_url(value: &str, repository: &str, number: Option<u64>) -> bool {
             .parse::<u64>()
             .is_ok_and(|n| n > 0 && number.is_none_or(|expected| expected == n))
 }
-/// Phantom's generated per-task publish branch (`phantom/task-<remote task id>`).
-pub(crate) fn task_publish_branch(task_id: &str) -> String {
-    format!("phantom/task-{task_id}")
+/// The names of the one branch a task may push, which the server generates. The first is the one it takes
+/// today; new tasks will have the second. Mirrored in `lib/web/cloudOps.ts`.
+fn task_publish_branches(task_id: &str) -> [String; 2] {
+    [
+        format!("phantom/task-{task_id}"),
+        format!("suneiro/task-{task_id}"),
+    ]
 }
-fn valid_branch(value: &str) -> bool {
+pub(super) fn valid_branch(value: &str) -> bool {
     !value.is_empty()
         && value.len() <= 250
         && !value.starts_with('-')

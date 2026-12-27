@@ -449,7 +449,7 @@ const WorkspaceRow = memo(function WorkspaceRow({ ws, index, narrow }: { ws: Wor
         </div>
         <div className="flex items-center gap-1 pl-4 text-[11px] text-muted">
           <LocationTag workspace={ws} />
-          <span className="text-faint">·</span>
+          {(ws.branch || asks) && <span className="text-faint">·</span>}
           {/* The dot says it to a screen reader. */}
           <span aria-hidden={asks || undefined} title={asks ? NEEDS_ANSWER : undefined} className={clsx("min-w-0 flex-1 truncate", asks && "font-medium text-warn")}>{asks ? NEEDS_ANSWER : ws.status === "creating" ? (isCloudWorkspace(ws) ? "Creating cloud sandbox…" : "Creating worktree…") : ws.branch}</span>
           <span className={clsx("shrink-0", showArchive && "group-hover:invisible")}>

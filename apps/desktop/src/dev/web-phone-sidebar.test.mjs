@@ -415,7 +415,6 @@ const shape = (html) =>
   html
     .replace(/<svg([^>]*)>.*?<\/svg>/gs, (_, attributes) => `<svg ${attributes.match(/(?<![-\w])(width|class)="[^"]*"/g).join(" ")}>`)
     .replace(/ ?\bmax-md:[^" ]+/g, "")
-    .replace(/phantom\/\d+/g, "BRANCH")
     .replace(/>\s*</g, ">\n<");
 
 test("the web from 768 px: the sidebar is what it was", () =>
@@ -560,7 +559,7 @@ const WEB_SIDEBAR = `<aside style="width: 280px;" class="relative flex shrink-0 
 <span title="Runs in Suneiro Cloud" class="inline-flex shrink-0 items-center gap-1 text-accent">
 <svg width="10" class="lucide lucide-cloud shrink-0">Cloud</span>
 <span class="text-faint">·</span>
-<span class="min-w-0 flex-1 truncate">BRANCH</span>
+<span class="min-w-0 flex-1 truncate">main</span>
 <span class="shrink-0 group-hover:invisible">
 </span>
 </div>

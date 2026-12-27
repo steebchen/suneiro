@@ -12,13 +12,14 @@ import {
 } from "../lib/cloudReview";
 import { ARCHIVED_HINT, NO_REPOSITORY_HINT, type ReadOnly } from "../lib/cloud";
 import { filesInDiff } from "../lib/cloudReview";
+import { cloudMarker, customerText } from "../lib/plans";
 import { IS_WEB } from "../lib/platform";
 import { actions, toast, useStore } from "../lib/store";
 
 /** Phantom's answers when a task has no workspace to read any more. */
 const WORKSPACE_GONE = new Set(["workspace_unavailable", "resume_unavailable", "execution_allocation_expired", "execution_allocation_ending", "repository_unavailable"]);
 /** A turn's end is told before everything of it is done; then the changes are read again a little later. */
-const isBusy = (e: any) => e?.code === "workspace_busy" || String(e).includes("(Phantom workspace_busy, ");
+const isBusy = (e: any) => e?.code === "workspace_busy" || cloudMarker("workspace_busy").test(String(e));
 const BUSY_RETRIES = 5;
 export const timing = { busyMs: 2_000 };
 const readsSaved = () => IS_WEB && useStore.getState().cloudFeatures.savedChanges === true;
@@ -136,7 +137,7 @@ export function CloudChangesPanel({
           }
           setRead(upTo);
           setRetries(0);
-          setError(String(e));
+          setError(customerText(String(e)));
           setBlocked(true);
         }
       } finally {
@@ -202,7 +203,7 @@ export function CloudChangesPanel({
       toast(request.operation === "pr" && typeof result?.url === "string" ? `Pull request opened: ${result.url}` : "Cloud action completed", "info");
       await refresh();
     } catch (e) {
-      setError(String(e));
+      setError(customerText(String(e)));
       setBlocked(true);
       setUnclear(true);
     } finally {
@@ -444,7 +445,7 @@ function CloudOperationDialog({
         if (live) setManifests(parseCloudCheckpoints(value));
       },
       (e) => {
-        if (live) setError(String(e));
+        if (live) setError(customerText(String(e)));
       },
     );
     return () => {
@@ -479,7 +480,7 @@ function CloudOperationDialog({
           e.preventDefault();
           if (!valid) return;
           void onApply({ path, message, checkpoint, base }, confirmed).catch((e) =>
-            setError(String(e)),
+            setError(customerText(String(e))),
           );
         }}
       >

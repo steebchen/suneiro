@@ -198,6 +198,12 @@ async fn a_task_from_elsewhere_is_on_the_repositorys_own_branch() -> Result<()> 
 fn a_stored_cloud_task_loses_the_made_up_branch_and_nothing_else_does() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let store = Store::open(&dir.path().join("cloud.sqlite"))?;
+    store.add_repo(&crate::Repo {
+        id: "repo".into(),
+        name: "app".into(),
+        path: "/tmp/app".into(),
+        default_branch: "trunk".into(),
+    })?;
     let cloud = "phantom://w";
     let rows = [
         // Written by the app until 0.12.1 for a task that was started elsewhere.

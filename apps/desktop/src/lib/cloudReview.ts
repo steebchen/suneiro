@@ -29,7 +29,8 @@ const branchSafe = (value: string) =>
   !value.endsWith("/") &&
   !value.endsWith(".") &&
   !value.endsWith(".lock") &&
-  !value.startsWith("phantom/task-");
+  // No cloud task's own branch, by its old or its new name.
+  !/^(?:phantom|suneiro)\/task-/.test(value);
 const count = (value: unknown) =>
   typeof value === "number" && Number.isSafeInteger(value) && value >= 0
     ? value

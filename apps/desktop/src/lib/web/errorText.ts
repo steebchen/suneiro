@@ -39,6 +39,7 @@ const SENTENCES: Record<string, string> = {
   claude_thinking_unsupported: "Root can't use its tools with this Claude model yet. Choose another model for Root.",
   root_model_unconfirmed: "Suneiro Cloud didn't confirm the change. Check which model Root has, then try again.",
   unauthorized: "Your sign-in has expired. Sign in again.",
+  native_sign_in_required: "Sign in with your Suneiro account to do this.",
   source_verification_rate_limited: GITHUB_LIMITED,
   source_verification_unavailable: GITHUB_FAILED,
   github_rate_limited: GITHUB_LIMITED,
