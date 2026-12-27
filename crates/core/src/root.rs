@@ -691,7 +691,7 @@ impl Core {
             asked = Some(ask);
         }
         let chats = act.clear.iter().map(|c| c.sessions.len()).sum::<usize>();
-        let warn = (chats > 1).then(|| format!("This clears {chats} chats. Their branches and history stay, and you can restore them from Home."));
+        let warn = (chats > 1).then(|| format!("This clears {chats} chats. You can restore them from Home."));
         let names = self.root_names(act.tool == "start_chat")?;
         let words = self.store.root_user_words()?;
         let action = Action {
@@ -722,6 +722,8 @@ impl Core {
                     Some(days) if cloud && !act.clear.is_empty() => cleared_in_cloud(&act.clear, days),
                     _ => reason,
                 };
+                let here = act.clear.iter().any(|c| !c.ws.is_cloud());
+                let reason = if here { format!("{reason} {}", crate::archive::RULE) } else { reason };
                 let id = uuid::Uuid::new_v4().to_string();
                 let (chat_id, workspace_id) = act.chat.as_ref().map(|(w, s)| (s.id.clone(), w.id.clone())).unzip();
                 // One card may clear chats in several projects; it names them all.
@@ -893,7 +895,7 @@ impl Core {
 
     /// Archive each target. The folder of one on this Mac stays as it is.
     async fn root_clear(&self, act: &Act) -> Result<Value> {
-        let (mut cleared, mut unsure, mut problems, mut scripts) = (0, false, Vec::new(), Vec::new());
+        let (mut cleared, mut unsure, mut dated, mut problems, mut scripts) = (0, false, false, Vec::new(), Vec::new());
         for target in &act.clear {
             let ws = &target.ws;
             let result = match self.root_clearable(target) {
@@ -902,7 +904,10 @@ impl Core {
                 Err(e) => Err(e),
             };
             match result {
-                Ok(done) => scripts.extend(done.script_failed.map(|e| format!("{}: {e}", target.lines(self.cloud.archive_days()).join(", ")))),
+                Ok(done) => {
+                    dated |= !ws.is_cloud() && done.delete_at.is_some();
+                    scripts.extend(done.script_failed.map(|e| format!("{}: {e}", target.lines(self.cloud.archive_days()).join(", "))));
+                }
                 Err(e) => {
                     problems.push(format!("{}: {}", target.lines(self.cloud.archive_days()).join(", "), clip(&format!("{e:#}"), 200)));
                     continue;
@@ -922,6 +927,10 @@ impl Core {
         if total > 1 {
             value["title"] = json!(format!("{cleared} chats"));
             value["chatId"] = Value::Null;
+        }
+        // The app shows it with the step: clearing at the user's word has no card that could say it.
+        if dated {
+            value["afterwards"] = json!(crate::archive::RULE);
         }
         if !scripts.is_empty() {
             value["archiveScriptFailed"] = json!(scripts);
@@ -1294,7 +1303,7 @@ mod tests {
             cleared_in_cloud(std::slice::from_ref(&cloud), 30),
             "This chat goes to the archive. Suneiro Cloud deletes it for good after 30 days. Until then you can restore it there."
         );
-        // A workspace of this Mac is not deleted, and the card doesn't say so.
+        // About a workspace of this Mac the card has its own sentence (`archive::RULE`).
         assert_eq!(
             cleared_in_cloud(&[local, cloud], 1),
             "These chats go to the archive. Suneiro Cloud deletes the Cloud chat for good after 1 day. Until then you can restore it there."

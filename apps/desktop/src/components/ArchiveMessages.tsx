@@ -1,15 +1,48 @@
-import { useEffect, useId, useRef, useState } from "react";
-import { Archive, ArchiveRestore, X } from "lucide-react";
-import { archivedMessage, DELETED_FROM_ARCHIVE, firstArchive } from "../lib/archive";
+import { type ReactNode, useEffect, useId, useRef, useState } from "react";
+import { Archive, ArchiveRestore, Trash2, X } from "lucide-react";
+import { archivedHereMessage, archivedMessage, DELETED_FROM_ARCHIVE, firstArchive, firstArchiveHere, removingRepository } from "../lib/archive";
 import { actions, useStore } from "../lib/store";
 
-/** Before the very first archiving on this device: what it means for the chat, with the choice to leave it. */
+/** Before the first archiving on this device: what it means for the chat or workspace, with the choice to leave it. */
 export function FirstArchiveDialog() {
   const ask = useStore((s) => s.archiveAsk)!;
+  const parts = [ask.here ? firstArchiveHere(ask.here) : null, ask.cloud ? firstArchive(ask.cloud, ask.days) : null].filter((part) => part !== null);
+  return (
+    <AskDialog title={parts.length > 1 ? "Archive these?" : parts[0].title} onAnswer={ask.answer} go={<><Archive size={13} /> Archive</>}>
+      {parts.map((part) => (
+        <section key={part.title} className="space-y-2">
+          {parts.length > 1 && <h3 className="font-medium text-fg">{part === parts[0] ? "On this Mac" : "In Suneiro Cloud"}</h3>}
+          {part.text.map((line) => (
+            <p key={line}>{line}</p>
+          ))}
+        </section>
+      ))}
+    </AskDialog>
+  );
+}
+
+/** Before a repository is removed: which folders stay on this Mac that no list names any more then. */
+export function RemoveRepositoryDialog() {
+  const ask = useStore((s) => s.removeAsk)!;
+  const { title, text } = removingRepository(ask.name, ask.folders.length);
+  return (
+    <AskDialog title={title} onAnswer={ask.answer} go={<><Trash2 size={13} /> Remove repository</>}>
+      {text.map((line) => (
+        <p key={line}>{line}</p>
+      ))}
+      <ul className="selectable max-h-48 space-y-1 overflow-y-auto rounded-md border border-border bg-bg p-2 font-mono text-xs break-all">
+        {ask.folders.map((folder) => (
+          <li key={folder}>{folder}</li>
+        ))}
+      </ul>
+    </AskDialog>
+  );
+}
+
+function AskDialog({ title, children, go: goLabel, onAnswer }: { title: string; children: ReactNode; go: ReactNode; onAnswer: (go: boolean) => void }) {
   const id = useId();
   const box = useRef<HTMLDivElement>(null);
   const go = useRef<HTMLButtonElement>(null);
-  const { title, text } = firstArchive(ask.count, ask.days);
   useEffect(() => {
     const opener = document.activeElement as HTMLElement | null;
     go.current?.focus();
@@ -17,7 +50,7 @@ export function FirstArchiveDialog() {
       if (opener?.isConnected && opener !== document.body) opener.focus();
     };
   }, []);
-  const cancel = () => ask.answer(false);
+  const cancel = () => onAnswer(false);
   return (
     <div
       className="fixed inset-0 z-50 flex items-start justify-center overflow-y-auto bg-black/30 px-4 pb-4 pt-24"
@@ -45,16 +78,14 @@ export function FirstArchiveDialog() {
           {title}
         </h2>
         <div id={`${id}d`} className="space-y-2 text-muted">
-          {text.map((line) => (
-            <p key={line}>{line}</p>
-          ))}
+          {children}
         </div>
         <div className="flex flex-wrap justify-end gap-2">
           <button type="button" onClick={cancel} className="rounded-md border border-border px-3 py-2.5 hover:bg-hover md:py-1.5">
             Cancel
           </button>
-          <button ref={go} type="button" onClick={() => ask.answer(true)} className="flex items-center gap-1.5 rounded-md bg-accent px-3 py-2.5 font-medium text-accent-fg md:py-1.5">
-            <Archive size={13} /> Archive
+          <button ref={go} type="button" onClick={() => onAnswer(true)} className="flex items-center gap-1.5 rounded-md bg-accent px-3 py-2.5 font-medium text-accent-fg md:py-1.5">
+            {goLabel}
           </button>
         </div>
       </div>
@@ -94,7 +125,9 @@ export function ArchiveMessage() {
         >
           <div className="flex items-start gap-2">
             <p className="selectable min-w-0 flex-1">
-              {notice.kind === "gone" ? DELETED_FROM_ARCHIVE : archivedMessage(notice.dates, notice.restorable)}
+              {notice.kind === "gone"
+                ? DELETED_FROM_ARCHIVE
+                : [notice.dates.length ? archivedMessage(notice.dates, notice.restorable) : "", notice.here.length ? archivedHereMessage(notice.here) : ""].filter(Boolean).join(" ")}
               {notice.kind === "archived" && notice.failed > 0 && ` ${notice.failed === 1 ? "One" : notice.failed} couldn't be archived.`}
             </p>
             <button type="button" aria-label="Close message" onClick={close} className="-mt-0.5 -mr-1 shrink-0 rounded p-1 text-muted hover:bg-hover hover:text-fg max-md:p-3">

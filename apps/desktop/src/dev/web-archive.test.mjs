@@ -74,8 +74,8 @@ test("only a server that deletes archived chats is read as one", () => {
   assert.equal(readArchive({ status: "archived" }), undefined);
   assert.equal(readArchive({ status: "idle", archive: { archivedAt: "2027-01-01T00:00:00Z", deleteAt: "2027-01-31T00:00:00Z" } }), undefined);
   assert.deepEqual(readArchive({ status: "archived", archive: { archivedAt: "2027-01-01T00:00:00Z", deleteAt: "soon" } }), { archivedAt: Date.parse("2027-01-01T00:00:00Z"), deleteAt: null });
-  assert.equal(shownDeletion({ status: "ready", deleteAt: 5 }, 30), null);
-  assert.equal(shownDeletion({ status: "archived", deleteAt: 5 }, null), null);
+  assert.equal(shownDeletion({ status: "ready", path: "phantom://x", deleteAt: 5 }, 30), null);
+  assert.equal(shownDeletion({ status: "archived", path: "phantom://x", deleteAt: 5 }, null), null);
 });
 
 test("archiving hides a chat and names the date the server answered; Undo brings it back, open as it was", async () => {

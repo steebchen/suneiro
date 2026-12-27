@@ -1,5 +1,9 @@
+import type { Workspace } from "./api";
+import { isCloudWorkspace } from "./cloud";
+
 /**
- * The archive of Suneiro Cloud. An archived chat is hidden and can be restored; where the service says so, it is
+ * The archive of Suneiro Cloud, and further down the one of this Mac.
+ * In the cloud's, an archived chat is hidden and can be restored; where the service says so, it is
  * deleted for good some days later (`limits.archiveDeleteAfterDays`, and `archive.deleteAt` of the chat). Both are
  * the service's: nothing here works a date out, and without one no sentence says anything about a deletion.
  * Every sentence about it is in this file, so that all places say the same.
@@ -25,8 +29,8 @@ export function readArchive(task: unknown): Archived | undefined {
 }
 
 /** The date to show, or null for no word about a deletion. */
-export const shownDeletion = (workspace: { status: string; deleteAt?: number | null } | undefined, days: ArchiveDays): number | null =>
-  workspace?.status === "archived" && days !== null ? (workspace.deleteAt ?? null) : null;
+export const shownDeletion = (workspace: Pick<Workspace, "status" | "path" | "deleteAt"> | undefined, days: ArchiveDays): number | null =>
+  workspace?.status === "archived" && (days !== null || !isCloudWorkspace(workspace)) ? (workspace.deleteAt ?? null) : null;
 
 const MINUTE = 60_000;
 const DAY = 86_400_000;
@@ -110,3 +114,71 @@ export const archivedKept = (days: ArchiveDays) => (typeof days === "number" ? `
 /** Active ones never come here. The ones that go first are first, those without a date last, the latest archived first. */
 export const byDeletion = (a: { id: string; deleteAt?: number | null; archivedAt: number | null }, b: { id: string; deleteAt?: number | null; archivedAt: number | null }) =>
   (a.deleteAt ?? Infinity) - (b.deleteAt ?? Infinity) || (b.archivedAt ?? 0) - (a.archivedAt ?? 0) || (a.id < b.id ? -1 : 1);
+
+// ---- the archive of this Mac (archive.rs in the core) ----
+
+/** What came of archiving a workspace of this Mac: its date, or why it has none. */
+export type ArchivedHere = { deleteAt: number | null; kept: string | null };
+
+export const DAYS_HERE = 30;
+const WHAT_GOES = "the folder with ignored files such as .env, the branch Suneiro made for it, and its chats with their checkpoints and images";
+
+/** Why a workspace isn't deleted, by the core's code. One that this app doesn't know has no sentence. */
+const KEPT: Record<string, string> = {
+  imported: "it was imported, and Suneiro deletes only what it made itself",
+  noRecord: "Suneiro has no record of making it",
+  noProject: "its project isn't where it was",
+  noRemote: "its project has no remote main branch to compare the work with",
+  notTheFolder: "its folder isn't the one Suneiro made",
+  changes: "it has uncommitted changes",
+  commits: "it has work that isn't in the main branch",
+  stash: "it has a stash",
+  inside: "its folder contains another repository or disk",
+  inUse: "it is locked, or its branch is also checked out elsewhere",
+};
+/** For a workspace in the archive's list. */
+export const keptLabel = (kept: string | null | undefined) => (kept && KEPT[kept] ? `Stays, because ${KEPT[kept]}` : null);
+
+/** Before the first time only, as `firstArchive`. */
+export function firstArchiveHere(count: number): { title: string; text: string[] } {
+  const one = count === 1;
+  return {
+    title: one ? "Archive this workspace?" : `Archive ${count} workspaces?`,
+    text: [
+      `${one ? "It is" : "They are"} hidden and ${one ? "moves" : "move"} to the archive, and ${one ? "its" : "their"} agents and terminals end. The ${one ? "folder stays as it is" : "folders stay as they are"}, and you can restore ${one ? "it" : "them"} there.`,
+      `${DAYS_HERE} days after archiving, Suneiro deletes a workspace that it made itself from this Mac for good: ${WHAT_GOES}.`,
+      "One with uncommitted changes, a stash, or commits that aren't in the main branch isn't deleted. If you restore one before its date, it stays.",
+    ],
+  };
+}
+
+/** After every archiving on this Mac. */
+export function archivedHereMessage(done: ArchivedHere[], now = Date.now()): string {
+  const one = done.length === 1;
+  const dates = done.flatMap((x) => (x.deleteAt === null ? [] : [x.deleteAt])).sort((a, b) => a - b);
+  const first = `${one ? "Workspace" : `${done.length} workspaces`} archived and hidden.`;
+  const restore = `You can restore ${one ? "it" : "them"} in the archive`;
+  if (!dates.length) return `${first} ${restore}.${one && keptLabel(done[0].kept) ? ` It stays on this Mac, because ${KEPT[done[0].kept!]}.` : ""}`;
+  const day = deletionDay(dates[0], now);
+  if (one) return `${first} ${restore} until ${day}. Then Suneiro deletes it for good: ${WHAT_GOES}.`;
+  const some = dates.length < done.length ? `${dates.length} of them` : "them";
+  return `${first} ${restore}. Suneiro deletes ${some} for good, the first on ${day}: ${WHAT_GOES.replace("the branch Suneiro made for it, and its", "the branch Suneiro made, and the").replace("the folder", "each with the folder")}.`;
+}
+
+/** Above the archive's list, where a workspace of this Mac has a date. */
+export const ARCHIVE_RULE_HERE = `Suneiro deletes an archived workspace on its date, if it made it on this Mac itself: ${WHAT_GOES}. One with work that isn't in the main branch stays. Restore a workspace to keep it.`;
+
+/** What a folder takes on the disk. */
+export const diskSpace = (bytes: number) => (bytes >= 1e9 ? `${(bytes / 1e9).toFixed(1)} GB` : `${Math.max(1, Math.round(bytes / 1e6))} MB`);
+
+/** Before a repository is removed whose archived workspaces still have their folders. */
+export function removingRepository(name: string, folders: number): { title: string; text: string[] } {
+  const one = folders === 1;
+  return {
+    title: `Remove ${name} from Suneiro?`,
+    text: [
+      `Its archived workspaces and their chats leave Suneiro with it and can't be restored here.`,
+      `${one ? "This folder of an archived workspace stays" : `These ${folders} folders of archived workspaces stay`} on this Mac. Suneiro won't delete ${one ? "it" : "them"} any more:`,
+    ],
+  };
+}

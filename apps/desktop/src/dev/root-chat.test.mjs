@@ -42,6 +42,7 @@ test("Root's tool calls read as what it did, with the target chat", () => {
   assert.equal(rootStep(call("stop_chat", { done: "stop requested", ...target })).label, "Asked to stop");
   assert.equal(rootStep(call("clear_chats", { done: "cleared", executed: true, ...target })).label, "Cleared");
   assert.equal(rootStep(call("clear_chats", { done: "cleared", executed: true, ...target, chatId: null, title: "2 tasks" })).label, "Cleared 2 tasks");
+  assert.equal(rootStep(call("clear_chats", { done: "cleared", executed: true, ...target, afterwards: "Suneiro deletes it." })).detail, "Suneiro deletes it.");
   const some = rootStep(call("clear_chats", { executed: "partial", problem: "Cleared 1 of 2.", ...target }));
   assert.deepEqual([some.tone, some.label, some.detail], ["failed", "Not everything was cleared", "Cleared 1 of 2."]);
   const refused = rootStep(call("answer_question", "userQuote must repeat the user's own words"));
