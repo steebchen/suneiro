@@ -47,7 +47,15 @@ impl Cloud {
         // Do not use mutate(): its response ledger would capture the browser ticket.
         let response=http::request(&self.client,&self.auth,Method::POST,"/v1/repositories/connect",Some(&body),Some(&operation),Some(&fingerprint)).await;
         if let Err(error) = &response {
-            if http::account_changes_limited(error) {
+            let refused = matches!(
+                http::code(error).as_deref(),
+                Some(
+                    "repository_identity_required"
+                        | "repository_broker_unavailable"
+                        | "repository_connect_rate_limited"
+                )
+            );
+            if refused || http::account_changes_limited(error) {
                 // Refused before anything began: the consent from before is still the one to check.
                 self.store
                     .set_setting(&key, before.as_deref().unwrap_or("null"))?;
@@ -102,6 +110,9 @@ impl Cloud {
             .filter(|s| matches!(*s, "pending" | "active" | "revoked"))
             .context("Invalid repository consent status")?;
         let mut output = json!({"status":status});
+        if let Some(reason) = response["reason"].as_str() {
+            output["reason"] = json!(reason);
+        }
         if let Some(selection) = response.get("selection").filter(|s| !s.is_null()) {
             ensure!(
                 status == "active",

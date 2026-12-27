@@ -658,7 +658,7 @@ impl Store {
     }
     pub(super) fn cloud_history(&self, session_id: &str) -> Result<Vec<Value>> {
         let conn = self.conn.lock();
-        let mut stmt = conn.prepare("SELECT e.normalized,CASE WHEN instr(e.raw,?2)>0 THEN e.raw END FROM cloud_events e JOIN cloud_links l ON e.workspace_id=l.workspace_id WHERE l.session_id=?1 ORDER BY e.seq")?;
+        let mut stmt = conn.prepare("SELECT e.normalized,CASE WHEN instr(e.raw,?2)>0 OR (instr(e.normalized,'\"cloudIgnored\"')>0 AND instr(e.raw,'\"workspace_')>0) THEN e.raw END FROM cloud_events e JOIN cloud_links l ON e.workspace_id=l.workspace_id WHERE l.session_id=?1 ORDER BY e.seq")?;
         let rows = stmt
             .query_map([session_id, LAUNCH_UNCERTAIN], |r| {
                 Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?))
@@ -666,10 +666,13 @@ impl Store {
             .collect::<rusqlite::Result<Vec<_>>>()?;
         rows.into_iter()
             .map(|(normalized, raw)| {
-                // Older versions saved an uncertain start as an error.
+                // Older versions saved an uncertain start as an error, and nothing of a pull request.
                 if let Some(raw) = raw {
                     let event: RemoteEvent = serde_json::from_str(&raw)?;
                     if event.kind == "error" && event.payload["code"] == LAUNCH_UNCERTAIN {
+                        return Ok(normalize(session_id, &event, 0));
+                    }
+                    if workspace_command(session_id, &event).is_some() {
                         return Ok(normalize(session_id, &event, 0));
                     }
                 }
@@ -887,10 +890,53 @@ fn normalize(session: &str, event: &RemoteEvent, ts: i64) -> Value {
         "error" => {
             json!({"type":"sessionState","sessionId":session,"state":"error","error":"Cloud execution reported an error; reconnect to reconcile server state"})
         }
-        _ => json!({"type":"cloudIgnored","sessionId":session}),
+        _ => workspace_command(session, event)
+            .unwrap_or_else(|| json!({"type":"cloudIgnored","sessionId":session})),
     };
     value["cloudSeq"] = json!(event.seq);
     value
+}
+/// A command that ends in a pull request, without the cloud's own words; None for any other event.
+/// `workspaceCommand` in `phantomEvents.ts`.
+fn workspace_command(session: &str, event: &RemoteEvent) -> Option<Value> {
+    let p = &event.payload;
+    let phase = match event.kind.as_str() {
+        "workspace_queued" => "queued",
+        "workspace_result" => "done",
+        _ => return None,
+    };
+    let command = p["commandId"].as_str().filter(|id| !id.is_empty())?;
+    let operation = p["operation"]
+        .as_str()
+        .filter(|o| matches!(*o, "commit" | "push" | "pr"))?;
+    let mut value = json!({"type":"workspaceCommand","sessionId":session,"commandId":command,"operation":operation,"phase":phase});
+    let known = |from: &Value, texts: &[&str]| {
+        let mut out = serde_json::Map::new();
+        for name in texts {
+            if from[*name].is_string() {
+                out.insert((*name).into(), from[*name].clone());
+            }
+        }
+        if from["number"].as_u64().is_some_and(|n| n > 0) {
+            out.insert("number".into(), from["number"].clone());
+        }
+        out
+    };
+    if phase == "done" && p["result"].is_object() {
+        value["result"] = known(
+            &p["result"],
+            &["revision", "contentHash", "branch", "url"],
+        )
+        .into();
+    }
+    if phase == "done" && p["error"].is_object() {
+        let mut error = known(&p["error"], &["code", "url"]);
+        error
+            .entry("code")
+            .or_insert_with(|| json!("workspace_failed"));
+        value["error"] = error.into();
+    }
+    Some(value)
 }
 /// Phantom's code for a start that it couldn't confirm in time.
 const LAUNCH_UNCERTAIN: &str = "launch_uncertain";

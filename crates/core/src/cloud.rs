@@ -8,6 +8,7 @@ mod draft;
 mod endpoint;
 mod http;
 mod images;
+mod publish;
 mod recovery;
 mod related;
 mod repositories;
@@ -1168,6 +1169,7 @@ impl Cloud {
             },
             phase: Some(self.store.cloud_start(&local_session.workspace_id, task)?),
         });
+        self.emitter.emit_remote(publish::task_event(session, task));
         self.emitter.emit_remote(Event::SessionCapabilities {
             session_id: session.into(),
             capabilities: crate::capabilities::SessionCapabilities {

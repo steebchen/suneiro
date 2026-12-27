@@ -114,6 +114,15 @@ impl Core {
         self.cloud.checkpoints(workspace_id).await
     }
 
+    pub async fn cloud_publish_step(&self, workspace_id: &str, request: Value, operation: &str) -> Result<Value> {
+        self.cloud.publish_step(workspace_id, request, operation).await
+    }
+    pub async fn cloud_publish_check(&self, workspace_id: &str) -> Result<Value> {
+        self.cloud.publish_check(workspace_id).await
+    }
+    pub async fn cloud_publish_command(&self, workspace_id: &str, command_id: &str, wait: bool) -> Result<Value> {
+        self.cloud.publish_command(workspace_id, command_id, wait).await
+    }
     pub async fn cloud_command(&self, workspace_id: &str, command_id: &str) -> Result<Value> {
         ensure!(self.store.workspace(workspace_id)?.is_cloud(), "workspace is not a cloud task");
         self.cloud.command(workspace_id, command_id).await

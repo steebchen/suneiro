@@ -90,6 +90,15 @@ pub enum Event {
         session_id: String,
         config_options: Value,
     },
+    /// Cloud tasks only: what the task says of its pull request, and until when its machine is there at the latest (ms).
+    CloudTask {
+        session_id: String,
+        task_id: String,
+        repository_id: String,
+        publish: Option<Value>,
+        execution_expires_at: Option<i64>,
+        ended: bool,
+    },
     SessionCapabilities {
         session_id: String,
         capabilities: crate::capabilities::SessionCapabilities,
