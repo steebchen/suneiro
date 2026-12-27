@@ -60,15 +60,6 @@ const choices = () => [...doc.querySelectorAll("[role=menuitemradio]")];
 const shown = () => text($("main [data-cloud-model]"));
 const notice = () => text($("main [data-model-notice]"));
 const pick = async (name) => {
-  const old = $('main select[aria-label="Cloud model"]');
-  if (old) {
-    const value = [...old.options].find((o) => o.textContent === name || Object.values({ LUNA, ASTRA, HAIKU }).some((m) => m.name === name && m.id === o.textContent)).value;
-    await act(async () => {
-      old.value = value;
-      old.dispatchEvent(new win.Event("change", { bubbles: true }));
-    });
-    return;
-  }
   await click(picker());
   await click(choices().find((c) => text(c) === name));
 };
@@ -327,6 +318,26 @@ for (const [what, change, kept] of [
       await answered(kept);
       assert.deepEqual(sentWith(p), [["codex", ASTRA.id, kept]]);
     }));
+
+test("while the message waits the chat becomes read-only: it is not sent, also not once the chat is back", () =>
+  run([agent("codex", [LUNA, ASTRA])], async (p) => {
+    await app.newChat();
+    const held = hold();
+    await pick("GPT-6 Astra");
+    await type("Fix it");
+    await enter();
+    const repositories = p.repositories.splice(0);
+    await app.look();
+    await until("read-only", () => !composer());
+    await held.store();
+    p.repositories.push(...repositories);
+    await app.look();
+    await until("the text box", composer);
+    await settle(30);
+    assert.equal(starts(p).length, 0);
+    assert.equal(composer().value, "Fix it");
+    assert.equal(shown(), "GPT-6 Astra");
+  }));
 
 for (const end of ["store", "fail"])
   test(`signed out while the message waits, and the choice then ${end === "store" ? "is stored" : "fails"}: nothing is sent, shown or kept`, () =>

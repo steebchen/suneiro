@@ -524,6 +524,12 @@ store) plus about 1,260 web-only lines (`lib/web/*`, `WebSignIn`,
   Without a reported mode, before the task exists, or in a mode the app doesn't know, it says
   *Plan off*: the web never assumes a mode. A switch that the cloud or the agent refuses is
   taken back.
+- **The task's model** (`CloudModel.tsx`, `lib/cloudModel.ts`; also in the desktop's Cloud chats): `agents[].models` of the available
+  agents says what may be chosen, `modelDetails[].name` only how it is called. With one model the composer shows its name as text. With two or
+  more a chat without a task has a menu; a task keeps its model. Every choice goes through `configure_cloud_session` and counts for its chat only.
+  A message sent while a choice is being stored stays in the text box and goes out once it is stored (`modelChoices` in the store). If the choice
+  fails, or the user meanwhile changes the message, leaves the chat or signs out, it isn't sent. When the model is no longer offered nothing is
+  sent and nothing switches by itself: the user chooses another one or, in a started task, starts a new task.
 - **No Plan for Codex**: the installed codex-acp can't plan, so with Plan the task doesn't start
   and a later switch is rejected. The composer, ⇧⇥ and the palette don't offer it (`canPlan`),
   a new task is sent with `plan: false`, and the mode is a word without a button, shown once the
@@ -813,6 +819,8 @@ Each deploy is a fast-forward of the Ploy repository's `main` from the new
 - `src/dev/web-send-status.test.mjs`: a sent message from the click to the answer: at once, refused,
   without a clear answer, over reloads, every status and error, and the note of a finished task.
 - `src/dev/local-send.test.mjs`: the desktop's local chats, which none of this may change, and its Cloud chats.
+- `src/dev/web-cloud-model.test.mjs`: the model of a task: its name, the choice, a message sent while the choice is stored, a choice that
+  fails, a started task, a model that is gone, the menu by keyboard; `src/dev/desktop-cloud-model.test.mjs`: the same choice in the Mac app.
 - `src/dev/web-errors.test.mjs`: the sentence for every error code.
 - `src/dev/web-render.test.mjs`: loads the app through Vite in `web` mode,
   backs it with the fake Phantom and renders the sign-in screen, the cloud-only
@@ -836,6 +844,8 @@ curl -X POST '127.0.0.1:8787/__root?do=withdraw&tell=1'                # Root's 
 # a message starting with "fail:waits" stays queued; then:
 curl -X POST '127.0.0.1:8787/__status?status=provisioning&step=sandbox' # repository, agent; status=ready, running; /__say?text=Hello
 curl -X POST '127.0.0.1:8787/__usage?usd=0.42'                         # what a turn used, in the newest task; without usd only tokens; context=28500
+# FAKE_MODELS=1, 2 or 3 (before the first command) offers one named model, two, or two and another agent's; then:
+curl -X POST '127.0.0.1:8787/__models?gone=gpt-6-luna'                 # that model is no longer offered; back=<id> offers it again
 # FAKE_PAYER=api_key (before the first command) makes new tasks run on the user's own key
 # a message starting with "fail:turn-fails" (or another launch of fakePhantom.ts) makes the task fail that way
 ```

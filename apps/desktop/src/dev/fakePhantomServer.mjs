@@ -35,6 +35,9 @@
  * A message starting with `fail:waits` starts a task that stays queued. `POST /__status?status=provisioning&step=sandbox`
  * (then `repository`, `agent`; `status=ready`, `running`) moves the newest task on, and `POST /__say?text=Hello` lets its agent speak.
  *
+ * Models: FAKE_MODELS=1 offers one named model, as production, 2 two of one agent, 3 also another agent's. `POST /__models?gone=<id>`
+ * withdraws one (`back=<id>` offers it again). Without FAKE_MODELS they are two agents with one model each and without names, as from an older service.
+ *
  * What a turn used: `POST /__usage?usd=0.42&tokens=12000` reports it in the newest task (or `task=<id>`); without `usd` only the
  * tokens, and `context=28500` fills the context window, too. FAKE_PAYER=api_key makes new tasks run on the user's own key
  * (default: `ploy_ai`, the included model); any other word is a payer the app doesn't know, `none` leaves it out.
@@ -60,7 +63,12 @@ import { FROM_CHATS } from "../lib/root.ts";
 const HOST = "127.0.0.1";
 const port = Number(process.env.PORT ?? 8787);
 const endpoint = `http://${HOST}:${port}`;
+const named = (family, ...models) => ({ family, available: true, images: true, models: models.map(([id]) => id), modelDetails: models.map(([id, name]) => ({ id, name })) });
+const LUNA = ["gpt-6-luna", "GPT-6 Luna"];
+const ASTRA = ["gpt-6-astra", "GPT-6 Astra"];
+const agents = { 1: [named("codex", LUNA)], 2: [named("codex", LUNA, ASTRA)], 3: [named("codex", LUNA, ASTRA), named("claude", ["claude-haiku-5", "Claude Haiku 5"])] }[process.env.FAKE_MODELS];
 const phantom = fakePhantom({
+  ...(agents ? { agents } : {}),
   endpoint,
   clock: Date.now,
   legacy: !!process.env.FAKE_LEGACY,
@@ -201,6 +209,11 @@ createServer(async (req, res) => {
       if (query.context) phantom.emit(id, "acp", { update: { sessionUpdate: "usage_update", used: Number(query.context), size: 1_000_000 } });
       phantom.emit(id, "usage", { inputTokens: Number(query.tokens ?? 12_000), outputTokens: 0, ...(query.usd ? { cost: { amount: Number(query.usd), currency: "USD" } } : {}) });
     } else phantom.emit(id, "status", { status: query.status ?? "running", ...(query.step ? { step: query.step } : {}) });
+    return res.writeHead(204, cors).end();
+  }
+  if (agents && req.method === "POST" && control.pathname === "/__models") {
+    const [gone, back] = ["gone", "back"].map((name) => control.searchParams.get(name));
+    for (const agent of agents) agent.models = agent.modelDetails.map((m) => m.id).filter((id) => id === back || (id !== gone && agent.models.includes(id)));
     return res.writeHead(204, cors).end();
   }
   if (root && req.method === "POST" && control.pathname === "/__root") {

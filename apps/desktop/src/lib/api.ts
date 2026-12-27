@@ -309,7 +309,7 @@ export type CoreEvent = (| { type: "cloudRecoveryState"; sessionId: string; stat
   /** Web: the account's repositories changed, or which of them it can still use. */
   | { type: "cloudRepositories"; repos: Repo[] }
   /** Web: whether Suneiro Cloud runs tasks at all right now, each time it says what it offers. */
-  | { type: "cloudTasks"; closed: boolean }
+  | { type: "cloudTasks"; closed: boolean; /** what capabilities say about the agents and their models */ agents?: unknown }
   /** `baseBranch`: web, once the repository's default branch is known. */
   | { type: "workspaceBranch"; workspaceId: string; branch: string; baseBranch?: string }
   | { type: "workspacePr"; workspaceId: string; pr: PrStatus | null }

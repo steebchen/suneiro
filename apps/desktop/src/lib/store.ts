@@ -18,6 +18,8 @@ import { errorText, isAnswerUnconfirmed, isUnanswered, startProblem } from "./we
 import { memoryProblem } from "./web/rootMemory";
 import { forgetCaches, onMoved, onSent } from "./forgetChat";
 import { cloudPause } from "./cloudPause";
+import { isModelRefusal, learnNames, modelGoneText, nameKey } from "./cloudModel";
+import { modelOption } from "./models";
 import { afterEdit, inComposer, NEW_TASK, withoutSent, type Outgoing, type SentDraft, type SentRef, type StoredMessage, type StoredSentDraft } from "./sentDraft";
 import { chatStatus, lastTurn, type Phase, shortStatus } from "./cloudStatus";
 import { attachable } from "./cloudImages";
@@ -148,6 +150,47 @@ export type SessionView = {
 /** Web: Root's model is no longer offered, and it takes no message until the user chose another one. With none to choose from, the cloud's refusal says why: the account may not run anything at all. */
 export const rootNeedsModel = (s: Pick<State, "rootModels">) => !!s.rootModels?.models.length && !s.rootModels.offered;
 
+/** Cloud: the task exists, so its agent and its model stay as they are. */
+export const taskStarted = (view: SessionView | undefined) => !!view?.cloudConnection?.taskId || (view?.transcript.items.length ?? 0) > 0;
+
+/** The message that waits for a choice of the model: what was in the composer, or (`operation`) the refused one in the chat. */
+type HeldMessage = { text?: string; images?: string[]; operation?: string };
+/**
+ * Cloud: the user's choice of a task's model on its way. `held`: the message to go out with it. Once stored, the composer sends its own one
+ * ("stored"); if storing fails, nothing is sent and the chat says so ("failed").
+ */
+export type ModelChoice = { id: number; family: string; model: string | null; state: "saving" | "stored" | "failed"; held?: HeldMessage };
+
+/** The composer's message waits for the model ("saving"), or goes out now ("stored"). */
+export const heldInComposer = (s: Pick<State, "modelChoices">, sessionId: string) => {
+  const { held, state } = s.modelChoices[sessionId] ?? {};
+  return held && !held.operation ? state : undefined;
+};
+
+/** Cloud: the model of a chat as the app shows it, and what the user can do about it. `gone`: the cloud's agents don't offer it any more. */
+export function cloudModel(s: Pick<State, "sessions" | "views" | "cloudCatalogs" | "cloudModelNames" | "modelChoices">, workspaceId: string, sessionId: string) {
+  const session = s.sessions[workspaceId]?.find((x) => x.id === sessionId);
+  const view = s.views[sessionId];
+  const choice = s.modelChoices[sessionId];
+  const saving = choice?.state === "saving";
+  const family = saving ? choice.family : (session?.agentId ?? "");
+  const models = s.cloudCatalogs[family]?.models;
+  const live = String(modelOption(view?.config ?? [])?.currentValue ?? "");
+  const model = saving ? choice.model : (session?.model ?? (models?.some((m) => m.value === live) ? live : null));
+  const offered = models?.find((m) => m.value === model);
+  return {
+    family,
+    model,
+    name: model && (offered?.name ?? s.cloudModelNames[nameKey(family, model)] ?? model),
+    started: taskStarted(view),
+    /** Neither while the chat is read nor while its first message is on its way does anyone know that it hasn't started. */
+    fixed: taskStarted(view) || !view?.loaded || (!!view.outgoing && view.outgoing.state !== "refused"),
+    saving,
+    // Without any agent nobody can say, and the cloud's refusal has the reason.
+    gone: !!model && !offered && Object.keys(s.cloudCatalogs).length > 0,
+  };
+}
+
 const newView = (loaded: boolean): SessionView => ({
   transcript: emptyTranscript(),
   state: "disconnected",
@@ -183,6 +226,10 @@ type State = {
   cloudTasksClosed: boolean;
   cloudAccount: CloudAccount | null;
   cloudCatalogs: Record<string, Catalog>;
+  /** what Suneiro Cloud called its models, also those it no longer offers (`nameKey`) */
+  cloudModelNames: Record<string, string>;
+  /** choices of a cloud task's model on their way, per session */
+  modelChoices: Record<string, ModelChoice>;
   cloudFeatures: Record<string, boolean>;
   /** how long Suneiro Cloud keeps chats, as it last said */
   cloudRetention: Retention;
@@ -251,6 +298,8 @@ export const useStore = create<State>(() => ({
   cloudTasksClosed: false,
   cloudAccount: null,
   cloudCatalogs: {},
+  cloudModelNames: {},
+  modelChoices: {},
   cloudFeatures: {},
   cloudRetention: undefined,
   cloudScopes: [],
@@ -320,6 +369,8 @@ async function guard<T>(p: Promise<T>): Promise<T | undefined> {
  * (`PlanGate`), where the message now is again, instead of with the server's text.
  */
 function reportUnsent(e: unknown) {
+  // Said at the text box.
+  if (e === null) return;
   if (isCloudFull(e)) return toast(cloudFullText());
   if (isAccountLimit(e)) return toast(planLimitReason(e));
   if (IS_WEB) {
@@ -391,6 +442,7 @@ function handleEvents(events: CoreEvent[]) {
       set({ cloudAccount: e.account, ...(!e.account.connected ? { startProblem: null, cloudTasksClosed: false, cloudCatalogs: {}, cloudFeatures: {}, cloudRetention: undefined, cloudScopes: [], cloudRepositoryPolicy: { ...noRepositoryPolicy } } : {}) });
       // Plan, invite and repository answers belong to one account: forget them on sign-out or an account switch.
       if (!e.account.connected || before?.subject !== e.account.subject || before?.endpoint !== e.account.endpoint) {
+        set({ modelChoices: {}, cloudModelNames: {} });
         usePlanStore.getState().reset();
         useRepoAccess.getState().reset();
         if (IS_WEB) {
@@ -531,7 +583,10 @@ function handleEvents(events: CoreEvent[]) {
       continue;
     }
     if (e.type === "cloudTasks") {
-      set({ cloudTasksClosed: e.closed });
+      const catalogs = cloudCatalogs({ agents: e.agents });
+      // A new object for the same models would make the app check its repositories again, which reads this again.
+      const listed = (all: Record<string, Catalog>) => JSON.stringify(Object.entries(all).map(([family, { models }]) => [family, models]));
+      set({ cloudTasksClosed: e.closed, ...(listed(catalogs) === listed(get().cloudCatalogs) ? {} : offering(catalogs)) });
       continue;
     }
     if (e.type === "delegationChanged") {
@@ -611,6 +666,7 @@ function handleEvents(events: CoreEvent[]) {
         workspaces: left,
         ...(open ? { selectedWorkspace: firstListed(left), ...(cur.page === "workspace" ? { page: "home" as const } : {}) } : {}),
         drafts: without(cur.drafts, chats),
+        modelChoices: without(cur.modelChoices, chats),
         sentDrafts: without(cur.sentDrafts, chats),
         attachments: without(cur.attachments, chats),
         delegationRevision: without(cur.delegationRevision, chats),
@@ -719,6 +775,9 @@ function handleEvents(events: CoreEvent[]) {
   }
   for (const a of attention) notifyAttention(a);
 }
+
+/** What the cloud offers, with the names of its models. */
+const offering = (catalogs: Record<string, Catalog>) => ({ cloudCatalogs: catalogs, cloudModelNames: learnNames(get().cloudModelNames, catalogs) });
 
 /** Texts one under the other, without the empty ones. */
 const joined = (...texts: (string | undefined)[]) => texts.filter((t) => t?.trim()).join("\n\n");
@@ -839,6 +898,7 @@ export const actions = {
   takeDraft(sessionId: string) {
     const sent = get().sentDrafts[sessionId];
     set({ drafts: { ...get().drafts, [sessionId]: "" } });
+    setChoice(sessionId, undefined);
     if (sent?.state !== "reading") markSent(sessionId, sent?.state === "draft" || sent?.state === "unconfirmed" ? { ...sent, state: "sending" } : undefined);
   },
 
@@ -875,7 +935,7 @@ export const actions = {
   eraseUnsent() {
     erased++;
     const views = Object.fromEntries(Object.entries(get().views).map(([id, v]) => [id, v.queued.length || v.outgoing ? { ...v, queued: [], outgoing: null } : v]));
-    set({ views, drafts: {}, sentDrafts: {}, attachments: {}, newTaskDraft: null, newTaskFrom: null, newTaskRepo: null });
+    set({ views, modelChoices: {}, drafts: {}, sentDrafts: {}, attachments: {}, newTaskDraft: null, newTaskFrom: null, newTaskRepo: null });
   },
 
   /** The start of a new task was left without one. */
@@ -931,9 +991,43 @@ export const actions = {
   },
 
   async configureCloudSession(sessionId: string, agentId: string, model: string | null, effort: string | null = null) {
-    const session = await guard(api.configureCloudSession(sessionId, agentId, model, effort));
+    // One at a time: of two on their way nobody could say which one counts.
+    if (get().modelChoices[sessionId]?.state === "saving") return undefined;
+    const choice: ModelChoice = { id: ++choices, family: agentId, model, state: "saving" };
+    setChoice(sessionId, choice);
+    // Not after a sign-out, or in a chat that was deleted.
+    const counts = () => get().modelChoices[sessionId]?.id === choice.id;
+    const session = await guard(
+      api.configureCloudSession(sessionId, agentId, model, effort).catch((e) => {
+        if (!counts()) return undefined;
+        if (isModelRefusal(e)) void actions.loadCloudCatalogs();
+        throw e;
+      }),
+    );
+    if (!counts()) return undefined;
     if (session) handleEvents([{ type: "sessionChanged", session }]);
+    const { held } = get().modelChoices[sessionId];
+    setChoice(sessionId, held && !(session && held.operation) ? { ...choice, state: session ? "stored" : "failed", held: session && held } : undefined);
+    if (session && held?.operation) void actions.sendAgain(sessionId);
     return session;
+  },
+
+  /**
+   * The user sends while a choice of the model is being stored: true, and the message stays where it is until the model is stored. It then
+   * goes out once, unless the user changed it, left the chat or signed out. `operation`: a refused message in the chat.
+   */
+  holdForModel(sessionId: string, operation?: string): boolean {
+    const { modelChoices, drafts, attachments } = get();
+    const choice = modelChoices[sessionId];
+    if (choice?.state !== "saving") return false;
+    if (!choice.held) setChoice(sessionId, { ...choice, held: operation ? { operation } : { text: drafts[sessionId], images: attachments[sessionId] } });
+    return true;
+  },
+
+  /** The composer's message no longer waits; the choice itself goes on. */
+  dropHeld(sessionId: string) {
+    const choice = get().modelChoices[sessionId];
+    if (heldInComposer(get(), sessionId)) setChoice(sessionId, choice.state === "saving" ? { ...choice, held: undefined } : undefined);
   },
 
   async reconnectCloud(sessionId: string) {
@@ -949,19 +1043,19 @@ export const actions = {
   },
 
   /** Reads at once, in place of a waiting automatic read. After a failure it reads again by itself, with a growing pause. */
-  async loadCloudCatalogs() {
+  async loadCloudCatalogs(fresh = false) {
     const generation = ++cloudCatalogGeneration;
     clearTimeout(cloudRetry);
     const account = get().cloudAccount;
     if (!account?.connected) return;
     const epoch = usePlanStore.getState().epoch;
     let error: unknown;
-    const capabilities = await guard(api.cloudCapabilities().catch((e) => { error = e; throw e; }));
+    const capabilities = await guard(api.cloudCapabilities(fresh).catch((e) => { error = e; throw e; }));
     const current = get().cloudAccount;
     if (generation !== cloudCatalogGeneration || !current?.connected || current.endpoint !== account.endpoint || current.subject !== account.subject) return;
     if (capabilities) {
       cloudFailures = 0;
-      set({ cloudTasksClosed: IS_WEB && tasksClosed(capabilities), cloudCatalogs: cloudCatalogs(capabilities), cloudFeatures: cloudFeatures(capabilities), cloudRetention: chatRetention(capabilities), cloudScopes: cloudScopes(capabilities), cloudRepositoryPolicy: repositoryPolicy(capabilities) });
+      set({ cloudTasksClosed: IS_WEB && tasksClosed(capabilities), ...offering(cloudCatalogs(capabilities)), cloudFeatures: cloudFeatures(capabilities), cloudRetention: chatRetention(capabilities), cloudScopes: cloudScopes(capabilities), cloudRepositoryPolicy: repositoryPolicy(capabilities) });
       // The plan is shown in the sidebar and picks the default task location, so read it with the rest.
       usePlanStore.getState().setFromCapabilities(capabilities, epoch);
       // On the web the repository list is the cloud's: newly connected private repositories appear here.
@@ -1708,6 +1802,9 @@ export const actions = {
     const out = get().views[sessionId]?.outgoing;
     if ((out?.state !== "refused" && out?.state !== "unsure") || out.lost) return;
     if (sessionId === ROOT_ID && out.state === "refused" && rootNeedsModel(get())) return rootToComposer();
+    if (out.state === "refused" && actions.holdForModel(sessionId, out.operation)) return;
+    if (out.state === "refused" && modelGone(sessionId)) return actions.editFailed(sessionId);
+    setChoice(sessionId, undefined);
     const again = out.state === "unsure" ? { seen: out.seen, doubt: true, at: out.at } : {};
     if (IS_WEB) await post(sessionId, out, again);
     else await postOrReturn(sessionId, out, backToComposer(sessionId, out), again);
@@ -2014,6 +2111,26 @@ async function post(sessionId: string, { text, images, sent, edits, lost, operat
     const asked = unanswered(e) === operation;
     // Only the cloud can say that it doesn't have a message it may have got before.
     const unsure = asked || (doubt && (e as { definite?: boolean } | null)?.definite !== true);
+    if (!unsure && isCloudSession(sessionId) && isModelRefusal(e)) {
+      await actions.loadCloudCatalogs(IS_WEB);
+      if (now()?.operation !== operation) return;
+      const chat = chatNow(sessionId);
+      // The notice at the text box says why, and the message is there again.
+      if (modelGone(chat)) {
+        if (refused) {
+          showOutgoing(chat, null);
+          refused(null);
+        } else {
+          showOutgoing(chat, { ...out, state: "refused" });
+          actions.editFailed(chat);
+        }
+        return "refused";
+      }
+      if (IS_WEB && taskStarted(get().views[chat])) {
+        showOutgoing(chat, { ...out, state: "refused", reason: modelGoneText(modelOf(chat).name, true), action: "new-task" });
+        return "refused";
+      }
+    }
     if (!unsure && refused) {
       showOutgoing(chatNow(sessionId), null);
       refused(e);
@@ -2111,6 +2228,27 @@ onSent((sessionId, confirmed) => {
   set({ drafts: { ...get().drafts, [sessionId]: [rest ?? message, typed].filter((t) => t.trim()).join("\n\n") } });
   if (images.length) actions.setAttachments(sessionId, (get().attachments[sessionId] ?? []).filter((path) => !images.includes(path)));
   markSent(sessionId, rest === null ? { taskId, seq, text, state: "draft" } : undefined);
+});
+
+// ---- Cloud: the choice of a task's model ----
+
+let choices = 0;
+function setChoice(sessionId: string, choice: ModelChoice | undefined) {
+  if (choice) set({ modelChoices: { ...get().modelChoices, [sessionId]: choice } });
+  else if (get().modelChoices[sessionId]) set({ modelChoices: without(get().modelChoices, [sessionId]) });
+}
+const modelOf = (sessionId: string) => cloudModel(get(), get().workspaces.find((w) => get().sessions[w.id]?.some((x) => x.id === sessionId))?.id ?? "", sessionId);
+const modelGone = (sessionId: string) => isCloudSession(sessionId) && modelOf(sessionId).gone;
+
+// The message that waits is exactly what the user sent, in the chat they are looking at. Anything else gives it up, at the moment it changes.
+useStore.subscribe((s) => {
+  for (const [id, choice] of Object.entries(s.modelChoices)) {
+    const refused = s.views[id]?.outgoing?.state === "refused" ? s.views[id].outgoing!.operation : undefined;
+    const open = s.page === "workspace" && s.selectedSession[s.selectedWorkspace ?? ""] === id;
+    const { held } = choice;
+    if (held && !(open && (held.operation ? held.operation === refused : held.text === s.drafts[id] && held.images === s.attachments[id]))) return setChoice(id, choice.state === "saving" ? { ...choice, held: undefined } : undefined);
+    if (choice.state === "failed" && !(s.drafts[id]?.trim() || s.attachments[id]?.length || refused)) return setChoice(id, undefined);
+  }
 });
 
 /** Web: drafts (chats and their workspaces) whose task turned out to have its chat in the list already, and that chat. */

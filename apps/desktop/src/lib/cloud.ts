@@ -47,13 +47,16 @@ export function cloudCatalogs(value: unknown): Record<string, Catalog> {
       !Array.isArray(agent.models)
     )
       continue;
+    // `models` alone says what may be chosen; `modelDetails` (newer servers) only how it is called.
+    const names = new Map<unknown, string>();
+    for (const detail of Array.isArray(agent.modelDetails) ? agent.modelDetails : [])
+      if (typeof detail?.name === "string" && detail.name.trim()) names.set(detail.id, detail.name.trim());
+    const models = agent.models.filter(
+      (model: unknown): model is string =>
+        typeof model === "string" && !!model.trim(),
+    );
     catalogs[agent.family] = {
-      models: agent.models
-        .filter(
-          (model: unknown): model is string =>
-            typeof model === "string" && !!model.trim(),
-        )
-        .map((model: string) => ({ value: model, name: model })),
+      models: [...new Set<string>(models)].map((model) => ({ value: model, name: names.get(model) ?? model })),
       efforts: [],
       hasFast: false,
       updatedAt: Date.now(),
