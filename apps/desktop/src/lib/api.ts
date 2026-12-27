@@ -255,7 +255,7 @@ export type CoreEvent = (| { type: "cloudRecoveryState"; sessionId: string; stat
    */
   | { type: "messageLookup"; sessionId: string; operation: string; state: "checking" | "missing" | "found" | /** Web: the cloud had it, in a Root chat that was deleted since */ "deleted"; seen?: number; /** Web: it can't arrive any more. */ final?: true }
   | { type: "messageLookup"; sessionId: string; operation: string; state: "unsure"; seen: number; text: string; images: string[] }
-  /** Web, Root's chat: its model is another one now, or is no longer offered. */
+  /** Web, Root's chat: its model is another one now, or can't answer any more. */
   | { type: "rootModel"; sessionId: string; change: "changed" | "gone"; model: RootModel }
   /** Web, Root's chat: what a task told Root. */
   | { type: "rootNote"; sessionId: string; note: RootNoteRow }

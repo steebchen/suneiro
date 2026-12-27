@@ -2,7 +2,7 @@ import { createPortal } from "react-dom";
 import clsx from "clsx";
 import { Check, ChevronDown, Loader2 } from "lucide-react";
 import { actions, rootNeedsModel, useStore } from "../lib/store";
-import type { RootModelChoice } from "../lib/api";
+import type { RootModelChoice, RootModels } from "../lib/api";
 import type { Item } from "../lib/transcript";
 import { payerText } from "../lib/web/rootClaude";
 import { useMenu } from "./useMenu";
@@ -103,7 +103,7 @@ export function RootModelGone() {
   return (
     <div role="status" data-model-gone className="mb-2 rounded-xl border border-warn/50 bg-elevated px-3.5 py-2.5 text-[13px]">
       <p>
-        {own ? `${own.name} needs your Claude connection. Connect Claude again, or choose another model to go on.` : `${gone(model.name)} Choose another model to go on.`}
+        {own ? `${needsClaude(own.name)} Connect Claude again, or choose another model to go on.` : `${gone(model.name)} Choose another model to go on.`}
       </p>
       <div className="mt-2 flex flex-wrap gap-2">
         {own && (
@@ -132,17 +132,18 @@ export function RootModelGone() {
 }
 
 const gone = (name: string | null) => `${name ?? "This model"} is no longer offered in Suneiro Cloud.`;
+const needsClaude = (name: string | null) => `${name ?? "This model"} needs your Claude connection.`;
+/** The cloud's event has no reason. A model that its list has only with the user's Claude was missing the connection, also when that is back. */
+const isOwnClaude = (id: string, models: RootModels | null) => !!models?.models.some((m) => m.id === id && (m.connect || m.payer === "claude_plan" || m.payer === "anthropic_key"));
 
 /** What a line in the chat says about Root's model. */
-export function rootModelText({ change, name, later }: Extract<Item, { kind: "rootModel" }>) {
-  if (change === "gone") return gone(name);
+export function rootModelText({ change, id, name, later }: Extract<Item, { kind: "rootModel" }>, models: RootModels | null) {
+  if (change === "gone") return isOwnClaude(id, models) ? needsClaude(name) : gone(name);
   return `${name ? `Model changed to ${name}.` : "Model changed."}${later ? " It applies from your next message." : ""}`;
 }
 
 export function RootModelLine({ item }: { item: Extract<Item, { kind: "rootModel" }> }) {
-  return (
-    <RootLine>{rootModelText(item)}</RootLine>
-  );
+  return <RootLine>{useStore((s) => rootModelText(item, s.rootModels))}</RootLine>;
 }
 
 /** What happened to Root's chat, between its messages. */
