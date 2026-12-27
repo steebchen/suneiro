@@ -22,6 +22,9 @@ const workspace = (id, title = "") => ({ id, repoId: "repo", name: `city-${id}`,
 const s = () => useStore.getState();
 const show = (...workspaces) => useStore.setState({ workspaces, toast: null });
 
+// What archiving means was said before (desktop-archive.test.mjs).
+globalThis.localStorage ??= { getItem: () => "1", setItem() {}, removeItem() {} };
+
 test("a failing archive script is named, with what it said, until the user has seen it, and the workspace is archived", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   show(workspace("a", "Fix the login"));

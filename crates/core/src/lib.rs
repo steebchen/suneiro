@@ -5,6 +5,7 @@
 pub mod accounts;
 pub mod acp;
 pub mod agent;
+pub mod archive;
 pub mod attachments;
 pub mod catalog;
 pub mod computer_use;
@@ -68,8 +69,10 @@ const ARCHIVED_FOLDER: &str = "suneiro-archived";
 pub struct Archived {
     /// The project's archive script failed, with the last thing it said. The workspace is archived anyway.
     pub script_failed: Option<String>,
-    /// When Suneiro Cloud will delete this cloud chat for good, as it said itself. Never for a local workspace.
+    /// When it is deleted for good: a cloud chat by Suneiro Cloud, as it said itself, and a workspace of this Mac by Suneiro.
     pub delete_at: Option<i64>,
+    /// Why a workspace of this Mac isn't deleted (`archive::Keep`).
+    pub kept: Option<String>,
 }
 
 /// Work in progress that a restart would interrupt (e.g. to install an update).
@@ -491,6 +494,8 @@ impl Core {
             self.cloud.restore(workspace_id).await?;
             return self.store.workspace(workspace_id);
         }
+        let _held = self.hold_archive(workspace_id).await?;
+        ws = self.store.workspace(workspace_id)?;
         if ws.status != "archived" {
             bail!("workspace is not archived");
         }
@@ -520,7 +525,8 @@ impl Core {
             bail!("{}", self.checked_out(&ws.branch, &at));
         }
         self.store.set_workspace_status(&ws.id, "creating")?;
-        self.store.set_archived_at(&ws.id, None)?;
+        self.store.out_of_archive(&ws.id)?;
+        ws.delete_at = None;
         ws.status = "creating".into();
         ws.archived_at = None;
         self.spawn_worktree_setup(ws.clone(), repo, false);
@@ -529,9 +535,10 @@ impl Core {
 
     /// The workspace's folder is still there: nothing is checked out and no script runs.
     fn show_again(&self, mut ws: Workspace) -> Result<Workspace> {
-        self.store.set_archived_at(&ws.id, None)?;
+        self.store.out_of_archive(&ws.id)?;
         self.set_status(&ws.id, "ready");
         ws.status = "ready".into();
+        ws.delete_at = None;
         ws.archived_at = None;
         Ok(ws)
     }
@@ -574,6 +581,10 @@ impl Core {
                     });
                 }
             }
+        }
+        // Without the record it is never deleted.
+        if let Err(e) = self.store.record_made(ws, repo_path, new_branch).await {
+            log::warn!("no record of {}: {e:#}", ws.path);
         }
         let config = self.config_for(&ws.repo_id, &path);
         for file in &config.copy {
@@ -686,6 +697,11 @@ impl Core {
         }
         self.store.set_workspace_status(&ws.id, "archived")?;
         self.store.set_archived_at(&ws.id, Some(now()))?;
+        // Archived is archived, also when nobody can say now whether it will be deleted: a later look does.
+        match self.date_archived(&self.store.workspace(&ws.id)?).await {
+            Ok((delete_at, kept)) => (done.delete_at, done.kept) = (delete_at, kept),
+            Err(e) => log::warn!("archive: {}: {e:#}", ws.id),
+        }
         Ok(done)
     }
 

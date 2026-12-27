@@ -191,6 +191,16 @@ async fn archive_workspace(app: State<'_, App>, workspace_id: String) -> Res<sun
 }
 
 #[tauri::command]
+fn kept_in_archive(app: State<'_, App>) -> Res<Vec<suneiro_core::archive::Kept>> {
+    app.core.kept_in_archive().map_err(err)
+}
+
+#[tauri::command]
+fn archived_folders(app: State<'_, App>, repo_id: String) -> Res<Vec<String>> {
+    app.core.archived_folders(&repo_id).map_err(err)
+}
+
+#[tauri::command]
 fn repo_config(app: State<'_, App>, workspace_id: String) -> Res<Value> {
     let config = app.core.repo_config(&workspace_id).map_err(err)?;
     serde_json::to_value(config).map_err(|e| e.to_string())
@@ -632,6 +642,7 @@ pub fn run() {
             let poller = core.clone();
             tauri::async_runtime::spawn(async move {
                 poller.start_pr_poller();
+                poller.start_archive();
                 poller.start_root();
             });
             app.manage(App { core, bus });
@@ -714,6 +725,8 @@ pub fn run() {
             list_branches,
             open_prs,
             archive_workspace,
+            kept_in_archive,
+            archived_folders,
             list_all_workspaces,
             rename_workspace,
             set_workspace_unread,

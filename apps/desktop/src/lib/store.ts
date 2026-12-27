@@ -14,7 +14,7 @@ import { leaveConnection } from "./repositoryConnect";
 import { acknowledgeRecoverySend, foldRecoveryMetadata, parseRecoveryMetadata, parseRecoveryPreview, recoveryBlocksSend, recoveryIdentityMatches, recoveryPausesQueue, recoveryResourcesMatch, RecoveryConfirmation, RecoveryIdentity, RecoveryMetadata } from "./cloudRecovery";
 import { IS_WEB, platform } from "./platform";
 import { cloudFullText, customerText, isAccountLimit, isCloudFull, isPlanLimitReached, isPlanRequired, planKnown, planLimitReason, usePlanStore } from "./plans";
-import { type ArchiveDays, archiveDays } from "./archive";
+import { type ArchiveDays, archiveDays, type ArchivedHere } from "./archive";
 import { type Retention, chatRetention } from "./retention";
 import { useRepoAccess } from "./taskLocation";
 import { ROOT_ID, type RootDraft } from "./root";
@@ -90,7 +90,7 @@ export const canRename = (s: Pick<State, "cloudFeatures">, workspace: Workspace)
 
 export type HomeFilter = "active" | "archived" | "all";
 /** `dates`: when each of them will be deleted, null where Suneiro Cloud names no date. `selected`: the one that was open. */
-export type ArchiveNotice = { kind: "archived"; ids: string[]; dates: (number | null)[]; restorable: boolean; failed: number; selected: string | null } | { kind: "gone" };
+export type ArchiveNotice = { kind: "archived"; ids: string[]; dates: (number | null)[]; /** those of this Mac; `dates` are the Cloud chats */ here: ArchivedHere[]; restorable: boolean; failed: number; selected: string | null } | { kind: "gone" };
 
 export type Permission = {
   requestId: string;
@@ -265,7 +265,9 @@ type State = {
   /** After how many days Suneiro Cloud deletes an archived chat, as it says itself (lib/archive.ts). */
   archiveDays: ArchiveDays;
   /** The question before the very first archiving; `answer` goes on, or not. */
-  archiveAsk: { count: number; days: number; answer: (go: boolean) => void } | null;
+  archiveAsk: { cloud: number; days: number; here: number; answer: (go: boolean) => void } | null;
+  /** A repository about to be removed, with the folders of its archived workspaces, which stay. */
+  removeAsk: { name: string; folders: string[]; answer: (go: boolean) => void } | null;
   /** What came of the last archiving, or that the open chat was deleted from the archive. */
   archiveNotice: ArchiveNotice | null;
   /** Goes up when something came into the archive, out of it or was deleted. */
@@ -349,6 +351,7 @@ export const useStore = create<State>(() => ({
   cloudRetention: undefined,
   archiveDays: undefined,
   archiveAsk: null,
+  removeAsk: null,
   archiveNotice: null,
   archiveChanged: 0,
   homeFilter: "active",
@@ -1442,7 +1445,18 @@ export const actions = {
       toast("Archive this repository's workspaces first");
       return;
     }
-    await guard(api.removeRepo(repoId));
+    if (!IS_WEB) {
+      if (get().removeAsk) return;
+      // Its archived workspaces go out of the list, but their folders don't go by themselves.
+      const folders = await guard(api.archivedFolders(repoId));
+      if (!folders) return;
+      if (folders.length) {
+        const go = await new Promise<boolean>((answer) => set({ removeAsk: { name: get().repos.find((r) => r.id === repoId)?.name ?? "this repository", folders, answer } }));
+        set({ removeAsk: null });
+        if (!go) return;
+      }
+    }
+    if ((await guard(api.removeRepo(repoId).then(() => true))) === undefined) return;
     set({ repos: get().repos.filter((r) => r.id !== repoId) });
   },
 
@@ -1581,26 +1595,32 @@ export const actions = {
   /** Every way to archive goes through here, so that the same is said each time. Returns how many were archived. */
   async archiveWorkspaces(ids: string[]) {
     const cloud = ids.filter((id) => isCloudWorkspace(get().workspaces.find((w) => w.id === id)) && !neverSent(get(), id));
+    const here = ids.filter((id) => ((w) => w && !isCloudWorkspace(w))(get().workspaces.find((w) => w.id === id)));
     const days = get().archiveDays;
-    if (cloud.length && typeof days === "number" && !toldOnce()) {
+    const askCloud = cloud.length > 0 && typeof days === "number" && !toldOnce(ARCHIVE_TOLD);
+    const askHere = here.length > 0 && !toldOnce(ARCHIVE_TOLD_HERE);
+    if (askCloud || askHere) {
       if (get().archiveAsk) return 0;
-      const go = await new Promise<boolean>((answer) => set({ archiveAsk: { count: cloud.length, days, answer } }));
+      const go = await new Promise<boolean>((answer) => set({ archiveAsk: { cloud: askCloud ? cloud.length : 0, days: days ?? 0, here: askHere ? here.length : 0, answer } }));
       set({ archiveAsk: null });
       if (!go) return 0;
-      told();
+      if (askCloud) told(ARCHIVE_TOLD);
+      if (askHere) told(ARCHIVE_TOLD_HERE);
     }
     const { selectedWorkspace: selected } = get();
     const shown: { id: string; deleteAt: number | null; restorable: boolean }[] = [];
+    const shownHere: (ArchivedHere & { id: string })[] = [];
     let archived = 0;
     for (const id of ids) {
       const done = await archiveOne(id);
       if (!done) continue;
       archived++;
-      // A workspace on this Mac says nothing here: nobody deletes it.
       if (cloud.includes(id)) shown.push({ id, deleteAt: get().archiveDays === null ? null : (done.deleteAt ?? null), restorable: done.restorable !== false });
+      if (here.includes(id)) shownHere.push({ id, deleteAt: done.deleteAt ?? null, kept: done.kept ?? null });
     }
-    if (shown.length)
-      set({ archiveNotice: { kind: "archived", ids: shown.map((x) => x.id), dates: shown.map((x) => x.deleteAt), restorable: shown.every((x) => x.restorable), failed: ids.length > 1 ? ids.length - archived : 0, selected: shown.some((x) => x.id === selected) && get().page === "workspace" ? selected : null } });
+    const all = [...shown, ...shownHere].map((x) => x.id);
+    if (all.length)
+      set({ archiveNotice: { kind: "archived", ids: all, dates: shown.map((x) => x.deleteAt), here: shownHere, restorable: shown.every((x) => x.restorable), failed: ids.length > 1 ? ids.length - archived : 0, selected: all.some((id) => id === selected) && get().page === "workspace" ? selected : null } });
     return archived;
   },
 
@@ -2560,7 +2580,7 @@ onMoved(({ workspaceId, sessionId }, taskId) => {
 });
 
 /** Optimistic: it disappears right away, and comes back if archiving fails. */
-async function archiveOne(workspaceId: string): Promise<{ deleteAt?: number | null; restorable?: boolean } | null> {
+async function archiveOne(workspaceId: string): Promise<{ deleteAt?: number | null; kept?: string | null; restorable?: boolean } | null> {
   const before = get();
   if (chatRepositoryLost(before, workspaceId)) {
     toast(NO_REPOSITORY, "info");
@@ -2586,20 +2606,21 @@ async function archiveOne(workspaceId: string): Promise<{ deleteAt?: number | nu
   return null;
 }
 
-/** Whether the first archiving was explained on this device. */
+/** Whether the first archiving was explained on this device: of a Cloud chat, and of a workspace of this Mac. */
 const ARCHIVE_TOLD = "suneiro.archiveTold";
-const toldOnce = () => {
+const ARCHIVE_TOLD_HERE = "suneiro.archiveToldHere";
+const toldOnce = (what: string) => {
   try {
-    return localStorage.getItem(ARCHIVE_TOLD) !== null;
+    return localStorage.getItem(what) !== null;
   } catch {
-    return archiveTold;
+    return archiveTold.has(what);
   }
 };
-let archiveTold = false;
-const told = () => {
-  archiveTold = true;
+const archiveTold = new Set<string>();
+const told = (what: string) => {
+  archiveTold.add(what);
   try {
-    localStorage.setItem(ARCHIVE_TOLD, "1");
+    localStorage.setItem(what, "1");
   } catch {
     /* Said again the next time the app starts. */
   }

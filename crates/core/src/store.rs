@@ -30,7 +30,7 @@ pub struct Workspace {
     /// Short summary of the task, generated from the first prompt.
     pub title: String,
     pub archived_at: Option<i64>,
-    /// Archived cloud chats: when the cloud will delete it for good, as it said itself.
+    /// Archived: when it will be deleted for good. Of a cloud chat only what the cloud said itself, of a workspace of this Mac see `archive.rs`.
     pub delete_at: Option<i64>,
     /// Manually marked unread; cleared when the workspace is opened.
     pub unread: bool,
@@ -235,6 +235,9 @@ impl Store {
             [id],
         )?;
         tx.execute("DELETE FROM sessions WHERE workspace_id IN (SELECT id FROM workspaces WHERE repo_id = ?1)", [id])?;
+        for table in ["workspace_made", "workspace_archive"] {
+            tx.execute(&format!("DELETE FROM {table} WHERE workspace_id IN (SELECT id FROM workspaces WHERE repo_id = ?1)"), [id])?;
+        }
         tx.execute("DELETE FROM workspace_imports WHERE workspace_id IN (SELECT id FROM workspaces WHERE repo_id = ?1)", [id])?;
         tx.execute("DELETE FROM workspaces WHERE repo_id = ?1", [id])?;
         tx.execute("DELETE FROM repos WHERE id = ?1", [id])?;
@@ -568,6 +571,7 @@ fn migrate(conn: &Connection) -> Result<()> {
         }
         Ok(())
     };
+    conn.execute_batch(crate::archive::SCHEMA)?;
     add_column("workspaces", "title", "TEXT NOT NULL DEFAULT ''")?;
     add_column("workspaces", "archived_at", "INTEGER")?;
     add_column("workspaces", "delete_at", "INTEGER")?;

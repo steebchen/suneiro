@@ -1,6 +1,7 @@
 //! Optional Phantom cloud backend. Accepted work never depends on this process staying alive.
 //! SQLite holds a deduplicated cache; only the OS vault holds account credentials.
 mod archive;
+pub(crate) use archive::forget_chats;
 mod auth;
 mod bootstrap;
 mod cache;

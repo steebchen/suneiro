@@ -371,6 +371,30 @@ async fn notes_do_not_start_a_root_nobody_uses() {
 }
 
 /// Clearing archives: work is kept, running chats are left alone, and several at once are one card.
+/// At the user's word there is no card, so the answer says what happens to the workspace, and the app shows it.
+#[tokio::test]
+async fn clearing_on_this_mac_says_that_it_will_be_deleted() {
+    let f = fixture().await;
+    let origin = tempfile::tempdir().unwrap();
+    let at = origin.path().to_string_lossy().to_string();
+    suneiro_core::git::git(origin.path(), &["init", "-q", "--bare"]).await.unwrap();
+    for args in [vec!["remote", "add", "origin", &at], vec!["push", "-q", "origin", "HEAD:refs/heads/main"], vec!["fetch", "-q", "origin"]] {
+        suneiro_core::git::git(std::path::Path::new(&f.infra.path), &args).await.unwrap();
+    }
+    let keys = f.chat(&f.infra, "Rotate the staging keys").await;
+    let logs = f.chat(&f.infra, "Shorten the log lines").await;
+    // The scripted agent leaves a file, which would keep the workspace.
+    let folder = f.core.store.workspace(&f.core.store.session(&keys).unwrap().workspace_id).unwrap().path;
+    suneiro_core::git::git(std::path::Path::new(&folder), &["clean", "-fdq"]).await.unwrap();
+    let clear = |chat: &str| json!([["clear_chats", {"chatIds": [chat]}]]);
+    let out = f.root(&format!("Clear {}", f.name(&keys)), clear(&keys)).await;
+    let kept = f.core.kept_in_archive().unwrap();
+    assert!(result(&out[0])["afterwards"].as_str().is_some_and(|text| text.contains("30 days after archiving")), "{out:?} {kept:?}");
+    let out = f.root("Is anything done?", clear(&logs)).await;
+    let card = f.cards().pop().unwrap_or_else(|| panic!("{out:?}"));
+    assert!(card.1.to_string().contains("30 days after archiving"), "{card:?}");
+}
+
 /// Clearing takes a whole workspace, so the card lists every chat in it, and Allow clears only those.
 #[tokio::test]
 async fn a_clear_card_lists_every_chat_it_takes() {
