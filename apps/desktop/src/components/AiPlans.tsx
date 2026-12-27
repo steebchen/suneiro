@@ -22,18 +22,18 @@ const KINDS: Record<Kind, { name: string; field: string; help: ReactNode }> = {
 /** Nothing where the cloud sent no date. */
 const added = (iso: string) => (Number.isNaN(Date.parse(iso)) ? "" : `Added ${new Date(iso).toLocaleDateString(undefined, { dateStyle: "medium" })}`);
 
-/** Web, Settings → Cloud: the user's own Claude for Root. Only for an account that the cloud lets connect one. */
+/** Web, Settings → Cloud: the user's own Claude for Root. Only for an account that the cloud lets connect one, or that has one stored: also without Root. */
 export function AiPlans() {
   const root = useStore((s) => !!s.sessions[ROOT_ID]);
   const subject = useStore((s) => s.cloudAccount?.subject);
-  return root ? <Connection key={subject} /> : null;
+  return subject ? <Connection key={`${subject} ${root}`} root={root} /> : null;
 }
 
 /**
  * The token or key is only ever in the field, which React doesn't control: a controlled one would repeat it in the page's `value` attribute.
  * It leaves the field when it is sent, whatever the answer is.
  */
-function Connection() {
+function Connection({ root }: { root: boolean }) {
   /** Undefined until the cloud has said it; false: this account can't connect one. */
   const [claude, setClaude] = useState<RootClaude | null | false>();
   const [kind, setKind] = useState<Kind | null>(null);
@@ -50,7 +50,8 @@ function Connection() {
   const id = useId();
 
   const show = (now: RootClaude | null) => {
-    setClaude(now);
+    // Nothing to remove, and nothing to connect it to.
+    setClaude(now ?? (root ? null : false));
     // One that needs another try has its kind chosen already.
     setKind(now && now.state !== "connected" ? now.kind : null);
   };
@@ -67,11 +68,17 @@ function Connection() {
       if (!alive.current) return;
       const { status, code } = (e ?? {}) as { status?: unknown; code?: unknown };
       if (what !== "read" && status === 404 && code === "not_found") {
-        setClaude(false);
+        // Out of use, and removed already, by another tab.
+        if (what === "remove" && idle) return setClaude(false);
+        // One stored before can still be removed. If nobody can say what is stored now, the page keeps what it knows.
+        const now = what === "save" && claude ? await api.rootClaude().catch(() => ({ claude })) : null;
+        if (!alive.current) return;
+        if (now?.claude) show(now.claude);
+        else setClaude(false);
         toast("Connecting Claude isn't available for your account.");
       } else setProblem(claudeProblem(e, what));
       // Only such an account gets this code, or models with a payer or to connect.
-      if (what === "read") setUnread(code === "root_claude_unavailable" || !!useStore.getState().rootModels?.models.some((m) => m.connect || m.payer));
+      if (what === "read") setUnread(root && (code === "root_claude_unavailable" || !!useStore.getState().rootModels?.models.some((m) => m.connect || m.payer)));
     } finally {
       working.current = false;
       if (alive.current) setBusy(null);
@@ -84,6 +91,8 @@ function Connection() {
     return () => void (alive.current = false);
   }, []);
 
+  /** Stored, and nobody uses it. */
+  const idle = !!claude && claude.inUse === false;
   const shown = claude !== false && (claude !== undefined || unread);
   useEffect(() => {
     if (!shown || !wanted) return;
@@ -103,26 +112,27 @@ function Connection() {
     setFilled(false);
     void run("save", () => api.connectRootClaude(kind, secret), (now) => (show(now), toHeading()));
   };
-  const disconnect = () => run("remove", api.disconnectRootClaude, () => (show(null), toHeading()));
-  const state = claude && claude.state !== "connected" ? CONNECTION_STATE[claude.state] : null;
+  const disconnect = () => run("remove", api.disconnectRootClaude, () => (idle ? setClaude(false) : (show(null), toHeading())));
+  const state = claude && !idle && claude.state !== "connected" ? CONNECTION_STATE[claude.state] : null;
 
   return (
     <section data-ai-plans aria-labelledby={`${id}h`} className="space-y-3 border-t border-border pt-3">
       <h3 ref={heading} id={`${id}h`} tabIndex={-1} className="scroll-mt-4 text-[13px] font-medium outline-none">
         Your AI plans
       </h3>
-      <p className="text-muted">Root can answer with Claude on your own plan or key. Your tasks don't use it.</p>
+      {!idle && <p className="text-muted">Root can answer with Claude on your own plan or key. Your tasks don't use it.</p>}
       {claude && (
         <div className="space-y-2 rounded-lg border border-border px-4 py-3">
           <div data-claude className="flex flex-wrap items-center gap-x-3 gap-y-1">
             <span className="font-medium">{KINDS[claude.kind].name}</span>{" "}
-            <span className="text-muted">{[added(claude.addedAt), state ? "" : "Connected"].filter(Boolean).join(" · ")}</span>
+            <span className="text-muted">{[added(claude.addedAt), state || idle ? "" : "Connected"].filter(Boolean).join(" · ")}</span>
           </div>
           {state && (
             <p role="status" className="text-warn">
               {state}
             </p>
           )}
+          {idle && <p>This connection is stored but not used, and you can remove it.</p>}
           <button type="button" disabled={!!busy} onClick={() => void disconnect()} className={webButton}>
             {busy === "remove" && <Loader2 size={12} className="animate-spin" />}
             Disconnect

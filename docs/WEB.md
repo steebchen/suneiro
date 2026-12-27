@@ -808,7 +808,7 @@ Each deploy is a fast-forward of the Ploy repository's `main` from the new
 - `src/dev/web-root-memory.test.mjs`: what Root remembers: its rows in the chat with Undo, the page, every refusal, other tabs and accounts,
   and the choice when Root's chat is deleted.
 - `src/dev/web-root-claude.test.mjs`: the user's own Claude for Root: who sees *Your AI plans*, saving and disconnecting, that the token or key
-  stays nowhere, every state and refusal, lost answers, and who pays for each model.
+  stays nowhere, every state and refusal, lost answers, a stored connection without Root, and who pays for each model.
 - `src/dev/web-root-drafts.test.mjs`: Root's answer while it is written, frame by frame in the order the cloud stores a turn's rows: what
   replaces it and when, several steps, a cut-off answer, reconnects, Stop, sign-out, an older cloud.
 - `src/dev/web-delete.test.mjs`: the whole web app in a DOM (clicks, keys, focus): the
