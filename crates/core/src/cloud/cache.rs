@@ -496,7 +496,7 @@ impl Store {
         }
         Ok(phase)
     }
-    pub(super) fn cloud_never_started(&self, workspace_id: &str) -> Result<bool> {
+    pub(super) fn cloud_never_started(&self, workspace_id: &str) -> Result<Option<String>> {
         never_started(&self.conn.lock(), workspace_id)
     }
     pub(super) fn cloud_unconfirmed(&self, workspace_id: &str) -> Result<bool> {
@@ -621,11 +621,10 @@ impl Store {
                 }
             }
             // What the cloud says of its status after that knows less.
-            if event.kind == "status"
-                && !normalized["error"].is_null()
-                && never_started(&tx, &link.workspace_id)?
-            {
-                normalized["error"] = json!(START_FAILED);
+            if event.kind == "status" && !normalized["error"].is_null() {
+                if let Some(message) = never_started(&tx, &link.workspace_id)? {
+                    normalized["error"] = json!(message);
+                }
             }
             if event.kind == "workspace_result"
                 && event.payload["error"].is_null()
@@ -884,9 +883,9 @@ fn normalize(session: &str, event: &RemoteEvent, ts: i64) -> Value {
         "interrupted" if event.turn_id.is_none() && allocation.is_some() => {
             json!({"type":"sessionState","sessionId":session,"state":"error","error":allocation})
         }
-        // The one end of a turn whose cause the app shows (`START_FAILED` in `taskFailure.ts`): the task never ran.
+        // The one end of a turn whose cause the app shows (`notStarted` in `taskFailure.ts`): the task never ran.
         "interrupted" if p["code"] == NEVER_STARTED => {
-            json!({"type":"turnEnd","sessionId":session,"stopReason":"interrupted","ts":ts,"failure":{"taskId":event.task_id,"code":NEVER_STARTED,"at":if ts > 0 {json!(ts)} else {Value::Null},"message":START_FAILED,"next":"new-task"}})
+            json!({"type":"turnEnd","sessionId":session,"stopReason":"interrupted","ts":ts,"failure":{"taskId":event.task_id,"code":NEVER_STARTED,"at":if ts > 0 {json!(ts)} else {Value::Null},"message":start_failed(p),"next":"new-task"}})
         }
         "turn_completed" | "turn_failed" | "cancelled" | "interrupted" => {
             json!({"type":"turnEnd","sessionId":session,"stopReason":p["stopReason"].as_str().unwrap_or(&event.kind),"ts":ts})
@@ -982,12 +981,32 @@ const LAUNCH_UNCERTAIN: &str = "launch_uncertain";
 pub(crate) const SOURCE_REVISION_UNAVAILABLE: &str = "Suneiro Cloud could not start this task: its start commit is not in the repository. Nothing was started; start a new task from a branch or another commit.";
 /// Phantom's code for files that a pause cost, in a turn that goes on.
 const FILES_AFTER_PAUSE: &str = "files_after_pause";
-/// Phantom's code for a new task whose machine never became ready. Same text as in `taskFailure.ts`.
+/// Phantom's code for a new task whose machine never became ready. The text, the same as in `taskFailure.ts`, is only for an event without one.
 const NEVER_STARTED: &str = "start_failed";
-pub(super) const START_FAILED: &str = "The cloud computer for this task did not start, so nothing was done and nothing was charged. Your message is still here.";
-/// The task ended because its machine never became ready. It had one turn, so nothing can come after that.
-fn never_started(conn: &rusqlite::Connection, workspace_id: &str) -> Result<bool> {
-    Ok(conn.query_row("SELECT EXISTS(SELECT 1 FROM cloud_events WHERE workspace_id=?1 AND json_extract(raw,'$.type')='interrupted' AND json_extract(raw,'$.payload.code')=?2)", params![workspace_id, NEVER_STARTED], |r| r.get(0))?)
+pub(super) const START_FAILED: &str =
+    "The cloud computer for this task did not start. Your message is still here.";
+/// The cloud's own words for `NEVER_STARTED`: only they say whether to wait, and what it cost (Phantom's docs/API.md). On one line, and not endless.
+fn start_failed(payload: &Value) -> String {
+    let said = payload["message"].as_str().unwrap_or("");
+    let said: String = said
+        .replace(char::is_control, " ")
+        .trim()
+        .chars()
+        .take(500)
+        .collect();
+    if said.is_empty() {
+        START_FAILED.into()
+    } else {
+        said
+    }
+}
+/// Why the task ended, if its machine never became ready. It had one turn, so nothing can come after that.
+fn never_started(conn: &rusqlite::Connection, workspace_id: &str) -> Result<Option<String>> {
+    let payload: Option<String> = conn.query_row("SELECT json_extract(raw,'$.payload') FROM cloud_events WHERE workspace_id=?1 AND json_extract(raw,'$.type')='interrupted' AND json_extract(raw,'$.payload.code')=?2 LIMIT 1", params![workspace_id, NEVER_STARTED], |r| r.get(0)).optional()?;
+    Ok(match payload {
+        Some(payload) => Some(start_failed(&serde_json::from_str(&payload)?)),
+        None => None,
+    })
 }
 fn project_allocation(snapshot: &mut Value, payload: &Value) {
     if let Some(reason) = payload["availabilityReason"]

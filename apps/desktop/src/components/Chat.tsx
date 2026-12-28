@@ -12,7 +12,7 @@ import { actions, formatCost, formatTokens, isCloudSession, isLive, shownOutgoin
 import { ImageThumb } from "./ImageThumb";
 import { useShallow } from "zustand/react/shallow";
 import { QuestionCard } from "./QuestionCard";
-import type { Asked, Item } from "../lib/transcript";
+import { type Asked, type Item, neverStarted } from "../lib/transcript";
 import type { ConfigOption, RootModels, SelectOption } from "../lib/api";
 import { Markdown } from "./Markdown";
 import { ToolCallCard } from "./ToolCallCard";
@@ -788,6 +788,8 @@ function Composer({ sessionId, workspaceId }: { sessionId: string; workspaceId: 
   const closed = useStore((s) => IS_WEB && s.cloudTasksClosed) && cloud;
   // The task says so before any message is refused; the text stays, and "Start a new task" takes it along.
   const ended = useStore((s) => s.views[sessionId]?.ended ?? false) && cloud;
+  // Then the cloud's own text says when a new task makes sense, and nothing here says "now".
+  const hintsNew = useStore((s) => { const v = s.views[sessionId]; return !(v?.ended && neverStarted(v.transcript.items)); }) && !planNeeded;
   // A message that was put back can have more images than fit: they stay, and it goes out once enough are removed.
   const { over, reason: noRoom } = useMemo(() => (IS_WEB && cloud ? imagesOver(images) : imagesOver([])), [images, cloud]);
   // Web: the model of Suneiro Cloud's Root is gone. Only the user picks another one, and only they send what they wrote.
@@ -1048,7 +1050,7 @@ function Composer({ sessionId, workspaceId }: { sessionId: string; workspaceId: 
           }
         }}
         rows={1}
-        placeholder={ended ? `This task has ended.${planNeeded ? "" : " Start a new task to go on."}` : running ? (root ? "Queue a follow-up… (Esc to stop)" : "Add a message for after this turn…") : root ? "Ask about your chats, or say what to start" : `Ask the agent to do something · @ to mention a file${commands.length ? " · / for commands" : ""}`}
+        placeholder={ended ? `This task has ended.${hintsNew ? " Start a new task to go on." : ""}` : running ? (root ? "Queue a follow-up… (Esc to stop)" : "Add a message for after this turn…") : root ? "Ask about your chats, or say what to start" : `Ask the agent to do something · @ to mention a file${commands.length ? " · / for commands" : ""}`}
         className="selectable block max-h-72 w-full resize-none bg-transparent px-3.5 pt-3 pb-1 text-[13.5px] leading-relaxed outline-none placeholder:text-faint"
       />
       {(publishes || unfinished) && <p role="status" className="px-3.5 pb-1 text-xs text-muted">{publishes ? MESSAGE_WAITS[publishes] : CAN_WRITE}</p>}
@@ -1099,7 +1101,7 @@ function Composer({ sessionId, workspaceId }: { sessionId: string; workspaceId: 
             onClick={() => send()}
             disabled={!canSend || !!waiting}
             aria-busy={!!waiting}
-            title={publishes ? MESSAGE_WAITS[publishes] : modelGone ? "Choose another model to go on" : cloudGone && !ended ? cloudGone : ended ? `This task has ended${planNeeded ? "" : ". Start a new task to go on"}` : planNeeded ? (started ? "New messages need an active Cloud plan" : "Starting a Cloud task needs an active plan") : closed && !started ? TASKS_CLOSED : pause === "pausing" ? "This task is still stopping" : pause ? "Continue (Enter)" : "Send (Enter)"}
+            title={publishes ? MESSAGE_WAITS[publishes] : modelGone ? "Choose another model to go on" : cloudGone && !ended ? cloudGone : ended ? `This task has ended${hintsNew ? ". Start a new task to go on" : ""}` : planNeeded ? (started ? "New messages need an active Cloud plan" : "Starting a Cloud task needs an active plan") : closed && !started ? TASKS_CLOSED : pause === "pausing" ? "This task is still stopping" : pause ? "Continue (Enter)" : "Send (Enter)"}
             className="flex items-center justify-center rounded-md bg-accent p-1.5 text-accent-fg disabled:opacity-40 max-md:size-10"
           >
             {waiting ? <Loader2 size={14} className="animate-spin" /> : <ArrowUp size={14} />}

@@ -1171,8 +1171,10 @@ impl Cloud {
             state: cache::state(status).into(),
             error: if matches!(status, "failed" | "interrupted" | "expired") {
                 Some(
-                    if self.store.cloud_never_started(&local_session.workspace_id)? {
-                        cache::START_FAILED.to_owned()
+                    if let Some(message) =
+                        self.store.cloud_never_started(&local_session.workspace_id)?
+                    {
+                        message
                     } else {
                         cache::allocation_message(task["availabilityReason"].as_str())
                             .map(str::to_owned)
