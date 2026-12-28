@@ -255,6 +255,11 @@ function planLimitText({ limit, used, allowed, resetsAt }: Record<string, unknow
     const at = utcTime(resetsAt) !== null ? `; they reset at ${(resetsAt as string).slice(0, 16).replace("T", " ")} UTC` : "";
     return `Sandbox minutes of your plan used up for this billing period${of}${at}`;
   }
+  if (limit === "dailyModelRequests") {
+    const all = count(allowed) && allowed > 1 ? `all ${allowed}` : "all";
+    const at = utcTime(resetsAt) !== null ? `. You can go on from ${(resetsAt as string).slice(0, 16).replace("T", " ")} UTC` : "";
+    return `You've used ${all} model requests of your plan for today${at}`;
+  }
   if (limit !== "maxConcurrentTasks") return "A limit of your Suneiro Cloud plan is reached";
   if (allowed === 1) return "Your plan runs 1 cloud task at a time; wait for it to finish";
   return count(allowed) && allowed > 0 ? `Your plan runs ${allowed} cloud tasks at a time; wait for one to finish` : "Your plan's concurrent cloud task limit is reached; wait for a task to finish";
@@ -518,5 +523,7 @@ export function limitStillReached(reason: string, current: CurrentPlan | null): 
       usage.sandboxMinutesThisPeriod >= usage.limits.monthlySandboxMinutes
     );
   }
-  return false;
+  // Not in `usage` either, but the refusal said until when. Without a time the next read drops it.
+  const until = /^You've used all .*model requests of your plan .* from (\d{4}-\d\d-\d\d) (\d\d:\d\d) UTC/.exec(reason);
+  return !!until && Date.now() < Date.parse(`${until[1]}T${until[2]}Z`);
 }

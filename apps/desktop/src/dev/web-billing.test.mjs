@@ -361,6 +361,23 @@ for (const [name, refuse, said] of [
     }
   });
 
+test("the plan's model requests of the day are used up: the message stays and says when it goes on", async () => {
+  const p = phantom({ plan: fake.plan("active") });
+  const t = await tab(p);
+  try {
+    await actions.createWorkspace(fake.FAKE_REPO.id);
+    const { sessionId } = open();
+    p.capacity.refuse = { status: 402, code: "plan_limit_reached", message: "Your plan's model requests for today are used up", details: { limit: "dailyModelRequests", used: 3012, allowed: 3000, resetsAt: "2027-01-16T00:00:00.000Z", plan: "cloud-pro", upgradeUrl: "https://suneiro.com/pricing" } };
+    await actions.send(sessionId, "Fix the login");
+    const { outgoing } = useStore.getState().views[sessionId];
+    assert.deepEqual([outgoing.state, outgoing.text, outgoing.reason], ["refused", "Fix the login", "You've used all 3000 model requests of your plan for today. You can go on from 2027-01-16 00:00 UTC."]);
+    assert.equal(usePlanStore.getState().required, false);
+    assert.doesNotMatch(page("workspace").replace(/<[^>]+>/g, " "), /HTTP|Phantom|needs an active/);
+  } finally {
+    t.close();
+  }
+});
+
 test("Suneiro Cloud is full: said in plain words, the message and image stay, no paywall, and it can be sent again", async () => {
   const p = phantom({ plan: fake.plan("active") });
   const t = await tab(p);
