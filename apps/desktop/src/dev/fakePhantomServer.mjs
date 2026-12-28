@@ -42,7 +42,7 @@
  * makes stored histories unreadable (0 ends it). FAKE_ARCHIVE_DAYS=30 deletes archived chats after that many days (`off`: the server knows
  * about it, but deletes none; without it: a server from before that), and `POST /__archive?age=27` moves the archiving of the newest archived
  * chat (or `task=<id>`) that many days into the past; one over its date is deleted three hours later. `POST /__sandbox?task=<id>&keeps=1&reason=runner_stopped` ends a task's sandbox (both optional) and
- * `do=limit` lets it reach its time limit (`lost=1`: its machine stops answering), `do=paused` (or `gone`) says that its files are kept (or not), and `do=fail` that it couldn't be continued.
+ * `do=limit` lets it reach its time limit (`lost=1`: its machine stops answering), `do=requests` lets it use up its model requests, `do=paused` (or `gone`) says that its files are kept (or not), and `do=fail` that it couldn't be continued.
  * `do=stopped`, `failed` or `exited` ends it before its limit instead: the cloud's look after a Stop, a failed turn, or the end of the agent's program.
  * `do=files` says which files that pause cost (`message=…`, `off=1`: commit and push are refused now, `off=0`: not any more), and `do=noStart` ends a task that waits because its machine never became ready. With `limited=1` that and `do=fail` say that no machine can be started for a while.
  * `POST /__forget?repo=<id>` takes a repository away from the account (all of them without `repo`).
@@ -254,6 +254,7 @@ createServer(async (req, res) => {
         if (query.has("off")) phantom.publishing.compared = query.get("off") !== "1";
         if (query.has("message") || !query.has("off")) phantom.filesAfterPause(id, { ...(query.get("message") ? { message: query.get("message") } : {}), compared: phantom.publishing.compared });
       }
+      else if (query.get("do") === "requests") phantom.requestsUsedUp(id);
       else if (["failed", "exited", "stopped"].includes(query.get("do"))) phantom.endsEarly(id, query.get("do"));
       else phantom.pauseDone(id, { gone: query.get("do") === "gone" });
     } else if (control.pathname === "/__sandbox") phantom.endSandbox(query.get("task") ?? [...phantom.tasks.keys()].at(-1), { keeps: query.get("keeps") === "1", ...(query.get("reason") ? { reason: query.get("reason") } : {}) });

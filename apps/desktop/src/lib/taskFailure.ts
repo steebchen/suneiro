@@ -3,7 +3,8 @@
  * Phantom names, the task ID, the error code and what to do next. Phantom's own error
  * text is matched, never shown; only what the agent itself reported for a failed turn
  * is quoted, without paths, addresses and keys, what the cloud says of files that a pause
- * lost (`filesAfterPause`), because their names are the news, and of a machine that did not start (`notStarted`),
+ * lost (`filesAfterPause`), because their names are the news, of used-up model requests, because only it has their number,
+ * and of a machine that did not start (`notStarted`),
  * because its code doesn't say whether to wait. Nothing is guessed: an unnamed cause says so.
  */
 import { visible } from "./permission";
@@ -73,6 +74,9 @@ const MAY = " If its files can be kept, you can continue here.";
 export const TASK_ENDED = "task_ended";
 /** When a message goes on with a task that ended before its limit: how long the cloud needs to see its machine stopped. Only here; once that is shorter: "in a moment". */
 export const GO_ON_IN = "in about 2 minutes";
+/** The task has made all the model requests it gets at a time. The code of its turn's failure, and its `pauseReason`. How many they were is only in the cloud's text of the failure. */
+export const REQUESTS_USED_UP = "task_requests_used_up";
+const USED_UP = "This task has used its model requests";
 /** What the chat says by the task's `pauseReason`. */
 const PAUSE_TEXTS: Record<string, Record<Pause | "files_gone", string>> = {
   paused_at_limit: {
@@ -84,6 +88,11 @@ const PAUSE_TEXTS: Record<string, Record<Pause | "files_gone", string>> = {
     pausing: `This task is stopping because its cloud computer stopped answering.${MAY}`,
     paused: `Paused because its cloud computer stopped answering.${KEPT}`,
     files_gone: `The cloud computer for this task stopped answering, and its files are no longer kept. ${GONE}`,
+  },
+  [REQUESTS_USED_UP]: {
+    pausing: `${USED_UP} and is stopping.${MAY}`,
+    paused: `${USED_UP}. Continue gives it as many again.${KEPT}`,
+    files_gone: `${USED_UP}, and its files are no longer kept. ${GONE}`,
   },
   [TASK_ENDED]: {
     pausing: `This task is stopping. You can go on ${GO_ON_IN}.`,
@@ -109,7 +118,7 @@ export const PAUSE = {
   images: "Images can't be sent while the task is paused. Continue first, then add them.",
 };
 /** Reasons of a status event that the task has news of its pause. */
-export const PAUSE_NEWS = new Set<unknown>(["paused_at_limit", "paused_machine_lost", TASK_ENDED, "files_gone"]);
+export const PAUSE_NEWS = new Set<unknown>(["paused_at_limit", "paused_machine_lost", REQUESTS_USED_UP, TASK_ENDED, "files_gone"]);
 export const CONTINUE_FAILED = "continue_failed";
 /** Only that the workspace is gone: the task itself can say why. */
 const RELEASED = "sandbox_released";
@@ -247,6 +256,7 @@ const CAUSES: Record<string, Known> = {
   runner_stopped: over("The cloud computer for this task stopped, or never started. Your message was not sent again."),
   execution_ended: over("This task ended before the agent was done. Your message was not sent again."),
   [CONNECTION_LOST]: over(`${LOST}${LOST_END}`),
+  [REQUESTS_USED_UP]: over(`${USED_UP}.`),
   turn_log_limit: over("This task stopped because one turn produced more output than Suneiro Cloud can store. Its work up to then may be incomplete. Start a new task, and ask for shorter output or smaller steps."),
   request_deadline_expired: over("A question or permission request in this task was not answered in time, so the task was stopped."),
   // The service says it in its own words, older events with an older one.
@@ -362,7 +372,7 @@ export function eventCause(event: FailedEvent, availabilityReason?: unknown, ret
   const code = (p.code === CONTINUE_FAILED || p.reason === CONTINUE_FAILED ? CONTINUE_FAILED : null) ?? (ended && allocationMessage(ended) ? ended : null) ?? named(p.message) ?? named(p.code, p.reason);
   if (code) {
     const known = CAUSES[code];
-    return { failure: { ...base, code, message: code === "resume_unavailable" ? withChatKept(known.message, retention) : ((p.code === code && notStarted(code, p.message)) || known.message), next: known.next }, named: true, ends: known.ends };
+    return { failure: { ...base, code, message: code === "resume_unavailable" ? withChatKept(known.message, retention) : ((p.code === code && (notStarted(code, p.message) || (code === REQUESTS_USED_UP && readable(p.message)))) || known.message), next: known.next }, named: true, ends: known.ends };
   }
   if (event.type === "turn_failed") {
     const shown = readable(p.message);

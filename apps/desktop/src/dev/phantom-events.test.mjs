@@ -324,6 +324,24 @@ test("an idle or stopped task says by its reason that it takes no more messages"
     }
 });
 
+test("a turn that fails for used-up model requests says so in the cloud's words, and without them in the app's own", () => {
+  const code = "task_requests_used_up";
+  for (const [payload, error] of [
+    [{ code, message: "This task has used its 100 model requests." }, "This task has used its 100 model requests."],
+    [{ code }, "This task has used its model requests."],
+    [{ code: "a_new_code", message: "overloaded" }, "The agent stopped with an error: overloaded"],
+  ]) {
+    const log = new EventLog(fixture.taskId, session);
+    const event = (seq, type, body) => ({ schemaVersion: 1, id: `e${seq}`, taskId: fixture.taskId, seq, turnId: "t1", ts: "2026-12-01T11:00:00.000Z", type, payload: body });
+    const last = log.append([event(1, "user_message", { text: "Go" }), event(2, "turn_failed", payload)]).at(-1);
+    const task = { id: fixture.taskId, status: "failed", turns: [{ outcome: "failed" }] };
+    for (const shown of [last, snapshotEvents(session, { task }, null, {}, log.failure)[0]]) assert.equal(shown.failure?.message, error, JSON.stringify(payload));
+  }
+  const news = (reason) => normalizeEvent(session, { seq: 9, taskId: "task", turnId: null, type: "status", ts: "2026-12-01T10:00:00Z", payload: { status: "failed", reason } }, 1);
+  assert.deepEqual([news(code).state, news(code).error], ["idle", null], "at the pause nothing failed");
+  assert.equal(news("a_new_code").state, "error");
+});
+
 test("snapshot events match emit_snapshot: state, negotiated capabilities, mode and open requests", () => {
   const features = { imageUploads: true, steering: true };
   const out = snapshotEvents(session, fixture.snapshot, { pendingRequests: [{ id: "q-old", kind: "question" }] }, features);

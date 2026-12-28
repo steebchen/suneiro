@@ -1116,6 +1116,18 @@ export function fakePhantom(options: { /** Archived chats are deleted this many 
       push(task, "status", { status: task.status, reason: "runner_stopped" });
     }
   };
+  /** The task has made all its model requests (steebchen/phantom, "Paused tasks"): its turn fails for it, or had ended well before. Its machine is stopping until `pauseDone`. */
+  const requestsUsedUp = (taskId: string, total = 100) => {
+    const task = tasks.get(taskId)!;
+    const reason = "task_requests_used_up";
+    if (turnRuns(task)) {
+      task.status = "failed";
+      push(task, "turn_failed", { code: reason, message: `This task has used its ${total} model requests. Continue gives it ${total} more.` }, task.turns.at(-1).id);
+    }
+    holdAll(task, "task_ended");
+    Object.assign(task, { pauseState: "pausing", pauseReason: reason, pendingRequests: [] });
+    push(task, "status", { status: task.status, reason });
+  };
   /** Its machine has stopped, and its files are kept, or not (`gone`). */
   const pauseDone = (taskId: string, { gone = false, silent = false }: { gone?: boolean; silent?: boolean } = {}) => {
     const task = tasks.get(taskId)!;
@@ -1186,7 +1198,7 @@ export function fakePhantom(options: { /** Archived chats are deleted this many 
     push(task, kind, { request }, task.turns.at(-1).id);
   };
 
-  return { endpoint, machines, publishing, connecting, change, finishStep, commands, revoke, changes, controls, answers, github, saved, say, emit, configure, network, capacity, archive, endSandbox, reachLimit, endsEarly, pauseDone, continueFails, saveChanges, missSave, filesAfterPause, startFails, deletion, stops, places, editors, stopped, finish, pass, placeFree, holdRanOut, fetch: fetch as typeof globalThis.fetch, accounts, requests, tasks, ask, expire, repositories, approve, consents, branches, pulls };
+  return { endpoint, machines, publishing, connecting, change, finishStep, commands, revoke, changes, controls, answers, github, saved, say, emit, configure, network, capacity, archive, endSandbox, reachLimit, requestsUsedUp, endsEarly, pauseDone, continueFails, saveChanges, missSave, filesAfterPause, startFails, deletion, stops, places, editors, stopped, finish, pass, placeFree, holdRanOut, fetch: fetch as typeof globalThis.fetch, accounts, requests, tasks, ask, expire, repositories, approve, consents, branches, pulls };
 }
 
 /** GitHub stand-in: every ref resolves to `REVISION`. */
