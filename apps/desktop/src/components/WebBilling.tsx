@@ -247,17 +247,6 @@ function BillingActions({ next, ended, again }: { next: "subscribe" | "manage" |
             ))}
           </ul>
           <p className="text-muted">Checkout opens in this tab and shows the price before you pay. Your unsent drafts are kept.</p>
-          <p className="text-muted">
-            By subscribing you agree to the{" "}
-            <a className="text-accent underline" href="https://suneiro.com/terms" target="_blank" rel="noreferrer">
-              terms of service
-            </a>{" "}
-            and the{" "}
-            <a className="text-accent underline" href="https://suneiro.com/refunds" target="_blank" rel="noreferrer">
-              refund policy
-            </a>
-            .
-          </p>
         </>
       )}
       {problem && (

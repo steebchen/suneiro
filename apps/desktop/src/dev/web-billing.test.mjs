@@ -240,7 +240,6 @@ test("the three plans stand there with price and features, and each button sends
       const html = page("billing");
       assert.deepEqual(html.match(/aria-label="Subscribe to [^"]*"/g), PLANS.map(({ name }) => `aria-label="Subscribe to ${name}"`), String(plan.planId));
       for (const { features, priceDisplay } of PLANS) for (const text of [...features, priceDisplay]) assert.ok(html.includes(text), text);
-      for (const page of ["terms", "refunds"]) assert.ok(html.includes(`href="https://suneiro.com/${page}"`), page);
       assert.doesNotMatch(html, /Your choice/);
     }
     for (const { id } of PLANS) {
@@ -248,6 +247,23 @@ test("the three plans stand there with price and features, and each button sends
       useBilling.setState({ leaving: null });
     }
     assert.deepEqual(calls(p, "POST", "/v1/billing/checkout").map((call) => call.body), PLANS.map(({ id }) => ({ planId: id })));
+  } finally {
+    t.close();
+  }
+});
+
+test("nothing links to terms or a refund policy, or says that anybody agrees to them: suneiro.com has no such pages", async () => {
+  const p = phantom();
+  const t = await tab(p);
+  try {
+    for (const plan of ["none", "active", "past_due", "canceled"]) {
+      p.accounts.plan = fake.plan(plan);
+      await actions.readPlan();
+      for (const outcome of [null, "active", "late", "canceled"]) {
+        useBilling.setState({ outcome });
+        for (const name of ["billing", "account"]) assert.doesNotMatch(page(name), /\/terms|\/refunds|terms of (service|use)|refund|\bagree/i, `${name}, ${plan}, ${outcome}`);
+      }
+    }
   } finally {
     t.close();
   }
