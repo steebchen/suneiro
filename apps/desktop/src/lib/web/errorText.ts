@@ -1,3 +1,4 @@
+import { COMMIT_OFF } from "../cloudPublish";
 import { cloudFullText, planLimitReason, taskTime } from "../plans";
 
 export const CLOUD_NOT_OPEN = "Suneiro Cloud isn't open for your account yet.";
@@ -20,6 +21,7 @@ const SENTENCES: Record<string, string> = {
   cloud_invite_required: CLOUD_NOT_OPEN,
   execution_not_enabled: CLOUD_NOT_OPEN,
   plan_required: "Suneiro Cloud needs an active plan.",
+  files_not_compared: COMMIT_OFF,
   forbidden: "Your sign-in isn't allowed to do that.",
   root_busy: "Root is still working on something. Try again in a moment.",
   root_history_full: "Root's chat is full. Delete it to start a new one.",

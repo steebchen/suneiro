@@ -7,7 +7,7 @@ import { isStopping } from "../lib/web/messageQueue";
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import clsx from "clsx";
-import { ArrowDown, ArrowUp, Brain, Check, ChevronDown, ChevronRight, ChevronUp, ChevronsRight, Circle, CircleCheck, CircleDot, Clock, Copy, CornerDownLeft, History, Image as ImageIcon, ListChecks, Loader2, Paperclip, Play, RotateCw, Search, Pencil, ShieldQuestion, Square, X, Zap } from "lucide-react";
+import { ArrowDown, ArrowUp, Brain, Check, ChevronDown, ChevronRight, ChevronUp, ChevronsRight, Circle, CircleCheck, CircleDot, Clock, Copy, CornerDownLeft, History, Image as ImageIcon, ListChecks, Loader2, Paperclip, Play, RotateCw, Search, Pencil, ShieldQuestion, Square, TriangleAlert, X, Zap } from "lucide-react";
 import { actions, formatCost, formatTokens, isCloudSession, isLive, shownOutgoing, totals, readOnlyReason, rootNeedsModel, cloudModel, heldInComposer, taskStarted, useStore, type PendingQuestion, type Permission, type Queued, type SlashCommand, toast } from "../lib/store";
 import { ImageThumb } from "./ImageThumb";
 import { useShallow } from "zustand/react/shallow";
@@ -438,6 +438,13 @@ const Row = memo(function Row({ item: told, sessionId, noted }: { item: Item; se
         </div>
       );
     }
+    case "filesAfterPause":
+      return (
+        <div role="note" data-files-after-pause className="my-2 flex items-start gap-2 rounded-md border border-border bg-elevated px-3 py-2.5 text-[13px] leading-relaxed">
+          <TriangleAlert size={14} className="mt-1 shrink-0 text-warn" />
+          <p className="selectable min-w-0 wrap-anywhere">{item.text}</p>
+        </div>
+      );
     case "unanswered":
       return <p className="py-2 text-xs text-muted">{UNANSWERED[item.asked]}</p>;
     case "pullRequest":
@@ -780,7 +787,7 @@ function Composer({ sessionId, workspaceId }: { sessionId: string; workspaceId: 
   const planOffered = !(IS_WEB && cloud) || canPlan(agentId);
   const closed = useStore((s) => IS_WEB && s.cloudTasksClosed) && cloud;
   // The task says so before any message is refused; the text stays, and "Start a new task" takes it along.
-  const ended = useStore((s) => IS_WEB && (s.views[sessionId]?.ended ?? false)) && cloud;
+  const ended = useStore((s) => s.views[sessionId]?.ended ?? false) && cloud;
   // A message that was put back can have more images than fit: they stay, and it goes out once enough are removed.
   const { over, reason: noRoom } = useMemo(() => (IS_WEB && cloud ? imagesOver(images) : imagesOver([])), [images, cloud]);
   // Web: the model of Suneiro Cloud's Root is gone. Only the user picks another one, and only they send what they wrote.

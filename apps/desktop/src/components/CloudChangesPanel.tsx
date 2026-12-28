@@ -1,9 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
-import { Copy, Download, Loader2, MessageSquarePlus, RefreshCw } from "lucide-react";
+import { Loader2, MessageSquarePlus, RefreshCw } from "lucide-react";
 import clsx from "clsx";
 import { api, type CloudWorkspaceOperation, type SavedChanges } from "../lib/api";
-import { downloadPatch, isDamaged, type Moment, SAVED, savedText, savedWhen, type Shown } from "../lib/savedChanges";
+import { isDamaged, type Moment, SAVED, savedText, savedWhen, type Shown } from "../lib/savedChanges";
 import {
   parseCloudCheckpoints,
   parseCloudReview,
@@ -14,10 +14,11 @@ import {
 import { ARCHIVED_HINT, NO_REPOSITORY_HINT, type ReadOnly } from "../lib/cloud";
 import { filesInDiff } from "../lib/cloudReview";
 import { errorCode } from "../lib/cloudError";
+import { FILES_NOT_COMPARED } from "../lib/cloudPublish";
 import { customerText } from "../lib/plans";
 import { publishChat, setPublish, usePublishStore } from "../lib/publishStore";
 import { CloudPullRequest, usePublishOffer } from "./CloudPullRequest";
-import { IS_WEB } from "../lib/platform";
+import { PatchButtons } from "./PatchButtons";
 import { actions, taskStarted, toast, useStore } from "../lib/store";
 import { changesMissing, NOTHING_SAVED } from "../lib/taskFailure";
 import type { Item } from "../lib/transcript";
@@ -82,7 +83,7 @@ export function CloudChangesPanel({
   /** The files as they are now were asked for and can't be shown. */
   const [failed, setFailed] = useState(false);
   /** Neither could be read, or an action on the files wasn't confirmed. */
-  const [error, setError] = useState<"unread" | "unconfirmed" | null>(null);
+  const [error, setError] = useState<"unread" | "unconfirmed" | "notCompared" | null>(null);
   const [busy, setBusy] = useState(false);
   const [blocked, setBlocked] = useState(false);
   const [large, setLarge] = useState(false);
@@ -385,7 +386,8 @@ export function CloudChangesPanel({
       await api.cloudWorkspaceOperation(workspaceId, request);
       toast("Cloud action completed", "info");
       await refresh();
-    } catch {
+    } catch (e) {
+      if (errorCode(e) === FILES_NOT_COMPARED) return setError("notCompared");
       // Whatever it was: the server's words are for nobody, and only the files say what came of it.
       setError("unconfirmed");
       setBlocked(true);
@@ -434,7 +436,7 @@ export function CloudChangesPanel({
           {operations.map((item) => (
             <button
               key={item}
-              disabled={!review || busy || blocked || publishes}
+              disabled={!review || busy || blocked || publishes || (item === "commit" && error === "notCompared")}
               onClick={() => setOperation(item)}
               className="rounded px-2 py-1 text-xs text-muted hover:bg-hover hover:text-fg disabled:opacity-40"
             >
@@ -446,6 +448,7 @@ export function CloudChangesPanel({
       {error && !(error === "unread" && large && offer?.kind === "button") && (
         <div role="alert" className="selectable border-b border-border px-3 py-2 text-xs text-danger">
           {SAVED[error]}
+          {error === "notCompared" && review && <PatchButtons taskId={taskId} diff={review.diff} />}
         </div>
       )}
       {saved && (
@@ -603,24 +606,12 @@ function FirstSaid({ text }: { text: string | null }) {
   return <span data-saved-said role="status" className="sr-only">{said}</span>;
 }
 
-const SMALL = "flex items-center gap-1 rounded-md border border-border px-2 py-1 hover:bg-hover max-md:min-h-10";
 /** The saved diff as a patch, exactly as it is stored. */
 function TakeAlong({ saved, taskId }: { saved: SavedChanges; taskId: string }) {
   const damaged = useMemo(() => isDamaged(saved.diff), [saved.diff]);
-  const copy = async () => {
-    try {
-      await navigator.clipboard.writeText(saved.diff);
-      toast("Copied", "info");
-    } catch {
-      toast("Couldn't copy");
-    }
-  };
   return (
     <>
-      <div className="flex flex-wrap gap-2 pt-1">
-        <button onClick={() => void copy()} className={SMALL}><Copy size={12} /> Copy patch</button>
-        {IS_WEB && <button onClick={() => downloadPatch(taskId, saved.diff)} className={SMALL}><Download size={12} /> Download patch</button>}
-      </div>
+      <PatchButtons taskId={taskId} diff={saved.diff} />
       {saved.base && (
         <p className="text-muted">
           {SAVED.apply(saved.base.slice(0, 12)).split("`").map((part, i) => (i % 2 ? <code key={i}>{part}</code> : part))}

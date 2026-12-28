@@ -212,7 +212,7 @@ export async function publish(sessionId: string, shown: CloudReview) {
     return actions.flushQueue(sessionId);
   }
   const over = stopped.note.kind === "over" || isOver(sessionId);
-  setPublish(sessionId, { ...stopped.change, run: null, note: over ? null : { ...stopped.note, update } });
+  setPublish(sessionId, { ...stopped.change, run: null, note: over ? null : { ...stopped.note, update, ...(stopped.note.kind === "files" ? { turnEnds: useStore.getState().views[sessionId]?.turnEnds } : {}) } });
   actions.flushQueue(sessionId);
 }
 

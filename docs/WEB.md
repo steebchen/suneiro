@@ -537,6 +537,14 @@ store) plus about 1,260 web-only lines (`lib/web/*`, `WebSignIn`,
   another start. An unconfirmed start (`launch_uncertain`) is no failure: Phantom looks again by
   itself, so the status line says that it takes longer, without a button (the same on the desktop, which
   otherwise keeps its messages, `cloud/cache.rs`).
+- **Never started**: `start_failed` ends a new task whose machine never became ready (`interrupted`; the agent never ran, and
+  nothing counts against the plan). It reads "The cloud computer for this task did not start, so nothing was done and nothing was charged.
+  Your message is still here." (`START_FAILED`) with *Start a new task with this message*. The old task takes no message. The desktop shows the same:
+  the core puts the cause into that `turnEnd` (`cloud/cache.rs`), and its state after it has the same words.
+- **Files after a pause**: `files_after_pause` is an `error` event in a turn that goes on, so it is no failure: no state changes, nothing is
+  held, and neither the list, a notification nor Root on the Mac calls it failed. It becomes `filesAfterPause`, a note in its place in the chat, once, also after a reload. Its text is the
+  only one of Phantom's that is shown, because the names of the files are the news (`filesAfterPause` in `lib/taskFailure.ts`): as plain text,
+  through `redact` (which leaves names of files such as `.env.production.local` with `files`), up to 2,000 characters. Without one the note says what is known. `compared: false` adds that commit and push are off for now.
 - **Lost machine**: `runner_lease_expired` reads "The connection to the cloud computer was lost", with the command that ran:
   the newest step of kind `execute` without a result when the turn ended (`cutCommand` in `lib/transcript.ts`), and not one that
   waited for a permission. Claude's adapter calls a step `pending` while it runs. The command stands beside the failure
@@ -776,6 +784,10 @@ components (`CloudPullRequest.tsx`), words and rules (`lib/cloudPublish.ts`), an
   counts as opened. Only `https://github.com/<owner>/<name>/pull/<number>` becomes a link.
 - **Update pull request** is there once a later turn changed something: steps 1 and 2 only.
 - **Time**: `executionExpiresAt` of the task. Under 2 minutes the button is off; an ended task says so.
+- **After a pause that lost files**: 409 `files_not_compared` refuses commit, push, `pr` and a related task's snapshot until the task has paused
+  and a message continued it. The note says so, with *Copy patch* (and *Download patch* in the browser) in place of *Try again*; the button is off until
+  another turn has ended, because the cloud sends nothing when all is well again. In the panel only *Commit changes* is off then, until the
+  changes are read again (`FILES_NOT_COMPARED` in `lib/cloudPublish.ts`). The app never switches it off by itself before the cloud has refused.
 - Codes choose the words, never the cloud's text. Without them (an older service) the words are those
   for a step that wasn't confirmed, and the target stays locked. The code and the time are in *Copy
   support details*.

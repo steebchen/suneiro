@@ -3,12 +3,13 @@ import { ExternalLink, Loader2, Plus, RotateCw } from "lucide-react";
 import { actions, repositoryLost, unsentText, useStore } from "../lib/store";
 import { usePlanStore } from "../lib/plans";
 import { LOST_WHILE, type TaskFailure, withoutWayOn } from "../lib/taskFailure";
+import { IS_WEB } from "../lib/platform";
 import { DISCORD_URL } from "../lib/web/support";
 import { CopySupportDetails } from "./WebSupport";
 
 const button = "flex items-center gap-1.5 rounded-md border border-border bg-elevated px-2.5 py-1.5 text-fg hover:bg-hover disabled:opacity-50";
 
-/** Web: why a cloud task stopped, which task it was, and the step that fits; only a note when its last turn had finished. `command`: what ran when the connection to its machine was lost. Nothing here resends a message. */
+/** Web, and on the Mac for a task that never started: why a cloud task stopped, which task it was, and the step that fits; only a note when its last turn had finished. `command`: what ran when the connection to its machine was lost. Nothing here resends a message. */
 export function CloudTaskFailure({ sessionId, failure, command }: { sessionId: string; failure: TaskFailure; command?: string }) {
   const [busy, setBusy] = useState(false);
   // An expired task's messages may be gone.
@@ -58,10 +59,14 @@ export function CloudTaskFailure({ sessionId, failure, command }: { sessionId: s
             {busy ? <Loader2 size={12} className="animate-spin" /> : <RotateCw size={12} />} Check status
           </button>
         )}
-        <CopySupportDetails details={failure} className={button} />
-        <a href={DISCORD_URL} target="_blank" rel="noreferrer" className="flex items-center gap-1 px-1 py-1.5 text-muted underline hover:text-fg">
-          Get help <ExternalLink size={11} />
-        </a>
+        {IS_WEB && (
+          <>
+            <CopySupportDetails details={failure} className={button} />
+            <a href={DISCORD_URL} target="_blank" rel="noreferrer" className="flex items-center gap-1 px-1 py-1.5 text-muted underline hover:text-fg">
+              Get help <ExternalLink size={11} />
+            </a>
+          </>
+        )}
       </div>
     </div>
   );

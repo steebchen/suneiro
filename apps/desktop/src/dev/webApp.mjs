@@ -7,8 +7,8 @@ import { createServer } from "vite";
  * The whole web app in a real DOM, for tests: one browser with its own storage, store and module
  * graph. It takes over the globals of its process, so a second browser needs a process (webAppProcess.mjs).
  * `mac`: the Mac app's build instead, with the web's connection to the cloud in place of the core (whose own tests are in Rust).
- * `core`: and it says no more than the core does: an error is plain text, with a code only from the core's list, and no state tells
- * that the task has ended.
+ * `core`: and it says no more than the core does: an error is plain text, with a code only from the core's list, no state tells
+ * that the task has ended, and of the ends of a turn only `start_failed` has its cause.
  */
 export async function webApp({ width = 1280, height = 800, mac = false, core = false } = {}) {
   const root = fileURLToPath(new URL("../..", import.meta.url));
@@ -31,7 +31,8 @@ export async function webApp({ width = 1280, height = 800, mac = false, core = f
     ["/src/lib/transport.ts", "/src/lib/api.ts", "/src/lib/web/phantomTransport.ts", "/src/lib/web/webAuth.ts", "/src/lib/store.ts", "/src/lib/web/chatSync.ts", "/src/App.tsx", "/src/lib/platform.ts", "/src/lib/web/platformWeb.ts", "/src/dev/fakePhantom.ts"].map(load),
   );
   const opened = [];
-  setPlatform(mac ? { ...webPlatform, kind: "desktop", openUrl: async (url) => void opened.push(url), notify: async () => {}, hasBadge: () => false, setBadgeCount: async () => {}, onMenu: () => () => {}, onUpdate: () => () => {}, onFileDrop: () => () => {} } : { ...webPlatform, openUrl: async (url) => (opened.push(url), webPlatform.openUrl(url)) });
+  const notified = [];
+  setPlatform(mac ? { ...webPlatform, kind: "desktop", openUrl: async (url) => void opened.push(url), notify: async (...said) => void notified.push(said), hasBadge: () => false, setBadgeCount: async () => {}, onMenu: () => () => {}, onUpdate: () => () => {}, onFileDrop: () => () => {} } : { ...webPlatform, openUrl: async (url) => (opened.push(url), webPlatform.openUrl(url)) });
   chatSync.atMostEveryMs = 0;
   const { actions, useStore, historyRetryMs } = store;
   historyRetryMs.splice(0, Infinity, 20);
@@ -62,17 +63,20 @@ export async function webApp({ width = 1280, height = 800, mac = false, core = f
 
   /** What only the Mac's core answers. */
   const MAC = { get_settings: () => ({ theme: "system", loadout: [], enabledAgents: ["claude"], opencodeModels: [] }), chrome_info: () => ({ available: false, extensionUrl: null, status: null }), session_accounts: () => ({}) };
-  const CODES = ["not_found", "workspace_busy", "workspace_unavailable", "resume_unavailable", "execution_allocation_expired", "execution_allocation_ending", "internal_error", "artifact_expired"];
+  const CODES = ["not_found", "workspace_busy", "workspace_unavailable", "resume_unavailable", "execution_allocation_expired", "execution_allocation_ending", "internal_error", "artifact_expired", "files_not_compared"];
   const plain = (e) => (core ? (typeof e?.status === "number" ? `Suneiro Cloud refused this (${CODES.includes(e.code) ? e.code : "http_error"}, HTTP ${e.status}); it was not retried.` : String(e?.message ?? e)) : e);
   const lessKnown = (e) => {
     if (!core || !e) return e;
     if (e.type === "cloudEvent") return { ...e, event: lessKnown(e.event) };
-    const { ended: _ended, failure: _failure, ...rest } = e;
-    return e.type === "sessionState" ? rest : e;
+    const { ended: _ended, failure, ...rest } = e;
+    // Of all ends of a turn the core explains one: that the task never started.
+    return e.type === "sessionState" || (e.type === "turnEnd" && failure?.code !== "start_failed") ? rest : e;
   };
   const app = {
     /** Every address that was opened outside the app. */
     opened,
+    /** `mac`: every notification, as [title, text]. */
+    notified,
     win, doc, s, act, api, actions, fake, load, settle, until, text, useStore,
     $: (selector) => doc.querySelector(selector),
     button: (name, within = doc) => [...within.querySelectorAll("button")].find((b) => text(b) === name || b.getAttribute("aria-label") === name),

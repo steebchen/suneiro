@@ -2,7 +2,8 @@
  * Why a cloud task stopped, for the web app: a fixed Suneiro sentence for every cause
  * Phantom names, the task ID, the error code and what to do next. Phantom's own error
  * text is matched, never shown; only what the agent itself reported for a failed turn
- * is quoted, without paths, addresses and keys. Nothing is guessed: an unnamed cause says so.
+ * is quoted, without paths, addresses and keys, and what the cloud says of files that a pause
+ * lost (`filesAfterPause`), because their names are the news. Nothing is guessed: an unnamed cause says so.
  */
 import { visible } from "./permission";
 import { redact } from "./redact";
@@ -43,6 +44,13 @@ export function allocationMessage(reason: unknown): string | null {
  * from the repository before anything ran. Same text as `SOURCE_REVISION_UNAVAILABLE` in cloud/cache.rs.
  */
 export const SOURCE_REVISION_UNAVAILABLE = "Suneiro Cloud could not start this task: its start commit is not in the repository. Nothing was started; start a new task from a branch or another commit.";
+
+/**
+ * Phantom's `start_failed`: the machine of a new task never became ready, so its agent never ran, and the plan charges nothing.
+ * Same text as `START_FAILED` in cloud/cache.rs.
+ */
+export const START_FAILED = "The cloud computer for this task did not start, so nothing was done and nothing was charged. Your message is still here.";
+export const NEVER_STARTED = "start_failed";
 
 const GO_ON = " To go on, start a new task.";
 /** The same without the way on, for someone who can't start a task. */
@@ -203,6 +211,18 @@ export function changesMissing({ since, reason, saved, maxBytes }: Unsaved, now 
   return reason && Object.hasOwn(UNSAVED, reason) ? `${lost}: ${UNSAVED[reason](maxBytes)}` : `${lost}.`;
 }
 
+/** The cloud's text can name up to five files of each kind, with their paths. */
+const MAX_FILES_TEXT = 2_000;
+/**
+ * After a pause some files of the task are missing or came back older (`files_after_pause`). Its turn goes on, so this is no failure. The
+ * one text of the cloud that is shown (see above): without it nobody knows which files. `compared: false`: commit and push are refused
+ * (`files_not_compared`), which the cloud's text can say already.
+ */
+export function filesAfterPause({ message, compared }: { message: unknown; compared: unknown }): string {
+  const said = readable(message, MAX_FILES_TEXT, true) || "After the pause some files of this task are missing or older. Check them before you go on.";
+  return compared === false && !/commit and push are off/i.test(said) ? `${said} Commit and push are off for now.` : said;
+}
+
 type Known = { message: string; next: TaskFailure["next"]; ends: boolean };
 const over = (message: string): Known => ({ message, next: "new-task", ends: true });
 const notice = (message: string): Known => ({ message, next: null, ends: false });
@@ -210,6 +230,7 @@ const notice = (message: string): Known => ({ message, next: null, ends: false }
 /** Codes and reasons Phantom sends, and the ones derived from its fixed sentences below. */
 const CAUSES: Record<string, Known> = {
   source_revision_unavailable: over(SOURCE_REVISION_UNAVAILABLE),
+  [NEVER_STARTED]: over(START_FAILED),
   execution_allocation_ending: over(allocationMessage("execution_allocation_ending")!),
   execution_allocation_expired: over(timeUp(false)),
   resume_unavailable: over("This task's cloud workspace stopped and can't be resumed."),
@@ -257,9 +278,9 @@ const HIDDEN = /[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u2028-\u202e\u2060-\u20
 const MAX_AGENT_TEXT = 500;
 const text = (value: unknown) => (typeof value === "string" ? value : "");
 /** Text that was not written here, safe to show. */
-function readable(value: unknown): string {
-  const said = redact(text(value).replace(HIDDEN, " ").trim());
-  return said.length > MAX_AGENT_TEXT ? `${said.slice(0, MAX_AGENT_TEXT)}…` : said;
+function readable(value: unknown, max = MAX_AGENT_TEXT, files = false): string {
+  const said = redact(text(value).replace(HIDDEN, " ").trim(), { files });
+  return said.length > max ? `${said.slice(0, max)}…` : said;
 }
 export const errorCode = (value: unknown): string | null => (typeof value === "string" && CODE.test(value) ? value : null);
 

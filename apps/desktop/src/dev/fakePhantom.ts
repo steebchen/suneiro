@@ -159,8 +159,8 @@ export function fakePhantom(options: { /** Archived chats are deleted this many 
   /** The commands that end in a pull request, and what GitHub has of them. */
   const publishing: {
     offered: boolean; available: boolean; reason?: string; branch: (taskId: string) => string; /** `uncommitted` in the review */ uncommitted: boolean; /** names the cause of a failed command */ codes: boolean;
-    next: Partial<Record<string, FakeStep>>; pushed: Map<string, string>; bases: Set<string>; pulls: FakePull[];
-  } = { offered: options.publish === true, available: true, branch: (id) => `${options.publishes ?? (options.publish ? "suneiro" : "phantom")}/task-${id}`, uncommitted: options.publish === true, codes: options.publish === true, next: {}, pushed: new Map(), bases: new Set(["main", "develop", "release"]), pulls: [] };
+    next: Partial<Record<string, FakeStep>>; /** False: after a pause nobody knows whether every file came back (`files_not_compared`), until the task was continued once more. */ compared: boolean; pushed: Map<string, string>; bases: Set<string>; pulls: FakePull[];
+  } = { offered: options.publish === true, available: true, branch: (id) => `${options.publishes ?? (options.publish ? "suneiro" : "phantom")}/task-${id}`, uncommitted: options.publish === true, codes: options.publish === true, next: {}, compared: true, pushed: new Map(), bases: new Set(["main", "develop", "release"]), pulls: [] };
   /** `refuse` answers the next requests to connect a repository. */
   const connecting: { refuse?: { status: number; code: string } } = {};
   /** What GitHub says about every repository, publicly and to the cloud's own lookup. `down`: the repositories it answers an error for. */
@@ -903,6 +903,8 @@ export function fakePhantom(options: { /** Archived chats are deleted this many 
       if (task.executionExpiresAt && task.executionExpiresAt - Date.now() < 15_000) return error(409, "execution_allocation_ending", "internal allocation detail");
       const running = [...commands.values()].some((c) => c.taskId === task.id && c.status === "dispatched");
       if (task.status !== "idle" || running) return error(409, "workspace_busy", "Workspace operation requires an idle task with no pending controls");
+      // returned-files.ts `assertFilesCompared`
+      if (!publishing.compared && ["commit", "push", "pr", "source_snapshot"].includes(body.operation)) return error(409, "files_not_compared", "Suneiro Cloud could not check raw server words");
       const payload = { ...body };
       if (["push", "pr"].includes(body.operation)) {
         const permissions = repositories.find((r) => r.id === task.source.repositoryId)?.permissions as string[] | undefined;
@@ -1121,6 +1123,21 @@ export function fakePhantom(options: { /** Archived chats are deleted this many 
     push(task, "error", { code: "diff_unavailable", message: "internal save detail", since, ...(reason ? { reason } : {}), ...(legacy ? {} : { saved: task.artifacts.length > 0 }) }, task.turns.at(-1).id);
   };
 
+  /** returned-files.ts: the task was continued, and not every file came back as it was. Its turn goes on. An older cloud says nothing. */
+  const filesAfterPause = (taskId: string, payload: Record<string, unknown> = {}) => {
+    const task = tasks.get(taskId)!;
+    push(task, "error", { code: "files_after_pause", message: "These files are missing after the pause and could not be brought back: src/lost.ts.", compared: true, ...payload }, task.turns.at(-1).id);
+  };
+  /** start.ts `endStart`: the machine of a new task never became ready. It is deleted, and the task takes nothing more. */
+  const startFails = (taskId: string) => {
+    const task = tasks.get(taskId)!;
+    task.status = "interrupted";
+    task.turns.at(-1).outcome = "interrupted";
+    push(task, "interrupted", { code: "start_failed", message: "raw server words" }, task.turns.at(-1).id);
+    task.sandboxDeleted = true;
+    push(task, "status", { status: "interrupted", reason: "sandbox_released" });
+  };
+
   /** What the agent itself writes in an open task. */
   const say = (taskId: string, text: string) => push(tasks.get(taskId)!, "acp", { update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text } } }, "t");
 
@@ -1154,7 +1171,7 @@ export function fakePhantom(options: { /** Archived chats are deleted this many 
     push(task, kind, { request }, task.turns.at(-1).id);
   };
 
-  return { endpoint, machines, publishing, connecting, change, finishStep, commands, revoke, changes, controls, answers, github, saved, say, emit, configure, network, capacity, archive, endSandbox, reachLimit, endsEarly, pauseDone, continueFails, saveChanges, missSave, deletion, stops, places, editors, stopped, finish, pass, placeFree, holdRanOut, fetch: fetch as typeof globalThis.fetch, accounts, requests, tasks, ask, expire, repositories, approve, consents, branches, pulls };
+  return { endpoint, machines, publishing, connecting, change, finishStep, commands, revoke, changes, controls, answers, github, saved, say, emit, configure, network, capacity, archive, endSandbox, reachLimit, endsEarly, pauseDone, continueFails, saveChanges, missSave, filesAfterPause, startFails, deletion, stops, places, editors, stopped, finish, pass, placeFree, holdRanOut, fetch: fetch as typeof globalThis.fetch, accounts, requests, tasks, ask, expire, repositories, approve, consents, branches, pulls };
 }
 
 /** GitHub stand-in: every ref resolves to `REVISION`. */

@@ -30,7 +30,7 @@ import { afterEdit, inComposer, NEW_TASK, withoutSent, type Outgoing, type SentD
 import { chatStatus, lastTurn, type Phase, shortStatus } from "./cloudStatus";
 import { attachable } from "./cloudImages";
 import { CANT_SAY, IMAGE_LOST, isUnexplained, NO_CONNECTION, NOT_THERE, NOT_THERE_YET, pauseProblem, sendProblem } from "./web/sendProblem";
-import { CONTINUE_FAILED, type Pause } from "./taskFailure";
+import { CONTINUE_FAILED, NEVER_STARTED, type Pause } from "./taskFailure";
 import type { MessageQueue } from "./web/messageQueue";
 import * as cloudQueue from "./web/queueActions";
 
@@ -804,6 +804,10 @@ function handleEvents(events: CoreEvent[]) {
           }
           if (e.error) usePlanStore.getState().noteError(e.error);
           break;
+        case "turnEnd":
+          // The core says it of this end only: the task never started, and takes no message.
+          if (!IS_WEB && neverStarted(e)) v.ended = true;
+          break;
         case "cloudQueue":
           v = cloudQueue.took(v, sessionId, e);
           queues.push(sessionId);
@@ -880,7 +884,7 @@ function handleEvents(events: CoreEvent[]) {
     // Web: a history that is being read is no news, for example after a reload in the background.
     if ((finished || asks) && !isVisible(sessionId) && !(IS_WEB && !v.loaded && historyLoads.has(sessionId))) {
       if (finished) v.unread = true;
-      attention.push({ sessionId, kind: finished?.type === "turnEnd" && finished.unanswered?.length ? "unanswered" : asks ? "input" : "done", notificationId: finished?.type === "turnEnd" ? `turn:${sessionId}:${finished.ts}` : "" });
+      attention.push({ sessionId, kind: finished && neverStarted(finished) ? "unstarted" : finished?.type === "turnEnd" && finished.unanswered?.length ? "unanswered" : asks ? "input" : "done", notificationId: finished?.type === "turnEnd" ? `turn:${sessionId}:${finished.ts}` : "" });
     }
     // Send the next queued follow-up once a turn ends normally.
     if (end && end.type === "turnEnd" && end.stopReason === "end_turn" && !taken && v.queued.some((q) => !q.held) && !v.queueHeld && !v.queueEditing && !v.cloudQueue && !publishing(sessionId) && !unsettled(v) && v.cloudConnection?.connected !== false && !recoveryPausesQueue(v)) {
@@ -987,7 +991,9 @@ function scheduleDiffStats(workspaceId: string, delay = 1500) {
   );
 }
 
-type Attention = { sessionId: string; kind: "done" | "input" | "unanswered"; notificationId: string };
+type Attention = { sessionId: string; kind: "done" | "input" | "unanswered" | "unstarted"; notificationId: string };
+/** The turn ended because its task never started. */
+const neverStarted = (e: CoreEvent) => e.type === "turnEnd" && e.failure?.code === NEVER_STARTED;
 
 /** Bold the workspace in the sidebar and post a macOS notification. */
 function notifyAttention(a: Attention) {
@@ -1001,7 +1007,7 @@ function notifyAttention(a: Attention) {
   if (!ws.unread) void actions.markUnread(ws.id, true);
   if (document.hasFocus() && s.selectedWorkspace === ws.id) return;
   const title = ws.title || (s.sessions[ws.id] ?? []).find((x) => x.title)?.title || ws.name;
-  if (a.kind !== "input") void notifyOnce(a.notificationId, title, a.kind === "done" ? "Finished" : "A question got no answer");
+  if (a.kind !== "input") void notifyOnce(a.notificationId, title, { done: "Finished", unanswered: "A question got no answer", unstarted: "The task did not start" }[a.kind]);
 }
 
 function isVisible(sessionId: string) {
@@ -1594,6 +1600,11 @@ export const actions = {
       return;
     }
     await actions.newChat(ws.id);
+    // The message of another task, which waited for this one, whichever place was chosen.
+    const { newTaskDraft: draft, selectedSession } = get();
+    if (draft === null) return;
+    actions.closeNewTask();
+    if (selectedSession[ws.id]) actions.setDraft(selectedSession[ws.id], draft);
   },
 
   /** Open a chat with the default model (first loadout entry); the composer's picker changes it later. */
@@ -1869,7 +1880,7 @@ export const actions = {
       const here = arrived({ ...v, transcript });
       // Web: a history can be read without being announced. It has every turn, also those counted before, so its rows take their place.
       const spent = merged.flatMap((e) => (e.type === "usage" ? [e.usage] : []));
-      set({ ...(IS_WEB ? { usage: [...get().usage.filter((u) => u.sessionId !== sessionId), ...spent] } : {}), views: { ...get().views, [sessionId]: { ...v, transcript, loaded: true, historyError: null, ...(here ? { outgoing: null } : {}) } } });
+      set({ ...(IS_WEB ? { usage: [...get().usage.filter((u) => u.sessionId !== sessionId), ...spent] } : {}), views: { ...get().views, [sessionId]: { ...v, transcript, loaded: true, historyError: null, ...(!IS_WEB && merged.some(neverStarted) ? { ended: true } : {}), ...(here ? { outgoing: null } : {}) } } });
       if (retried) void actions.reconnectCloud(sessionId);
     })();
     historyLoads.set(sessionId, load);
