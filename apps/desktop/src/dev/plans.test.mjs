@@ -240,6 +240,34 @@ test("the limit prompt clears once fresh capabilities show the limit reset", () 
   store().reset();
 });
 
+test("the day's model requests: the web says what the core says, and the notice stays until the time in it", () => {
+  const web = (details) => plans.accountLimitText("plan_limit_reached", { limit: "dailyModelRequests", ...details });
+  const said = "You've used all 2000 model requests of your plan for today";
+  // The same as in crates/core/src/cloud/http.rs.
+  assert.equal(web({ used: 2040, allowed: 2000, resetsAt: "2027-01-16T00:00:00.000Z" }), `${said}. You can go on from 2027-01-16 00:00 UTC`);
+  assert.equal(web({ allowed: "many", resetsAt: "tomorrow" }), "You've used all model requests of your plan for today");
+  assert.equal(plans.accountLimitText("plan_limit_reached", { limit: "gold" }), "A limit of your Suneiro Cloud plan is reached");
+
+  const store = () => usePlanStore.getState();
+  const active = { plan: { planId: "cloud-starter", status: "active", entitled: true, currentPeriodEnd: null, plansUrl: PLANS_URL } };
+  const kept = (text) => {
+    store().reset();
+    store().noteError(refused("Suneiro Cloud", text, "plan_limit_reached", 402));
+    store().startLoading();
+    store().setFromCapabilities(active);
+    return store().limitReached;
+  };
+  const at = (ms) => web({ allowed: 2000, resetsAt: new Date(ms).toISOString() });
+  const later = at(Date.now() + 3_600_000);
+  assert.equal(kept(later), `${later}.`);
+  assert.equal(kept(at(Date.now() - 3_600_000)), null);
+  assert.equal(kept(web({})), null);
+  store().reset();
+
+  const html = renderToStaticMarkup(createElement(Paywall, { limitReason: `${later}.`, currentPlanId: "cloud-starter", compact: true }));
+  assert.match(html, /Cloud Pro.*Upgrade/s, "a larger plan has more of them");
+});
+
 test("recognizes only Phantom's plan_required refusal", () => {
   assert.equal(isPlanRequired(PLAN_ERROR), true);
   assert.equal(isPlanRequired(new Error(PLAN_ERROR)), true);
