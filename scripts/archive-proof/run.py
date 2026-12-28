@@ -303,7 +303,7 @@ def add_repository(part):
     sh(HELPER, "key", 36)
     time.sleep(2)
     sh(HELPER, "key", 36)
-    repo = until(lambda: rows("SELECT id, path FROM repos"), 20)
+    repo = until(lambda: rows("SELECT id, path FROM repos WHERE path LIKE '%/proof/shop'"), 20)
     if not repo:
         screen(f"{part}: no repository")
         raise RuntimeError("the repository was not added through the window")
@@ -312,7 +312,7 @@ def add_repository(part):
 
 def create(part):
     """The start button of the dialog that the app opens. Returns the new workspace."""
-    button = "Create task" if part == OLD else "Start on this Mac"
+    button = "Start on this Mac"
     before = {r["id"] for r in rows("SELECT id FROM workspaces")}
     click(f"{part}: {button}", line(button, 0.3, 1.0), 20)
     new = until(lambda: [r for r in rows("SELECT * FROM workspaces") if r["id"] not in before], 20)
