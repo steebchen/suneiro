@@ -197,8 +197,8 @@ test("the plan in plain words: state, paid until, cancelled, failed payment, end
 
 test("billing says how long chats are kept exactly as Suneiro Cloud does, or not at all", async () => {
   for (const [options, sentence] of [
-    [{ retentionDays: 7 }, "Chats are deleted 7 days after their task was created."],
-    [{ retentionDays: null }, "Chats are kept until you delete them."],
+    [{ retentionDays: 7 }, "Tasks are deleted 7 days after they were created."],
+    [{ retentionDays: null }, "Tasks are kept until you delete them."],
     [{}, null],
   ]) {
     for (const billingOn of [true, false]) {
@@ -207,7 +207,7 @@ test("billing says how long chats are kept exactly as Suneiro Cloud does, or not
       const what = JSON.stringify({ ...options, billingOn });
       const check = (html, where) => {
         assert.doesNotMatch(html, /history stay|not affected/, `${what}, ${where}`);
-        assert.equal(html.split(/Chats are [^<]*? (?:created|them)\./).length - 1, sentence ? 1 : 0, `${what}, ${where}: said once, if at all`);
+        assert.equal(html.split(/Tasks are [^<]*? (?:created|them)\./).length - 1, sentence ? 1 : 0, `${what}, ${where}: said once, if at all`);
         if (sentence) assert.ok(html.includes(sentence), `${what}, ${where}`);
       };
       try {

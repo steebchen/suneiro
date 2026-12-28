@@ -97,7 +97,7 @@ export function Settings() {
             </Field>
           </Section>
           <Section title="Workspaces">
-            <Field label="Workspaces folder" hint="New git worktrees are created here, grouped by repository.">
+            <Field label="Workspaces folder" hint="Each task on this Mac gets its own workspace: a folder with its own checkout and branch. They are created here, grouped by repository.">
               <div className="flex gap-2">
                 <input readOnly value={settings.workspacesRoot} className="selectable min-w-0 flex-1 rounded-md border border-border bg-bg px-2.5 py-1.5 font-mono text-xs" />
                 <button

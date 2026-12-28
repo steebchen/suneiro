@@ -156,7 +156,7 @@ test("the desktop's Cloud chat: the message shows at once, then the start, then 
   const cloud = (seq, event) => ({ type: "cloudEvent", seq, event: { sessionId: "chat", ...event } });
   await events(cloud(1, { type: "userMessage", text: "Fix the login", images: [], ts: Date.now() }), cloud(2, { type: "sessionState", state: "connecting", error: null }));
   assert.equal(view().outgoing, null);
-  assert.match(screen(), /Starting the cloud workspace… This usually takes about a minute\./);
+  assert.match(screen(), /Starting the cloud computer… This usually takes about a minute\./);
   await events(cloud(3, { type: "sessionState", state: "running", error: null }));
   assert.match(screen(), /Waiting for the model…/);
   await events(cloud(4, { type: "sessionUpdate", update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Hello" } } }));
@@ -165,7 +165,7 @@ test("the desktop's Cloud chat: the message shows at once, then the start, then 
   await events(cloud(5, { type: "turnEnd", stopReason: "end_turn", ts: Date.now() }), cloud(6, { type: "sessionState", state: "idle", error: null }));
   await events(cloud(7, { type: "userMessage", text: "And docs", images: [], ts: Date.now() }), cloud(8, { type: "sessionState", state: "connecting", error: null }));
   assert.match(screen(), /Sending…/);
-  assert.doesNotMatch(screen(), /Starting the cloud workspace/);
+  assert.doesNotMatch(screen(), /Starting the cloud computer/);
 });
 
 test("the desktop's Cloud chat: a follow-up the cloud took stays in a long chat until its event is there, also without a connection", async () => {
@@ -191,7 +191,7 @@ test("the desktop's Cloud chat: a turn that ended waits for nothing, also before
   await events(cloud(403, { type: "turnEnd", stopReason: "end_turn", ts: 2 }));
   assert.doesNotMatch(screen(), /Waiting for the model…|Working…/);
   await events(cloud(404, { type: "sessionState", state: "connecting", error: null }));
-  assert.doesNotMatch(screen(), /Starting the cloud workspace|Sending…/, "a workspace that wakes up for something else");
+  assert.doesNotMatch(screen(), /Starting the cloud computer|Sending…/, "a workspace that wakes up for something else");
 });
 
 test("the desktop's Cloud chat: a refused message is back in the text box, as before", async () => {
@@ -267,8 +267,8 @@ for (const [name, phase, text] of [
   ["the sandbox", ["provisioning", { step: "sandbox" }], /Starting the sandbox…/],
   ["the repository", ["provisioning", { step: "repository" }], /Getting the repository…/],
   ["the agent", ["provisioning", { step: "agent" }], /Starting the agent…/],
-  ["a step it doesn't know", ["provisioning", { step: "warp" }], /Starting the cloud workspace… This usually takes about a minute\./],
-  ["a cloud without steps", ["provisioning"], /Starting the cloud workspace… This usually takes about a minute\./],
+  ["a step it doesn't know", ["provisioning", { step: "warp" }], /Starting the cloud computer… This usually takes about a minute\./],
+  ["a cloud without steps", ["provisioning"], /Starting the cloud computer… This usually takes about a minute\./],
   ["a start that is late", ["provisioning", { late: true }], /The start is taking longer than usual\. Suneiro Cloud is checking it…/],
   ["a late start whose step is known", ["provisioning", { step: "agent", late: true }], /The start is taking longer than usual\. Suneiro Cloud is checking it…/],
   ["ready", ["ready"], /The agent is ready…/],

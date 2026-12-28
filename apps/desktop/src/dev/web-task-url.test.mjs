@@ -244,7 +244,7 @@ browserTest("3. a reload on Home stays there", async (b) => {
   b.session = "user_a";
   const one = await make(b, "First thing");
   const t = await signedIn(b, b.tab(), "/tasks/");
-  await t.p.until("Home", () => t.main().startsWith("Workspaces"));
+  await t.p.until("Home", () => t.main().startsWith("Tasks"));
   assert.deepEqual([t.path(), t.h.entries.length], ["/tasks", 1]);
   await settled(50);
   assert.equal(t.asked(events(one)), 0);
@@ -844,7 +844,7 @@ for (const elsewhere of [false, true])
     } else await t.api.deleteCloudChat(one);
     await t.at("/tasks");
     assert.equal(t.s().page, "home");
-    assert.equal(t.p.text().includes("This chat was deleted from Suneiro Cloud."), elsewhere);
+    assert.equal(t.p.text().includes("This task was deleted from Suneiro Cloud."), elsewhere);
     assert.deepEqual(t.h.paths(), [`/tasks/${one}`, `/tasks/${two}`, "/tasks"]);
     t.h.step(-1);
     await t.shows("Second thing");

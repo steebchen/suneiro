@@ -348,14 +348,14 @@ test("a chat whose repository the account lost can be read, and only read", () =
     await app.open(p.endpoint, p.fetch);
     assert.deepEqual(app.titles(), ["Old work"]);
     await until("read", () => app.messages().length === 2);
-    assert.match(main(), /Your account no longer has access to this chat's repository\. You can read the chat, but not change it\./);
+    assert.match(main(), /Your account no longer has access to this task's repository\. You can read the task, but not change it\./);
     assert.ok(!$("[data-composer]"));
     assert.match(text($("aside")), /Repository not connected/);
-    assert.ok(![...doc.querySelectorAll("button")].some((b) => /^New workspace|^Archive workspace|^Remove repository/.test(b.title + (b.getAttribute("aria-label") ?? ""))));
+    assert.ok(![...doc.querySelectorAll("button")].some((b) => /^New task|^Archive task|^Remove repository/.test(b.title + (b.getAttribute("aria-label") ?? ""))));
     assert.equal($('[aria-label="New chat"]').disabled, true);
-    const why = "No access to this chat's repository";
-    assert.deepEqual(await contextMenu("Old work"), [["Mark as unread", false], [`Rename…${why}`, true], [`Archive${why}`, true], ["Delete chat", false]]);
-    await click($('header [aria-label^="Chat options"]'));
+    const why = "No access to this task's repository";
+    assert.deepEqual(await contextMenu("Old work"), [["Mark as unread", false], [`Rename…${why}`, true], [`Archive${why}`, true], ["Delete task", false]]);
+    await click($('header [aria-label^="Task options"]'));
     const items = [...doc.querySelectorAll("[role=menuitem]")];
     assert.deepEqual(items.map((i) => i.getAttribute("aria-disabled")), ["true", "true", "false"]);
     const blocked = items.slice(0, 2);
@@ -370,7 +370,7 @@ test("a chat whose repository the account lost can be read, and only read", () =
     // The diff was saved, so it can be read too.
     const panel = await openPanel();
     await until("saved", () => /2 changed files · saved diff/.test(panel()));
-    assert.match(panel(), /No access to this chat's repository, so its files can't be changed here/);
+    assert.match(panel(), /No access to this task's repository, so its files can't be changed here/);
     assert.deepEqual(writes(p), []);
 
     // Connected again: everything is back.
@@ -387,7 +387,7 @@ const archivedRow = async (title) => {
   await act(async () => actions.openHome());
   await click([...doc.querySelectorAll("main header button")].find((b) => /^Archived/.test(b.textContent)));
   let row;
-  await until(title, () => (row = $(`main [aria-label="Chat options: ${title}"]`)?.parentElement.parentElement));
+  await until(title, () => (row = $(`main [aria-label="Task options: ${title}"]`)?.parentElement.parentElement));
   return row;
 };
 const readArchived = async (title) => {
@@ -406,17 +406,17 @@ test("an archived chat opens read-only straight from the cloud, and goes on once
     assert.ok(button("Restore", await archivedRow("Old work")));
     await readArchived("Old work");
     assert.deepEqual(app.messages(), ["user: Old work", "assistant: Done: Old work"]);
-    assert.match(main(), /This chat is archived\. You can read it here, but not continue it\./);
+    assert.match(main(), /This task is archived\. You can read it here, but not continue it\./);
     assert.ok(!$("[data-composer]"));
     assert.equal($('[aria-label="New chat"]').disabled, true);
     const listed = [...doc.querySelectorAll("[data-repo-id] [role=button]")].map(text);
     assert.ok(listed.length === 1 && /New work/.test(listed[0]), "it is still not in the list");
     const panel = await openPanel();
     await until("saved", () => /saved diff/.test(panel()));
-    assert.match(panel(), /This chat is archived, so its files can't be changed here/);
-    await click($('header [aria-label^="Chat options"]'));
-    assert.deepEqual([...doc.querySelectorAll("[role=menuitem]")].map((i) => [text(i), i.getAttribute("aria-disabled")]), [["Rename…", "false"], ["Delete chat", "false"]]);
-    await click($('header [aria-label^="Chat options"]'));
+    assert.match(panel(), /This task is archived, so its files can't be changed here/);
+    await click($('header [aria-label^="Task options"]'));
+    assert.deepEqual([...doc.querySelectorAll("[role=menuitem]")].map((i) => [text(i), i.getAttribute("aria-disabled")]), [["Rename…", "false"], ["Delete task", "false"]]);
+    await click($('header [aria-label^="Task options"]'));
     // Neither the list's next look nor another chat's turn takes it away.
     await app.look();
     assert.equal(s().selectedWorkspace, id);
@@ -444,7 +444,7 @@ test("an archived chat still says that one turn had too much output, and keeps w
     assert.deepEqual(app.messages().slice(0, 2), ["user: Long work", "assistant: The first part"]);
     const said = s().views[app.sessionOf(s().selectedWorkspace)].transcript.items.filter((it) => it.kind === "error");
     assert.deepEqual(said.map((it) => [it.failure.code, it.text]), [["turn_log_limit", "This task stopped because one turn produced more output than Suneiro Cloud can store. Its work up to then may be incomplete. Start a new task, and ask for shorter output or smaller steps."]], "said once");
-    assert.match(main(), /its cloud workspace has ended, so it can't be restored\. You can still read it\./);
+    assert.match(main(), /This task is archived and can't be restored any more\. You can still read it\./);
   }));
 
 test("restore is offered only where the cloud allows it; reading and deleting stay", () =>
@@ -462,28 +462,28 @@ test("restore is offered only where the cloud allows it; reading and deleting st
     for (const [title, offered] of Object.entries({ Ended: false, Failed: false, Refused: true, Lost: false })) assert.equal(!!button("Restore", await archivedRow(title)), offered, title);
 
     await readArchived("Ended");
-    assert.match(main(), /This chat is archived, and its cloud workspace has ended, so it can't be restored\. You can still read it\./);
+    assert.match(main(), /This task is archived and can't be restored any more\. You can still read it\./);
     assert.ok(!button("Restore", $("main")) && !$("[data-composer]"));
 
     await readArchived("Lost");
-    assert.match(main(), /no longer has access to this chat's repository.*Once the repository is connected again, you can restore it/);
+    assert.match(main(), /no longer has access to this task's repository.*Once the repository is connected again, you can restore it/);
     assert.ok(!button("Restore", $("main")));
-    await click($('header [aria-label^="Chat options"]'));
+    await click($('header [aria-label^="Task options"]'));
     assert.deepEqual([...doc.querySelectorAll("[role=menuitem]")].map((i) => i.getAttribute("aria-disabled")), ["true", "false"]);
-    await click($('header [aria-label^="Chat options"]'));
+    await click($('header [aria-label^="Task options"]'));
 
     await readArchived("Refused");
     await click(button("Restore", $("main")));
     await until("told", () => /it can't be restored/.test(main()));
-    assert.equal(s().toast.text, "This chat is archived, and its cloud workspace has ended, so it can't be restored. You can still read it.");
+    assert.equal(s().toast.text, "This task is archived and can't be restored any more. You can still read it.");
     assert.ok(!button("Restore", $("main")));
     assert.equal(app.messages().length, 2);
     assert.ok(!button("Restore", await archivedRow("Refused")));
 
     await readArchived("Ended");
-    await click($('header [aria-label^="Chat options"]'));
+    await click($('header [aria-label^="Task options"]'));
     await click([...doc.querySelectorAll("[role=menuitem]")].at(-1));
-    await click(button("Delete chat", $("[role=alertdialog]")));
+    await click(button("Delete task", $("[role=alertdialog]")));
     await until("deleted", () => p.tasks.get(ids.Ended).status === "expired" && s().page === "home");
     assert.ok(!s().workspaces.some((w) => w.id === ids.Ended));
   }));
@@ -541,15 +541,15 @@ const listed = (id) => s().workspaces.some((w) => w.id === id);
 /** "Delete chat" in the menu of `within`. */
 const deleteItem = async (within) => {
   await click(within.querySelector("[aria-haspopup=menu]"));
-  return [...doc.querySelectorAll("[role=menuitem]")].find((i) => text(i).startsWith("Delete chat"));
+  return [...doc.querySelectorAll("[role=menuitem]")].find((i) => text(i).startsWith("Delete task"));
 };
 const offered = (item) => assert.ok(!item.disabled && item.getAttribute("aria-disabled") !== "true", `it is offered, not: ${text(item)}`);
-const WAIT = "A turn is still running. Wait until it has finished, then delete the chat.";
+const WAIT = "A turn is still running. Wait until it has finished, then delete the task.";
 
 for (const [place, find] of Object.entries({
   "its header": () => deleteItem($("main header")),
   "Home, archived": async () => deleteItem(await archivedRow("Old work")),
-  "the sidebar": async () => (await rightClick("Old work")).find((b) => text(b).startsWith("Delete chat")),
+  "the sidebar": async () => (await rightClick("Old work")).find((b) => text(b).startsWith("Delete task")),
 }))
   test(`without its repository a chat is deleted from ${place}`, () =>
     run({ retentionDays: null }, async (p) => {
@@ -558,23 +558,23 @@ for (const [place, find] of Object.entries({
       if (archived) await p.call("POST", `/tasks/${id}/archive`, {});
       lose(p);
       await app.open(p.endpoint, p.fetch);
-      const shown = () => (archived ? !!$('main [aria-label="Chat options: Old work"]') : listed(id));
+      const shown = () => (archived ? !!$('main [aria-label="Task options: Old work"]') : listed(id));
       const item = await find();
       offered(item);
       if (!archived) assert.match(main(), /You can still delete/);
       await click(item);
-      assert.match(text(dialog()), /Delete this chat\?.*Old work/);
+      assert.match(text(dialog()), /Delete this task\?.*Old work/);
       assert.deepEqual(deletions(p), [], "it asks first");
       let answer;
       p.deletion.hold = new Promise((r) => (answer = r));
-      await click(button("Delete chat", dialog()));
+      await click(button("Delete task", dialog()));
       await settle(20);
       assert.ok(shown(), "still there while the cloud works on it");
       answer();
       await until("gone", () => !shown());
       assert.deepEqual(deletions(p).map((r) => [r.path, r.body]), [[`/v1/tasks/${id}`, { confirm: id }]]);
       assert.equal(p.tasks.get(id).status, "expired");
-      assert.equal(s().toast.text, "Chat deleted.");
+      assert.equal(s().toast.text, "Task deleted.");
     }));
 
 test("without its repository a turn can't be stopped: the menu says to wait", () =>
@@ -600,12 +600,12 @@ test("without its repository, a turn this page doesn't know of: the cloud's refu
     await app.open(p.endpoint, p.fetch);
     await act(async () => actions.openHome());
     let row;
-    await until("listed", () => (row = $('main [aria-label="Chat options: Old work"]')?.parentElement.parentElement));
+    await until("listed", () => (row = $('main [aria-label="Task options: Old work"]')?.parentElement.parentElement));
     assert.equal(s().views[id].state, "disconnected", "not opened since the page was loaded");
     const item = await deleteItem(row);
     offered(item);
     await click(item);
-    await click(button("Delete chat", dialog()));
+    await click(button("Delete task", dialog()));
     await until("refused", () => text(dialog().querySelector("[role=alert]")));
     assert.equal(text(dialog().querySelector("[role=alert]")), WAIT);
     assert.ok(listed(id));
@@ -626,9 +626,9 @@ for (const [what, options] of Object.entries({ "it still reads the chat": { dele
       const item = await deleteItem($("main header"));
       offered(item);
       await click(item);
-      await click(button("Delete chat", dialog()));
+      await click(button("Delete task", dialog()));
       await until("answered", () => !dialog() || text(dialog().querySelector("[role=alert]")));
-      assert.equal(text(dialog()?.querySelector("[role=alert]")), "Suneiro Cloud didn't delete this chat: your account no longer has access to this chat's repository. The chat is still in your list. Connect the repository again, then retry.");
+      assert.equal(text(dialog()?.querySelector("[role=alert]")), "Suneiro Cloud didn't delete this task: your account no longer has access to this task's repository. The task is still in your list. Connect the repository again, then retry.");
       assert.ok(listed(id));
       assert.equal(deletions(p).length, 1);
       // Asked again by hand: one more, and none by itself.
@@ -638,7 +638,7 @@ for (const [what, options] of Object.entries({ "it still reads the chat": { dele
       stop();
       assert.equal(deletions(p).length, 2);
       assert.ok(listed(id));
-      assert.ok(!said.includes("Chat deleted."), said.join());
+      assert.ok(!said.includes("Task deleted."), said.join());
     }));
 
 test("without the repository, a 404 for a chat that was deleted on another device meanwhile: it leaves the list", () =>
@@ -652,10 +652,10 @@ test("without the repository, a 404 for a chat that was deleted on another devic
     const item = await deleteItem($("main header"));
     offered(item);
     await click(item);
-    await click(button("Delete chat", dialog()));
+    await click(button("Delete task", dialog()));
     await until("gone", () => !listed(id));
     assert.equal(deletions(p).length, 1);
-    assert.equal(s().toast.text, "Chat deleted.");
+    assert.equal(s().toast.text, "Task deleted.");
   }));
 
 for (const way of ["the list", "the chat's own stream"])
@@ -683,7 +683,7 @@ for (const way of ["the list", "the chat's own stream"])
       assert.ok(!$("[data-composer]"), "nothing to type into");
       assert.ok(!doc.activeElement?.matches?.("[data-composer]"));
       assert.match(main(), /Not sent:Half a thought/);
-      assert.match(main(), /This chat is archived\. You can read it here/);
+      assert.match(main(), /This task is archived\. You can read it here/);
       assert.ok(button("Restore", $("main")));
       const rows = [...doc.querySelectorAll("[data-repo-id] [role=button]")].map(text);
       assert.ok(rows.length === 1 && /New work/.test(rows[0]), rows.join());

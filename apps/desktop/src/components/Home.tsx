@@ -82,7 +82,7 @@ export function Home() {
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       <header className={clsx("flex h-13 shrink-0 items-center gap-3 border-b border-border px-5", IS_WEB && "max-md:h-auto max-md:flex-wrap max-md:px-4 max-md:py-2.5")} data-tauri-drag-region>
-        <span className="font-medium">Workspaces</span>
+        <span className="font-medium">Tasks</span>
         <div className="flex-1" data-tauri-drag-region />
         {done.length > 0 && (
           <button
@@ -92,7 +92,7 @@ export function Home() {
               })
             }
             disabled={busy !== null}
-            title={`Archive the workspaces whose pull request was merged or closed:\n${done.map((w) => `• ${w.title || w.name}`).join("\n")}`}
+            title={`Archive the tasks whose pull request was merged or closed:\n${done.map((w) => `• ${w.title || w.name}`).join("\n")}`}
             className="flex items-center gap-1.5 rounded-md border border-border px-2.5 py-1 text-xs hover:bg-hover disabled:opacity-50"
           >
             {busy === "bulk" ? <Loader2 size={12} className="animate-spin" /> : <Archive size={12} />} Archive {done.length} merged
@@ -136,7 +136,7 @@ export function Home() {
             </div>
           ) : visible.length === 0 ? (
             <div className="py-16 text-center text-muted">
-              {q ? "No workspaces match your search." : filter === "archived" ? "Nothing archived yet." : "No workspaces yet."}
+              {q ? "No tasks match your search." : filter === "archived" ? "Nothing archived yet." : "No tasks yet. Start one with + next to a repository."}
             </div>
           ) : (
             <>
@@ -270,7 +270,7 @@ function Row({ ws, now, repo, kept, busy, onRun }: { ws: Workspace; now: number;
                   if (restored) actions.selectWorkspace(restored.id);
                 });
               }}
-              title={cloud ? "Restore the chat and continue where you left off" : "Bring the workspace back and continue where you left off"}
+              title={cloud ? "Restore the task and continue where you left off" : "Bring the workspace back and continue where you left off"}
               className="flex items-center gap-1.5 rounded-md border border-border px-2.5 py-1 text-xs hover:bg-hover max-md:min-h-11 max-md:px-3.5"
             >
               <ArchiveRestore size={12} /> Restore
@@ -287,7 +287,7 @@ function Row({ ws, now, repo, kept, busy, onRun }: { ws: Workspace; now: number;
                 e.stopPropagation();
                 onRun(() => actions.archiveWorkspace(ws.id));
               }}
-              title={cloud ? "Hide the chat in the archive, where it can be restored" : "Hide the workspace in the archive, where it can be restored"}
+              title={cloud ? "Hide the task in the archive, where it can be restored" : "Hide the workspace in the archive, where it can be restored"}
               className="invisible flex items-center gap-1.5 rounded-md px-2 py-1 text-xs text-muted group-hover:visible hover:bg-bg hover:text-fg"
             >
               <Archive size={12} /> Archive

@@ -127,12 +127,12 @@ browser shows the same.
   The desktop's Cloud chats do the same (`cloud/cache.rs`), as plain text without the task's details and the size.
 - **Repository lost**: a signed-in owner keeps reading such a chat. Its repository is listed as
   *Repository not connected* (`Repo.unavailable`; the task carries only an id), the composer is
-  replaced by the reason (`ReadOnlyNotice`), and every action except *Delete chat* is off without
+  replaced by the reason (`ReadOnlyNotice`), and every action except *Delete task* is off without
   asking the cloud. When a write is answered 404 the repository list is read again to tell this case
   from a deleted chat.
 - **A Phantom without this** (before steebchen/phantom#38): order by creation, the title from the
   first message once a chat was opened (*Cloud · 1234abcd* before), no rename, no saved diff.
-- **Archived chats** open from Home (and from Root's links) as they are: read from the API, with
+- **Archived chats** open from Tasks (`Home.tsx`; and from Root's links) as they are: read from the API, with
   `ReadOnlyNotice` instead of the composer and the saved diff in Changes. They are not in the sidebar.
   A chat that another device or Root archives while it is open here stays open and turns read-only.
   See *The archive* for what happens to them. With a Phantom that says nothing about its archive
@@ -142,7 +142,7 @@ browser shows the same.
   `resume_unavailable` counts too, and the chat then says so. The repository must be connected, as
   for renaming, but not for deleting. On the Mac an archived Cloud chat opens the same way; an
   archived workspace of the Mac itself has to be restored first.
-- **Rename** is in the chat's menu (*Chat options*, in the header and in Home) and in the sidebar's
+- **Rename** is in the chat's menu (*Task options*, in the header and in Tasks) and in the sidebar's
   right-click menu. An archived chat can be renamed and deleted too, but not continued.
 - **A sent message that is back in the composer** (*Start a new task with this message*, ↑, or a
   refused second send) is never written to the browser, edited or not (`lib/sentDraft.ts`). Over a
@@ -201,8 +201,8 @@ of the Mac itself is never deleted by it, and no sentence says so.
   device asks once with the whole rule (`FirstArchiveDialog`, `suneiro.archiveTold`); after that, and each
   time, a message names the date and offers *Undo* and *Open archive* (`ArchiveMessage`). Several at
   once are asked and told once. All ways to archive go through `actions.archiveWorkspaces`.
-- **Where archived chats are**: *Archive* below Home in the sidebar, in the command palette and as
-  *Archived* in Home. The next to go come first, those of the next 7 days in a part of their own. They
+- **Where archived chats are**: *Archive* below *Tasks* in the sidebar, in the command palette and as
+  *Archived* in Tasks. The next to go come first, those of the next 7 days in a part of their own. They
   are nowhere else: not in the sidebar, the palette's chats, the tabs of related chats, the counts,
   the notifications, the badge or the lists of the Mac's Root (the cloud's Root lists what the cloud gives it).
 - **Restore** never depends on a plan, on free places or on Cloud being open; only the next message
@@ -288,14 +288,14 @@ the store, and `address.ts` writes the address from there.
 | --- | --- |
 | A task: running, ended, archived or without its repository | `/tasks/<task id>` (Phantom's `task.id`) |
 | A new task before its first message | `/new` |
-| Home, the list of all tasks | `/tasks` |
+| Tasks (`Home.tsx`), the list of all of them | `/tasks` |
 | Settings, Billing, Account, Insights, Root, Root's memory, the empty start page | `/` |
 
 - **History**: opening something else is a new entry. The first address of a page load, corrections
   (capitals, a slash at the end, a query), the first message of a new task and the deletion of the
   open task replace the entry. Back and Forward write nothing. `history.state` holds only the name of
   the page at `/`, or the local ID of the draft at `/new`. The tab is always called *Suneiro*.
-- **At the start** a task or Home in the address comes first, then what a hosted page or GitHub left
+- **At the start** a task or Tasks in the address comes first, then what a hosted page or GitHub left
   behind (`goBackTo`), then the first task. Unsent text returns to its own chat in any case. `/` and
   unknown addresses open the first task; so does `/new` without a kept draft. Sign-in and billing
   returns count only at `/`.
@@ -671,7 +671,7 @@ store) plus about 1,260 web-only lines (`lib/web/*`, `WebSignIn`,
 - **Status** (`lib/cloudStatus.ts`; also in the desktop's Cloud chats): one line below the last message
   says what is happening until the answer, from what Phantom reports and never from a timer: sending,
   waiting to start, the start with its `step` (`sandbox`, `repository`, `agent`; without one, or with one
-  the app doesn't know, "Starting the cloud workspace…"), the agent is ready, waiting for the model,
+  the app doesn't know, "Starting the cloud computer…"), the agent is ready, waiting for the model,
   working. The time beside it counts from the message's own time in the cloud, so a reload doesn't
   reset it; a screen reader hears the text once per change, not the counter. While the connection is
   lost the line is gone and the notice above the composer says so. The sidebar's dot has the same words.
@@ -680,7 +680,7 @@ store) plus about 1,260 web-only lines (`lib/web/*`, `WebSignIn`,
   a message typed meanwhile goes out and doesn't wait for a turn). Phantom's `ready` is only an event; the task itself stays
   `provisioning` until the first message runs, so a read of the task doesn't take "The agent is ready…" back (`EventLog.start`, `cloud_start` in the desktop core).
   The desktop core passes on the same `phase` (status, step, late) with `SessionState`. History that an older app saved has
-  none until the task is read again: then all of a start is "Starting the cloud workspace…", and a follow-up is "Sending…".
+  none until the task is read again: then all of a start is "Starting the cloud computer…", and a follow-up is "Sending…".
 - **"Worked for"** at the end of a turn leaves out the time in which a question waited for the user (`waited`, from the
   times of the questions' own events). The desktop and Root's chat count all of it.
 - **A lost connection**: when the browser is back online the open chat asks at once, instead of waiting for the end of its
@@ -731,8 +731,8 @@ store) plus about 1,260 web-only lines (`lib/web/*`, `WebSignIn`,
   the app says so.
   Once a task's storage period is over Phantom deletes its events and answers
   `resync_required`; the task then opens with that explanation and no stream.
-- **Deleting a chat**: *Delete chat* is in the chat's menu (`ChatMenu` in the header and in
-  Home, also for archived chats; right-click in the sidebar), after a confirmation
+- **Deleting a chat**: *Delete task* is in the chat's menu (`ChatMenu` in the header and in
+  Tasks, also for archived ones; right-click in the sidebar), after a confirmation
   (`DeleteChat.tsx`, wording and refusals in `lib/web/deleteChat.ts`). It is
   `DELETE /v1/tasks/{id} {confirm: id}`. Phantom marks the task as expired, ends its
   storage period at once, then erases its events, commands,

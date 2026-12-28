@@ -34,7 +34,7 @@ export const chatsKept = (retention: Retention, archive?: ArchiveDays): string =
 
 function kept(retention: Retention): string {
   if (retention === undefined) return "";
-  return retention === null ? "Chats are kept until you delete them." : `Chats are deleted ${retention} ${retention === 1 ? "day" : "days"} after their task was created.`;
+  return retention === null ? "Tasks are kept until you delete them." : `Tasks are deleted ${retention} ${retention === 1 ? "day" : "days"} after they were created.`;
 }
 
 /** `text`, followed by what happens to chats if that is known. */

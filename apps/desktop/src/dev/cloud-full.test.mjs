@@ -20,8 +20,8 @@ const full = (details, places, now = NOW) => plans.cloudFullText(details, places
 
 const LOST = "all work that wasn't pushed is lost.";
 const G = (renews) => `Suneiro Cloud is full right now. Try again in a few minutes. If it stays full for several hours, try again after ${renews}.`;
-const F1 = (until) => `Suneiro Cloud is full right now. Your finished task still holds a place until about ${until}. Wait until then, or delete its chat to free the place, then try again. Deleting removes the chat for good, and ${LOST}`;
-const F2 = (n, until) => `Suneiro Cloud is full right now. Your ${n} finished tasks still hold places, the first until about ${until}. Wait until then, or delete a chat you don't need to free its place, then try again. Deleting removes the chat for good, and ${LOST}`;
+const F1 = (until) => `Suneiro Cloud is full right now. Your finished task still holds a place until about ${until}. Wait until then, or delete it to free the place, then try again. Deleting removes the task for good, and ${LOST}`;
+const F2 = (n, until) => `Suneiro Cloud is full right now. Your ${n} finished tasks still hold places, the first until about ${until}. Wait until then, or delete a task you don't need to free its place, then try again. Deleting removes the task for good, and ${LOST}`;
 const R1 = (until) => `Suneiro Cloud is full right now. Your running task holds a place until about ${until}, even if it finishes sooner. Wait until then, or stop it to free the place, then try again. Stopping ends the task, and ${LOST}`;
 const R2 = (n, until) => `Suneiro Cloud is full right now. Your ${n} running tasks hold places, the first until about ${until}, even if they finish sooner. Wait until then, or stop one to free its place, then try again. Stopping ends that task, and ${LOST}`;
 const P = "All places in Suneiro Cloud are taken right now. A task holds its place for up to about two and a half hours. Try again in a few minutes.";
@@ -29,8 +29,8 @@ const D = (renews) => `Suneiro Cloud has reached its daily limit for all custome
 
 test("each of the seven sentences, word for word", () => {
   assert.equal(full(), "Suneiro Cloud is full right now. Try again in a few minutes. If it stays full for several hours, try again after 1:00.");
-  assert.equal(full({}, [finished(at(13, 20))]), "Suneiro Cloud is full right now. Your finished task still holds a place until about 14:20. Wait until then, or delete its chat to free the place, then try again. Deleting removes the chat for good, and all work that wasn't pushed is lost.");
-  assert.equal(full({}, [finished(at(13, 35)), finished(at(13, 20)), finished(at(13, 30))]), "Suneiro Cloud is full right now. Your 3 finished tasks still hold places, the first until about 14:20. Wait until then, or delete a chat you don't need to free its place, then try again. Deleting removes the chat for good, and all work that wasn't pushed is lost.");
+  assert.equal(full({}, [finished(at(13, 20))]), "Suneiro Cloud is full right now. Your finished task still holds a place until about 14:20. Wait until then, or delete it to free the place, then try again. Deleting removes the task for good, and all work that wasn't pushed is lost.");
+  assert.equal(full({}, [finished(at(13, 35)), finished(at(13, 20)), finished(at(13, 30))]), "Suneiro Cloud is full right now. Your 3 finished tasks still hold places, the first until about 14:20. Wait until then, or delete a task you don't need to free its place, then try again. Deleting removes the task for good, and all work that wasn't pushed is lost.");
   assert.equal(full({}, [running(at(13, 20))]), "Suneiro Cloud is full right now. Your running task holds a place until about 14:20, even if it finishes sooner. Wait until then, or stop it to free the place, then try again. Stopping ends the task, and all work that wasn't pushed is lost.");
   assert.equal(full({}, [running(at(13, 35)), running(at(13, 20))]), "Suneiro Cloud is full right now. Your 2 running tasks hold places, the first until about 14:20, even if they finish sooner. Wait until then, or stop one to free its place, then try again. Stopping ends that task, and all work that wasn't pushed is lost.");
   assert.equal(full({ limit: "sandboxes" }), "All places in Suneiro Cloud are taken right now. A task holds its place for up to about two and a half hours. Try again in a few minutes.");

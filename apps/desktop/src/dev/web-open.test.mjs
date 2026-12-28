@@ -255,9 +255,9 @@ test("how long chats are kept is only said when the cloud says it", async () => 
   assert.equal(chatRetention({ limits: { retentionDays: 7 } }), 7);
   assert.equal(chatRetention({ limits: { retentionDays: null } }), null);
   for (const caps of [null, {}, { limits: {} }, { limits: { retentionDays: "7" } }, { limits: { retentionDays: 0 } }, { limits: { retentionDays: 1.5 } }]) assert.equal(chatRetention(caps), undefined, JSON.stringify(caps));
-  assert.equal(chatsKept(7), "Chats are deleted 7 days after their task was created.");
-  assert.equal(chatsKept(1), "Chats are deleted 1 day after their task was created.");
-  assert.equal(chatsKept(null), "Chats are kept until you delete them.");
+  assert.equal(chatsKept(7), "Tasks are deleted 7 days after they were created.");
+  assert.equal(chatsKept(1), "Tasks are deleted 1 day after they were created.");
+  assert.equal(chatsKept(null), "Tasks are kept until you delete them.");
   assert.equal(chatsKept(undefined), "");
   assert.equal(expiredMessage(undefined, false), "This task expired.");
 
@@ -270,9 +270,9 @@ test("how long chats are kept is only said when the cloud says it", async () => 
 
   // A task that can't be resumed keeps its chat for just as long.
   const stopped = (days) => eventCause({ type: "error", taskId: "t", ts: "2026-12-01T10:00:00Z", payload: { code: "resume_unavailable" } }, undefined, days).failure.message;
-  assert.equal(stopped(undefined), "This task's cloud workspace stopped and can't be resumed.");
-  assert.match(stopped(7), /can't be resumed\. Chats are deleted 7 days after/);
-  assert.match(stopped(null), /can't be resumed\. This chat is kept\./);
+  assert.equal(stopped(undefined), "This task stopped and can't be continued.");
+  assert.match(stopped(7), /can't be continued\. Tasks are deleted 7 days after/);
+  assert.match(stopped(null), /can't be continued\. This chat is kept\./);
 });
 
 test("private repositories: the way to give access only where the cloud can connect them", async () => {

@@ -81,12 +81,12 @@ test("only a server that deletes archived chats is read as one", () => {
 test("archiving hides a chat and names the date the server answered; Undo brings it back, open as it was", async () => {
   const { p, id, wsOf } = await start();
   await app.openChat("Second");
-  await click(button("Chat options: Second", $("main")));
+  await click(button("Task options: Second", $("main")));
   await click([...doc.querySelectorAll("[role=menuitem]")].find((x) => text(x) === "Archive"));
   await until("archived", () => message());
   assert.ok(!dialog(), "it was explained before");
   const at = p.tasks.get(id("Second")).archivedAt + 30 * DAY;
-  assert.equal(message(), `Chat archived and hidden. You can restore it in the archive. It will be deleted for good on ${words.deletionDay(at)}.`);
+  assert.equal(message(), `Task archived. You can restore it in the archive. It will be deleted for good on ${words.deletionDay(at)}.`);
   assert.ok($("[role=status] [data-archive-message]"), "a screen reader hears it");
   assert.ok(!shows("Second"));
 
@@ -122,7 +122,7 @@ test("before the very first time the whole rule is explained, once for all chats
   await until("the question", dialog);
   assert.equal(text(dialog().querySelector("h2")), "Archive 2 chats?");
   const said = text(dialog());
-  for (const part of [/hidden from your chats/, /restore them as normal chats/, /30 days after archiving, they are deleted for good/, /Work that wasn't pushed is lost then/]) assert.match(said, part);
+  for (const part of [/hidden from your tasks/, /restore them as normal tasks/, /30 days after archiving, they are deleted for good/, /Work that wasn't pushed is lost then/]) assert.match(said, part);
   assert.equal(text(doc.activeElement), "Archive");
   await act(async () => dialog().dispatchEvent(new app.win.KeyboardEvent("keydown", { key: "Escape", bubbles: true })));
   assert.equal(await asked, 0);
@@ -133,7 +133,7 @@ test("before the very first time the whole rule is explained, once for all chats
   await until("asked again, as nothing was archived", dialog);
   await click(button("Archive", dialog()));
   assert.equal(await again, 2);
-  assert.match(message(), /^2 chats archived and hidden\. You can restore them in the archive\. They will be deleted for good on /);
+  assert.match(message(), /^2 tasks archived\. You can restore them in the archive\. They will be deleted for good on /);
   await archive("Third");
   assert.ok(!dialog(), "never a second time");
 });
@@ -163,10 +163,10 @@ test("an open archived chat names its date and can be restored there", async () 
   await archive("First");
   await openArchive();
   await click(button("Open", row("First").row));
-  await until("open", () => /This chat is archived/.test(main() ?? ""));
+  await until("open", () => /This task is archived/.test(main() ?? ""));
   assert.match(main(), /It will be deleted for good on \d+ \w+( \d+)?, unless you restore it\./);
   await click(button("Restore"));
-  await until("restored", () => shows("First") && !/This chat is archived/.test(main()));
+  await until("restored", () => shows("First") && !/This task is archived/.test(main()));
   assert.equal(s().workspaces.find((w) => w.id === wsOf("First")).deleteAt ?? null, null);
 });
 
@@ -227,7 +227,7 @@ for (const erased of [false, true])
     await archive("First", "Second");
     await openArchive();
     await click(button("Open", row("First").row));
-    await until("open", () => /This chat is archived/.test(main() ?? ""));
+    await until("open", () => /This task is archived/.test(main() ?? ""));
     await later(30 * DAY + 4 * HOUR);
     await until("gone", () => s().page === "home");
     assert.equal(message(), words.DELETED_FROM_ARCHIVE);
@@ -275,11 +275,11 @@ for (const archiveDays of [null, undefined])
     const { archive, openArchive } = await start({ archiveDays, retentionDays: null }, { told: false });
     await archive("First");
     assert.ok(!dialog(), "nothing to explain");
-    assert.equal(message(), "Chat archived and hidden. You can restore it in the archive.");
+    assert.equal(message(), "Task archived. You can restore it in the archive.");
     await openArchive();
     assert.doesNotMatch(main(), /delet/i);
     await click(button("Open", row("First").row));
-    await until("open", () => /This chat is archived/.test(main() ?? ""));
+    await until("open", () => /This task is archived/.test(main() ?? ""));
     assert.doesNotMatch(main(), /delet/i);
     assert.doesNotMatch(doc.body.textContent, /Phantom/i);
   });
@@ -312,6 +312,6 @@ test("hidden everywhere else: sidebar, search, count and the questions that wait
   await act(async () => actions.openHome("archived"));
   await app.settle(30);
   await click(button("Open", row("First").row));
-  await until("open", () => /This chat is archived/.test(main() ?? ""));
+  await until("open", () => /This task is archived/.test(main() ?? ""));
   assert.doesNotMatch(text($("aside")), /First/);
 });

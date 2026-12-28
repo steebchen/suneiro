@@ -20,10 +20,10 @@ onForgetChat(({ workspaceId }) => {
   if (useDeleteChat.getState().target?.workspaceId === workspaceId) useDeleteChat.setState({ target: null });
 });
 
-export const TURN_RUNNING = "A turn is running. Stop it first, then delete the chat.";
+export const TURN_RUNNING = "A turn is running. Stop it first, then delete the task.";
 const ROOT_RUNNING = "Root is working. Stop it first, then delete the chat.";
 /** Without the repository Phantom doesn't stop a turn. */
-const TURN_RUNNING_UNSTOPPABLE = "A turn is still running. Wait until it has finished, then delete the chat.";
+const TURN_RUNNING_UNSTOPPABLE = "A turn is still running. Wait until it has finished, then delete the task.";
 
 /**
  * Why this chat can't be deleted right now, or null. An open question is part of a turn. A chat that was not opened since the page
@@ -43,21 +43,21 @@ export function deleteBlocked(s: ReturnType<typeof useStore.getState>, workspace
 
 const PROBLEMS: Record<string, string> = {
   turn_active: TURN_RUNNING,
-  workspace_busy: "Suneiro Cloud is still finishing work in this chat. Try again in a moment.",
-  recovery_busy: "Suneiro Cloud is still restoring this chat's workspace. Try again later.",
+  workspace_busy: "Suneiro Cloud is still finishing work in this task. Try again in a moment.",
+  recovery_busy: "Suneiro Cloud is still restoring this task. Try again later.",
   message_sending: "Your message is still being sent. Try again in a moment.",
-  start_unconfirmed: "It isn't known yet whether Suneiro Cloud started this chat. Reload the page, then delete it.",
+  start_unconfirmed: "It isn't known yet whether Suneiro Cloud started this task. Reload the page, then delete it.",
   // Only a Phantom that doesn't delete without the repository yet.
-  repository_unavailable: "Suneiro Cloud didn't delete this chat: your account no longer has access to this chat's repository. The chat is still in your list. Connect the repository again, then retry.",
-  unauthorized: "Your sign-in has expired. Sign in again, then delete the chat.",
-  forbidden: "Your sign-in isn't allowed to delete chats.",
+  repository_unavailable: "Suneiro Cloud didn't delete this task: your account no longer has access to this task's repository. The task is still in your list. Connect the repository again, then retry.",
+  unauthorized: "Your sign-in has expired. Sign in again, then delete the task.",
+  forbidden: "Your sign-in isn't allowed to delete tasks.",
 };
 
 const ROOT_PROBLEMS: Record<string, string> = {
   turn_active: ROOT_RUNNING,
   root_busy: "Root is still doing something you allowed. Wait until it is done, then delete the chat.",
   forbidden: "Your sign-in isn't allowed to delete chats.",
-  unauthorized: PROBLEMS.unauthorized,
+  unauthorized: "Your sign-in has expired. Sign in again, then delete the chat.",
   message_sending: "Root is still getting your message or your choice of the model. Try again in a moment.",
 };
 
@@ -69,5 +69,5 @@ export function deleteProblem(error: unknown, root = false): string {
   if (typeof code === "string" && Object.hasOwn(problems, code)) return problems[code];
   if (status === 429) return "Too many requests. Wait a minute, then try again.";
   if (root) return "Suneiro Cloud didn't confirm the deletion, so the chat is still here. Check your connection and try again.";
-  return "Suneiro Cloud didn't confirm the deletion, so the chat is still in your list. Check your connection and try again.";
+  return "Suneiro Cloud didn't confirm the deletion, so the task is still in your list. Check your connection and try again.";
 }

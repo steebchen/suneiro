@@ -17,7 +17,7 @@ for (const [name, large, small] of [["offsetHeight", 5000, 40], ["offsetWidth", 
   Object.defineProperty(win.HTMLElement.prototype, name, { configurable: true, get() { return /overflow/.test(this.className) ? large : small; } });
 
 const REMOVED = "[Removed: this chat was deleted]";
-const CALM = "This part was removed because a chat was deleted.";
+const CALM = "This part was removed because a task was deleted.";
 /** What only the task knows that gets deleted, and what only the other one does. */
 const BANK = { title: "Rotate the bank keys", prompt: "Rotate the bank keys\nThe vault is number seven.", note: "Vault seven is open again." };
 const THEME = { title: "Add a dark theme", prompt: "Add a dark theme\nIt follows the system.", note: "The theme follows the system." };
@@ -133,7 +133,7 @@ test("deleted in another tab: everything this tab has of the chat goes at once, 
     await until("it is gone", () => s().workspaces.length === 1);
     assert.deepEqual(kept(OF_BANK), []);
     assert.deepEqual(s().workspaces.map((w) => w.id), [r.id("dark")]);
-    assert.match(main(), /A chat that was deleted/);
+    assert.match(main(), /A task that was deleted/);
     assert.match(main(), /News: The theme follows the system\./, "Root's answer to the other task's note");
     assert.match(main(), /Start both/, "what the user wrote");
     const now = drawn();
@@ -247,7 +247,7 @@ test("a screen reader hears it once", () =>
     await look();
     await settle(50);
     watch.disconnect();
-    assert.deepEqual(heard.filter(Boolean), ["This chat was deleted from Suneiro Cloud."]);
+    assert.deepEqual(heard.filter(Boolean), ["This task was deleted from Suneiro Cloud."]);
   }));
 
 // ---- What still arrives, and what waits ----
@@ -275,7 +275,7 @@ test("a reload before the chat is erased: the service still sends the text, and 
   run({}, async (r) => {
     await r.remove(BANK.title);
     await reload(r);
-    await until("the rows", () => /A chat that was deleted/.test(main()));
+    await until("the rows", () => /A task that was deleted/.test(main()));
     assert.deepEqual(kept(OF_BANK), []);
   }));
 
@@ -380,7 +380,7 @@ test("two tasks from one turn, one of them deleted: after a reload no card says 
     await r.remove(BANK.title);
     r.cloud.purge();
     await reload(r);
-    await until("the rows", () => /A chat that was deleted/.test(main()));
+    await until("the rows", () => /A task that was deleted/.test(main()));
     // The projects, each card when Root asked for it, and each once it was allowed: the service takes the text out of the whole turn.
     assert.deepEqual(cards(), Array(5).fill(CALM));
     assert.equal(failed(), 0);
@@ -401,7 +401,7 @@ test("a real failure still says that it failed, before and after its text was re
     await say("Start one");
     await until("the card", () => s().views.root.questions.length === 1);
     await synced(r);
-    assert.ok(cards().some((c) => /^Didn't start a chat.*unknown project/.test(c)), cards().join("\n"));
+    assert.ok(cards().some((c) => /^Didn't start a task.*unknown project/.test(c)), cards().join("\n"));
     await app.click(button("Allow"));
     await until("the task", () => s().workspaces.length === 1);
     await synced(r);
@@ -409,7 +409,7 @@ test("a real failure still says that it failed, before and after its text was re
     r.cloud.purge();
     await reload(r);
     await until("the rows", () => cards().length === 4);
-    assert.deepEqual(cards(), [CALM, CALM, `Didn't start a chat${CALM}`, CALM]);
+    assert.deepEqual(cards(), [CALM, CALM, `Didn't start a task${CALM}`, CALM]);
     assert.equal(failed(), 1);
   }));
 

@@ -86,12 +86,12 @@ const click = (el) => act(async () => el.click());
 const key = (name, el = doc.activeElement, more = {}) => act(async () => void el.dispatchEvent(new win.KeyboardEvent("keydown", { key: name, bubbles: true, cancelable: true, ...more })));
 const menu = async (within = $("main header")) => {
   await click(within.querySelector("[aria-haspopup=menu]"));
-  return items().find((i) => i.textContent.includes("Delete chat"));
+  return items().find((i) => i.textContent.includes("Delete task"));
 };
 /** Menu, "Delete chat", and the answer to the question. */
 const remove = async (within) => {
   await click(await menu(within));
-  await click(named("Delete chat", dialog()));
+  await click(named("Delete task", dialog()));
 };
 const deletions = (p) => p.requests.filter((r) => r.method === "DELETE");
 const listed = (id) => s().workspaces.some((w) => w.id === id);
@@ -101,8 +101,8 @@ test("deleting asks first, says what goes and what stays, and nothing is sent be
     const { workspaceId, taskId } = await chat(p);
     await click(await menu());
     const text = dialog().textContent;
-    assert.match(text, /Delete this chat\?.*Fix the login/);
-    assert.match(text, /for good, with its messages, images, results and cloud workspace\. It can't be restored\./);
+    assert.match(text, /Delete this task\?.*Fix the login/);
+    assert.match(text, /for good, with its messages, images and results\. It can't be restored\./);
     assert.match(text, /Work that wasn't pushed is lost\. Branches and pull requests on GitHub stay\./);
     assert.doesNotMatch(text, /Root/, "this account has none");
     assert.equal(doc.activeElement.textContent, "Cancel", "the safe answer is the one Enter gives");
@@ -137,7 +137,7 @@ test("the chat leaves the list only once the cloud confirmed, and an open chat m
     assert.equal(s().page, "home");
     assert.ok(!dialog());
     await until("focus", () => doc.activeElement === $("main"));
-    assert.equal($("[role=status]").textContent, "Chat deleted.");
+    assert.equal($("[role=status]").textContent, "Task deleted.");
     assert.ok(!$("main").textContent.includes("Fix the login"));
     // From Home, deleting another chat stays on Home.
     p.deletion.hold = undefined;
@@ -152,7 +152,7 @@ test("not while a turn runs, and the reason is shown", () =>
     const { workspaceId, taskId } = await chat(p, "Run");
     const item = await menu();
     assert.equal(item.getAttribute("aria-disabled"), "true");
-    assert.equal(doc.getElementById(item.getAttribute("aria-describedby")).textContent, "A turn is running. Stop it first, then delete the chat.");
+    assert.equal(doc.getElementById(item.getAttribute("aria-describedby")).textContent, "A turn is running. Stop it first, then delete the task.");
     await click(item);
     assert.ok(!dialog());
     await key("Escape");
@@ -163,7 +163,7 @@ test("not while a turn runs, and the reason is shown", () =>
     await act(async () => p.ask(quiet.taskId, "question", "q1"));
     await until("asked", () => s().views[quiet.sessionId].questions.length > 0);
     assert.match(dialog().querySelector("[role=alert]").textContent, /A turn is running/);
-    await click(named("Delete chat", dialog()));
+    await click(named("Delete task", dialog()));
     assert.deepEqual(deletions(p), []);
     await key("Escape");
     await app.close();
@@ -172,10 +172,10 @@ test("not while a turn runs, and the reason is shown", () =>
     const later = await open(p);
     await act(async () => useStore.setState({ page: "home" }));
     assert.equal(s().views[taskId].state, "disconnected");
-    const row = await until("listed", () => $("main").textContent.includes("Run")).then(() => $(`[aria-label="Chat options: Run"]`).parentElement);
+    const row = await until("listed", () => $("main").textContent.includes("Run")).then(() => $(`[aria-label="Task options: Run"]`).parentElement);
     await remove(row);
     await until("refused", () => dialog().querySelector("[role=alert]").textContent);
-    assert.match(dialog().textContent, /A turn is running\. Stop it first, then delete the chat\./);
+    assert.match(dialog().textContent, /A turn is running\. Stop it first, then delete the task\./);
     assert.ok(listed(taskId));
     assert.equal(deletions(p).length, 1);
     await later.close();
@@ -187,13 +187,13 @@ test("an error keeps the chat and says so; the same dialog retries", () =>
     await act(async () => actions.setDraft(sessionId, "Unsent"));
     await click(await menu());
     for (const [refuse, message] of [
-      [{ status: 500, code: "internal_error" }, /didn't confirm the deletion, so the chat is still in your list/],
-      [{ status: 403, code: "forbidden" }, /isn't allowed to delete chats/],
-      [{ status: 409, code: "workspace_busy" }, /still finishing work in this chat/],
+      [{ status: 500, code: "internal_error" }, /didn't confirm the deletion, so the task is still in your list/],
+      [{ status: 403, code: "forbidden" }, /isn't allowed to delete tasks/],
+      [{ status: 409, code: "workspace_busy" }, /still finishing work in this task/],
       [{ status: 429, code: "rate_limited" }, /Too many requests/],
     ]) {
       p.deletion.refuse = refuse;
-      await click(named("Delete chat", dialog()) ?? named("Try again", dialog()));
+      await click(named("Delete task", dialog()) ?? named("Try again", dialog()));
       await until("answered", () => message.test(dialog().querySelector("[role=alert]").textContent));
       assert.doesNotMatch(dialog().textContent, /internal deletion detail/);
       assert.ok(listed(workspaceId), refuse.code);
@@ -221,7 +221,7 @@ test("already deleted elsewhere counts as deleted; out of reach does not", async
       const { workspaceId, taskId } = await chat(p);
       await click(await menu());
       gone(p, taskId);
-      await click(named("Delete chat", dialog()));
+      await click(named("Delete task", dialog()));
       await until(what, () => !listed(workspaceId));
       assert.equal(s().page, "home");
     });
@@ -230,11 +230,11 @@ test("already deleted elsewhere counts as deleted; out of reach does not", async
     const { workspaceId } = await chat(p);
     await click(await menu());
     p.deletion.refuse = { status: 404, code: "not_found" };
-    await click(named("Delete chat", dialog()));
+    await click(named("Delete task", dialog()));
     await until("still readable", () => /didn't confirm the deletion/.test(dialog().textContent));
     p.repositories.length = 0;
     await click(named("Try again", dialog()));
-    await until("no repository", () => /no longer has access to this chat's repository/.test(dialog().textContent));
+    await until("no repository", () => /no longer has access to this task's repository/.test(dialog().textContent));
     assert.ok(listed(workspaceId));
   });
 });
@@ -322,7 +322,7 @@ test("deleted on another device while it is open here: it goes, with a word abou
     await until("noticed", () => !listed(workspaceId));
     assert.equal(s().page, "home");
     assert.equal(s().views[sessionId], undefined);
-    assert.equal(s().toast.text, "This chat was deleted from Suneiro Cloud.");
+    assert.equal(s().toast.text, "This task was deleted from Suneiro Cloud.");
   }));
 
 test("an archived chat can be deleted from Home", () =>
@@ -333,10 +333,10 @@ test("an archived chat can be deleted from Home", () =>
     await act(async () => useStore.setState({ views: { ...s().views, [sessionId]: { ...s().views[sessionId], state: "running" } } }));
     await act(async () => actions.openHome());
     await click([...doc.querySelectorAll("main header button")].find((b) => /^Archived 1/.test(b.textContent)));
-    const row = $(`[aria-label="Chat options: Fix the login"]`).parentElement;
+    const row = $(`[aria-label="Task options: Fix the login"]`).parentElement;
     await click(await menu(row));
     assert.ok(dialog());
-    await click(named("Delete chat", dialog()));
+    await click(named("Delete task", dialog()));
     await until("gone from the list", () => /Archived 0/.test($("main header").textContent));
     assert.equal(p.tasks.get(taskId).status, "expired");
   }));
@@ -346,9 +346,9 @@ test("a draft that was never sent goes without a call, one being sent not at all
     const draft = await chat(p, null);
     await act(async () => actions.setDraft(draft.sessionId, "Never sent"));
     await click(await menu());
-    assert.match(dialog().textContent, /This chat was not started\. Its unsent text and images are deleted for good/);
+    assert.match(dialog().textContent, /This task was not started\. Its unsent text and images are deleted for good/);
     assert.doesNotMatch(dialog().textContent, /Suneiro Cloud/);
-    await click(named("Delete chat", dialog()));
+    await click(named("Delete task", dialog()));
     await until("gone", () => !listed(draft.workspaceId));
     assert.deepEqual([deletions(p).length, p.tasks.size], [0, 0]);
     assert.equal(s().drafts[draft.sessionId], undefined);
@@ -374,11 +374,11 @@ test("keyboard: open, move, close, answer, with focus where it belongs", () =>
   run({}, async (p) => {
     const { workspaceId } = await chat(p);
     const trigger = $("main header [aria-haspopup=menu]");
-    assert.equal(trigger.getAttribute("aria-label"), "Chat options: Fix the login");
+    assert.equal(trigger.getAttribute("aria-label"), "Task options: Fix the login");
     await act(async () => trigger.focus());
     await click(trigger);
     assert.equal(trigger.getAttribute("aria-expanded"), "true");
-    assert.deepEqual([$("[role=menu]").getAttribute("aria-label"), items().map((i) => i.textContent.trim())], ["Chat options: Fix the login", ["Rename…", "Archive", "Delete chat"]]);
+    assert.deepEqual([$("[role=menu]").getAttribute("aria-label"), items().map((i) => i.textContent.trim())], ["Task options: Fix the login", ["Rename…", "Archive", "Delete task"]]);
     assert.ok(doc.activeElement === items()[0]);
     await key("ArrowDown");
     assert.ok(doc.activeElement === items()[1]);
@@ -391,10 +391,10 @@ test("keyboard: open, move, close, answer, with focus where it belongs", () =>
     await click(await menu());
     const box = dialog();
     assert.equal(box.getAttribute("aria-modal"), "true");
-    assert.match(doc.getElementById(box.getAttribute("aria-labelledby")).textContent, /Delete this chat\?/);
+    assert.match(doc.getElementById(box.getAttribute("aria-labelledby")).textContent, /Delete this task\?/);
     assert.match(doc.getElementById(box.getAttribute("aria-describedby")).textContent, /can't be restored/);
     await key("Tab");
-    assert.equal(doc.activeElement.textContent, "Delete chat");
+    assert.equal(doc.activeElement.textContent, "Delete task");
     await key("Tab");
     assert.equal(doc.activeElement.textContent, "Cancel", "focus stays in the dialog");
     // The app's shortcuts don't act behind the question.
@@ -431,7 +431,7 @@ test("the desktop keeps its archive button and offers no deletion", async () => 
       const view = createRoot(container);
       await act(async () => view.render(element));
       await settle(10);
-      assert.ok(container.querySelector('[title="Archive cloud task"], [title^="Hide the chat in the archive"]'), `${what}: archive`);
+      assert.ok(container.querySelector('[title="Archive cloud task"], [title^="Hide the task in the archive"]'), `${what}: archive`);
       assert.ok(!container.querySelector("[aria-haspopup=menu]"), what);
       await act(async () => view.unmount());
       container.remove();

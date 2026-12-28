@@ -403,7 +403,7 @@ const withTask = (options, body) =>
     await body(r, tell, id);
   });
 const limit = (r) => (r.cloud.refuse.message = { status: 429, code: "root_limit_reached", details: { scope: "account" } });
-const link = (row) => row.querySelector("button[title^='Open this chat']");
+const link = (row) => row.querySelector("button[title^='Open this task']");
 /** A text of `n` lines is cut after three. There is no layout here. */
 const lines = (el) => 20 * el.textContent.split("\n").length;
 Object.defineProperty(win.HTMLElement.prototype, "scrollHeight", { configurable: true, get() { return this.matches("[data-note-text]") ? lines(this) : 0; } });
@@ -488,7 +488,7 @@ test("a deleted chat's note has no name, no words and no link", () =>
     limit(r);
     await tell("question", "Which bank key?");
     const gone = () => {
-      assert.equal(text(rows()[0]), "A chat that was deleted");
+      assert.equal(text(rows()[0]), "A task that was deleted");
       assert.ok(!rows()[0].querySelector("button"));
       assert.doesNotMatch(main(), /Removed|dark theme|bank key/);
       assert.equal(rows().length, 1);
@@ -1057,17 +1057,17 @@ test("the card of a task to start has its model, branch and short commit, and th
     r.p.archive.days = 30;
     await reload(r);
     await until("the card once more", card);
-    assert.match(text(card()), /Cleared chats go to the archive\. You can restore them there until Suneiro Cloud deletes them for good after 30 days\./);
+    assert.match(text(card()), /Cleared tasks go to the archive\. You can restore them there until Suneiro Cloud deletes them for good after 30 days\./);
     assert.doesNotMatch(text(card()), /may not be restorable once/);
   }));
 
 // ---- Deleting another chat: what Root forgets with it ----
 
-const FORGETS = "Root forgets this chat too. It may also forget other things you told it, even decisions about other chats. What you asked it to remember stays if it saved that right away, in your exact words.";
+const FORGETS = "Root forgets this task too. It may also forget other things you told it, even decisions about other tasks. What you asked it to remember stays if it saved that right away, in your exact words.";
 /** The question before the open chat is deleted. */
 const askInChat = async () => {
   await click($("main header [aria-haspopup=menu]"), "the chat's menu");
-  await click([...doc.querySelectorAll("[role=menuitem]")].find((b) => /^Delete chat/.test(text(b))), "Delete chat");
+  await click([...doc.querySelectorAll("[role=menuitem]")].find((b) => /^Delete task/.test(text(b))), "Delete task");
 };
 const said = () => [...dialog().querySelectorAll("p:not([role])")].map(text);
 
@@ -1077,7 +1077,7 @@ test("the question before a chat is deleted says what Root forgets with it, also
     await askInChat();
     assert.deepEqual(said(), [
       "Rotate the bank keys",
-      "The chat is deleted from Suneiro Cloud for good, with its messages, images, results and cloud workspace. It can't be restored.",
+      "The task is deleted from Suneiro Cloud for good, with its messages, images and results. It can't be restored.",
       "Work that wasn't pushed is lost. Branches and pull requests on GitHub stay.",
       FORGETS,
     ]);
@@ -1099,7 +1099,7 @@ test("a draft that was never sent is nothing that Root knows, and Root's own cha
   run({}, async () => {
     await app.newChat();
     await askInChat();
-    assert.deepEqual(said().slice(1), ["This chat was not started. Its unsent text and images are deleted for good and can't be restored."]);
+    assert.deepEqual(said().slice(1), ["This task was not started. Its unsent text and images are deleted for good and can't be restored."]);
     await click(button("Cancel", dialog()));
     await openRoot();
     await ask();

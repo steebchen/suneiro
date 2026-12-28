@@ -52,10 +52,10 @@ test("Root's tool calls read as what it did, with the target chat", () => {
   const removed = "[Removed: this chat was deleted]";
   for (const tool of ["start_chat", "message_chat", "clear_chats", "read_chat", "search_chats"]) {
     const step = rootStep(call(tool, removed, { rawInput: { projectId: "p", chatId: "c" } }));
-    assert.deepEqual([step.tone, step.label, step.detail, step.chat], ["removed", "This part was removed because a chat was deleted.", null, null], tool);
+    assert.deepEqual([step.tone, step.label, step.detail, step.chat], ["removed", "This part was removed because a task was deleted.", null, null], tool);
   }
   const failed = rootStep(call("start_chat", removed, { status: "failed" }));
-  assert.deepEqual([failed.tone, failed.label, failed.detail], ["failed", "Didn't start a chat", "This part was removed because a chat was deleted."]);
+  assert.deepEqual([failed.tone, failed.label, failed.detail], ["failed", "Didn't start a chat", "This part was removed because a task was deleted."]);
   assert.equal(rootStep({ toolCallId: "t", title: "Edit file" }), null);
 });
 
