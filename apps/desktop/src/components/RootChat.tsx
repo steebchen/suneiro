@@ -284,7 +284,17 @@ export function RootRequestCard({ question, request }: { question: PendingQuesti
   // By the name that the picker has for it.
   const model = useStore((s) => s.rootModels?.models.find((m) => m.id === request.model)?.name) ?? request.model;
   const about = ([["Model", model], ["Branch", request.branch], ["Commit", request.revision?.slice(0, 7)]] as const).filter(([, value]) => !!value);
-  const decide = (decision: "allow" | "deny") => void actions.answerQuestion(ROOT_ID, question.requestId, { action: "accept", content: { decision } });
+  // The click shows at once: the buttons lock, the card says what is happening, and a send that fails says so on the card with a retry (Luca, 28 Dec).
+  const [sending, setSending] = useState<"allow" | "deny" | null>(null);
+  const [failed, setFailed] = useState<"allow" | "deny" | null>(null);
+  const decide = async (decision: "allow" | "deny") => {
+    if (sending) return;
+    setSending(decision);
+    setFailed(null);
+    const accepted = await actions.answerQuestion(ROOT_ID, question.requestId, { action: "accept", content: { decision } });
+    setSending(null);
+    if (!accepted) setFailed(decision);
+  };
   return (
     <div role="group" aria-label="Root needs your OK" className="mb-2 rounded-xl border border-warn/50 bg-elevated p-3.5 shadow-sm">
       <div className="flex flex-wrap items-center gap-x-1.5 gap-y-1 text-[13.5px] font-medium">
@@ -314,11 +324,31 @@ export function RootRequestCard({ question, request }: { question: PendingQuesti
         // Plain text on purpose: formatting could hide part of what will be sent.
         <div aria-label={request.question ? "Answer" : "Text"} className="selectable mt-2 max-h-56 overflow-y-auto rounded-md border border-border bg-bg px-3 py-2 text-[12.5px] whitespace-pre-wrap">{request.text}</div>
       )}
-      <div className="mt-3 flex gap-2">
-        <button onClick={() => decide("allow")} className="flex items-center gap-1 rounded-md bg-accent px-3 py-1.5 text-xs font-medium text-accent-fg">
-          Allow <ArrowRight size={12} />
+      <div className="mt-3 flex flex-wrap items-center gap-2">
+        <button
+          onClick={() => void decide("allow")}
+          disabled={sending !== null}
+          aria-busy={sending === "allow"}
+          className={clsx("flex items-center gap-1 rounded-md bg-accent px-3 py-1.5 text-xs font-medium text-accent-fg", sending !== null && "cursor-default opacity-60")}
+        >
+          {sending === "allow" && <Loader2 size={12} className="animate-spin" />}
+          {sending === "allow" ? "Allowed, sending…" : failed === "allow" ? "Try again" : "Allow"}
+          {sending !== "allow" && <ArrowRight size={12} />}
         </button>
-        <button onClick={() => decide("deny")} className="rounded-md border border-border px-3 py-1.5 text-xs font-medium hover:bg-hover">Don't allow</button>
+        <button
+          onClick={() => void decide("deny")}
+          disabled={sending !== null}
+          aria-busy={sending === "deny"}
+          className={clsx("flex items-center gap-1 rounded-md border border-border px-3 py-1.5 text-xs font-medium hover:bg-hover", sending !== null && "cursor-default opacity-60")}
+        >
+          {sending === "deny" && <Loader2 size={12} className="animate-spin" />}
+          {sending === "deny" ? "Declining…" : failed === "deny" ? "Try again: don't allow" : "Don't allow"}
+        </button>
+        {failed && !sending && (
+          <span role="alert" className="flex items-center gap-1 text-xs text-danger">
+            <CircleAlert size={12} /> Your answer didn't reach Suneiro Cloud. Nothing was sent; try again.
+          </span>
+        )}
       </div>
     </div>
   );

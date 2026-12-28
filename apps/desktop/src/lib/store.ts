@@ -2164,6 +2164,8 @@ export const actions = {
     const accepted = await guard(unlessRootGone(sessionId, api.answerQuestion(sessionId, requestId, response).then(() => true)));
     const v = get().views[sessionId];
     if (accepted && v) set({ views: { ...get().views, [sessionId]: { ...v, questions: v.questions.filter((q) => q.requestId !== requestId) } } });
+    // The card shows a failed send with a retry instead of staying silent.
+    return accepted === true;
   },
 
   async respondPermission(sessionId: string, requestId: string, optionId: string | null) {
