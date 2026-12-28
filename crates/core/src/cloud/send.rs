@@ -246,8 +246,8 @@ impl Cloud {
             None => None,
         };
         // The turn of an unclear message may still be admitted.
-        let held = (again.is_some() || waits.is_some())
-            && self.permits.lock().contains_key(session_id);
+        let held =
+            (again.is_some() || waits.is_some()) && self.permits.lock().contains_key(session_id);
         let permit = if held {
             None
         } else {

@@ -30,7 +30,9 @@ pub(super) struct Waits {
 )]
 pub enum QueueChange {
     /// `now`: instead of the running turn.
-    Send { now: bool },
+    Send {
+        now: bool,
+    },
     Save {
         prompt: String,
         expected_version: i64,
@@ -272,7 +274,10 @@ impl Cloud {
         when_busy: &str,
         key: &str,
     ) -> Result<bool> {
-        let waits = self.waits(session_id, if when_busy == "stop" { "stop" } else { "queue" });
+        let waits = self.waits(
+            session_id,
+            if when_busy == "stop" { "stop" } else { "queue" },
+        );
         ensure!(waits.when == when_busy, "Unknown way to send a message");
         ensure!(
             self.session_link(session_id)?.task_id.is_some(),
@@ -345,7 +350,10 @@ impl Cloud {
         key: &str,
         waits: &Waits,
     ) -> Result<bool> {
-        ensure!(uuid::Uuid::parse_str(key).is_ok(), "Invalid key for a change");
+        ensure!(
+            uuid::Uuid::parse_str(key).is_ok(),
+            "Invalid key for a change"
+        );
         let link = self.session_link(session_id)?;
         let path = item_path(&link, item_id)?;
         let request = json!({"itemId": item_id, "change": change});
@@ -415,7 +423,9 @@ impl Cloud {
             } => (
                 Method::PATCH,
                 path,
-                Some(json!({"prompt": prompt, "expectedVersion": expected_version, "editId": edit_id})),
+                Some(
+                    json!({"prompt": prompt, "expectedVersion": expected_version, "editId": edit_id}),
+                ),
             ),
         };
         let answer = http::request(

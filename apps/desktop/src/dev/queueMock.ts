@@ -12,12 +12,13 @@ const seed = (): QueueItem[] => [
 /** The core with a cloud that keeps waiting messages, for `?cloud-queue` in the browser preview; `off`: it was switched off, `paused`: the task is paused. */
 export function createQueueMock({ mode, emit }: { mode: string | null; emit: (...events: CoreEvent[]) => void }) {
   const on = mode !== null;
+  const sessions: Record<string, unknown[]> = on ? { wq: [{ id: CHAT, workspaceId: "wq", agentId: "claude", acpSessionId: null, parentSessionId: null, title: "", createdAt: 1, model: "claude-sonnet-4-6", effort: null }] } : {};
   let items = seed().map((i): QueueItem => (mode === "off" || mode === "paused" ? { ...i, now: undefined, state: "held", code: mode === "off" ? "queue_unavailable" : "task_ended" } : i));
   const list = (): CoreEvent => ({ type: "cloudQueue", sessionId: CHAT, ...(mode === "off" ? { items: null, held: items } : { items }), limit: 5, pause: mode === "paused" ? "paused" : null });
   const change = (id: string, next: Partial<QueueItem>) => (items = items.map((i) => (i.id === id ? { ...i, ...next } : i)));
   return {
     workspaces: on ? [{ id: "wq", repoId: "r2", name: "Cloud", branch: "main", baseBranch: "main", path: "phantom://preview/wq", status: "ready", createdAt: Date.now() - 1200e3, title: "Speed up the invoice export", archivedAt: null, unread: false }] : [],
-    sessions: on ? { wq: [{ id: CHAT, workspaceId: "wq", agentId: "claude", acpSessionId: null, parentSessionId: null, title: "", createdAt: 1, model: "claude-sonnet-4-6", effort: null }] } : {},
+    sessions,
     history: on
       ? [
           { type: "userMessage", sessionId: CHAT, text: "The invoice export takes 40 seconds for large accounts. Find out why, and make it faster.", ts: Date.now() - 600e3, images: [] },

@@ -347,6 +347,8 @@ impl Store {
     /// At the start of the app no answer is under way any more: whatever still waits for one is uncertain.
     pub(super) fn cloud_forget_answers(&self) -> Result<()> {
         self.conn.lock().execute("UPDATE cloud_commands SET state='uncertain' WHERE state='pending' AND kind IN ('create','message')", [])?;
+        // What came of a change to a waiting message is in the cloud's list, and its row with the key is gone.
+        self.conn.lock().execute("UPDATE cloud_commands SET state='given_up' WHERE state IN ('pending','uncertain') AND kind='queue'", [])?;
         Ok(())
     }
     pub(super) fn cloud_prompt(&self, id: &str) -> Result<Option<Prompt>> {
@@ -364,11 +366,21 @@ impl Store {
     }
     /// Whether an accepted message went into the cloud's list of messages that wait.
     pub(super) fn cloud_was_queued(&self, id: &str) -> Result<bool> {
-        Ok(self.cloud_entry(id)?.is_some_and(|e| e.response["queuedId"].is_string()))
+        Ok(self
+            .cloud_entry(id)?
+            .is_some_and(|e| e.response["queuedId"].is_string()))
     }
     /// Any command of the ledger.
     pub(super) fn cloud_entry(&self, id: &str) -> Result<Option<Entry>> {
-        let row: Option<(String, String, String, String, Option<String>)> = self.conn.lock().query_row("SELECT workspace_id,kind,request,state,response FROM cloud_commands WHERE id=?1", [id], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?))).optional()?;
+        let row: Option<(String, String, String, String, Option<String>)> = self
+            .conn
+            .lock()
+            .query_row(
+                "SELECT workspace_id,kind,request,state,response FROM cloud_commands WHERE id=?1",
+                [id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+            )
+            .optional()?;
         row.map(|(workspace_id, kind, request, state, response)| {
             Ok(Entry {
                 workspace_id,
@@ -998,11 +1010,7 @@ fn workspace_command(session: &str, event: &RemoteEvent) -> Option<Value> {
         out
     };
     if phase == "done" && p["result"].is_object() {
-        value["result"] = known(
-            &p["result"],
-            &["revision", "contentHash", "branch", "url"],
-        )
-        .into();
+        value["result"] = known(&p["result"], &["revision", "contentHash", "branch", "url"]).into();
     }
     if phase == "done" && p["error"].is_object() {
         let mut error = known(&p["error"], &["code", "url"]);

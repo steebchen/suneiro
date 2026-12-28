@@ -436,9 +436,13 @@ pub async fn response(
                 plan_limit_message(details)
             )
         } else if let Some(message) = admission_message(code, details) {
-            format!("{message} (Suneiro Cloud {code}, HTTP {status}); the command was not accepted.")
+            format!(
+                "{message} (Suneiro Cloud {code}, HTTP {status}); the command was not accepted."
+            )
         } else if let Some(message) = super::cache::allocation_message(Some(code)) {
-            format!("Suneiro Cloud refused this ({code}, HTTP {status}); {message} It was not retried.")
+            format!(
+                "Suneiro Cloud refused this ({code}, HTTP {status}); {message} It was not retried."
+            )
         } else {
             format!("Suneiro Cloud refused this ({code}, HTTP {status}); it was not retried.")
         };

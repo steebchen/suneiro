@@ -393,7 +393,10 @@ async fn a_follow_up_waits_for_a_turn_that_another_device_began_first() -> Resul
     let chat = chat(true, "idle").await?;
     chat.fake.lock().begin("From the phone", None);
     assert!(chat.send("One").await?);
-    assert_eq!(chat.posts()[0].raw_body, r#"{"prompt":"One","whenBusy":"queue"}"#);
+    assert_eq!(
+        chat.posts()[0].raw_body,
+        r#"{"prompt":"One","whenBusy":"queue"}"#
+    );
     assert_eq!(texts(&chat.list()), ["One"]);
     assert_eq!(chat.turns(), ["From the phone"]);
     Ok(())
@@ -435,7 +438,11 @@ async fn every_change_of_a_waiting_message_is_one_request_as_on_the_web() -> Res
         ("POST", format!("/queue/{a}/editing"), held),
         ("POST", format!("/queue/{a}/editing"), closed),
         ("PATCH", format!("/queue/{a}"), saved),
-        ("POST", format!("/queue/{b}/send"), r#"{"whenBusy":"stop"}"#.into()),
+        (
+            "POST",
+            format!("/queue/{b}/send"),
+            r#"{"whenBusy":"stop"}"#.into(),
+        ),
         ("POST", format!("/queue/{b}/send"), "{}".into()),
         ("DELETE", format!("/queue/{c}"), String::new()),
     ]
@@ -476,7 +483,10 @@ async fn while_the_cloud_cannot_say_whether_it_has_a_message_nothing_goes_out() 
     }
     let said = chat.queue("One", "queue", &key).await.unwrap_err();
     assert_eq!(said["operation"], key);
-    assert_eq!((&said["definite"], said.get("missing")), (&json!(false), None));
+    assert_eq!(
+        (&said["definite"], said.get("missing")),
+        (&json!(false), None)
+    );
     // Neither this one nor another.
     for (text, key) in [("One", key.clone()), ("Two", new_key())] {
         assert!(chat.queue(text, "queue", &key).await.is_err());
@@ -516,15 +526,30 @@ async fn a_change_without_a_clear_answer_is_asked_for_before_it_goes_out_again()
     let key = new_key();
     let send = || chat.cloud.queue_change("session", &id, NOW, &key);
     assert_eq!(problem(&send().await.unwrap_err())["missing"], true);
+    assert_eq!(chat.store.cloud_entry(&key)?.unwrap().state, "uncertain");
     chat.fake.lock().way = Way::Take;
     assert!(!send().await?);
-    let all = chat.server.requests.lock();
-    let keys: Vec<_> = all
-        .iter()
-        .filter(|r| r.path.contains(&id))
-        .map(|r| r.headers["idempotency-key"].clone())
-        .collect();
+    let keys: Vec<_> = {
+        let all = chat.server.requests.lock();
+        let mine = all.iter().filter(|r| r.path.contains(&id));
+        mine.map(|r| r.headers["idempotency-key"].clone()).collect()
+    };
     assert_eq!(keys, [key.clone(), key.clone()]);
+    // After a restart its row is gone, so nobody asks for it, nor sends it, any more.
+    let id = chat.fake.lock().add("Three");
+    chat.fake.lock().way = Way::Lose;
+    let key = new_key();
+    let sent = chat.cloud.queue_change("session", &id, SEND, &key).await;
+    assert!(sent.is_err());
+    chat.cloud.detach();
+    let (cloud, _) = open(&chat.store, &chat.vault)?;
+    assert_eq!(chat.store.cloud_entry(&key)?.unwrap().state, "given_up");
+    chat.server.requests.lock().clear();
+    cloud.connect("session").await?;
+    let all = chat.server.requests.lock();
+    assert!(all
+        .iter()
+        .all(|r| !r.path.contains(&key) && r.method == "GET"));
     Ok(())
 }
 
@@ -534,7 +559,10 @@ async fn a_message_lost_on_the_way_goes_again_byte_for_byte_also_after_a_restart
     let key = new_key();
     chat.fake.lock().way = Way::Lose;
     let said = chat.queue("One", "stop", &key).await.unwrap_err();
-    assert_eq!((&said["operation"], &said["missing"]), (&json!(key), &json!(true)));
+    assert_eq!(
+        (&said["operation"], &said["missing"]),
+        (&json!(key), &json!(true))
+    );
     let past = chat.queue("Two", "queue", &new_key()).await.unwrap_err();
     assert_eq!(past["code"], "earlier_unconfirmed");
     // The key belongs to this text only.
@@ -646,7 +674,10 @@ async fn stop_holds_what_waits_and_the_app_sends_none_of_it() -> Result<()> {
         chat.look().await?;
     }
     let item = &chat.list()["items"][0];
-    assert_eq!((&item["state"], &item["code"]), (&json!("held"), &json!("task_stopped")));
+    assert_eq!(
+        (&item["state"], &item["code"]),
+        (&json!("held"), &json!("task_stopped"))
+    );
     assert_eq!(chat.turns(), Vec::<String>::new());
     assert_eq!(chat.writes().len(), 2, "the message and the Stop");
     Ok(())
@@ -690,7 +721,10 @@ async fn an_answer_that_never_has_the_list_does_not_empty_it() -> Result<()> {
         chat.cloud.emit_queue("session", true)?;
         Ok(chat.list())
     };
-    assert_eq!(texts(&take(json!({"task":task,"commandId":"turn"}))?), ["One"]);
+    assert_eq!(
+        texts(&take(json!({"task":task,"commandId":"turn"}))?),
+        ["One"]
+    );
     // One about a waiting message has it, and then nothing waits.
     assert!(texts(&take(json!({"task":task,"queuedId":"x"}))?).is_empty());
     Ok(())
@@ -737,9 +771,18 @@ async fn an_unclear_waiting_message_is_not_tried_again_in_a_paused_task() -> Res
         fake.status("cancelled");
     }
     chat.look().await?;
-    let sent = chat.cloud.send("session", "One".into(), vec![], Some(key.clone())).await;
-    assert!(matches!(sent.unwrap_err().downcast_ref(), Some(Unsent::Unclear { .. })));
-    assert_eq!(chat.queue("One", "queue", &key).await.unwrap_err()["operation"], key);
+    let sent = chat
+        .cloud
+        .send("session", "One".into(), vec![], Some(key.clone()))
+        .await;
+    assert!(matches!(
+        sent.unwrap_err().downcast_ref(),
+        Some(Unsent::Unclear { .. })
+    ));
+    assert_eq!(
+        chat.queue("One", "queue", &key).await.unwrap_err()["operation"],
+        key
+    );
     assert_eq!(chat.posts().len(), 1);
     Ok(())
 }
@@ -774,12 +817,18 @@ async fn a_full_list_says_how_many_it_takes_and_the_key_is_free_again() -> Resul
     let key = new_key();
     chat.fake.lock().way = Way::Refuse(409, "queue_full");
     let said = chat.queue("One", "queue", &key).await.unwrap_err();
-    assert_eq!((&said["code"], &said["details"]), (&json!("queue_full"), &json!({"allowed":5})));
+    assert_eq!(
+        (&said["code"], &said["details"]),
+        (&json!("queue_full"), &json!({"allowed":5}))
+    );
     assert!(!said["message"].as_str().unwrap().contains("Phantom"));
     let error = chat.send("One").await.unwrap_err();
     let error = serde_json::to_value(error.downcast_ref::<Unsent>())?;
     assert_eq!(error["outcome"], "refused");
-    assert_eq!((&error["code"], &error["details"]), (&json!("queue_full"), &json!({"allowed":5})));
+    assert_eq!(
+        (&error["code"], &error["details"]),
+        (&json!("queue_full"), &json!({"allowed":5}))
+    );
     chat.fake.lock().way = Way::Take;
     assert_eq!(chat.queue("One", "queue", &key).await, Ok(false));
     assert_eq!(chat.turns(), ["One"]);
