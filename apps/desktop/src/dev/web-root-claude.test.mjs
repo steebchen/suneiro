@@ -625,10 +625,10 @@ for (const state of ["ended", "not_accepted", "disconnected"])
       assert.doesNotMatch(text(find.parentElement), /1\/1/);
       // The line stays when the user has connected Claude again, also after a reload.
       await openPage();
-      await save("Anthropic API key");
+      await save();
       await until("connected", () => /Connected$/.test(text($("[data-claude]"))));
       await openRoot();
-      await until("it goes on", () => !$("[data-model-gone]") && box() === `${LARGE.name} · your Anthropic key`);
+      await until("it goes on", () => !$("[data-model-gone]") && box() === `${LARGE.name} · your Claude plan`);
       assert.deepEqual(lines(), [NEEDS]);
       await app.close();
       await app.open(r.p.endpoint, r.fetch);
@@ -708,6 +708,118 @@ test("a Claude model that is really no longer offered: the line and the notice s
     assert.deepEqual(lines(), [NOT_OFFERED]);
     assert.equal(text($("[data-model-gone] p")), `${NOT_OFFERED} Choose another model to go on.`);
     assert.doesNotMatch(text($("main")), /Claude connection/);
+  }));
+
+// ---- A plan token in place of a key, and the other way round ----
+
+const PAID = { plan_token: "your Claude plan", api_key: "your Anthropic key" };
+const KINDS = { plan_token: "Claude plan token", api_key: "Anthropic API key" };
+const PAYER_CHANGED = `Who pays for ${LARGE.name} has changed. Choose it again, or another model, to go on.`;
+const patches = (r) => r.log.filter((x) => x.method === "PATCH" && x.path === "/v1/root");
+const notice = () => $("main [data-model-gone]");
+const pays = (kind) => button(`${LARGE.name} · ${PAID[kind]}`, notice());
+/** The chat is on a model that this kind of connection pays. */
+const paidBy = (kind) => ({ before: (r) => (connected(kind)(r), (r.cloud.model = LARGE.id)) });
+
+for (const [from, to] of [["plan_token", "api_key"], ["api_key", "plan_token"]])
+  test(`${KINDS[to]} in place of the other: the model is still offered, and the user says that it is paid like that from now on`, () =>
+    run(paidBy(from), async (r) => {
+      await openRoot();
+      await until("Claude", () => box() === `${LARGE.name} · ${PAID[from]}`);
+      await type($("[data-composer]"), "What needs me?");
+      await openPage();
+      await click(button("Disconnect", page()));
+      await until("the choice", () => radio(KINDS[to]));
+      await save(KINDS[to]);
+      await until("connected", () => /Connected$/.test(text($("[data-claude]"))));
+      await openRoot();
+      await until("told", notice);
+      assert.equal(text(notice().querySelector("p")), PAYER_CHANGED);
+      assert.doesNotMatch(text($("main")), /no longer offered/);
+      assert.doesNotMatch(box(), /your|included/, "nobody pays until the user says so");
+      assert.deepEqual([...notice().querySelectorAll("button")].map(text), [...ROOT_MODELS.map((m) => `${m.name} · included in Suneiro Cloud`), ...CLAUDE_MODELS.map((m) => `${m.name} · ${PAID[to]}`)]);
+      // The menu doesn't say that it is chosen already.
+      await click(picker());
+      assert.deepEqual(choices().map((c) => c.getAttribute("aria-checked")), choices().map(() => "false"));
+      await click(picker());
+      assert.equal(patches(r).length, 0, "never by itself");
+      await click(pays(to));
+      await until("it goes on", () => !notice() && box() === `${LARGE.name} · ${PAID[to]}`);
+      assert.deepEqual(patches(r).map((x) => JSON.parse(x.body)), [{ model: LARGE.id }]);
+      assert.equal($("[data-composer]").value, "What needs me?");
+      assert.ok(!r.events.some((e) => e.type === "user_message"), "nothing is sent by itself");
+      await act(async () => void $("[data-composer]").dispatchEvent(new win.KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true })));
+      await until("sent", () => r.events.some((e) => e.type === "user_message"));
+    }));
+
+test("changed on another device, and only the message finds out: it comes back, and the notice says why", () =>
+  run(paidBy("plan_token"), async (r) => {
+    await openRoot();
+    connected("api_key")(r);
+    await sayWithout(r);
+    assert.equal(text(notice().querySelector("p")), PAYER_CHANGED);
+    assert.equal($("[data-composer]").value, "What needs me?");
+    assert.ok(!$("main [data-send-problem]"), "in one place only");
+    assert.doesNotMatch(text($("main")), /no longer offered/);
+    await reload(r);
+    assert.equal(text(notice().querySelector("p")), PAYER_CHANGED);
+  }));
+
+test("a model that is no longer offered, with another payer for the rest: it isn't called a change of the payer", () =>
+  run(paidBy("plan_token"), async (r) => {
+    await openRoot();
+    connected("api_key")(r);
+    r.cloud.claudeModels = false;
+    await sayWithout(r);
+    assert.equal(text(notice().querySelector("p")), `${NOT_OFFERED} Choose another model to go on.`);
+  }));
+
+test("the choice of the same model that never arrives: it says so, and is no success", () =>
+  run(paidBy("plan_token"), async (r) => {
+    connected("api_key")(r);
+    let down = false;
+    await app.close();
+    await app.open(r.p.endpoint, async (url, init) => {
+      if (down && init?.method === "PATCH") throw new TypeError("Failed to fetch");
+      return r.fetch(url, init);
+    });
+    await openRoot();
+    await until("told", notice);
+    down = true;
+    await click(pays("api_key"));
+    await until("said", () => s().toast);
+    assert.match(s().toast.text, /^The model wasn't changed\. Suneiro Cloud can't be reached right now\./);
+    assert.equal(text(notice().querySelector("p")), PAYER_CHANGED);
+    down = false;
+    await click(pays("api_key"));
+    await until("it goes on", () => !notice() && box() === `${LARGE.name} · your Anthropic key`);
+  }));
+
+test("chosen again in another tab while this one still reads: the notice goes here, too", () =>
+  run(paidBy("plan_token"), async (r) => {
+    connected("api_key")(r);
+    // Holds one answer about Root that is from before the choice.
+    let hold = false;
+    let go = null;
+    await app.close();
+    await app.open(r.p.endpoint, async (url, init) => {
+      const answer = await r.fetch(url, init);
+      if (hold && (init?.method ?? "GET") === "GET" && new URL(String(url)).pathname === "/v1/root") {
+        hold = false;
+        await new Promise((done) => (go = done));
+      }
+      return answer;
+    });
+    await openRoot();
+    await until("told", notice);
+    hold = true;
+    void actions.reconnectCloud("root");
+    await until("it reads", () => go);
+    const answer = await r.fetch(`${r.p.endpoint}/v1/root`, { method: "PATCH", headers: { Authorization: `Bearer ${fake.FAKE_KEY}`, "Idempotency-Key": crypto.randomUUID() }, body: JSON.stringify({ model: LARGE.id }) });
+    assert.ok(answer.ok);
+    await settle(50);
+    await act(async () => go());
+    await until("it goes on", () => !notice() && box() === `${LARGE.name} · your Anthropic key`);
   }));
 
 // ---- In the chat ----
