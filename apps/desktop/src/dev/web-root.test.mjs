@@ -773,6 +773,8 @@ test("a card's answer that is refused says why in plain words, and the card stay
   run({}, async (r) => {
     r.model.turn = async (_, call) => (await call("start_chat", { projectId: fake.FAKE_REPO.id, prompt: "Add a dark theme" }), "Asked.");
     await say("Start a task in hello: add a dark theme");
+    const card = () => $("[aria-label='Root needs your OK']");
+    let first = true;
     await until("the card", () => $("[aria-label='Root needs your OK']"));
     for (const [status, code, said] of [
       [409, "root_busy", "Root is still working on something. Try again in a moment."],
@@ -787,13 +789,16 @@ test("a card's answer that is refused says why in plain words, and the card stay
     ]) {
       await act(async () => app.useStore.setState({ toast: null }));
       r.cloud.refuse.answer = { status, code, details: { scope: "account" } };
-      await click(button("Allow", $("[aria-label='Root needs your OK']")));
-      await until(code, () => s().toast);
-      assert.equal(s().toast.text, said);
-      assert.ok($("[aria-label='Root needs your OK']"));
+      // The pressed button reads "Try again" after the first refusal (suneiro#116).
+      await click(button(first ? "Allow" : "Try again", card()));
+      first = false;
+      // The reason stands on the card itself (suneiro#116), not a second time as a toast.
+      await until(code, () => card()?.querySelector("[role=alert]") && text(card().querySelector("[role=alert]")) === said);
+      assert.equal(s().toast, null, "no second copy as a toast");
+      assert.ok(card());
     }
     r.cloud.refuse = {};
-    await click(button("Allow", $("[aria-label='Root needs your OK']")));
+    await click(button("Try again", card()));
     await until("started", () => r.p.tasks.size === 1);
   }));
 
