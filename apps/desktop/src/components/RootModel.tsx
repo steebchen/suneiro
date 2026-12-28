@@ -31,6 +31,8 @@ export function RootModelPicker() {
   const known = listed?.name ?? model.name;
   // Nobody pays for a model that can't answer.
   const paid = listed && !listed.connect && (choosing || offered) ? listed : null;
+  // Nor is one chosen that somebody else would pay by now.
+  const isChosen = (m: RootModelChoice) => m.id === current && !!paid;
   const name = known ?? "Choose a model";
   // Nothing else to choose: a name, not a menu.
   if (models.length < (offered ? 2 : 1))
@@ -71,7 +73,7 @@ export function RootModelPicker() {
               <button
                 key={m.id}
                 type="button"
-                {...(m.connect ? { role: "menuitem" } : { role: "menuitemradio", "aria-checked": m.id === current })}
+                {...(m.connect ? { role: "menuitem" } : { role: "menuitemradio", "aria-checked": isChosen(m) })}
                 tabIndex={-1}
                 onClick={() => {
                   close();
@@ -79,7 +81,7 @@ export function RootModelPicker() {
                 }}
                 className="flex w-full items-start gap-2 rounded px-2 py-2.5 text-left text-[13px] outline-none hover:bg-hover focus:bg-hover md:py-1.5"
               >
-                <Check size={13} className={clsx("mt-0.5 shrink-0 text-accent", (m.connect || m.id !== current) && "invisible")} />
+                <Check size={13} className={clsx("mt-0.5 shrink-0 text-accent", !isChosen(m) && "invisible")} />
                 <span className="min-w-0 break-words">
                   {m.name}
                   <Payer model={m} className={m.connect ? "text-accent" : "text-muted"} />
@@ -98,12 +100,18 @@ export function RootModelGone() {
   const state = useStore((s) => s.rootModels);
   if (!state || !rootNeedsModel({ rootModels: state })) return null;
   const { models, model, choosing } = state;
+  const listed = models.find((m) => m.id === model.id);
   // The model is there, but the user's connection to it isn't.
-  const own = models.find((m) => m.id === model.id && m.connect);
+  const own = listed?.connect ? listed : null;
   return (
     <div role="status" data-model-gone className="mb-2 rounded-xl border border-warn/50 bg-elevated px-3.5 py-2.5 text-[13px]">
       <p>
-        {own ? `${needsClaude(own.name)} Connect Claude again, or choose another model to go on.` : `${gone(model.name)} Choose another model to go on.`}
+        {own
+          ? `${needsClaude(own.name)} Connect Claude again, or choose another model to go on.`
+          : listed
+            ? // Never offered to this chat again by itself: only the user says who pays.
+              `Who pays for ${listed.name} has changed. Choose it again, or another model, to go on.`
+            : `${gone(model.name)} Choose another model to go on.`}
       </p>
       <div className="mt-2 flex flex-wrap gap-2">
         {own && (

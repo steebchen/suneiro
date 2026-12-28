@@ -1314,7 +1314,7 @@ export class PhantomWebTransport implements Transport {
   private async checkModels(link: Link, event: Extract<CoreEvent, { type: "rootModel" }>) {
     for (let i = 0; i < 2; i++) {
       await this.syncOnce(link);
-      if (!link.models || (event.change === "gone" ? !link.models.offered : link.models.model.id === event.model.id)) return;
+      if (!link.models || (event.change === "gone" ? !link.models.offered : link.models.offered && link.models.model.id === event.model.id)) return;
     }
   }
 
@@ -1379,7 +1379,8 @@ export class PhantomWebTransport implements Transport {
       answer = await this.read("/v1/root").catch(() => {
         throw new PhantomError(0, "root_model_unconfirmed", "Suneiro Cloud didn't confirm the model");
       });
-      if (answer?.task?.agent?.model !== model) throw e;
+      // The same model with another payer has the same id: until the change is there, it isn't offered.
+      if (answer?.task?.agent?.model !== model || answer.modelOffered === false) throw e;
     }
     if (answer?.task?.id === link.taskId) this.learnModels(link, answer, features);
   }

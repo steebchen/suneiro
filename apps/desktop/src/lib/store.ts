@@ -413,9 +413,11 @@ const get = useStore.getState;
 const agentOf = (sessions: Record<string, Session[]>, id: string) => Object.values(sessions).flat().find((x) => x.id === id)?.agentId;
 
 export function toast(text: string, kind: "error" | "info" = "error") {
-  set({ toast: { text, kind } });
+  const shown = { text, kind };
+  set({ toast: shown });
+  // Only this one: the same words again are another message, with a time of their own.
   setTimeout(() => {
-    if (get().toast?.text === text) set({ toast: null });
+    if (get().toast === shown) set({ toast: null });
   }, 5000);
 }
 

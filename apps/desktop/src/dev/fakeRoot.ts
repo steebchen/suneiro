@@ -65,9 +65,19 @@ export function fakeRoot(phantom: ReturnType<typeof fakePhantom>, model: RootMod
   const choice = models !== null;
   const names = new Map([...(models ?? ROOT_MODELS), ...CLAUDE_MODELS].map((m) => [m.id, m.name]));
   const known = (modelId: string): FakeRootModel => ({ id: modelId, name: names.get(modelId) ?? modelId });
+  let chosen = (models ?? ROOT_MODELS)[0]?.id ?? "none";
+  /** Who pays for the chat's model, as it was when it was chosen. Another payer is another choice, and only the user makes it. */
+  let payer: string | undefined;
   const cloud = {
     models: [...(models ?? [])],
-    model: (models ?? ROOT_MODELS)[0]?.id ?? "none",
+    get model() {
+      return chosen;
+    },
+    /** As chosen by the user, with who pays for it now. */
+    set model(modelId: string) {
+      chosen = modelId;
+      payer = list().find((m) => m.id === modelId && !m.connect)?.payer;
+    },
     /** Root is off for this account. */
     off: false,
     /** The next writes of this kind are refused, until it is taken back. */
@@ -133,21 +143,28 @@ export function fakeRoot(phantom: ReturnType<typeof fakePhantom>, model: RootMod
   /** The model whose end the chat has been told, and why. */
   let told: string | null = null;
   const gone = () => {
-    // The payer is there also without a reason: then the model isn't offered to the account any more.
-    const mine = onClaude() && cloud.claudeReasons ? { payer: "claude_plan" } : {};
-    const reason = cloud.claudeAllowed && cloud.claudeModels && cloud.claudeReasons && onClaude() ? { ended: "claude_reconnect", not_accepted: "claude_refused", connected: "claude_not_connected" }[cloud.claude?.state ?? "connected"] : null;
+    const { reason, ...lost } = why();
     if (told === `${cloud.model} ${reason}`) return;
     told = `${cloud.model} ${reason}`;
-    push("model_unavailable", { model: { ...known(cloud.model), ...mine }, ...(reason ? { reason, message: "raw server words" } : {}) });
+    push("model_unavailable", { ...lost, ...(reason ? { reason, message: "raw server words" } : {}) });
   };
+  /** The lost model, and what is wrong with the user's connection to it: refused, ended, or not there, which also says one that somebody else pays by now. */
+  const why = () => {
+    // The payer is there also without a reason: then the model isn't offered to the account any more.
+    const model = { ...known(cloud.model), ...(payer && cloud.claudeReasons ? { payer } : {}) };
+    if (!payer || !cloud.claudeReasons || !cloud.claudeAllowed || !cloud.claudeModels) return { model };
+    const state = cloud.claude && payerOf(cloud.claude) === payer ? cloud.claude.state : null;
+    return { model, reason: state === "ended" ? "claude_reconnect" : state === "not_accepted" ? "claude_refused" : "claude_not_connected" };
+  };
+  const payerOf = ({ kind }: FakeClaude) => (kind === "api_key" ? "anthropic_key" : "claude_plan");
   /** The included models, and those of Claude that the user's connection pays for. Without one it is a single entry to connect: the chat's own model if that is one of Claude's. */
   const list = (): FakeRootModel[] => {
     if (!cloud.claudeAllowed || !cloud.claudeModels) return [...cloud.models];
     const { claude: own } = cloud;
     if (own?.state !== "connected") return [...cloud.models, { ...(onClaude() ? known(cloud.model) : CONNECT_CLAUDE), connect: true }];
-    return [...cloud.models, ...CLAUDE_MODELS.map((m) => ({ ...m, payer: own.kind === "api_key" ? "anthropic_key" : "claude_plan" }))];
+    return [...cloud.models, ...CLAUDE_MODELS.map((m) => ({ ...m, payer: payerOf(own) }))];
   };
-  const offered = () => list().some((m) => m.id === cloud.model && !m.connect);
+  const offered = () => list().some((m) => m.id === cloud.model && m.payer === payer && !m.connect);
   let saved: Entry[] = [];
   /** Which entry a write was about, or null for all of them. */
   const memoryWrites = new Map<string, string | null>();
@@ -181,7 +198,7 @@ export function fakeRoot(phantom: ReturnType<typeof fakePhantom>, model: RootMod
   const row = (toolCallId: string, tool: string, rawInput: Json, ok: boolean, text: string, turn = turnId) =>
     push("acp", { update: { sessionUpdate: "tool_call", toolCallId, title: `mcp__suneiro-root__${tool}`, status: ok ? "completed" : "failed", rawInput, content: [{ type: "content", content: { type: "text", text } }] } }, turn);
   const snapshot = () => ({
-    task: { id: cloud.taskId, kind: "root", status, agent: { family: "codex", model: cloud.model }, lastSeq: events.length, createdAt: "2026-12-01T10:00:00.000Z", updatedAt: "2026-12-01T10:00:00.000Z" },
+    task: { id: cloud.taskId, kind: "root", status, agent: { family: "codex", model: cloud.model, ...(payer ? { payer } : {}) }, lastSeq: events.length, createdAt: "2026-12-01T10:00:00.000Z", updatedAt: "2026-12-01T10:00:00.000Z" },
     lastSeq: events.length,
     pendingRequests: [...pending],
     ...(choice ? { models: list(), modelOffered: offered() } : {}),
@@ -585,12 +602,11 @@ export function fakeRoot(phantom: ReturnType<typeof fakePhantom>, model: RootMod
       if (cloud.refuse.model) return refused(cloud.refuse.model);
       if (!list().some((m) => m.id === body.model && !m.connect)) return error(400, "unsupported_model", "This model is not offered", { models: list() });
       accept();
-      if (body.model !== cloud.model) {
-        const from = known(cloud.model);
-        cloud.model = body.model;
-        told = null;
-        push("model_changed", { from, to: known(body.model) });
-      }
+      const option = () => ({ ...known(cloud.model), ...(payer ? { payer } : {}) });
+      const from = option();
+      cloud.model = body.model;
+      told = null;
+      if (JSON.stringify(option()) !== JSON.stringify(from)) push("model_changed", { from, to: option() });
       return json(snapshot());
     }
     if (method === "DELETE" && !action) {
@@ -610,7 +626,7 @@ export function fakeRoot(phantom: ReturnType<typeof fakePhantom>, model: RootMod
       if (cloud.refuse.message) return refused(cloud.refuse.message);
       if (choice && !offered()) {
         gone();
-        return error(409, "root_model_not_offered", "Choose another model", { model: known(cloud.model), models: list() });
+        return error(409, "root_model_not_offered", "Choose another model", { ...why(), models: list() });
       }
       if (status === "running") return error(409, "root_busy", "Root is still working");
       said.push(body.prompt);
