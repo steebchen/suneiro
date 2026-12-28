@@ -189,7 +189,7 @@ impl Store {
             |r| r.get(0),
         )?;
         let cache: Value =
-            serde_json::from_str(&raw).context("Invalid cached cloud workspace metadata")?;
+            serde_json::from_str(&raw).context("Invalid cached cloud task metadata")?;
         Ok(cache.get(operation).cloned())
     }
     pub(super) fn cache_cloud_workspace_result(
@@ -304,7 +304,7 @@ impl Store {
         let conn = self.conn.lock();
         let changed = conn.execute("UPDATE cloud_links SET session_id=?2 WHERE workspace_id=?1 AND (session_id IS NULL OR session_id=?2) AND EXISTS(SELECT 1 FROM sessions WHERE id=?2 AND workspace_id=?1)", params![workspace_id,session_id])?;
         if changed != 1 {
-            bail!("Cloud tasks support one primary chat; create a related cloud workspace instead");
+            bail!("Cloud tasks support one primary chat; create a related cloud task instead");
         }
         Ok(())
     }
@@ -577,7 +577,7 @@ impl Store {
         let conn = self.conn.lock();
         let count = conn.execute("UPDATE cloud_links SET task_id=?2 WHERE workspace_id=?1 AND (task_id IS NULL OR task_id=?2)", params![workspace_id,task_id])?;
         if count != 1 {
-            bail!("Cloud workspace already belongs to a different task");
+            bail!("This chat already belongs to a different cloud task");
         }
         Ok(())
     }
@@ -789,14 +789,14 @@ fn cache_operation(result: &Value) -> Result<Option<&str>> {
     else {
         return Ok(None);
     };
-    anyhow::ensure!(result["revision"].as_str().is_some_and(super::valid_sha) && result["contentHash"].as_str().is_some_and(|hash|hash.len()==64 && hash.bytes().all(|b|b.is_ascii_hexdigit())),"Cloud workspace cache requires verified revision/content identity");
+    anyhow::ensure!(result["revision"].as_str().is_some_and(super::valid_sha) && result["contentHash"].as_str().is_some_and(|hash|hash.len()==64 && hash.bytes().all(|b|b.is_ascii_hexdigit())),"Cloud task cache requires verified revision/content identity");
     anyhow::ensure!(
         result["files"].is_array() && (operation != "review" || result["diff"].is_string()),
-        "Cloud workspace result is not a complete materialized immutable snapshot"
+        "Cloud task result is not a complete materialized immutable snapshot"
     );
     anyhow::ensure!(
         serde_json::to_vec(result)?.len() <= 1_000_000,
-        "Cloud workspace result exceeds the confirmed inline cache budget"
+        "Cloud task result exceeds the confirmed inline cache budget"
     );
     Ok(Some(operation))
 }
@@ -814,7 +814,7 @@ fn cache_workspace_in(
         |r| r.get(0),
     )?;
     let mut cache: Value = serde_json::from_str(&raw)?;
-    anyhow::ensure!(cache.is_object(), "Invalid cloud workspace cache");
+    anyhow::ensure!(cache.is_object(), "Invalid cloud task cache");
     cache[operation] = result.clone();
     conn.execute(
         "UPDATE cloud_links SET workspace_cache=?2 WHERE workspace_id=?1",

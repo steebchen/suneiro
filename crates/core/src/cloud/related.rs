@@ -26,7 +26,7 @@ impl Cloud {
         let source_workspace = self.store.workspace(&source.workspace_id)?;
         ensure!(
             source_workspace.status != "archived",
-            "Restore the source cloud workspace before creating a related task"
+            "Restore this task before creating a related task"
         );
         let caps = self
             .require_feature(&source_link, "relatedTasks", Some("tasks:create"))

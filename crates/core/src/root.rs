@@ -691,7 +691,7 @@ impl Core {
             asked = Some(ask);
         }
         let chats = act.clear.iter().map(|c| c.sessions.len()).sum::<usize>();
-        let warn = (chats > 1).then(|| format!("This clears {chats} chats. You can restore them from Home."));
+        let warn = (chats > 1).then(|| format!("This clears {chats} chats. You can restore them from Archive."));
         let names = self.root_names(act.tool == "start_chat")?;
         let words = self.store.root_user_words()?;
         let action = Action {
@@ -1204,10 +1204,10 @@ fn cleared_in_cloud(clear: &[Clear], days: u64) -> String {
     let (cloud, local) = clear.iter().partition::<Vec<_>, _>(|c| c.ws.is_cloud());
     let days = if days == 1 { "1 day".into() } else { format!("{days} days") };
     let (which, them) = match (cloud.len(), local.is_empty()) {
-        (1, true) => ("This chat goes to the archive. Suneiro Cloud deletes it", "it"),
-        (1, false) => ("These chats go to the archive. Suneiro Cloud deletes the Cloud chat", "it"),
-        (_, true) => ("These chats go to the archive. Suneiro Cloud deletes them", "them"),
-        (_, false) => ("These chats go to the archive. Suneiro Cloud deletes the Cloud chats", "them"),
+        (1, true) => ("This task goes to the archive. Suneiro Cloud deletes it", "it"),
+        (1, false) => ("These tasks go to the archive. Suneiro Cloud deletes the Cloud task", "it"),
+        (_, true) => ("These tasks go to the archive. Suneiro Cloud deletes them", "them"),
+        (_, false) => ("These tasks go to the archive. Suneiro Cloud deletes the Cloud tasks", "them"),
     };
     format!("{which} for good after {days}. Until then you can restore {them} there.")
 }
@@ -1301,12 +1301,12 @@ mod tests {
         assert_eq!(local.lines(Some(30)), ["web-shop: Job"]);
         assert_eq!(
             cleared_in_cloud(std::slice::from_ref(&cloud), 30),
-            "This chat goes to the archive. Suneiro Cloud deletes it for good after 30 days. Until then you can restore it there."
+            "This task goes to the archive. Suneiro Cloud deletes it for good after 30 days. Until then you can restore it there."
         );
         // About a workspace of this Mac the card has its own sentence (`archive::RULE`).
         assert_eq!(
             cleared_in_cloud(&[local, cloud], 1),
-            "These chats go to the archive. Suneiro Cloud deletes the Cloud chat for good after 1 day. Until then you can restore it there."
+            "These tasks go to the archive. Suneiro Cloud deletes the Cloud task for good after 1 day. Until then you can restore it there."
         );
     }
 
