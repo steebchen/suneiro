@@ -82,6 +82,7 @@ function useBlocked(): { text: string; action: string; run: () => void } | null 
 export function RootView() {
   const session = useStore((s) => s.sessions[ROOT_ID]?.[0]);
   const held = useStore((s) => s.rootHeld);
+  const alwaysAllow = useStore((s) => s.rootModels?.alwaysAllow);
   const blocked = useBlocked();
   return (
     <div className="flex min-h-0 flex-1 flex-col">
@@ -91,7 +92,7 @@ export function RootView() {
         <span className="truncate text-xs text-muted" data-tauri-drag-region>
           {IS_WEB ? "Sees all your Cloud tasks." : "Sees all your chats, on this Mac and in Suneiro Cloud."}
         </span>
-        {IS_WEB && session && <div className="ml-auto"><ChatMenu workspaceId={ROOT_ID} title="Root" onMemory={actions.openRootMemory} /></div>}
+        {IS_WEB && session && <div className="ml-auto"><ChatMenu workspaceId={ROOT_ID} title="Root" onMemory={actions.openRootMemory} alwaysAllow={alwaysAllow ? { on: alwaysAllow.messages, toggle: () => void actions.setRootAlwaysAllow(!alwaysAllow.messages) } : undefined} /></div>}
       </header>
       {blocked && (
         <div className="flex flex-wrap items-center gap-3 border-b border-border bg-warn/10 px-4 py-2.5 text-xs">
@@ -285,9 +286,11 @@ export function RootRequestCard({ question, request }: { question: PendingQuesti
   const model = useStore((s) => s.rootModels?.models.find((m) => m.id === request.model)?.name) ?? request.model;
   const about = ([["Model", model], ["Branch", request.branch], ["Commit", request.revision?.slice(0, 7)]] as const).filter(([, value]) => !!value);
   // The click shows at once: the buttons lock, the card says what is happening, and a send that fails says so on the card with a retry (Luca, 28 Dec).
-  const [sending, setSending] = useState<"allow" | "deny" | null>(null);
+  const [sending, setSending] = useState<RootDecision | null>(null);
   const [failed, setFailed] = useState<RootCardFailure | null>(null);
-  const decide = async (decision: "allow" | "deny") => {
+  // The cloud offers "Always allow" itself, only on a card that sends a message to a task.
+  const always = !!question.schema?.properties?.decision?.oneOf?.some?.((o: { const?: unknown }) => o?.const === "allow_always");
+  const decide = async (decision: RootDecision) => {
     if (sending) return;
     setSending(decision);
     setFailed(null);
@@ -325,20 +328,21 @@ export function RootRequestCard({ question, request }: { question: PendingQuesti
         // Plain text on purpose: formatting could hide part of what will be sent.
         <div aria-label={request.question ? "Answer" : "Text"} className="selectable mt-2 max-h-56 overflow-y-auto rounded-md border border-border bg-bg px-3 py-2 text-[12.5px] whitespace-pre-wrap">{request.text}</div>
       )}
-      <RootCardButtons sending={sending} failed={failed} onDecide={(decision) => void decide(decision)} />
+      <RootCardButtons sending={sending} failed={failed} always={always} onDecide={(decision) => void decide(decision)} />
     </div>
   );
 }
 
 /** Why the last click on a card did not go through, in the words the cloud's answer has (never a guess). */
-export type RootCardFailure = { decision: "allow" | "deny"; problem: string };
+export type RootDecision = "allow" | "allow_always" | "deny";
+export type RootCardFailure = { decision: RootDecision; problem: string };
 
 /**
  * The card's buttons. A click shows at once: both lock, the pressed one says what is happening, and a
  * send that did not go through shows its real reason with a retry (Luca, 28 Dec). The cloud runs the
  * same decision only once, so trying again is safe.
  */
-export function RootCardButtons({ sending, failed, onDecide }: { sending: "allow" | "deny" | null; failed: RootCardFailure | null; onDecide: (decision: "allow" | "deny") => void }) {
+export function RootCardButtons({ sending, failed, always = false, onDecide }: { sending: RootDecision | null; failed: RootCardFailure | null; /** The cloud offers "Always allow" on this card. */ always?: boolean; onDecide: (decision: RootDecision) => void }) {
   const locked = sending !== null;
   return (
     <div className="mt-3 flex flex-wrap items-center gap-2">
@@ -361,6 +365,23 @@ export function RootCardButtons({ sending, failed, onDecide }: { sending: "allow
         {sending === "deny" && <Loader2 size={12} className="animate-spin" />}
         {sending === "deny" ? "Declining…" : failed?.decision === "deny" ? "Try again: don't allow" : "Don't allow"}
       </button>
+      {always && (
+        <button
+          onClick={() => onDecide("allow_always")}
+          disabled={locked}
+          aria-busy={sending === "allow_always"}
+          aria-describedby="root-always-allow-note"
+          className={clsx("flex items-center gap-1 rounded-md border border-accent/60 px-3 py-1.5 text-xs font-medium text-accent hover:bg-hover", locked && "cursor-default opacity-60")}
+        >
+          {sending === "allow_always" && <Loader2 size={12} className="animate-spin" />}
+          {sending === "allow_always" ? "Allowed, sending…" : failed?.decision === "allow_always" ? "Try again: always allow" : "Always allow"}
+        </button>
+      )}
+      {always && (
+        <p id="root-always-allow-note" className="w-full text-[11px] text-muted">
+          Always allow: from now on Root sends messages to your tasks, and continues paused ones for them, without asking. It still asks before starting, stopping or deleting a task. Uses your plan. Switch off in Root's menu.
+        </p>
+      )}
       {failed && !locked && (
         <span role="alert" className="selectable flex items-center gap-1 text-xs text-danger">
           <CircleAlert size={12} className="shrink-0" /> {failed.problem}

@@ -442,6 +442,7 @@ export class PhantomWebTransport implements Transport {
     },
     root_chat: () => this.rootChat(),
     set_root_model: ({ model }: { model: string }) => this.setRootModel(model),
+    set_root_always_allow: ({ on }: { on: boolean }) => this.setRootAlwaysAllow(on),
     delete_root_chat: () => this.deleteRoot(),
     root_memories: async (): Promise<RootMemory[]> => {
       const entries = (await this.memory("GET"))?.memories;
@@ -1340,7 +1341,8 @@ export class PhantomWebTransport implements Transport {
       const models = answer.models.flatMap((m: any) => (typeof m?.id === "string" && m.id ? [{ id: m.id as string, name: modelName(m) ?? m.id, ...payerOf(m) }] : []));
       for (const m of models) names.set(m.id, m.name);
       const id = String(answer.task?.agent?.model ?? link.session.model ?? "");
-      state = { models, model: { id, name: names.get(id) ?? null }, offered: answer.modelOffered !== false && models.some((m: RootModelChoice) => m.id === id && !m.connect) };
+      const always = answer?.task?.alwaysAllow;
+      state = { models, model: { id, name: names.get(id) ?? null }, offered: answer.modelOffered !== false && models.some((m: RootModelChoice) => m.id === id && !m.connect), ...(always && typeof always.messages === "boolean" ? { alwaysAllow: { messages: always.messages, ...(always.messages && typeof always.since === "string" ? { since: always.since } : {}) } } : {}) };
     }
     if (JSON.stringify(state) === JSON.stringify(link.models ?? null)) return;
     link.models = state;
@@ -1364,6 +1366,26 @@ export class PhantomWebTransport implements Transport {
     } finally {
       link.changing = undefined;
     }
+  }
+
+  /** "Always allow" for Root's messages to tasks, on or off. Its new state comes from the cloud's answer, never assumed. */
+  private async setRootAlwaysAllow(on: boolean) {
+    const link = this.root;
+    if (!link?.models?.alwaysAllow || typeof on !== "boolean") throw new Error("This setting isn't available in Suneiro Cloud yet");
+    if (link.changing || link.deleting) throw new Error("Root's chat is being changed already. Try again in a moment.");
+    const { features } = await this.capabilities();
+    let answer: any;
+    try {
+      answer = await this.holding(link, () => this.mutate(link, "PATCH", "", { alwaysAllowMessages: on }));
+    } catch (e) {
+      if (isRefusal(link, e)) throw e;
+      // No clear answer: what the cloud has now says it.
+      answer = await this.read("/v1/root").catch(() => {
+        throw new PhantomError(0, "root_setting_unconfirmed", "Suneiro Cloud didn't confirm the change");
+      });
+      if (answer?.task?.alwaysAllow?.messages !== on) throw e;
+    }
+    if (answer?.task?.id === link.taskId) this.learnModels(link, answer, features);
   }
 
   private async changeModel(link: Link, model: string) {
@@ -1796,6 +1818,12 @@ export class PhantomWebTransport implements Transport {
   private show(link: Link, events: CoreEvent[], replay: boolean, draft?: RootDraft | null) {
     if (!events.length && draft === undefined) return;
     for (const e of events) if (e.type === "rootModel" && e.model.name) (link.modelNames ??= new Map()).set(e.model.id, e.model.name);
+    // A change of "Always allow" (a click, the menu, or Root switching it off when asked) shows in the switch at once.
+    const always = events.findLast((e) => e.type === "rootAlwaysAllow");
+    if (always?.type === "rootAlwaysAllow" && link.models?.alwaysAllow && link.models.alwaysAllow.messages !== always.on && !this.isOld(link)) {
+      link.models = { ...link.models, alwaysAllow: { messages: always.on } };
+      this.emit({ type: "rootModels", state: link.models });
+    }
     link.history.push(...events);
     // Phantom before titles, and chats Root started: the first message names the chat.
     if (!link.root && !link.workspace.title) {

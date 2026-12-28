@@ -154,6 +154,12 @@ export function RootModelLine({ item }: { item: Extract<Item, { kind: "rootModel
   return <RootLine>{useStore((s) => rootModelText(item, s.rootModels))}</RootLine>;
 }
 
+/** The line for a change of "Always allow" for Root's messages to tasks. */
+export function alwaysAllowText({ on, by }: { on: boolean; by: "user" | "root" }) {
+  if (on) return "Always allow is on: Root sends messages to your tasks without asking. Starting, stopping and deleting still ask.";
+  return by === "root" ? "Always allow is off, as you asked: Root asks again before sending a message." : "Always allow is off: Root asks again before sending a message.";
+}
+
 /** What happened to Root's chat, between its messages. */
 export function RootLine({ children }: { children: string }) {
   return (

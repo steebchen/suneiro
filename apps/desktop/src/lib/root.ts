@@ -103,6 +103,8 @@ export function rootStep(call: ToolCall): RootStep | null {
   if (out?.executed === "partial") return step("Chat created, but it didn't get its message", "failed", out.problem ?? null);
   if (out?.executed === "unknown") return step("Not confirmed, check the chat", "failed", out.problem ?? null);
   if (tool === "remember" && out?.done && out.executed === false) return step("Already in Root's memory", "read");
+  // Sent because "Always allow" is on: no card was shown for it, so the row says so.
+  if (out?.done && input.auto === true && tool === "message_chat") return step("Sent without asking (Always allow is on)", "done", typeof sent === "string" ? sent : null);
   if (out?.done) return step(DONE[out.done] ?? out.done, "done", typeof sent === "string" ? sent : afterwards);
   const count = (n: unknown, one: string) => (typeof n === "number" ? ` (${n} ${one}${n === 1 ? "" : "s"})` : "");
   switch (tool) {

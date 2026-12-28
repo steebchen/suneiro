@@ -1,7 +1,7 @@
 import { useEffect, useId, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import clsx from "clsx";
-import { Archive, Brain, Loader2, MoreHorizontal, Pencil, Trash2 } from "lucide-react";
+import { Check, Archive, Brain, Loader2, MoreHorizontal, Pencil, Trash2 } from "lucide-react";
 import { api } from "../lib/api";
 import { NO_REPOSITORY_HINT } from "../lib/cloud";
 import { ROOT_ID } from "../lib/root";
@@ -12,7 +12,7 @@ import { isRefusedMemory, memoryProblem } from "../lib/web/rootMemory";
 import { useMenu } from "./useMenu";
 
 /** Web: what can be done with a Cloud chat, for mouse, touch and keyboard. */
-export function ChatMenu({ workspaceId, title, readOnly = false, buttonClass = "rounded p-2.5 text-muted hover:bg-hover hover:text-fg md:p-1.5", onRename, onArchive, onMemory }: { workspaceId: string; title: string; /** The account lost its repository: no renaming, no archiving. Deleting stays possible. */ readOnly?: boolean; buttonClass?: string; onRename?: () => void; onArchive?: () => void; /** Root's chat: the page of what it remembers. */ onMemory?: () => void }) {
+export function ChatMenu({ workspaceId, title, readOnly = false, buttonClass = "rounded p-2.5 text-muted hover:bg-hover hover:text-fg md:p-1.5", onRename, onArchive, onMemory, alwaysAllow }: { workspaceId: string; title: string; /** The account lost its repository: no renaming, no archiving. Deleting stays possible. */ readOnly?: boolean; buttonClass?: string; onRename?: () => void; onArchive?: () => void; /** Root's chat: the page of what it remembers. */ onMemory?: () => void; /** Root's chat: "Always allow" for its messages to tasks, when the cloud has it. */ alwaysAllow?: { on: boolean; toggle: () => void } }) {
   const blocked = useStore((s) => deleteBlocked(s, workspaceId));
   const reason = useId();
   const { open, triggerProps, menuProps, close } = useMenu("below");
@@ -72,6 +72,25 @@ export function ChatMenu({ workspaceId, title, readOnly = false, buttonClass = "
                     </span>
                   </button>
                 ),
+            )}
+            {alwaysAllow && (
+              <button
+                type="button"
+                role="menuitemcheckbox"
+                aria-checked={alwaysAllow.on}
+                tabIndex={-1}
+                onClick={() => {
+                  close();
+                  alwaysAllow.toggle();
+                }}
+                className={clsx(item, "hover:bg-hover focus:bg-hover")}
+              >
+                <Check size={13} className={clsx("mt-0.5 shrink-0", alwaysAllow.on ? "text-accent" : "text-transparent")} />
+                <span className="min-w-0">
+                  Always allow messages to tasks
+                  <span className="block text-[11px] text-muted">{alwaysAllow.on ? "On: Root sends them without asking" : "Off: Root asks each time"}</span>
+                </span>
+              </button>
             )}
             <button
               type="button"
