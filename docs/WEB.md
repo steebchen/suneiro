@@ -589,7 +589,9 @@ store) plus about 1,260 web-only lines (`lib/web/*`, `WebSignIn`,
   `pauseState` alone decides (`pauseOf` in `lib/taskFailure.ts`), never its status, a code, a clock or an event's text:
   `pausing` (the machine is stopping; Send is off), `paused` (**Continue**) or `files_gone` (it has ended; *Start a new task*).
   The first two are a quiet note above the text box (`PauseNote` in `Chat.tsx`). An event at the limit names no failure until the task was read.
-  The task's `pauseReason` only chooses the words (`pauseText`): `paused_at_limit`, `paused_machine_lost`, `task_ended`, and for any other one a text without a cause.
+  The task's `pauseReason` only chooses the words (`pauseText`): `paused_at_limit`, `paused_machine_lost`,
+  `task_requests_used_up`, `task_ended`, and for any other one a text without a cause. Model requests that are used up are also the code of the turn's failure, which
+  shows the cloud's own sentence, since only that has their number. A reason in `PAUSE_NEWS` makes the page read the task at once.
   A cloud that sends no `pauseState` changes nothing: the task ends at its limit as above. So the web app and the cloud can go live in any order.
   - **Continue** is the person's next message: the text in the box, or "Continue" (`actions.continueTask`). It is a paid turn, so nothing sends it
     by itself: no timer, reload, reconnect or queue. Right before it the transport reads the task again (`stillPaused`), and the message goes out

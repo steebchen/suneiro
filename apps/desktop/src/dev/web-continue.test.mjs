@@ -761,6 +761,41 @@ test("the files of a task whose machine stopped answering are gone: the chat doe
     assert.equal(go(), undefined);
   }));
 
+const U1 = "This task has used its model requests and is stopping. If its files can be kept, you can continue here.";
+const U2 = "This task has used its model requests. Continue gives it as many again. Its files are kept.";
+for (const [name, before] of [["whose turn fails for it", async () => {}], ["that had answered", idle]])
+  test(`a task ${name} has used its model requests: the pause says so at once, never "stopped with an error", and goes on`, () =>
+    run(async (p, id) => {
+      const seen = new Set();
+      const stop = app.useStore.subscribe(() => view()?.transcript.items.forEach((it) => it.kind === "error" && seen.add(it.text)));
+      await before(p, id);
+      await act(async () => p.requestsUsedUp(id));
+      await until("stopping", () => said().includes(U1));
+      stop();
+      assert.ok([...seen].every((words) => words === "This task has used its 100 model requests. Continue gives it 100 more."), [...seen].join());
+      quiet();
+      assert.equal(go(), undefined);
+      await act(async () => p.pauseDone(id));
+      for (const again of [false, true]) {
+        if (again) await reload(p);
+        await until("paused", () => said().includes(U2) && !!go());
+        assert.ok(said().includes(COSTS));
+        quiet();
+        assert.equal(await dot(), "idle");
+      }
+      assert.doesNotMatch(main(), /time limit|task_requests_used_up/);
+      await click(go());
+      await works("Continue");
+    }));
+
+test("used-up model requests, and the files are gone: the cause stays, and a new task is the way on", () =>
+  run(async (p, id) => {
+    await act(async () => p.requestsUsedUp(id));
+    await act(async () => p.pauseDone(id, { gone: true }));
+    await until("the end", () => main().includes("This task has used its model requests, and its files are no longer kept. The chat and its saved changes stay. To go on, start a new task."));
+    assert.deepEqual([note(), go()], [null, undefined]);
+  }));
+
 test("a pause for a reason this app doesn't know names no cause", () =>
   run(async (p, id) => {
     await act(async () => p.reachLimit(id, { why: "paused_for_repairs" }));
