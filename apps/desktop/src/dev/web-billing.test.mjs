@@ -123,6 +123,7 @@ test("each refusal gets its own sentence, never the server's text", async () => 
       [403, "native_sign_in_required", undefined, /signed in with an API key/],
       [404, "no_billing_account", undefined, /no billing record/],
       [409, "already_subscribed", undefined, /already has a subscription\. Open Manage billing/],
+      [409, "payment_open", undefined, /^A first payment is still open\. Finish it on Stripe's page, or try again tomorrow\.$/],
       [429, "billing_rate_limited", { retryAfterSeconds: 130 }, /Try again in 3 minutes/],
       [429, "billing_rate_limited", undefined, /in a few minutes/],
       [503, "billing_unavailable", undefined, /isn't available right now/],
@@ -144,6 +145,12 @@ test("each refusal gets its own sentence, never the server's text", async () => 
     let html = page("billing");
     assert.ok(button(html, "Manage billing"));
     assert.ok(!button(html, "Subscribe to Cloud Pro"));
+    // A first payment that is still open is no subscription yet: there is nothing to manage, and Subscribe can be tried again.
+    p.accounts.refuse = { status: 409, code: "payment_open" };
+    await billing.openCheckout("cloud-pro");
+    html = page("billing");
+    assert.match(html, /role="alert"[^>]*>A first payment is still open\./);
+    assert.ok(button(html, "Subscribe to Cloud Pro") && !button(html, "Manage billing"));
     // An outage shows as one, without buttons that can't work.
     p.accounts.refuse = { status: 503, code: "billing_unavailable" };
     await billing.openCheckout("cloud-pro");
