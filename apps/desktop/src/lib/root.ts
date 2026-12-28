@@ -1,3 +1,4 @@
+import { IS_WEB } from "./platform";
 import type { ToolCall } from "./transcript";
 
 /** Root's session and workspace id (core `root.rs`). */
@@ -33,7 +34,7 @@ const MAX_NOTE_BYTES = 4096;
 /** Suneiro Cloud puts this in the place of what a chat said once it is deleted: in notes, Root's answers and its calls. */
 export const REMOVED = "[Removed: this chat was deleted]";
 /** What an answer or a call says then. Suneiro Cloud takes the text out of the whole turn, so this can't say which chat it was, or that the one of this card is gone. */
-export const REMOVED_STEP: RootStep = { tool: "", label: "This part was removed because a chat was deleted.", chat: null, detail: null, tone: "removed" };
+export const REMOVED_STEP: RootStep = { tool: "", label: "This part was removed because a task was deleted.", chat: null, detail: null, tone: "removed" };
 
 /** The payload of a `note` event, or null when it isn't what the contract says. */
 export function noteRow(p: Record<string, unknown>): RootNoteRow | null {
@@ -51,8 +52,8 @@ const SAYS: Record<RootNote["kind"], string> = { finished: "finished", failed: "
 
 /** What a note's row says: the chat, what happened there, and the chat's own words. */
 export function noteWords({ project, title, kind, text, deleted }: RootNoteRow): { chat: string; says: string; text: string } {
-  if (deleted) return { chat: "A chat that was deleted", says: "", text: "" };
-  const chat = [project, title].map((s) => s.trim()).filter(Boolean).join(" · ") || "A chat";
+  if (deleted) return { chat: "A task that was deleted", says: "", text: "" };
+  const chat = [project, title].map((s) => s.trim()).filter(Boolean).join(" · ") || "A task";
   // Empty lines around it would take the place of the first ones that say something.
   return { chat, says: SAYS[kind], text: kind === "waiting" ? "" : text.replace(/^\s*\n/, "").trimEnd() };
 }
@@ -76,8 +77,11 @@ export type RootStep = {
   tone: "read" | "done" | "ask" | "failed" | "removed";
 };
 
+/** What Root oversees: on the web tasks only. A workspace on the Mac can hold several chats. */
+const ONE = IS_WEB ? "task" : "chat";
+
 const DONE: Record<string, string> = { started: "Started", "message sent": "Wrote to", stopped: "Stopped", "stop requested": "Asked to stop", answered: "Answered", cleared: "Cleared", following: "Following", "not following": "No longer following", remembered: "Remembered", forgotten: "Removed from memory" };
-const FAILED: Record<string, string> = { start_chat: "Didn't start a chat", message_chat: "Didn't send the message", stop_chat: "Didn't stop the chat", clear_chats: "Didn't clear anything", answer_question: "Didn't answer the question", remember: "Didn't save it to memory", forget: "Didn't remove it from memory", recall: "Couldn't look in Root's memory" };
+const FAILED: Record<string, string> = { start_chat: `Didn't start a ${ONE}`, message_chat: "Didn't send the message", stop_chat: `Didn't stop the ${ONE}`, clear_chats: "Didn't clear anything", answer_question: "Didn't answer the question", remember: "Didn't save it to memory", forget: "Didn't remove it from memory", recall: "Couldn't look in Root's memory" };
 
 /** One of Root's tool calls in words, or null for any other tool. */
 export function rootStep(call: ToolCall): RootStep | null {
@@ -90,7 +94,7 @@ export function rootStep(call: ToolCall): RootStep | null {
     out = JSON.parse(raw.replace(/^\s*```\w*\n|\n```\s*$/g, ""));
   } catch {}
   const input = call.rawInput ?? {};
-  const chat = typeof out?.chatId === "string" && typeof out.workspaceId === "string" ? { sessionId: out.chatId, workspaceId: out.workspaceId, title: String(out.title ?? "chat"), project: String(out.project ?? "") } : null;
+  const chat = typeof out?.chatId === "string" && typeof out.workspaceId === "string" ? { sessionId: out.chatId, workspaceId: out.workspaceId, title: String(out.title ?? ONE), project: String(out.project ?? "") } : null;
   const sent = input.prompt ?? input.text ?? null;
   const step = (label: string, tone: RootStep["tone"], detail: string | null = null): RootStep => ({ tool, label, chat, detail, tone });
   if (raw === REMOVED) return call.status === "failed" ? step(FAILED[tool] ?? "That didn't work", "failed", REMOVED_STEP.label) : { ...REMOVED_STEP, tool };
@@ -100,8 +104,8 @@ export function rootStep(call: ToolCall): RootStep | null {
   const afterwards = tool === "clear_chats" && typeof out?.afterwards === "string" ? out.afterwards : null;
   if (tool === "clear_chats" && (out?.executed === "partial" || out?.executed === "unknown")) return step("Not everything was cleared", "failed", [out.problem, afterwards].filter(Boolean).join(" ") || null);
   if (tool === "clear_chats" && out?.done && !chat) return step(`Cleared ${out.title}`, "done", afterwards);
-  if (out?.executed === "partial") return step("Chat created, but it didn't get its message", "failed", out.problem ?? null);
-  if (out?.executed === "unknown") return step("Not confirmed, check the chat", "failed", out.problem ?? null);
+  if (out?.executed === "partial") return step(`${IS_WEB ? "Task" : "Chat"} created, but it didn't get its message`, "failed", out.problem ?? null);
+  if (out?.executed === "unknown") return step(`Not confirmed, check the ${ONE}`, "failed", out.problem ?? null);
   if (tool === "remember" && out?.done && out.executed === false) return step("Already in Root's memory", "read");
   if (out?.done) return step(DONE[out.done] ?? out.done, "done", typeof sent === "string" ? sent : afterwards);
   const count = (n: unknown, one: string) => (typeof n === "number" ? ` (${n} ${one}${n === 1 ? "" : "s"})` : "");
@@ -109,14 +113,14 @@ export function rootStep(call: ToolCall): RootStep | null {
     case "list_projects":
       return step(`Looked at your projects${count(out?.projects?.length, "project")}`, "read");
     case "list_chats":
-      return step(`Looked across your chats${count(out?.total, "chat")}`, "read");
+      return step(`Looked across your ${ONE}s${count(out?.total, ONE)}`, "read");
     case "read_chat":
       return step("Read", "read");
     case "search_chats":
-      return step(`Searched chats for “${input.query ?? ""}”${count(out?.chats?.length, "match").replace("matchs", "matches")}`, "read");
+      return step(`Searched ${ONE}s for “${input.query ?? ""}”${count(out?.chats?.length, "match").replace("matchs", "matches")}`, "read");
     case "recall":
       return step(`Looked in Root's memory${count(out?.entries?.length, "entry").replace("entrys", "entries")}`, "read");
     default:
-      return step({ remember: "Saving to memory", forget: "Removing from memory", start_chat: "Starting a chat", message_chat: "Writing to a chat", stop_chat: "Stopping a chat", clear_chats: "Clearing chats", answer_question: "Answering a question" }[tool] ?? tool, "read");
+      return step({ remember: "Saving to memory", forget: "Removing from memory", start_chat: `Starting a ${ONE}`, message_chat: `Writing to a ${ONE}`, stop_chat: `Stopping a ${ONE}`, clear_chats: `Clearing ${ONE}s`, answer_question: "Answering a question" }[tool] ?? tool, "read");
   }
 }

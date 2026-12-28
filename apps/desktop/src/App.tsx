@@ -255,7 +255,7 @@ export function App() {
         ) : (
           <div className="flex flex-1 flex-col items-center justify-center gap-3" data-tauri-drag-region>
             <BrandMark size={64} className="mb-3 text-fg" />
-            <div className="text-lg font-medium">{hasRepos ? "No workspace selected" : "Welcome to Suneiro"}</div>
+            <div className="text-lg font-medium">{hasRepos ? "No task open" : "Welcome to Suneiro"}</div>
             <div className="max-w-sm text-center text-muted">
               {IS_WEB
                 ? "Run coding tasks in Suneiro Cloud on your GitHub repositories."

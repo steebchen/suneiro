@@ -19,7 +19,7 @@ for (const [name, large, small] of [["offsetHeight", 5000, 40], ["offsetWidth", 
 const STOPPING = `This task is stopping. You can go on ${GO_ON_IN}.`;
 const GONE = "This task has ended, and its files are no longer kept. The chat and its saved changes stay. To go on, start a new task.";
 const FAILED = "The agent stopped with an error: The model is overloaded";
-const EXITED = "The cloud workspace for this task stopped, or never started. Your message was not sent again.";
+const EXITED = "The cloud computer for this task stopped, or never started. Your message was not sent again.";
 const OVER = /start a new task|not sent again/i;
 
 let runs = 6000;

@@ -68,14 +68,14 @@ test("Mac: archiving the merged ones explains both archives once, and names both
   await act(async () => void button("Archive", dialog()).click());
   await until("done", () => message());
   const day = words.deletionDay(p.tasks.get(id("First")).archivedAt + 30 * DAY);
-  assert.equal(message(), `Chat archived and hidden. You can restore it in the archive. It will be deleted for good on ${day}. Workspace archived and hidden. You can restore it in the archive until ${words.deletionDay(local.deleteAt)}. Then Suneiro deletes it for good: ${goes}.`);
+  assert.equal(message(), `Task archived. You can restore it in the archive. It will be deleted for good on ${day}. Workspace archived and hidden. You can restore it in the archive until ${words.deletionDay(local.deleteAt)}. Then Suneiro deletes it for good: ${goes}.`);
 
   await click(button("Archive", $("aside")));
   await until("both", () => row("First") && row("On this Mac"));
   assert.match(row("First").text, /Deleted on \d+ \w+/);
   await until("its size", () => /1\.2 GB/.test(row("On this Mac").text));
   assert.match(row("On this Mac").text, /Deleted on \d+ \w+/);
-  assert.match(main(), /Archived Cloud chats are hidden everywhere else/);
+  assert.match(main(), /Archived Cloud tasks are hidden everywhere else/);
   assert.match(main(), /Suneiro deletes an archived workspace on its date, if it made it on this Mac itself/);
   assert.ok(button("Restore", row("On this Mac").row) && !button("Open", row("On this Mac").row));
 });
@@ -162,7 +162,7 @@ test("Mac: an archived Cloud chat opens to be read, names its date, takes no mes
   await click(button("Open archive"));
   await until("listed", () => row("First"));
   await click(button("Open", row("First").row));
-  await until("open", () => /This chat is archived/.test(main() ?? ""));
+  await until("open", () => /This task is archived/.test(main() ?? ""));
   await until("its history", () => app.messages().includes("user: Work on First"));
   assert.match(main(), /It will be deleted for good on \d+ \w+( \d+)?, unless you restore it\./);
   assert.ok(!$("main textarea"));
@@ -178,7 +178,7 @@ test("Mac: deleted while it is open, it is gone from the app, and the app says s
   const session = app.sessionOf(first);
   await act(() => actions.archiveWorkspace(first));
   await act(() => actions.openArchived(first));
-  await until("open", () => /This chat is archived/.test(main() ?? ""));
+  await until("open", () => /This task is archived/.test(main() ?? ""));
   await app.pass(31 * DAY);
   // The core reads its chats by itself.
   await act(() => app.api.cloudRefresh());

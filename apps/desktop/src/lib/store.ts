@@ -770,7 +770,7 @@ function handleEvents(events: CoreEvent[]) {
       forgetPublish(chats);
       forgetCaches({ workspaceId: id, sessionIds: [...chats], images });
       if (images.length) void api.discardAttachments(images).catch(() => {});
-      if (e.elsewhere && !e.fromArchive) toast("This chat was deleted from Suneiro Cloud.", "info");
+      if (e.elsewhere && !e.fromArchive) toast("This task was deleted from Suneiro Cloud.", "info");
       continue;
     }
     if (e.type === "accounts" || e.type === "sessionAccount" || e.type === "chrome" || e.type === "cloudMachine") continue; // handled above
@@ -1382,7 +1382,7 @@ export const actions = {
     }
     const known = get().workspaces.some((w) => w.id === workspaceId);
     if (!known && !(await actions.openArchived(workspaceId))) {
-      toast(IS_WEB ? "This chat was deleted." : "This chat is archived. Restore it from Home to open it.", "info");
+      toast(IS_WEB ? "This task was deleted." : "This task is archived. Restore it from Archive to open it.", "info");
       return;
     }
     actions.selectWorkspace(workspaceId);
@@ -1479,7 +1479,7 @@ export const actions = {
 
   async removeRepo(repoId: string) {
     if (get().workspaces.some((w) => w.repoId === repoId)) {
-      toast("Archive this repository's workspaces first");
+      toast("Archive this repository's tasks first");
       return;
     }
     if (!IS_WEB) {

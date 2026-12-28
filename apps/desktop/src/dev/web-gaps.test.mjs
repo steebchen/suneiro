@@ -292,7 +292,7 @@ test("launch errors: the cloud's own messages, never a guess; a missing start co
     env.phantom.repositories.push({ ...PRIVATE_REPO });
     await env.t.invoke("cloud_refresh");
     // Phantom without an error code: its fixed sentences are recognized, nothing is added.
-    assert.deepEqual(new Set(await run("bad-commit", PRIVATE_REPO.id, "e".repeat(40))), new Set(["The cloud workspace for this task stopped, or never started. Your message was not sent again."]));
+    assert.deepEqual(new Set(await run("bad-commit", PRIVATE_REPO.id, "e".repeat(40))), new Set(["The cloud computer for this task stopped, or never started. Your message was not sent again."]));
     // Phantom that names the cause.
     const missing = await run("revision-missing", PRIVATE_REPO.id, "f".repeat(40));
     assert.ok(missing.includes(SOURCE_REVISION_UNAVAILABLE), "the named cause is shown");

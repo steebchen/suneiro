@@ -454,8 +454,8 @@ test("an open Changes panel reads the changes again when a turn ends, and offers
 
 // ---- 5. Why the task ended ----
 
-const OVER = "This task is finished, and its cloud workspace has ended. To go on, start a new task.";
-const LIMIT = "This task reached its time limit, and its cloud workspace has ended. To go on, start a new task.";
+const OVER = "This task is finished and can't be continued. To go on, start a new task.";
+const LIMIT = "This task reached its time limit and can't be continued. To go on, start a new task.";
 const LIMIT_IS = (limit) => LIMIT.replace("limit", `limit of ${limit}`);
 
 test("a task that reached its time limit says so, with the limit only as the cloud reports it", async () => {
@@ -514,7 +514,7 @@ test("a task that reached its time limit says so, with the limit only as the clo
 
 // ---- 6. The first minute ----
 
-const STARTING = "Starting the cloud workspace… This usually takes about a minute.";
+const STARTING = "Starting the cloud computer… This usually takes about a minute.";
 
 test("the first message is there at once, and the wait for the workspace is explained until the agent shows up", () =>
   run({ launch: () => "keeps-running" }, async (p) => {

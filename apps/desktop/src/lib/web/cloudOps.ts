@@ -92,13 +92,13 @@ export type WorkspaceRequest = Record<string, unknown> & { operation: WorkspaceO
 
 /** Validates a workspace request the way the core does; returns the request to submit. */
 export function checkWorkspaceRequest(input: unknown, taskId: string): { request: WorkspaceRequest; mutation: boolean; publish: boolean } {
-  if (!input || typeof input !== "object" || Array.isArray(input)) throw new Error("Invalid cloud workspace operation");
+  if (!input || typeof input !== "object" || Array.isArray(input)) throw new Error("Invalid cloud task operation");
   const request = { ...(input as Record<string, unknown>) };
-  if (Object.keys(request).some((key) => !FIELDS.has(key)) || !WORKSPACE_OPERATIONS.includes(request.operation as WorkspaceOperation)) throw new Error("Invalid cloud workspace operation");
+  if (Object.keys(request).some((key) => !FIELDS.has(key)) || !WORKSPACE_OPERATIONS.includes(request.operation as WorkspaceOperation)) throw new Error("Invalid cloud task operation");
   const operation = request.operation as WorkspaceOperation;
   const publish = operation === "push" || operation === "pr";
   const mutation = !READS.includes(operation);
-  if (request.path !== undefined && !safeRelativePath(request.path)) throw new Error("Cloud workspace path must be repository-relative");
+  if (request.path !== undefined && !safeRelativePath(request.path)) throw new Error("Cloud task path must be repository-relative");
   if (request.checkpoint !== undefined && !validManifestSha(request.checkpoint)) throw new Error("Cloud checkpoint must be its immutable manifest SHA");
   if (request.message !== undefined && (typeof request.message !== "string" || !request.message.trim() || new TextEncoder().encode(request.message).length > 10000))
     throw new Error("Cloud operation message must contain 1–10000 bytes");

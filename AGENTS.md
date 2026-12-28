@@ -7,6 +7,7 @@ Guidance for AI coding agents (and humans) working in this repository. `CLAUDE.m
 Suneiro is a desktop app that runs coding agents (Claude Code, Codex, OpenCode) in parallel. Each task gets its own git worktree, and the app handles chat, diff review, PRs and terminals. It's similar to conductor.build.
 
 - **Goals:** a fast, efficient, chat-first UI; macOS first, but keep Linux and Windows possible; open source with paid add-ons later. Keep built-in agents, related chats, ordinary model selection, user-filled questions and human diff/PR review. Do not add agent profiles, context-handoff builders, custom reviewers or advanced workflow consoles.
+- **What users read:** in lists, buttons and headings it is a *task*, wherever it runs. *Workspace* is only said for the folder on this Mac, *cloud computer* for the machine, *chat* for the conversation, for a chat of a local workspace, and for Root's own. Code, addresses, API fields and stored keys keep their names.
 - **Local agents run on the user's own logins** (Claude subscription, ChatGPT, OpenCode auth). Local CLI credentials never upload implicitly. Optional cloud tasks run through Phantom on Ploy; connecting a cloud account/provider is separate explicit consent. Desktop cloud credentials live only in the OS credential store, never settings, SQLite, frontend storage or logs. Provider subscription support must use an approved official flow; API keys are not described as subscriptions. Exception, by the owner's decision of 25 Dec 2026: the Root prototype may send a user's own Claude plan token to the cloud API, for accounts the cloud allows. This claims no approval by Anthropic.
 - **One protocol for all agents:** every agent speaks the Agent Client Protocol (ACP) over stdio. Claude and Codex run through adapters (`@agentclientprotocol/claude-agent-acp`, `@agentclientprotocol/codex-acp`); OpenCode is native (`opencode acp`).
 - **Runtime reliability:** ACP startup/session establishment requests time out after 60s, control requests after 30s, and writes after 10s; `session/prompt` has no turn-duration limit. Cancellation allows 5s for graceful completion before killing the connection. Timeout/disconnect never replays a prompt or replaces a saved conversation with a new one. Drain ordered incoming notifications before recording turn usage. Fault coverage: `cargo test -p suneiro-core --test acp_transport --test runtime_reliability`.
@@ -75,7 +76,7 @@ apps/desktop/src/         React 19 UI
   lib/diff.ts, highlight.ts  Line diffs + highlight.js for edit previews and diffs
   lib/models.tsx          Agent names/icons, model label formatting
   lib/reorder.ts, resize.ts  Pointer drag-to-reorder and panel resizing
-  components/             Sidebar, Home (all workspaces, archive/restore),
+  components/             Sidebar, Home (*Tasks*: all of them, archive/restore),
                           WorkspaceView (chat tabs), Chat, ToolCallCard,
                           QuestionCard, ChangesPanel, TerminalPanel, PrActions,
                           PrView, SyncBadge, CommandPalette (⌘K), Shortcuts,
