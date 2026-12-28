@@ -5,6 +5,7 @@ import { mockSupervision } from "./supervision";
 import type { CloudConfig, CloudAccount, CloudProviderConnection, SavedChanges } from "../lib/api";
 import { isCloudWorkspace } from "../lib/cloud";
 import { createPublishMock } from "./publishMock";
+import { NEVER_STARTED, START_FAILED } from "../lib/taskFailure";
 import { createRepositoryConsentMock } from "./repositoryConsentMock";
 import { createRecoveryMock } from "./recoveryMock";
 import { rootMock } from "./rootMock";
@@ -462,6 +463,29 @@ const handlers: Record<string, (a: any) => any> = {
         { type: "sessionUpdate", sessionId, update: { sessionUpdate: "tool_call", toolCallId: `x${Date.now()}`, title: "pnpm build", kind: "execute", status: "in_progress", rawInput: { command: "pnpm build" } } },
         { type: "changesMissing", sessionId, since: new Date().toISOString(), reason: null, saved: a.text.includes("saved") },
         { type: "turnEnd", sessionId, stopReason: "interrupted", ts: Date.now() },
+      );
+      return;
+    }
+    // What a pause did to the files of a Cloud task: news in a turn that goes on ("files gone off": commit and push are off for now).
+    if (a.text.startsWith("files gone") && recoveryWorkspace && isCloudWorkspace(recoveryWorkspace)) {
+      const { sessionId } = a;
+      const off = a.text.includes("off");
+      emit(
+        { type: "userMessage", sessionId, text: a.text, ts: Date.now() },
+        { type: "filesAfterPause", sessionId, compared: !off, message: "These files were missing after the pause and came back as they were saved at 2026-12-28 10:20 UTC, so later changes to them, if there were any, are missing: src/lib/greeting.ts, app/[id]/page.tsx and 3 more. These files are missing after the pause and could not be brought back: .env.production.local." },
+        { type: "sessionUpdate", sessionId, update: { sessionUpdate: "agent_message_chunk", messageId: `files${Date.now()}`, content: { type: "text", text: "I looked at the files again and go on with the greeting." } } },
+        { type: "turnEnd", sessionId, stopReason: "end_turn", ts: Date.now() },
+        { type: "sessionState", sessionId, state: "idle", error: null },
+      );
+      return;
+    }
+    // A Cloud task whose machine never became ready, as the core passes it on.
+    if (a.text.startsWith("no start") && recoveryWorkspace && isCloudWorkspace(recoveryWorkspace)) {
+      const { sessionId } = a;
+      emit(
+        { type: "userMessage", sessionId, text: a.text, ts: Date.now() },
+        { type: "turnEnd", sessionId, stopReason: "interrupted", ts: Date.now(), failure: { taskId: "3f0f4b0a-1111-4222-8333-444455556666", code: NEVER_STARTED, at: Date.now(), message: START_FAILED, next: "new-task" } },
+        { type: "sessionState", sessionId, state: "error", error: START_FAILED },
       );
       return;
     }

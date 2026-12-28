@@ -212,6 +212,11 @@ export function normalizeEvent(session: string, event: RemoteEvent, ts: number, 
         value = { type: "changesMissing", sessionId: session, since: str(p.since), reason: str(p.reason), saved: typeof p.saved === "boolean" ? p.saved : null, maxBytes: context.maxDiffBytes, failure };
         break;
       }
+      if (p.code === "files_after_pause") {
+        // News about files, and no failure: the turn goes on.
+        value = { type: "filesAfterPause", sessionId: session, message: str(p.message), compared: typeof p.compared === "boolean" ? p.compared : null };
+        break;
+      }
       // EventLog refines this with the projected task and the cause named earlier.
       value = { type: "sessionState", sessionId: session, state: "error", error: failure!.message, failure };
       break;

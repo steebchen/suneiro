@@ -1171,9 +1171,15 @@ impl Cloud {
             state: cache::state(status).into(),
             error: if matches!(status, "failed" | "interrupted" | "expired") {
                 Some(
-                    cache::allocation_message(task["availabilityReason"].as_str())
-                        .map(str::to_owned)
-                        .unwrap_or_else(|| format!("Cloud task {status}; no prompt was replayed")),
+                    if self.store.cloud_never_started(&local_session.workspace_id)? {
+                        cache::START_FAILED.to_owned()
+                    } else {
+                        cache::allocation_message(task["availabilityReason"].as_str())
+                            .map(str::to_owned)
+                            .unwrap_or_else(|| {
+                                format!("Cloud task {status}; no prompt was replayed")
+                            })
+                    },
                 )
             } else {
                 None

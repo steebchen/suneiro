@@ -12,6 +12,7 @@ import { chatTitle, closeForm, openForm, publish, resume } from "../lib/publishR
 import { newPublish, type Run, setPublish, usePublishStore } from "../lib/publishStore";
 import { actions, toast, useStore } from "../lib/store";
 import { ConnectionProgress } from "./ConnectRepository";
+import { PatchButtons } from "./PatchButtons";
 import { connectRepository, useConnection } from "../lib/repositoryConnect";
 
 const NOTHING: PublishState = {};
@@ -77,7 +78,12 @@ export function CloudPullRequest({ sessionId, offer, review, large, hidden }: { 
   const opened = state.opened ?? chat.opened;
   // A later turn that changed nothing leaves nothing to send.
   const update = !!opened && !!state.update && !(review && state.pushed === review.revision && isCommitted(state, review));
-  const { run, note } = chat;
+  const turnEnds = useStore((s) => s.views[sessionId]?.turnEnds ?? 0);
+  const taskId = useStore((s) => s.views[sessionId]?.cloudTask?.taskId ?? "");
+  const { run } = chat;
+  // Commit is off only as long as no other message went to the task: it can have continued it, and then the files were looked at again.
+  const noCommit = chat.note?.kind === "files" && !working && (chat.note.turnEnds ?? turnEnds) === turnEnds;
+  const note = chat.note?.kind === "files" && !noCommit ? null : chat.note;
   const button = offer.kind === "button";
   const left = useMinutes(button && !opened ? until : null);
   useEffect(() => {
@@ -137,7 +143,7 @@ export function CloudPullRequest({ sessionId, offer, review, large, hidden }: { 
   }
 
   const reason = asks ? OFF.question : working ? OFF.working : left !== null && left < 2 ? OFF.time : large ? OFF.large : hidden ? OFF.hidden : !review ? null : !review.files.length ? OFF.none : changesWorkflows(review) ? OFF.workflows : null;
-  const off = !!reason || !review || !!run || (!opened && chat.target === "unreadable");
+  const off = !!reason || noCommit || !review || !!run || (!opened && chat.target === "unreadable");
   const name = opened ? "Update pull request" : "Create pull request";
   const ready = !off && !!cleanTitle(chat.title ?? "") && (!!opened || ((chat.target === "free" || chat.target === "locked") && isTarget(chat.base)));
   const send = () => void (ready && publish(sessionId, review!));
@@ -166,6 +172,7 @@ export function CloudPullRequest({ sessionId, offer, review, large, hidden }: { 
             {noteText(note)}
           </div>
           <div className="flex flex-wrap gap-2">
+            {noCommit && review && <PatchButtons taskId={taskId} diff={review.diff} />}
             {note.kind === "pr" && <button onClick={() => open(lookUrl(offer.repository, offer.branch))} className={BUTTON}>Look on GitHub</button>}
             {["commit", "push", "pr", "base"].includes(note.kind) && (
               // What was written is still here: it goes on. After a reload the form comes first, and only its button sends.

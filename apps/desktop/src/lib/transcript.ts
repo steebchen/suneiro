@@ -3,7 +3,7 @@ import { foldPublish, openedBy, type PublishState } from "./cloudPublish";
 import { type CommandResult, recordedStep } from "./commandResult";
 import { stepCommand } from "./permission";
 import type { RootNoteRow } from "./root";
-import { changesMissing, CONNECTION_LOST, saysMore, shortCommand, TASK_ENDED, type TaskFailure, type Unsaved } from "./taskFailure";
+import { changesMissing, CONNECTION_LOST, filesAfterPause, NEVER_STARTED, saysMore, shortCommand, TASK_ENDED, type TaskFailure, type Unsaved } from "./taskFailure";
 
 export type ToolContent =
   | { type: "content"; content: { type: string; text?: string } }
@@ -46,6 +46,8 @@ export type Item =
   | { kind: "rootSummary"; key: string; change: "compacted" | "reset" }
   /** Cloud: a pull request with the task's changes, where it was opened. One per address. */
   | { kind: "pullRequest"; key: string; number: number; url: string }
+  /** Cloud: files that a pause cost, where the message is that continued the task. */
+  | { kind: "filesAfterPause"; key: string; text: string }
   /** Web: a question that ended without an answer. */
   | { kind: "unanswered"; key: string; asked: Asked }
   | { kind: "error"; key: string; text: string; failure?: TaskFailure; /** Only about changes that were not saved: a later save takes it back. */ unsaved?: Unsaved; /** What ran when the connection to the task's machine was lost, ready to be shown. Not in `text`, by which the same failure is found again. */ command?: string; /** Web: why a task ended whose files are kept. That it goes on doesn't change it. */ stays?: true };
@@ -69,6 +71,15 @@ export const emptyTranscript = (): Transcript => ({ items: [], toolIndex: {}, pl
 /** What can come in the middle of a turn and is no part of it: Root's model can change then, a task can tell Root something, and so on. */
 const isAside = (item: Item | undefined) => isUnsaved(item) || (!!item && ["rootModel", "rootNote", "rootMemory", "rootSummary"].includes(item.kind));
 const isUnsaved = (item: Item | undefined) => item?.kind === "error" && !!item.unsaved;
+
+/** The last turn never ran, and the task has ended with it. */
+function neverStarted(items: Item[]): boolean {
+  for (let i = items.length - 1; i >= 0 && items[i].kind !== "user"; i--) {
+    const it = items[i];
+    if (it.kind === "error" && it.failure?.code === NEVER_STARTED) return true;
+  }
+  return false;
+}
 
 /** After this the model's next output is another reply. */
 const endsReply = (e: CoreEvent) =>
@@ -267,6 +278,9 @@ export function applyEvents(t: Transcript, events: CoreEvent[], agent?: string):
         // Every save has the changes of the whole task, so nothing said before it is true any more.
         for (let i = items.length - 1; i >= 0; i--) if (isUnsaved(items[i])) remove(i);
         break;
+      case "filesAfterPause":
+        items.push({ kind: "filesAfterPause", key: key(), text: filesAfterPause(e) });
+        break;
       case "workspaceCommand": {
         const opened = e.phase === "done" ? openedBy(e) : null;
         if (opened && !items.some((it) => it.kind === "pullRequest" && it.url === opened.url)) items.push({ kind: "pullRequest", key: key(), ...opened });
@@ -276,7 +290,8 @@ export function applyEvents(t: Transcript, events: CoreEvent[], agent?: string):
         if (e.ended && e.state !== "running") stop(e.waiting);
         unanswered(e.unanswered);
         if (e.failure && (e.state === "error" || e.pause || e.failure.finished)) fail(e.failure);
-        else if (e.state === "error" && e.error) items.push({ kind: "error", key: key(), text: e.error });
+        // Desktop: that the task never started says it all. What the core says of its state after that knows less.
+        else if (e.state === "error" && e.error && !neverStarted(items)) items.push({ kind: "error", key: key(), text: e.error });
         if (e.pause || e.pauseReason || e.failure?.code === "files_gone") forgetEnds(e.pauseReason === TASK_ENDED);
         break;
       case "sessionUpdate": {

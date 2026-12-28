@@ -3,6 +3,7 @@
  * are now. Every sentence is here, once. None promises that all of it is saved, or guesses why the files can't be shown.
  */
 import type { SavedChanges } from "./api";
+import { COMMIT_OFF } from "./cloudPublish";
 import { timeOf } from "./taskFailure";
 
 export const SAVED = {
@@ -26,6 +27,8 @@ export const SAVED = {
   noCheckpoints: "The checkpoints can't be shown right now. Try again in a moment.",
   /** An action on the files, not one of a pull request's steps. */
   unconfirmed: "Suneiro Cloud didn't confirm this. Nothing was tried again. Refresh to see the changes before you go on.",
+  /** The cloud refused it, and nothing else is off. */
+  notCompared: COMMIT_OFF,
 };
 
 /** The chat at one moment. */

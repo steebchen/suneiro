@@ -36,8 +36,9 @@ function hideLink(link: string): string {
   return user || port || isLocal(host) || !host.includes(".") ? `[address]${/[.,;:!?)\]}]*$/.exec(link)![0]}` : link;
 }
 
-function hideHost(match: string): string {
+function hideHost(match: string, files: boolean): string {
   const [, host, port] = /^(.*?)(?::(\d+))?$/.exec(match)!;
+  if (files && !port && !IP.test(host)) return match;
   if (isLocal(host)) return "[address]";
   if (!port) return match;
   if (IP.test(host)) return "[address]";
@@ -47,13 +48,13 @@ function hideHost(match: string): string {
   return port.length >= (host.includes(".") ? 2 : 4) ? "[address]" : match;
 }
 
-function hidePlace(match: string): string {
+function hidePlace(match: string, files: boolean): string {
   if (/^[a-z][a-z0-9+.-]*:\/\//i.test(match)) return hideLink(match);
   if (/^\[[0-9a-f:.]+\]/i.test(match)) return /::|(?:[^:]*:){4}/.test(match) ? "[address]" : match;
   const lead = /^[\s"'`(=:,<>|[{@]/.exec(match)?.[0] ?? "";
   const rest = match.slice(lead.length);
   if (/^(?:::1|f(?:e80|[cd][0-9a-f]{2}):)/i.test(rest)) return `${lead}[address]`;
-  if (!/^(?:~?\/|[a-z]:[\\/]|\\\\)/i.test(rest)) return hideHost(match);
+  if (!/^(?:~?\/|[a-z]:[\\/]|\\\\)/i.test(rest)) return hideHost(match, files);
   const quote = rest.endsWith(lead) && /["'`]/.test(lead) ? lead : "";
   const path = quote ? rest.slice(0, -1) : rest;
   // An API route, a slash command or a lone slash is not somebody's file.
@@ -85,12 +86,13 @@ function hideWord(word: string, at: number, whole: string): string {
   return random || word.split(/[-_]/).some((part) => part.length >= 20 && /[a-z]/i.test(part) && /\d/.test(part)) ? "[key]" : word;
 }
 
-export function redact(text: string): string {
+/** `files`: the text names files of the repository, so a bare name such as `.env.production.local` is one of them and no host. */
+export function redact(text: string, { files = false }: { files?: boolean } = {}): string {
   // Cut between words, so half a key can't slip through unrecognized.
   const input = text.length > MAX_INPUT ? text.slice(0, MAX_INPUT).replace(/\S*$/, "") : text;
   return input
     .replace(PEM, "[key]")
-    .replace(PLACES, hidePlace)
+    .replace(PLACES, (match) => hidePlace(match, files))
     .replace(SCHEME, (match, scheme: string, space: string, value: string) => (/[\d_.+/=-]/.test(value) || value.length >= 20 ? `${scheme}${space}[key]` : match))
     .replace(HEADER, "$1[key]")
     .replace(NAMED, hideNamed)

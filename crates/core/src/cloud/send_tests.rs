@@ -1150,3 +1150,152 @@ async fn an_import_goes_on_when_the_cloud_can_not_say_what_came_of_a_message() -
     s.cloud.detach();
     Ok(())
 }
+
+/// The notes for Root and the notifications of the fixture's chat.
+fn told(store: &Store) -> (Vec<String>, Vec<String>) {
+    let conn = store.conn.lock();
+    let mut stmt = conn
+        .prepare("SELECT kind||': '||text FROM root_notes ORDER BY id")
+        .unwrap();
+    let notes = stmt
+        .query_map([], |r| r.get(0))
+        .unwrap()
+        .collect::<rusqlite::Result<_>>()
+        .unwrap();
+    drop(stmt);
+    drop(conn);
+    let inbox = store.inbox().unwrap();
+    (notes, inbox.into_iter().map(|i| i.message).collect())
+}
+fn follow(store: &Store) {
+    store
+        .conn
+        .lock()
+        .execute("INSERT INTO root_follow VALUES ('session',0)", [])
+        .unwrap();
+}
+/// What an older version of the app saved for the events with this code.
+fn saved_before(store: &Store, code: &str, normalized: Value) {
+    let changed = store
+        .conn
+        .lock()
+        .execute(
+            "UPDATE cloud_events SET normalized=?1 WHERE json_extract(raw,'$.payload.code')=?2",
+            rusqlite::params![normalized.to_string(), code],
+        )
+        .unwrap();
+    assert_eq!(changed, 1);
+}
+
+#[tokio::test]
+async fn files_that_a_pause_cost_are_news_in_a_turn_that_goes_on() -> Result<()> {
+    let (server, script) = fake_cloud().await;
+    let (_dir, store, cloud, _, events) = setup(&server.endpoint);
+    cloud.connect_key("tenant-secret").await?;
+    let id = script.lock().id.clone();
+    attach(&store, &cloud, Some(&id));
+    follow(&store);
+    {
+        let mut s = script.lock();
+        s.emit("user_message", Some("t2"), json!({"text":"Go on"}));
+        s.status(json!({"status":"provisioning"}));
+        s.emit(
+            "error",
+            Some("t2"),
+            json!({"code":"files_after_pause","message":"Missing: src/a.ts.","compared":false}),
+        );
+        s.status(json!({"status":"running"}));
+    }
+    cloud
+        .sync_once(&cloud.session_link("session")?, true)
+        .await?;
+    let news = json!({"type":"filesAfterPause","sessionId":"session","message":"Missing: src/a.ts.","compared":false,"cloudSeq":3});
+    let of = |events: Vec<Value>| -> Vec<Value> {
+        events
+            .into_iter()
+            .filter(|e| e["type"] == "filesAfterPause")
+            .collect()
+    };
+    let live = events.lock().iter().map(|e| e["event"].clone()).collect();
+    assert_eq!(of(live), std::slice::from_ref(&news));
+    assert_eq!(
+        of(cloud.events("session")?),
+        std::slice::from_ref(&news)
+    );
+    assert!(states(&events.lock())
+        .iter()
+        .all(|s| s[0] != "error" && s[1].is_null()));
+    assert_eq!(told(&store), (vec![], vec![]), "no failure for anybody");
+    // An older version saved it as an error of the task: it is news also there, once and in its place.
+    saved_before(
+        &store,
+        "files_after_pause",
+        json!({"type":"sessionState","sessionId":"session","state":"error","error":"Cloud execution reported an error; reconnect to reconcile server state"}),
+    );
+    let history = cloud.events("session")?;
+    assert_eq!(of(history.clone()), [news]);
+    assert!(states(&history).iter().all(|s| s[0] != "error"));
+    cloud.detach();
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_task_whose_machine_never_started_says_so_and_nothing_else() -> Result<()> {
+    let (server, script) = fake_cloud().await;
+    let (_dir, store, cloud, _, events) = setup(&server.endpoint);
+    cloud.connect_key("tenant-secret").await?;
+    let id = script.lock().id.clone();
+    attach(&store, &cloud, Some(&id));
+    follow(&store);
+    {
+        let mut s = script.lock();
+        s.emit("user_message", Some("t1"), json!({"text":"Greet"}));
+        s.status(json!({"status":"provisioning","step":"sandbox"}));
+        s.emit(
+            "interrupted",
+            Some("t1"),
+            json!({"code":"start_failed","message":"raw"}),
+        );
+        s.status(json!({"status":"interrupted","reason":"sandbox_released"}));
+    }
+    cloud
+        .sync_once(&cloud.session_link("session")?, true)
+        .await?;
+    let ends = |events: Vec<Value>| -> Vec<Value> {
+        events
+            .into_iter()
+            .filter(|e| e["type"] == "turnEnd")
+            .collect()
+    };
+    let end = ends(cloud.events("session")?);
+    let ts = end[0]["ts"].as_i64().unwrap();
+    assert_eq!(
+        end,
+        [
+            json!({"type":"turnEnd","sessionId":"session","stopReason":"interrupted","ts":ts,"cloudSeq":3,"failure":{"taskId":id,"code":"start_failed","at":ts,"message":cache::START_FAILED,"next":"new-task"}})
+        ]
+    );
+    // The state after it, here and when the app starts again, has the same words.
+    let last = states(&events.lock()).last().cloned().unwrap();
+    assert_eq!(last[1], cache::START_FAILED);
+    let (notes, inbox) = told(&store);
+    assert!(!notes.is_empty());
+    for text in notes.iter().chain(&inbox) {
+        assert!(
+            !text.contains("replayed") && !text.contains("reconnect"),
+            "{text}"
+        );
+    }
+    saved_before(
+        &store,
+        "start_failed",
+        json!({"type":"turnEnd","sessionId":"session","stopReason":"interrupted","ts":ts}),
+    );
+    assert_eq!(
+        ends(cloud.events("session")?),
+        end,
+        "also from an older version"
+    );
+    cloud.detach();
+    Ok(())
+}

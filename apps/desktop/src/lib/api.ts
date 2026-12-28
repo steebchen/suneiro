@@ -316,6 +316,8 @@ export type CoreEvent = (| { type: "cloudRecoveryState"; sessionId: string; stat
   /** Cloud chats: the changes made after `since` could not be saved (null: the cloud names no time), and why; a later save worked, so none are missing. `failure`: web, with the task ID for support. */
   | ({ type: "changesMissing"; sessionId: string; failure?: TaskFailure } & Unsaved)
   | { type: "changesSaved"; sessionId: string }
+  /** Cloud: a pause cost files, and the turn goes on. `message`: the cloud's own words, never shown but through `filesAfterPause`. */
+  | { type: "filesAfterPause"; sessionId: string; message: string | null; compared: boolean | null }
   /** Cloud: a new diff of the whole task is stored (`api.cloudSavedChanges`). One with the same changes as before comes without this. */
   | { type: "changesStored"; sessionId: string }
   | { type: "verificationChanged"; workspaceId: string; run: CheckRun }

@@ -184,9 +184,13 @@ export const MESSAGE_WAITS = { create: "The pull request is being created. Your 
 /** The cloud takes no message while a command is pending. */
 export const CAN_WRITE = `The pull request isn't finished after ${UNFINISHED_MS / 60_000} minutes. You can write again, but Suneiro Cloud may not take a message before this step has ended.`;
 
+/** `files_not_compared`: the cloud looks at the files again only when the task has paused and a message continues it, so trying again is no way on. */
+export const FILES_NOT_COMPARED = "files_not_compared";
+export const COMMIT_OFF = "Commit and push are off: after the pause it isn't certain that every file came back. Download the changes, or let the task pause and send a message.";
+
 /** Why a run stopped. `code` is for support, never for the sentence. */
-export type NoteKind = Step | "changed" | "busy" | "access" | "base" | "unread" | "target" | "over";
-export type Note = { kind: NoteKind; code?: string; at: number; /** the branch that GitHub doesn't have, or the target another device had chosen */ base?: string; update?: boolean };
+export type NoteKind = Step | "changed" | "busy" | "access" | "base" | "unread" | "target" | "over" | "files";
+export type Note = { kind: NoteKind; code?: string; at: number; /** the branch that GitHub doesn't have, or the target another device had chosen */ base?: string; update?: boolean; /** `files`: the turns that had ended by then. After a later one it isn't known any more. */ turnEnds?: number };
 
 export function noteText({ kind, base, update }: Note): string {
   switch (kind) {
@@ -210,6 +214,8 @@ export function noteText({ kind, base, update }: Note): string {
       return "Suneiro couldn't check whether a pull request was already sent. Nothing was sent now.";
     case "over":
       return isOver;
+    case "files":
+      return COMMIT_OFF;
   }
 }
 
@@ -222,6 +228,7 @@ export function noteKind(step: Step, code: string | undefined): NoteKind {
   if (!code) return step;
   if (NO_ACCESS.has(code)) return "access";
   if (code === "workspace_busy") return "busy";
+  if (code === FILES_NOT_COMPARED) return "files";
   if (WORKSPACE_GONE.has(code)) return "over";
   if (step === "pr" && code === "base_not_found") return "base";
   if (step !== "pr" && code === "workspace_changed") return "changed";

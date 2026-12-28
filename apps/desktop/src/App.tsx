@@ -281,7 +281,7 @@ export function App() {
       </div>
       {palette && <CommandPalette onClose={() => setPalette(false)} onShortcuts={() => setShortcuts(true)} />}
       {shortcuts && <Shortcuts onClose={() => setShortcuts(false)} />}
-      {newTaskRepo && (IS_WEB ? page !== "billing" && page !== "account" && <PrivateTaskDialog repoId={newTaskRepo} onClose={actions.closeNewTask} /> : <NewTaskDialog repoId={newTaskRepo} onClose={() => useStore.setState({ newTaskRepo: null })} />)}
+      {newTaskRepo && (IS_WEB ? page !== "billing" && page !== "account" && <PrivateTaskDialog repoId={newTaskRepo} onClose={actions.closeNewTask} /> : <NewTaskDialog repoId={newTaskRepo} onClose={actions.closeNewTask} />)}
       {asksArchive && <FirstArchiveDialog />}
       {asksRemoval && <RemoveRepositoryDialog />}
       {IS_WEB && deleting && <DeleteChatDialog key={deleting.workspaceId} target={deleting} />}

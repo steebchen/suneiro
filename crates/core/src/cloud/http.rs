@@ -227,6 +227,8 @@ fn admission_message(code: &str, details: Option<&Value>) -> Option<String> {
         }
         // The UI matches "(Suneiro Cloud plan_required, " (and the old form) to show the plan paywall.
         "plan_required" => "Suneiro Cloud needs an active plan; choose one to run cloud tasks",
+        // The cloud looks at the files again only then, so trying again is no way on. `COMMIT_OFF` in the app.
+        "files_not_compared" => "Commit and push are off: after the pause it isn't certain that every file came back. Download the changes, or let the task pause and send a message.",
         "repository_refs_rate_limited" => "Too many repository checks. Try again in a minute.",
         _ => return None,
     };
@@ -350,6 +352,7 @@ pub async fn response(
                         | "execution_allocation_ending"
                         | "execution_allocation_expired"
                         | "artifact_expired"
+                        | "files_not_compared"
                 ) || ADMISSION_REJECTIONS.contains(code)
                     || is_machine_refusal(code)
             })
