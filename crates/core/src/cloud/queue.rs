@@ -4,7 +4,7 @@
 //! asked for that key first, and only then the same request goes out again.
 use super::{cache::Link, definite_rejection, http, send::known_to_the_cloud, send::Sent, Cloud};
 use crate::{accounts::limits::epoch_ms, Event};
-use anyhow::{ensure, Context, Result};
+use anyhow::{bail, ensure, Context, Result};
 use reqwest::Method;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -12,14 +12,6 @@ use std::sync::Arc;
 
 /// How the cloud's list was told to the UI last (`Event::CloudQueue`).
 pub(super) type Shown = (Option<Vec<Value>>, Vec<Value>, Option<u64>, Option<String>);
-
-/// A message that the user sent while the agent worked.
-pub(super) struct Waits {
-    /// `queue`: after this turn. `stop`: instead of it.
-    pub when: &'static str,
-    /// How often the user had pressed Stop by then.
-    stops: u64,
-}
 
 /// What the user does with a message of the list.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -165,29 +157,26 @@ impl Cloud {
     pub(super) fn queue_on(&self) -> bool {
         self.features.lock()["messageQueue"] == true
     }
-    fn waits(&self, session_id: &str, when: &'static str) -> Waits {
-        Waits {
-            when,
-            stops: self.stops(session_id),
-        }
-    }
-    fn stops(&self, session_id: &str) -> u64 {
+    /// How often the user has pressed Stop in this chat.
+    pub(super) fn stops(&self, session_id: &str) -> u64 {
         self.stops.lock().get(session_id).copied().unwrap_or(0)
     }
     /// The user pressed Stop: what is on its way by then doesn't go out after it.
     pub(super) fn count_stop(&self, session_id: &str) {
         *self.stops.lock().entry(session_id.into()).or_default() += 1;
     }
-    pub(super) fn not_stopped(&self, session_id: &str, waits: Option<&Waits>) -> Result<()> {
-        match waits {
-            Some(waits) if waits.stops != self.stops(session_id) => Err(stopped()),
-            _ => Ok(()),
+    /// `stops`: the count when the user sent it.
+    pub(super) fn not_stopped(&self, session_id: &str, stops: u64) -> Result<()> {
+        if stops != self.stops(session_id) {
+            return Err(stopped());
         }
+        Ok(())
     }
-    /// It may have reached the cloud behind the user's Stop, and nobody can say so: the cloud stops and holds once more.
-    async fn stop_again(&self, session_id: &str, waits: &Waits) {
-        if waits.stops != self.stops(session_id) && self.cancel(session_id).await.is_err() {
-            log::warn!("A message without a clear answer could not be stopped again");
+    /// The user pressed Stop while a message was on its way, so it can have reached the cloud behind it: the cloud stops
+    /// and holds once more. Not counted as a Stop, which would take back what the user has sent since.
+    pub(super) async fn stop_again(&self, session_id: &str, stops: u64) {
+        if stops != self.stops(session_id) && self.stop_task(session_id).await.is_err() {
+            log::warn!("A message that met the user's Stop could not be stopped again");
         }
     }
 
@@ -274,11 +263,12 @@ impl Cloud {
         when_busy: &str,
         key: &str,
     ) -> Result<bool> {
-        let waits = self.waits(
-            session_id,
-            if when_busy == "stop" { "stop" } else { "queue" },
-        );
-        ensure!(waits.when == when_busy, "Unknown way to send a message");
+        let when = match when_busy {
+            "queue" => "queue",
+            "stop" => "stop",
+            _ => bail!("Unknown way to send a message"),
+        };
+        let stops = self.stops(session_id);
         ensure!(
             self.session_link(session_id)?.task_id.is_some(),
             "Cloud task not started"
@@ -286,9 +276,12 @@ impl Cloud {
         let sent = {
             let lock = self.lock(session_id);
             let _guard = lock.lock().await;
-            self.submit(session_id, key, text, &images, Some(&waits))
+            self.submit(session_id, key, text, &images, Some(when), stops)
                 .await
         };
+        if matches!(sent, Ok(Sent::Accepted | Sent::Unclear { .. })) {
+            self.stop_again(session_id, stops).await;
+        }
         let problem = match sent {
             Ok(Sent::Accepted) => {
                 let queued = self.store.cloud_was_queued(key)?;
@@ -299,10 +292,7 @@ impl Cloud {
             Ok(Sent::Earlier) => QueueProblem::of(&anyhow::anyhow!(super::send::EARLIER)),
             Ok(Sent::Unclear {
                 message, missing, ..
-            }) => {
-                self.stop_again(session_id, &waits).await;
-                QueueProblem::unclear(message, key, missing)
-            }
+            }) => QueueProblem::unclear(message, key, missing),
             // This app's own trouble says nothing about an earlier try.
             Err(error) if self.unclear(key).unwrap_or(true) => {
                 QueueProblem::unclear(format!("{error:#}"), key, false)
@@ -328,10 +318,18 @@ impl Cloud {
         change: QueueChange,
         key: &str,
     ) -> Result<bool> {
-        let waits = self.waits(session_id, "queue");
+        let stops = self.stops(session_id);
         let done = self
-            .change_item(session_id, item_id, &change, key, &waits)
+            .change_item(session_id, item_id, &change, key, stops)
             .await;
+        // Taken, or nobody can say.
+        let sent = match &done {
+            Ok(_) => true,
+            Err(error) => error.is::<QueueProblem>(),
+        };
+        if sent && matches!(change, QueueChange::Send { .. }) {
+            self.stop_again(session_id, stops).await;
+        }
         if let Err(error) = &done {
             self.if_switched_off(session_id, error).await;
         }
@@ -348,7 +346,7 @@ impl Cloud {
         item_id: &str,
         change: &QueueChange,
         key: &str,
-        waits: &Waits,
+        stops: u64,
     ) -> Result<bool> {
         ensure!(
             uuid::Uuid::parse_str(key).is_ok(),
@@ -386,7 +384,7 @@ impl Cloud {
                 if is_paused(&link.projection["task"]) {
                     return Err(paused());
                 }
-                self.not_stopped(session_id, Some(waits))?;
+                self.not_stopped(session_id, stops)?;
             }
             if !matches!(change, QueueChange::Delete) && !self.queue_on() {
                 return Err(unavailable());
@@ -453,9 +451,6 @@ impl Cloud {
         let asked = self.find(&link, "queue", key).await;
         if let Ok(Some(answer)) = asked {
             return Ok(answer["sent"] == true);
-        }
-        if sends {
-            self.stop_again(session_id, waits).await;
         }
         Err(QueueProblem::unclear(format!("{error:#}"), key, asked.is_ok()).into())
     }

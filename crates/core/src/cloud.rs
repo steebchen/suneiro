@@ -774,6 +774,9 @@ impl Cloud {
     /// The user's Stop. Where messages wait in the cloud, it holds them all in the same write.
     pub async fn cancel(&self, session_id: &str) -> Result<()> {
         self.count_stop(session_id);
+        self.stop_task(session_id).await
+    }
+    async fn stop_task(&self, session_id: &str) -> Result<()> {
         let link = self.session_link(session_id)?;
         if link.task_id.is_none() {
             self.reconcile_commands(&link).await?;

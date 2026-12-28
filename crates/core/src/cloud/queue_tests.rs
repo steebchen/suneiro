@@ -635,32 +635,75 @@ async fn a_message_on_its_way_does_not_go_out_after_stop() -> Result<()> {
 }
 
 #[tokio::test]
-async fn an_unclear_message_that_met_the_users_stop_is_stopped_once_more() -> Result<()> {
-    for change in [false, true] {
-        let chat = chat(true, "running").await?;
-        let id = chat.fake.lock().add("Waits");
-        {
-            let mut fake = chat.fake.lock();
-            fake.way = Way::TakeSilently;
-            fake.lookup = false;
-            // The user's Stop reached the cloud first, so it didn't hold what comes behind it.
-            let cloud = Arc::downgrade(&chat.cloud);
-            fake.meanwhile = Some(Box::new(move || {
-                cloud.upgrade().unwrap().count_stop("session")
-            }));
-        }
-        let said = if change {
-            chat.change(&id, NOW).await
-        } else {
-            chat.queue("One", "queue", &new_key()).await
+async fn a_follow_up_in_an_idle_chat_does_not_go_out_after_stop_either() -> Result<()> {
+    for on in [true, false] {
+        let chat = chat(on, "idle").await?;
+        let lock = chat.cloud.lock("session");
+        let reading = lock.lock().await;
+        let error = {
+            let send = chat.send("One");
+            tokio::pin!(send);
+            let waits = tokio::time::timeout(Duration::from_millis(50), &mut send).await;
+            assert!(waits.is_err(), "it is on its way");
+            chat.cloud.cancel("session").await?;
+            drop(reading);
+            send.await.unwrap_err()
         };
-        assert!(said.unwrap_err()["operation"].is_string());
-        let writes = chat.writes();
-        assert_eq!(writes.len(), 2, "{writes:?}");
-        assert_eq!(writes[1].1, "/cancel");
-        let fake = chat.fake.lock();
-        assert!(fake.queue.iter().all(|i| i["state"] == "held"));
-        assert_eq!(fake.task["status"], "cancelled");
+        let refused = matches!(error.downcast_ref(), Some(Unsent::Refused { .. }));
+        assert!(refused, "the text goes back to its box");
+        assert_eq!((chat.posts().len(), chat.turns().len()), (0, 0));
+        chat.send("One").await?;
+        assert_eq!(chat.turns(), ["One"]);
+    }
+    Ok(())
+}
+
+/// The three ways in which a message goes out.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Out {
+    FollowUp,
+    Queued,
+    FromTheList,
+}
+#[tokio::test]
+async fn a_message_that_met_the_users_stop_on_its_way_is_stopped_once_more() -> Result<()> {
+    for out in [Out::FollowUp, Out::Queued, Out::FromTheList] {
+        for answered in [true, false] {
+            let status = if out == Out::FollowUp {
+                "idle"
+            } else {
+                "running"
+            };
+            let chat = chat(true, status).await?;
+            let id = match out {
+                Out::FollowUp => String::new(),
+                _ => chat.fake.lock().add("Waits"),
+            };
+            {
+                let mut fake = chat.fake.lock();
+                if !answered {
+                    fake.way = Way::TakeSilently;
+                    fake.lookup = false;
+                }
+                // The user's Stop reached the cloud first, so it didn't hold what comes behind it.
+                let cloud = Arc::downgrade(&chat.cloud);
+                fake.meanwhile = Some(Box::new(move || {
+                    cloud.upgrade().unwrap().count_stop("session")
+                }));
+            }
+            let taken = match out {
+                Out::FollowUp => chat.send("One").await.is_ok(),
+                Out::Queued => chat.queue("One", "queue", &new_key()).await.is_ok(),
+                Out::FromTheList => chat.change(&id, NOW).await.is_ok(),
+            };
+            assert_eq!(taken, answered, "{out:?}");
+            let writes = chat.writes();
+            assert_eq!(writes.len(), 2, "{writes:?}");
+            assert_eq!(writes[1].1, "/cancel");
+            let fake = chat.fake.lock();
+            assert!(fake.queue.iter().all(|i| i["state"] == "held"));
+            assert_eq!(fake.task["status"], "cancelled");
+        }
     }
     Ok(())
 }

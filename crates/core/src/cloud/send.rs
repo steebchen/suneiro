@@ -107,11 +107,16 @@ impl Cloud {
         operation: Option<String>,
     ) -> Result<bool> {
         let key = operation.unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+        let stops = self.stops(session_id);
         let sent = {
             let lock = self.lock(session_id);
             let _guard = lock.lock().await;
-            self.submit(session_id, &key, text, &images, None).await
+            self.submit(session_id, &key, text, &images, None, stops)
+                .await
         };
+        if matches!(sent, Ok(Sent::Accepted | Sent::Unclear { .. })) {
+            self.stop_again(session_id, stops).await;
+        }
         let unsent = match sent {
             Ok(Sent::Accepted) => {
                 // Acceptance is durable even if the optional event reader disconnects.
@@ -159,14 +164,15 @@ impl Cloud {
         }
         Err(unsent.into())
     }
-    /// `waits`: the user sent it while the agent worked (`queue_message`).
+    /// `when_busy`: the user sent it while the agent worked (`queue_message`). `stops`: how often they had pressed Stop by then.
     pub(super) async fn submit(
         self: &Arc<Self>,
         session_id: &str,
         key: &str,
         text: String,
         images: &[String],
-        waits: Option<&queue::Waits>,
+        when_busy: Option<&'static str>,
+        stops: u64,
     ) -> Result<Sent> {
         ensure!(
             uuid::Uuid::parse_str(key).is_ok(),
@@ -217,7 +223,7 @@ impl Cloud {
         let link = self.session_link(session_id)?;
         self.ensure_recovery_writes_allowed(&link)?;
         // In a paused task it would wait behind the message that goes on with the task, and be a second paid turn.
-        let waiting = waits.is_some()
+        let waiting = when_busy.is_some()
             || again
                 .as_ref()
                 .is_some_and(|p| !p.request["whenBusy"].is_null());
@@ -225,7 +231,10 @@ impl Cloud {
             return Err(queue::paused());
         }
         // Said before its images go up.
-        if waits.is_some() && again.is_none() && self.store.cloud_unconfirmed(&link.workspace_id)? {
+        if when_busy.is_some()
+            && again.is_none()
+            && self.store.cloud_unconfirmed(&link.workspace_id)?
+        {
             return Err(http::Refusal::own(
                 "earlier_unconfirmed",
                 "First try the message above again.",
@@ -246,8 +255,8 @@ impl Cloud {
             None => None,
         };
         // The turn of an unclear message may still be admitted.
-        let held =
-            (again.is_some() || waits.is_some()) && self.permits.lock().contains_key(session_id);
+        let held = (again.is_some() || when_busy.is_some())
+            && self.permits.lock().contains_key(session_id);
         let permit = if held {
             None
         } else {
@@ -259,15 +268,15 @@ impl Cloud {
         let admitted = permit.is_some();
         let (kind, request) = match again {
             Some(again) => {
-                self.not_stopped(session_id, waits)?;
+                self.not_stopped(session_id, stops)?;
                 self.store.cloud_sent_again(key)?;
                 again
             }
             None => {
                 let (kind, request) = self
-                    .new_prompt(&link, session_id, &text, images, waits)
+                    .new_prompt(&link, session_id, &text, images, when_busy)
                     .await?;
-                self.not_stopped(session_id, waits)?;
+                self.not_stopped(session_id, stops)?;
                 self.store.cloud_command_as(
                     key,
                     &link.workspace_id,
@@ -308,7 +317,7 @@ impl Cloud {
                 .is_some_and(|p| p.state == "accepted");
             if refused && !accepted {
                 // The turn that it was to wait for runs on.
-                if waits.is_none() || admitted {
+                if when_busy.is_none() || admitted {
                     self.permits.lock().remove(session_id);
                 }
                 return Err(error);
@@ -409,7 +418,7 @@ impl Cloud {
         session_id: &str,
         text: &str,
         images: &[String],
-        waits: Option<&queue::Waits>,
+        when_busy: Option<&'static str>,
     ) -> Result<(&'static str, Value)> {
         let session = self.store.session(session_id)?;
         let caps = self.capabilities().await?;
@@ -434,8 +443,8 @@ impl Cloud {
             let mut body = json!({"prompt":text});
             // Another device can be first with a turn: then it waits, instead of being refused.
             if self.queue_on() && !queue::is_paused(&link.projection["task"]) {
-                body["whenBusy"] = json!(waits.map_or("queue", |w| w.when));
-            } else if waits.is_some() {
+                body["whenBusy"] = json!(when_busy.unwrap_or("queue"));
+            } else if when_busy.is_some() {
                 return Err(queue::unavailable());
             }
             if !prepared.is_empty() {
