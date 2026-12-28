@@ -516,6 +516,7 @@ async fn a_refusal_has_its_code_and_a_task_that_is_over_ends_the_wait() -> Resul
         (403, "repository_publish_forbidden"),
         (409, "repository_broker_unavailable"),
         (409, "execution_allocation_ending"),
+        (409, "files_not_compared"),
     ] {
         shared.lock().refuse = Some((status, code));
         let answer = p

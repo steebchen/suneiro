@@ -496,6 +496,9 @@ impl Store {
         }
         Ok(phase)
     }
+    pub(super) fn cloud_never_started(&self, workspace_id: &str) -> Result<bool> {
+        never_started(&self.conn.lock(), workspace_id)
+    }
     pub(super) fn cloud_unconfirmed(&self, workspace_id: &str) -> Result<bool> {
         Ok(self.conn.lock().query_row("SELECT EXISTS(SELECT 1 FROM cloud_commands WHERE workspace_id=?1 AND state IN ('pending','uncertain') AND kind IN ('create','message'))",[workspace_id],|r|r.get(0))?)
     }
@@ -617,6 +620,13 @@ impl Store {
                     normalized["error"] = json!(message);
                 }
             }
+            // What the cloud says of its status after that knows less.
+            if event.kind == "status"
+                && !normalized["error"].is_null()
+                && never_started(&tx, &link.workspace_id)?
+            {
+                normalized["error"] = json!(START_FAILED);
+            }
             if event.kind == "workspace_result"
                 && event.payload["error"].is_null()
                 && matches!(cache_operation(&event.payload["result"]), Ok(Some(_)))
@@ -658,19 +668,33 @@ impl Store {
     }
     pub(super) fn cloud_history(&self, session_id: &str) -> Result<Vec<Value>> {
         let conn = self.conn.lock();
-        let mut stmt = conn.prepare("SELECT e.normalized,CASE WHEN instr(e.raw,?2)>0 OR (instr(e.normalized,'\"cloudIgnored\"')>0 AND instr(e.raw,'\"workspace_')>0) THEN e.raw END FROM cloud_events e JOIN cloud_links l ON e.workspace_id=l.workspace_id WHERE l.session_id=?1 ORDER BY e.seq")?;
+        let mut stmt = conn.prepare("SELECT e.normalized,CASE WHEN instr(e.raw,?2)>0 OR instr(e.raw,?3)>0 OR instr(e.raw,?4)>0 OR (instr(e.normalized,'\"cloudIgnored\"')>0 AND instr(e.raw,'\"workspace_')>0) THEN e.raw END FROM cloud_events e JOIN cloud_links l ON e.workspace_id=l.workspace_id WHERE l.session_id=?1 ORDER BY e.seq")?;
         let rows = stmt
-            .query_map([session_id, LAUNCH_UNCERTAIN], |r| {
-                Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?))
-            })?
+            .query_map(
+                [
+                    session_id,
+                    LAUNCH_UNCERTAIN,
+                    FILES_AFTER_PAUSE,
+                    NEVER_STARTED,
+                ],
+                |r| Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?)),
+            )?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         rows.into_iter()
             .map(|(normalized, raw)| {
-                // Older versions saved an uncertain start as an error, and nothing of a pull request.
+                // Older versions saved an uncertain start and the files that a pause cost as errors, a
+                // task that never started without its cause, and nothing of a pull request.
                 if let Some(raw) = raw {
                     let event: RemoteEvent = serde_json::from_str(&raw)?;
-                    if event.kind == "error" && event.payload["code"] == LAUNCH_UNCERTAIN {
+                    let code = event.payload["code"].as_str().unwrap_or("");
+                    if event.kind == "error" && [LAUNCH_UNCERTAIN, FILES_AFTER_PAUSE].contains(&code)
+                    {
                         return Ok(normalize(session_id, &event, 0));
+                    }
+                    if event.kind == "interrupted" && code == NEVER_STARTED {
+                        let saved: Value = serde_json::from_str(&normalized)?;
+                        let ts = saved["ts"].as_i64().unwrap_or(0);
+                        return Ok(normalize(session_id, &event, ts));
                     }
                     if workspace_command(session_id, &event).is_some() {
                         return Ok(normalize(session_id, &event, 0));
@@ -859,6 +883,10 @@ fn normalize(session: &str, event: &RemoteEvent, ts: i64) -> Value {
         "interrupted" if event.turn_id.is_none() && allocation.is_some() => {
             json!({"type":"sessionState","sessionId":session,"state":"error","error":allocation})
         }
+        // The one end of a turn whose cause the app shows (`START_FAILED` in `taskFailure.ts`): the task never ran.
+        "interrupted" if p["code"] == NEVER_STARTED => {
+            json!({"type":"turnEnd","sessionId":session,"stopReason":"interrupted","ts":ts,"failure":{"taskId":event.task_id,"code":NEVER_STARTED,"at":if ts > 0 {json!(ts)} else {Value::Null},"message":START_FAILED,"next":"new-task"}})
+        }
         "turn_completed" | "turn_failed" | "cancelled" | "interrupted" => {
             json!({"type":"turnEnd","sessionId":session,"stopReason":p["stopReason"].as_str().unwrap_or(&event.kind),"ts":ts})
         }
@@ -886,6 +914,10 @@ fn normalize(session: &str, event: &RemoteEvent, ts: i64) -> Value {
         }
         "error" if p["code"] == "diff_unavailable" => {
             json!({"type":"changesMissing","sessionId":session,"since":p["since"].as_str(),"reason":p["reason"].as_str(),"saved":p["saved"].as_bool()})
+        }
+        // News about files, and no failure: the turn goes on. The app makes the text safe to show.
+        "error" if p["code"] == FILES_AFTER_PAUSE => {
+            json!({"type":"filesAfterPause","sessionId":session,"message":p["message"].as_str(),"compared":p["compared"].as_bool()})
         }
         "error" => {
             json!({"type":"sessionState","sessionId":session,"state":"error","error":"Cloud execution reported an error; reconnect to reconcile server state"})
@@ -947,6 +979,15 @@ const LAUNCH_UNCERTAIN: &str = "launch_uncertain";
 /// Phantom's `source_revision_unavailable`: the launch found the task's start commit
 /// missing from the repository before anything ran. Mirrored in `phantomEvents.ts`.
 pub(crate) const SOURCE_REVISION_UNAVAILABLE: &str = "Suneiro Cloud could not start this task: its start commit is not in the repository. Nothing was started; start a new task from a branch or another commit.";
+/// Phantom's code for files that a pause cost, in a turn that goes on.
+const FILES_AFTER_PAUSE: &str = "files_after_pause";
+/// Phantom's code for a new task whose machine never became ready. Same text as in `taskFailure.ts`.
+const NEVER_STARTED: &str = "start_failed";
+pub(super) const START_FAILED: &str = "The cloud computer for this task did not start, so nothing was done and nothing was charged. Your message is still here.";
+/// The task ended because its machine never became ready. It had one turn, so nothing can come after that.
+fn never_started(conn: &rusqlite::Connection, workspace_id: &str) -> Result<bool> {
+    Ok(conn.query_row("SELECT EXISTS(SELECT 1 FROM cloud_events WHERE workspace_id=?1 AND json_extract(raw,'$.type')='interrupted' AND json_extract(raw,'$.payload.code')=?2)", params![workspace_id, NEVER_STARTED], |r| r.get(0))?)
+}
 fn project_allocation(snapshot: &mut Value, payload: &Value) {
     if let Some(reason) = payload["availabilityReason"]
         .as_str()
