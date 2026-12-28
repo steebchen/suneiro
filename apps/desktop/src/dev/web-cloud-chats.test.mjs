@@ -474,7 +474,7 @@ test("restore is offered only where the cloud allows it; reading and deleting st
 
     await readArchived("Refused");
     await click(button("Restore", $("main")));
-    await until("told", () => /it can't be restored/.test(main()));
+    await until("told", () => /can't be restored any more/.test(main()));
     assert.equal(s().toast.text, "This task is archived and can't be restored any more. You can still read it.");
     assert.ok(!button("Restore", $("main")));
     assert.equal(app.messages().length, 2);

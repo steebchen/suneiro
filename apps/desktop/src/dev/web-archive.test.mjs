@@ -120,7 +120,7 @@ test("before the very first time the whole rule is explained, once for all chats
   const { p, archive } = await start({}, { told: false });
   const asked = archive("First", "Second");
   await until("the question", dialog);
-  assert.equal(text(dialog().querySelector("h2")), "Archive 2 chats?");
+  assert.equal(text(dialog().querySelector("h2")), "Archive 2 tasks?");
   const said = text(dialog());
   for (const part of [/hidden from your tasks/, /restore them as normal tasks/, /30 days after archiving, they are deleted for good/, /Work that wasn't pushed is lost then/]) assert.match(said, part);
   assert.equal(text(doc.activeElement), "Archive");
