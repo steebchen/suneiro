@@ -8,8 +8,9 @@ import { create } from "zustand";
  * when it frees, ending in "(Suneiro Cloud plan_limit_reached, HTTP 402)".
  *
  * IDs and names mirror the accounts service catalog (`suneiro-waitlist/src/plans.ts`,
- * served at `GET /v1/plans`). Prices and limits are placeholders until pricing
- * is final; show `priceDisplay` verbatim.
+ * served at `GET /v1/plans`). The prices are the owner's of 28 December 2026, in US dollars;
+ * show `priceDisplay` verbatim. Each plan includes its price in credits. Nothing counts them yet, so no
+ * screen may say how much is used or left.
  *
  * The limits, in `entitlements` and in the words of `features`, mirror what Phantom's
  * production gives every account today (`scripts/provision-production.ts`: 2 tasks at once,
@@ -40,16 +41,21 @@ const TASK = { maxTurnSeconds: 9000, maxModelRequests: 100 };
 const perTask = ({ maxTurnSeconds, maxModelRequests }: Pick<PlanLimits, "maxTurnSeconds" | "maxModelRequests">) =>
   `Up to ${taskTime(maxTurnSeconds)} per task, or ${maxModelRequests} model requests if sooner`;
 const PER_TASK = perTask(TASK);
+const credits = (dollars: number) => `$${dollars} in AI and sandbox credits every month`;
+/** Phantom decides which sizes a plan gets (`machine-size.ts`); the larger ones for Cloud Team need steebchen/phantom#187. */
+const LARGER_MACHINES = "Small, medium and large cloud computers";
 export const PLANS: readonly Plan[] = [
   {
     id: "cloud-starter",
     name: "Cloud Starter",
     description: "For trying agents in the cloud, one task at a time.",
-    priceDisplay: "Price TBA",
-    pricePlaceholder: true,
+    priceDisplay: "$19 a month",
+    pricePlaceholder: false,
     entitlements: { maxConcurrentTasks: 1, dailyTurns: 50, ...TASK },
     limitsPlaceholder: true,
     features: [
+      credits(19),
+      "Small cloud computers",
       "1 cloud task at a time",
       "Up to 50 turns per day",
       PER_TASK,
@@ -60,27 +66,30 @@ export const PLANS: readonly Plan[] = [
     id: "cloud-pro",
     name: "Cloud Pro",
     description: "For individual developers running agents in the cloud.",
-    priceDisplay: "Price TBA",
-    pricePlaceholder: true,
+    priceDisplay: "$79 a month",
+    pricePlaceholder: false,
     entitlements: { maxConcurrentTasks: 2, dailyTurns: 50, ...TASK },
     limitsPlaceholder: true,
     features: [
+      credits(79),
+      LARGER_MACHINES,
       "Up to 2 cloud tasks at once",
       "Up to 50 turns per day",
       PER_TASK,
       "The model gpt-6-luna included",
-      "Web app",
     ],
   },
   {
     id: "cloud-team",
     name: "Cloud Team",
     description: "For heavier use: more sandbox minutes per month.",
-    priceDisplay: "Price TBA",
-    pricePlaceholder: true,
+    priceDisplay: "$199 a month",
+    pricePlaceholder: false,
     entitlements: { maxConcurrentTasks: 2, dailyTurns: 50, ...TASK },
     limitsPlaceholder: true,
     features: [
+      credits(199),
+      LARGER_MACHINES,
       "Up to 2 cloud tasks at once",
       "Up to 50 turns per day",
       PER_TASK,
@@ -89,11 +98,9 @@ export const PLANS: readonly Plan[] = [
   },
 ];
 
-/**
- * The plans the apps offer to subscribe to. The others are not on sale yet; their names
- * above only tell which plan an account already has.
- */
-export const PLANS_ON_SALE: readonly PlanId[] = ["cloud-pro"];
+/** The plans the apps offer to subscribe to. */
+export const PLANS_ON_SALE: readonly PlanId[] = ["cloud-starter", "cloud-pro", "cloud-team"];
+export const isOnSale = (id: string | null): id is PlanId => PLANS_ON_SALE.some((plan) => plan === id);
 
 export const PLANS_URL = "https://suneiro.com/pricing";
 const ALLOWED_PLANS_ORIGIN = "https://suneiro.com";

@@ -4,7 +4,7 @@ import { Check, Copy, KeyRound, LifeBuoy, Loader2, LogOut } from "lucide-react";
 import { api } from "../lib/api";
 import { actions, useStore } from "../lib/store";
 import { openPasswordPage, useBilling } from "../lib/web/billing";
-import { webButton, WebPage, WebRow } from "./WebBilling";
+import { AccountPlan, webButton, WebPage, WebRow } from "./WebBilling";
 import { SupportDialog } from "./WebSupport";
 
 /** Web: who is signed in, the password, signing out, and how to have the account deleted. */
@@ -47,6 +47,7 @@ export function AccountPage() {
           {busy ? <Loader2 size={12} className="animate-spin" /> : <LogOut size={12} />} Sign out
         </button>
       </section>
+      <AccountPlan />
       {!apiKey && (
         <>
           <section aria-label="Password" className="space-y-3">

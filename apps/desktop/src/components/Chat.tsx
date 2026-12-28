@@ -42,7 +42,7 @@ import { commandPermission } from "../lib/permission";
 import { changesMissing, CONTINUE_FAILED, LOST_WHILE, type Pause, PAUSE, pauseText, TASK_ENDED } from "../lib/taskFailure";
 import { CloudTaskFailure } from "./CloudTaskFailure";
 import { CloudAccessPendingNotice, PlanLimitNotice, PlanRequiredNotice } from "./Paywall";
-import { PlanGate } from "./WebBilling";
+import { FirstTaskNotice, PlanGate } from "./WebBilling";
 import { customerText, isInviteRequired, isPlanLimitReached, isPlanRequired, planLimitReason, usePlanStore } from "../lib/plans";
 import { IS_WEB, platform } from "../lib/platform";
 import { AccountSwitch, ChatAccount } from "./ChatAccount";
@@ -956,6 +956,7 @@ function Composer({ sessionId, workspaceId }: { sessionId: string; workspaceId: 
     {cloud && !ended && <CloudModelNotice sessionId={sessionId} workspaceId={workspaceId} />}
     {cloud && !root && <CloudMachineNotice sessionId={sessionId} />}
     {IS_WEB && cloud && <PlanGate where={ended ? "ended" : started ? "task" : "draft"} className="mb-2" />}
+    {IS_WEB && cloud && !started && !ended && <FirstTaskNotice />}
     {pause && <PauseNote sessionId={sessionId} pause={pause} disabled={!canSend} busy={onItsWay} onContinue={() => send()} />}
     <div
       onDragOver={(e) => { if (dropsHere && e.dataTransfer.types.includes("Files")) e.preventDefault(); }}

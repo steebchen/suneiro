@@ -13,7 +13,7 @@ actions.init = () => init().catch(() => false);
 
 const UNREACHABLE = "Suneiro Cloud can't be reached right now.";
 const CLOSED = "Cloud tasks aren't available right now. You can still connect repositories.";
-const NO_PLAN = "Running tasks needs a Cloud plan. Plans aren't on sale yet. You can already add public repositories.";
+const NO_PLAN = "Running tasks needs a Cloud plan. Subscribing isn't available right now.";
 const CONNECTING = "Connecting to Suneiro Cloud…";
 const REFRESH = "/v1/web-auth/refresh";
 const signIn = () => button("Sign in to Suneiro Cloud");
@@ -276,13 +276,30 @@ test("capabilities that stay refused with a new token are not asked in a loop; a
     }
   }));
 
-test("the sign-in page says what an account gets today, above Create account", () =>
+test("the sign-in page says that signing up is free and a task needs a plan, above Create account", () =>
   run({ session: undefined }, async (p, net) => {
     await app.open(p.endpoint, net.fetch, signIn);
-    const said = "With an account you can sign in and add public repositories. Running tasks needs a Cloud plan, which we grant ourselves for now. Plans aren't on sale yet.";
+    const said = "Sign-up is free. You need a plan to start a task.";
     assert.ok(screen().includes(said), screen());
     assert.ok(screen().indexOf(said) < screen().indexOf("Create account"));
     assert.doesNotMatch(screen(), /Run coding tasks/);
+  }));
+
+test("before the first task: what the agent can reach, until it is confirmed once in this browser", () =>
+  run({ plan: fake.plan("none"), billing: true }, async (p, net) => {
+    const said = "The agent works in a cloud computer with open internet access. Don't use repositories with secrets in them.";
+    await app.open(p.endpoint, net.fetch);
+    await act(() => actions.createWorkspace(fake.FAKE_REPO.id));
+    await until("the plan's notice", () => main().includes("Starting a Cloud task needs an active plan."));
+    assert.ok(!main().includes(said), "one thing at a time: nothing can be started without a plan");
+    p.accounts.plan = fake.plan("active");
+    await act(() => actions.readPlan());
+    await until("the sentence", () => main().includes(said));
+    await click(button("I understand"));
+    assert.ok(!main().includes(said));
+    await act(() => actions.createWorkspace(fake.FAKE_REPO.id));
+    await settle(30);
+    assert.ok(!main().includes(said), "not at the next task");
   }));
 
 test("with a plan, while the cloud runs no tasks: every place to start one says so, as long as the server does", () => {

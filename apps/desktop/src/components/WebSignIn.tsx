@@ -11,9 +11,6 @@ import { errorText, isSignInAgain } from "../lib/web/errorText";
 
 const startupError = () => import("../lib/web/boot").then((m) => m.webSignInError).catch(() => null);
 
-/** What an account gets while plans aren't on sale. Remove this and its paragraph below when they are: the app can't know it before the sign-in. */
-const BEFORE_PLANS = "With an account you can sign in and add public repositories. Running tasks needs a Cloud plan, which we grant ourselves for now. Plans aren't on sale yet.";
-
 /** Web build, signed out: sign in to Suneiro Cloud (redirect + PKCE), or use a tenant key for development. */
 export function WebSignIn() {
   const account = useStore((s) => s.cloudAccount);
@@ -50,7 +47,7 @@ export function WebSignIn() {
           </a>
           .
         </p>
-        <p className="max-w-md text-center text-muted">{BEFORE_PLANS}</p>
+        <p className="max-w-md text-center text-muted">Sign-up is free. You need a plan to start a task.</p>
         {!account ? (
           <Loader2 size={16} className="mt-2 animate-spin text-muted" />
         ) : (
