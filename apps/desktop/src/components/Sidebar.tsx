@@ -14,7 +14,7 @@ import {
   GitMerge,
   GitPullRequest,
   GitPullRequestClosed,
-  House,
+  List,
   Loader2,
   Mail,
   MailOpen,
@@ -265,8 +265,8 @@ function HomeButton() {
         active ? "bg-hover font-medium text-fg" : "text-fg/90 hover:bg-hover/60",
       )}
     >
-      <House size={14} className="shrink-0 text-muted" />
-      <span className="flex-1">Home</span>
+      <List size={14} className="shrink-0 text-muted" />
+      <span className="flex-1">Tasks</span>
       <span className={clsx("text-[11px] text-faint", IS_WEB && "max-md:text-xs")}>{count}</span>
     </button>
   );
@@ -352,7 +352,7 @@ function RepoGroup({
         {!IS_WEB && <><button
           data-no-drag
           onClick={() => actions.openNewFrom(repo.id)}
-          title="New workspace from a branch or pull request (⌘⇧N)"
+          title="New task from a branch or pull request (⌘⇧N)"
           className="hidden rounded p-1 hover:bg-hover hover:text-fg group-hover:block"
         >
           <GitBranch size={12} />
@@ -368,7 +368,7 @@ function RepoGroup({
         {!repo.unavailable && <button
           data-no-drag
           onClick={() => actions.createWorkspace(repo.id)}
-          title={narrow ? "New workspace" : "New workspace (⌘N)"}
+          title={narrow ? "New task" : "New task (⌘N)"}
           className={narrow ? ICON : "rounded p-1 hover:bg-hover hover:text-fg"}
         >
           <Plus size={narrow ? 16 : 13} />
@@ -391,7 +391,7 @@ const WorkspaceRow = memo(function WorkspaceRow({ ws, index, narrow }: { ws: Wor
   const [menu, setMenu] = useState<{ x: number; y: number } | null>(null);
   const [renaming, setRenaming] = useState(false);
   const title = ws.title || sessionTitle;
-  const display = title || (ws.status === "creating" ? "New workspace" : ws.name);
+  const display = title || (ws.status === "creating" ? "New task" : ws.name);
   const deletable = IS_WEB && isCloudWorkspace(ws);
   const blocked = useStore((s) => (deletable ? deleteBlocked(s, ws.id) : null));
   const readOnly = useStore((s) => repositoryLost(s, ws.repoId));
@@ -418,7 +418,7 @@ const WorkspaceRow = memo(function WorkspaceRow({ ws, index, narrow }: { ws: Wor
           : { label: "Mark as unread", icon: Mail, onSelect: () => actions.markUnread(ws.id, true) },
         ...(renamable ? [{ label: "Rename…", icon: Pencil, disabled: off, onSelect: () => setRenaming(true) }] : []),
         { label: "Archive", icon: Archive, disabled: off, onSelect: () => actions.archiveWorkspace(ws.id) },
-        ...(deletable ? [{ label: "Delete chat", icon: Trash2, disabled: blocked, onSelect: () => askDeleteChat(ws.id, display) }] : []),
+        ...(deletable ? [{ label: "Delete task", icon: Trash2, disabled: blocked, onSelect: () => askDeleteChat(ws.id, display) }] : []),
       ]}
     />
   );
@@ -479,7 +479,7 @@ const WorkspaceRow = memo(function WorkspaceRow({ ws, index, narrow }: { ws: Wor
               void actions.archiveWorkspace(ws.id);
             }}
             title="Archive"
-            aria-label="Archive workspace"
+            aria-label="Archive task"
             className="absolute top-1/2 right-1.5 hidden -translate-y-1/2 rounded p-1 text-muted group-hover:block hover:bg-hover hover:text-fg"
           >
             <Archive size={14} />

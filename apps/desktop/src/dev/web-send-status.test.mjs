@@ -153,7 +153,7 @@ const ran = async (p, words = "Blueprint", options) => {
   return id;
 };
 
-const START = "Starting the cloud workspace… This usually takes about a minute.";
+const START = "Starting the cloud computer… This usually takes about a minute.";
 
 // ---- 1. The message shows at once ----
 
@@ -564,7 +564,7 @@ test("the task list says what a starting task is doing, and that a message was n
     p.line.release();
     await until("queued", () => dot() === "Waiting to start…");
     p.emit(last(p), "status", { status: "provisioning" });
-    await until("starting", () => dot() === "Starting the cloud workspace…");
+    await until("starting", () => dot() === "Starting the cloud computer…");
     p.emit(last(p), "status", { status: "running" });
     p.say(last(p), "Hello");
     await until("working", () => dot() === "Working…");
@@ -711,8 +711,8 @@ for (const [status_, code, details, said, action] of [
 
 for (const [name, events, said, action] of [
   ["source_revision_unavailable", [["error", { code: "source_revision_unavailable", message: "raw" }], ["interrupted", { message: "The task's start commit is not in the repository; nothing was started" }]], /its start commit is not in the repository/, "Start a new task with this message"],
-  ["runner_stopped", [["interrupted", { code: "runner_stopped", message: "raw" }]], /The cloud workspace for this task stopped, or never started\./, "Start a new task with this message"],
-  ["execution_ended", [["interrupted", { code: "execution_ended", message: "raw" }]], /The cloud workspace for this task ended before the agent was done\./, "Start a new task with this message"],
+  ["runner_stopped", [["interrupted", { code: "runner_stopped", message: "raw" }]], /The cloud computer for this task stopped, or never started\./, "Start a new task with this message"],
+  ["execution_ended", [["interrupted", { code: "execution_ended", message: "raw" }]], /This task ended before the agent was done\./, "Start a new task with this message"],
   ["turn_log_limit", [["status", { status: "running" }], ["interrupted", { code: "turn_log_limit", message: "raw" }]], /This task stopped because one turn produced more output than Suneiro Cloud can store\. Its work up to then may be incomplete\. Start a new task, and ask for shorter output or smaller steps\./, "Start a new task with this message"],
   ["a code this app doesn't know", [["status", { status: "running" }], ["interrupted", { code: "something_new", message: "raw" }]], /was interrupted, and Suneiro Cloud gave no further reason\. Your message was not sent again\./, "Start a new task with this message"],
   ["interrupted without a code", [["interrupted", { message: "raw" }]], /was interrupted, and Suneiro Cloud gave no further reason/, "Start a new task with this message"],
@@ -760,7 +760,7 @@ test("launch_uncertain is no failure: it takes longer, nothing can be sent twice
 
 // ---- The note at the end of a finished task ----
 
-const NOTE = /This task is finished, and its cloud workspace has ended\./;
+const NOTE = /This task is finished and can't be continued\./;
 const LONG = Array.from({ length: 12 }, (_, i) => `word${i} `);
 /** Runs a task to its end; the page gets its events only up to the middle of the last text. */
 const ending = async (p) => {

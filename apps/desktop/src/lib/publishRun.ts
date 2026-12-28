@@ -227,7 +227,7 @@ type Input = { workspaceId: string; sessionId: string; shown: CloudReview; updat
 
 async function run({ workspaceId, sessionId, shown, update, title, body, base }: Input, at: (step: Step) => void, same: () => boolean) {
   const alive = () => {
-    if (!same()) throw new Error("Another account, or the chat is gone");
+    if (!same()) throw new Error("Another account, or the task is gone");
     if (isOver(sessionId)) throw new Stop(note("over"));
   };
   /** The events now. True: a pull request is open, and there is nothing to do. */
@@ -266,7 +266,7 @@ async function run({ workspaceId, sessionId, shown, update, title, body, base }:
   const take = async (step: Step, request: CloudWorkspaceRequest) => {
     at(step);
     const result = await api.cloudPublishStep(workspaceId, request, crypto.randomUUID());
-    if (!same()) throw new Error("Another account, or the chat is gone");
+    if (!same()) throw new Error("Another account, or the task is gone");
     if (result.outcome === "done") return result.result;
     const code = result.code ?? result.outcome;
     const kind = noteKind(step, result.code);

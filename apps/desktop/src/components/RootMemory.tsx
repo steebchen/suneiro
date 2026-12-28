@@ -300,7 +300,7 @@ function AskAll({ busy, onCancel, onRemove, problem }: { busy: boolean; onCancel
       className="space-y-3 rounded-lg border border-del-fg/50 px-4 py-3"
     >
       <p id={id} className="text-[13px]">
-        Remove everything Root remembers? Your chats stay.
+        Remove everything Root remembers? Your tasks stay.
       </p>
       {problem}
       <div className="flex flex-wrap gap-2">

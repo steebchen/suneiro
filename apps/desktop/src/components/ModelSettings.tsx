@@ -37,7 +37,7 @@ export function ModelSettings() {
     <div className="space-y-6">
       <div>
         <div className="mb-2 flex items-center">
-          <div className="text-xs text-muted">Featured in the model picker. Drag to reorder; the first is the default for new workspaces.</div>
+          <div className="text-xs text-muted">Featured in the model picker. Drag to reorder; the first is the default for new tasks.</div>
           <span className="flex-1" />
           <button onClick={refresh} className="flex items-center gap-1.5 rounded px-1.5 py-1 text-xs text-muted hover:bg-hover hover:text-fg">
             <RefreshCw size={11} className={clsx(refreshing && "animate-spin")} /> Refresh models

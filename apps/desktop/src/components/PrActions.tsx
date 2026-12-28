@@ -117,7 +117,7 @@ export function PrActions({ workspace, sessionId }: { workspace: Workspace; sess
       {pr.state !== "OPEN" && (
         <button
           onClick={() => void actions.archiveWorkspace(workspace.id)}
-          title="Hide the workspace. Its folder stays as it is, and it can be restored from Home"
+          title="Hide the workspace. Its folder stays as it is, and it can be restored from Archive"
           className="flex items-center gap-1.5 rounded-md bg-accent px-2.5 py-1 font-medium text-accent-fg"
         >
           <Archive size={12} /> Archive

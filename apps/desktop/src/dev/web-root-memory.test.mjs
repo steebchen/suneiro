@@ -14,7 +14,7 @@ for (const [name, large, small] of [["offsetHeight", 5000, 40], ["offsetWidth", 
   Object.defineProperty(win.HTMLElement.prototype, name, { configurable: true, get() { return /overflow/.test(this.className) ? large : small; } });
 
 const REMOVED = "[Removed: this chat was deleted]";
-const CALM = "This part was removed because a chat was deleted.";
+const CALM = "This part was removed because a task was deleted.";
 const GONE = "Removed from memory";
 const COMPACTED = "Root now works from a short summary of the messages above. They stay here.";
 const RESET = "Root started over and no longer remembers the earlier turns of this chat. Saved entries stay.";
@@ -436,7 +436,7 @@ test("remove one, then all of them after a question", () =>
     await click(button("Remove", entries()[1]), "Remove");
     await until("removed", () => shown().join() === "Three,One");
     await click(button("Remove all"), "Remove all");
-    assert.ok(main().includes("Remove everything Root remembers? Your chats stay."));
+    assert.ok(main().includes("Remove everything Root remembers? Your tasks stay."));
     assert.ok(doc.activeElement === button("Cancel", page()), "the safe answer has the focus");
     await click(button("Cancel", page()));
     assert.equal(r.cloud.saved.length, 2);
@@ -789,8 +789,8 @@ test("the choice is there for the keyboard, and only in the question about Root'
     await press(doc.activeElement, "Escape");
     await until("the repository", () => s().repos.some((x) => !x.unavailable));
     await app.newChat("Add a dark theme");
-    await click($("main button[aria-label^='Chat options:']"), "the task's menu");
-    await click([...doc.querySelectorAll("[role=menuitem]")].find((el) => text(el) === "Delete chat"));
+    await click($("main button[aria-label^='Task options:']"), "the task's menu");
+    await click([...doc.querySelectorAll("[role=menuitem]")].find((el) => text(el) === "Delete task"));
     assert.ok(dialog());
     assert.ok(!choice());
   }));

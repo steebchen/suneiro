@@ -462,10 +462,10 @@ test("nothing in a request about files is left out without a word", async () => 
 
 // ---- Why the task ended ----
 
-const OVER = "This task is finished, and its cloud workspace has ended. To go on, start a new task.";
-const LIMIT = "This task reached its time limit of 10 minutes, and its cloud workspace has ended. To go on, start a new task.";
+const OVER = "This task is finished and can't be continued. To go on, start a new task.";
+const LIMIT = "This task reached its time limit of 10 minutes and can't be continued. To go on, start a new task.";
 const CUT = "This task reached its time limit of 10 minutes before the agent was done, so it was stopped. Your message was not sent again.";
-const STOPPED = "The cloud workspace for this task stopped, or never started. Your message was not sent again.";
+const STOPPED = "The cloud computer for this task stopped, or never started. Your message was not sent again.";
 const TOO_MUCH = "This task stopped because one turn produced more output than Suneiro Cloud can store. Its work up to then may be incomplete. Start a new task, and ask for shorter output or smaller steps.";
 /** Each step is one the cloud reported in this order, so many seconds before the task's time was up. */
 const RELEASED = (status, before) => ["status", { status, reason: "sandbox_released" }, before];

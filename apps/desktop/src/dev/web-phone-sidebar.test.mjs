@@ -49,7 +49,7 @@ const chat = (title) => {
   assert.ok(found, `${title} has no row: ${chats().map(text).join(" | ")}`);
   return found;
 };
-const menuOf = (title) => button(`Chat options: ${title}`, $("aside"));
+const menuOf = (title) => button(`Task options: ${title}`, $("aside"));
 const items = () => [...doc.querySelectorAll("[role=menuitem]")];
 const item = (name) => items().find((i) => text(i).startsWith(name));
 const key = (name, el = doc.activeElement) => act(async () => void el.dispatchEvent(new win.KeyboardEvent("keydown", { key: name, bubbles: true, cancelable: true })));
@@ -108,7 +108,7 @@ test("a chat is its title and its model's short name, and nothing else", () =>
     await app.open(p.endpoint, p.fetch);
     assert.deepEqual(seen(chat("Fix the login")), ["Fix the login", "DeepSeek V4.1"]);
     assert.deepEqual(seen(chat("Add docs")), ["Add docs", "Sonnet 5.6"]);
-    for (const row of chats()) assert.doesNotMatch(row.parentElement.outerHTML, /Cloud|phantom|⌘|Archive workspace/);
+    for (const row of chats()) assert.doesNotMatch(row.parentElement.outerHTML, /Cloud|phantom|⌘|Archive task/);
     assert.doesNotMatch($("aside").outerHTML, /⌘|phantom|ploy|gateway/i);
     // The line that lets the model go away as a whole: both wrap in a box of one line.
     const [title, model] = [...chat("Fix the login").querySelectorAll(".flex-wrap > *")];
@@ -248,7 +248,7 @@ test("the menu is beside the chat: it opens without going there, and gives the f
     assert.ok(trigger && !chat("Fix the login").contains(trigger), "not inside the chat's button");
     await act(async () => trigger.focus());
     await click(trigger);
-    assert.deepEqual(items().map(text), ["Rename…", "Archive", "Delete chat"]);
+    assert.deepEqual(items().map(text), ["Rename…", "Archive", "Delete task"]);
     assert.ok(doc.activeElement === items()[0]);
     assert.deepEqual([s().page, drawer()], [page, true]);
     await key("Escape");
@@ -324,10 +324,10 @@ test("rename, archive and delete from the menu", () =>
     await until("archived", () => p.tasks.get(ids.archive).status === "archived" && !chats().some((r) => text(r).includes("Old work")));
 
     await click(menuOf("Wrong idea"));
-    await click(item("Delete chat"));
+    await click(item("Delete task"));
     const box = $("[role=alertdialog]");
-    assert.match(text(box), /Delete this chat\?.*Wrong idea/);
-    await click(button("Delete chat", box));
+    assert.match(text(box), /Delete this task\?.*Wrong idea/);
+    await click(button("Delete task", box));
     await until("deleted", () => p.tasks.get(ids.remove).status === "expired" && !chats().some((r) => text(r).includes("Wrong idea")));
     assert.deepEqual(chats().map((r) => seen(r)[0]), ["Sign in"]);
   }));
@@ -346,7 +346,7 @@ test("a chat whose repository isn't connected keeps its row; only Delete works",
     assert.ok(text(why).length > 10);
     await click(item("Rename…"));
     assert.ok(!$("aside input"));
-    await click(item("Delete chat"));
+    await click(item("Delete task"));
     assert.ok($("[role=alertdialog]"));
     await click(button("Cancel", $("[role=alertdialog]")));
   }));
@@ -385,11 +385,11 @@ test("Root is one line with its status, or isn't there", () =>
       assert.ok(root().classList.contains("min-h-11") && line()[1].classList.contains("truncate"));
       assert.ok(!root().parentElement.querySelector("[aria-haspopup=menu]"));
     };
-    is("Oversees all your chats");
+    is("Oversees all your tasks");
     const ws = s().workspaces[0];
     const view = (id, change) => act(async () => useStore.setState({ views: { ...s().views, [id]: { ...s().views[id], ...change } } }));
     await view(ws.id, { questions: [{ requestId: "q" }] });
-    is("1 chat needs you");
+    is("1 task needs you");
     await view(ws.id, { questions: [] });
 
     await act(async () => actions.openRoot());
@@ -401,7 +401,7 @@ test("Root is one line with its status, or isn't there", () =>
     await act(async () => thinking.shift()("Hello."));
     await act(() => sending);
     await until("done", () => s().views.root.state !== "running");
-    is("Oversees all your chats");
+    is("Oversees all your tasks");
     await view("root", { questions: [{ requestId: "q" }] });
     is("Needs your OK");
     await view("root", { questions: [], unread: true });
@@ -509,8 +509,8 @@ const WEB_SIDEBAR = `<aside style="width: 280px;" class="relative flex shrink-0 
 </div>
 <div class="space-y-0.5 px-2 pb-2">
 <button data-navigates="true" class="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-fg/90 hover:bg-hover/60">
-<svg width="14" class="lucide lucide-house lucide-home shrink-0 text-muted">
-<span class="flex-1">Home</span>
+<svg width="14" class="lucide lucide-list shrink-0 text-muted">
+<span class="flex-1">Tasks</span>
 <span class="text-[11px] text-faint">2</span>
 </button>
 <button data-navigates="true" class="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-fg/90 hover:bg-hover/60">
@@ -525,7 +525,7 @@ const WEB_SIDEBAR = `<aside style="width: 280px;" class="relative flex shrink-0 
 <svg width="12" class="lucide lucide-chevron-right shrink-0 text-faint transition-transform rotate-90">
 <span class="truncate">octo/hello</span>
 </button>
-<button data-no-drag="true" title="New workspace (⌘N)" class="rounded p-1 hover:bg-hover hover:text-fg">
+<button data-no-drag="true" title="New task (⌘N)" class="rounded p-1 hover:bg-hover hover:text-fg">
 <svg width="13" class="lucide lucide-plus">
 </button>
 </div>
@@ -546,7 +546,7 @@ const WEB_SIDEBAR = `<aside style="width: 280px;" class="relative flex shrink-0 
 <span class="shrink-0 group-hover:invisible">
 </span>
 </div>
-<button title="Archive" aria-label="Archive workspace" class="absolute top-1/2 right-1.5 hidden -translate-y-1/2 rounded p-1 text-muted group-hover:block hover:bg-hover hover:text-fg">
+<button title="Archive" aria-label="Archive task" class="absolute top-1/2 right-1.5 hidden -translate-y-1/2 rounded p-1 text-muted group-hover:block hover:bg-hover hover:text-fg">
 <svg width="14" class="lucide lucide-archive">
 </button>
 </div>
@@ -567,7 +567,7 @@ const WEB_SIDEBAR = `<aside style="width: 280px;" class="relative flex shrink-0 
 <span class="shrink-0 group-hover:invisible">
 </span>
 </div>
-<button title="Archive" aria-label="Archive workspace" class="absolute top-1/2 right-1.5 hidden -translate-y-1/2 rounded p-1 text-muted group-hover:block hover:bg-hover hover:text-fg">
+<button title="Archive" aria-label="Archive task" class="absolute top-1/2 right-1.5 hidden -translate-y-1/2 rounded p-1 text-muted group-hover:block hover:bg-hover hover:text-fg">
 <svg width="14" class="lucide lucide-archive">
 </button>
 </div>
@@ -618,8 +618,8 @@ const MAC_SIDEBAR = `<aside style="width: 280px;" class="relative flex shrink-0 
 </span>
 </button>
 <button data-navigates="true" class="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-fg/90 hover:bg-hover/60">
-<svg width="14" class="lucide lucide-house lucide-home shrink-0 text-muted">
-<span class="flex-1">Home</span>
+<svg width="14" class="lucide lucide-list shrink-0 text-muted">
+<span class="flex-1">Tasks</span>
 <span class="text-[11px] text-faint">3</span>
 </button>
 <button data-navigates="true" class="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-fg/90 hover:bg-hover/60">
@@ -638,13 +638,13 @@ const MAC_SIDEBAR = `<aside style="width: 280px;" class="relative flex shrink-0 
 <svg width="12" class="lucide lucide-chevron-right shrink-0 text-faint transition-transform rotate-90">
 <span class="truncate">web-shop</span>
 </button>
-<button data-no-drag="true" title="New workspace from a branch or pull request (⌘⇧N)" class="hidden rounded p-1 hover:bg-hover hover:text-fg group-hover:block">
+<button data-no-drag="true" title="New task from a branch or pull request (⌘⇧N)" class="hidden rounded p-1 hover:bg-hover hover:text-fg group-hover:block">
 <svg width="12" class="lucide lucide-git-branch">
 </button>
 <button data-no-drag="true" title="Repository settings (scripts, files to copy)" class="hidden rounded p-1 hover:bg-hover hover:text-fg group-hover:block">
 <svg width="12" class="lucide lucide-settings">
 </button>
-<button data-no-drag="true" title="New workspace (⌘N)" class="rounded p-1 hover:bg-hover hover:text-fg">
+<button data-no-drag="true" title="New task (⌘N)" class="rounded p-1 hover:bg-hover hover:text-fg">
 <svg width="13" class="lucide lucide-plus">
 </button>
 </div>
@@ -669,7 +669,7 @@ const MAC_SIDEBAR = `<aside style="width: 280px;" class="relative flex shrink-0 
 </span>
 </span>
 </div>
-<button title="Archive" aria-label="Archive workspace" class="absolute top-1/2 right-1.5 hidden -translate-y-1/2 rounded p-1 text-muted group-hover:block hover:bg-hover hover:text-fg">
+<button title="Archive" aria-label="Archive task" class="absolute top-1/2 right-1.5 hidden -translate-y-1/2 rounded p-1 text-muted group-hover:block hover:bg-hover hover:text-fg">
 <svg width="14" class="lucide lucide-archive">
 </button>
 </div>
@@ -690,7 +690,7 @@ const MAC_SIDEBAR = `<aside style="width: 280px;" class="relative flex shrink-0 
 <span class="shrink-0 group-hover:invisible">
 </span>
 </div>
-<button title="Archive" aria-label="Archive workspace" class="absolute top-1/2 right-1.5 hidden -translate-y-1/2 rounded p-1 text-muted group-hover:block hover:bg-hover hover:text-fg">
+<button title="Archive" aria-label="Archive task" class="absolute top-1/2 right-1.5 hidden -translate-y-1/2 rounded p-1 text-muted group-hover:block hover:bg-hover hover:text-fg">
 <svg width="14" class="lucide lucide-archive">
 </button>
 </div>
@@ -711,7 +711,7 @@ const MAC_SIDEBAR = `<aside style="width: 280px;" class="relative flex shrink-0 
 <span class="shrink-0 group-hover:invisible">
 </span>
 </div>
-<button title="Archive" aria-label="Archive workspace" class="absolute top-1/2 right-1.5 hidden -translate-y-1/2 rounded p-1 text-muted group-hover:block hover:bg-hover hover:text-fg">
+<button title="Archive" aria-label="Archive task" class="absolute top-1/2 right-1.5 hidden -translate-y-1/2 rounded p-1 text-muted group-hover:block hover:bg-hover hover:text-fg">
 <svg width="14" class="lucide lucide-archive">
 </button>
 </div>
