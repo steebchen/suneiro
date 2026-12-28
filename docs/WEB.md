@@ -856,8 +856,8 @@ sidebar, Settings → Cloud and the command palette. State and wording live in
 
 - **Account**: account ID, email (only if the sign-in answer carries `email`;
   Phantom sends none today), the plan with the way to Billing, *Sign out*, and *Change password* through the hosted
-  reset page. There is no API to delete an account, so that section points to
-  support.
+  reset page. There is no API to delete an account, so that section leads to a mail to
+  privacy@suneiro.com from the account's address, not to support, which is a public Discord.
 - **Billing** reads the plan from `GET /v1/capabilities` (`plan`,
   `features.billing`) and says it in plain words: state, paid until, cancelled at
   the period's end, failed payment, ended. *Subscribe* is
