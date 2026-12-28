@@ -230,27 +230,24 @@ test("billing says how long chats are kept exactly as Suneiro Cloud does, or not
   }
 });
 
-test("the plans on sale stand there with price and features, each button sends its own plan, and Cloud Team is coming soon", async () => {
+test("the three plans stand there with price and features, and each button sends its own plan", async () => {
   const p = phantom();
   const t = await tab(p);
   try {
-    const onSale = PLANS.filter(({ id }) => plans.isOnSale(id));
     for (const plan of [fake.plan("none"), fake.plan("canceled", { planId: "cloud-starter" }), fake.plan("canceled", { planId: "cloud-team" })]) {
       p.accounts.plan = plan;
       await actions.readPlan();
       const html = page("billing");
-      assert.deepEqual(html.match(/aria-label="Subscribe to [^"]*"/g), onSale.map(({ name }) => `aria-label="Subscribe to ${name}"`), String(plan.planId));
-      for (const { features, priceDisplay } of onSale) for (const text of [...features, priceDisplay]) assert.ok(html.includes(text), text);
-      assert.match(html.replace(/<[^>]+>/g, " ").replace(/\s+/g, " "), /Cloud Team \$199 a month Coming soon/);
-      assert.ok(!html.includes("$199 in AI"), "nothing is promised for a plan that nobody can buy");
+      assert.deepEqual(html.match(/aria-label="Subscribe to [^"]*"/g), PLANS.map(({ name }) => `aria-label="Subscribe to ${name}"`), String(plan.planId));
+      for (const { features, priceDisplay } of PLANS) for (const text of [...features, priceDisplay]) assert.ok(html.includes(text), text);
       for (const page of ["terms", "refunds"]) assert.ok(html.includes(`href="https://suneiro.com/${page}"`), page);
       assert.doesNotMatch(html, /Your choice/);
     }
-    for (const { id } of onSale) {
+    for (const { id } of PLANS) {
       await billing.openCheckout(id);
       useBilling.setState({ leaving: null });
     }
-    assert.deepEqual(calls(p, "POST", "/v1/billing/checkout").map((call) => call.body), onSale.map(({ id }) => ({ planId: id })));
+    assert.deepEqual(calls(p, "POST", "/v1/billing/checkout").map((call) => call.body), PLANS.map(({ id }) => ({ planId: id })));
   } finally {
     t.close();
   }
@@ -266,8 +263,8 @@ test("a plan picked on the website is marked on the Billing page after the sign-
     t.close();
     return { at, marked: html.match(/<li[^>]*aria-current="true".*?Subscribe to [^"]*/gs)?.map((li) => li.match(/Subscribe to .*/)[0]) ?? [], html };
   };
-  const signedIn = await goTo("/?plan=cloud-pro");
-  assert.deepEqual([signedIn.at, signedIn.marked], ["billing", ["Subscribe to Cloud Pro"]]);
+  const signedIn = await goTo("/?plan=cloud-team");
+  assert.deepEqual([signedIn.at, signedIn.marked], ["billing", ["Subscribe to Cloud Team"]]);
   assert.match(signedIn.html, /Your choice/);
   assert.equal(sessionStorage.getItem("suneiro.web.plan"), null);
   assert.notEqual((await goTo("/")).at, "billing", "once");
@@ -279,7 +276,7 @@ test("a plan picked on the website is marked on the Billing page after the sign-
   assert.equal(sessionStorage.getItem("suneiro.web.plan"), "cloud-starter");
   assert.deepEqual((await goTo("/?code=x")).marked, ["Subscribe to Cloud Starter"]);
 
-  for (const id of ["cloud-team", "cloud-free", "", "%3Cscript%3E"]) {
+  for (const id of ["cloud-free", "", "%3Cscript%3E"]) {
     const { at, marked } = await goTo(`/?plan=${id}`);
     assert.notEqual(at, "billing", id);
     assert.deepEqual(marked, [], id);
