@@ -23,11 +23,13 @@ import { memoryProblem } from "./web/rootMemory";
 import { forgetCaches, onMoved, onSent } from "./forgetChat";
 import { cloudPause } from "./cloudPause";
 import { isModelRefusal, learnNames, modelGoneText, nameKey } from "./cloudModel";
+import { isMachineRefusal, MACHINE_REFUSED } from "./cloudMachine";
+import { dropGoneMachine, forgetMachines, handleMachineEvents, machinesAsOf, machineStored, takeMachines, useMachines } from "./machineStore";
 import { modelOption } from "./models";
 import { afterEdit, inComposer, NEW_TASK, withoutSent, type Outgoing, type SentDraft, type SentRef, type StoredMessage, type StoredSentDraft } from "./sentDraft";
 import { chatStatus, lastTurn, type Phase, shortStatus } from "./cloudStatus";
 import { attachable } from "./cloudImages";
-import { CANT_SAY, IMAGE_LOST, NO_CONNECTION, NOT_THERE, NOT_THERE_YET, pauseProblem, sendProblem } from "./web/sendProblem";
+import { CANT_SAY, IMAGE_LOST, isUnexplained, NO_CONNECTION, NOT_THERE, NOT_THERE_YET, pauseProblem, sendProblem } from "./web/sendProblem";
 import { CONTINUE_FAILED, type Pause } from "./taskFailure";
 import type { MessageQueue } from "./web/messageQueue";
 import * as cloudQueue from "./web/queueActions";
@@ -198,6 +200,9 @@ export const heldInComposer = (s: Pick<State, "modelChoices">, sessionId: string
   return held && !held.operation ? state : undefined;
 };
 
+/** Cloud: what the task starts with can't be chosen any more. Neither while the chat is read nor while its first message is on its way does anyone know that it hasn't started. */
+export const startFixed = (view: SessionView | undefined) => taskStarted(view) || !view?.loaded || (!!view.outgoing && view.outgoing.state !== "refused");
+
 /** Cloud: the model of a chat as the app shows it, and what the user can do about it. `gone`: the cloud's agents don't offer it any more. */
 export function cloudModel(s: Pick<State, "sessions" | "views" | "cloudCatalogs" | "cloudModelNames" | "modelChoices">, workspaceId: string, sessionId: string) {
   const session = s.sessions[workspaceId]?.find((x) => x.id === sessionId);
@@ -214,8 +219,7 @@ export function cloudModel(s: Pick<State, "sessions" | "views" | "cloudCatalogs"
     model,
     name: model && (offered?.name ?? s.cloudModelNames[nameKey(family, model)] ?? model),
     started: taskStarted(view),
-    /** Neither while the chat is read nor while its first message is on its way does anyone know that it hasn't started. */
-    fixed: taskStarted(view) || !view?.loaded || (!!view.outgoing && view.outgoing.state !== "refused"),
+    fixed: startFixed(view),
     saving,
     // Without any agent nobody can say, and the cloud's refusal has the reason.
     gone: !!model && !offered && Object.keys(s.cloudCatalogs).length > 0,
@@ -416,7 +420,7 @@ export function toast(text: string, kind: "error" | "info" = "error") {
 }
 
 /** An error for the user. */
-const problemText = (e: unknown) => (IS_WEB ? errorText(e) : customerText(String(e)));
+export const problemText = (e: unknown) => (IS_WEB ? errorText(e) : customerText(String(e)));
 
 async function guard<T>(p: Promise<T>): Promise<T | undefined> {
   // The account the call was made for: a refusal that arrives after sign-out or an
@@ -444,6 +448,7 @@ function reportUnsent(e: unknown, sessionId: string) {
     const { name, started } = modelOf(sessionId);
     return toast(modelGoneText(name, started));
   }
+  if (!IS_WEB && isMachineRefusal(e)) return toast(MACHINE_REFUSED);
   if (isCloudFull(e)) return toast(cloudFullText());
   if (isAccountLimit(e)) return toast(planLimitReason(e));
   if (IS_WEB) {
@@ -477,13 +482,14 @@ function handleEvents(events: CoreEvent[]) {
     return true;
   });
   for (const e of events) {
-    if (e.type !== "cloudRecoveryState" && e.type !== "rootDraft" && "sessionId" in e && !get().views[e.sessionId]?.loaded) {
+    if (e.type !== "cloudRecoveryState" && e.type !== "rootDraft" && e.type !== "cloudMachine" && "sessionId" in e && !get().views[e.sessionId]?.loaded) {
       const pending = historyLive.get(e.sessionId) ?? [];
       pending.push(e); historyLive.set(e.sessionId, pending);
     }
   }
   handleAccountEvents(events);
   handleChromeEvents(events);
+  handleMachineEvents(events);
   handleSupervisionEvents(events);
   const s = get();
   const attention: Attention[] = [];
@@ -517,6 +523,7 @@ function handleEvents(events: CoreEvent[]) {
       if (!e.account.connected || before?.subject !== e.account.subject || before?.endpoint !== e.account.endpoint) {
         set({ modelChoices: {}, cloudModelNames: {} });
         usePlanStore.getState().reset();
+        forgetMachines();
         useRepoAccess.getState().reset();
         forgetPublish();
         leaveConnection();
@@ -661,6 +668,7 @@ function handleEvents(events: CoreEvent[]) {
       const catalogs = cloudCatalogs({ agents: e.agents });
       // A new object for the same models would make the app check its repositories again, which reads this again.
       const listed = (all: Record<string, Catalog>) => JSON.stringify(Object.entries(all).map(([family, { models }]) => [family, models]));
+      takeMachines(e, machinesAsOf());
       set({ cloudTasksClosed: e.closed, ...(e.archiveDays === undefined ? {} : { archiveDays: e.archiveDays }), ...(listed(catalogs) === listed(get().cloudCatalogs) ? {} : offering(catalogs)) });
       continue;
     }
@@ -758,7 +766,7 @@ function handleEvents(events: CoreEvent[]) {
       if (e.elsewhere && !e.fromArchive) toast("This chat was deleted from Suneiro Cloud.", "info");
       continue;
     }
-    if (e.type === "accounts" || e.type === "sessionAccount" || e.type === "chrome") continue; // handled above
+    if (e.type === "accounts" || e.type === "sessionAccount" || e.type === "chrome" || e.type === "cloudMachine") continue; // handled above
     let list = bySession.get(e.sessionId);
     if (!list) bySession.set(e.sessionId, (list = []));
     list.push(e);
@@ -775,8 +783,8 @@ function handleEvents(events: CoreEvent[]) {
           v.cloudConnection = { ...v.cloudConnection, connected: e.connected, error: e.error, ...(e.taskId ? { taskId: e.taskId } : {}), ...(e.planPays === undefined ? {} : { planPays: e.planPays }) };
           break;
         case "cloudTask": {
-          const { taskId, repositoryId, publish, executionExpiresAt, ended } = e;
-          const cloudTask = { taskId, repositoryId, publish, executionExpiresAt, ended };
+          const { taskId, repositoryId, publish, executionExpiresAt, ended, machineSize } = e;
+          const cloudTask = { taskId, repositoryId, publish, executionExpiresAt, ended, ...(machineSize ? { machineSize } : {}) };
           // It comes with every read of the task: the same one renders nothing again.
           if (JSON.stringify(v.cloudTask) !== JSON.stringify(cloudTask)) v.cloudTask = cloudTask;
           break;
@@ -1179,12 +1187,14 @@ export const actions = {
     const account = get().cloudAccount;
     if (!account?.connected) return;
     const epoch = usePlanStore.getState().epoch;
+    const asOf = machinesAsOf();
     let error: unknown;
     const capabilities = await guard(api.cloudCapabilities(fresh).catch((e) => { error = e; throw e; }));
     const current = get().cloudAccount;
     if (generation !== cloudCatalogGeneration || !current?.connected || current.endpoint !== account.endpoint || current.subject !== account.subject) return;
     if (capabilities) {
       cloudFailures = 0;
+      takeMachines(capabilities, asOf);
       set({ cloudTasksClosed: IS_WEB && tasksClosed(capabilities), ...offering(cloudCatalogs(capabilities)), cloudFeatures: cloudFeatures(capabilities), cloudRetention: chatRetention(capabilities), archiveDays: archiveDays(capabilities), cloudScopes: cloudScopes(capabilities), cloudRepositoryPolicy: repositoryPolicy(capabilities), cloudRepositories: cloudRepositories(capabilities) });
       // The plan is shown in the sidebar and picks the default task location, so read it with the rest.
       usePlanStore.getState().setFromCapabilities(capabilities, epoch);
@@ -1203,10 +1213,12 @@ export const actions = {
   /** Web: asks Suneiro Cloud again for the plan and whether billing is available; false when it could not answer. */
   async readPlan(): Promise<boolean> {
     const epoch = usePlanStore.getState().startLoading();
+    const asOf = machinesAsOf();
     try {
       const capabilities = await api.cloudCapabilities(true);
       if (epoch !== usePlanStore.getState().epoch) return false;
       usePlanStore.getState().setFromCapabilities(capabilities, epoch);
+      takeMachines(capabilities, asOf);
       set({ cloudFeatures: cloudFeatures(capabilities), cloudRetention: chatRetention(capabilities), archiveDays: archiveDays(capabilities) });
       return true;
     } catch (e) {
@@ -2375,6 +2387,8 @@ async function post(sessionId: string, { text, images, sent, edits, lost, operat
   try {
     if (images.length && !sessionImagesAllowed(sessionId)) throw new Error(CLOUD_IMAGE_REASON);
     if (view.cloudConnection?.connected === false) throw new Error("The connection to Suneiro Cloud is lost. Try again once it is back.");
+    const picked = machineStored(sessionId);
+    if (picked) await picked;
     const answer = await api.sendPrompt(sessionId, text, images, operation);
     const out = now();
     if (out?.operation !== operation) return;
@@ -2437,6 +2451,19 @@ async function post(sessionId: string, { text, images, sent, edits, lost, operat
       }
       if (IS_WEB && taskStarted(get().views[chat])) {
         showOutgoing(chat, { ...out, state: "refused", reason: modelGoneText(modelOf(chat).name, true), action: "new-task" });
+        return "refused";
+      }
+    }
+    // Why the cloud refused can also be news to this app: then the list says whether it was the machine.
+    if (!unsure && (isMachineRefusal(e) || (useMachines.getState().picks[sessionId] && !taskStarted(view) && isUnexplained(e)))) {
+      await actions.loadCloudCatalogs(IS_WEB);
+      const gone = now()?.operation === operation && (await dropGoneMachine(chatNow(sessionId)).catch(() => false));
+      if (now()?.operation !== operation) return;
+      // As for a model: the notice at the text box says it, and the message is there again.
+      if (gone) {
+        const chat = chatNow(sessionId);
+        showOutgoing(chat, refused ? null : { ...out, state: "refused" });
+        refused ? refused(null) : actions.editFailed(chat);
         return "refused";
       }
     }

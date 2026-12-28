@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { Check, Cloud, ExternalLink, Loader2 } from "lucide-react";
 import clsx from "clsx";
-import { api } from "../lib/api";
+import { readCapabilities } from "../lib/machineStore";
 import { toast, useStore } from "../lib/store";
 import {
   checkoutUrl,
@@ -125,7 +125,7 @@ export function PlanRequiredNotice() {
 export async function refreshPlan() {
   const epoch = usePlanStore.getState().startLoading();
   try {
-    usePlanStore.getState().setFromCapabilities(await api.cloudCapabilities(), epoch);
+    usePlanStore.getState().setFromCapabilities(await readCapabilities(), epoch);
   } catch (e) {
     usePlanStore.getState().loadFailed(e, epoch);
   }
@@ -262,7 +262,7 @@ export function CloudPlan() {
     }
     let live = true;
     const epoch = usePlanStore.getState().startLoading();
-    void api.cloudCapabilities().then(
+    void readCapabilities().then(
       (caps) => live && usePlanStore.getState().setFromCapabilities(caps, epoch),
       (e) => live && usePlanStore.getState().loadFailed(e, epoch),
     );

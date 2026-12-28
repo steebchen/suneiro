@@ -84,7 +84,7 @@ impl Cloud {
         self.emit_draft_configuration(&session, agent, &caps["features"]);
         Ok(session)
     }
-    fn is_draft(&self, session_id: &str, fingerprint: &str) -> Result<bool> {
+    pub(super) fn is_draft(&self, session_id: &str, fingerprint: &str) -> Result<bool> {
         Ok(self.store.conn.lock().query_row(
             &format!("SELECT EXISTS(SELECT 1 FROM sessions WHERE {ELIGIBLE})"),
             named_params! {":session":session_id,":fingerprint":fingerprint},

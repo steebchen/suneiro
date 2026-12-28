@@ -58,6 +58,7 @@ There are no credentials in `Settings`, localStorage, transcript rows or the com
 | Local/Cloud task choice, replay, pending questions and reconnect | Implemented; cloud needs a configured deployment. |
 | Default Ploy AI | Task-scoped renewable gateway integration; requires the upgraded Ploy broker and funded operator project. |
 | User provider connections | One encrypted API-key connection per agent family; not Claude/ChatGPT subscriptions or imported local logins. |
+| Machine size | Where the server sends `machineSizes`: a default for new tasks in the settings (`cloud_set_machine_size`, `PATCH /v1/settings`) and a pick for one task before it starts (`cloud_pick_machine`, kept as `cloud_size:<session>`). `cloud/machine.rs` checks only the form of an ID; which machines exist is the server's to say, and a server without the list never gets the field (*The task's machine* in `docs/WEB.md`). |
 | Source | Authorized public GitHub repository at a pushed SHA. Private-source/publishing code remains gated on scoped broker configuration, explicit repository consent and hosted proof; source upload is unavailable. |
 | Desktop remote review | Cloud file list and diffs; the last saved changes, with a patch to copy, while the agent works or when the current files can't be shown (*Saved diff* in `docs/WEB.md`); unsupported local mutation, editor and terminal actions are disabled. |
 | Desktop images, live steering and checkpoint restore | Not advertised by this initial cloud backend. |

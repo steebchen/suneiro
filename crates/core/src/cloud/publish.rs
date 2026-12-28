@@ -58,6 +58,10 @@ pub(super) fn task_event(session_id: &str, task: &Value) -> Event {
         },
         execution_expires_at: task["executionExpiresAt"].as_i64().filter(|at| *at > 0),
         ended: has_ended(task, status),
+        machine_size: task["machineSize"]
+            .as_str()
+            .filter(|size| !size.is_empty())
+            .map(str::to_owned),
     }
 }
 /// Nothing runs in this task any more. `hasEnded` in `taskFailure.ts`.

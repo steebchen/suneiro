@@ -10,6 +10,7 @@ mod draft;
 mod endpoint;
 mod http;
 mod images;
+mod machine;
 mod publish;
 mod recovery;
 mod related;
@@ -634,6 +635,7 @@ impl Cloud {
                 .as_deref()
                 == Some("true"),
         });
+        self.emit_machine(session_id)?;
         self.set_connection(session_id, true);
         Ok(())
     }

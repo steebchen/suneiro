@@ -1,6 +1,7 @@
 import { NO_ROOM, OVER_COUNT, TASK_FULL } from "../cloudImages";
 import { type Pause, PAUSE, pauseText, TASK_ENDED } from "../taskFailure";
 import { CLOUD_NOT_OPEN, errorText, rootLimitText } from "./errorText";
+import { isMachineRefusal, MACHINE_REFUSED } from "../cloudMachine";
 import { accountLimitText, cloudFullText, type OwnPlace } from "../plans";
 
 /** What helps besides sending the message again. `plans`: the plan page. `start`: another branch or repository. `new-task`: this task takes nothing any more. `edit`: only another message can go out. */
@@ -89,12 +90,18 @@ export function sendProblem(error: unknown): SendProblem {
   if (name !== "PhantomError" || typeof code !== "string") return { reason: errorText(error) };
   if (code === "project_budget_exhausted") return { reason: cloudFullText(details, places) };
   if (code === "root_limit_reached") return { reason: rootLimitText(error) };
+  if (isMachineRefusal(error)) return { reason: MACHINE_REFUSED };
   if (Object.hasOwn(REFUSALS, code)) return REFUSALS[code];
   const limit = accountLimitText(code, details ?? {});
   if (limit) return { reason: `${limit}.` };
   const said = errorText(Object.assign(new Error(), { code, details }));
   return said === errorText(null) ? OTHER : { reason: said };
 }
+
+const GENERAL = ["http_error", "validation_error", "invalid_request", "forbidden"];
+/** The cloud refused a message for a reason that this app doesn't know: its code is new, or says nothing. Also in the desktop core's words. */
+export const isUnexplained = (error: unknown) =>
+  sendProblem(error) === OTHER || GENERAL.includes((error as { code?: string } | null)?.code ?? "") || GENERAL.some((code) => String((error as { message?: unknown } | null)?.message ?? error).includes(`(${code}, HTTP 4`));
 
 /** After asking the cloud for the message by its key. */
 export const NOT_THERE = "Suneiro Cloud doesn't have this message.";

@@ -63,7 +63,7 @@ const MAY = " If its files can be kept, you can continue here.";
 /** Any end before the time limit: a Stop, a failure, or the agent's program ended. What the task said of its end stays true beside the pause. */
 export const TASK_ENDED = "task_ended";
 /** When a message goes on with a task that ended before its limit: how long the cloud needs to see its machine stopped. Only here; once that is shorter: "in a moment". */
-export const GO_ON_IN = "in about 10 minutes";
+export const GO_ON_IN = "in about 2 minutes";
 /** What the chat says by the task's `pauseReason`. */
 const PAUSE_TEXTS: Record<string, Record<Pause | "files_gone", string>> = {
   paused_at_limit: {

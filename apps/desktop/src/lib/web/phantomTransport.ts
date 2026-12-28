@@ -5,6 +5,7 @@ import { UnsupportedCommand, type Transport } from "../transport";
 import { type Archived, archiveDays, NOT_IN_ARCHIVE, readArchive } from "../archive";
 import { byActivity, isSafeCloudBrowserUrl, NO_REPOSITORY, NOT_RESTORABLE, TASKS_CLOSED, tasksClosed, withRealBranch } from "../cloud";
 import { KEEPS_MODEL, MODEL_NOT_OFFERED, modelGoneText } from "../cloudModel";
+import { MACHINE_REFUSED, MACHINE_UNAVAILABLE, machineById, machineSizes } from "../cloudMachine";
 import { cloudPause } from "../cloudPause";
 import { forgetSent, moveUnsent } from "../forgetChat";
 import { arrivesFor } from "../sentDraft";
@@ -86,6 +87,8 @@ type Link = {
   /** Related task: the source task and its frozen committed snapshot, sent when the task is created. */
   parentTaskId: string | null;
   sourceSnapshotId: string | null;
+  /** The machine picked for this task before it starts, or none. What goes out with the first message stays here for the same message again. */
+  machineSize?: string | null;
   /** The account's Root chat (`/v1/root`): a task without a source, docs/ROOT-CLOUD.md. Deleting it gives another task ID, and another link (`follow`). */
   root?: boolean;
   /** Root's model, as the app was last told; what the cloud calls its models; and a change on its way: why it failed, or null. */
@@ -147,6 +150,10 @@ const missingFrom = (before: unknown, now: unknown) => {
 const heldBySwitch = (task: TaskSnapshot["task"]) => readQueue(task?.queue).filter((i) => i.code === SWITCHED_OFF).map((i) => i.id);
 /** Until this is settled, the chat takes nothing new. */
 const unsure = (link: Link) => !!link.uncertain && !link.uncertain.missing;
+/** What a task starts with can be chosen until its first message is on its way. */
+function notStarted(link: Link) {
+  if (link.taskId || link.sending || unsure(link)) throw new Error("Task creation is pending or the cloud task already started");
+}
 
 type Attachment = { mimeType: string; data: string };
 /** The images the task has, as far as this page knows, and these: the cloud takes no more. Without a status, because the app says it: it is no answer about an earlier try (`definite`). */
@@ -265,7 +272,7 @@ const rootPlace = (taskId: string | null) => `${ROOT_ID}/${taskId}`;
 const isRootOff = (e: unknown) => e instanceof PhantomError && e.status === 404 && e.code === "not_found";
 /** Longer than a GitHub consent takes (its ticket lasts 30 minutes); older drafts are dropped. */
 const DRAFTS_TTL_MS = 3_600_000;
-type SavedDraft = Pick<Link, "workspace" | "session" | "repositoryId" | "revision" | "plan" | "parentTaskId" | "sourceSnapshotId"> & { /** Its first prompt was sent under this key, without a clear answer. */ operation?: string; /** Until when that request was open. */ sentAt?: number };
+type SavedDraft = Pick<Link, "workspace" | "session" | "repositoryId" | "revision" | "plan" | "parentTaskId" | "sourceSnapshotId" | "machineSize"> & { /** Its first prompt was sent under this key, without a clear answer. */ operation?: string; /** Until when that request was open. */ sentAt?: number };
 
 export class PhantomError extends Error {
   constructor(readonly status: number, readonly code: string, message: string, readonly details: Record<string, unknown> = {}) {
@@ -357,6 +364,8 @@ export class PhantomWebTransport implements Transport {
   private caps: Promise<any> | null = null;
   /** The last good answer, and whose it is. */
   private known: { subject: string | null | undefined; caps: any } | null = null;
+  /** The machines as the cloud's answer to a new default had them, which is newer than capabilities asked for before it. */
+  private machines: { sizes: unknown } | null = null;
   /** From the last capabilities read: how long chats are kept, and whether private repositories can be connected. */
   private retention: Retention;
   /** ... and how long a task may run. */
@@ -497,6 +506,21 @@ export class PhantomWebTransport implements Transport {
     },
     // The browser sends its own sign-in and a plan ID, nothing else; the cloud answers with a hosted page.
     cloud_billing_checkout: ({ planId }: { planId: string }) => this.hostedPage("checkout", { planId }),
+    cloud_set_machine_size: async ({ size }: { size: string }) => {
+      const { subject } = this.options.auth.account();
+      const answer = await this.write("PATCH", "/v1/settings", { machineSize: size }, undefined, startLimit());
+      if (answer?.machineSizes && this.options.auth.account().subject === subject) {
+        this.machines = { sizes: answer.machineSizes };
+        this.caps = null;
+        if (this.known) this.known = { ...this.known, caps: { ...this.known.caps, machineSizes: answer.machineSizes } };
+      }
+      return answer;
+    },
+    cloud_pick_machine: ({ sessionId, size }: { sessionId: string; size: string | null }) => {
+      const link = this.bySession(sessionId);
+      notStarted(link);
+      this.setMachine(link, size);
+    },
     cloud_billing_portal: () => this.hostedPage("portal", {}),
     cloud_sent_message: ({ taskId, seq }: { taskId: string; seq: number }) => this.sentMessage(taskId, seq),
     cloud_message_sent: ({ sessionId, operation, text, at }: { sessionId: string; operation: string; text?: string; at?: number }) => this.messageSent(sessionId, operation, text, at),
@@ -839,8 +863,11 @@ export class PhantomWebTransport implements Transport {
     this.options.auth.assertAnswered();
     if (!this.options.auth.account().connected) return null;
     const { subject } = this.options.auth.account();
+    const { machines } = this;
     this.caps ??= this.read("/v1/capabilities").then(
       (caps) => {
+        // Meanwhile the user chose another default, and the cloud has it.
+        if (this.machines !== machines) caps = { ...caps, machineSizes: this.machines!.sizes };
         // Signed out meanwhile: nothing of the last account comes back.
         if (this.options.auth.account().subject !== subject) return caps;
         this.known = { subject, caps };
@@ -851,7 +878,7 @@ export class PhantomWebTransport implements Transport {
         this.authorized = Array.isArray(caps?.repositories) ? new Set(caps.repositories.map((r: any) => r?.id)) : null;
         for (const repository of caps?.repositories ?? []) this.addRepository(repository);
         this.announceRepos();
-        this.emit({ type: "cloudTasks", closed: tasksClosed(caps), agents: caps?.agents, archiveDays: archiveDays(caps) });
+        this.emit({ type: "cloudTasks", closed: tasksClosed(caps), agents: caps?.agents, archiveDays: archiveDays(caps), machineSizes: caps?.machineSizes });
         // The queue was switched on or off: every chat that is open has another list now.
         const on = caps?.features?.messageQueue === true;
         for (const link of this.links.values()) if (link.queue !== undefined && link.queue !== on) void this.syncAgain(link);
@@ -1518,7 +1545,7 @@ export class PhantomWebTransport implements Transport {
     if (!storage || (!start && !storage.getItem(DRAFTS_KEY))) return;
     const drafts: SavedDraft[] = [...this.links.values()]
       .filter((l) => !l.taskId && l.workspace.status !== ARCHIVED)
-      .map(({ workspace, session, repositoryId, revision, plan, parentTaskId, sourceSnapshotId, uncertain, posting }) => ({ workspace, session, repositoryId, revision, plan, parentTaskId, sourceSnapshotId, operation: posting ?? uncertain?.operation, sentAt: posting ? Date.now() : uncertain?.at }));
+      .map(({ workspace, session, repositoryId, revision, plan, parentTaskId, sourceSnapshotId, machineSize, uncertain, posting }) => ({ workspace, session, repositoryId, revision, plan, parentTaskId, sourceSnapshotId, machineSize, operation: posting ?? uncertain?.operation, sentAt: posting ? Date.now() : uncertain?.at }));
     storage.setItem(DRAFTS_KEY, JSON.stringify({ subject: this.options.auth.account().subject, at: Date.now(), drafts }));
   }
 
@@ -1534,6 +1561,7 @@ export class PhantomWebTransport implements Transport {
     for (const draft of saved.drafts) {
       if (!draft?.workspace?.id || this.links.has(draft.workspace.id) || !this.repos.has(draft.repositoryId) || !validSha(draft.revision)) continue;
       const link = this.newLink(withRealBranch(draft.workspace), draft.session, null, draft.repositoryId, draft.revision, draft.plan === true, draft);
+      if (typeof draft.machineSize === "string") link.machineSize = draft.machineSize;
       this.links.set(draft.workspace.id, link);
       if (!draft.operation) continue;
       // It may have become a task, which is in the list then.
@@ -1599,14 +1627,11 @@ export class PhantomWebTransport implements Transport {
 
   private async configureDraft({ sessionId, agentId, model, effort }: { sessionId: string; agentId: string; model: string | null; effort: string | null }) {
     const link = this.bySession(sessionId);
-    const fixed = () => {
-      if (link.taskId || link.sending || unsure(link)) throw new Error("Task creation is pending or the cloud task already started");
-    };
-    fixed();
+    notStarted(link);
     const caps = await this.capabilities();
     // Meanwhile the user may have sent the message, deleted the chat or signed out. From here on nothing waits: it is stored, or it has failed.
     if (this.bySession(sessionId) !== link) throw new Error("Cloud chat not found");
-    fixed();
+    notStarted(link);
     const agent = caps.agents?.find((a: any) => a.family === agentId);
     if (agent?.available !== true) throw agentUnavailable(caps, agentId);
     if (model && !agent.models?.includes(model)) throw modelNotOffered(link);
@@ -1615,6 +1640,18 @@ export class PhantomWebTransport implements Transport {
     this.emit({ type: "sessionChanged", session: { ...link.session } });
     this.draftState(link, caps);
     return { ...link.session };
+  }
+
+  private setMachine(link: Link, size: string | null) {
+    link.machineSize = size;
+    this.saveDrafts(false);
+    this.emit({ type: "cloudMachine", sessionId: link.session.id, size });
+  }
+
+  /** Before a task is created: a machine that is gone starts nothing, also when the whole choice is. The app takes the pick back and says so. */
+  private async checkMachine(link: Link) {
+    if (!link.machineSize) return;
+    if (!machineById(machineSizes(await this.knownCaps()), link.machineSize)) throw Object.assign(new Error(MACHINE_REFUSED), { code: MACHINE_UNAVAILABLE });
   }
 
   private async emitDraftState(link: Link) {
@@ -1627,6 +1664,7 @@ export class PhantomWebTransport implements Transport {
       { type: "sessionState", sessionId: link.session.id, state: "idle", error: null },
       { type: "sessionCapabilities", sessionId: link.session.id, capabilities: { steering: false, images: caps.features?.imageUploads === true && agent?.images === true, resume: false, load: false } },
       { type: "sessionMode", sessionId: link.session.id, plan: link.plan },
+      ...(link.machineSize ? [{ type: "cloudMachine", sessionId: link.session.id, size: link.machineSize } as const] : []),
       { type: "cloudConnection", sessionId: link.session.id, connected: true, error: null },
     );
   }
@@ -2073,6 +2111,7 @@ export class PhantomWebTransport implements Transport {
     if (link.workspace.status === ARCHIVED) throw new Error("Restore the cloud workspace before replying");
     const earlier = link.uncertain ?? link.confirming?.asked;
     let again = operation;
+    let same = false;
     if (earlier) {
       const unchanged = operation ? earlier.operation === operation : earlier.text === text && String(earlier.images ?? []) === String(images);
       if (unchanged) this.emit({ type: "messageLookup", sessionId, operation: earlier.operation, state: "checking" });
@@ -2087,9 +2126,12 @@ export class PhantomWebTransport implements Transport {
       if (!asked || (!unchanged && unsure(link))) throw new Error(`Suneiro Cloud hasn't confirmed your earlier message, so this one was not sent. ${earlier.reloaded ? "Try again in a minute." : "Reload the page, then send it."} Your text is kept.`);
       // The first request can still arrive: under the same key the cloud takes only one of them.
       if (unchanged) again = earlier.operation;
+      same = unchanged && unsure(link);
     }
     if (link.root) return this.promptRoot(link, text, images, again);
     await this.checkAgent(link);
+    // The same message again says exactly what it said before: the cloud takes one key for one request only.
+    if (!link.taskId && !same) await this.checkMachine(link);
     const paused = !!link.times?.pause;
     if (paused) {
       await this.stillPaused(link);
@@ -2120,6 +2162,7 @@ export class PhantomWebTransport implements Transport {
         const body: Record<string, unknown> = { source: { repositoryId: link.repositoryId, revision: link.revision }, agent: agentConfig, prompt: text };
         if (link.parentTaskId) body.parentTaskId = link.parentTaskId;
         if (link.sourceSnapshotId) body.sourceSnapshotId = link.sourceSnapshotId;
+        if (link.machineSize) body.machineSize = link.machineSize;
         if (prepared.length) body.attachments = prepared;
         this.creating++;
         const { accounts } = this;

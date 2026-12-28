@@ -670,6 +670,8 @@ pub fn run() {
             cloud::cloud_connections,
             cloud::cloud_connect_provider,
             cloud::cloud_disconnect_provider,
+            cloud::cloud_set_machine_size,
+            cloud::cloud_pick_machine,
             cloud::configure_cloud_session,
             cloud::cloud_bootstrap,
             cloud::cloud_begin_repository_connection,

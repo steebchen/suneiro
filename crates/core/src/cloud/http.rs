@@ -237,8 +237,21 @@ fn admission_message(code: &str, details: Option<&Value>) -> Option<String> {
 pub(super) fn code(error: &anyhow::Error) -> Option<String> {
     let text = error.to_string();
     let end = text.rfind(", HTTP ")?;
-    let start = text[..end].rfind(|c: char| !c.is_ascii_lowercase() && !c.is_ascii_digit() && c != '_')? + 1;
+    let start = text[..end]
+        .rfind(|c: char| !c.is_ascii_lowercase() && !c.is_ascii_digit() && c != '_')?
+        + 1;
     (start < end).then(|| text[start..end].to_owned())
+}
+
+/// The server doesn't give this machine. It can have more than one reason, so only the form is checked (`isMachineRefusal` in the app).
+fn is_machine_refusal(code: &str) -> bool {
+    code.len() <= 64
+        && code.strip_prefix("machine_size_").is_some_and(|why| {
+            !why.is_empty()
+                && why
+                    .bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+        })
 }
 
 /// A rejection the server made before accepting the command.
@@ -338,6 +351,7 @@ pub async fn response(
                         | "execution_allocation_expired"
                         | "artifact_expired"
                 ) || ADMISSION_REJECTIONS.contains(code)
+                    || is_machine_refusal(code)
             })
             .unwrap_or("http_error");
         if code == "plan_limit_reached" {

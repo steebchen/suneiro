@@ -79,7 +79,7 @@ function send(ch: Channel, message: any) {
 let events: Channel | null = null;
 const emit = (...batch: any[]) => {
   const normalized = batch.map((event) => {
-    if (!event.sessionId || event.type === "cloudConnection" || event.type === "cloudTask" || event.type === "cloudRecoveryState") return event;
+    if (!event.sessionId || event.type === "cloudConnection" || event.type === "cloudTask" || event.type === "cloudMachine" || event.type === "cloudRecoveryState") return event;
     const session = Object.values(sessions).flat().find((x) => x.id === event.sessionId);
     if (!isCloudWorkspace(workspaces.find((w) => w.id === session?.workspaceId))) return event;
     const history = cloudHistory.get(event.sessionId) ?? [];
@@ -296,6 +296,11 @@ function previewReview(workspaceId: string) {
 
 
 
+/** `?cloud-machines`: a cloud with more than one machine to choose from. */
+const previewMachines = new URLSearchParams(location.search).has("cloud-machines")
+  ? { selected: "small", options: [{ id: "small", cpus: 2, memoryGb: 4, goodFor: "Small changes, docs and light scripts" }, { id: "medium", cpus: 4, memoryGb: 8, goodFor: "Most projects: installs, tests and normal builds" }, { id: "large", cpus: 8, memoryGb: 16, goodFor: "Big builds, large monorepos and several services at once" }] }
+  : null;
+
 const publishPreview = createPublishMock({ on: new URLSearchParams(location.search).has("cloud-review"), fails: new URLSearchParams(location.search).get("cloud-pr-fails"), emit: (event) => emit(event), review: previewReview, chatOf: (workspaceId) => sessions[workspaceId][0].id });
 
 const handlers: Record<string, (a: any) => any> = {
@@ -318,6 +323,12 @@ const handlers: Record<string, (a: any) => any> = {
     emit({ type: "sessionChanged", session: { ...session } });
     return { ...session };
   },
+  cloud_set_machine_size: (a) => {
+    if (!previewMachines?.options.some((o) => o.id === a.size)) throw new Error("Suneiro Cloud refused this (machine_size_unavailable, HTTP 409); it was not retried.");
+    previewMachines.selected = a.size;
+    return { machineSizes: structuredClone(previewMachines) };
+  },
+  cloud_pick_machine: (a) => emit({ type: "cloudMachine", sessionId: a.sessionId, size: a.size }),
   cloud_bootstrap: () => ({ ...cloudConfig }),
   "plugin:opener|open_url": () => {},
   // `?cloud-review=saved`: the live view fails, so Changes shows what was saved last.
@@ -354,7 +365,7 @@ const handlers: Record<string, (a: any) => any> = {
   cloud_resend_verification: () => undefined,
   cloud_forgot_password_url: () => cloudConfig.endpoint + "/_ploy/auth/forgot-password",
   cloud_sign_out: () => { repositoryPreview.setNativeOwner(false); cloudAccount = { ...cloudAccount, connected: false, subject: null }; emit({ type: "cloudAccount", account: cloudAccount }); },
-  cloud_capabilities: () => { if (!cloudAccount.connected) throw new Error("Connect to Suneiro Cloud first."); return { schemaVersion: 1, agents: [{ family: "claude", available: true, models: previewCloudModels.claude, credentialMode: "preview" }, { family: "codex", available: providerConnections.some((c) => c.family === "codex"), models: previewCloudModels.codex }, { family: "opencode", available: providerConnections.some((c) => c.family === "opencode"), models: previewCloudModels.opencode }], features: { providerConnections: true, subscriptionConnections: false, workspaceCommands: new URLSearchParams(location.search).has("cloud-review"), workspaceReview: new URLSearchParams(location.search).has("cloud-review"), savedChanges: new URLSearchParams(location.search).has("cloud-review"), checkpoints: new URLSearchParams(location.search).has("cloud-review"), checkpointRestore: new URLSearchParams(location.search).has("cloud-review"), relatedTasks: false, ...repositoryPreview.capabilities().features, ...publishPreview.features, recovery: new URLSearchParams(location.search).has("cloud-recovery") }, repositories: publishPreview.repositories, repositoryAccess: repositoryPreview.capabilities().repositoryAccess, plan: mockCloudPlan(), limits: { archiveDeleteAfterDays: archiveDays }, auth: { ...repositoryPreview.capabilities().auth, capabilities: [...repositoryPreview.capabilities().auth.capabilities, ...publishPreview.scopes, ...(new URLSearchParams(location.search).has("cloud-recovery") ? ["tasks:read", "tasks:write"] : [])] } }; },
+  cloud_capabilities: () => { if (!cloudAccount.connected) throw new Error("Connect to Suneiro Cloud first."); return { schemaVersion: 1, agents: [{ family: "claude", available: true, models: previewCloudModels.claude, credentialMode: "preview" }, { family: "codex", available: providerConnections.some((c) => c.family === "codex"), models: previewCloudModels.codex }, { family: "opencode", available: providerConnections.some((c) => c.family === "opencode"), models: previewCloudModels.opencode }], features: { providerConnections: true, subscriptionConnections: false, workspaceCommands: new URLSearchParams(location.search).has("cloud-review"), workspaceReview: new URLSearchParams(location.search).has("cloud-review"), savedChanges: new URLSearchParams(location.search).has("cloud-review"), checkpoints: new URLSearchParams(location.search).has("cloud-review"), checkpointRestore: new URLSearchParams(location.search).has("cloud-review"), relatedTasks: false, ...repositoryPreview.capabilities().features, ...publishPreview.features, recovery: new URLSearchParams(location.search).has("cloud-recovery") }, repositories: publishPreview.repositories, repositoryAccess: repositoryPreview.capabilities().repositoryAccess, plan: mockCloudPlan(), ...(previewMachines ? { machineSizes: structuredClone(previewMachines) } : {}), limits: { archiveDeleteAfterDays: archiveDays }, auth: { ...repositoryPreview.capabilities().auth, capabilities: [...repositoryPreview.capabilities().auth.capabilities, ...publishPreview.scopes, ...(new URLSearchParams(location.search).has("cloud-recovery") ? ["tasks:read", "tasks:write"] : [])] } }; },
   create_cloud_workspace: (a) => { if (!cloudAccount.connected) throw new Error("Connect to Suneiro Cloud first."); const ws = handlers.create_workspace(a); const target = workspaces.find((w) => w.id === ws.id)!; target.path = ws.path = "phantom://preview/" + ws.id; target.branch = ws.branch = a.branch ?? (a.pr ? "pr-" + a.pr : ws.branch); mockCreateSession({ workspaceId: ws.id, agentId: "claude", model: "claude-sonnet-4-6", effort: null }); return ws; },
   delegation_tasks: () => [],
   // Web-only (the private task picker reads the cloud's ref lookup); the desktop lists refs with git.

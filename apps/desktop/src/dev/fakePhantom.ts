@@ -141,7 +141,7 @@ export function chatTitle(prompt: string, attachments: { name: string }[] = []):
 export type FakeStep = { fails?: "before" | "after"; code?: string; message?: string; cleanup?: boolean; /** never says that it finished, until `finishStep` */ silent?: boolean; /** lost with its runner: no result, and no event */ interrupted?: boolean; /** comes back in place of its result */ result?: unknown };
 export type FakePull = { repo: string; head: string; base: string; title: string; body: string; number: number; url: string };
 
-export function fakePhantom(options: { /** Archived chats are deleted this many days after they were archived; null: the server knows about it, but it is off. Left out: a server from before that. */ archiveDays?: number | null; /** Offers pull requests (A1, A4 to A6 of the task that added them). */ publish?: boolean; legacy?: boolean; /** Reads without the repository, but doesn't delete without it: a build between `legacy` and the fixed steebchen/phantom#38. */ deleteNeedsRepository?: boolean; /** Keeps the task ids of several clouds in one test file apart. */ ids?: number; /** Events per page. */ eventPage?: number; /** The server's clock; a counter by default. */ clock?: () => number; endpoint?: string; agents?: any[]; features?: Record<string, boolean>; nativeOwner?: boolean; scopes?: string[]; plan?: Record<string, unknown>; listFiles?: string[]; launch?: (body: any) => "bad-commit" | "revision-missing" | "uncertain-then-runs" | "runs-then-stops" | "allocation-expired" | "turn-fails" | "turn-fails-silently" | "turn-leaks" | "connection-revoked" | "unnamed" | "keeps-running" | "machine-lost" | "waits" | undefined; /** A reply is accepted and queued, and nothing else happens by itself (`emit`). */ repliesWait?: boolean; /** A reply runs until the test ends its turn (`finish`). */ repliesRun?: boolean; /** What the cloud fills in as the payer of a task's model when the app sends none; `undefined` leaves it out. */ credentialSource?: unknown; refs?: boolean; privateAvailable?: boolean; retentionDays?: number | null; /** More of capabilities `limits`. */ limits?: Record<string, unknown>; billing?: boolean; /** What the one branch of a task that may be pushed starts with: `phantom` as on Phantom's `main`, `suneiro` as from steebchen/phantom#138; `suneiro` with `publish`. */ publishes?: "phantom" | "suneiro"; deleteChat?: { status: number; code: string }; session?: { subject: string; email?: string } } = {}) {
+export function fakePhantom(options: { /** Archived chats are deleted this many days after they were archived; null: the server knows about it, but it is off. Left out: a server from before that. */ archiveDays?: number | null; /** Offers pull requests (A1, A4 to A6 of the task that added them). */ publish?: boolean; legacy?: boolean; /** Reads without the repository, but doesn't delete without it: a build between `legacy` and the fixed steebchen/phantom#38. */ deleteNeedsRepository?: boolean; /** Keeps the task ids of several clouds in one test file apart. */ ids?: number; /** Events per page. */ eventPage?: number; /** The server's clock; a counter by default. */ clock?: () => number; endpoint?: string; agents?: any[]; features?: Record<string, boolean>; nativeOwner?: boolean; scopes?: string[]; plan?: Record<string, unknown>; listFiles?: string[]; launch?: (body: any) => "bad-commit" | "revision-missing" | "uncertain-then-runs" | "runs-then-stops" | "allocation-expired" | "turn-fails" | "turn-fails-silently" | "turn-leaks" | "connection-revoked" | "unnamed" | "keeps-running" | "machine-lost" | "waits" | undefined; /** A reply is accepted and queued, and nothing else happens by itself (`emit`). */ repliesWait?: boolean; /** A reply runs until the test ends its turn (`finish`). */ repliesRun?: boolean; /** What the cloud fills in as the payer of a task's model when the app sends none; `undefined` leaves it out. */ credentialSource?: unknown; refs?: boolean; privateAvailable?: boolean; retentionDays?: number | null; /** More of capabilities `limits`. */ limits?: Record<string, unknown>; /** The machines for tasks, as capabilities have them; left out: a cloud from before that, which refuses `machineSize`. */ machineSizes?: unknown; billing?: boolean; /** What the one branch of a task that may be pushed starts with: `phantom` as on Phantom's `main`, `suneiro` as from steebchen/phantom#138; `suneiro` with `publish`. */ publishes?: "phantom" | "suneiro"; deleteChat?: { status: number; code: string }; session?: { subject: string; email?: string } } = {}) {
   /** What the accounts service answers; change it as a payment, a webhook or an outage would. `refuse` answers the next billing calls. */
   const accounts: { plan?: Record<string, unknown>; billing: boolean; refuse?: { status: number; code: string; details?: Record<string, unknown> } } = { plan: options.plan, billing: options.billing === true };
   /** `refuse` answers the next deletions with an error; `drop` deletes, but the answer is lost. */
@@ -150,6 +150,12 @@ export function fakePhantom(options: { /** Archived chats are deleted this many 
   const capacity: { full: boolean; why?: Record<string, unknown>; refuse?: { status: number; code: string; message: string; details?: Record<string, unknown> } } = { full: false };
   /** `refuse`: too many repositories added or connections changed. `full`: no more public repositories, in the cloud's words. */
   const changes: { refuse?: { retryAfterSeconds?: unknown }; full?: string } = {};
+  /** What the cloud says about its machines, `refuse`: those it doesn't give right now, though they are listed. `given`: what a new task gets, whatever was asked for; null: no word about it. */
+  const machines: { sizes?: any; refuse: string[]; given?: string | null } = { sizes: options.machineSizes, refuse: [] };
+  const machineRefusal = (id: unknown) => {
+    if (machines.sizes === undefined) return error(400, "validation_error", "Unrecognized key: machineSize");
+    return machines.refuse.includes(String(id)) || !machines.sizes?.options?.some?.((o: any) => o?.id === id) ? error(409, "machine_size_unavailable", "internal machine detail") : null;
+  };
   /** The commands that end in a pull request, and what GitHub has of them. */
   const publishing: {
     offered: boolean; available: boolean; reason?: string; branch: (taskId: string) => string; /** `uncommitted` in the review */ uncommitted: boolean; /** names the cause of a failed command */ codes: boolean;
@@ -571,7 +577,15 @@ export function fakePhantom(options: { /** Archived chats are deleted this many 
         limits: { maxWorkspaceResultBytes: 1_000_000, ...options.limits, ...("retentionDays" in options ? { retentionDays: options.retentionDays } : {}), ...(archive.days === undefined ? {} : { archiveDeleteAfterDays: archive.days }) },
         auth: { mode: "bearer", tenantId: "tenant-1", keyId: "key-1", capabilities: scopes, nativeOwner: options.nativeOwner ?? true },
         ...(accounts.plan ? { plan: accounts.plan } : {}),
+        ...(machines.sizes === undefined ? {} : { machineSizes: machines.sizes }),
       });
+    if (resource === "settings" && !id && method === "PATCH" && machines.sizes !== undefined) {
+      if (Object.keys(body ?? {}).join() !== "machineSize") return error(400, "validation_error", "Invalid request");
+      const refused = machineRefusal(body.machineSize);
+      if (refused) return refused;
+      machines.sizes = { ...machines.sizes, selected: body.machineSize };
+      return json({ machineSizes: machines.sizes });
+    }
     if (resource === "repositories" && id && action === "refs" && method === "GET") {
       // As Phantom does: owner-only, connected private repositories only (else 404), 10 pages, per-account rate limit.
       if (options.nativeOwner === false || options.refs === false) return error(403, "repository_identity_required", "Verified native repository identity required");
@@ -654,11 +668,12 @@ export function fakePhantom(options: { /** Archived chats are deleted this many 
         const refused = planRefusal();
         if (refused) return refused;
         if (!repositories.some((r) => r.id === body?.source?.repositoryId)) return error(403, "repository_forbidden", "Repository not authorized");
-        const unknown = modelRefusal(body.agent);
+        const unknown = modelRefusal(body.agent) ?? ("machineSize" in body ? machineRefusal(body.machineSize) : null);
         if (unknown) return unknown;
+        const machineSize = machines.given === undefined ? (body.machineSize ?? machines.sizes?.selected) : machines.given;
         if (capacity.refuse) return json({ error: capacity.refuse }, capacity.refuse.status);
         if (capacity.full) return error(429, "project_budget_exhausted", "Project-wide beta capacity or request budget exhausted", capacity.why);
-        const task: Task = { id: uuid(), ...(body.parentTaskId ? { parentTaskId: body.parentTaskId } : {}), source: body.source, agent: { ...(credentialSource === undefined ? {} : { credentialSource }), ...body.agent }, status: "queued", lastSeq: 0, createdAt: now(), updatedAt: now(), retentionUntil: 0, title: chatTitle(body.prompt, body.attachments), artifacts: [], turns: [], pendingRequests: [], configOptions: [], runtimeCapabilities: { images: true, steering: false }, events: [] };
+        const task: Task = { id: uuid(), ...(body.parentTaskId ? { parentTaskId: body.parentTaskId } : {}), source: body.source, ...(machineSize ? { machineSize } : {}), agent: { ...(credentialSource === undefined ? {} : { credentialSource }), ...body.agent }, status: "queued", lastSeq: 0, createdAt: now(), updatedAt: now(), retentionUntil: 0, title: chatTitle(body.prompt, body.attachments), artifacts: [], turns: [], pendingRequests: [], configOptions: [], runtimeCapabilities: { images: true, steering: false }, events: [] };
         task.retentionUntil = options.retentionDays === null ? Date.UTC(9999, 11, 31) : Date.parse(task.createdAt) + (options.retentionDays ?? 7) * DAY;
         tasks.set(task.id, task);
         if (images.length) task.attachments = images.map(({ size }: any, i: number) => ({ id: `0b6e4a52-3f7c-4f0e-9a52-${String(i).padStart(12, "0")}`, name: body.attachments[i].name, mimeType: body.attachments[i].mimeType, size }));
@@ -1139,7 +1154,7 @@ export function fakePhantom(options: { /** Archived chats are deleted this many 
     push(task, kind, { request }, task.turns.at(-1).id);
   };
 
-  return { endpoint, publishing, connecting, change, finishStep, commands, revoke, changes, controls, answers, github, saved, say, emit, configure, network, capacity, archive, endSandbox, reachLimit, endsEarly, pauseDone, continueFails, saveChanges, missSave, deletion, stops, places, editors, stopped, finish, pass, placeFree, holdRanOut, fetch: fetch as typeof globalThis.fetch, accounts, requests, tasks, ask, expire, repositories, approve, consents, branches, pulls };
+  return { endpoint, machines, publishing, connecting, change, finishStep, commands, revoke, changes, controls, answers, github, saved, say, emit, configure, network, capacity, archive, endSandbox, reachLimit, endsEarly, pauseDone, continueFails, saveChanges, missSave, deletion, stops, places, editors, stopped, finish, pass, placeFree, holdRanOut, fetch: fetch as typeof globalThis.fetch, accounts, requests, tasks, ask, expire, repositories, approve, consents, branches, pulls };
 }
 
 /** GitHub stand-in: every ref resolves to `REVISION`. */

@@ -7,6 +7,7 @@ import { CloudProviders } from "./CloudProviders";
 import { openCloudBrowser } from "../lib/cloudBrowser";
 import { CloudRepositoryAccess } from "./CloudRepositoryAccess";
 import { CloudPlan, PlanRequiredHint } from "./Paywall";
+import { MachineSizeSetting } from "./CloudMachine";
 import { canStart, LOCATION_DETAIL, LOCATION_HINT, LOCATION_LABEL, MAC_KEEPS_WORKING, rememberLocation } from "../lib/taskLocation";
 import { customerText, isInviteRequired, usePlanStore } from "../lib/plans";
 import { useCloudReadiness, useTaskLocation } from "../lib/cloudReadiness";
@@ -269,6 +270,7 @@ export function CloudSettings() {
         </p>
       )}
       <CloudPlan />
+      <MachineSizeSetting />
       <CloudProviders />
       {account?.connected && <div className="border-t border-border pt-3"><CloudRepositoryAccess /></div>}
       {config && (
