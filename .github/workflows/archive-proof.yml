@@ -1,0 +1,36 @@
+# TEMPORARY, never merge. Proof on a clean Mac runner that the published v0.13.0 updates
+# itself to the published v0.14.0 and that archived workspaces keep their files
+# (scripts/archive-proof/run.py). Made-up data, no secrets, no build, no tag, no release.
+name: Archive proof 0.14.0 (temporary)
+
+on:
+  push:
+    branches: [test/archive-0.14.0]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: archive-proof-0.14.0
+  cancel-in-progress: false
+
+jobs:
+  archive:
+    runs-on: macos-latest
+    timeout-minutes: 45
+    env:
+      HEAD_SHA: 35145366e80b670eb8eedc9b47a2e0a512e9bf31
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: test
+          persist-credentials: false
+      - name: Update, archive and restore in the app
+        timeout-minutes: 35
+        run: python3 -u test/scripts/archive-proof/run.py published
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: archive-proof-published-${{ github.run_id }}
+          path: out
+          if-no-files-found: warn
