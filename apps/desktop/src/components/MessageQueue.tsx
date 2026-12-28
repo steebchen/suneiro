@@ -2,6 +2,7 @@ import { clsx } from "clsx";
 import { ArrowUp, ChevronDown, Clock, CornerDownLeft, Image as ImageIcon, Loader2, Pencil, X } from "lucide-react";
 import { type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { recoveryBlocksSend } from "../lib/cloudRecovery";
+import { IS_WEB } from "../lib/platform";
 import { actions, isCloudSession, type Queued, type SessionView, useStore } from "../lib/store";
 import { type Adding, addingState, isStopping, itemState, type MessageQueue as Queue, type QueueEditor, type QueueItem, shownAdding, TEXTS } from "../lib/web/messageQueue";
 import * as cloudQueue from "../lib/web/queueActions";
@@ -156,8 +157,10 @@ function LocalRow({ sessionId, view, now, planNeeded, cloud, index, item }: RowP
   const all = view.queued.filter((q) => !q.held);
   const state = view.ended ? TEXTS.ended : returned ? "Not confirmed." : view.pause ? TEXTS.paused : held ? (held === "stopped" ? TEXTS.stopped : "Not sent.") : `Waiting · ${all.indexOf(item) + 1} of ${all.length}`;
   const offline = cloud && view.cloudConnection?.connected === false;
+  // Desktop: the core sends nothing past it, so it is sent again as it is, or deleted.
+  const unclear = !IS_WEB && returned && item.operation;
   return (
-    <Row text={text} images={images.length} state={state} onEdit={start}>
+    <Row text={text} images={images.length} state={state} onEdit={unclear ? undefined : start}>
       {view.ended ? (
         cloud && <NewTaskButton sessionId={sessionId} text={text} item={item} />
       ) : view.pause ? null : recoveryHeld && !running ? (
@@ -178,8 +181,13 @@ function LocalRow({ sessionId, view, now, planNeeded, cloud, index, item }: RowP
       ) : (
         now && !(cloud && images.length) && <NowButton steers={view.capabilities?.steering === true} disabled={recoveryBlocked || planNeeded} onClick={() => void actions.steerQueued(sessionId, index)} />
       )}
-      <EditButton onClick={start} />
-      <DeleteButton onClick={() => actions.unqueue(sessionId, index)} />
+      {!unclear && <EditButton onClick={start} />}
+      <DeleteButton
+        onClick={() => {
+          actions.unqueue(sessionId, index);
+          if (unclear) cloudQueue.forget(sessionId, unclear);
+        }}
+      />
     </Row>
   );
 }

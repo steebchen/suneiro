@@ -997,7 +997,7 @@ async fn a_message_given_up_that_arrives_after_all_is_shown_once() -> Result<()>
                 .await
                 .unwrap_err();
             assert!(
-                matches!(error.downcast_ref(), Some(Unsent::Refused { message }) if message.contains("had reached Suneiro Cloud")),
+                matches!(error.downcast_ref(), Some(Unsent::Refused { message, .. }) if message.contains("had reached Suneiro Cloud")),
                 "{error}"
             );
         }

@@ -246,10 +246,10 @@ export type CoreEvent = (| { type: "cloudRecoveryState"; sessionId: string; stat
   | { type: "workspaceAdded"; workspace: Workspace }
   | { type: "delegationChanged"; sessionId: string; task: DelegatedTask }
   | { type: "sessionUpdate"; sessionId: string; update: AcpUpdate }
-  /** `queuedId`: web, the entry of the cloud's list (`cloudQueue`) that became this message. */
+  /** `queuedId`: the entry of the cloud's list (`cloudQueue`) that became this message. */
   | { type: "userMessage"; sessionId: string; text: string; ts: number; images?: string[]; queuedId?: string }
-  /** Web: the messages that wait in Suneiro Cloud, and how many it takes; `items` null where it keeps none itself. */
-  | { type: "cloudQueue"; sessionId: string; items: QueueItem[] | null; /** The cloud's queue is switched off: what is still in it (`items` is null then). */ held?: QueueItem[]; limit: number | null }
+  /** The messages that wait in Suneiro Cloud, and how many it takes; `items` null where it keeps none itself. `pause`: desktop, as in `sessionState` on the web; null while the queue is off, too. */
+  | { type: "cloudQueue"; sessionId: string; items: QueueItem[] | null; /** The cloud's queue is switched off: what is still in it (`items` is null then). */ held?: QueueItem[]; limit: number | null; pause?: Pause | null }
   /** Cloud: one of the commands that end in a pull request was taken, or has finished. A result can come with an error: then its work is done and only something after it failed. */
   | { type: "workspaceCommand"; sessionId: string; commandId: string; operation: "commit" | "push" | "pr"; phase: "queued" | "done"; result?: { revision?: string; contentHash?: string; branch?: string; url?: string; number?: number }; error?: { code: string; url?: string; number?: number } }
   /** Cloud: what the task says of its pull request, and until when its machine is there at the latest (ms). */
@@ -268,7 +268,7 @@ export type CoreEvent = (| { type: "cloudRecoveryState"; sessionId: string; stat
    * From the desktop core also `found`: the cloud has it, and `unsure`: nobody can say, with the message itself for a chat that doesn't show it
    * any more (after a restart). `seen`: desktop, the last event that can't be this message.
    */
-  | { type: "messageLookup"; sessionId: string; operation: string; state: "checking" | "missing" | "found" | /** Web: the cloud had it, in a Root chat that was deleted since */ "deleted"; seen?: number; /** Web: it can't arrive any more. */ final?: true }
+  | { type: "messageLookup"; sessionId: string; operation: string; state: "checking" | "missing" | "found" | /** Web: the cloud had it, in a Root chat that was deleted since */ "deleted"; seen?: number; /** Web: it can't arrive any more. */ final?: true; /** Desktop, found: it waits in the cloud's list, so the chat doesn't have it yet. */ queued?: true }
   | { type: "messageLookup"; sessionId: string; operation: string; state: "unsure"; seen: number; text: string; images: string[] }
   /** Web, Root's chat: its model is another one now, or can't answer any more. */
   | { type: "rootModel"; sessionId: string; change: "changed" | "gone"; model: RootModel; /** With "gone", whether it was the user's Claude connection that was missing. Not there: the cloud didn't say. */ needsClaude?: boolean }
@@ -371,7 +371,7 @@ export type InboxItem = { id: string; sessionId: string; workspaceId: string; re
 export type RepoControls = { maxConcurrent: number; paused: boolean; warningUsd: number | null; stopUsd: number | null; spendSince: number };
 export type ResourceUsage = { sessions: number; running: number; turns: number; inputTokens: number; cachedTokens: number; outputTokens: number; reportedUsd: number; estimatedUsd: number; unknownTurns: number };
 
-type Unsent = { outcome: "refused" | "unclear" | "stopped"; message: string; operation?: string; missing?: boolean; /** an image of it was changed or deleted, so it can't be sent again */ imageLost?: boolean };
+type Unsent = { outcome: "refused" | "unclear" | "stopped"; message: string; operation?: string; missing?: boolean; /** an image of it was changed or deleted, so it can't be sent again */ imageLost?: boolean; /** refused, about the messages that wait in the cloud */ code?: string; details?: Record<string, unknown> };
 /**
  * Desktop: a cloud message that the core couldn't send (`cloud/send.rs`). Without an `operation` it was refused, otherwise only the cloud can say, asked by that key.
  * Or, in a chat on this Mac, one sent now that the user's Stop took back (`TakenBack` in `agent.rs`).
@@ -382,11 +382,13 @@ class UnsentError extends Error {
   readonly missing?: boolean;
   readonly imageLost?: boolean;
   readonly stopped: boolean;
-  constructor({ outcome, message, operation, missing, imageLost }: Unsent) {
+  readonly code?: string;
+  readonly details?: Record<string, unknown>;
+  constructor({ outcome, message, operation, missing, imageLost, code, details }: Unsent) {
     super(message);
     this.definite = outcome === "refused";
     this.stopped = outcome === "stopped";
-    Object.assign(this, outcome === "unclear" ? { operation, missing, imageLost } : {});
+    Object.assign(this, outcome === "unclear" ? { operation, missing, imageLost } : { code, details });
   }
   /** Toasts show the core's sentence. */
   toString() {
@@ -395,6 +397,12 @@ class UnsentError extends Error {
 }
 const unsent = (e: unknown): never => {
   throw typeof (e as Unsent | null)?.outcome === "string" ? new UnsentError(e as Unsent) : e;
+};
+
+/** Desktop: why something with a waiting message didn't work (`QueueProblem` in `cloud/queue.rs`), as the web's error with the same fields. */
+const queueProblem = (e: unknown): never => {
+  const { message, ...said } = (e ?? {}) as { message?: unknown };
+  throw e instanceof Error || typeof message !== "string" ? e : Object.assign(new Error(message), said);
 };
 
 export const api = {
@@ -556,12 +564,14 @@ export const api = {
   sendPrompt: (sessionId: string, text: string, images: string[] = [], operation?: string) => invoke<{ queued: boolean } | undefined | void>("send_prompt", { sessionId, text, images, ...(operation ? { operation } : {}) }).catch(unsent),
   steer: (sessionId: string, text: string, images: string[] = []) =>
     invoke<"injected" | "interrupted" | "sent">("steer", { sessionId, text, images }).catch(unsent),
-  /** Web, a cloud with `features.messageQueue` (lib/web/queueActions.ts). `again`: it was sent before, without a clear answer. */
-  queueMessage: (sessionId: string, text: string, images: string[], whenBusy: "queue" | "stop", operation: string, again: boolean) => invoke<{ queued: boolean }>("queue_message", { sessionId, text, images, whenBusy, operation, again }),
-  queueChange: (sessionId: string, itemId: string, change: QueueChange, operation: string, again: boolean) => invoke<{ sent: boolean }>("queue_change", { sessionId, itemId, change, operation, again }),
-  queueEditing: (sessionId: string, itemId: string, editId: string, hold: { expectedVersion: number } | { done: true }) => invoke<void>("queue_editing", { sessionId, itemId, editId, ...hold }),
+  /** A cloud with `features.messageQueue` (lib/web/queueActions.ts). `again`: it was sent before, without a clear answer. */
+  queueMessage: (sessionId: string, text: string, images: string[], whenBusy: "queue" | "stop", operation: string, again: boolean) => invoke<{ queued: boolean }>("queue_message", { sessionId, text, images, whenBusy, operation, again }).catch(queueProblem),
+  queueChange: (sessionId: string, itemId: string, change: QueueChange, operation: string, again: boolean) => invoke<{ sent: boolean }>("queue_change", { sessionId, itemId, change, operation, again }).catch(queueProblem),
+  queueEditing: (sessionId: string, itemId: string, editId: string, hold: { expectedVersion: number } | { done: true }) => invoke<void>("queue_editing", { sessionId, itemId, editId, ...hold }).catch(queueProblem),
   queueLookup: (sessionId: string, operation: string) => invoke<boolean>("queue_lookup", { sessionId, operation }),
   queueRefresh: (sessionId: string) => invoke<void>("queue_refresh", { sessionId }),
+  /** Desktop: the core keeps a message without a clear answer until the cloud has it. The user took this one out of the chat. */
+  queueForget: (sessionId: string, operation: string) => invoke<void>("queue_forget", { sessionId, operation }),
   saveAttachment: (mimeType: string, data: string) => invoke<string>("save_attachment", { mimeType, data }),
   importAttachment: (path: string) => invoke<string>("import_attachment", { path }),
   attachmentDataUrl: (path: string) => invoke<string>("attachment_data_url", { path }),

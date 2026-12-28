@@ -72,6 +72,8 @@ const REFUSALS: Record<string, SendProblem> = {
   continue_unconfirmed: { reason: "Suneiro Cloud doesn't have this message. Send it again." },
   images_paused: { reason: PAUSE.images },
   task_paused: { reason: "The task was paused." },
+  // The desktop core's own: it sends nothing past a message without a clear answer.
+  earlier_unconfirmed: { reason: "First try the message above again." },
 };
 /** Codes for a task that takes nothing, which isn't true of a paused one. */
 const NOT_OVER = new Set<unknown>(["execution_allocation_ending", "execution_allocation_expired", "resume_unavailable", "task_unavailable"]);

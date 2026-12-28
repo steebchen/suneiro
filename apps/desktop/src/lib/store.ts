@@ -558,6 +558,11 @@ function handleEvents(events: CoreEvent[]) {
       const back = e.state === "missing" && e.final && get().sentDrafts[e.sessionId];
       if (back && back.state !== "reading" && back.pending?.operation === e.operation) markSent(e.sessionId, { ...back, pending: { ...back.pending, missing: true } });
       const view = views[e.sessionId];
+      // It is one of those that wait, and its row says so.
+      if (view?.cloudQueue?.adding.some((a) => a.operation === e.operation)) {
+        if (e.state === "found") setTimeout(() => cloudQueue.found(e.sessionId, e.operation), 0);
+        continue;
+      }
       const outgoing = view && afterLookup(e, view);
       if (!view || outgoing === view.outgoing) continue;
       views[e.sessionId] = { ...view, outgoing: outgoing ?? null };
@@ -809,6 +814,8 @@ function handleEvents(events: CoreEvent[]) {
           if (!IS_WEB && neverStarted(e)) v.ended = true;
           break;
         case "cloudQueue":
+          // The web's comes with the task's state.
+          if (e.pause !== undefined && (v.pause ?? null) !== e.pause) Object.assign(v, { pause: e.pause, pauseProblem: null });
           v = cloudQueue.took(v, sessionId, e);
           queues.push(sessionId);
           break;
@@ -2388,7 +2395,7 @@ function afterLookup(e: Extract<CoreEvent, { type: "messageLookup" }>, view: Ses
     if (out || !isCloudSession(e.sessionId)) return out;
     return { text: e.text, images: e.images, operation: e.operation, seen: e.seen, state: "unsure", reason: CANT_SAY };
   }
-  if (out?.operation !== e.operation || e.state === "deleted") return out?.operation === e.operation ? null : out;
+  if (out?.operation !== e.operation || e.state === "deleted" || (e.state === "found" && e.queued)) return out?.operation === e.operation ? null : out;
   // The desktop's events come a moment after its answers: what came of the message is known by then.
   if (e.state === "checking") return out.state === "sending" ? { ...out, state: e.state } : out;
   // The cloud doesn't have it: what arrived since is another message.

@@ -30,6 +30,18 @@ pub enum Event {
         connected: bool,
         error: Option<String>,
     },
+    /// The messages that wait in Suneiro Cloud, after a read of the task or an answer that has the list.
+    CloudQueue {
+        session_id: String,
+        /// None: the cloud keeps none itself (any more).
+        items: Option<Vec<Value>>,
+        /// Then: what is still in its list, only to be read and deleted.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        held: Option<Vec<Value>>,
+        limit: Option<u64>,
+        /// Whether the task is paused, or stopping for it: nothing goes out by itself.
+        pause: Option<String>,
+    },
     /// A normalized event whose remote sequence was committed before delivery.
     CloudEvent {
         session_id: String,

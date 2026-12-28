@@ -82,6 +82,15 @@ pub(super) struct Prompt {
     pub sent_at: i64,
 }
 
+/// A command as it was sent under its key, and what came of it.
+pub(super) struct Entry {
+    pub workspace_id: String,
+    pub kind: String,
+    pub request: Value,
+    pub state: String,
+    pub response: Value,
+}
+
 pub(super) struct RelatedBinding<'a> {
     pub source_session_id: &'a str,
     pub relation: &'a str,
@@ -338,6 +347,8 @@ impl Store {
     /// At the start of the app no answer is under way any more: whatever still waits for one is uncertain.
     pub(super) fn cloud_forget_answers(&self) -> Result<()> {
         self.conn.lock().execute("UPDATE cloud_commands SET state='uncertain' WHERE state='pending' AND kind IN ('create','message')", [])?;
+        // What came of a change to a waiting message is in the cloud's list, and its row with the key is gone.
+        self.conn.lock().execute("UPDATE cloud_commands SET state='given_up' WHERE state IN ('pending','uncertain') AND kind='queue'", [])?;
         Ok(())
     }
     pub(super) fn cloud_prompt(&self, id: &str) -> Result<Option<Prompt>> {
@@ -352,6 +363,42 @@ impl Store {
             })
         })
         .transpose()
+    }
+    /// Whether an accepted message went into the cloud's list of messages that wait.
+    pub(super) fn cloud_was_queued(&self, id: &str) -> Result<bool> {
+        Ok(self
+            .cloud_entry(id)?
+            .is_some_and(|e| e.response["queuedId"].is_string()))
+    }
+    /// Any command of the ledger.
+    pub(super) fn cloud_entry(&self, id: &str) -> Result<Option<Entry>> {
+        let row: Option<(String, String, String, String, Option<String>)> = self
+            .conn
+            .lock()
+            .query_row(
+                "SELECT workspace_id,kind,request,state,response FROM cloud_commands WHERE id=?1",
+                [id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+            )
+            .optional()?;
+        row.map(|(workspace_id, kind, request, state, response)| {
+            Ok(Entry {
+                workspace_id,
+                kind,
+                request: serde_json::from_str(&request)?,
+                state,
+                response: response.map_or(Ok(Value::Null), |r| serde_json::from_str(&r))?,
+            })
+        })
+        .transpose()
+    }
+    /// The user took a waiting message without a clear answer out of the chat: it is never sent again, and holds up nothing.
+    pub(super) fn cloud_forget_message(&self, workspace_id: &str, id: &str) -> Result<()> {
+        self.conn.lock().execute(
+            "UPDATE cloud_commands SET state='given_up' WHERE id=?1 AND workspace_id=?2 AND state='uncertain' AND kind='message' AND json_extract(request,'$.whenBusy') IS NOT NULL",
+            [id, workspace_id],
+        )?;
+        Ok(())
     }
     /// The message goes out once more.
     pub(super) fn cloud_sent_again(&self, id: &str) -> Result<()> {
@@ -929,6 +976,10 @@ fn normalize(session: &str, event: &RemoteEvent, ts: i64) -> Value {
         _ => workspace_command(session, event)
             .unwrap_or_else(|| json!({"type":"cloudIgnored","sessionId":session})),
     };
+    // The entry of the cloud's list that became this message.
+    if value["type"] == "userMessage" && p["queuedId"].is_string() {
+        value["queuedId"] = p["queuedId"].clone();
+    }
     value["cloudSeq"] = json!(event.seq);
     value
 }
@@ -959,11 +1010,7 @@ fn workspace_command(session: &str, event: &RemoteEvent) -> Option<Value> {
         out
     };
     if phase == "done" && p["result"].is_object() {
-        value["result"] = known(
-            &p["result"],
-            &["revision", "contentHash", "branch", "url"],
-        )
-        .into();
+        value["result"] = known(&p["result"], &["revision", "contentHash", "branch", "url"]).into();
     }
     if phase == "done" && p["error"].is_object() {
         let mut error = known(&p["error"], &["code", "url"]);
@@ -1118,6 +1165,15 @@ fn project(snapshot: &mut Value, event: &RemoteEvent) {
         "error" if event.payload["code"] == "resume_unavailable" => {
             snapshot["task"]["status"] = json!("interrupted");
             project_allocation(snapshot, &event.payload);
+        }
+        // It is in the chat now, and waits no more.
+        "user_message" if event.payload["queuedId"].is_string() => {
+            if let Some(queue) = snapshot
+                .pointer_mut("/task/queue")
+                .and_then(Value::as_array_mut)
+            {
+                queue.retain(|item| item["id"] != event.payload["queuedId"]);
+            }
         }
         "config" => snapshot["task"]["configOptions"] = event.payload["configOptions"].clone(),
         "session" => {
