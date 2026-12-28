@@ -11,7 +11,7 @@
     "build:web:production": "VITE_SUNEIRO_CLOUD_ENDPOINT=https://api.cloud.suneiro.com vite build --mode web",
     "build:release": "vite build --sourcemap && node ../../scripts/posthog-symbols.mjs sourcemaps dist",
     "typecheck": "tsc --noEmit",
-    "test": "tsx --test --test-force-exit tests/*.test.mjs src/dev/*.test.mjs",
+    "test": "tsx --test tests/*.test.mjs src/dev/*.test.mjs",
     "tauri": "tauri"
   },
   "dependencies": {

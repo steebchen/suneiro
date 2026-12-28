@@ -38,14 +38,16 @@ function webCspPlugin(endpoint: string): Plugin {
 // it never overwrites the Tauri frontend in dist/ (see docs/WEB.md).
 export default defineConfig(({ mode }) => {
   const web = mode === "web";
+  // Servers of the tests only answer ssrLoadModule, and many run at once. They prepare no dependencies, which it never
+  // uses: in the one node_modules/.vite that made a start fail now and then (ENOTEMPTY). Nor do they listen on Vite's
+  // websocket port: after a failed start nobody could close that, and the test file never ended.
+  const test = !!process.env.NODE_TEST_CONTEXT;
   const endpoint = loadEnv(mode, process.cwd(), "VITE_").VITE_SUNEIRO_CLOUD_ENDPOINT || DEFAULT_WEB_CLOUD_ENDPOINT;
   return {
     plugins: [react(), tailwindcss(), ...(web ? [webCspPlugin(endpoint)] : [])],
     clearScreen: false,
-    // Servers of the tests load modules only through ssrLoadModule, which never uses pre-bundled dependencies.
-    // Many run at once, and preparing them in the one node_modules/.vite made a start fail now and then (ENOTEMPTY).
-    ...(process.env.NODE_TEST_CONTEXT ? { optimizeDeps: { disabled: true } } : {}),
-    server: { port: web ? 1421 : 1420, strictPort: true, watch: { ignored: ["**/src-tauri/**"] } },
+    ...(test ? { optimizeDeps: { disabled: true } } : {}),
+    server: { port: web ? 1421 : 1420, strictPort: true, watch: { ignored: ["**/src-tauri/**"] }, ...(test ? { ws: false as const } : {}) },
     build: web ? { target: "es2022", sourcemap: false, outDir: "dist-web" } : { target: "safari16", sourcemap: false },
   };
 });
