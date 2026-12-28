@@ -2,7 +2,10 @@
 //! `lib/web/phantomTransport.ts` does the same for the web, and *Messages that wait* in `docs/WEB.md` has the rules.
 //! Each message is a paid turn, so every write but `editing` has a key of its own. Without a clear answer the cloud is
 //! asked for that key first, and only then the same request goes out again.
-use super::{cache::Link, definite_rejection, http, send::known_to_the_cloud, send::Sent, Cloud};
+use super::{
+    cache::Link, definite_rejection, http, pause, send::known_to_the_cloud, send::How, send::Sent,
+    Cloud,
+};
 use crate::{accounts::limits::epoch_ms, Event};
 use anyhow::{bail, ensure, Context, Result};
 use reqwest::Method;
@@ -11,7 +14,7 @@ use serde_json::{json, Value};
 use std::sync::Arc;
 
 /// How the cloud's list was told to the UI last (`Event::CloudQueue`).
-pub(super) type Shown = (Option<Vec<Value>>, Vec<Value>, Option<u64>, Option<String>);
+pub(super) type Shown = (Option<Vec<Value>>, Vec<Value>, Option<u64>);
 
 /// What the user does with a message of the list.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -87,15 +90,6 @@ impl QueueProblem {
     }
 }
 
-/// Whether the task's machine has stopped or stops, and its files are kept. Only the task's own word counts.
-pub(super) fn is_paused(task: &Value) -> bool {
-    pause(task).is_some()
-}
-fn pause(task: &Value) -> Option<&str> {
-    task["pauseState"]
-        .as_str()
-        .filter(|state| task["status"] != "expired" && matches!(*state, "pausing" | "paused"))
-}
 pub(super) fn paused() -> anyhow::Error {
     http::Refusal::own("task_paused", "The task was paused.")
 }
@@ -181,7 +175,7 @@ impl Cloud {
     }
 
     /// Tells the UI the cloud's list, when it is another one or `anyway`. While the queue is switched off only what is
-    /// still in it (`held`), and nothing at all where there never was one. `pause` comes along while the queue is on.
+    /// still in it (`held`), and nothing at all where there never was one.
     pub(super) fn emit_queue(&self, session_id: &str, anyway: bool) -> Result<()> {
         if !self.features.lock().is_object() {
             return Ok(());
@@ -194,10 +188,9 @@ impl Cloud {
         let task = &link.projection["task"];
         let (on, list) = (self.queue_on(), items(task));
         let now: Shown = if on {
-            let pause = pause(task).map(str::to_owned);
-            (Some(list), vec![], *self.queue_limit.lock(), pause)
+            (Some(list), vec![], *self.queue_limit.lock())
         } else {
-            (None, list, *self.queue_limit.lock(), None)
+            (None, list, *self.queue_limit.lock())
         };
         {
             let mut shown = self.queues.lock();
@@ -208,13 +201,12 @@ impl Cloud {
             }
             shown.insert(session_id.into(), now.clone());
         }
-        let (items, held, limit, pause) = now;
+        let (items, held, limit) = now;
         self.emitter.emit_remote(Event::CloudQueue {
             session_id: session_id.into(),
             held: items.is_none().then_some(held),
             items,
             limit,
-            pause,
         });
         Ok(())
     }
@@ -268,6 +260,10 @@ impl Cloud {
             "stop" => "stop",
             _ => bail!("Unknown way to send a message"),
         };
+        let how = How {
+            when_busy: Some(when),
+            goes_on: false,
+        };
         let stops = self.stops(session_id);
         ensure!(
             self.session_link(session_id)?.task_id.is_some(),
@@ -276,7 +272,7 @@ impl Cloud {
         let sent = {
             let lock = self.lock(session_id);
             let _guard = lock.lock().await;
-            self.submit(session_id, key, text, &images, Some(when), stops)
+            self.submit(session_id, key, text, &images, how, stops)
                 .await
         };
         if matches!(sent, Ok(Sent::Accepted | Sent::Unclear { .. })) {
@@ -381,7 +377,7 @@ impl Cloud {
         let allowed = || -> Result<()> {
             if sends {
                 self.ensure_recovery_writes_allowed(&link)?;
-                if is_paused(&link.projection["task"]) {
+                if pause::is_paused(&link.projection["task"]) {
                     return Err(paused());
                 }
                 self.not_stopped(session_id, stops)?;
