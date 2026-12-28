@@ -410,6 +410,26 @@ for (const [code, status, sentence, more] of [
       assert.equal(new Set(keys(p)).size, 2, "the next click is a new message");
     }));
 
+for (const words of ["Go on", ""])
+  test(`Continue with ${words ? "a text" : "nothing in the box"} after the day's model requests are used up: the chat says until when, the task stays paused, and it goes on later`, () =>
+    run(async (p, id) => {
+      await act(async () => p.requestsUsedUp(id));
+      await act(async () => p.pauseDone(id));
+      await until("paused", () => said().includes(U2) && !!go());
+      if (words) await type(words);
+      p.network.refuse = { status: 402, code: "plan_limit_reached", details: { limit: "dailyModelRequests", used: 3012, allowed: 3000, resetsAt: "2027-01-16T00:00:00.000Z", plan: "cloud-pro" } };
+      await click(go());
+      await until("the day's reason", () => problem() === "You've used all 3000 model requests of your plan for today. You can go on from 2027-01-16 00:00 UTC.");
+      assert.ok(said().includes(U2), "it is still paused, for its own reason");
+      assert.deepEqual([composer().value, view().outgoing, go().disabled], [words, null, false]);
+      await settle(50);
+      assert.deepEqual([posts(p).length, turns(p, id)], [1, ["Fix it"]], "nothing goes out by itself");
+      quiet();
+      await click(go());
+      await works(words || "Continue");
+      assert.equal(new Set(keys(p)).size, 2, "the next click is a new message");
+    }));
+
 test("a refused Continue without text leaves the box empty", () =>
   run(async (p, id) => {
     await paused(p, id);
