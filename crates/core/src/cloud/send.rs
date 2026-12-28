@@ -190,8 +190,8 @@ impl Cloud {
                     // Perhaps it goes on already, stops again, or is over: the app says why by what the task is now.
                     let _ = self.queue_refresh(session_id).await;
                 }
-                let about =
-                    http::refusal(&error).filter(|r| goes_on || r.code.starts_with("queue_"));
+                let about = http::refusal(&error)
+                    .filter(|r| goes_on || r.code == "task_paused" || r.code.starts_with("queue_"));
                 Unsent::Refused {
                     message: format!("{error:#}"),
                     code: about.map(|r| r.code.clone()),
@@ -268,11 +268,11 @@ impl Cloud {
                 .as_ref()
                 .is_some_and(|p| !p.request["whenBusy"].is_null());
         let paused = pause::is_paused(&link.projection["task"]);
-        if waiting && paused {
+        // Only the user's own Continue goes on with it. What the app sends by itself, or what was sent before the chat knew
+        // of the pause, doesn't.
+        if paused && (waiting || !goes_on) {
             return Err(queue::paused());
         }
-        // Also when the chat didn't know yet that the task is paused.
-        let goes_on = goes_on || (paused && when_busy.is_none());
         if goes_on && !images.is_empty() {
             return Err(http::Refusal::own(
                 "images_paused",

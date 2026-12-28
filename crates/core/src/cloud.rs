@@ -82,6 +82,13 @@ pub struct CloudAccount {
     /// Tells a person who used an account on the previous deployment that accounts moved.
     pub notice: Option<String>,
 }
+/// What the UI is told only once the task itself was read.
+#[derive(Default)]
+struct Held {
+    events: Vec<(u64, Value)>,
+    /// Questions and permissions that ended with their turn.
+    closed: Vec<Value>,
+}
 
 pub struct Cloud {
     store: Arc<Store>,
@@ -1073,16 +1080,19 @@ impl Cloud {
     ) -> Result<()> {
         let link = self.store.cloud_link(&link.workspace_id)?;
         // An event that the task has ended, and those after it, wait until the task says whether it is only paused.
-        let mut held = Vec::new();
+        let mut held = Held::default();
         let read = self.read_all(link, task, session, &mut held).await;
         let paused = read
             .as_ref()
             .is_ok_and(|(_, snapshot)| pause::state(&snapshot["task"]).is_some());
-        for (seq, mut event) in held {
+        for (seq, mut event) in held.events {
             if paused {
                 pause::without_end(&mut event);
             }
             self.emit_event(session, seq, event);
+        }
+        for request in &held.closed {
+            self.emit_resolved(session, request);
         }
         let (link, snapshot) = read?;
         if self.is_gone(&link, &snapshot["task"])? {
@@ -1127,7 +1137,7 @@ impl Cloud {
         link: Link,
         task: &str,
         session: &str,
-        held: &mut Vec<(u64, Value)>,
+        held: &mut Held,
     ) -> Result<(Link, Value)> {
         let mut link = self.sync_events(link, task, session, held).await?;
         let mut snapshot = self.task_snapshot(&link, task).await?;
@@ -1165,13 +1175,13 @@ impl Cloud {
         );
         Ok(snapshot)
     }
-    /// Reads the task's events up to its last one. `held`: those from the first that says the task has ended.
+    /// Reads the task's events up to its last one. `held`: from the first that says the task has ended.
     async fn sync_events(
         &self,
         mut link: Link,
         task: &str,
         session: &str,
-        held: &mut Vec<(u64, Value)>,
+        held: &mut Held,
     ) -> Result<Link> {
         loop {
             let page = self
@@ -1195,10 +1205,10 @@ impl Cloud {
             let before = link.cursor;
             let asked = cache::open_requests(&link.projection, &events);
             for (seq, event) in self.store.cloud_cache_page(&link, &events)? {
-                if held.is_empty() && !pause::is_end(&event) {
+                if held.events.is_empty() && !pause::is_end(&event) {
                     self.emit_event(session, seq, event);
                 } else {
-                    held.push((seq, event));
+                    held.events.push((seq, event));
                 }
             }
             link = self.store.cloud_link(&link.workspace_id)?;
@@ -1208,7 +1218,12 @@ impl Cloud {
                 .iter()
                 .filter(|r| !open.iter().any(|o| o["id"] == r["id"]))
             {
-                self.emit_resolved(session, request);
+                // Never before the question itself.
+                if held.events.is_empty() {
+                    self.emit_resolved(session, request);
+                } else {
+                    held.closed.push(request.clone());
+                }
             }
             ensure!(
                 highwater >= link.cursor,

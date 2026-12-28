@@ -802,8 +802,18 @@ async fn a_paused_task_gets_neither_when_busy_nor_send() -> Result<()> {
         assert_eq!(said["code"], "task_paused");
     }
     assert_eq!(chat.writes(), vec![]);
-    // The person's own message goes on with the task, as before.
-    assert!(!chat.send("Go on").await?);
+    // Only the person's own Continue goes on with the task.
+    let error = chat.send("By itself").await.unwrap_err();
+    let error = serde_json::to_value(error.downcast_ref::<Unsent>())?;
+    assert_eq!(
+        (&error["outcome"], &error["code"]),
+        (&json!("refused"), &json!("task_paused"))
+    );
+    assert_eq!(chat.writes(), vec![]);
+    let goes_on = chat
+        .cloud
+        .continue_task("session", "Go on".into(), vec![], None);
+    assert!(!goes_on.await?);
     assert_eq!(chat.posts()[0].raw_body, r#"{"prompt":"Go on"}"#);
     chat.look().await?;
     assert_eq!(chat.pause()["pause"], Value::Null);

@@ -293,6 +293,53 @@ async fn a_continue_that_the_cloud_broke_off_is_refused_and_the_next_one_has_its
     Ok(())
 }
 
+/// The Mac slept: the turn's good end and the pause come in one read, and the app sends the next message of its own list.
+#[tokio::test]
+async fn a_message_that_goes_out_by_itself_never_goes_on_with_a_paused_task() -> Result<()> {
+    for on in [true, false] {
+        let chat = chat(on, "running").await?;
+        {
+            let mut fake = chat.fake.lock();
+            fake.end_turn();
+            stops(&mut fake, "paused_at_limit", None);
+            confirmed(&mut fake, "paused");
+        }
+        chat.look().await?;
+        let error = chat.send("Next in the list").await.unwrap_err();
+        let said = serde_json::to_value(error.downcast_ref::<Unsent>())?;
+        assert_eq!(
+            (&said["outcome"], &said["code"]),
+            (&json!("refused"), &json!("task_paused"))
+        );
+        assert_eq!((chat.posts().len(), chat.turns().len()), (0, 0));
+        assert_eq!(chat.pause()["pause"], "paused");
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_question_that_ended_with_its_turn_is_told_before_its_end() -> Result<()> {
+    let chat = chat(true, "running").await?;
+    chat.events.lock().clear();
+    {
+        let mut fake = chat.fake.lock();
+        fake.status("interrupted");
+        fake.begin("From the phone", None);
+        let request = json!({"id":"q1","kind":"question","message":"Which one?"});
+        fake.emit("question", json!({"request":request}));
+        fake.emit("turn_completed", json!({"stopReason":"end_turn"}));
+        fake.status("idle");
+    }
+    chat.look().await?;
+    let events = chat.events.lock().clone();
+    let asked = events.iter().position(|e| e["event"]["type"] == "question");
+    let closed = events
+        .iter()
+        .rposition(|e| e["requestId"] == "q1" && e["type"] == "questionResolved");
+    assert!(asked.unwrap() < closed.unwrap());
+    Ok(())
+}
+
 #[tokio::test]
 async fn an_image_cannot_go_on_with_a_paused_task() -> Result<()> {
     let chat = paused(true).await?;
