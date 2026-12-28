@@ -533,7 +533,7 @@ for (const [what, none] of without) {
         assert.equal(notice(), GONE);
         assert.equal(composer().value, "Fix it");
         assert.ok(!picker());
-        assert.doesNotMatch(text($("main")), /some_new_refusal|machine_size|403/);
+        assert.doesNotMatch(text($("main")), /some_new_refusal|machine_size|HTTP|\b403\b/);
         await wait();
         assert.equal(starts(p).length, n + 1, "not sent again by itself");
         assert.equal(p.tasks.size, 0);
