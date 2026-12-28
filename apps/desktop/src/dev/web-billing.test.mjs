@@ -608,15 +608,18 @@ test("the browser's Back button and a plan bought elsewhere are noticed", async 
   }
 });
 
-test("account page: identity, password reset with the draft kept, sign out, deletion through support", async () => {
+test("account page: identity, password reset with the draft kept, sign out, deletion by mail", async () => {
   const p = phantom({ session: { subject: "user_1", email: "ada@example.com" } });
   const t = await tab(p);
   try {
     let html = page("account").replaceAll("&#x27;", "'");
     assert.match(html, /ada@example\.com/);
     assert.match(html, /user_1/);
-    assert.match(html, /You can't delete your account in the app yet\. Contact support/);
-    assert.ok(button(html, "Contact support"));
+    const deletion = html.match(/<section aria-label="Delete account".*?<\/section>/s)[0];
+    assert.match(deletion.replace(/<[^>]+>/g, ""), /You can't delete your account in the app yet\. To have it deleted, write to privacy@suneiro\.com from your account's email address\./);
+    const mail = new URL(deletion.match(/href="([^"]*)"/)[1].replaceAll("&amp;", "&"));
+    assert.deepEqual([mail.protocol, mail.pathname, ...mail.searchParams], ["mailto:", "privacy@suneiro.com", ["subject", "Delete my Suneiro account"], ["body", "Account ID: user_1"]]);
+    assert.doesNotMatch(deletion, /<button|Discord|support|\bdays?\b/i, "not our public Discord, and no promise of a time");
     // Phantom does not send an address today: then there is no email row.
     useStore.setState({ cloudAccount: { ...useStore.getState().cloudAccount, email: undefined } });
     html = page("account");
@@ -640,7 +643,7 @@ test("account page: identity, password reset with the draft kept, sign out, dele
     useStore.setState({ cloudAccount: { configured: true, connected: true, endpoint: p.endpoint, subject: "key:t:k", error: null } });
     html = page("account");
     assert.match(html, /Signed in with an API key/);
-    assert.ok(!button(html, "Change password") && !button(html, "Contact support"));
+    assert.ok(!button(html, "Change password") && !html.includes("mailto:"));
   } finally {
     t.close();
   }
