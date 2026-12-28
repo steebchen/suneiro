@@ -88,7 +88,7 @@ export function ChatMenu({ workspaceId, title, readOnly = false, buttonClass = "
                 <Check size={13} className={clsx("mt-0.5 shrink-0", alwaysAllow.on ? "text-accent" : "text-transparent")} />
                 <span className="min-w-0">
                   Always allow messages to tasks
-                  <span className="block text-[11px] text-muted">{alwaysAllow.on ? "On: Root sends them without asking" : "Off: Root asks each time"}</span>
+                  <span className="block text-[11px] text-muted">{alwaysAllow.on ? "On: Root sends them without asking." : "Off: Root asks each time."} Text from one task can influence what Root sends to another.</span>
                 </span>
               </button>
             )}

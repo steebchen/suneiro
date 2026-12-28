@@ -80,6 +80,8 @@ const DONE: Record<string, string> = { started: "Started", "message sent": "Wrot
 const FAILED: Record<string, string> = { start_chat: "Didn't start a chat", message_chat: "Didn't send the message", stop_chat: "Didn't stop the chat", clear_chats: "Didn't clear anything", answer_question: "Didn't answer the question", remember: "Didn't save it to memory", forget: "Didn't remove it from memory", recall: "Couldn't look in Root's memory" };
 
 /** One of Root's tool calls in words, or null for any other tool. */
+const NOT_SENT = "Not sent: Root was stopped or Always allow was switched off before it went out.";
+
 export function rootStep(call: ToolCall): RootStep | null {
   const tool = /suneiro-root(?:__|[ ./:]+)(\w+)/.exec(call.title ?? "")?.[1];
   if (!tool) return null;
@@ -94,6 +96,8 @@ export function rootStep(call: ToolCall): RootStep | null {
   const sent = input.prompt ?? input.text ?? null;
   const step = (label: string, tone: RootStep["tone"], detail: string | null = null): RootStep => ({ tool, label, chat, detail, tone });
   if (raw === REMOVED) return call.status === "failed" ? step(FAILED[tool] ?? "That didn't work", "failed", REMOVED_STEP.label) : { ...REMOVED_STEP, tool };
+  // A message "Always allow" would have sent, cut off by Stop or by switching it off: the cloud's own sentence.
+  if (call.status === "failed" && input.auto === true && tool === "message_chat") return step(raw || NOT_SENT, "failed", typeof sent === "string" ? sent : null);
   if (call.status === "failed" || (out === null && raw && call.status === "completed")) return step(FAILED[tool] ?? "That didn't work", "failed", raw || null);
   if (out?.status === "waiting_for_user") return step("Held for your OK, not done yet", "ask", out.why ?? null);
   // Half done or unconfirmed: never shown as done, and never as if nothing happened.

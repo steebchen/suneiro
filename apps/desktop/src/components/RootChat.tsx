@@ -379,7 +379,7 @@ export function RootCardButtons({ sending, failed, always = false, onDecide }: {
       )}
       {always && (
         <p id="root-always-allow-note" className="w-full text-[11px] text-muted">
-          Always allow: from now on Root sends messages to your tasks, and continues paused ones for them, without asking. It still asks before starting, stopping or deleting a task. Uses your plan. Switch off in Root's menu.
+          Always allow: from now on Root sends messages to your tasks, and continues paused ones for them, without asking. It still asks before starting, stopping or deleting a task. Text from one task can influence what Root sends to another. Uses your plan. Switch off in Root's menu.
         </p>
       )}
       {failed && !locked && (
