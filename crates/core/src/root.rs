@@ -677,6 +677,8 @@ impl Core {
     async fn root_judge(self: &Arc<Self>, act: Act) -> Result<Value> {
         let answering = act.tool == "answer_question";
         let cloud = act.chat.as_ref().map(|(w, _)| w.is_cloud()).unwrap_or(act.args["where"] == "cloud") || act.clear.iter().any(|c| c.ws.is_cloud());
+        // In Suneiro Cloud one chat is a whole task; a workspace of this Mac can hold several.
+        let one = if cloud && act.clear.iter().all(|c| c.ws.is_cloud()) { "task" } else { "chat" };
         let values = leaves(&act.args["answers"]);
         let mut asked: Option<Ask> = None;
         let mut one_question = values.len() == 1;
@@ -691,7 +693,7 @@ impl Core {
             asked = Some(ask);
         }
         let chats = act.clear.iter().map(|c| c.sessions.len()).sum::<usize>();
-        let warn = (chats > 1).then(|| format!("This clears {chats} chats. You can restore them from Archive."));
+        let warn = (chats > 1).then(|| format!("This clears {chats} {one}s. You can restore them from Archive."));
         let names = self.root_names(act.tool == "start_chat")?;
         let words = self.store.root_user_words()?;
         let action = Action {
@@ -734,7 +736,7 @@ impl Core {
                 let project = if many { projects.join(", ") } else { act.repo.name.clone() };
                 let (chat_id, workspace_id) = if many { (None, None) } else { (chat_id, workspace_id) };
                 let chat_title = act.chat.as_ref().map(|(w, s)| title(w, s)).unwrap_or_default();
-                let chat_title = if many { format!("{chats} chats") } else { chat_title };
+                let chat_title = if many { format!("{chats} {one}s") } else { chat_title };
                 // The question and the answers themselves, not the JSON around them.
                 let (question, shown) = match &asked {
                     Some(ask) => question_and_answer(ask, &act.args["answers"]),
@@ -749,12 +751,12 @@ impl Core {
                 cards.insert(id.clone(), act.clone());
                 drop(cards);
                 let verb = match act.tool.as_str() {
-                    "start_chat" if cloud => "start a Suneiro Cloud chat",
+                    "start_chat" if cloud => "start a Suneiro Cloud task",
                     "start_chat" => "start a chat",
                     "message_chat" => "send a message",
-                    "stop_chat" => "stop a chat",
-                    "clear_chats" if many => &format!("clear {chats} chats"),
-                    "clear_chats" => "clear a chat",
+                    "stop_chat" => &format!("stop a {one}"),
+                    "clear_chats" if many => &format!("clear {chats} {one}s"),
+                    "clear_chats" => &format!("clear a {one}"),
                     _ => "answer a question",
                 };
                 self.emitter.emit(Event::Question {
