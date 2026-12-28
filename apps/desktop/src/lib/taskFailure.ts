@@ -7,6 +7,7 @@
  * and of a machine that did not start (`notStarted`),
  * because its code doesn't say whether to wait. Nothing is guessed: an unnamed cause says so.
  */
+import type { CoreEvent } from "./api";
 import { visible } from "./permission";
 import { redact } from "./redact";
 import { expiredMessage, type Retention, STORAGE_ENDED, withChatKept } from "./retention";
@@ -403,4 +404,25 @@ export function snapshotFailure(task: Record<string, any>, known: TaskFailure | 
   const before = !!own && !own.finished && !allocationMessage(own.code) && own.code !== "resume_unavailable" && CAUSES[own.code]?.ends === true;
   if (allocation && !before && !(status === "failed" && known)) return { ...base, code: task.availabilityReason, message: allocation };
   return known ?? { ...base, code: status, message: STATUS[status] };
+}
+
+/** What the Mac's core said of a task's end before the task told that it is only paused. Nothing of it is true then. */
+export const isCoreEnd = (message: string) =>
+  message === "Cloud execution stopped; reconnect for server state" || /^Cloud task (?:failed|interrupted|expired); no prompt was replayed$/.test(message) || message === allocationMessage(TIME_UP) || message === allocationMessage("execution_allocation_ending");
+
+/** Desktop: what the core says of a paused task, as the web's own state of it, so that both have the same words. */
+export function fromPause({ sessionId, taskId, pause, reason, keptUntil, cause }: Extract<CoreEvent, { type: "cloudPause" }>): CoreEvent {
+  const known = cause ? (eventCause({ ...cause, taskId })?.failure ?? null) : null;
+  const failure = snapshotFailure({ id: taskId, status: "idle", pauseState: pause, pauseReason: reason }, known);
+  return {
+    type: "sessionState",
+    sessionId,
+    state: "idle",
+    error: null,
+    ended: pause === "files_gone",
+    pause: pause === "files_gone" ? null : pause,
+    ...(reason ? { pauseReason: reason } : {}),
+    ...(keptUntil ? { keptUntil } : {}),
+    ...(failure ? { failure } : {}),
+  };
 }

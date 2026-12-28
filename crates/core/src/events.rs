@@ -39,8 +39,19 @@ pub enum Event {
         #[serde(skip_serializing_if = "Option::is_none")]
         held: Option<Vec<Value>>,
         limit: Option<u64>,
-        /// Whether the task is paused, or stopping for it: nothing goes out by itself.
+    },
+    /// The task is paused, and its files are kept, or not. Comes with every news of such a task, and once when it goes on.
+    CloudPause {
+        session_id: String,
+        task_id: String,
+        /// `pausing`, `paused` or `files_gone`. None: it goes on.
         pause: Option<String>,
+        /// The task's `pauseReason`, by which the UI chooses the words.
+        reason: Option<String>,
+        /// Until when its files are there, if the cloud says so.
+        kept_until: Option<i64>,
+        /// How its last turn failed, for one that ended before its limit: the event's type, time and payload.
+        cause: Option<Value>,
     },
     /// A normalized event whose remote sequence was committed before delivery.
     CloudEvent {

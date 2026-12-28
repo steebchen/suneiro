@@ -509,7 +509,7 @@ test("the Mac app's cloud chat: refused although no turn runs, the message is he
 
 const item = (id, words, more = {}) => ({ id, text: words, images: 0, version: 1, state: "waiting", ...more });
 /** The list as the core tells it (`Event::CloudQueue`). */
-const waiting = (items, more = {}) => ({ type: "cloudQueue", items, limit: 5, pause: null, ...more });
+const waiting = (items, more = {}) => ({ type: "cloudQueue", items, limit: 5, ...more });
 const inCloud = (items, body) =>
   run(CLOUD, async () => {
     await events(waiting(items));
@@ -631,17 +631,189 @@ test("a follow-up that another device's turn kept waiting is in the list, not in
     assert.deepEqual([sent(), list(), view().outgoing], [["One"], [["One", "Waiting · 1 of 1"]], null]);
   }));
 
-test("a paused task: its messages say so, can only be changed or deleted, and nothing promises more", () =>
+/** What the core says of a paused task (`Event::CloudPause`). */
+const paused = (pause = "paused", reason = "paused_at_limit", more = {}) => ({ type: "cloudPause", taskId: "task", pause, reason, keptUntil: null, cause: null, ...more });
+const note = () => $("[data-pause]");
+const says = () => text(note()?.querySelector("p"));
+const go = () => button("Continue");
+/** It has no name of its own, only a title that says what it does, or why it can't. */
+const sendButton = () => doc.querySelector('button[title="Send (Enter)"], button[title="Continue (Enter)"], button[title="This task is still stopping"], button[title^="This task has ended"]');
+const wentOut = () => calls("send_prompt").map((a) => [a.text, a.goesOn]);
+/** What the core says of an end before the task tells that it is a pause. */
+const CORE_ENDS = ["Cloud execution stopped; reconnect for server state", "Cloud task interrupted; no prompt was replayed", "Cloud execution allocation has expired. Saved history and recorded artifacts remain available; no prompt was replayed."];
+const mainText = () => text($("main"));
+/** What the chat has as errors, with their words. Its rows have no size here, so they are not drawn. */
+const errors = () => view().transcript.items.filter((it) => it.kind === "error").map((it) => it.text);
+
+test("a paused task: its messages say so, and can only be changed or deleted", () =>
   inCloud([], async () => {
-    await events(at("idle"), waiting([item("a", "One", { state: "held", code: "task_ended" })], { pause: "paused" }));
+    await events(at("idle"), paused(), waiting([item("a", "One", { state: "held", code: "task_ended" })]));
     assert.deepEqual(list(), [["One", "Not sent: the task is paused."]]);
     assert.ok(!button("Send", rows()[0]) && !button("Stop and send now") && button("Delete this message", rows()[0]));
-    assert.doesNotMatch(text(doc.body), /Continue/);
-    // The person's own message goes on with it, as before.
     await enter("Go on");
+    assert.deepEqual(wentOut(), [["Go on", true]]);
+    await events(paused(null, null), at("running"));
+    assert.equal(note(), null);
+    assert.ok(button("Send", rows()[0]), "only the person sends it now");
     assert.deepEqual(goesOut(), [["send_prompt", "Go on"]]);
-    await events(waiting([item("a", "One", { state: "held", code: "task_ended" })]));
-    assert.ok(button("Send", rows()[0]));
+  }));
+
+for (const [reason, stopping, stopped, gone] of [
+  ["paused_at_limit", "This task reached its time limit and is stopping. If its files can be kept, you can continue here.", "Paused at the time limit. Its files are kept.", "This task reached its time limit, and its files are no longer kept."],
+  ["paused_machine_lost", "This task is stopping because its cloud computer stopped answering. If its files can be kept, you can continue here.", "Paused because its cloud computer stopped answering. Its files are kept.", "The cloud computer for this task stopped answering, and its files are no longer kept."],
+  ["task_requests_used_up", "This task has used its model requests and is stopping. If its files can be kept, you can continue here.", "This task has used its model requests. Continue gives it as many again. Its files are kept.", "This task has used its model requests, and its files are no longer kept."],
+  ["task_ended", "This task is stopping. You can go on in about 2 minutes.", "This task has ended. Its files are kept. Send a message to go on.", "This task has ended, and its files are no longer kept."],
+  ["a_new_reason", "This task is stopping. If its files can be kept, you can continue here.", "This task is paused. Its files are kept.", "The files of this task are no longer kept."],
+])
+  test(`paused for ${reason}: the Mac says why, in the web's words, with Continue only once it has stopped`, () =>
+    run(CLOUD, async () => {
+      for (const error of CORE_ENDS) await events({ type: "sessionState", state: "error", error });
+      assert.deepEqual(errors(), CORE_ENDS);
+      await events(at("idle"), paused("pausing", reason));
+      assert.deepEqual([says(), go()], [stopping, undefined]);
+      assert.deepEqual(errors(), []);
+      await type("Not yet");
+      assert.equal(sendButton().disabled, true);
+      await events(at("idle"), paused("paused", reason));
+      assert.equal(says(), stopped);
+      assert.match(text(note()), /Uses time of your plan\. Programs that were running have stopped\./);
+      assert.ok(!go().disabled);
+      await events(at("idle"), paused("files_gone", reason));
+      assert.equal(note(), null);
+      assert.deepEqual(errors(), [`${gone} The chat and its saved changes stay. To go on, start a new task.`]);
+      assert.equal(sendButton().disabled, true);
+      assert.equal(sent().length, 0);
+    }));
+
+test("a paused task that ended early says until when its files are kept", () =>
+  run(CLOUD, async () => {
+    const until = new Date(2027, 0, 5, 14, 30).getTime();
+    await events(at("idle"), paused("paused", "task_ended", { keptUntil: until }));
+    assert.match(says(), /^This task has ended\. Its files are kept until .*(14|2):30.*\. Send a message to go on\.$/);
+  }));
+
+test("a task whose turn failed keeps the failure beside its pause, once", () =>
+  run(CLOUD, async () => {
+    const cause = { type: "turn_failed", ts: "2026-12-28T10:00:00Z", payload: { code: null, message: "overloaded" } };
+    await events({ type: "turnEnd", stopReason: "turn_failed", ts: 5 }, { type: "sessionState", state: "error", error: CORE_ENDS[0] });
+    for (let i = 0; i < 3; i++) await events(at("idle"), paused("paused", "task_ended", { cause }));
+    assert.deepEqual(errors(), ["The agent stopped with an error: overloaded"]);
+    assert.ok(go());
+  }));
+
+for (const [name, words, expected] of [["the text in the box", "Now the docs", "Now the docs"], ["an empty box", "", "Continue"]])
+  test(`Continue with ${name} is one message, however often it is pressed`, () =>
+    run(CLOUD, async () => {
+      let answer;
+      core.send = () => new Promise((ok) => (answer = ok));
+      await events(at("idle"), paused());
+      await type(words);
+      await act(async () => (go().click(), go().click()));
+      await press("Enter");
+      assert.deepEqual(wentOut(), [[expected, true]]);
+      assert.ok(go().disabled && !composer().value);
+      await act(async () => answer({ queued: false }));
+      await events(paused(null, null), at("connecting"));
+      await events(cloud({ type: "userMessage", text: expected, ts: 9 }));
+      assert.deepEqual([note(), wentOut().length], [null, 1]);
+    }));
+
+/** As the core says that nothing was sent, and why (`Unsent::Refused`). Its events come after it. */
+const refuse = (code, ...news) => async () => {
+  setTimeout(() => core.emit(news.map((e) => ({ sessionId: "chat", ...e }))), 10);
+  throw { outcome: "refused", message: "raw", code, details: {} };
+};
+const EVENTS = 80;
+
+test("another device went on first: nothing is sent, the text is back, and the chat says so", () =>
+  run(CLOUD, async () => {
+    core.send = refuse("turn_active", paused(null, null), at("running"));
+    await events(at("idle"), paused());
+    await type("Mine");
+    await click(go());
+    await settle(EVENTS);
+    assert.deepEqual([note(), composer().value, wentOut().length], [null, "Mine", 1]);
+    assert.equal(useStore.getState().toast.text, "This task already went on. Your message was not sent.");
+  }));
+
+for (const [code, sentence] of [
+  ["pause_pending", "This task is still stopping. You can send your message as soon as it has stopped."],
+  ["plan_required", "Suneiro Cloud needs an active plan."],
+  ["continue_unconfirmed", "Suneiro Cloud doesn't have this message. Send it again."],
+  ["an_unknown_code", "Suneiro Cloud didn't take this message. Try again."],
+])
+  test(`Continue refused with ${code}: the note says why, the text is kept, and nothing goes out by itself`, () =>
+    run(CLOUD, async () => {
+      core.send = refuse(code);
+      await events(at("idle"), paused());
+      await type("Mine");
+      await click(go());
+      await settle(EVENTS);
+      assert.equal(text($("[data-pause-problem]")), sentence);
+      assert.deepEqual([composer().value, wentOut().length], ["Mine", 1]);
+      await type("");
+      await click(go());
+      await settle(EVENTS);
+      assert.equal(composer().value, "", "the person wrote nothing");
+      assert.deepEqual(wentOut(), [["Mine", true], ["Continue", true]]);
+    }));
+
+test("Continue without a clear answer is tried again under its key", () =>
+  run(CLOUD, async () => {
+    core.send = async ({ operation }) => Promise.reject({ outcome: "unclear", message: "raw", operation, missing: true });
+    await events(at("idle"), paused());
+    await click(go());
+    await until("not confirmed", () => /it is never sent twice/.test(mainText()));
+    core.send = async () => ({ queued: false });
+    await click(button("Try again"));
+    const [first, second] = calls("send_prompt");
+    assert.deepEqual([second.text, second.operation, second.goesOn], ["Continue", first.operation, true]);
+  }));
+
+test("a Continue that could not start says so, and the text is back", () =>
+  run(CLOUD, async () => {
+    await events(at("idle"), paused());
+    await type("Mine");
+    await click(go());
+    await events(paused(null, null), at("connecting"), cloud({ type: "userMessage", text: "Mine", ts: 9 }));
+    const failure = { taskId: "task", code: "continue_failed", at: 10, message: "No machine right now. It cost nothing.", next: null };
+    await events(cloud({ type: "turnEnd", stopReason: "interrupted", ts: 10, failure }), at("idle"), paused("pausing"));
+    assert.deepEqual(errors(), ["No machine right now. It cost nothing."]);
+    assert.deepEqual([composer().value, go()], ["Mine", undefined]);
+    await events(at("idle"), paused());
+    assert.ok(go());
+    assert.deepEqual(errors(), ["No machine right now. It cost nothing."], "why it failed stays");
+    assert.equal(wentOut().length, 1);
+  }));
+
+test("a chat opened again while its task is paused, or after it went on, shows no end that wasn't one", () =>
+  run(CLOUD, async () => {
+    const history = (...all) => all.map((e, i) => ({ sessionId: "chat", cloudSeq: i + 1, ...e }));
+    const ended = { type: "sessionState", state: "error", error: CORE_ENDS[0] };
+    const { applyEvents, emptyTranscript } = await load("/src/lib/transcript.ts");
+    const { fromPause } = await load("/src/lib/taskFailure.ts");
+    const kinds = (all) => applyEvents(emptyTranscript(), all).items.map((it) => it.kind);
+    const first = [theirs("Fix it"), { type: "turnEnd", stopReason: "interrupted", ts: 2 }, ended];
+    assert.deepEqual(kinds(history(...first)), ["user", "turnEnd", "error"], "without a pause it is the end");
+    assert.deepEqual(kinds([...history(...first), fromPause({ sessionId: "chat", ...paused() })]), ["user", "turnEnd"]);
+    assert.deepEqual(kinds(history(...first, theirs("Continue"))), ["user", "turnEnd", "user"]);
+  }));
+
+test("an image can't go on with a paused task, and stays in the box", () =>
+  run(CLOUD, async () => {
+    await events(at("idle"), paused());
+    await act(async () => actions.setAttachments("chat", ["/tmp/a.png"]));
+    assert.ok(go().disabled);
+    assert.match(mainText(), /Images can't be sent while the task is paused\. Continue first, then add them\./);
+    await press("Enter");
+    assert.equal(sent().length, 0);
+  }));
+
+test("a message to a task that isn't paused doesn't say that it goes on with one", () =>
+  run(CLOUD, async () => {
+    await events(at("idle"));
+    await enter("One");
+    assert.deepEqual(calls("send_prompt").map((a) => "goesOn" in a), [false]);
   }));
 
 test("switched off, a held message is there with its whole text and only Delete, and new ones wait in the app", () =>

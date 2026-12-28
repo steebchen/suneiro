@@ -248,8 +248,10 @@ export type CoreEvent = (| { type: "cloudRecoveryState"; sessionId: string; stat
   | { type: "sessionUpdate"; sessionId: string; update: AcpUpdate }
   /** `queuedId`: the entry of the cloud's list (`cloudQueue`) that became this message. */
   | { type: "userMessage"; sessionId: string; text: string; ts: number; images?: string[]; queuedId?: string }
-  /** The messages that wait in Suneiro Cloud, and how many it takes; `items` null where it keeps none itself. `pause`: desktop, as in `sessionState` on the web; null while the queue is off, too. */
-  | { type: "cloudQueue"; sessionId: string; items: QueueItem[] | null; /** The cloud's queue is switched off: what is still in it (`items` is null then). */ held?: QueueItem[]; limit: number | null; pause?: Pause | null }
+  /** The messages that wait in Suneiro Cloud, and how many it takes; `items` null where it keeps none itself. */
+  | { type: "cloudQueue"; sessionId: string; items: QueueItem[] | null; /** The cloud's queue is switched off: what is still in it (`items` is null then). */ held?: QueueItem[]; limit: number | null }
+  /** Desktop: the cloud task is paused, or its files are gone (`cloud/pause.rs`); null: it goes on. The store reads it as the web's `sessionState` (`fromPause`). `cause`: the event of its last turn's failure. */
+  | { type: "cloudPause"; sessionId: string; taskId: string; pause: Pause | "files_gone" | null; reason: string | null; keptUntil: number | null; cause: { type: string; ts: string; payload: Record<string, unknown> } | null }
   /** Cloud: one of the commands that end in a pull request was taken, or has finished. A result can come with an error: then its work is done and only something after it failed. */
   | { type: "workspaceCommand"; sessionId: string; commandId: string; operation: "commit" | "push" | "pr"; phase: "queued" | "done"; result?: { revision?: string; contentHash?: string; branch?: string; url?: string; number?: number }; error?: { code: string; url?: string; number?: number } }
   /** Cloud: what the task says of its pull request, and until when its machine is there at the latest (ms). */
@@ -371,7 +373,7 @@ export type InboxItem = { id: string; sessionId: string; workspaceId: string; re
 export type RepoControls = { maxConcurrent: number; paused: boolean; warningUsd: number | null; stopUsd: number | null; spendSince: number };
 export type ResourceUsage = { sessions: number; running: number; turns: number; inputTokens: number; cachedTokens: number; outputTokens: number; reportedUsd: number; estimatedUsd: number; unknownTurns: number };
 
-type Unsent = { outcome: "refused" | "unclear" | "stopped"; message: string; operation?: string; missing?: boolean; /** an image of it was changed or deleted, so it can't be sent again */ imageLost?: boolean; /** refused, about the messages that wait in the cloud */ code?: string; details?: Record<string, unknown> };
+type Unsent = { outcome: "refused" | "unclear" | "stopped"; message: string; operation?: string; missing?: boolean; /** an image of it was changed or deleted, so it can't be sent again */ imageLost?: boolean; /** refused: about the messages that wait in the cloud, or why a paused task doesn't go on */ code?: string; details?: Record<string, unknown> };
 /**
  * Desktop: a cloud message that the core couldn't send (`cloud/send.rs`). Without an `operation` it was refused, otherwise only the cloud can say, asked by that key.
  * Or, in a chat on this Mac, one sent now that the user's Stop took back (`TakenBack` in `agent.rs`).
@@ -388,7 +390,7 @@ class UnsentError extends Error {
     super(message);
     this.definite = outcome === "refused";
     this.stopped = outcome === "stopped";
-    Object.assign(this, outcome === "unclear" ? { operation, missing, imageLost } : { code, details });
+    Object.assign(this, outcome === "unclear" ? { operation, missing, imageLost } : { code, details, ...(code ? { name: "PhantomError" } : {}) });
   }
   /** Toasts show the core's sentence. */
   toString() {
@@ -560,8 +562,8 @@ export const api = {
   detachSession: (sessionId: string) => invoke<Session>("detach_session", { sessionId }),
   deleteSession: (sessionId: string) => invoke<void>("delete_session", { sessionId }),
   sessionEvents: (sessionId: string) => invoke<CoreEvent[]>("session_events", { sessionId }),
-  /** `operation`: cloud chats, the message's Idempotency-Key, the same each time it is sent. */
-  sendPrompt: (sessionId: string, text: string, images: string[] = [], operation?: string) => invoke<{ queued: boolean } | undefined | void>("send_prompt", { sessionId, text, images, ...(operation ? { operation } : {}) }).catch(unsent),
+  /** `operation`: cloud chats, the message's Idempotency-Key, the same each time it is sent. `goesOn`: the chat says that the task is paused. The core sends it only if it still is; the web's transport knows by itself. */
+  sendPrompt: (sessionId: string, text: string, images: string[] = [], operation?: string, goesOn = false) => invoke<{ queued: boolean } | undefined | void>("send_prompt", { sessionId, text, images, ...(operation ? { operation } : {}), ...(goesOn ? { goesOn } : {}) }).catch(unsent),
   steer: (sessionId: string, text: string, images: string[] = []) =>
     invoke<"injected" | "interrupted" | "sent">("steer", { sessionId, text, images }).catch(unsent),
   /** A cloud with `features.messageQueue` (lib/web/queueActions.ts). `again`: it was sent before, without a clear answer. */
