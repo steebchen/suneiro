@@ -636,6 +636,8 @@ const paused = (pause = "paused", reason = "paused_at_limit", more = {}) => ({ t
 const note = () => $("[data-pause]");
 const says = () => text(note()?.querySelector("p"));
 const go = () => button("Continue");
+/** It has no name of its own, only a title that says what it does, or why it can't. */
+const sendButton = () => doc.querySelector('button[title="Send (Enter)"], button[title="Continue (Enter)"], button[title="This task is still stopping"], button[title^="This task has ended"]');
 const wentOut = () => calls("send_prompt").map((a) => [a.text, a.goesOn]);
 /** What the core says of an end before the task tells that it is a pause. */
 const CORE_ENDS = ["Cloud execution stopped; reconnect for server state", "Cloud task interrupted; no prompt was replayed", "Cloud execution allocation has expired. Saved history and recorded artifacts remain available; no prompt was replayed."];
@@ -671,7 +673,7 @@ for (const [reason, stopping, stopped, gone] of [
       assert.deepEqual([says(), go()], [stopping, undefined]);
       assert.deepEqual(errors(), []);
       await type("Not yet");
-      assert.ok(button("Send").disabled);
+      assert.equal(sendButton().disabled, true);
       await events(at("idle"), paused("paused", reason));
       assert.equal(says(), stopped);
       assert.match(text(note()), /Uses time of your plan\. Programs that were running have stopped\./);
@@ -679,7 +681,7 @@ for (const [reason, stopping, stopped, gone] of [
       await events(at("idle"), paused("files_gone", reason));
       assert.equal(note(), null);
       assert.deepEqual(errors(), [`${gone} The chat and its saved changes stay. To go on, start a new task.`]);
-      assert.ok(composer().disabled || button("Send").disabled);
+      assert.equal(sendButton().disabled, true);
       assert.equal(sent().length, 0);
     }));
 
