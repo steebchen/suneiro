@@ -868,8 +868,8 @@ sidebar, Settings → Cloud and the command palette. State and wording live in
 - **Plans on offer**: capabilities carry no plan list, so the choices, their prices and what they include are
   `PLANS` and `PLANS_ON_SALE` in `lib/plans.ts` (all three; the desktop's plan cards offer the same). The accounts
   service must have the same ones on sale (`BILLING_PLANS_ON_SALE`), or checkout answers 400 `unknown_plan`. The hosted
-  checkout shows the price again. Nothing links to terms or a refund policy, or
-  says that anybody agrees to them, until suneiro.com has these pages.
+  checkout shows the price again. Under the plans are links to the terms and the
+  refund policy on suneiro.com; nothing says that anybody agrees to them.
 - **What is never shown**: about the account's own plan, a price, an amount or a limit the API did not send; nothing counts
   the credits yet, so none are shown as used or left. Usage is shown as reported.
   *Time per task* is capabilities `limits.maxExecutionSeconds`. *Tasks at once* is

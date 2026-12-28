@@ -247,6 +247,14 @@ function BillingActions({ next, ended, again }: { next: "subscribe" | "manage" |
             ))}
           </ul>
           <p className="text-muted">Checkout opens in this tab and shows the price before you pay. Your unsent drafts are kept.</p>
+          <p className="flex flex-wrap gap-x-4 gap-y-1 text-muted">
+            <a className="underline hover:text-fg max-md:py-2.5" href="https://suneiro.com/terms" target="_blank" rel="noreferrer">
+              Terms of service
+            </a>
+            <a className="underline hover:text-fg max-md:py-2.5" href="https://suneiro.com/refunds" target="_blank" rel="noreferrer">
+              Refund policy
+            </a>
+          </p>
         </>
       )}
       {problem && (

@@ -252,7 +252,7 @@ test("the three plans stand there with price and features, and each button sends
   }
 });
 
-test("nothing links to terms or a refund policy, or says that anybody agrees to them: suneiro.com has no such pages", async () => {
+test("the terms and the refund policy are linked where a plan can be bought, and nothing says that anybody agrees to them", async () => {
   const p = phantom();
   const t = await tab(p);
   try {
@@ -261,7 +261,12 @@ test("nothing links to terms or a refund policy, or says that anybody agrees to 
       await actions.readPlan();
       for (const outcome of [null, "active", "late", "canceled"]) {
         useBilling.setState({ outcome });
-        for (const name of ["billing", "account"]) assert.doesNotMatch(page(name), /\/terms|\/refunds|terms of (service|use)|refund|\bagree/i, `${name}, ${plan}, ${outcome}`);
+        for (const name of ["billing", "account"]) {
+          const html = page(name);
+          const links = html.match(/href="https:\/\/suneiro\.com\/(terms|refunds)"/g) ?? [];
+          assert.equal(links.length, html.includes('aria-label="Subscribe to ') ? 2 : 0, `${name}, ${plan}, ${outcome}`);
+          assert.doesNotMatch(html, /\bagree/i, `${name}, ${plan}, ${outcome}`);
+        }
       }
     }
   } finally {
