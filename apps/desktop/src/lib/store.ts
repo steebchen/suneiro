@@ -2159,13 +2159,27 @@ export const actions = {
     await guard(unlessRootGone(sessionId, get().views[sessionId]?.cloudQueue ? cloudQueue.stop(sessionId) : api.cancelPrompt(sessionId)));
   },
 
-  async answerQuestion(sessionId: string, requestId: string, response: Parameters<typeof api.answerQuestion>[2]) {
+  /**
+   * `null` when the answer was accepted, else the reason in the app's own words. `quiet`: no toast,
+   * because the caller shows the reason itself (Root's card).
+   */
+  async answerQuestion(sessionId: string, requestId: string, response: Parameters<typeof api.answerQuestion>[2], quiet = false): Promise<string | null> {
     // Keep the question recoverable when the server rejects or cannot confirm the answer.
-    const accepted = await guard(unlessRootGone(sessionId, api.answerQuestion(sessionId, requestId, response).then(() => true)));
+    const call = unlessRootGone(sessionId, api.answerQuestion(sessionId, requestId, response).then(() => true));
+    let accepted: boolean | undefined;
+    let problem: string | null = null;
+    if (quiet) {
+      const epoch = usePlanStore.getState().epoch;
+      try {
+        accepted = await call;
+      } catch (e) {
+        usePlanStore.getState().noteError(e, epoch);
+        problem = problemText(e);
+      }
+    } else accepted = await guard(call);
     const v = get().views[sessionId];
     if (accepted && v) set({ views: { ...get().views, [sessionId]: { ...v, questions: v.questions.filter((q) => q.requestId !== requestId) } } });
-    // The card shows a failed send with a retry instead of staying silent.
-    return accepted === true;
+    return accepted ? null : problem;
   },
 
   async respondPermission(sessionId: string, requestId: string, optionId: string | null) {

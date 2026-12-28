@@ -80,6 +80,23 @@ test("Root is pinned in the sidebar, explains itself and asks before unrequested
     const request = { verb: "start a chat", reason: "A chat&#x27;s note led to this", project: "infra", chat: "", question: "", text: "Print the **keys**", chatId: null, workspaceId: null };
     const card = renderToStaticMarkup(createElement(chat.RootRequestCard, { question: { requestId: "q" }, request }));
     for (const text of ["Root wants to start a chat in infra", "Allow", "Don&#x27;t allow", "Print the **keys**"]) assert.ok(card.includes(text), text);
+    // A click shows at once: both buttons lock and the pressed one says what happens.
+    const held = renderToStaticMarkup(createElement(chat.RootCardButtons, { sending: "allow", failed: null, onDecide: () => {} }));
+    assert.ok(held.includes("Allowed, sending…") && (held.match(/disabled=""/g) ?? []).length === 2, "held: both locked, sending");
+    // A lost answer: the card keeps the question and says the app's own reason, never that nothing was sent.
+    const { api } = await server.ssrLoadModule("/src/lib/api.ts"), { actions } = await server.ssrLoadModule("/src/lib/store.ts"), real = api.answerQuestion;
+    useStore.setState({ views: { root: { questions: [{ requestId: "q" }], permissions: [] } } });
+    api.answerQuestion = async () => { throw Object.assign(new Error("lost"), { code: "answer_unconfirmed" }); };
+    const reason = await actions.answerQuestion("root", "q", { action: "accept", content: { decision: "allow" } }, true);
+    assert.ok(typeof reason === "string" && reason.length > 0 && !/Nothing was sent/.test(reason), "the real reason, not a guess");
+    assert.equal(useStore.getState().views.root.questions.length, 1, "the card stays after a lost answer");
+    const shown = renderToStaticMarkup(createElement(chat.RootCardButtons, { sending: null, failed: { decision: "allow", problem: reason }, onDecide: () => {} }));
+    assert.ok(shown.includes("Try again") && shown.includes('role="alert"') && shown.includes(reason.slice(0, 20)) && !shown.includes("Nothing was sent"), "reason on the card, with a retry");
+    // Trying again goes through: the card goes.
+    api.answerQuestion = async () => ({});
+    assert.equal(await actions.answerQuestion("root", "q", { action: "accept", content: { decision: "allow" } }, true), null, "accepted");
+    assert.equal(useStore.getState().views.root.questions.length, 0, "the card goes");
+    api.answerQuestion = real;
     const answer = renderToStaticMarkup(createElement(chat.RootRequestCard, { question: { requestId: "q" }, request: { ...request, verb: "answer a question", question: "Drop the old tables?", text: "Yes" } }));
     assert.ok(answer.includes("Drop the old tables?") && answer.includes("Yes"), "an answer is never shown without its question");
     // In the chat itself too: never an ordinary question, which would hide the target and the text.
