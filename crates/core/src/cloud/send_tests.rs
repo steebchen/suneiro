@@ -1217,9 +1217,14 @@ async fn files_that_a_pause_cost_are_news_in_a_turn_that_goes_on() -> Result<()>
             .collect()
     };
     let live = events.lock().iter().map(|e| e["event"].clone()).collect();
-    assert_eq!(of(live), [news.clone()]);
-    assert_eq!(of(cloud.events("session")?), [news.clone()]);
-    assert!(states(&events.lock()).iter().all(|s| s[0] != "error" && s[1].is_null()));
+    assert_eq!(of(live), std::slice::from_ref(&news));
+    assert_eq!(
+        of(cloud.events("session")?),
+        std::slice::from_ref(&news)
+    );
+    assert!(states(&events.lock())
+        .iter()
+        .all(|s| s[0] != "error" && s[1].is_null()));
     assert_eq!(told(&store), (vec![], vec![]), "no failure for anybody");
     // An older version saved it as an error of the task: it is news also there, once and in its place.
     saved_before(
@@ -1276,14 +1281,21 @@ async fn a_task_whose_machine_never_started_says_so_and_nothing_else() -> Result
     let (notes, inbox) = told(&store);
     assert!(!notes.is_empty());
     for text in notes.iter().chain(&inbox) {
-        assert!(!text.contains("replayed") && !text.contains("reconnect"), "{text}");
+        assert!(
+            !text.contains("replayed") && !text.contains("reconnect"),
+            "{text}"
+        );
     }
     saved_before(
         &store,
         "start_failed",
         json!({"type":"turnEnd","sessionId":"session","stopReason":"interrupted","ts":ts}),
     );
-    assert_eq!(ends(cloud.events("session")?), end, "also from an older version");
+    assert_eq!(
+        ends(cloud.events("session")?),
+        end,
+        "also from an older version"
+    );
     cloud.detach();
     Ok(())
 }

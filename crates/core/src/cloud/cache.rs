@@ -687,7 +687,8 @@ impl Store {
                 if let Some(raw) = raw {
                     let event: RemoteEvent = serde_json::from_str(&raw)?;
                     let code = event.payload["code"].as_str().unwrap_or("");
-                    if event.kind == "error" && [LAUNCH_UNCERTAIN, FILES_AFTER_PAUSE].contains(&code)
+                    if event.kind == "error"
+                        && [LAUNCH_UNCERTAIN, FILES_AFTER_PAUSE].contains(&code)
                     {
                         return Ok(normalize(session_id, &event, 0));
                     }
