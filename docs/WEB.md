@@ -883,6 +883,8 @@ sidebar, Settings → Cloud and the command palette. State and wording live in
   service must have the same ones on sale (`BILLING_PLANS_ON_SALE`), or checkout answers 400 `unknown_plan`. The hosted
   checkout shows the price again. Under the plans are links to the terms and the
   refund policy on suneiro.com; nothing says that anybody agrees to them.
+  The model requests a day are in `DAILY_MODEL_REQUESTS` there and nowhere else in the apps; they must be the accounts
+  service's (`dailyModelRequests`), because capabilities don't report them.
 - **What is never shown**: about the account's own plan, a price, an amount or a limit the API did not send; nothing counts
   the credits yet, so none are shown as used or left. Usage is shown as reported.
   *Time per task* is capabilities `limits.maxExecutionSeconds`. *Tasks at once* is

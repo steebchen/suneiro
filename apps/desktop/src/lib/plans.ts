@@ -23,6 +23,7 @@ export type PlanId = "cloud-starter" | "cloud-pro" | "cloud-team";
 export interface PlanLimits {
   maxConcurrentTasks: number;
   dailyTurns: number;
+  dailyModelRequests: number;
   maxTurnSeconds: number;
   maxModelRequests: number;
 }
@@ -41,6 +42,14 @@ const TASK = { maxTurnSeconds: 9000, maxModelRequests: 100 };
 const perTask = ({ maxTurnSeconds, maxModelRequests }: Pick<PlanLimits, "maxTurnSeconds" | "maxModelRequests">) =>
   `Up to ${taskTime(maxTurnSeconds)} per task at a time, or ${maxModelRequests} model requests if sooner`;
 const PER_TASK = perTask(TASK);
+/**
+ * Model requests a day: the only place in the apps with these numbers. They are those of the accounts service
+ * (`dailyModelRequests`), which Phantom enforces from steebchen/phantom#188 on; capabilities don't report them.
+ */
+const DAILY_MODEL_REQUESTS: Record<PlanId, number> = { "cloud-starter": 2_000, "cloud-pro": 3_000, "cloud-team": 6_500 };
+const DAILY_TURNS = 50;
+const daily = (id: PlanId) => ({ dailyTurns: DAILY_TURNS, dailyModelRequests: DAILY_MODEL_REQUESTS[id] });
+const perDay = (id: PlanId) => `Up to ${DAILY_TURNS} turns and ${DAILY_MODEL_REQUESTS[id].toLocaleString("en-US")} model requests a day`;
 const credits = (dollars: number) => `$${dollars} in AI and sandbox credits every month`;
 /** Phantom decides which sizes a plan gets (`machine-size.ts`); the larger ones for Cloud Team need steebchen/phantom#187. */
 const LARGER_MACHINES = "Small, medium and large cloud computers";
@@ -51,13 +60,13 @@ export const PLANS: readonly Plan[] = [
     description: "For trying agents in the cloud, one task at a time.",
     priceDisplay: "$19 a month",
     pricePlaceholder: false,
-    entitlements: { maxConcurrentTasks: 1, dailyTurns: 50, ...TASK },
+    entitlements: { maxConcurrentTasks: 1, ...daily("cloud-starter"), ...TASK },
     limitsPlaceholder: true,
     features: [
       credits(19),
       "Small cloud computers",
       "1 cloud task at a time",
-      "Up to 50 turns per day",
+      perDay("cloud-starter"),
       PER_TASK,
       "The model gpt-6-luna included",
     ],
@@ -68,13 +77,13 @@ export const PLANS: readonly Plan[] = [
     description: "For individual developers running agents in the cloud.",
     priceDisplay: "$79 a month",
     pricePlaceholder: false,
-    entitlements: { maxConcurrentTasks: 2, dailyTurns: 50, ...TASK },
+    entitlements: { maxConcurrentTasks: 2, ...daily("cloud-pro"), ...TASK },
     limitsPlaceholder: true,
     features: [
       credits(79),
       LARGER_MACHINES,
       "Up to 2 cloud tasks at once",
-      "Up to 50 turns per day",
+      perDay("cloud-pro"),
       PER_TASK,
       "The model gpt-6-luna included",
     ],
@@ -85,13 +94,13 @@ export const PLANS: readonly Plan[] = [
     description: "For heavier use: more sandbox minutes per month.",
     priceDisplay: "$199 a month",
     pricePlaceholder: false,
-    entitlements: { maxConcurrentTasks: 2, dailyTurns: 50, ...TASK },
+    entitlements: { maxConcurrentTasks: 2, ...daily("cloud-team"), ...TASK },
     limitsPlaceholder: true,
     features: [
       credits(199),
       LARGER_MACHINES,
       "Up to 2 cloud tasks at once",
-      "Up to 50 turns per day",
+      perDay("cloud-team"),
       PER_TASK,
       "The model gpt-6-luna included",
     ],
