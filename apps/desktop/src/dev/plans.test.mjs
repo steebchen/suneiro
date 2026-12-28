@@ -47,7 +47,7 @@ test("catalog has no free plan and the three prices, all on sale", () => {
 const PRODUCTION = { maxConcurrentTasks: 2, dailyTurns: 50, maxTurnSeconds: 9000, maxModelRequests: 100 };
 
 // The accounts service's number for each plan (`suneiro-waitlist/src/plans.ts`).
-const DAILY_MODEL_REQUESTS = { "cloud-starter": 2_000, "cloud-pro": 3_000, "cloud-team": 6_500 };
+const DAILY_MODEL_REQUESTS = { "cloud-starter": 1_000, "cloud-pro": 3_000, "cloud-team": 6_500 };
 
 test("catalog mirrors production's limits", () => {
   assert.deepEqual(Object.fromEntries(PLANS.map((p) => [p.id, p.entitlements])), {

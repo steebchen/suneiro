@@ -46,7 +46,7 @@ const PER_TASK = perTask(TASK);
  * Model requests a day: the only place in the apps with these numbers. They are those of the accounts service
  * (`dailyModelRequests`), which Phantom enforces from steebchen/phantom#188 on; capabilities don't report them.
  */
-const DAILY_MODEL_REQUESTS: Record<PlanId, number> = { "cloud-starter": 2_000, "cloud-pro": 3_000, "cloud-team": 6_500 };
+const DAILY_MODEL_REQUESTS: Record<PlanId, number> = { "cloud-starter": 1_000, "cloud-pro": 3_000, "cloud-team": 6_500 };
 const DAILY_TURNS = 50;
 const daily = (id: PlanId) => ({ dailyTurns: DAILY_TURNS, dailyModelRequests: DAILY_MODEL_REQUESTS[id] });
 const perDay = (id: PlanId) => `Up to ${DAILY_TURNS} turns and ${DAILY_MODEL_REQUESTS[id].toLocaleString("en-US")} model requests a day`;
