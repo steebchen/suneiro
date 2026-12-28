@@ -102,7 +102,7 @@ export function planWords(plan: CurrentPlan | null, required: boolean, retention
 
 const PROBLEMS: Record<string, string> = {
   already_subscribed: "This account already has a subscription. Open Manage billing to change it.",
-  payment_open: "A first payment is still open. Finish it on Stripe's page, or try again tomorrow.",
+  payment_open: "A payment you started is still open. Try again with the same plan, or wait up to a day to choose another one.",
   no_billing_account: "There is no billing record for this account yet, so there is nothing to manage.",
   unknown_plan: "This plan can't be subscribed to right now.",
   native_sign_in_required: "Billing belongs to a Suneiro account. You are signed in with an API key.",
