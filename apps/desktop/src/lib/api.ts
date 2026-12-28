@@ -230,7 +230,7 @@ export type RootMemoryChange = Partial<Pick<RootMemory, "text" | "kind" | "proje
 export type RootModelChoice = { id: string; name: string; payer?: "claude_plan" | "anthropic_key" | "other"; connect?: true };
 /** Web: the user's own Claude for Root, as the cloud tells it: never the token or key itself. */
 export type RootClaude = { kind: "api_key" | "plan_token"; /** as text */ addedAt: string; state: "connected" | "not_accepted" | "ended"; /** False: only stored. Root isn't there for it, so it can be removed and nothing else. */ inUse?: false };
-export type RootModels = { models: RootModelChoice[]; model: RootModel; /** The cloud still offers `model`; without it Root takes no message. */ offered: boolean };
+export type RootModels = { models: RootModelChoice[]; model: RootModel; /** Root can answer with `model`; without that it takes no message. False with `model` in the list: somebody else would pay for it than when it was chosen. */ offered: boolean };
 
 // Raw ACP session/update payload; the transcript reducer interprets it.
 export type AcpUpdate = { sessionUpdate: string; [key: string]: any };
