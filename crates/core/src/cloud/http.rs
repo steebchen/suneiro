@@ -129,6 +129,15 @@ pub(super) fn plan_limit_message(details: Option<&Value>) -> String {
                 .unwrap_or_default();
             format!("Sandbox minutes of your plan used up for this billing period{of}{reset}")
         }
+        Some("dailyModelRequests") => {
+            let all = allowed
+                .filter(|n| *n > 1)
+                .map_or_else(|| "all".to_owned(), |n| format!("all {n}"));
+            let reset = resets
+                .map(|at| format!(". You can go on from {at}"))
+                .unwrap_or_default();
+            format!("You've used {all} model requests of your plan for today{reset}")
+        }
         Some("maxConcurrentTasks") => match allowed {
             Some(1) => "Your plan runs 1 cloud task at a time; wait for it to finish".to_owned(),
             Some(n) => format!("Your plan runs {n} cloud tasks at a time; wait for one to finish"),
@@ -412,6 +421,14 @@ mod tests {
         assert_eq!(
             message(json!({"limit":"monthlySandboxMinutes","used":2405,"allowed":2400,"resetsAt":"2027-02-05T12:30:00.000Z"})),
             "Sandbox minutes of your plan used up for this billing period (2405 of 2400 minutes); they reset at 2027-02-05 12:30 UTC"
+        );
+        assert_eq!(
+            message(json!({"limit":"dailyModelRequests","used":2040,"allowed":2000,"resetsAt":"2027-01-16T00:00:00.000Z","plan":"cloud-starter"})),
+            "You've used all 2000 model requests of your plan for today. You can go on from 2027-01-16 00:00 UTC"
+        );
+        assert_eq!(
+            message(json!({"limit":"dailyModelRequests","allowed":"many","resetsAt":"tomorrow"})),
+            "You've used all model requests of your plan for today"
         );
         assert_eq!(
             message(json!({"limit":"maxConcurrentTasks","used":1,"allowed":1,"resetsAt":null})),

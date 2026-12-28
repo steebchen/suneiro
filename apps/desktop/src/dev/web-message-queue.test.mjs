@@ -537,6 +537,7 @@ test("why a message is held, in the cloud's codes", async () => {
   assert.equal(says(undefined), "Not sent.");
   assert.equal(says("native_sign_in_required"), "Not sent. It waited too long. Send it again.");
   assert.match(says("plan_required"), /^Not sent\. Suneiro Cloud needs an active plan\./);
+  assert.equal(says("plan_limit_reached", { limit: "dailyModelRequests" }), "Not sent. You've used all model requests of your plan for today.");
   assert.match(says("plan_limit_reached", { limit: "dailyTurns" }), /^Not sent\. You've used all your cloud turns of the last 24 hours\./);
 });
 
