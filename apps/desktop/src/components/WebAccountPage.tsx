@@ -1,11 +1,14 @@
 import { useState } from "react";
-import { createPortal } from "react-dom";
-import { Check, Copy, KeyRound, LifeBuoy, Loader2, LogOut } from "lucide-react";
+import clsx from "clsx";
+import { Check, Copy, KeyRound, Loader2, LogOut, Mail } from "lucide-react";
 import { api } from "../lib/api";
 import { actions, useStore } from "../lib/store";
 import { openPasswordPage, useBilling } from "../lib/web/billing";
 import { webButton, WebPage, WebRow } from "./WebBilling";
-import { SupportDialog } from "./WebSupport";
+
+/** Mail, not support: that is our public Discord. */
+const PRIVACY_EMAIL = "privacy@suneiro.com";
+const deletionMail = (subject: string | null) => `mailto:${PRIVACY_EMAIL}?subject=${encodeURIComponent("Delete my Suneiro account")}${subject ? `&body=${encodeURIComponent(`Account ID: ${subject}`)}` : ""}`;
 
 /** Web: who is signed in, the password, signing out, and how to have the account deleted. */
 export function AccountPage() {
@@ -13,7 +16,6 @@ export function AccountPage() {
   const leaving = useBilling((s) => s.leaving);
   const problem = useBilling((s) => s.problem);
   const [busy, setBusy] = useState(false);
-  const [support, setSupport] = useState(false);
   const subject = account?.subject ?? null;
   const apiKey = subject?.startsWith("key:") ?? false;
   const signOut = async () => {
@@ -63,11 +65,12 @@ export function AccountPage() {
           </section>
           <section aria-label="Delete account" className="space-y-3">
             <h2 className="text-[15px] font-semibold">Delete account</h2>
-            <p className="text-muted">You can't delete your account in the app yet. Contact support to have it deleted, and share your account ID only in a private message.</p>
-            <button type="button" onClick={() => setSupport(true)} className={webButton}>
-              <LifeBuoy size={12} /> Contact support
-            </button>
-            {support && createPortal(<SupportDialog onClose={() => setSupport(false)} />, document.body)}
+            <p className="text-muted">
+              You can't delete your account in the app yet. To have it deleted, write to <span className="selectable text-fg">{PRIVACY_EMAIL}</span> from your account's email address.
+            </p>
+            <a href={deletionMail(subject)} className={clsx(webButton, "w-fit")}>
+              <Mail size={12} /> Write the email
+            </a>
           </section>
         </>
       )}
