@@ -63,8 +63,8 @@ const stays = (p) => async (url, init) => {
 };
 const sendButton = () => $("main [data-composer]").parentElement.querySelector('button[title*="Send"], button[title*="plan"], button[title*="ended"]');
 
-const OVER = "This task is finished, and its cloud workspace has ended. To go on, start a new task.";
-const TIME_UP = "This task reached its time limit, and its cloud workspace has ended. To go on, start a new task.";
+const OVER = "This task is finished and can't be continued. To go on, start a new task.";
+const TIME_UP = "This task reached its time limit and can't be continued. To go on, start a new task.";
 /** What a finished task says when its workspace ended for this reason. */
 const overFor = (reason) => (reason === "execution_allocation_expired" ? TIME_UP : OVER);
 
@@ -411,7 +411,7 @@ test("Plan is not offered for a Codex task, and none is started with it", () =>
     await act(async () => void $("[data-composer]").dispatchEvent(key));
     assert.equal(key.defaultPrevented, false, "the key only moves the focus");
     await palette();
-    await until("the palette", () => /New workspace in/.test(text(doc.body)));
+    await until("the palette", () => /New task in/.test(text(doc.body)));
     assert.doesNotMatch(text(doc.body), /Turn Plan/);
     await palette();
     assert.equal(view().plan, false);
@@ -867,9 +867,11 @@ test("no text says that memory was the reason, whatever the events could suggest
 test("every other end keeps its words, and names no command", async () => {
   for (const [end, expected] of [
     [(p, id) => p.endSandbox(id), "This task reached its time limit before the agent was done, so it was stopped. Your message was not sent again."],
-    [(p, id) => p.endSandbox(id, { reason: "runner_stopped" }), "The cloud workspace for this task stopped, or never started. Your message was not sent again."],
-    [(p, id) => p.emit(id, "interrupted", { code: "execution_ended" }), "The cloud workspace for this task ended before the agent was done. Your message was not sent again."],
-    [(p, id) => p.emit(id, "interrupted", { code: "runner_restarted" }), "The cloud workspace restarted while it worked on your message. The message was not sent again."],
+    [(p, id) => p.endSandbox(id, { reason: "runner_stopped" }), "The cloud computer for this task stopped, or never started. Your message was not sent again."],
+    [(p, id) => p.emit(id, "interrupted", { code: "execution_ended" }), "This task ended before the agent was done. Your message was not sent again."],
+    [(p, id) => p.emit(id, "interrupted", { code: "runner_restarted" }), "The cloud computer restarted while it worked on your message. The message was not sent again."],
+    // Also in the words of an older service.
+    [(p, id) => p.emit(id, "turn_failed", { code: "runner_failed", message: "The cloud workspace had an internal error, so the task was stopped." }), "The cloud computer had an internal error, so the task was stopped."],
     [(p, id) => p.emit(id, "interrupted", {}), "This task was interrupted, and Suneiro Cloud gave no further reason. Your message was not sent again."],
     [(p, id) => p.emit(id, "turn_failed", { message: "overloaded" }), "The agent stopped with an error: overloaded"],
   ])

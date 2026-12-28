@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import clsx from "clsx";
-import { Archive, ArrowDownToLine, ArrowRight, ChartColumn, CreditCard, FolderPlus, GitBranch, House, Keyboard, ListChecks, Network, Plus, Search, Settings as SettingsIcon, UserRound } from "lucide-react";
+import { Archive, ArrowDownToLine, ArrowRight, ChartColumn, CreditCard, FolderPlus, GitBranch, Keyboard, List, ListChecks, Network, Plus, Search, Settings as SettingsIcon, UserRound } from "lucide-react";
 import { actions, inList, readOnlyReason, useStore } from "../lib/store";
 import { AgentIcon, effortName, findModel, modelName } from "../lib/models";
 import { pickRepo } from "../App";
@@ -43,7 +43,7 @@ export function CommandPalette({ onClose, onShortcuts }: { onClose: () => void; 
         label: title,
         hint: [repo, w.branch].filter(Boolean).join(" · "),
         icon: <GitBranch size={13} />,
-        group: "Workspaces",
+        group: "Tasks",
         run: () => actions.selectWorkspace(w.id),
       });
     }
@@ -72,7 +72,7 @@ export function CommandPalette({ onClose, onShortcuts }: { onClose: () => void; 
     for (const r of s.repos.filter((r) => !r.unavailable)) {
       out.push({
         id: `new:${r.id}`,
-        label: `New workspace in ${r.name}`,
+        label: `New task in ${r.name}`,
         hint: r.id === ws?.repoId ? "⌘N" : undefined,
         icon: <Plus size={13} />,
         group: "Actions",
@@ -80,7 +80,7 @@ export function CommandPalette({ onClose, onShortcuts }: { onClose: () => void; 
       });
       if (!IS_WEB) out.push({
         id: `new-from:${r.id}`,
-        label: `New workspace in ${r.name} from a branch or PR`,
+        label: `New task in ${r.name} from a branch or PR`,
         hint: r.id === ws?.repoId ? "⌘⇧N" : undefined,
         icon: <GitBranch size={13} />,
         group: "Actions",
@@ -94,8 +94,8 @@ export function CommandPalette({ onClose, onShortcuts }: { onClose: () => void; 
       );
     const native = ["insights", "add-repo", ...(useStore.getState().sessions[ROOT_ID] ? [] : ["root"])];
     out.push(...[
-      { id: "root", label: "Root: ask about all chats", hint: IS_WEB ? undefined : "⌘0", icon: <Network size={13} />, group: "Go to", run: () => actions.openRoot() },
-      { id: "home", label: "Home: all workspaces", icon: <House size={13} />, group: "Go to", run: () => actions.openHome() },
+      { id: "root", label: IS_WEB ? "Root: ask about all tasks" : "Root: ask about all chats", hint: IS_WEB ? undefined : "⌘0", icon: <Network size={13} />, group: "Go to", run: () => actions.openRoot() },
+      { id: "home", label: "Tasks: active and archived", icon: <List size={13} />, group: "Go to", run: () => actions.openHome() },
       { id: "archive", label: "Archive", icon: <Archive size={13} />, group: "Go to", run: () => actions.openHome("archived") },
       { id: "insights", label: "Insights: cost and usage", icon: <ChartColumn size={13} />, group: "Go to", run: () => actions.openInsights() },
       { id: "settings", label: "Settings", hint: "⌘,", icon: <SettingsIcon size={13} />, group: "Go to", run: () => actions.openSettings(true) },
@@ -165,7 +165,7 @@ export function CommandPalette({ onClose, onShortcuts }: { onClose: () => void; 
             autoFocus
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="Jump to a workspace or run a command"
+            placeholder="Jump to a task or run a command"
             className="selectable flex-1 bg-transparent text-[14px] outline-none placeholder:text-faint"
           />
           <kbd className="font-sans text-[11px] text-faint">esc</kbd>

@@ -120,10 +120,10 @@ Performance notes:
 | | |
 |---|---|
 | ⌘K | Command palette |
-| ⌘N | New workspace |
+| ⌘N | New task |
 | ⌘T / ⌘W | New chat / close chat |
 | ⌘⇧[ / ⌘⇧] | Previous / next chat |
-| ⌘1–9 | Switch workspace |
+| ⌘1–9 | Go to task |
 | ⌘O | Open workspace in editor |
 | ⇧⌘O | Add repository |
 | ⌘, | Settings |

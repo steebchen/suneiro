@@ -12,12 +12,14 @@ mod http;
 mod images;
 mod machine;
 mod publish;
+mod queue;
 mod recovery;
 mod related;
 mod repositories;
 mod saved;
 mod send;
 pub use cache::Phase;
+pub use queue::{QueueChange, QueueProblem};
 pub use recovery::{
     CloudRecoveryBackup, CloudRecoveryConfirmation, CloudRecoveryPreview, CloudRecoveryRequest,
     CloudRecoveryState, CloudRecoveryStatus,
@@ -97,6 +99,12 @@ pub struct Cloud {
     recovery_emitted: Mutex<HashMap<String, Value>>,
     /// After how many days the cloud deletes an archived chat for good. None: it deletes none, or hasn't said yet.
     archive_days: Mutex<Option<u64>>,
+    /// How many messages the cloud lets wait in a task, if it says so.
+    queue_limit: Mutex<Option<u64>>,
+    /// The list of waiting messages that the UI has, by session.
+    queues: Mutex<HashMap<String, queue::Shown>>,
+    /// How often the user pressed Stop, by session.
+    stops: Mutex<HashMap<String, u64>>,
     /// When the cloud was last asked whether a chat it can't find still exists, by workspace.
     missing_since: Mutex<HashMap<String, std::time::Instant>>,
 }
@@ -153,6 +161,9 @@ impl Cloud {
             permits: Mutex::new(HashMap::new()),
             recovery_emitted: Mutex::new(HashMap::new()),
             archive_days: Mutex::new(None),
+            queue_limit: Mutex::new(None),
+            queues: Mutex::new(HashMap::new()),
+            stops: Mutex::new(HashMap::new()),
             missing_since: Mutex::new(HashMap::new()),
         }))
     }
@@ -251,6 +262,7 @@ impl Cloud {
         }
         self.permits.lock().clear();
         self.recovery_emitted.lock().clear();
+        self.queues.lock().clear();
         let sessions: Vec<_> = self.connections.lock().drain().map(|(id, _)| id).collect();
         for session_id in sessions {
             self.emitter.emit_remote(Event::CloudConnection {
@@ -361,6 +373,7 @@ impl Cloud {
             if let Ok(value) = &result {
                 *self.features.lock() = value["features"].clone();
                 *self.archive_days.lock() = archive::days(value);
+                self.queue_offered(value);
             }
         }
         if result.is_err() {
@@ -382,7 +395,7 @@ impl Cloud {
         let workspace = self.store.workspace(&session.workspace_id)?;
         ensure!(
             workspace.path.starts_with("phantom://"),
-            "Not a cloud workspace"
+            "Not a cloud task"
         );
         let link = self.store.cloud_link(&workspace.id)?;
         ensure!(
@@ -578,6 +591,7 @@ impl Cloud {
         // first await; transport failure must not erase server-owned questions/status.
         if link.task_id.is_some() && link.projection["task"]["status"].as_str().is_some() {
             self.emit_snapshot(session_id, &link.projection, &json!({}), false)?;
+            self.emit_queue(session_id, true)?;
             let status = link.projection["task"]["status"].as_str().unwrap_or("");
             let terminal = matches!(
                 status,
@@ -757,7 +771,12 @@ impl Cloud {
             }
         }
     }
+    /// The user's Stop. Where messages wait in the cloud, it holds them all in the same write.
     pub async fn cancel(&self, session_id: &str) -> Result<()> {
+        self.count_stop(session_id);
+        self.stop_task(session_id).await
+    }
+    async fn stop_task(&self, session_id: &str) -> Result<()> {
         let link = self.session_link(session_id)?;
         if link.task_id.is_none() {
             self.reconcile_commands(&link).await?;
@@ -957,8 +976,15 @@ impl Cloud {
         }
     }
     fn accepted_snapshot(&self, workspace_id: &str, response: &Value) -> Result<()> {
-        let task = &response["task"];
+        let mut task = response["task"].clone();
         if task.is_object() {
+            // Only an answer about a waiting message has the list. In any other its absence says nothing.
+            if !response["queuedId"].is_string() && task["queue"].is_null() {
+                let known = self.store.cloud_link(workspace_id)?.projection["task"]["queue"].take();
+                if known.is_array() {
+                    task["queue"] = known;
+                }
+            }
             self.store.cloud_snapshot(workspace_id,&json!({"task":task,"lastSeq":task["lastSeq"],"pendingRequests":task["pendingRequests"]}))?;
         }
         Ok(())
@@ -1041,7 +1067,72 @@ impl Cloud {
         session: &str,
         force_snapshot: bool,
     ) -> Result<()> {
-        let mut link = self.store.cloud_link(&link.workspace_id)?;
+        let link = self.store.cloud_link(&link.workspace_id)?;
+        let mut link = self.sync_events(link, task, session).await?;
+        let mut snapshot = self.task_snapshot(&link, task).await?;
+        // A message left the list: its event is in the chat before that, so it is never in neither, nor taken for deleted.
+        for _ in 0..2 {
+            if snapshot["lastSeq"]
+                .as_u64()
+                .is_none_or(|seq| seq <= link.cursor)
+                || !queue::left(&link.projection["task"], &snapshot["task"])
+            {
+                break;
+            }
+            link = self.sync_events(link, task, session).await?;
+            snapshot = self.task_snapshot(&link, task).await?;
+        }
+        if self.is_gone(&link, &snapshot["task"])? {
+            return self.forget(&link);
+        }
+        ensure!(
+            snapshot["task"]["source"]["repositoryId"] == link.repository_id
+                && snapshot["task"]["source"]["revision"] == link.revision,
+            "Cloud snapshot source does not match pinned repository/revision"
+        );
+        self.validate_recovery_snapshot(&link, &snapshot)?;
+        let previous = link.projection.clone();
+        self.queue_switched(&previous["task"], &snapshot["task"])
+            .await;
+        if self.store.cloud_snapshot(&link.workspace_id, &snapshot)? || force_snapshot {
+            self.emit_snapshot(session, &snapshot, &previous, true)?;
+        }
+        self.emit_queue(session, force_snapshot)?;
+        self.emit_recovery_state(&self.store.cloud_link(&link.workspace_id)?, false)?;
+        let status = snapshot["task"]["status"].as_str().unwrap_or("interrupted");
+        if matches!(
+            status,
+            "idle" | "cancelled" | "failed" | "interrupted" | "expired" | "archived"
+        ) && snapshot["lastSeq"]
+            .as_u64()
+            .is_some_and(|seq| seq <= link.cursor)
+        {
+            self.permits.lock().remove(session);
+        } else if !self.permits.lock().contains_key(session) {
+            let local_session = self.store.session(session)?;
+            let workspace = self.store.workspace(&local_session.workspace_id)?;
+            if let Some(permit) = self.admissions.observe_running(session, &workspace.repo_id) {
+                self.permits.lock().insert(session.into(), permit);
+            }
+        }
+        self.set_connection(session, true);
+        Ok(())
+    }
+    async fn task_snapshot(&self, link: &Link, task: &str) -> Result<Value> {
+        let snapshot = self
+            .read(
+                &format!("/v1/tasks/{}", http::segment(task)),
+                Some(&link.fingerprint),
+            )
+            .await?;
+        ensure!(
+            snapshot["task"]["id"].as_str() == Some(task),
+            "Cloud snapshot task mismatch"
+        );
+        Ok(snapshot)
+    }
+    /// Reads the task's events up to its last one.
+    async fn sync_events(&self, mut link: Link, task: &str, session: &str) -> Result<Link> {
         loop {
             let page = self
                 .read(
@@ -1088,51 +1179,9 @@ impl Cloud {
                 "Cloud replay made no progress"
             );
             if !more {
-                break;
+                return Ok(link);
             }
         }
-        let snapshot = self
-            .read(
-                &format!("/v1/tasks/{}", http::segment(task)),
-                Some(&link.fingerprint),
-            )
-            .await?;
-        ensure!(
-            snapshot["task"]["id"].as_str() == Some(task),
-            "Cloud snapshot task mismatch"
-        );
-        if self.is_gone(&link, &snapshot["task"])? {
-            return self.forget(&link);
-        }
-        ensure!(
-            snapshot["task"]["source"]["repositoryId"] == link.repository_id
-                && snapshot["task"]["source"]["revision"] == link.revision,
-            "Cloud snapshot source does not match pinned repository/revision"
-        );
-        self.validate_recovery_snapshot(&link, &snapshot)?;
-        let previous = link.projection.clone();
-        if self.store.cloud_snapshot(&link.workspace_id, &snapshot)? || force_snapshot {
-            self.emit_snapshot(session, &snapshot, &previous, true)?;
-        }
-        self.emit_recovery_state(&self.store.cloud_link(&link.workspace_id)?, false)?;
-        let status = snapshot["task"]["status"].as_str().unwrap_or("interrupted");
-        if matches!(
-            status,
-            "idle" | "cancelled" | "failed" | "interrupted" | "expired" | "archived"
-        ) && snapshot["lastSeq"]
-            .as_u64()
-            .is_some_and(|seq| seq <= link.cursor)
-        {
-            self.permits.lock().remove(session);
-        } else if !self.permits.lock().contains_key(session) {
-            let local_session = self.store.session(session)?;
-            let workspace = self.store.workspace(&local_session.workspace_id)?;
-            if let Some(permit) = self.admissions.observe_running(session, &workspace.repo_id) {
-                self.permits.lock().insert(session.into(), permit);
-            }
-        }
-        self.set_connection(session, true);
-        Ok(())
     }
     /// A question or permission that nobody can answer any more leaves the chat.
     fn emit_resolved(&self, session: &str, request: &Value) {

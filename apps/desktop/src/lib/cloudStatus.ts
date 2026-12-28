@@ -13,7 +13,7 @@ export const phaseOf = ({ status, step }: { status?: unknown; step?: unknown }):
   ...(status === "provisioning" && typeof step === "string" ? { step } : {}),
 });
 
-const STARTING = "Starting the cloud workspace…";
+const STARTING = "Starting the cloud computer…";
 /** Phantom's `step` while it starts a workspace. Others may come; they are not guessed. */
 const STEPS: Record<string, string> = { sandbox: "Starting the sandbox…", repository: "Getting the repository…", agent: "Starting the agent…" };
 

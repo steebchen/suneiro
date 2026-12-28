@@ -81,9 +81,9 @@ const PAUSE_TEXTS: Record<string, Record<Pause | "files_gone", string>> = {
     files_gone: `This task reached its time limit, and its files are no longer kept. ${GONE}`,
   },
   paused_machine_lost: {
-    pausing: `This task is stopping because its machine stopped answering.${MAY}`,
-    paused: `Paused because its machine stopped answering.${KEPT}`,
-    files_gone: `The machine of this task stopped answering, and its files are no longer kept. ${GONE}`,
+    pausing: `This task is stopping because its cloud computer stopped answering.${MAY}`,
+    paused: `Paused because its cloud computer stopped answering.${KEPT}`,
+    files_gone: `The cloud computer for this task stopped answering, and its files are no longer kept. ${GONE}`,
   },
   [TASK_ENDED]: {
     pausing: `This task is stopping. You can go on ${GO_ON_IN}.`,
@@ -115,7 +115,7 @@ export const CONTINUE_FAILED = "continue_failed";
 const RELEASED = "sandbox_released";
 /** The desktop still says `allocationMessage`. `limit` ("30 minutes") only as the cloud reports it. */
 const timeUp = (finished: boolean, limit?: string) =>
-  `This task reached its time limit${limit ? ` of ${limit}` : ""}${finished ? `, and its cloud workspace has ended.${GO_ON}` : " before the agent was done, so it was stopped. Your message was not sent again."}`;
+  `This task reached its time limit${limit ? ` of ${limit}` : ""}${finished ? ` and can't be continued.${GO_ON}` : " before the agent was done, so it was stopped. Your message was not sent again."}`;
 const STOPPED = "runner_stopped";
 /** The runner ends itself this long before the task's time is up (Phantom's `EXECUTION_RESERVE_MS`). */
 const STOPS_BEFORE_MS = 15_000;
@@ -241,22 +241,24 @@ const CAUSES: Record<string, Known> = {
   [NEVER_STARTED]: over(START_FAILED),
   execution_allocation_ending: over(allocationMessage("execution_allocation_ending")!),
   execution_allocation_expired: over(timeUp(false)),
-  resume_unavailable: over("This task's cloud workspace stopped and can't be resumed."),
+  resume_unavailable: over("This task stopped and can't be continued."),
   connection_revoked: over("The provider connection this task used was removed, so the task was stopped."),
   private_execution_unavailable: over("Suneiro Cloud can't run this task right now. Nothing was sent again."),
-  runner_stopped: over("The cloud workspace for this task stopped, or never started. Your message was not sent again."),
-  execution_ended: over("The cloud workspace for this task ended before the agent was done. Your message was not sent again."),
+  runner_stopped: over("The cloud computer for this task stopped, or never started. Your message was not sent again."),
+  execution_ended: over("This task ended before the agent was done. Your message was not sent again."),
   [CONNECTION_LOST]: over(`${LOST}${LOST_END}`),
   turn_log_limit: over("This task stopped because one turn produced more output than Suneiro Cloud can store. Its work up to then may be incomplete. Start a new task, and ask for shorter output or smaller steps."),
   request_deadline_expired: over("A question or permission request in this task was not answered in time, so the task was stopped."),
-  runner_restarted: over("The cloud workspace restarted while it worked on your message. The message was not sent again."),
+  // The service says it in its own words, older events with an older one.
+  runner_failed: over("The cloud computer had an internal error, so the task was stopped."),
+  runner_restarted: over("The cloud computer restarted while it worked on your message. The message was not sent again."),
   retention_expired: over(STORAGE_ENDED),
   // The web chat shows this one as a status (lib/cloudStatus.ts), never as a failure.
   launch_uncertain: notice("Suneiro Cloud could not confirm yet that this task started. It keeps checking and does not send your message twice."),
   [CONTINUE_FAILED]: notice("This task could not be continued, and the agent didn't get your message. If its files can still be kept, you can try again once the task has stopped. That can take up to its full time limit."),
   config_rejected: notice("The agent did not accept this setting. The task keeps the previous one."),
   diff_unavailable: notice(changesMissing({ since: null })),
-  container_user_unmapped: notice("A container this task started uses a user ID that cloud workspaces don't support."),
+  container_user_unmapped: notice("A container this task started uses a user ID that Suneiro Cloud doesn't support."),
 };
 
 /** Fixed sentences Phantom sends without a code (reconcile.ts, retention.ts, runtime). */
@@ -302,7 +304,7 @@ function named(...values: unknown[]): string | null {
 }
 
 /** What a finished task says once its cloud workspace is gone, whichever way it went. */
-export const FINISHED = `This task is finished, and its cloud workspace has ended.${GO_ON}`;
+export const FINISHED = `This task is finished and can't be continued.${GO_ON}`;
 /** The user or the account ended the task; the reason is worth reading also after a finished turn. */
 const KEEPS_REASON = new Set(["connection_revoked", "private_execution_unavailable"]);
 /** `failure` of a task whose last turn had ended before. The end of its storage period is another matter: the chat goes too. */

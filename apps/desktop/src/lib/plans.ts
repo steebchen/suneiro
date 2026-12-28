@@ -192,8 +192,8 @@ export function cloudFullText(details: Record<string, unknown> = {}, places: rea
   const until = timeOfDay(Math.min(...named.map((place) => place.until)));
   if (finished.length)
     return n === 1
-      ? `${FULL} Your finished task still holds a place until about ${until}. Wait until then, or delete its chat to free the place, then try again. Deleting removes the chat for good, and ${LOST}`
-      : `${FULL} Your ${n} finished tasks still hold places, the first until about ${until}. Wait until then, or delete a chat you don't need to free its place, then try again. Deleting removes the chat for good, and ${LOST}`;
+      ? `${FULL} Your finished task still holds a place until about ${until}. Wait until then, or delete it to free the place, then try again. Deleting removes the task for good, and ${LOST}`
+      : `${FULL} Your ${n} finished tasks still hold places, the first until about ${until}. Wait until then, or delete a task you don't need to free its place, then try again. Deleting removes the task for good, and ${LOST}`;
   if (n)
     return n === 1
       ? `${FULL} Your running task holds a place until about ${until}, even if it finishes sooner. Wait until then, or stop it to free the place, then try again. Stopping ends the task, and ${LOST}`

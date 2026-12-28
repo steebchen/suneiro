@@ -192,7 +192,7 @@ export function Chat({ sessionId, workspaceId }: { sessionId: string; workspaceI
           if (search) requestAnimationFrame(highlight);
         }}
         className="min-h-0 flex-1 overflow-x-hidden overflow-y-auto">
-        {loaded && items.every((it) => BESIDE.includes(it.kind)) && !outgoing && !draft && (sessionId === ROOT_ID ? <RootEmpty /> : <EmptyChat state={state} />)}
+        {loaded && items.every((it) => BESIDE.includes(it.kind)) && !outgoing && !draft && (sessionId === ROOT_ID ? <RootEmpty /> : <EmptyChat state={state} cloud={cloud} />)}
         {IS_WEB && !loaded && items.length === 0 && <HistoryNotice sessionId={sessionId} />}
         <div className="relative mx-auto w-full max-w-3xl" style={{ height: virtualizer.getTotalSize() }}>
           {virtualizer.getVirtualItems().map((row) => (
@@ -327,10 +327,10 @@ function highlightMatches(root: HTMLElement | null, query: string) {
 const EMPTY_PERMS: Permission[] = [];
 const EMPTY_QUESTIONS: PendingQuestion[] = [];
 
-function EmptyChat({ state }: { state: string }) {
+function EmptyChat({ state, cloud }: { state: string; cloud: boolean }) {
   return (
     <div className={clsx("mx-auto mt-24 max-w-md text-center text-muted", IS_WEB && "max-md:px-5")}>
-      {state === "connecting" ? "Starting agent…" : "Describe a task. The agent works in this workspace's checkout."}
+      {state === "connecting" ? "Starting agent…" : cloud ? "Describe a task. The agent works in its own copy of the repository." : "Describe a task. The agent works in this workspace's checkout."}
     </div>
   );
 }
@@ -1051,7 +1051,7 @@ function Composer({ sessionId, workspaceId }: { sessionId: string; workspaceId: 
           }
         }}
         rows={1}
-        placeholder={ended ? `This task has ended.${hintsNew ? " Start a new task to go on." : ""}` : running ? (root ? "Queue a follow-up… (Esc to stop)" : "Add a message for after this turn…") : root ? "Ask about your chats, or say what to start" : `Ask the agent to do something · @ to mention a file${commands.length ? " · / for commands" : ""}`}
+        placeholder={ended ? `This task has ended.${hintsNew ? " Start a new task to go on." : ""}` : running ? (root ? "Queue a follow-up… (Esc to stop)" : "Add a message for after this turn…") : root ? `Ask about your ${IS_WEB ? "tasks" : "chats"}, or say what to start` : `Ask the agent to do something · @ to mention a file${commands.length ? " · / for commands" : ""}`}
         className="selectable block max-h-72 w-full resize-none bg-transparent px-3.5 pt-3 pb-1 text-[13.5px] leading-relaxed outline-none placeholder:text-faint"
       />
       {(publishes || unfinished) && <p role="status" className="px-3.5 pb-1 text-xs text-muted">{publishes ? MESSAGE_WAITS[publishes] : CAN_WRITE}</p>}

@@ -69,15 +69,15 @@ export function deletionNotice(at: number, now = Date.now(), restore = true): st
   return `It will be deleted for good ${when(at, now)}${restore ? ", unless you restore it" : ""}.`;
 }
 
-const chats = (count: number) => (count === 1 ? "chat" : `${count} chats`);
+const tasks = (count: number) => (count === 1 ? "task" : `${count} tasks`);
 
 /** Before the very first time only: the whole rule. */
 export function firstArchive(count: number, days: number): { title: string; text: string[] } {
   const one = count === 1;
   return {
-    title: one ? "Archive this chat?" : `Archive ${chats(count)}?`,
+    title: one ? "Archive this task?" : `Archive ${tasks(count)}?`,
     text: [
-      `${one ? "It is" : "They are"} hidden from your chats and ${one ? "moves" : "move"} to the archive. There you can still read ${one ? "it" : "them"}, and restore ${one ? "it as a normal chat" : "them as normal chats"}.`,
+      `${one ? "It is" : "They are"} hidden from your tasks and ${one ? "moves" : "move"} to the archive. There you can still read ${one ? "it" : "them"}, and restore ${one ? "it as a normal task" : "them as normal tasks"}.`,
       `${days} ${days === 1 ? "day" : "days"} after archiving, ${one ? "it is" : "they are"} deleted for good, with all messages, images and results. Work that wasn't pushed is lost then. If you restore ${one ? "it" : "one"} before that, ${one ? "it" : "that one"} stays.`,
       "Suneiro shows this only once. From now on a short message names the date each time.",
     ],
@@ -85,14 +85,14 @@ export function firstArchive(count: number, days: number): { title: string; text
 }
 
 /** On Root's card that clears Cloud chats, which archives them. */
-export const clearedInCloud = (days: number) => `Cleared chats go to the archive. You can restore them there until Suneiro Cloud deletes them for good after ${days} ${days === 1 ? "day" : "days"}.`;
+export const clearedInCloud = (days: number) => `Cleared tasks go to the archive. You can restore them there until Suneiro Cloud deletes them for good after ${days} ${days === 1 ? "day" : "days"}.`;
 
 /** After every archiving: `dates` of the chats, null where the service names none. `restorable`: whether all of them can be restored. */
 export function archivedMessage(dates: (number | null)[], restorable = true, now = Date.now()): string {
   const one = dates.length === 1;
   const it = one ? "it" : "them";
   const known = dates.filter((at): at is number => at !== null).sort((a, b) => a - b);
-  const first = `${one ? "Chat" : chats(dates.length)} archived and hidden. You can ${restorable ? "restore" : "still read"} ${it} in the archive.`;
+  const first = `${one ? "Task" : tasks(dates.length)} archived. You can ${restorable ? "restore" : "still read"} ${it} in the archive.`;
   if (!known.length) return first;
   const [from, to] = [deletionDay(known[0], now), deletionDay(known.at(-1)!, now)];
   if (one) return `${first} It will be deleted for good on ${from}.`;
@@ -101,15 +101,15 @@ export function archivedMessage(dates: (number | null)[], restorable = true, now
 }
 
 /** The deletion took place while the chat was open here. */
-export const DELETED_FROM_ARCHIVE = "The archived chat you had open reached its deletion date. Suneiro Cloud has deleted it for good.";
+export const DELETED_FROM_ARCHIVE = "The archived task you had open reached its deletion date. Suneiro Cloud has deleted it for good.";
 /** Somebody asked for a chat that the service has deleted by then. */
-export const NOT_IN_ARCHIVE = "This chat reached its deletion date and was deleted for good, so it can't be restored.";
+export const NOT_IN_ARCHIVE = "This task reached its deletion date and was deleted for good, so it can't be restored.";
 
 /** Above the archive's list, where the service deletes from it. */
-export const ARCHIVE_RULE = "Archived Cloud chats are hidden everywhere else. Suneiro Cloud deletes each one for good on its date. Restore a chat to keep it.";
+export const ARCHIVE_RULE = "Archived Cloud tasks are hidden everywhere else. Suneiro Cloud deletes each one for good on its date. Restore a task to keep it.";
 
 /** Next to what is said about how long chats are kept (retention.ts). */
-export const archivedKept = (days: ArchiveDays) => (typeof days === "number" ? `Archived chats are deleted ${days} ${days === 1 ? "day" : "days"} after you archive them.` : "");
+export const archivedKept = (days: ArchiveDays) => (typeof days === "number" ? `Archived tasks are deleted ${days} ${days === 1 ? "day" : "days"} after you archive them.` : "");
 
 /** Active ones never come here. The ones that go first are first, those without a date last, the latest archived first. */
 export const byDeletion = (a: { id: string; deleteAt?: number | null; archivedAt: number | null }, b: { id: string; deleteAt?: number | null; archivedAt: number | null }) =>

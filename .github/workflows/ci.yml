@@ -19,6 +19,8 @@ permissions:
 jobs:
   frontend:
     runs-on: ubuntu-latest
+    # It takes under 10. A test file whose server failed to start may never end by itself.
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
       - uses: pnpm/action-setup@v4

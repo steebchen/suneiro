@@ -35,8 +35,8 @@ export function RootButton() {
     : view?.state === "running"
       ? "Working…"
       : waiting
-        ? `${waiting} chat${waiting === 1 ? " needs" : "s need"} you`
-        : "Oversees all your chats";
+        ? `${waiting} ${IS_WEB ? "task" : "chat"}${waiting === 1 ? " needs" : "s need"} you`
+        : `Oversees all your ${IS_WEB ? "tasks" : "chats"}`;
   return (
     <button
       data-navigates
@@ -101,7 +101,7 @@ export function RootView() {
       )}
       {held > 0 && (
         <div className="border-b border-border bg-panel px-4 py-2 text-xs text-muted">
-          {held} note{held === 1 ? "" : "s"} from chats {held === 1 ? "is" : "are"} waiting. Root pauses after a few notes without you; write to it to continue.
+          {held} note{held === 1 ? "" : "s"} from {IS_WEB ? "tasks" : "chats"} {held === 1 ? "is" : "are"} waiting. Root pauses after a few notes without you; write to it to continue.
         </div>
       )}
       {session ? <Chat key={session.id} sessionId={session.id} workspaceId={ROOT_ID} /> : <div className="flex flex-1 items-center justify-center text-muted"><Loader2 size={14} className="animate-spin" /></div>}
@@ -122,7 +122,7 @@ export function RootEmpty() {
     ["What needs me?", () => ask("What needs me?")],
     ["Summarise today", () => ask("Summarise today")],
     [`Start a task in ${project ?? "a project"}…`, () => fill(`Start a task in ${project ?? ""} to `)],
-    ["Which chat changed…", () => fill("Which chat changed ")],
+    IS_WEB ? ["Which task changed…", () => fill("Which task changed ")] : ["Which chat changed…", () => fill("Which chat changed ")],
   ];
   return (
     <div className="mx-auto mt-20 flex max-w-lg flex-col items-center px-6 text-center">
@@ -153,7 +153,7 @@ function OpenChat({ workspaceId, sessionId, title, project }: { workspaceId: str
   return (
     <button
       onClick={() => actions.openChat(workspaceId, sessionId)}
-      title={`Open this chat in ${project}`}
+      title={`Open this ${IS_WEB ? "task" : "chat"} in ${project}`}
       className="flex min-w-0 items-center gap-1 rounded px-1 font-medium text-accent underline-offset-2 hover:underline"
     >
       <span className="truncate">{title}</span>
@@ -206,7 +206,7 @@ export function NoteRow({ note }: { note: RootNoteRow }) {
             chat
           ) : (
             <>
-              <button onClick={() => actions.openChat(note.chatId, note.chatId)} title={`Open this chat in ${note.project}`} className="text-left font-medium text-accent underline-offset-2 hover:underline">
+              <button onClick={() => actions.openChat(note.chatId, note.chatId)} title={`Open this task in ${note.project}`} className="text-left font-medium text-accent underline-offset-2 hover:underline">
                 {chat}
               </button>{" "}
               {says}
@@ -301,7 +301,7 @@ export function RootRequestCard({ question, request }: { question: PendingQuesti
       <div className="flex flex-wrap items-center gap-x-1.5 gap-y-1 text-[13.5px] font-medium">
         <ShieldQuestion size={15} className="shrink-0 text-warn" />
         <span>Root wants to {request.verb} in {request.project}</span>
-        {request.chatId && request.workspaceId && <OpenChat workspaceId={request.workspaceId} sessionId={request.chatId} title={request.chat || "chat"} project="" />}
+        {request.chatId && request.workspaceId && <OpenChat workspaceId={request.workspaceId} sessionId={request.chatId} title={request.chat || (IS_WEB ? "task" : "chat")} project="" />}
       </div>
       {/* The cloud's older reason knows nothing of its archive, and would contradict it. */}
       {!(archives && request.reason === MAYBE_NOT_RESTORABLE) && <p className="mt-1 text-xs text-muted">{request.reason}</p>}
@@ -318,7 +318,7 @@ export function RootRequestCard({ question, request }: { question: PendingQuesti
       )}
       {request.question && (
         <div className="selectable mt-2 max-h-40 overflow-y-auto text-[12.5px] whitespace-pre-wrap">
-          <span className="text-muted">The chat asks: </span>{request.question}
+          <span className="text-muted">The {IS_WEB ? "task" : "chat"} asks: </span>{request.question}
         </div>
       )}
       {request.text && (

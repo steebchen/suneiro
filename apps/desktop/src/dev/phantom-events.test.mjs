@@ -8,8 +8,8 @@ import { applyEvents, emptyTranscript } from "../lib/transcript.ts";
 const fixture = JSON.parse(readFileSync(new URL("./fixtures/phantom-task-events.json", import.meta.url), "utf8"));
 const events = fixture.pages.flatMap((p) => p.events);
 const session = "chat";
-const FINISHED = "This task is finished, and its cloud workspace has ended. To go on, start a new task.";
-const TIME_UP = "This task reached its time limit, and its cloud workspace has ended. To go on, start a new task.";
+const FINISHED = "This task is finished and can't be continued. To go on, start a new task.";
+const TIME_UP = "This task reached its time limit and can't be continued. To go on, start a new task.";
 const EXPIRED = "This task reached its time limit before the agent was done, so it was stopped. Your message was not sent again.";
 
 function replay() {
