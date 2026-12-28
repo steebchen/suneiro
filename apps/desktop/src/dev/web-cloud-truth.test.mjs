@@ -870,6 +870,8 @@ test("every other end keeps its words, and names no command", async () => {
     [(p, id) => p.endSandbox(id, { reason: "runner_stopped" }), "The cloud computer for this task stopped, or never started. Your message was not sent again."],
     [(p, id) => p.emit(id, "interrupted", { code: "execution_ended" }), "This task ended before the agent was done. Your message was not sent again."],
     [(p, id) => p.emit(id, "interrupted", { code: "runner_restarted" }), "The cloud computer restarted while it worked on your message. The message was not sent again."],
+    // Also in the words of an older service.
+    [(p, id) => p.emit(id, "turn_failed", { code: "runner_failed", message: "The cloud workspace had an internal error, so the task was stopped." }), "The cloud computer had an internal error, so the task was stopped."],
     [(p, id) => p.emit(id, "interrupted", {}), "This task was interrupted, and Suneiro Cloud gave no further reason. Your message was not sent again."],
     [(p, id) => p.emit(id, "turn_failed", { message: "overloaded" }), "The agent stopped with an error: overloaded"],
   ])

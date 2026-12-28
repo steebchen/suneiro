@@ -41,7 +41,7 @@ function kept(retention: Retention): string {
 export const withChatsKept = (text: string, retention: Retention, archive?: ArchiveDays) => [text, chatsKept(retention, archive)].filter(Boolean).join(" ");
 
 /** The same for one chat whose task has ended. "Until you delete it" would be too much: an archived one may be deleted later. */
-export const withChatKept = (text: string, retention: Retention) => (retention === null ? `${text} This chat is kept.` : withChatsKept(text, retention));
+export const withChatKept = (text: string, retention: Retention) => (retention === null ? `${text} This task is kept.` : withChatsKept(text, retention));
 
 export const STORAGE_ENDED = "This task reached the end of its storage period. Its chat history was deleted.";
 
@@ -49,5 +49,5 @@ export const STORAGE_ENDED = "This task reached the end of its storage period. I
 export function expiredMessage(retention: Retention, deleted: boolean): string {
   if (typeof retention === "number") return STORAGE_ENDED;
   if (deleted) return "This task expired. Its chat history was deleted.";
-  return retention === null ? "This task expired. Its chat is kept." : "This task expired.";
+  return retention === null ? "This task expired. Its history is kept." : "This task expired.";
 }

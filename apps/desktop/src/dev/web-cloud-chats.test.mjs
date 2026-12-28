@@ -348,7 +348,7 @@ test("a chat whose repository the account lost can be read, and only read", () =
     await app.open(p.endpoint, p.fetch);
     assert.deepEqual(app.titles(), ["Old work"]);
     await until("read", () => app.messages().length === 2);
-    assert.match(main(), /Your account no longer has access to this task's repository\. You can read the task, but not change it\./);
+    assert.match(main(), /Your account no longer has access to this task's repository\. You can still read the task, but not change it\./);
     assert.ok(!$("[data-composer]"));
     assert.match(text($("aside")), /Repository not connected/);
     assert.ok(![...doc.querySelectorAll("button")].some((b) => /^New task|^Archive task|^Remove repository/.test(b.title + (b.getAttribute("aria-label") ?? ""))));
