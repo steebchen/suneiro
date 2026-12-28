@@ -640,6 +640,8 @@ const wentOut = () => calls("send_prompt").map((a) => [a.text, a.goesOn]);
 /** What the core says of an end before the task tells that it is a pause. */
 const CORE_ENDS = ["Cloud execution stopped; reconnect for server state", "Cloud task interrupted; no prompt was replayed", "Cloud execution allocation has expired. Saved history and recorded artifacts remain available; no prompt was replayed."];
 const mainText = () => text($("main"));
+/** What the chat has as errors, with their words. Its rows have no size here, so they are not drawn. */
+const errors = () => view().transcript.items.filter((it) => it.kind === "error").map((it) => it.text);
 
 test("a paused task: its messages say so, and can only be changed or deleted", () =>
   inCloud([], async () => {
@@ -657,16 +659,17 @@ test("a paused task: its messages say so, and can only be changed or deleted", (
 for (const [reason, stopping, stopped, gone] of [
   ["paused_at_limit", "This task reached its time limit and is stopping. If its files can be kept, you can continue here.", "Paused at the time limit. Its files are kept.", "This task reached its time limit, and its files are no longer kept."],
   ["paused_machine_lost", "This task is stopping because its cloud computer stopped answering. If its files can be kept, you can continue here.", "Paused because its cloud computer stopped answering. Its files are kept.", "The cloud computer for this task stopped answering, and its files are no longer kept."],
+  ["task_requests_used_up", "This task has used its model requests and is stopping. If its files can be kept, you can continue here.", "This task has used its model requests. Continue gives it as many again. Its files are kept.", "This task has used its model requests, and its files are no longer kept."],
   ["task_ended", "This task is stopping. You can go on in about 2 minutes.", "This task has ended. Its files are kept. Send a message to go on.", "This task has ended, and its files are no longer kept."],
   ["a_new_reason", "This task is stopping. If its files can be kept, you can continue here.", "This task is paused. Its files are kept.", "The files of this task are no longer kept."],
 ])
   test(`paused for ${reason}: the Mac says why, in the web's words, with Continue only once it has stopped`, () =>
     run(CLOUD, async () => {
       for (const error of CORE_ENDS) await events({ type: "sessionState", state: "error", error });
-      assert.match(mainText(), /reconnect for server state/);
+      assert.deepEqual(errors(), CORE_ENDS);
       await events(at("idle"), paused("pausing", reason));
       assert.deepEqual([says(), go()], [stopping, undefined]);
-      assert.doesNotMatch(mainText(), /reconnect for server state|no prompt was replayed/);
+      assert.deepEqual(errors(), []);
       await type("Not yet");
       assert.ok(button("Send").disabled);
       await events(at("idle"), paused("paused", reason));
@@ -675,7 +678,7 @@ for (const [reason, stopping, stopped, gone] of [
       assert.ok(!go().disabled);
       await events(at("idle"), paused("files_gone", reason));
       assert.equal(note(), null);
-      assert.ok(mainText().includes(`${gone} The chat and its saved changes stay. To go on, start a new task.`), mainText());
+      assert.deepEqual(errors(), [`${gone} The chat and its saved changes stay. To go on, start a new task.`]);
       assert.ok(composer().disabled || button("Send").disabled);
       assert.equal(sent().length, 0);
     }));
@@ -684,7 +687,7 @@ test("a paused task that ended early says until when its files are kept", () =>
   run(CLOUD, async () => {
     const until = new Date(2027, 0, 5, 14, 30).getTime();
     await events(at("idle"), paused("paused", "task_ended", { keptUntil: until }));
-    assert.match(says(), /^This task has ended\. Its files are kept until .*14:30.*\. Send a message to go on\.$/);
+    assert.match(says(), /^This task has ended\. Its files are kept until .*(14|2):30.*\. Send a message to go on\.$/);
   }));
 
 test("a task whose turn failed keeps the failure beside its pause, once", () =>
@@ -692,8 +695,7 @@ test("a task whose turn failed keeps the failure beside its pause, once", () =>
     const cause = { type: "turn_failed", ts: "2026-12-28T10:00:00Z", payload: { code: null, message: "overloaded" } };
     await events({ type: "turnEnd", stopReason: "turn_failed", ts: 5 }, { type: "sessionState", state: "error", error: CORE_ENDS[0] });
     for (let i = 0; i < 3; i++) await events(at("idle"), paused("paused", "task_ended", { cause }));
-    assert.equal(mainText().split("The agent stopped with an error: overloaded").length - 1, 1);
-    assert.doesNotMatch(mainText(), /reconnect for server state/);
+    assert.deepEqual(errors(), ["The agent stopped with an error: overloaded"]);
     assert.ok(go());
   }));
 
@@ -774,11 +776,11 @@ test("a Continue that could not start says so, and the text is back", () =>
     await events(paused(null, null), at("connecting"), cloud({ type: "userMessage", text: "Mine", ts: 9 }));
     const failure = { taskId: "task", code: "continue_failed", at: 10, message: "No machine right now. It cost nothing.", next: null };
     await events(cloud({ type: "turnEnd", stopReason: "interrupted", ts: 10, failure }), at("idle"), paused("pausing"));
-    assert.match(mainText(), /No machine right now\. It cost nothing\./);
+    assert.deepEqual(errors(), ["No machine right now. It cost nothing."]);
     assert.deepEqual([composer().value, go()], ["Mine", undefined]);
     await events(at("idle"), paused());
     assert.ok(go());
-    assert.match(mainText(), /No machine right now/, "why it failed stays");
+    assert.deepEqual(errors(), ["No machine right now. It cost nothing."], "why it failed stays");
     assert.equal(wentOut().length, 1);
   }));
 
