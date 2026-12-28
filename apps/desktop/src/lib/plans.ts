@@ -98,8 +98,8 @@ export const PLANS: readonly Plan[] = [
   },
 ];
 
-/** The plans the apps offer to subscribe to. */
-export const PLANS_ON_SALE: readonly PlanId[] = ["cloud-starter", "cloud-pro", "cloud-team"];
+/** The plans the apps offer to subscribe to. The web app names the others as coming soon. */
+export const PLANS_ON_SALE: readonly PlanId[] = ["cloud-starter", "cloud-pro"];
 export const isOnSale = (id: string | null): id is PlanId => PLANS_ON_SALE.some((plan) => plan === id);
 
 export const PLANS_URL = "https://suneiro.com/pricing";
