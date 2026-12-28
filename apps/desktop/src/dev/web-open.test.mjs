@@ -212,7 +212,7 @@ test("an expired task says what happened to its chat, and promises nothing the c
   const ENDED = "This task reached the end of its storage period. Its chat history was deleted.";
   for (const [options, expired, purged] of [
     [{ retentionDays: 7 }, ENDED, ENDED],
-    [{ retentionDays: null }, "This task expired. Its chat is kept.", "This task expired. Its chat history was deleted."],
+    [{ retentionDays: null }, "This task expired. Its history is kept.", "This task expired. Its chat history was deleted."],
     // It named the cause, but not how long it keeps chats.
     [{}, ENDED, ENDED],
   ]) {
@@ -264,7 +264,7 @@ test("how long chats are kept is only said when the cloud says it", async () => 
   const { eventCause } = await mod("/src/lib/taskFailure.ts");
   const expired = (payload, days) => eventCause({ type: "status", taskId: "t", ts: "2026-12-01T10:00:00Z", payload: { status: "expired", ...payload } }, undefined, days).failure.message;
   assert.equal(expired({}, 7), "This task reached the end of its storage period. Its chat history was deleted.");
-  assert.equal(expired({}, null), "This task expired. Its chat is kept.");
+  assert.equal(expired({}, null), "This task expired. Its history is kept.");
   assert.equal(expired({}, undefined), "This task expired.");
   assert.equal(expired({ purged: true }, null), "This task expired. Its chat history was deleted.");
 
@@ -272,7 +272,7 @@ test("how long chats are kept is only said when the cloud says it", async () => 
   const stopped = (days) => eventCause({ type: "error", taskId: "t", ts: "2026-12-01T10:00:00Z", payload: { code: "resume_unavailable" } }, undefined, days).failure.message;
   assert.equal(stopped(undefined), "This task stopped and can't be continued.");
   assert.match(stopped(7), /can't be continued\. Tasks are deleted 7 days after/);
-  assert.match(stopped(null), /can't be continued\. This chat is kept\./);
+  assert.match(stopped(null), /can't be continued\. This task is kept\./);
 });
 
 test("private repositories: the way to give access only where the cloud can connect them", async () => {

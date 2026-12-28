@@ -12,7 +12,7 @@ export const withRealBranch = (workspace: Workspace): Workspace =>
 
 /** Why nothing can be written in a Cloud chat whose repository the account lost (web). */
 export const NO_REPOSITORY =
-  "Your account no longer has access to this task's repository. You can read the task, but not change it.";
+  "Your account no longer has access to this task's repository. You can still read it, but not change it.";
 
 /** Why a Cloud chat can only be read (web). */
 export type ReadOnly = "repository" | "archived";

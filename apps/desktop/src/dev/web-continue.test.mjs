@@ -724,9 +724,9 @@ const seenErrors = () => {
   const stop = app.useStore.subscribe(() => view()?.transcript.items.forEach((it) => it.kind === "error" && seen.add(it.text)));
   return () => (stop(), [...seen]);
 };
-const L1 = "This task is stopping because its machine stopped answering. If its files can be kept, you can continue here.";
-const L2 = "Paused because its machine stopped answering. Its files are kept.";
-const L3 = "The machine of this task stopped answering, and its files are no longer kept. The chat and its saved changes stay. To go on, start a new task.";
+const L1 = "This task is stopping because its cloud computer stopped answering. If its files can be kept, you can continue here.";
+const L2 = "Paused because its cloud computer stopped answering. Its files are kept.";
+const L3 = "The cloud computer for this task stopped answering, and its files are no longer kept. The chat and its saved changes stay. To go on, start a new task.";
 
 for (const [name, before] of [["in a turn", async () => {}], ["idle", idle]])
   test(`the machine of a task that is ${name} stops answering: the pause says so, never looks like a failure, and goes on`, () =>

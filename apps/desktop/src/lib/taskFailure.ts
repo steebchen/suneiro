@@ -81,9 +81,9 @@ const PAUSE_TEXTS: Record<string, Record<Pause | "files_gone", string>> = {
     files_gone: `This task reached its time limit, and its files are no longer kept. ${GONE}`,
   },
   paused_machine_lost: {
-    pausing: `This task is stopping because its machine stopped answering.${MAY}`,
-    paused: `Paused because its machine stopped answering.${KEPT}`,
-    files_gone: `The machine of this task stopped answering, and its files are no longer kept. ${GONE}`,
+    pausing: `This task is stopping because its cloud computer stopped answering.${MAY}`,
+    paused: `Paused because its cloud computer stopped answering.${KEPT}`,
+    files_gone: `The cloud computer for this task stopped answering, and its files are no longer kept. ${GONE}`,
   },
   [TASK_ENDED]: {
     pausing: `This task is stopping. You can go on ${GO_ON_IN}.`,
@@ -249,6 +249,8 @@ const CAUSES: Record<string, Known> = {
   [CONNECTION_LOST]: over(`${LOST}${LOST_END}`),
   turn_log_limit: over("This task stopped because one turn produced more output than Suneiro Cloud can store. Its work up to then may be incomplete. Start a new task, and ask for shorter output or smaller steps."),
   request_deadline_expired: over("A question or permission request in this task was not answered in time, so the task was stopped."),
+  // The service says it in its own words, older events with an older one.
+  runner_failed: over("The cloud computer had an internal error, so the task was stopped."),
   runner_restarted: over("The cloud computer restarted while it worked on your message. The message was not sent again."),
   retention_expired: over(STORAGE_ENDED),
   // The web chat shows this one as a status (lib/cloudStatus.ts), never as a failure.
