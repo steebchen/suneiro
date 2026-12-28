@@ -246,12 +246,6 @@ function BillingActions({ next, ended, again }: { next: "subscribe" | "manage" |
               </li>
             ))}
           </ul>
-          {PLANS.filter((plan) => !isOnSale(plan.id)).map((plan) => (
-            <p key={plan.id} className="flex flex-wrap items-baseline gap-x-2 rounded-lg border border-border px-4 py-3 text-muted">
-              <span className="text-[13px] font-medium">{plan.name}</span> {plan.priceDisplay}
-              <span className="ml-auto">Coming soon</span>
-            </p>
-          ))}
           <p className="text-muted">Checkout opens in this tab and shows the price before you pay. Your unsent drafts are kept.</p>
           <p className="text-muted">
             By subscribing you agree to the{" "}

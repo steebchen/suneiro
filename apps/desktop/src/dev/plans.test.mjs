@@ -30,10 +30,10 @@ const PLAN_ERROR =
 const LIMIT_ERROR =
   "You've used all 50 cloud turns of the last 24 hours. Each turn comes back 24 hours after you used it. No plan has more turns (Suneiro Cloud plan_limit_reached, HTTP 402); the command was not accepted.";
 
-test("catalog has no free plan and the three prices; Cloud Team is not on sale yet", () => {
+test("catalog has no free plan and the three prices, all on sale", () => {
   assert.deepEqual(PLANS.map((p) => p.id), ["cloud-starter", "cloud-pro", "cloud-team"]);
   assert.deepEqual(PLANS.map((p) => p.priceDisplay), ["$19 a month", "$79 a month", "$199 a month"]);
-  assert.deepEqual(plans.PLANS_ON_SALE, ["cloud-starter", "cloud-pro"]);
+  assert.deepEqual(plans.PLANS_ON_SALE, PLANS.map((p) => p.id));
   for (const plan of PLANS) {
     assert.equal(plan.pricePlaceholder, false);
     assert.equal(plan.limitsPlaceholder, true);
@@ -112,7 +112,7 @@ test("without a plan the card says the server's minutes, and only then", () => {
     store.reset();
     if (capabilities) store.setFromCapabilities(capabilities);
     const lines = [...renderToStaticMarkup(createElement(Paywall, {})).matchAll(/<li[^>]*>.*?<\/li>/gs)].map(([li]) => li.replace(/<[^>]+>/g, ""));
-    assert.deepEqual(lines, PLANS.filter(({ id }) => plans.isOnSale(id)).flatMap(({ features }) => features.map((feature) => (feature === PER_TASK ? expected : feature))), what);
+    assert.deepEqual(lines, PLANS.flatMap(({ features }) => features.map((feature) => (feature === PER_TASK ? expected : feature))), what);
   }
   usePlanStore.getState().reset();
 });
@@ -149,14 +149,14 @@ test("a limit offers only the plans that raise it", () => {
   assert.match(html, /Plan limit reached/);
   assert.match(html, /they reset at 2027-02-05 12:30 UTC\.</);
   assert.match(html, /Your plan: Cloud Starter/);
-  assert.equal(html.match(/<button[^>]*>Upgrade/g)?.length, 1);
-  assert.doesNotMatch(html, /needs an active plan|Cloud Team|Up to 2,400 sandbox/);
+  assert.equal(html.match(/<button[^>]*>Upgrade/g)?.length, 2);
+  assert.doesNotMatch(html, /needs an active plan|Up to 2,400 sandbox/);
   const upgrades = (error, planId) => shown(error, planId).match(/<button[^>]*>Upgrade/g)?.length ?? 0;
-  // Cloud Team would have more minutes, but is not on sale.
-  assert.match(shown(MINUTES_ERROR, "cloud-pro"), /Your plan: Cloud Pro/);
-  assert.deepEqual(["cloud-pro", "cloud-team"].map((id) => upgrades(MINUTES_ERROR, id)), [0, 0]);
+  assert.match(shown(MINUTES_ERROR, "cloud-pro"), /Your plan: Cloud Pro.*Cloud Team/s);
+  assert.deepEqual(["cloud-pro", "cloud-team"].map((id) => upgrades(MINUTES_ERROR, id)), [1, 0]);
+  // Cloud Team runs no more tasks at once than Cloud Pro.
   const tasks = "Your plan runs 2 cloud tasks at a time; wait for one to finish (Suneiro Cloud plan_limit_reached, HTTP 402); the command was not accepted.";
-  assert.deepEqual(["cloud-starter", "cloud-pro", "cloud-team"].map((id) => upgrades(tasks, id)), [1, 0, 0]);
+  assert.deepEqual(["cloud-starter", "cloud-pro", "cloud-team"].map((id) => upgrades(tasks, id)), [2, 0, 0]);
 });
 
 test("the turn limit offers no plan and names no reset at midnight, since every plan has the same turns", () => {
@@ -345,17 +345,17 @@ test("plan status row never spins once capabilities answered or failed", () => {
   assert.doesNotMatch(active, /animate-spin/);
 });
 
-test("paywall offers the plans on sale with their prices, and each plan keeps its name", () => {
+test("paywall offers the three plans with their prices, and each keeps its name", () => {
   const html = renderToStaticMarkup(createElement(Paywall, {}));
   assert.deepEqual(PLANS.filter((plan) => html.includes(plan.name)).map((plan) => plan.id), plans.PLANS_ON_SALE);
-  assert.equal(html.match(/Choose plan/g)?.length, 2);
+  assert.equal(html.match(/Choose plan/g)?.length, 3);
   const hint = renderToStaticMarkup(createElement(PlanRequiredHint));
   assert.deepEqual(PLANS.filter((plan) => hint.includes(plan.name)).map((plan) => plan.id), plans.PLANS_ON_SALE);
   for (const plan of PLANS) {
     const status = renderToStaticMarkup(createElement(PlanStatus, { current: { status: "active", planId: plan.id, currentPeriodEnd: null, entitled: true, plansUrl: PLANS_URL }, required: false, load: "loaded" }));
     assert.match(status, new RegExp(plan.name));
   }
-  for (const { id, priceDisplay } of PLANS) assert.equal(html.includes(priceDisplay), plans.isOnSale(id), priceDisplay);
+  for (const { priceDisplay } of PLANS) assert.ok(html.includes(priceDisplay), priceDisplay);
   assert.match(html, /needs an active plan/);
 });
 

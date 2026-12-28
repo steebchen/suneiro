@@ -866,8 +866,7 @@ sidebar, Settings → Cloud and the command palette. State and wording live in
   that opens in the same tab. Without `features.billing`, or after a 503, the page
   says that billing isn't available and shows neither button.
 - **Plans on offer**: capabilities carry no plan list, so the choices, their prices and what they include are
-  `PLANS` and `PLANS_ON_SALE` in `lib/plans.ts` (Cloud Starter and Cloud Pro; the desktop's plan cards offer the same). Billing names a plan that is not
-  on sale with its price and "Coming soon", without a button or what it includes. The accounts
+  `PLANS` and `PLANS_ON_SALE` in `lib/plans.ts` (all three; the desktop's plan cards offer the same). The accounts
   service must have the same ones on sale (`BILLING_PLANS_ON_SALE`), or checkout answers 400 `unknown_plan`. The hosted
   checkout shows the price again. Under the plans are links to the terms and the refund policy on suneiro.com.
 - **What is never shown**: about the account's own plan, a price, an amount or a limit the API did not send; nothing counts
