@@ -624,10 +624,10 @@ fn install_menu(app: &mut tauri::App) -> tauri::Result<()> {
             for old in sub.items()? {
                 sub.remove(&old)?;
             }
-            sub.append(&item("new-workspace", "New Workspace", "CmdOrCtrl+N")?)?;
+            sub.append(&item("new-workspace", "New Task", "CmdOrCtrl+N")?)?;
             sub.append(&item(
                 "new-workspace-from",
-                "New Workspace from Branch or PR…",
+                "New Task from Branch or PR…",
                 "CmdOrCtrl+Shift+N",
             )?)?;
             sub.append(&item("new-chat", "New Chat", "CmdOrCtrl+T")?)?;

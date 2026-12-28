@@ -208,7 +208,7 @@ impl Cloud {
         let workspace = self.store.workspace(&link.workspace_id)?;
         ensure!(
             workspace.status != "archived",
-            "Restore the cloud workspace before replying"
+            "Restore this task before replying"
         );
         if again.is_some() {
             self.emit_lookup(session_id, key, link.cursor, Lookup::Checking);

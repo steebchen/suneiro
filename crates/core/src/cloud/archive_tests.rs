@@ -414,7 +414,7 @@ async fn until_it_is_deleted_it_can_be_restored_and_afterwards_the_reason_is_sai
     c.cloud.detach();
     c.delete_in_cloud();
     let error = c.cloud.restore("workspace").await.unwrap_err().to_string();
-    assert_eq!(error, "This chat reached its deletion date and was deleted for good, so it can't be restored.");
+    assert_eq!(error, "This task reached its deletion date and was deleted for good, so it can't be restored.");
     assert!(!c.there());
     Ok(())
 }

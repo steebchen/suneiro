@@ -395,7 +395,7 @@ impl Cloud {
         let workspace = self.store.workspace(&session.workspace_id)?;
         ensure!(
             workspace.path.starts_with("phantom://"),
-            "Not a cloud workspace"
+            "Not a cloud task"
         );
         let link = self.store.cloud_link(&workspace.id)?;
         ensure!(
