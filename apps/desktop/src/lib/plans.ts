@@ -36,10 +36,10 @@ export interface Plan {
   limitsPlaceholder: boolean;
   features: string[];
 }
-/** Every plan's time and model requests per task: one number each, in `entitlements` and in the words. */
+/** What a task gets at a time on every plan: one number each, in `entitlements` and in the words. Continue gives both again. */
 const TASK = { maxTurnSeconds: 9000, maxModelRequests: 100 };
 const perTask = ({ maxTurnSeconds, maxModelRequests }: Pick<PlanLimits, "maxTurnSeconds" | "maxModelRequests">) =>
-  `Up to ${taskTime(maxTurnSeconds)} per task, or ${maxModelRequests} model requests if sooner`;
+  `Up to ${taskTime(maxTurnSeconds)} per task at a time, or ${maxModelRequests} model requests if sooner`;
 const PER_TASK = perTask(TASK);
 const credits = (dollars: number) => `$${dollars} in AI and sandbox credits every month`;
 /** Phantom decides which sizes a plan gets (`machine-size.ts`); the larger ones for Cloud Team need steebchen/phantom#187. */
@@ -381,7 +381,7 @@ export function taskTime(seconds: number): string {
 export function planFeatures(plan: Plan, current: CurrentPlan | null): string[] {
   const seconds = current && current.status !== "unknown" && !current.entitled ? current.tasks?.secondsPerTask : undefined;
   if (seconds === undefined || seconds === plan.entitlements.maxTurnSeconds) return plan.features;
-  return plan.features.map((feature) => (feature === PER_TASK ? `Up to ${taskTime(seconds)} per task` : feature));
+  return plan.features.map((feature) => (feature === PER_TASK ? `Up to ${taskTime(seconds)} per task at a time` : feature));
 }
 
 /** "4 tasks at once · 20 minutes per task", as far as it is known. */

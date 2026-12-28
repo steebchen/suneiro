@@ -80,14 +80,14 @@ test("every plan's text names its limits as upper limits, and only what Cloud ha
         id === "cloud-starter" ? "Small cloud computers" : "Small, medium and large cloud computers",
         limits.maxConcurrentTasks === 1 ? "1 cloud task at a time" : `Up to ${limits.maxConcurrentTasks} cloud tasks at once`,
         `Up to ${limits.dailyTurns} turns per day`,
-        `Up to ${limits.maxTurnSeconds / 60} minutes per task, or ${limits.maxModelRequests} model requests if sooner`,
+        `Up to ${limits.maxTurnSeconds / 60} minutes per task at a time, or ${limits.maxModelRequests} model requests if sooner`,
         "The model gpt-6-luna included",
       ],
       id,
     );
 });
 
-const PER_TASK = "Up to 150 minutes per task, or 100 model requests if sooner";
+const PER_TASK = "Up to 150 minutes per task at a time, or 100 model requests if sooner";
 
 test("the time per task and its model requests are one sentence, the same on every plan", () => {
   for (const { id, features } of PLANS) assert.equal(features[4], PER_TASK, id);
@@ -102,8 +102,8 @@ test("without a plan the card says the server's minutes, and only then", () => {
     ["the same as the copy", caps("none", 9000), PER_TASK],
     ["not reported", caps("none"), PER_TASK],
     ["reported as nonsense", caps("none", -1), PER_TASK],
-    ["another number: nothing about the requests, which the server doesn't report", caps("none", 1800), "Up to 30 minutes per task"],
-    ["an ended plan", caps("canceled", 600), "Up to 10 minutes per task"],
+    ["another number: nothing about the requests, which the server doesn't report", caps("none", 1800), "Up to 30 minutes per task at a time"],
+    ["an ended plan", caps("canceled", 600), "Up to 10 minutes per task at a time"],
     ["the present plan's number is not the offered one's", caps("active", 1800), PER_TASK],
     ["the plan can't be read", { plan: { status: "unknown" }, limits: { maxExecutionSeconds: 1800 } }, PER_TASK],
     ["nothing read yet", null, PER_TASK],

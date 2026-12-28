@@ -240,6 +240,7 @@ test("the three plans stand there with price and features, and each button sends
       const html = page("billing");
       assert.deepEqual(html.match(/aria-label="Subscribe to [^"]*"/g), PLANS.map(({ name }) => `aria-label="Subscribe to ${name}"`), String(plan.planId));
       for (const { features, priceDisplay } of PLANS) for (const text of [...features, priceDisplay]) assert.ok(html.includes(text), text);
+      assert.match(html, /When a task has used its minutes or model requests, you can continue it with the same amount again\. All of it counts towards your plan\./);
       assert.doesNotMatch(html, /Your choice/);
     }
     for (const { id } of PLANS) {

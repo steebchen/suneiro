@@ -246,6 +246,7 @@ function BillingActions({ next, ended, again }: { next: "subscribe" | "manage" |
               </li>
             ))}
           </ul>
+          <p className="text-muted">When a task has used its minutes or model requests, you can continue it with the same amount again. All of it counts towards your plan.</p>
           <p className="text-muted">Checkout opens in this tab and shows the price before you pay. Your unsent drafts are kept.</p>
           <p className="flex flex-wrap gap-x-4 gap-y-1 text-muted">
             <a className="underline hover:text-fg max-md:py-2.5" href="https://suneiro.com/terms" target="_blank" rel="noreferrer">
