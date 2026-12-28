@@ -11,8 +11,8 @@ import { queuePage } from "./queuePage.mjs";
 export const FILES = "After the pause some files of this task are missing or older. Check them before you go on.";
 export const OFF = "Commit and push are off for now.";
 export const REFUSED = "Commit and push are off: after the pause it isn't certain that every file came back. Download the changes, or let the task pause and send a message.";
-export const UNSTARTED = "The cloud computer for this task did not start, so nothing was done and nothing was charged. Your message is still here.";
-const WRONG = /without explaining it|not sent again|fail(ed|ure)|interrupted; |raw server words|reconnect/i;
+export const UNSTARTED = "The cloud computer for this task did not start. Your message is still here.";
+const WRONG = /without explaining it|not sent again|fail(ed|ure)|interrupted; |reconnect/i;
 
 export async function newEnds(app, { mac = false, ids }) {
   const { s, act, actions, fake, until, text, $, button, click, doc, settle } = app;
@@ -154,46 +154,89 @@ export async function newEnds(app, { mac = false, ids }) {
     assert.ok(!c.publishing.pulls.length);
   });
 
-  test("start_failed: nothing was done or charged, and a new task takes the message along", { timeout: 60_000 }, async () => {
+  /** A new task whose machine never starts. */
+  const unstarted = async (why, payload) => {
     const c = cloud();
     await app.open(c.endpoint, c.fetch);
     await app.newChat();
-    const sessionId = app.sessionOf(s().selectedWorkspace);
-    await act(() => actions.send(sessionId, "Greet by name"));
+    await act(() => actions.send(app.sessionOf(s().selectedWorkspace), "Greet by name"));
     await emit(c, (id) => c.emit(id, "status", { status: "provisioning", step: "sandbox" }));
-    await emit(c, (id) => c.startFails(id));
-    const told = () => alerts().filter((t) => t.includes(UNSTARTED));
-    await until("told", () => told().length);
-    const look = () => {
-      assert.equal(told().length, 1);
-      assert.equal(alerts().length, 1, alerts().join(" | "));
-      assert.match(told()[0], new RegExp(`Task ${last(c)} · start_failed`));
-      assert.doesNotMatch(text($("main")), /without explaining it|not sent again|no further reason|no prompt was replayed|raw server words|Reconnect/i);
-      assert.equal([...$("main").querySelectorAll(".selectable")].filter((el) => text(el) === "Greet by name").length, 1, "the message is still there");
-      assert.equal($("[data-cloud-status]") ? text($("[data-cloud-status]")) : "", "");
-      assert.match(composer().getAttribute("placeholder"), /^This task has ended\./);
-    };
-    look();
-    await sync(c);
-    look();
-    await type("Another try");
-    await press("Enter");
-    assert.equal(c.requests.filter((r) => r.method === "POST" && r.path.endsWith("/messages")).length, 0, "the old task takes nothing more");
-    await type("");
-    await reload(c, "Greet by name");
-    await until("told", () => told().length);
-    look();
-    const before = s().selectedWorkspace;
-    await click(button("Start a new task with this message"));
-    if (mac) {
-      const form = () => $('form[aria-label="New task"]');
-      await until("where it runs", form);
-      await click(form().querySelector("[role=radio]"));
-      await until("it can start", () => !button("Start in Cloud", form()).disabled);
-      await click(button("Start in Cloud", form()));
+    await emit(c, (id) => c.startFails(id, why, payload));
+    await until("told", () => alerts().length);
+    return c;
+  };
+  const wayOn = () => button("Start a new task with this message");
+
+  // The cloud has one code for all of them, so only its own text knows whether to wait and what it cost.
+  for (const why of ["failed", "limited", "counts"])
+    test(`start_failed (${why}): the cloud's own words, and a new task takes the message along`, { timeout: 60_000 }, async () => {
+      const c = await unstarted(why);
+      const look = () => {
+        assert.equal(alerts().length, 1, alerts().join(" | "));
+        assert.ok(alerts()[0].startsWith(`${fake.ENDS.start[why]}Task ${last(c)} · start_failed`), alerts()[0]);
+        if (why !== "failed") assert.match(alerts()[0], /try again later/);
+        if (why === "counts") assert.doesNotMatch(alerts()[0], /charged/);
+        assert.doesNotMatch(text($("main")), /without explaining it|not sent again|no further reason|no prompt was replayed|Reconnect/i);
+        assert.equal([...$("main").querySelectorAll(".selectable")].filter((el) => text(el) === "Greet by name").length, 1, "the message is still there");
+        assert.equal($("[data-cloud-status]") ? text($("[data-cloud-status]")) : "", "");
+        // Nothing but the cloud's text says when: no other hint, and no button that stands out.
+        assert.equal(composer().getAttribute("placeholder"), "This task has ended.");
+        assert.doesNotMatch($("main").innerHTML, /Start a new task to go on/);
+        for (const b of $("main [role=alert]").querySelectorAll("button")) assert.doesNotMatch(b.className, /\bborder|(^|\s)bg-/, text(b));
+        assert.equal(wayOn().disabled, false);
+      };
+      look();
+      await sync(c);
+      look();
+      await type("Another try");
+      await press("Enter");
+      assert.equal(c.requests.filter((r) => r.method === "POST" && r.path.endsWith("/messages")).length, 0, "the old task takes nothing more");
+      await type("");
+      await reload(c, "Greet by name");
+      await until("told", () => alerts().length);
+      look();
+      const before = s().selectedWorkspace;
+      await click(wayOn());
+      if (mac) {
+        const form = () => $('form[aria-label="New task"]');
+        await until("where it runs", form);
+        await click(form().querySelector("[role=radio]"));
+        await until("it can start", () => !button("Start in Cloud", form()).disabled);
+        await click(button("Start in Cloud", form()));
+      }
+      await until("a new task", () => s().selectedWorkspace !== before && composer()?.value === "Greet by name");
+      assert.equal(c.tasks.size, 1, "nothing is sent by itself");
+    });
+
+  test("start_failed without a text, or with one that shows too much", { timeout: 60_000 }, async () => {
+    for (const message of [undefined, "", 7, "\u202e\u0000 "]) {
+      await unstarted("failed", { message });
+      // What it cost is not known then.
+      assert.ok(alerts()[0].startsWith(`${UNSTARTED}Task`), alerts()[0]);
+      await app.close();
     }
-    await until("a new task", () => s().selectedWorkspace !== before && composer()?.value === "Greet by name");
-    assert.equal(c.tasks.size, 1, "nothing is sent by itself");
+    await unstarted("failed", { message: "<b>No machine</b>\u202e at 10.0.0.7:8443 " + "x ".repeat(600) });
+    assert.match(alerts()[0], /^<b>No machine<\/b> at \[address\] x x/);
+    assert.ok(alerts()[0].length < 700);
+    assert.equal(alerts().length, 1);
+  });
+
+  test("while the cloud tries a start again for minutes, the chat says what it waits for, and a clock runs", { timeout: 60_000 }, async () => {
+    const c = cloud();
+    await app.open(c.endpoint, c.fetch);
+    await app.newChat();
+    await act(() => actions.send(app.sessionOf(s().selectedWorkspace), "Greet by name"));
+    await emit(c, (id) => c.emit(id, "status", { status: "provisioning", step: "sandbox" }));
+    const line = () => text($("[data-cloud-status]"));
+    await until("the step", () => line()?.startsWith("Starting the sandbox…"));
+    assert.ok($("[data-elapsed]"));
+    assert.deepEqual(alerts(), []);
+    await sync(c);
+    assert.match(line(), /^Starting the sandbox…/);
+    await emit(c, (id) => c.startFails(id));
+    await until("told", () => alerts().length);
+    assert.equal(line() ?? "", "");
+    assert.match(alerts()[0], /nothing was charged\..*start a new task with it\./);
   });
 
   test("an older cloud, which sends none of them: a pause without news shows none", { timeout: 60_000 }, async () => {

@@ -19,7 +19,6 @@ const T2 = "Paused at the time limit. Its files are kept.";
 const T3 = "This task reached its time limit, and its files are no longer kept. The chat and its saved changes stay. To go on, start a new task.";
 const COSTS = "Uses time of your plan. Programs that were running have stopped.";
 const STOPPING = "This task is still stopping. You can send your message as soon as it has stopped.";
-const FAILED = "This task could not be continued, and the agent didn't get your message. If its files can still be kept, you can try again once the task has stopped. That can take up to its full time limit.";
 const NO_KEY = "The API key this task was started with was removed or replaced, so this task can't go on. To go on, start a new task.";
 const IMAGES = "Images can't be sent while the task is paused. Continue first, then add them.";
 const NOT_SENT = "Not sent: the task is paused.";
@@ -432,19 +431,23 @@ test("a lost connection: nothing is sent, and the text is kept", () =>
     assert.notEqual(problem(), "");
   }));
 
-test("a Continue that can't start: the chat says so, the text is back, and it can be tried again once the task has stopped", () =>
+for (const why of ["failed", "limited"]) test(`a Continue that can't start (${why}): the chat says so, the text is back, and it can be tried again once the task has stopped`, () =>
   run(async (p, id) => {
+    const FAILED = fake.ENDS.continue[why];
     await paused(p, id);
     await enter("Go on");
     await works("Go on");
-    await act(async () => p.continueFails(id));
+    await act(async () => p.continueFails(id, why));
     await isStopping();
     await until("the sentence", () => alarms().some((a) => a.includes(FAILED)));
     assert.equal(composer().value, "Go on");
-    assert.equal(button("Start a new task with this message"), undefined);
+    // Its files stay, so nothing sends the person to a new task. The model's hover text is about another model.
+    const noNewTask = () => assert.doesNotMatch($("main").innerHTML.replace("Start a new task to use another one.", ""), /new task/i);
+    noNewTask();
     await act(async () => p.pauseDone(id));
     await isPaused();
-    assert.ok(alarms().some((a) => a.includes(FAILED)));
+    noNewTask();
+    assert.equal(alarms().filter((a) => a.includes(FAILED)).length, 1);
     assert.equal(posts(p).length, 1);
     await click(go());
     await until("a turn", () => view().state === "running" && turns(p, id).length === 3);

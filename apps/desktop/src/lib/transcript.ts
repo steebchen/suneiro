@@ -3,7 +3,7 @@ import { foldPublish, openedBy, type PublishState } from "./cloudPublish";
 import { type CommandResult, recordedStep } from "./commandResult";
 import { stepCommand } from "./permission";
 import type { RootNoteRow } from "./root";
-import { changesMissing, CONNECTION_LOST, filesAfterPause, NEVER_STARTED, saysMore, shortCommand, TASK_ENDED, type TaskFailure, type Unsaved } from "./taskFailure";
+import { changesMissing, CONNECTION_LOST, filesAfterPause, NEVER_STARTED, notStarted, saysMore, shortCommand, TASK_ENDED, type TaskFailure, type Unsaved } from "./taskFailure";
 
 export type ToolContent =
   | { type: "content"; content: { type: string; text?: string } }
@@ -73,7 +73,7 @@ const isAside = (item: Item | undefined) => isUnsaved(item) || (!!item && ["root
 const isUnsaved = (item: Item | undefined) => item?.kind === "error" && !!item.unsaved;
 
 /** The last turn never ran, and the task has ended with it. */
-function neverStarted(items: Item[]): boolean {
+export function neverStarted(items: Item[]): boolean {
   for (let i = items.length - 1; i >= 0 && items[i].kind !== "user"; i--) {
     const it = items[i];
     if (it.kind === "error" && it.failure?.code === NEVER_STARTED) return true;
@@ -210,7 +210,8 @@ export function applyEvents(t: Transcript, events: CoreEvent[], agent?: string):
           if (e.cloudSeq !== undefined) stop(e.waiting);
           unanswered(e.unanswered);
           if (!again) items.push({ kind: "turnEnd", key: key(), stopReason: e.stopReason, ts: e.ts, startedAt, ...(e.waited ? { waited: e.waited } : {}) });
-          if (e.failure) fail(e.failure, !again);
+          // The Mac's core passes the text on as it came.
+          if (e.failure) fail({ ...e.failure, message: notStarted(e.failure.code, e.failure.message) ?? e.failure.message }, !again);
         }
         break;
       case "rootModel": {

@@ -556,8 +556,8 @@ async fn a_refused_try_frees_the_chat_and_its_key() -> Result<()> {
 /// The cloud took the model off its list after this app had read it. The UI knows the refusal by its code
 /// (`isModelRefusal` in cloudModel.ts), so the words are the ones in desktop-cloud-model.test.mjs.
 #[tokio::test]
-async fn a_model_that_is_not_offered_any_more_is_named_by_its_code_and_nothing_else_is_tried() -> Result<()>
-{
+async fn a_model_that_is_not_offered_any_more_is_named_by_its_code_and_nothing_else_is_tried(
+) -> Result<()> {
     for started in [false, true] {
         let (server, script) = fake_cloud().await;
         let (_dir, store, cloud, _, _) = setup(&server.endpoint);
@@ -1218,10 +1218,7 @@ async fn files_that_a_pause_cost_are_news_in_a_turn_that_goes_on() -> Result<()>
     };
     let live = events.lock().iter().map(|e| e["event"].clone()).collect();
     assert_eq!(of(live), std::slice::from_ref(&news));
-    assert_eq!(
-        of(cloud.events("session")?),
-        std::slice::from_ref(&news)
-    );
+    assert_eq!(of(cloud.events("session")?), std::slice::from_ref(&news));
     assert!(states(&events.lock())
         .iter()
         .all(|s| s[0] != "error" && s[1].is_null()));
@@ -1239,8 +1236,24 @@ async fn files_that_a_pause_cost_are_news_in_a_turn_that_goes_on() -> Result<()>
     Ok(())
 }
 
+/// Phantom's texts, word for word (apps/api/src/start.ts, `endStart`). The code is the same.
 #[tokio::test]
-async fn a_task_whose_machine_never_started_says_so_and_nothing_else() -> Result<()> {
+async fn a_task_whose_machine_never_started_says_why_and_nothing_else() -> Result<()> {
+    let failed = "The machine for this task did not become ready, so the task never started. Nothing was done and nothing was charged. Your message is still here: start a new task with it.";
+    let limited = "No new machine can be started at the moment, so the task never started. Nothing was done and nothing was charged. Your message is still here: try again later with a new task.";
+    never_started(json!({"code":"start_failed","message":failed}), failed).await?;
+    never_started(json!({"code":"start_failed","message":limited}), limited).await?;
+    // Never what it cost, if the cloud doesn't say it.
+    for payload in [
+        json!({"code":"start_failed"}),
+        json!({"code":"start_failed","message":7}),
+        json!({"code":"start_failed","message":" \n"}),
+    ] {
+        never_started(payload, cache::START_FAILED).await?;
+    }
+    Ok(())
+}
+async fn never_started(payload: Value, says: &str) -> Result<()> {
     let (server, script) = fake_cloud().await;
     let (_dir, store, cloud, _, events) = setup(&server.endpoint);
     cloud.connect_key("tenant-secret").await?;
@@ -1251,11 +1264,7 @@ async fn a_task_whose_machine_never_started_says_so_and_nothing_else() -> Result
         let mut s = script.lock();
         s.emit("user_message", Some("t1"), json!({"text":"Greet"}));
         s.status(json!({"status":"provisioning","step":"sandbox"}));
-        s.emit(
-            "interrupted",
-            Some("t1"),
-            json!({"code":"start_failed","message":"raw"}),
-        );
+        s.emit("interrupted", Some("t1"), payload);
         s.status(json!({"status":"interrupted","reason":"sandbox_released"}));
     }
     cloud
@@ -1272,14 +1281,15 @@ async fn a_task_whose_machine_never_started_says_so_and_nothing_else() -> Result
     assert_eq!(
         end,
         [
-            json!({"type":"turnEnd","sessionId":"session","stopReason":"interrupted","ts":ts,"cloudSeq":3,"failure":{"taskId":id,"code":"start_failed","at":ts,"message":cache::START_FAILED,"next":"new-task"}})
+            json!({"type":"turnEnd","sessionId":"session","stopReason":"interrupted","ts":ts,"cloudSeq":3,"failure":{"taskId":id,"code":"start_failed","at":ts,"message":says,"next":"new-task"}})
         ]
     );
     // The state after it, here and when the app starts again, has the same words.
     let last = states(&events.lock()).last().cloned().unwrap();
-    assert_eq!(last[1], cache::START_FAILED);
+    assert_eq!(last[1], says);
     let (notes, inbox) = told(&store);
     assert!(!notes.is_empty());
+    assert!(notes.iter().chain(&inbox).any(|text| text.contains(says)));
     for text in notes.iter().chain(&inbox) {
         assert!(
             !text.contains("replayed") && !text.contains("reconnect"),

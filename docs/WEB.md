@@ -537,13 +537,16 @@ store) plus about 1,260 web-only lines (`lib/web/*`, `WebSignIn`,
   another start. An unconfirmed start (`launch_uncertain`) is no failure: Phantom looks again by
   itself, so the status line says that it takes longer, without a button (the same on the desktop, which
   otherwise keeps its messages, `cloud/cache.rs`).
-- **Never started**: `start_failed` ends a new task whose machine never became ready (`interrupted`; the agent never ran, and
-  nothing counts against the plan). It reads "The cloud computer for this task did not start, so nothing was done and nothing was charged.
-  Your message is still here." (`START_FAILED`) with *Start a new task with this message*. The old task takes no message. The desktop shows the same:
-  the core puts the cause into that `turnEnd` (`cloud/cache.rs`), and its state after it has the same words.
+- **Never started**: `start_failed` ends a new task whose machine never became ready (`interrupted`; the agent never ran). It shows Phantom's own
+  `message` (`notStarted` in `lib/taskFailure.ts`), as plain text, through `redact`, up to 500 characters: the code is the same whether a new task makes sense now, or
+  only later because no machine can be started for an hour or longer, and only the text says that and what it cost. Phantom's `docs/API.md` asks for it.
+  The app never reads the case out of the words, so it can't treat the two differently: *Start a new task with this message* is a quiet link after every
+  `start_failed`, and the text box says only that the task has ended. Without a text it says `START_FAILED`, which names no cost. While Phantom tries a start again (up to 3 minutes) it reports nothing new:
+  the line says "Starting the sandbox…" with the time since the message. The desktop shows the same: the core passes the text on in that `turnEnd` (`cloud/cache.rs`), and its state after it has the same words.
+- **Not continued**: `continue_failed` shows Phantom's `message` in the same way. The files stay, so it never offers a new task.
 - **Files after a pause**: `files_after_pause` is an `error` event in a turn that goes on, so it is no failure: no state changes, nothing is
-  held, and neither the list, a notification nor Root on the Mac calls it failed. It becomes `filesAfterPause`, a note in its place in the chat, once, also after a reload. Its text is the
-  only one of Phantom's that is shown, because the names of the files are the news (`filesAfterPause` in `lib/taskFailure.ts`): as plain text,
+  held, and neither the list, a notification nor Root on the Mac calls it failed. It becomes `filesAfterPause`, a note in its place in the chat, once, also after a reload. Its text is
+  Phantom's own, because the names of the files are the news (`filesAfterPause` in `lib/taskFailure.ts`): as plain text,
   through `redact` (which leaves names of files such as `.env.production.local` with `files`), up to 2,000 characters. Without one the note says what is known. `compared: false` adds that commit and push are off for now.
 - **Lost machine**: `runner_lease_expired` reads "The connection to the cloud computer was lost", with the command that ran:
   the newest step of kind `execute` without a result when the turn ended (`cutCommand` in `lib/transcript.ts`), and not one that

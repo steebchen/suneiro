@@ -47,6 +47,21 @@ function checkedImage(image: any): { size: number } | { status: number; code: st
 
 export const FAKE_KEY = "phantom-test-key";
 export const FAKE_REPO = { id: "github_42", url: "https://github.com/octo/hello.git", label: "octo/hello", visibility: "public" };
+/**
+ * What Phantom writes when a machine doesn't start (start.ts `endStart`, reconcile.ts `notContinued`; steebchen/phantom#173 and #175), word for
+ * word. All of a kind have the same code and no other field. `limited`: the provider has no start left for this hour or day.
+ */
+const FREE = "Nothing was done and nothing was charged.", COUNTS = "Nothing was done, but the turn still counts.";
+const START_ENDS = {
+  failed: `The machine for this task did not become ready, so the task never started. ${FREE} Your message is still here: start a new task with it.`,
+  limited: `No new machine can be started at the moment, so the task never started. ${FREE} Your message is still here: try again later with a new task.`,
+  counts: `No new machine can be started at the moment, so the task never started. ${COUNTS} Your message is still here: try again later with a new task.`,
+};
+const CONTINUE_ENDS = {
+  failed: `This task could not be continued, and nothing was started. ${FREE} Send the message again once the task is paused again. If that fails too, its saved changes can still be downloaded.`,
+  limited: `No machine can be started at the moment, so this task was not continued. ${FREE} Its files stay: send the message again later.`,
+};
+export const ENDS = { start: START_ENDS, continue: CONTINUE_ENDS };
 export const REVISION = "b".repeat(40);
 
 export const BROKER_ORIGIN = "https://broker.test";
@@ -1111,10 +1126,10 @@ export function fakePhantom(options: { /** Archived chats are deleted this many 
     if (gone) push(task, "status", { status: task.status, reason: "sandbox_released" });
   };
   /** The cloud took the message, and then the machine didn't start: the task stops again. */
-  const continueFails = (taskId: string) => {
+  const continueFails = (taskId: string, why: keyof typeof CONTINUE_ENDS = "failed") => {
     const task = tasks.get(taskId)!;
     Object.assign(task, { status: "interrupted", availabilityReason: LIMIT, pauseState: "pausing", pauseReason: "paused_at_limit" });
-    push(task, "interrupted", { code: "continue_failed", message: "internal start detail" }, task.turns.at(-1).id);
+    push(task, "interrupted", { code: "continue_failed", message: CONTINUE_ENDS[why] }, task.turns.at(-1).id);
   };
 
   /** The changes of the running turn could not be saved. `saved`: whether any of this task are, from before; an older cloud doesn't say it. */
@@ -1128,12 +1143,12 @@ export function fakePhantom(options: { /** Archived chats are deleted this many 
     const task = tasks.get(taskId)!;
     push(task, "error", { code: "files_after_pause", message: "These files are missing after the pause and could not be brought back: src/lost.ts.", compared: true, ...payload }, task.turns.at(-1).id);
   };
-  /** start.ts `endStart`: the machine of a new task never became ready. It is deleted, and the task takes nothing more. */
-  const startFails = (taskId: string) => {
+  /** start.ts `endStart`: the machine of a new task never became ready. It is deleted, and the task takes nothing more. `payload`: other than Phantom writes it. */
+  const startFails = (taskId: string, why: keyof typeof START_ENDS = "failed", payload: Record<string, unknown> = {}) => {
     const task = tasks.get(taskId)!;
     task.status = "interrupted";
     task.turns.at(-1).outcome = "interrupted";
-    push(task, "interrupted", { code: "start_failed", message: "raw server words" }, task.turns.at(-1).id);
+    push(task, "interrupted", { code: "start_failed", message: START_ENDS[why], ...payload }, task.turns.at(-1).id);
     task.sandboxDeleted = true;
     push(task, "status", { status: "interrupted", reason: "sandbox_released" });
   };

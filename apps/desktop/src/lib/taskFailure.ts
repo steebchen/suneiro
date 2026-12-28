@@ -2,8 +2,9 @@
  * Why a cloud task stopped, for the web app: a fixed Suneiro sentence for every cause
  * Phantom names, the task ID, the error code and what to do next. Phantom's own error
  * text is matched, never shown; only what the agent itself reported for a failed turn
- * is quoted, without paths, addresses and keys, and what the cloud says of files that a pause
- * lost (`filesAfterPause`), because their names are the news. Nothing is guessed: an unnamed cause says so.
+ * is quoted, without paths, addresses and keys, what the cloud says of files that a pause
+ * lost (`filesAfterPause`), because their names are the news, and of a machine that did not start (`notStarted`),
+ * because its code doesn't say whether to wait. Nothing is guessed: an unnamed cause says so.
  */
 import { visible } from "./permission";
 import { redact } from "./redact";
@@ -46,10 +47,10 @@ export function allocationMessage(reason: unknown): string | null {
 export const SOURCE_REVISION_UNAVAILABLE = "Suneiro Cloud could not start this task: its start commit is not in the repository. Nothing was started; start a new task from a branch or another commit.";
 
 /**
- * Phantom's `start_failed`: the machine of a new task never became ready, so its agent never ran, and the plan charges nothing.
- * Same text as `START_FAILED` in cloud/cache.rs.
+ * Phantom's `start_failed`: the machine of a new task never became ready, so its agent never ran. Only for an event without a text
+ * (`notStarted`), so it doesn't say what it cost. Same text as `START_FAILED` in cloud/cache.rs.
  */
-export const START_FAILED = "The cloud computer for this task did not start, so nothing was done and nothing was charged. Your message is still here.";
+export const START_FAILED = "The cloud computer for this task did not start. Your message is still here.";
 export const NEVER_STARTED = "start_failed";
 
 const GO_ON = " To go on, start a new task.";
@@ -223,6 +224,13 @@ export function filesAfterPause({ message, compared }: { message: unknown; compa
   return compared === false && !/commit and push are off/i.test(said) ? `${said} Commit and push are off for now.` : said;
 }
 
+/**
+ * A new or paused task whose machine did not start: the cloud's own text. The code is the same whether to try again now or later (no
+ * machine can be started for an hour or longer), and what it cost isn't in it either, so Phantom's docs/API.md asks for the text. Which
+ * case it is, is never read out of the words. Null for every other code, and without a text. Safe to call on its own result.
+ */
+export const notStarted = (code: unknown, message: unknown): string | null => (code === NEVER_STARTED || code === CONTINUE_FAILED ? readable(message) || null : null);
+
 type Known = { message: string; next: TaskFailure["next"]; ends: boolean };
 const over = (message: string): Known => ({ message, next: "new-task", ends: true });
 const notice = (message: string): Known => ({ message, next: null, ends: false });
@@ -352,7 +360,7 @@ export function eventCause(event: FailedEvent, availabilityReason?: unknown, ret
   const code = (p.code === CONTINUE_FAILED || p.reason === CONTINUE_FAILED ? CONTINUE_FAILED : null) ?? (ended && allocationMessage(ended) ? ended : null) ?? named(p.message) ?? named(p.code, p.reason);
   if (code) {
     const known = CAUSES[code];
-    return { failure: { ...base, code, message: code === "resume_unavailable" ? withChatKept(known.message, retention) : known.message, next: known.next }, named: true, ends: known.ends };
+    return { failure: { ...base, code, message: code === "resume_unavailable" ? withChatKept(known.message, retention) : ((p.code === code && notStarted(code, p.message)) || known.message), next: known.next }, named: true, ends: known.ends };
   }
   if (event.type === "turn_failed") {
     const shown = readable(p.message);

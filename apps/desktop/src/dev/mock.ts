@@ -5,7 +5,7 @@ import { mockSupervision } from "./supervision";
 import type { CloudConfig, CloudAccount, CloudProviderConnection, SavedChanges } from "../lib/api";
 import { isCloudWorkspace } from "../lib/cloud";
 import { createPublishMock } from "./publishMock";
-import { NEVER_STARTED, START_FAILED } from "../lib/taskFailure";
+import { NEVER_STARTED } from "../lib/taskFailure";
 import { createRepositoryConsentMock } from "./repositoryConsentMock";
 import { createRecoveryMock } from "./recoveryMock";
 import { rootMock } from "./rootMock";
@@ -479,13 +479,16 @@ const handlers: Record<string, (a: any) => any> = {
       );
       return;
     }
-    // A Cloud task whose machine never became ready, as the core passes it on.
+    // A Cloud task whose machine never became ready ("no start"), or could not be started for a while ("no start limit"), as the core passes it on.
     if (a.text.startsWith("no start") && recoveryWorkspace && isCloudWorkspace(recoveryWorkspace)) {
       const { sessionId } = a;
+      const said = a.text.includes("limit")
+        ? "No new machine can be started at the moment, so the task never started. Nothing was done and nothing was charged. Your message is still here: try again later with a new task."
+        : "The machine for this task did not become ready, so the task never started. Nothing was done and nothing was charged. Your message is still here: start a new task with it.";
       emit(
         { type: "userMessage", sessionId, text: a.text, ts: Date.now() },
-        { type: "turnEnd", sessionId, stopReason: "interrupted", ts: Date.now(), failure: { taskId: "3f0f4b0a-1111-4222-8333-444455556666", code: NEVER_STARTED, at: Date.now(), message: START_FAILED, next: "new-task" } },
-        { type: "sessionState", sessionId, state: "error", error: START_FAILED },
+        { type: "turnEnd", sessionId, stopReason: "interrupted", ts: Date.now(), failure: { taskId: "3f0f4b0a-1111-4222-8333-444455556666", code: NEVER_STARTED, at: Date.now(), message: said, next: "new-task" } },
+        { type: "sessionState", sessionId, state: "error", error: said },
       );
       return;
     }

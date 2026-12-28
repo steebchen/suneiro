@@ -2,12 +2,13 @@ import { useState } from "react";
 import { ExternalLink, Loader2, Plus, RotateCw } from "lucide-react";
 import { actions, repositoryLost, unsentText, useStore } from "../lib/store";
 import { usePlanStore } from "../lib/plans";
-import { LOST_WHILE, type TaskFailure, withoutWayOn } from "../lib/taskFailure";
+import { LOST_WHILE, NEVER_STARTED, type TaskFailure, withoutWayOn } from "../lib/taskFailure";
 import { IS_WEB } from "../lib/platform";
 import { DISCORD_URL } from "../lib/web/support";
 import { CopySupportDetails } from "./WebSupport";
 
 const button = "flex items-center gap-1.5 rounded-md border border-border bg-elevated px-2.5 py-1.5 text-fg hover:bg-hover disabled:opacity-50";
+const quiet = "flex items-center gap-1 px-1 py-1.5 text-muted underline hover:text-fg disabled:opacity-50";
 
 /** Web, and on the Mac for a task that never started: why a cloud task stopped, which task it was, and the step that fits; only a note when its last turn had finished. `command`: what ran when the connection to its machine was lost. Nothing here resends a message. */
 export function CloudTaskFailure({ sessionId, failure, command }: { sessionId: string; failure: TaskFailure; command?: string }) {
@@ -29,6 +30,8 @@ export function CloudTaskFailure({ sessionId, failure, command }: { sessionId: s
   // A task whose files are kept goes on in this chat.
   const ended = useStore((s) => s.views[sessionId]?.ended ?? false);
   const startNew = failure.next === "new-task" && ended && startable && !planNeeded;
+  // Perhaps no machine can be started for a while. Only the text says so, so no button may stand out more than it.
+  const look = failure.code === NEVER_STARTED ? quiet : button;
   // Nothing went wrong: the answer is there, and only the next task needs a new one.
   if (failure.finished)
     return (
@@ -50,19 +53,19 @@ export function CloudTaskFailure({ sessionId, failure, command }: { sessionId: s
       </p>
       <div className="flex flex-wrap items-center gap-2">
         {startNew && (
-          <button type="button" disabled={busy} onClick={() => void run(() => actions.startOver(sessionId, true, failure.code === "source_revision_unavailable"))} title={`Opens a new task on the same repository${message ? " with your message in the composer" : ""}. Nothing is sent.`} className={button}>
+          <button type="button" disabled={busy} onClick={() => void run(() => actions.startOver(sessionId, true, failure.code === "source_revision_unavailable"))} title={`Opens a new task on the same repository${message ? " with your message in the composer" : ""}. Nothing is sent.`} className={look}>
             {busy ? <Loader2 size={12} className="animate-spin" /> : <Plus size={12} />} {message ? "Start a new task with this message" : "Start a new task"}
           </button>
         )}
         {failure.next === "check-status" && (
-          <button type="button" disabled={busy} onClick={() => void run(() => actions.reconnectCloud(sessionId))} title="Reads the task's current state. Your message is not sent again." className={button}>
+          <button type="button" disabled={busy} onClick={() => void run(() => actions.reconnectCloud(sessionId))} title="Reads the task's current state. Your message is not sent again." className={look}>
             {busy ? <Loader2 size={12} className="animate-spin" /> : <RotateCw size={12} />} Check status
           </button>
         )}
         {IS_WEB && (
           <>
-            <CopySupportDetails details={failure} className={button} />
-            <a href={DISCORD_URL} target="_blank" rel="noreferrer" className="flex items-center gap-1 px-1 py-1.5 text-muted underline hover:text-fg">
+            <CopySupportDetails details={failure} className={look} />
+            <a href={DISCORD_URL} target="_blank" rel="noreferrer" className={quiet}>
               Get help <ExternalLink size={11} />
             </a>
           </>
