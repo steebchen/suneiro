@@ -237,22 +237,51 @@ impl Core {
 
     /// `operation`: the key a message to a cloud task has each time it is sent; without one it gets its own.
     /// There the error is a `cloud::Unsent`, which tells a refused message from one without a clear answer.
+    /// Returns whether it waits in the cloud's own list.
     pub async fn send_prompt(
         self: &Arc<Self>,
         session_id: &str,
         text: String,
         images: Vec<String>,
         operation: Option<String>,
-    ) -> Result<()> {
+    ) -> Result<bool> {
         if crate::root::is_root(session_id) {
-            return self.root_prompt(text, images).await;
+            return self.root_prompt(text, images).await.map(|_| false);
         }
         if self.is_cloud_session(session_id)? {
             self.ensure_cloud_session_unrestricted(session_id)?;
             self.cloud.send(session_id, text, images, operation).await
         } else {
-            self.agents.prompt_with(session_id, text, images)
+            self.agents.prompt_with(session_id, text, images).map(|_| false)
         }
+    }
+
+    fn cloud_chat(&self, session_id: &str) -> Result<&Arc<crate::cloud::Cloud>> {
+        ensure!(self.is_cloud_session(session_id)?, "not a cloud chat");
+        self.ensure_cloud_session_unrestricted(session_id)?;
+        Ok(&self.cloud)
+    }
+    /// A message for after the running turn (`queue`), or in its place (`stop`), where the cloud keeps those itself.
+    /// Returns whether it waits there. The error of this and the next two is a `cloud::QueueProblem`.
+    pub async fn queue_message(&self, session_id: &str, text: String, images: Vec<String>, when_busy: &str, operation: &str) -> Result<bool> {
+        self.cloud_chat(session_id)?.queue_message(session_id, text, images, when_busy, operation).await
+    }
+    /// Sends, changes or deletes a waiting message. Returns whether it had gone out before.
+    pub async fn queue_change(&self, session_id: &str, item_id: &str, change: crate::cloud::QueueChange, operation: &str) -> Result<bool> {
+        self.cloud_chat(session_id)?.queue_change(session_id, item_id, change, operation).await
+    }
+    pub async fn queue_editing(&self, session_id: &str, item_id: &str, edit_id: &str, expected_version: Option<i64>, done: bool) -> Result<()> {
+        self.cloud_chat(session_id)?.queue_editing(session_id, item_id, edit_id, expected_version, done).await
+    }
+    pub async fn queue_lookup(&self, session_id: &str, operation: &str) -> Result<bool> {
+        self.cloud_chat(session_id)?.queue_lookup(session_id, operation).await
+    }
+    pub async fn queue_refresh(&self, session_id: &str) -> Result<()> {
+        self.cloud_chat(session_id)?.queue_refresh(session_id).await
+    }
+    /// The user took a waiting message without a clear answer out of the chat: it is never sent again.
+    pub fn queue_forget(&self, session_id: &str, operation: &str) -> Result<()> {
+        self.cloud_chat(session_id)?.queue_forget(session_id, operation)
     }
 
     /// The user gives up a message to a cloud task that can't be sent again (`cloud/send.rs`).

@@ -57,6 +57,71 @@ pub async fn request(
 ) -> Result<Value> {
     read_json(response(client, auth, method, path, body, idempotency, fingerprint).await?).await
 }
+/// What the cloud said no with. Its words are never shown: `message` is the app's own.
+#[derive(Debug)]
+pub(super) struct Refusal {
+    pub code: String,
+    /// 0: the app's own no, before anything went out.
+    pub status: u16,
+    pub details: Value,
+    pub message: String,
+}
+impl Refusal {
+    pub fn own(code: &str, message: &str) -> anyhow::Error {
+        Self {
+            code: code.into(),
+            status: 0,
+            details: Value::Null,
+            message: message.into(),
+        }
+        .into()
+    }
+    /// Its code and the plain values of its details. Anything that could be the server's own words is left out.
+    fn of(data: &Value, status: u16, message: String) -> Self {
+        let word = |s: &str, more: &[u8]| {
+            !s.is_empty()
+                && s.len() <= 64
+                && s.bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'_' || more.contains(&b))
+        };
+        let details = data.pointer("/error/details").and_then(Value::as_object);
+        Self {
+            code: data
+                .pointer("/error/code")
+                .and_then(Value::as_str)
+                .filter(|code| word(code, b""))
+                .unwrap_or("http_error")
+                .into(),
+            status,
+            details: details
+                .into_iter()
+                .flatten()
+                .filter(|(key, value)| {
+                    word(key, b"")
+                        && match value {
+                            Value::Number(_) | Value::Bool(_) => true,
+                            Value::String(text) => word(text, b"-:."),
+                            _ => false,
+                        }
+                })
+                .map(|(key, value)| (key.clone(), value.clone()))
+                .collect::<serde_json::Map<_, _>>()
+                .into(),
+            message,
+        }
+    }
+}
+impl std::fmt::Display for Refusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+impl std::error::Error for Refusal {}
+/// The cloud's code, also one that has no words of its own here.
+pub(super) fn refusal(error: &anyhow::Error) -> Option<&Refusal> {
+    error.downcast_ref()
+}
+
 /// Phantom admission refusals. The server raises them before it records or
 /// starts anything, so they are definite rejections even when sent as 429:
 /// the command can be released instead of being reconciled forever.
@@ -227,6 +292,8 @@ fn admission_message(code: &str, details: Option<&Value>) -> Option<String> {
         }
         // The UI matches "(Suneiro Cloud plan_required, " (and the old form) to show the plan paywall.
         "plan_required" => "Suneiro Cloud needs an active plan; choose one to run cloud tasks",
+        "queue_unavailable" => "Messages can't wait in this task right now. Send it again once the agent is done",
+        "queue_full" => "Too many messages are waiting already. Send or delete one first",
         // The cloud looks at the files again only then, so trying again is no way on. `COMMIT_OFF` in the app.
         "files_not_compared" => "Commit and push are off: after the pause it isn't certain that every file came back. Download the changes, or let the task pause and send a message.",
         "repository_refs_rate_limited" => "Too many repository checks. Try again in a minute.",
@@ -293,7 +360,9 @@ pub async fn response(
     url.set_path(&format!("{prefix}{path}"));
     url.set_query(query);
     let mutation = method != Method::GET;
-    if mutation && idempotency.is_none() {
+    // Its `editId` says which editor it is: the same one counts once, however often it is sent.
+    let editing = path.starts_with("/v1/tasks/") && path.ends_with("/editing");
+    if mutation && idempotency.is_none() && !editing {
         bail!("Cloud mutations require a durable idempotency key");
     }
     let mut request = client
@@ -353,33 +422,27 @@ pub async fn response(
                         | "execution_allocation_expired"
                         | "artifact_expired"
                         | "files_not_compared"
+                        | "queue_unavailable"
+                        | "queue_full"
                 ) || ADMISSION_REJECTIONS.contains(code)
                     || is_machine_refusal(code)
             })
             .unwrap_or("http_error");
-        if code == "plan_limit_reached" {
-            bail!(
-                "{} (Suneiro Cloud {code}, HTTP {}); the command was not accepted.",
-                plan_limit_message(data.pointer("/error/details")),
-                status.as_u16()
-            );
-        }
-        if let Some(message) = admission_message(code, data.pointer("/error/details")) {
-            bail!(
-                "{message} (Suneiro Cloud {code}, HTTP {}); the command was not accepted.",
-                status.as_u16()
-            );
-        }
-        if let Some(message) = super::cache::allocation_message(Some(code)) {
-            bail!(
-                "Suneiro Cloud refused this ({code}, HTTP {}); {message} It was not retried.",
-                status.as_u16()
-            );
-        }
-        bail!(
-            "Suneiro Cloud refused this ({code}, HTTP {}); it was not retried.",
-            status.as_u16()
-        );
+        let details = data.pointer("/error/details");
+        let status = status.as_u16();
+        let message = if code == "plan_limit_reached" {
+            format!(
+                "{} (Suneiro Cloud {code}, HTTP {status}); the command was not accepted.",
+                plan_limit_message(details)
+            )
+        } else if let Some(message) = admission_message(code, details) {
+            format!("{message} (Suneiro Cloud {code}, HTTP {status}); the command was not accepted.")
+        } else if let Some(message) = super::cache::allocation_message(Some(code)) {
+            format!("Suneiro Cloud refused this ({code}, HTTP {status}); {message} It was not retried.")
+        } else {
+            format!("Suneiro Cloud refused this ({code}, HTTP {status}); it was not retried.")
+        };
+        return Err(Refusal::of(&data, status, message).into());
     }
     Ok(response)
 }

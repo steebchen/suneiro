@@ -1,4 +1,5 @@
 import { api, type CoreEvent } from "../api";
+import { IS_WEB } from "../platform";
 import { CLOUD_IMAGE_REASON } from "../cloud";
 import { isModelRefusal } from "../cloudModel";
 import { forgetAdded } from "../forgetChat";
@@ -9,7 +10,7 @@ import { type Adding, emptyQueue, goesNext, inFlight, isStopping, type MessageQu
 import { CANT_SAY, NOT_THERE, NOT_THERE_YET, sendProblem } from "./sendProblem";
 
 /**
- * Web: what the user does with the messages that wait in Suneiro Cloud. The cloud sends them; nothing here sends one because a turn ended.
+ * What the user does with the messages that wait in Suneiro Cloud. The cloud sends them; nothing here sends one because a turn ended.
  * Every write has its own key, which it keeps until its answer is clear.
  */
 export const queueTiming = { /** The cloud holds a message for 120 seconds, counted from the last time it was asked. */ holdEveryMs: 30_000, answerWithinMs: 15_000 };
@@ -271,10 +272,17 @@ export function sendAgain(sessionId: string, operation: string) {
 export function editAdding(sessionId: string, operation: string) {
   const mine = addingOf(sessionId, operation);
   if (mine?.state !== "refused") return;
-  drop(sessionId, operation);
+  dropAdding(sessionId, operation);
   toComposer(sessionId, [mine]);
 }
-export const dropAdding = drop;
+export function dropAdding(sessionId: string, operation: string) {
+  drop(sessionId, operation);
+  forget(sessionId, operation);
+}
+/** Desktop: the core keeps a message without a clear answer, and lets no other one past it. */
+export const forget = (sessionId: string, operation: string) => void (IS_WEB || api.queueForget(sessionId, operation).catch(() => {}));
+/** Desktop: the core asks by itself what came of such a message, and the cloud has it. */
+export const found = (sessionId: string, operation: string) => void (addingOf(sessionId, operation)?.state === "unsure" && drop(sessionId, operation));
 
 const looking = new Set<string>();
 /** After a reload, or when the list has a message like it: whether the cloud has it. Nothing is sent. */

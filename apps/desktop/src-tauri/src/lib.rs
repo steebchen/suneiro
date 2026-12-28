@@ -33,6 +33,9 @@ fn unsent(e: anyhow::Error) -> Value {
     if e.is::<suneiro_core::TakenBack>() {
         return serde_json::json!({ "outcome": "stopped", "message": e.to_string() });
     }
+    if let Some(problem) = e.downcast_ref::<suneiro_core::cloud::QueueProblem>() {
+        return serde_json::to_value(problem).unwrap_or_else(|_| Value::String(problem.to_string()));
+    }
     match e.downcast_ref::<suneiro_core::cloud::Unsent>() {
         Some(unsent) => serde_json::to_value(unsent).unwrap_or_else(|_| Value::String(unsent.to_string())),
         None => Value::String(err(e)),
@@ -290,8 +293,41 @@ fn session_events(app: State<'_, App>, session_id: String) -> Res<Vec<Value>> {
 }
 
 #[tauri::command]
-async fn send_prompt(app: State<'_, App>, session_id: String, text: String, images: Option<Vec<String>>, operation: Option<String>) -> Result<(), Value> {
-    app.core.send_prompt(&session_id, text, images.unwrap_or_default(), operation).await.map_err(unsent)
+async fn send_prompt(app: State<'_, App>, session_id: String, text: String, images: Option<Vec<String>>, operation: Option<String>) -> Result<Value, Value> {
+    let queued = app.core.send_prompt(&session_id, text, images.unwrap_or_default(), operation).await.map_err(unsent)?;
+    Ok(serde_json::json!({ "queued": queued }))
+}
+
+#[tauri::command]
+async fn queue_message(app: State<'_, App>, session_id: String, text: String, images: Option<Vec<String>>, when_busy: String, operation: String) -> Result<Value, Value> {
+    let queued = app.core.queue_message(&session_id, text, images.unwrap_or_default(), &when_busy, &operation).await.map_err(unsent)?;
+    Ok(serde_json::json!({ "queued": queued }))
+}
+
+#[tauri::command]
+async fn queue_change(app: State<'_, App>, session_id: String, item_id: String, change: suneiro_core::cloud::QueueChange, operation: String) -> Result<Value, Value> {
+    let sent = app.core.queue_change(&session_id, &item_id, change, &operation).await.map_err(unsent)?;
+    Ok(serde_json::json!({ "sent": sent }))
+}
+
+#[tauri::command]
+async fn queue_editing(app: State<'_, App>, session_id: String, item_id: String, edit_id: String, expected_version: Option<i64>, done: Option<bool>) -> Result<(), Value> {
+    app.core.queue_editing(&session_id, &item_id, &edit_id, expected_version, done.unwrap_or(false)).await.map_err(unsent)
+}
+
+#[tauri::command]
+async fn queue_lookup(app: State<'_, App>, session_id: String, operation: String) -> Res<bool> {
+    app.core.queue_lookup(&session_id, &operation).await.map_err(err)
+}
+
+#[tauri::command]
+async fn queue_refresh(app: State<'_, App>, session_id: String) -> Res<()> {
+    app.core.queue_refresh(&session_id).await.map_err(err)
+}
+
+#[tauri::command]
+fn queue_forget(app: State<'_, App>, session_id: String, operation: String) -> Res<()> {
+    app.core.queue_forget(&session_id, &operation).map_err(err)
 }
 
 #[tauri::command]
@@ -740,6 +776,12 @@ pub fn run() {
             connect_session,
             session_events,
             send_prompt,
+            queue_message,
+            queue_change,
+            queue_editing,
+            queue_lookup,
+            queue_refresh,
+            queue_forget,
             cancel_prompt,
             steer,
             respond_permission,
@@ -814,7 +856,7 @@ mod tests {
 
     #[test]
     fn a_cloud_message_that_was_not_sent_says_whether_it_was_refused() {
-        let refused = Unsent::Refused { message: "No plan".into() };
+        let refused = Unsent::Refused { message: "No plan".into(), code: None, details: serde_json::Value::Null };
         assert_eq!(unsent(refused.into()), json!({"outcome": "refused", "message": "No plan"}));
         let unclear = Unsent::Unclear { message: "Lost".into(), operation: "key".into(), missing: true, image_lost: false };
         assert_eq!(

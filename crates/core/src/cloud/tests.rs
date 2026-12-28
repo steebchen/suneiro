@@ -11,6 +11,8 @@ mod machine_tests;
 mod publish_tests;
 #[path = "product_name_tests.rs"]
 mod product_name_tests;
+#[path = "queue_tests.rs"]
+mod queue_tests;
 #[path = "saved_tests.rs"]
 mod saved_tests;
 #[path = "send_tests.rs"]

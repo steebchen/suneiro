@@ -230,7 +230,7 @@ button on each waiting message send it **now**, only where that is offered (`now
 Mac, in a cloud chat with `features.messageQueue`, and on a machine that offers steering. Everywhere else ⌘Enter is Enter.
 **The app never builds "stop and send" from `cancel` and `messages` in a cloud chat**: after a stop the cloud deletes the machine.
 
-**Without `features.messageQueue`** (every cloud chat of the desktop, too) the list is the page's (`queued`), and says
+**Without `features.messageQueue`** the list is the page's (`queued`), and says
 "Keep this page open, or these won't be sent." The first message goes out when the turn ends well. After a Stop or a
 failed turn the others are `held`: they have *Send*, and nothing else sends them, no editor either. A 409 `turn_active`
 (another device was first) puts the message back in its place, for the end of that turn. The desktop core doesn't pass this
@@ -239,6 +239,8 @@ code on: there any 409 makes the app read the task again, and the message waits 
 **With it** the cloud's list (`task.queue`, missing while nothing waits) is the only one. The app sends nothing at the end of a turn there. It is read again after each of the app's own
 writes and at the event `queue_changed`, never taken from that event's numbers. The server is steebchen/phantom#131 (its `docs/API.md`, "Messages while a turn runs").
 `lib/web/messageQueue.ts` has the types and the sentences, `lib/web/queueActions.ts` what the user does, `phantomTransport.ts` the requests.
+
+In the Mac app the requests are the core's (`crates/core/src/cloud/queue.rs`), and *In the Mac app* below has what differs there.
 
 - **A new message** (`POST messages` with `whenBusy`) is in the list at once as "Sending…", one request after the other, in
   the order they were written. Without a clear answer the cloud is asked for its key, then it reads "Not confirmed", and *Try again* asks first and uses the same
@@ -262,6 +264,17 @@ writes and at the event `queue_changed`, never taken from that event's numbers. 
   goes into the text box, and nothing is sent. Changed or being edited in another window: the editor stays with its text.
   No event says that another window's hold went on or ran out, so the list is read again when its time is over (`editingOver`).
 - **A machine that offers steering** (none today) takes text into the running turn; a waiting message is deleted from the list first, so it can't go out twice.
+
+**In the Mac app** the same rows and actions run over the core's commands `queue_message`, `queue_change`, `queue_editing`, `queue_lookup` and `queue_refresh`, and its event `cloudQueue`:
+
+- The core reads the task every second and tells the list when it is another one. The event also says whether the task is paused (`pause`, only while the queue is on).
+  There is no *Continue* there; a message from the text box goes on with the task, without `whenBusy`.
+- A new message follows the rules of every cloud message (*Sending a message* in `docs/CLOUD.md`): its key and its request are stored before it goes out, and nothing goes past one without a
+  clear answer ("First try the message above again."). After a restart of the app it is in the chat again, with *Try again*. *Delete* tells the core (`queue_forget`), which then never sends it again.
+- What is still on its way inside the app when the user presses Stop doesn't go out (`task_stopped`). If it met the Stop on the network and nobody can say what came of it, the core sends one more `cancel`.
+- An error is a `QueueProblem`: the cloud's code and the plain values of its details, never its words.
+
+Tests: `cloud/queue_tests.rs`. In the browser preview: `?cloud-queue`, `?cloud-queue=off`, `?cloud-queue=paused`.
 
 Tests: `src/dev/{web-queue,desktop-queue,web-message-queue,web-two-queues}.test.mjs`; `fake-queue.test.mjs` pins the fake server's answers to the real ones. By hand: `FAKE_QUEUE=1 npx tsx src/dev/fakePhantomServer.mjs`.
 
