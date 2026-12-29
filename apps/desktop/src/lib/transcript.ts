@@ -2,7 +2,7 @@ import type { CoreEvent } from "./api";
 import { foldPublish, openedBy, type PublishState } from "./cloudPublish";
 import { type CommandResult, recordedStep } from "./commandResult";
 import { stepCommand } from "./permission";
-import type { RootNoteRow } from "./root";
+import type { RootNoteRow, RootSchedulePaused } from "./root";
 import { changesMissing, CONNECTION_LOST, filesAfterPause, isCoreEnd, NEVER_STARTED, notStarted, saysMore, shortCommand, TASK_ENDED, type TaskFailure, type Unsaved } from "./taskFailure";
 
 export type ToolContent =
@@ -40,6 +40,8 @@ export type Item =
   | { kind: "rootModel"; key: string; change: "changed" | "gone"; id: string; name: string | null; later?: true; /** as in the event */ needsClaude?: boolean }
   /** Web, Root's chat: what a task told Root, also when Root didn't answer. */
   | { kind: "rootNote"; key: string; note: RootNoteRow }
+  /** Web, Root's chat: the service paused a schedule. */
+  | { kind: "rootSchedulePaused"; key: string; schedule: RootSchedulePaused }
   /** Web, Root's chat: an entry of its memory, at the place where it was saved first. `text` null: it went with a deleted chat; `removed`: the entry is gone. `seq`: the event that the text is from. */
   | { kind: "rootMemory"; key: string; id: string; text: string | null; removed?: true; seq?: number }
   /** Web, Root's chat: Root works from a summary of what is above, or without it. */
@@ -69,7 +71,7 @@ export type Transcript = {
 export const emptyTranscript = (): Transcript => ({ items: [], toolIndex: {}, planIndex: null, usage: null, seq: 0 });
 
 /** What can come in the middle of a turn and is no part of it: Root's model can change then, a task can tell Root something, and so on. */
-const isAside = (item: Item | undefined) => isUnsaved(item) || (!!item && ["rootModel", "rootNote", "rootMemory", "rootSummary"].includes(item.kind));
+const isAside = (item: Item | undefined) => isUnsaved(item) || (!!item && ["rootModel", "rootNote", "rootSchedulePaused", "rootMemory", "rootSummary"].includes(item.kind));
 const isUnsaved = (item: Item | undefined) => item?.kind === "error" && !!item.unsaved;
 
 /** The last turn never ran, and the task has ended with it. */
@@ -225,6 +227,9 @@ export function applyEvents(t: Transcript, events: CoreEvent[], agent?: string):
         items.push({ kind: "rootModel", key: key(), change: e.change, id: e.model.id, name: e.model.name, ...(running ? { later: true as const } : {}), ...(e.needsClaude === undefined ? {} : { needsClaude: e.needsClaude }) });
         break;
       }
+      case "rootSchedulePaused":
+        items.push({ kind: "rootSchedulePaused", key: key(), schedule: e.schedule });
+        break;
       case "rootNote": {
         const at = items.findIndex((it) => it.kind === "rootNote" && it.note.noteId === e.note.noteId);
         if (at < 0) items.push({ kind: "rootNote", key: key(), note: e.note });

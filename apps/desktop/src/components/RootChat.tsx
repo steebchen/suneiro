@@ -1,11 +1,12 @@
 import { useLayoutEffect, useRef, useState } from "react";
 import clsx from "clsx";
-import { ArrowRight, Check, CircleAlert, CircleCheck, Eraser, Loader2, MessageCircleQuestion, Network, Search, ShieldQuestion, X } from "lucide-react";
+import { ArrowRight, Check, CircleAlert, CircleCheck, Clock, Eraser, Loader2, MessageCircleQuestion, Network, Search, ShieldQuestion, X } from "lucide-react";
 import { useNarrow } from "../lib/narrow";
 import { clearedInCloud } from "../lib/archive";
 import { IS_WEB } from "../lib/platform";
 import { actions, inList, rootNeedsModel, useStore, workspaceActivity, type PendingQuestion } from "../lib/store";
-import { ROOT_ID, noteWords, type RootNote, type RootNoteRow, type RootRequest, type RootStep } from "../lib/root";
+import { ROOT_ID, noteWords, type RootNote, type RootNoteRow, type RootRequest, type RootSchedulePaused, type RootStep } from "../lib/root";
+import { type CardSchedule, cardParts, pausedWhy } from "../lib/schedule";
 import { Chat } from "./Chat";
 import { ChatMenu } from "./DeleteChat";
 import { Markdown } from "./Markdown";
@@ -200,14 +201,14 @@ export function NoteRow({ note }: { note: RootNoteRow }) {
   return (
     <div data-root-note={note.kind} className="my-1.5 rounded-lg border border-border bg-panel px-3 py-2">
       <div className="flex items-start gap-1.5 text-xs leading-5">
-        <kind.icon size={13} aria-hidden className={clsx("mt-[3.5px] shrink-0", note.deleted ? "text-faint" : kind.tone)} />
+        {note.schedule ? <Clock size={13} aria-hidden className="mt-[3.5px] shrink-0 text-muted" /> : <kind.icon size={13} aria-hidden className={clsx("mt-[3.5px] shrink-0", note.deleted ? "text-faint" : kind.tone)} />}
         <p className="min-w-0 wrap-anywhere text-muted">
           {note.deleted ? (
             chat
           ) : (
             <>
               <button onClick={() => actions.openChat(note.chatId, note.chatId)} title={`Open this task in ${note.project}`} className="text-left font-medium text-accent underline-offset-2 hover:underline">
-                {chat}
+                {note.schedule ? <>From the schedule <b className="font-semibold">{note.schedule.name}</b></> : chat}
               </button>{" "}
               {says}
             </>
@@ -215,6 +216,29 @@ export function NoteRow({ note }: { note: RootNoteRow }) {
         </p>
       </div>
       {text && <NoteText text={text} />}
+    </div>
+  );
+}
+
+export const schedulePausedText = ({ name, code }: RootSchedulePaused) => `The schedule ${name} paused${pausedWhy(code, useStore.getState().scheduleLimits)}`;
+
+/** Web: the service paused a schedule. The task is the one it was about, if there is one. */
+export function SchedulePausedRow({ schedule: { name, code, chatId } }: { schedule: RootSchedulePaused }) {
+  const why = useStore((s) => pausedWhy(code, s.scheduleLimits));
+  return (
+    <div data-schedule-paused={code} className="my-1.5 flex items-start gap-1.5 rounded-lg border border-border bg-panel px-3 py-2 text-xs leading-5">
+      <CircleAlert size={13} aria-hidden className="mt-[3.5px] shrink-0 text-warn" />
+      <p className="min-w-0 wrap-anywhere text-muted">
+        The schedule <b className="font-semibold text-fg">{name}</b> paused{why}
+        {chatId && (
+          <>
+            {" "}
+            <button onClick={() => actions.openChat(chatId, chatId)} className="font-medium text-accent underline-offset-2 hover:underline">
+              Open the task
+            </button>
+          </>
+        )}
+      </p>
     </div>
   );
 }
@@ -259,6 +283,42 @@ export function FromRootMessage({ text }: { text: string }) {
   );
 }
 
+/** The prompt that a schedule sent. The service's line for the agent isn't shown. */
+export function FromScheduleMessage({ sessionId, text }: { sessionId: string; text: string }) {
+  const name = useStore((s) => s.workspaces.find((w) => s.sessions[w.id]?.some((x) => x.id === sessionId))?.schedule?.name);
+  return (
+    <div className="flex justify-end pt-5 pb-1">
+      <div className="max-w-[85%] rounded-xl border border-border bg-panel px-3.5 py-2">
+        <p className="mb-1 flex items-center gap-1.5 text-[11px] text-muted">
+          <Clock size={12} aria-hidden className="shrink-0" />
+          <span className="min-w-0 wrap-anywhere">Started by {name ? <>the schedule <b className="font-semibold">{name}</b></> : "a schedule"}</span>
+        </p>
+        <div className="selectable text-[13.5px] leading-relaxed whitespace-pre-wrap wrap-anywhere">{text}</div>
+      </div>
+    </div>
+  );
+}
+
+/** What a card about a schedule allows, line by line, and then the whole prompt. */
+function ScheduleCardText({ parts }: { parts: NonNullable<ReturnType<typeof cardParts>> }) {
+  return (
+    <>
+      {parts.says.map((line) => (
+        <p key={line} className="mt-1 text-xs">{line}</p>
+      ))}
+      <dl aria-label="Schedule" className="selectable mt-2 grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1 text-xs">
+        {parts.rows.map(([label, value]) => (
+          <div key={label} className="contents">
+            <dt className="text-muted">{label}</dt>
+            <dd className="wrap-anywhere">{value}</dd>
+          </div>
+        ))}
+      </dl>
+    </>
+  );
+}
+const cardText = (text: string, schedule: CardSchedule | undefined) => (schedule ? cardParts(text, schedule) : null);
+
 /** One thing Root looked at or did. */
 export function RootStepRow({ step, running }: { step: RootStep; running: boolean }) {
   const Icon = running ? Loader2 : step.tone === "read" ? Search : step.tone === "ask" ? ShieldQuestion : step.tone === "failed" ? X : step.tone === "removed" ? Eraser : Check;
@@ -296,6 +356,8 @@ export function RootRequestCard({ question, request }: { question: PendingQuesti
     setSending(null);
     if (problem) setFailed({ decision, problem });
   };
+  const parts = cardText(request.text, request.schedule);
+  const words = parts ? parts.prompt : request.text;
   return (
     <div role="group" aria-label="Root needs your OK" className="mb-2 rounded-xl border border-warn/50 bg-elevated p-3.5 shadow-sm">
       <div className="flex flex-wrap items-center gap-x-1.5 gap-y-1 text-[13.5px] font-medium">
@@ -321,9 +383,10 @@ export function RootRequestCard({ question, request }: { question: PendingQuesti
           <span className="text-muted">The {IS_WEB ? "task" : "chat"} asks: </span>{request.question}
         </div>
       )}
-      {request.text && (
+      {parts && <ScheduleCardText parts={parts} />}
+      {words && (
         // Plain text on purpose: formatting could hide part of what will be sent.
-        <div aria-label={request.question ? "Answer" : "Text"} className="selectable mt-2 max-h-56 overflow-y-auto rounded-md border border-border bg-bg px-3 py-2 text-[12.5px] whitespace-pre-wrap">{request.text}</div>
+        <div aria-label={request.question ? "Answer" : parts ? "Task" : "Text"} className="selectable mt-2 max-h-56 overflow-y-auto rounded-md border border-border bg-bg px-3 py-2 text-[12.5px] whitespace-pre-wrap">{words}</div>
       )}
       <RootCardButtons sending={sending} failed={failed} onDecide={(decision) => void decide(decision)} />
     </div>
