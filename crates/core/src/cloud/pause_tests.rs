@@ -311,6 +311,11 @@ async fn a_message_that_goes_out_by_itself_never_goes_on_with_a_paused_task() ->
             (&said["outcome"], &said["code"]),
             (&json!("refused"), &json!("task_paused"))
         );
+        // What Root and the phone say: they send without the user's Continue, and have none.
+        assert_eq!(
+            said["message"],
+            "This task is paused. Open it on the Mac and press Continue."
+        );
         assert_eq!((chat.posts().len(), chat.turns().len()), (0, 0));
         assert_eq!(chat.pause()["pause"], "paused");
     }
