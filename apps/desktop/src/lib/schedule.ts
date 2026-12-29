@@ -54,12 +54,13 @@ export function pausedWhy(code: string, limits: ScheduleLimits | null): string {
 }
 
 /** Of `limits.schedules`: the numbers that a text here names. They can change any day, so none stands in a text. */
-export type ScheduleLimits = { failuresInARow?: number; awayDays?: number };
+export type ScheduleLimits = Partial<Record<"failuresInARow" | "awayDays" | "runsPerDay" | "minMinutes" | "runMinutes" | "runRequests" | "places" | "waitMinutes", number>>;
 const count = (value: unknown) => (typeof value === "number" && Number.isInteger(value) && value > 0 ? value : undefined);
 export function readScheduleLimits(capabilities: any): ScheduleLimits | null {
   if (capabilities?.features?.schedules !== true) return null;
-  const { failuresInARow, awayDays } = capabilities.limits?.schedules ?? {};
-  return { failuresInARow: count(failuresInARow), awayDays: count(awayDays) };
+  const said = capabilities.limits?.schedules ?? {};
+  // `null` is no limit, and nothing is said about it.
+  return Object.fromEntries((["failuresInARow", "awayDays", "runsPerDay", "minMinutes", "runMinutes", "runRequests", "places", "waitMinutes"] as const).map((name) => [name, count(said[name])]));
 }
 
 /** What a card of Root says about a schedule (`x-suneiro-root.schedule`). */

@@ -451,6 +451,7 @@ export class PhantomWebTransport implements Transport {
       if (!Array.isArray(entries)) throw cloudUnreachable();
       return entries.flatMap((entry: unknown) => readMemory(entry) ?? []);
     },
+    cloud_schedules: ({ method, path, body, key }: { method: string; path: string; body?: unknown; key?: string }) => (method === "GET" ? this.read(`/v1/schedules${path}`) : this.write(method, `/v1/schedules${path}`, body, key)),
     add_root_memory: ({ text, projectId }: { text: string; projectId: string | null }) => this.addMemory(text, projectId),
     change_root_memory: async ({ id, change }: { id: string; change: RootMemoryChange }) => savedMemory(await this.memory("PATCH", id, { ...change, ...(change.text === undefined ? {} : { text: checkText(change.text) }) })),
     remove_root_memory: ({ id }: { id: string }) => this.removeMemory(id),

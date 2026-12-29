@@ -506,6 +506,8 @@ export const api = {
   deleteRootChat: () => invoke<void>("delete_root_chat"),
   /** Web: what Root remembers, the newest first. */
   rootMemories: () => invoke<RootMemory[]>("root_memories"),
+  /** Web: `/v1/schedules` and what is below it. Every change has a key; the same key again changes nothing more. */
+  schedules: <T>(method: string, path: string, body?: unknown, key?: string) => invoke<T>("cloud_schedules", { method, path, body, key }),
   addRootMemory: (text: string, projectId: string | null) => invoke<RootMemory>("add_root_memory", { text, projectId }),
   changeRootMemory: (id: string, change: RootMemoryChange) => invoke<RootMemory>("change_root_memory", { id, change }),
   /** Resolves once the entry is gone, also if it was before. */

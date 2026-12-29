@@ -285,13 +285,13 @@ export function FromRootMessage({ text }: { text: string }) {
 
 /** The prompt that a schedule sent. The service's line for the agent isn't shown. */
 export function FromScheduleMessage({ sessionId, text }: { sessionId: string; text: string }) {
-  const name = useStore((s) => s.workspaces.find((w) => s.sessions[w.id]?.some((x) => x.id === sessionId))?.schedule?.name);
+  const schedule = useStore((s) => s.workspaces.find((w) => s.sessions[w.id]?.some((x) => x.id === sessionId))?.schedule);
   return (
     <div className="flex justify-end pt-5 pb-1">
       <div className="max-w-[85%] rounded-xl border border-border bg-panel px-3.5 py-2">
         <p className="mb-1 flex items-center gap-1.5 text-[11px] text-muted">
           <Clock size={12} aria-hidden className="shrink-0" />
-          <span className="min-w-0 wrap-anywhere">Started by {name ? <>the schedule <b className="font-semibold">{name}</b></> : "a schedule"}</span>
+          <span className="min-w-0 wrap-anywhere">Started by {schedule ? <>the schedule <button onClick={() => actions.openSchedules(schedule.id)} className="font-semibold text-accent underline-offset-2 hover:underline">{schedule.name}</button></> : "a schedule"}</span>
         </p>
         <div className="selectable text-[13.5px] leading-relaxed whitespace-pre-wrap wrap-anywhere">{text}</div>
       </div>
