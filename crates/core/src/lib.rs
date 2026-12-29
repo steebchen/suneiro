@@ -940,7 +940,7 @@ impl Core {
         });
         if cloud {
             self.store.set_setting(&format!("cloud_plan:{}", session.id), if settings.plan_by_default { "true" } else { "false" })?;
-            self.emitter.emit(Event::SessionMode { session_id: session.id.clone(), plan: settings.plan_by_default });
+            self.emitter.emit(Event::SessionMode { session_id: session.id.clone(), plan: settings.plan_by_default && cloud::can_plan(&session.agent_id) });
         } else {
             self.agents.preset(&session.id, settings.plan_by_default, model, effort)?;
             self.agents.warm_up(&session.id);

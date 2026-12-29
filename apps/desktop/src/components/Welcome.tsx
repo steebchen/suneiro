@@ -113,6 +113,6 @@ export const CLOUD_CLIENTS: CloudClients = {
 /** The Cloud card's points, true for this build. */
 export function cloudPoints(clients: CloudClients): string[] {
   const elsewhere = [clients.web && "the web", clients.iphone && "your iPhone"].filter(Boolean) as string[];
-  const follow = elsewhere.length ? `Follow and answer them from this Mac, ${elsewhere.join(" or ")}` : "Follow and answer them from this Mac";
+  const follow = elsewhere.length ? `Follow them and send the next message from this Mac, ${elsewhere.join(" or ")}` : "Follow them and send the next message from this Mac";
   return ["Tasks run in Suneiro Cloud and keep going when your Mac sleeps", follow, "Needs a Suneiro account and a Cloud plan"];
 }

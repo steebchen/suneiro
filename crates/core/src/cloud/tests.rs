@@ -3667,3 +3667,59 @@ async fn first_message_refused_by_the_repository_check_limit_leaves_the_chat_usa
     cloud.detach();
     Ok(())
 }
+/// Codex can't plan in Suneiro Cloud: with `plan: true` its task fails at the start. The draft keeps the choice for another agent.
+#[tokio::test]
+async fn a_codex_draft_never_plans_and_another_agent_does() -> Result<()> {
+    for (agent, plans) in [("codex", false), ("opencode", true)] {
+        let task = uuid::Uuid::new_v4().to_string();
+        let fixture = server(move |r| {
+            if r.path == "/v1/capabilities" {
+                let mut caps = capabilities();
+                let mut codex = caps["agents"][0].clone();
+                codex["family"] = json!("codex");
+                caps["agents"].as_array_mut().unwrap().push(codex);
+                return Reply::ok(caps);
+            }
+            if r.path == "/v1/tasks?limit=100" {
+                return Reply::ok(json!({"tasks":[]}));
+            }
+            if r.path.contains("/events?after=") {
+                return Reply::ok(json!({"events":[],"lastSeq":0,"hasMore":false}));
+            }
+            let task = fixture_task(&task, "queued", 0);
+            if r.method == "GET" {
+                return Reply::ok(snapshot(task));
+            }
+            Reply::ok(json!({"task":task,"commandId":"command"}))
+        })
+        .await;
+        let (_dir, store, cloud, _, events) = setup(&fixture.endpoint);
+        cloud.connect_key("tenant-key").await?;
+        attach(&store, &cloud, None);
+        store
+            .conn
+            .lock()
+            .execute("UPDATE sessions SET agent_id=?1", [agent])?;
+        // "Default to plan mode in new chats", or the draft's own switch.
+        store.set_setting("cloud_plan:session", "true")?;
+        cloud.connect("session").await?;
+        let modes: Vec<_> = events
+            .lock()
+            .iter()
+            .filter(|e| e["type"] == "sessionMode")
+            .map(|e| e["plan"].clone())
+            .collect();
+        assert_eq!(modes, [json!(plans)], "{agent}: what the app shows");
+        cloud.prompt("session", "do work".into(), vec![]).await?;
+        let sent = fixture
+            .requests
+            .lock()
+            .iter()
+            .find(|r| r.method == "POST" && r.path == "/v1/tasks")
+            .cloned()
+            .unwrap();
+        assert_eq!(sent.body["agent"]["plan"], plans, "{agent}: what is sent");
+        cloud.detach();
+    }
+    Ok(())
+}

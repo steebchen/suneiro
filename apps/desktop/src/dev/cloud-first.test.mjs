@@ -252,7 +252,7 @@ test("while Cloud is still being checked, the dialog waits instead of starting s
 });
 
 test("onboarding only names the clients that work today", () => {
-  assert.deepEqual(cloudPoints({ web: false, iphone: false }), ["Tasks run in Suneiro Cloud and keep going when your Mac sleeps", "Follow and answer them from this Mac", "Needs a Suneiro account and a Cloud plan"]);
+  assert.deepEqual(cloudPoints({ web: false, iphone: false }), ["Tasks run in Suneiro Cloud and keep going when your Mac sleeps", "Follow them and send the next message from this Mac", "Needs a Suneiro account and a Cloud plan"]);
   assert.match(cloudPoints({ web: true, iphone: true })[1], /from this Mac, the web or your iPhone/);
   assert.match(cloudPoints({ web: false, iphone: true })[1], /from this Mac, your iPhone$/);
   const html = welcome();

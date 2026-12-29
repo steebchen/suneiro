@@ -1,7 +1,7 @@
 import { create } from "zustand";
 import { api } from "../api";
 import { onAdded, onForgetChat, onMoved, onSent } from "../forgetChat";
-import { type CurrentPlan, type PlanId, planKnown, usePlanStore } from "../plans";
+import { type CurrentPlan, isOnSale, type PlanId, planKnown, usePlanStore } from "../plans";
 import type { ArchiveDays } from "../archive";
 import { type Retention, withChatsKept } from "../retention";
 import { ROOT_ID } from "../root";
@@ -11,7 +11,7 @@ import { type StoredAdding, unsavedEdit } from "./messageQueue";
 import { addingToStore, bringBack } from "./queueActions";
 import { goBackTo } from "./address";
 import { consentPending } from "./consentReturn";
-import { LEAVE_KEY, RESULT_KEY } from "./keys";
+import { LEAVE_KEY, PLAN_KEY, RESULT_KEY } from "./keys";
 
 /**
  * Web: billing and password pages are hosted elsewhere and open in this same tab. Before
@@ -54,8 +54,10 @@ type BillingState = {
   problem: BillingProblem | null;
   wait: Wait | null;
   outcome: "active" | "late" | "canceled" | null;
+  /** Picked on the website: marked among the plans, nothing more. */
+  picked: PlanId | null;
 };
-export const useBilling = create<BillingState>(() => ({ leaving: null, problem: null, wait: null, outcome: null }));
+export const useBilling = create<BillingState>(() => ({ leaving: null, problem: null, wait: null, outcome: null, picked: null }));
 
 // ---- Words ----
 
@@ -246,12 +248,18 @@ export const openPasswordPage = () => leave("account", () => api.cloudForgotPass
 
 /**
  * Takes the billing result out of the app's address (`?checkout=success|canceled`,
- * `?billing=return`). Kept until the user is signed in; true when there was one.
+ * `?billing=return`), and the plan picked on the website (`?plan=<id>`; an unknown one is ignored).
+ * Kept until the user is signed in; true when there was one of them.
  */
 export function noteReturn(url: URL): boolean {
+  const plan = url.searchParams.get("plan");
+  if (isOnSale(plan))
+    try {
+      sessionStorage.setItem(PLAN_KEY, plan);
+    } catch {}
   const checkout = url.searchParams.get("checkout");
   const result = checkout === "success" || checkout === "canceled" ? checkout : url.searchParams.get("billing") === "return" ? "portal" : null;
-  if (!result) return false;
+  if (!result) return plan !== null;
   try {
     sessionStorage.setItem(RESULT_KEY, result);
   } catch {}
@@ -279,12 +287,14 @@ function restore(saved: Leave, archived: Set<string>) {
 export async function resumeBilling() {
   watch();
   const result = sessionStorage.getItem(RESULT_KEY);
-  if (!read() && !result) return;
+  const plan = sessionStorage.getItem(PLAN_KEY);
+  if (!read() && !result && !plan) return;
   const account = await api.cloudAccount();
   // Signed out meanwhile: the sign-in reloads this tab, and this continues then.
   if (!account.connected) return;
   const archived = await api.listAllWorkspaces().catch(() => []);
   sessionStorage.removeItem(RESULT_KEY);
+  sessionStorage.removeItem(PLAN_KEY);
   // Read only now: a message may have been confirmed meanwhile.
   const saved = read();
   const mine = saved?.subject === account.subject ? saved : null;
@@ -292,11 +302,15 @@ export async function resumeBilling() {
     restore(mine, new Set(archived.filter((w) => w.status === "archived").map((w) => w.id)));
     sessionStorage.setItem(LEAVE_KEY, JSON.stringify({ ...mine, page: null }));
   } else await forget();
-  const page = result ? "billing" : mine?.page === "checkout" || mine?.page === "portal" ? "billing" : mine?.page;
+  const picked = isOnSale(plan) ? plan : null;
+  const back = !!result || mine?.page === "checkout" || mine?.page === "portal";
+  const page = back || picked ? "billing" : mine?.page === "account" ? "account" : null;
   if (!page) return;
+  useBilling.setState({ picked });
   // The browser's Back button from the hosted page leads to a task's address again: that stays open, and the plan is read all the same.
   goBackTo(() => useStore.setState({ page }));
-  if (page === "account") return;
+  // The website's link only opens the page, which reads the plan itself. It never starts a checkout.
+  if (!back) return;
   if (result === "canceled") {
     useBilling.setState({ outcome: "canceled" });
     await actions.readPlan();

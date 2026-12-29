@@ -597,7 +597,7 @@ test("a refused GitHub connection is not an unconfirmed one, and an earlier one 
     assert.equal((await state()).consentId, consentId);
   }));
 
-test("the desktop keeps its words for the mode", async () => {
+test("the desktop keeps its words for the mode, and has no Plan switch for a Codex cloud task", async () => {
   const { createServer } = await import("vite");
   const { createRoot } = await import("react-dom/client");
   const server = await createServer({ root: fileURLToPath(new URL("../..", import.meta.url)), logLevel: "silent", appType: "custom", server: { middlewareMode: true, hmr: false, watch: null } });
@@ -606,15 +606,18 @@ test("the desktop keeps its words for the mode", async () => {
     setTransport({ kind: "tauri", subscribe: async () => {}, stream: async () => {}, invoke: async () => null });
     const blank = { loaded: true, transcript: emptyTranscript(), state: "idle", plan: false, commands: [], permissions: [], questions: [], queued: [], queueHeld: false, unread: false, capabilities: null };
     const session = { id: "c", workspaceId: "w", agentId: "codex", acpSessionId: null, title: "", createdAt: 1, model: null, effort: null, parentSessionId: null };
-    for (const path of ["/tmp/w", "phantom://w"]) {
-      store.useStore.setState({ ready: true, workspaces: [{ id: "w", repoId: "r", name: "w", branch: "b", baseBranch: "main", path, status: "ready", createdAt: 1, title: "", archivedAt: null, unread: false }], sessions: { w: [session] }, views: { c: { ...blank, config: mode("read-only") } } });
+    for (const [agentId, path, offered] of [["codex", "/tmp/w", true], ["claude", "phantom://w", true], ["codex", "phantom://w", false]]) {
+      store.useStore.setState({ ready: true, workspaces: [{ id: "w", repoId: "r", name: "w", branch: "b", baseBranch: "main", path, status: "ready", createdAt: 1, title: "", archivedAt: null, unread: false }], sessions: { w: [{ ...session, agentId }] }, views: { c: { ...blank, config: mode("read-only") } } });
       const container = doc.createElement("div");
       doc.body.appendChild(container);
       const ui = createRoot(container);
       await act(async () => ui.render(createElement(Chat, { sessionId: "c", workspaceId: "w" })));
       const label = [...container.querySelectorAll("button")].find((b) => /⇧⇥/.test(b.textContent));
-      assert.match(text(label), /^Auto/, path);
-      assert.match(label.title, /^Auto: the agent edits files and runs commands without asking\./);
+      assert.equal(!!label, offered, `${agentId}, ${path}`);
+      if (offered) {
+        assert.match(text(label), /^Auto/, path);
+        assert.match(label.title, /^Auto: the agent edits files and runs commands without asking\./);
+      }
       await act(async () => ui.unmount());
       container.remove();
     }
