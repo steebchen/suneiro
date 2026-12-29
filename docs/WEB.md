@@ -464,12 +464,12 @@ store) plus about 1,260 web-only lines (`lib/web/*`, `WebSignIn`,
 ## Accounts, support and failed tasks
 
 - **Create account** and **Forgot password?** on the sign-in screen
-  (`WebSignIn.tsx`) open the deployment's hosted Ploy Auth pages,
-  `/_ploy/auth/sign-up` and `/_ploy/auth/forgot-password` (advertised as
-  `authentication.ployAuth`). The password never enters this app. Their
-  `redirectTo` is the PKCE authorize request as a path on the deployment's own
-  origin, the only kind of return target Ploy Auth accepts by default, so the user
-  ends at Phantom's sign-in page and from there back in the app.
+  (`WebSignIn.tsx`) open the same PKCE authorize request as *Sign in*, with
+  `page=sign-up` or `page=forgot-password`. Phantom notes that this browser started
+  it and leads on to its hosted Ploy Auth page (`authentication.ployAuth` says
+  whether there is one). The password is typed there, once, and never enters this
+  app; the way back goes straight on to it (steebchen/phantom
+  `docs/WEB-CLIENTS.md`, "One sign-in").
 - **Finishing in another tab**: the verification and reset emails open another tab,
   and a plain *Sign in* can turn into either flow on the hosted page, where the app
   can't see it. So every started flow is kept for other tabs, by `state`, in a list

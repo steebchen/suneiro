@@ -45,8 +45,7 @@ function browser({ shared = storage(), locks, status = 200 } = {}) {
 
 /** Starts a flow in `tab`; what the hosted pages get to know of it. */
 async function start(tab, page = "signIn") {
-  const url = new URL(await tab.pageUrl(page));
-  const authorize = page === "signIn" ? url : new URL(url.searchParams.get("redirectTo"), ORIGIN);
+  const authorize = new URL(await tab.pageUrl(page));
   return { authorize, state: authorize.searchParams.get("state"), challenge: authorize.searchParams.get("code_challenge") };
 }
 const back = (flow, code = "code-secret") => new URL(`${APP}?code=${code}&state=${flow.state}`);
