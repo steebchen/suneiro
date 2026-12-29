@@ -1,6 +1,7 @@
 import type { AgentDef, PublishCheck, PublishCommand, PublishOutcome, CloudAccount, CoreEvent, Repo, RootClaude, RootMemory, RootMemoryChange, RootModelChoice, RootModels, SavedChanges, Session, Settings, Workspace, Branch, OpenPr, PrivateRefs } from "../api";
 import { checkEnvelope, cloudState, cloudTask, EventLog, eventTime, isAsk, isClosed, modelName, normalizeEvent, savedDiffOf, snapshotEvents, type RemoteEvent, type TaskSnapshot } from "../phantomEvents";
 import { fromRoot, ROOT_ID, type RootDraft } from "../root";
+import { readSchedule, readScheduleLimits, scheduledPrompt } from "../schedule";
 import { UnsupportedCommand, type Transport } from "../transport";
 import { type Archived, archiveDays, NOT_IN_ARCHIVE, readArchive } from "../archive";
 import { byActivity, isSafeCloudBrowserUrl, NO_REPOSITORY, NOT_RESTORABLE, TASKS_CLOSED, tasksClosed, withRealBranch } from "../cloud";
@@ -360,6 +361,8 @@ export class PhantomWebTransport implements Transport {
   private creating = 0;
   /** Goes up when an account leaves: a list that was asked for before is not the next one's. */
   private accounts = 0;
+  /** For which of them the time zone was looked at. */
+  private zoneTold = -1;
   private syncing: Promise<void> = Promise.resolve();
   private caps: Promise<any> | null = null;
   /** The last good answer, and whose it is. */
@@ -878,7 +881,8 @@ export class PhantomWebTransport implements Transport {
         this.authorized = Array.isArray(caps?.repositories) ? new Set(caps.repositories.map((r: any) => r?.id)) : null;
         for (const repository of caps?.repositories ?? []) this.addRepository(repository);
         this.announceRepos();
-        this.emit({ type: "cloudTasks", closed: tasksClosed(caps), agents: caps?.agents, archiveDays: archiveDays(caps), machineSizes: caps?.machineSizes });
+        this.emit({ type: "cloudTasks", closed: tasksClosed(caps), agents: caps?.agents, archiveDays: archiveDays(caps), machineSizes: caps?.machineSizes, schedules: readScheduleLimits(caps) });
+        this.tellZone(caps);
         // The queue was switched on or off: every chat that is open has another list now.
         const on = caps?.features?.messageQueue === true;
         for (const link of this.links.values()) if (link.queue !== undefined && link.queue !== on) void this.syncAgain(link);
@@ -890,6 +894,14 @@ export class PhantomWebTransport implements Transport {
       },
     );
     return this.caps;
+  }
+
+  /** The user's time zone, for schedules: said once per start and account if the cloud has another one. It works without it, so a refusal shows nothing. */
+  private tellZone(caps: any) {
+    if (caps?.features?.schedules !== true || this.zoneTold === this.accounts) return;
+    this.zoneTold = this.accounts;
+    const { timeZone } = Intl.DateTimeFormat().resolvedOptions();
+    if (timeZone && caps.settings?.timeZone !== timeZone) void this.write("PATCH", "/v1/settings", { timeZone }).catch(() => {});
   }
 
   /** What the cloud last said. While it is asked again, or can't answer, everything goes on with that: the cloud decides about each request anyway. */
@@ -1151,6 +1163,11 @@ export class PhantomWebTransport implements Transport {
     link.times = { createdAt: task?.createdAt, executionExpiresAt: task?.executionExpiresAt, availabilityReason: task?.availabilityReason, pause: pauseOf(task) };
     const title = serverTitle(task);
     if (title) this.setTitle(link, title);
+    const schedule = readSchedule(task);
+    if (JSON.stringify(schedule) !== JSON.stringify(link.workspace.schedule)) {
+      link.workspace = { ...link.workspace, schedule };
+      this.emit({ type: "workspaceSchedule", workspaceId: link.workspace.id, schedule });
+    }
     const at = Date.parse(task?.lastActivityAt);
     if (at && at !== link.workspace.lastActivityAt) {
       link.workspace = { ...link.workspace, lastActivityAt: at };
@@ -1192,6 +1209,7 @@ export class PhantomWebTransport implements Transport {
     const archive = readArchive(task);
     const created = Date.parse(task.createdAt) || Date.now();
     const active = Date.parse(task.lastActivityAt);
+    const schedule = readSchedule(task);
     const workspace: Workspace = {
       id: task.id,
       repoId: repo.id,
@@ -1207,6 +1225,7 @@ export class PhantomWebTransport implements Transport {
       deleteAt: archive?.deleteAt ?? null,
       unread: false,
       ...(active ? { lastActivityAt: active } : {}),
+      ...(schedule ? { schedule } : {}),
     };
     const session: Session = { id: task.id, workspaceId: task.id, agentId: task.agent?.family ?? "claude", acpSessionId: null, title: "", createdAt: created, model: task.agent?.model ?? null, effort: task.agent?.effort ?? null, parentSessionId: null };
     const parentTaskId = typeof task.parentTaskId === "string" ? task.parentTaskId : null;
@@ -1800,7 +1819,7 @@ export class PhantomWebTransport implements Transport {
     // Phantom before titles, and chats Root started: the first message names the chat.
     if (!link.root && !link.workspace.title) {
       const first = link.history.find((e) => e.type === "userMessage");
-      const text = first?.type === "userMessage" ? (fromRoot(first.text) ?? first.text) : "";
+      const text = first?.type === "userMessage" ? (fromRoot(first.text) ?? scheduledPrompt(first.text) ?? first.text) : "";
       if (text.trim()) this.setTitle(link, oneLine(text.trim().split("\n")[0]).slice(0, 80));
     }
     if (link.uncertain && events.some((e) => e.type === "userMessage" || e.type === "turnEnd")) void this.settle(link).catch(() => {});

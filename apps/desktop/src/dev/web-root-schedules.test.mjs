@@ -9,7 +9,6 @@ const schedule = await app.load("/src/lib/schedule.ts");
 const { rootStep, noteWords, isAutomatic } = await app.load("/src/lib/root.ts");
 const { EventLog } = await app.load("/src/lib/phantomEvents.ts");
 const { RootRequestCard, NoteRow, SchedulePausedRow, FromScheduleMessage } = await app.load("/src/components/RootChat.tsx");
-const { Home } = await app.load("/src/components/Home.tsx");
 const { api } = await app.load("/src/lib/api.ts");
 const { createElement } = await import("react");
 const { createRoot } = await import("react-dom/client");
@@ -24,7 +23,11 @@ const run = async ({ tasks = {}, refuseZone = false, ...options }, body) => {
   schedule.useScheduledShown.setState({ shown: false });
   const p = fake.fakePhantom({ ids: ++runs, session: { subject: "user_1" }, plan: fake.plan("active"), features: { schedules: true }, limits: { schedules: { failuresInARow: 4, awayDays: 21 } }, launch: ({ prompt }) => /^(waits|keeps-running):/.exec(prompt)?.[1], ...options });
   const asked = [];
-  const fetch = (url, init = {}) => (asked.push({ method: (init.method ?? "GET").toUpperCase(), path: new URL(String(url)).pathname, body: init.body }), p.fetch(url, init));
+  const fetch = async (url, init = {}) => {
+    const { pathname: path } = new URL(String(url));
+    asked.push({ method: (init.method ?? "GET").toUpperCase(), path, body: init.body });
+    return refuseZone && path === "/v1/settings" ? Response.json({ error: { code: "validation_error", message: "Invalid request" } }, { status: 400 }) : p.fetch(url, init);
+  };
   const ids = {};
   for (const [prompt, mark] of Object.entries(tasks)) {
     const answer = await p.fetch(`${p.endpoint}/v1/tasks`, { method: "POST", headers: { Authorization: `Bearer ${fake.FAKE_KEY}`, "Idempotency-Key": crypto.randomUUID() }, body: JSON.stringify({ source: { repositoryId: fake.FAKE_REPO.id, revision: fake.REVISION }, agent: { family: "claude" }, prompt }) });
@@ -263,5 +266,4 @@ test("a run's message names the schedule above the prompt", () =>
   run({ tasks: { "Run one": CI } }, async ({ ids }) => {
     await draw(createElement(FromScheduleMessage, { sessionId: ids["Run one"], text: "Check **the** CI." }), async (el) => assert.equal(text(el), "Started by the schedule Failing CICheck **the** CI."));
     await draw(createElement(FromScheduleMessage, { sessionId: "elsewhere", text: "Go." }), async (el) => assert.equal(text(el), "Started by a scheduleGo."));
-    assert.ok(Home);
   }));

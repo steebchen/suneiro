@@ -3,7 +3,8 @@ import { transport } from "./transport";
 import type { Pause, TaskFailure, Unsaved } from "./taskFailure";
 import type { Phase } from "./cloudStatus";
 import type { Asked } from "./transcript";
-import type { RootDraft, RootNoteRow } from "./root";
+import type { RootDraft, RootNoteRow, RootSchedulePaused } from "./root";
+import type { ScheduleLimits, TaskSchedule } from "./schedule";
 import type { QueueChange, QueueItem } from "./web/messageQueue";
 
 /** Every command goes through the current transport (Tauri on desktop, Phantom on web). */
@@ -28,6 +29,8 @@ export type Workspace = {
   unread: boolean;
   /** Web: when the Cloud chat last did something, as Suneiro Cloud says; its list is sorted by it. */
   lastActivityAt?: number;
+  /** Web: a schedule made this task. */
+  schedule?: TaskSchedule;
   /** Archived: when it will be deleted for good. A Cloud chat by Suneiro Cloud, as it says itself; a workspace of this Mac by Suneiro. Null: there is no date. */
   deleteAt?: number | null;
   /** Web, archived chats: false when a Suneiro Cloud that says nothing about its archive won't restore it any more. It can only be read. */
@@ -276,6 +279,7 @@ export type CoreEvent = (| { type: "cloudRecoveryState"; sessionId: string; stat
   | { type: "rootModel"; sessionId: string; change: "changed" | "gone"; model: RootModel; /** With "gone", whether it was the user's Claude connection that was missing. Not there: the cloud didn't say. */ needsClaude?: boolean }
   /** Web, Root's chat: what a task told Root. */
   | { type: "rootNote"; sessionId: string; note: RootNoteRow }
+  | { type: "rootSchedulePaused"; sessionId: string; schedule: RootSchedulePaused }
   /** Web, Root's chat: Root remembers this from now on, or no longer. `text` null: it went with a chat that was deleted. */
   | { type: "rootMemory"; sessionId: string; id: string; change: "saved"; text: string | null }
   | { type: "rootMemory"; sessionId: string; id: string; change: "removed" }
@@ -329,12 +333,13 @@ export type CoreEvent = (| { type: "cloudRecoveryState"; sessionId: string; stat
   | { type: "workspaceTitle"; workspaceId: string; title: string }
   /** Web: the Cloud chat's new place in the list. */
   | { type: "workspaceActivity"; workspaceId: string; at: number }
+  | { type: "workspaceSchedule"; workspaceId: string; schedule: TaskSchedule | undefined }
   /** What Suneiro Cloud says about an archived chat. `restorable`: web. */
   | { type: "workspaceArchive"; workspaceId: string; archivedAt: number | null; deleteAt: number | null; restorable?: boolean }
   /** Web: the account's repositories changed, or which of them it can still use. */
   | { type: "cloudRepositories"; repos: Repo[] }
   /** Web: whether Suneiro Cloud runs tasks at all right now, each time it says what it offers. */
-  | { type: "cloudTasks"; closed: boolean; /** what capabilities say about the agents and their models */ agents?: unknown; /** and about the deletion of archived chats */ archiveDays?: number | null; /** and about the machines */ machineSizes?: unknown }
+  | { type: "cloudTasks"; closed: boolean; /** null: a cloud without schedules */ schedules?: ScheduleLimits | null; /** what capabilities say about the agents and their models */ agents?: unknown; /** and about the deletion of archived chats */ archiveDays?: number | null; /** and about the machines */ machineSizes?: unknown }
   /** `baseBranch`: web, once the repository's default branch is known. */
   | { type: "workspaceBranch"; workspaceId: string; branch: string; baseBranch?: string }
   | { type: "workspacePr"; workspaceId: string; pr: PrStatus | null }

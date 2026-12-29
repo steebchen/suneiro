@@ -47,7 +47,8 @@ import { customerText, isInviteRequired, isPlanLimitReached, isPlanRequired, pla
 import { IS_WEB, platform } from "../lib/platform";
 import { AccountSwitch, ChatAccount } from "./ChatAccount";
 import { REMOVED, REMOVED_STEP, ROOT_ID, chatNotes, fromRoot, isAutomatic, noteWords, rootStep } from "../lib/root";
-import { FromRootMessage, NoteCards, NoteRow, RootEmpty, RootRequestCard, RootStepRow } from "./RootChat";
+import { FromRootMessage, FromScheduleMessage, NoteCards, NoteRow, RootEmpty, RootRequestCard, RootStepRow, SchedulePausedRow, schedulePausedText } from "./RootChat";
+import { scheduledPrompt } from "../lib/schedule";
 import { ROOT_SUMMARY, RootMemoryRow, rootMemoryText } from "./RootMemory";
 import { RootFailure, RootLine, RootModelGone, RootModelLine, RootModelPicker, rootModelText } from "./RootModel";
 
@@ -299,6 +300,8 @@ function itemText(it: Item, rootModels: RootModels | null): string {
       return ROOT_SUMMARY[it.change];
     case "rootNote":
       return Object.values(noteWords(it.note)).join(" ");
+    case "rootSchedulePaused":
+      return schedulePausedText(it.schedule);
     default:
       return "";
   }
@@ -366,6 +369,8 @@ const Row = memo(function Row({ item: told, sessionId, noted }: { item: Item; se
       if (notes) return noted ? null : <NoteCards notes={notes} />;
       const root = fromRoot(item.text);
       if (root !== null) return <FromRootMessage text={root} />;
+      const scheduled = scheduledPrompt(item.text);
+      if (scheduled !== null) return <FromScheduleMessage sessionId={sessionId} text={scheduled} />;
       return (
         <div className="group flex items-start justify-end gap-1.5 pt-5 pb-1">
           {item.checkpoint && <RestoreButton sessionId={sessionId} commit={item.checkpoint} />}
@@ -457,6 +462,8 @@ const Row = memo(function Row({ item: told, sessionId, noted }: { item: Item; se
       return <RootLine>{ROOT_SUMMARY[item.change]}</RootLine>;
     case "rootNote":
       return <NoteRow note={item.note} />;
+    case "rootSchedulePaused":
+      return <SchedulePausedRow schedule={item.schedule} />;
     case "error":
       if (sessionId === ROOT_ID && item.failure) return <RootFailure text={item.text} />;
       return item.failure ? (

@@ -259,6 +259,12 @@ export function normalizeEvent(session: string, event: RemoteEvent, ts: number, 
       value = note ? { type: "rootNote", sessionId: session, note } : { type: "cloudIgnored", sessionId: session };
       break;
     }
+    case "schedule_paused": {
+      const id = context.root ? str(p.scheduleId) : null;
+      const name = str(p.name);
+      value = id && name ? { type: "rootSchedulePaused", sessionId: session, schedule: { id, name, code: str(p.code) ?? "", chatId: str(p.chatId) } } : { type: "cloudIgnored", sessionId: session };
+      break;
+    }
     case "memory_saved":
     case "memory_removed": {
       const entry = context.root ? str(p.id) : null;

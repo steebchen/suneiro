@@ -24,6 +24,7 @@ import { forgetCaches, onMoved, onSent } from "./forgetChat";
 import { cloudPause } from "./cloudPause";
 import { isModelRefusal, learnNames, modelGoneText, nameKey } from "./cloudModel";
 import { isMachineRefusal, MACHINE_REFUSED } from "./cloudMachine";
+import { fromSchedule, type ScheduleLimits } from "./schedule";
 import { dropGoneMachine, forgetMachines, handleMachineEvents, machinesAsOf, machineStored, takeMachines, useMachines } from "./machineStore";
 import { modelOption } from "./models";
 import { afterEdit, inComposer, NEW_TASK, withoutSent, type Outgoing, type SentDraft, type SentRef, type StoredMessage, type StoredSentDraft } from "./sentDraft";
@@ -79,7 +80,14 @@ export const idAfterReload = (s: Pick<State, "views">, sessionId: string, id = s
 
 /** A chat of the list. An archived one the user opened to read (`openArchived`) is only in the store. */
 export const inList = (workspace: Workspace) => workspace.status !== "archived";
-const firstListed = (workspaces: Workspace[]) => workspaces.find(inList)?.id ?? null;
+/** Web: a task that a schedule made stands apart (`ScheduledTasks`), until it asks something or the user does something with it. */
+export const isScheduled = (s: Pick<State, "sessions" | "views" | "workspaces">, workspace: Workspace) =>
+  !!workspace.schedule && inList(workspace) && fromSchedule(workspace.schedule, workspaceActivity(s, workspace.id) === "needs-input");
+/** What stands in the sidebar and under Tasks, with its numbers and keys. */
+export const inMainList = (s: Pick<State, "sessions" | "views" | "workspaces">, workspace: Workspace) => inList(workspace) && !isScheduled(s, workspace);
+/** The IDs of the tasks that stand apart, as one string: a new one only when they change. */
+export const scheduledIds = (s: Pick<State, "sessions" | "views" | "workspaces">) => s.workspaces.filter((w) => isScheduled(s, w)).map((w) => w.id).join(" ");
+const firstListed = (workspaces: Workspace[]) => workspaces.find((w) => inMainList({ ...get(), workspaces }, w))?.id ?? null;
 
 /** Why this Cloud chat can only be read, or null. */
 export function readOnlyReason(s: Pick<State, "repos" | "workspaces">, workspaceId: string): ReadOnly | null {
@@ -275,6 +283,8 @@ type State = {
   cloudRetention: Retention;
   /** After how many days Suneiro Cloud deletes an archived chat, as it says itself (lib/archive.ts). */
   archiveDays: ArchiveDays;
+  /** Web: what the cloud says about schedules; null without them. */
+  scheduleLimits: ScheduleLimits | null;
   /** The question before the very first archiving; `answer` goes on, or not. */
   archiveAsk: { cloud: number; days: number; here: number; answer: (go: boolean) => void } | null;
   /** A repository about to be removed, with the folders of its archived workspaces, which stay. */
@@ -361,6 +371,7 @@ export const useStore = create<State>(() => ({
   cloudFeatures: {},
   cloudRetention: undefined,
   archiveDays: undefined,
+  scheduleLimits: null,
   archiveAsk: null,
   removeAsk: null,
   archiveNotice: null,
@@ -520,7 +531,7 @@ function handleEvents(events: CoreEvent[]) {
   for (const e of events) {
     if (e.type === "cloudAccount") {
       const before = get().cloudAccount;
-      set({ cloudAccount: e.account, ...(!e.account.connected ? { startProblem: null, cloudTasksClosed: false, cloudCatalogs: {}, cloudFeatures: {}, cloudRetention: undefined, archiveDays: undefined, archiveNotice: null, cloudScopes: [], cloudRepositoryPolicy: { ...noRepositoryPolicy }, cloudRepositories: [] } : {}) });
+      set({ cloudAccount: e.account, ...(!e.account.connected ? { startProblem: null, cloudTasksClosed: false, cloudCatalogs: {}, cloudFeatures: {}, cloudRetention: undefined, archiveDays: undefined, scheduleLimits: null, archiveNotice: null, cloudScopes: [], cloudRepositoryPolicy: { ...noRepositoryPolicy }, cloudRepositories: [] } : {}) });
       // Plan, invite and repository answers belong to one account: forget them on sign-out or an account switch.
       if (!e.account.connected || before?.subject !== e.account.subject || before?.endpoint !== e.account.endpoint) {
         set({ modelChoices: {}, cloudModelNames: {} });
@@ -667,6 +678,10 @@ function handleEvents(events: CoreEvent[]) {
       set({ workspaces: inOrder(get().workspaces.map((w) => (w.id === e.workspaceId ? { ...w, lastActivityAt: e.at } : w))) });
       continue;
     }
+    if (e.type === "workspaceSchedule") {
+      set({ workspaces: get().workspaces.map((w) => (w.id === e.workspaceId ? { ...w, schedule: e.schedule } : w)) });
+      continue;
+    }
     if (e.type === "cloudRepositories") {
       set({ repos: keepOrder(get().repos, e.repos) });
       continue;
@@ -676,7 +691,7 @@ function handleEvents(events: CoreEvent[]) {
       // A new object for the same models would make the app check its repositories again, which reads this again.
       const listed = (all: Record<string, Catalog>) => JSON.stringify(Object.entries(all).map(([family, { models }]) => [family, models]));
       takeMachines(e, machinesAsOf());
-      set({ cloudTasksClosed: e.closed, ...(e.archiveDays === undefined ? {} : { archiveDays: e.archiveDays }), ...(listed(catalogs) === listed(get().cloudCatalogs) ? {} : offering(catalogs)) });
+      set({ cloudTasksClosed: e.closed, ...(e.archiveDays === undefined ? {} : { archiveDays: e.archiveDays }), ...(e.schedules === undefined ? {} : { scheduleLimits: e.schedules }), ...(listed(catalogs) === listed(get().cloudCatalogs) ? {} : offering(catalogs)) });
       continue;
     }
     if (e.type === "delegationChanged") {
@@ -1009,6 +1024,8 @@ function notifyAttention(a: Attention) {
   }
   const ws = s.workspaces.find((w) => (s.sessions[w.id] ?? []).some((x) => x.id === a.sessionId));
   if (!ws) return;
+  // Nobody waits for a run: it says something only in Root's chat.
+  if (a.kind !== "input" && isScheduled(s, ws)) return;
   if (!ws.unread) void actions.markUnread(ws.id, true);
   if (document.hasFocus() && s.selectedWorkspace === ws.id) return;
   const title = ws.title || (s.sessions[ws.id] ?? []).find((x) => x.title)?.title || ws.name;
@@ -2290,7 +2307,7 @@ export function startBadgeSync() {
   let last = -1;
   const update = async () => {
     const s = get();
-    const count = s.workspaces.filter((w) => inList(w) && (w.unread || workspaceActivity(s, w.id) === "needs-input")).length;
+    const count = s.workspaces.filter((w) => inMainList(s, w) && (w.unread || workspaceActivity(s, w.id) === "needs-input")).length;
     if (count === last) return;
     last = count;
     await platform.setBadgeCount(count);

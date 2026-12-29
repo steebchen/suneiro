@@ -1,5 +1,5 @@
 import { api } from "../api";
-import { actions, chatNow, inList, useStore } from "../store";
+import { actions, chatNow, inMainList, useStore } from "../store";
 import type { Destination } from "./webAuth";
 
 /**
@@ -108,7 +108,7 @@ function correct(go: () => void = () => {}) {
   }
 }
 
-const start = ({ workspaces }: Lists): Opening => ({ page: "workspace", selectedWorkspace: workspaces.find(inList)?.id ?? null, wantedTask: null });
+const start = (lists: Lists): Opening => ({ page: "workspace", selectedWorkspace: lists.workspaces.find((w) => inMainList(lists, w))?.id ?? null, wantedTask: null });
 
 /** What the address opens, without asking the cloud: a task that isn't here is looked for next (`look`). */
 function opening(lists: Lists): Opening & { named: boolean } {
