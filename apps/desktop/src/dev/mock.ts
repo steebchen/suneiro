@@ -25,7 +25,7 @@ const previewReviews = new Map<string, { revision: string; contentHash: string; 
 let providerConnections: CloudProviderConnection[] = [];
 
 /** `?cloud-queue`: a cloud chat whose messages wait in Suneiro Cloud (`=off`, `=paused`). */
-const queuePreview = createQueueMock({ mode: new URLSearchParams(location.search).get("cloud-queue"), emit: (...all) => emit(...all) });
+const queuePreview = createQueueMock({ mode: new URLSearchParams(location.search).get("cloud-queue"), paused: new URLSearchParams(location.search).get("cloud-paused"), pause: new URLSearchParams(location.search).get("pause"), emit: (...all) => emit(...all) });
 const cloudHistory = new Map<string, any[]>(
   ["wc1", "wc2", "wc3"].map((id) => [
     `s-${id}`,
@@ -84,7 +84,7 @@ function send(ch: Channel, message: any) {
 let events: Channel | null = null;
 const emit = (...batch: any[]) => {
   const normalized = batch.map((event) => {
-    if (!event.sessionId || event.type === "cloudConnection" || event.type === "cloudTask" || event.type === "cloudMachine" || event.type === "cloudQueue" || event.type === "cloudRecoveryState") return event;
+    if (!event.sessionId || event.type === "cloudConnection" || event.type === "cloudTask" || event.type === "cloudMachine" || event.type === "cloudQueue" || event.type === "cloudPause" || event.type === "cloudRecoveryState") return event;
     const session = Object.values(sessions).flat().find((x) => x.id === event.sessionId);
     if (!isCloudWorkspace(workspaces.find((w) => w.id === session?.workspaceId))) return event;
     const history = cloudHistory.get(event.sessionId) ?? [];
@@ -459,6 +459,7 @@ const handlers: Record<string, (a: any) => any> = {
       return Promise.reject({ outcome: "unclear", message: "Preview", operation: a.operation, missing: true, imageLost: true });
     }
     supervision.admit(a.sessionId);
+    if (a.goesOn) queuePreview.goesOn(a.sessionId);
     if (recoveryWorkspace && isCloudWorkspace(recoveryWorkspace)) recoveryFixture.acknowledgeSend(recoveryWorkspace.id);
     previewCloudDrafts.delete(a.sessionId);
     // As the core passes on a Cloud task that lost its machine while a command ran, before anything was saved ("lost machine saved": something was).

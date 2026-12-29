@@ -267,8 +267,7 @@ In the Mac app the requests are the core's (`crates/core/src/cloud/queue.rs`), a
 
 **In the Mac app** the same rows and actions run over the core's commands `queue_message`, `queue_change`, `queue_editing`, `queue_lookup` and `queue_refresh`, and its event `cloudQueue`:
 
-- The core reads the task every second and tells the list when it is another one. The event also says whether the task is paused (`pause`, only while the queue is on).
-  There is no *Continue* there; a message from the text box goes on with the task, without `whenBusy`.
+- The core reads the task every second and tells the list when it is another one.
 - A new message follows the rules of every cloud message (*Sending a message* in `docs/CLOUD.md`): its key and its request are stored before it goes out, and nothing goes past one without a
   clear answer ("First try the message above again."). After a restart of the app it is in the chat again, with *Try again*. *Delete* tells the core (`queue_forget`), which then never sends it again.
 - What is still on its way inside the app when the user presses Stop doesn't go out (`task_stopped`). If it met the Stop on the network and nobody can say what came of it, the core sends one more `cancel`.
@@ -611,6 +610,10 @@ store) plus about 1,260 web-only lines (`lib/web/*`, `WebSignIn`,
     The cloud begins with this pause about a minute after a Stop, and no event says so: the page reads a stopped task ten times, every 30 seconds
     (`watchPause`). A message in that minute goes out as always; one after it is refused with `pause_pending`, and then the note is the whole answer.
   - Tests: `src/dev/{web-continue,web-ended-task}.test.mjs`. By hand: `POST /__sandbox?do=limit` (or `stopped`, `failed`, `exited`), then `do=paused` or `do=gone` (`fakePhantomServer.mjs`).
+  - **In the Mac app** the note, its words and *Continue* are the same (`PauseNote`, `pauseText`). The core says what the task says (`cloud/pause.rs`, event `cloudPause`), and `fromPause`
+    makes the web's state of it. An event that the task has ended waits in the core until the task was read, so a pause never looks like a failure; one that an older chat has stored goes with the pause or
+    with the next message (`isCoreEnd`). `send_prompt` with `goesOn` reads the task right before it sends, as `stillPaused` does. The core reads it every second anyway, so there is no `pauseTiming`.
+    Tests: `cloud/pause_tests.rs`, `src/dev/desktop-queue.test.mjs`. In the browser preview: `?cloud-paused=<pauseReason>`, with `&pause=pausing` or `&pause=files_gone`.
 - **Too much output**: `turn_log_limit` on an `interrupted` event reads "This task stopped because one
   turn produced more output than Suneiro Cloud can store", with what to ask for next time. The cloud's
   other storage codes (`storage_pressure`, `storage_limit`) have no sentence of their own yet: the chat says that

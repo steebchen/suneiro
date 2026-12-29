@@ -1,5 +1,7 @@
 //! Messages that wait in Suneiro Cloud. Each is a paid turn: it never goes out twice, nor after the user's Stop.
 use super::*;
+#[path = "pause_tests.rs"]
+mod pause_tests;
 
 /// What becomes of the next write to the queue.
 #[derive(Clone, Copy, PartialEq)]
@@ -329,6 +331,14 @@ impl Chat {
     fn list(&self) -> Value {
         self.lists().pop().expect("a list")
     }
+    fn pauses(&self) -> Vec<Value> {
+        let events = self.events.lock();
+        let pauses = events.iter().filter(|e| e["type"] == "cloudPause");
+        pauses.cloned().collect()
+    }
+    fn pause(&self) -> Value {
+        self.pauses().pop().expect("a pause")
+    }
     fn turns(&self) -> Vec<String> {
         self.fake.lock().turns.clone()
     }
@@ -381,7 +391,7 @@ async fn a_message_waits_goes_next_or_is_a_turn_and_the_list_is_the_clouds() -> 
     let list = chat.list();
     assert_eq!(texts(&list), ["Two", "Now"]);
     assert_eq!(list["limit"], 5);
-    assert_eq!((&list["pause"], list.get("held")), (&Value::Null, None));
+    assert_eq!(list.get("held"), None);
     // The same key again is the same message.
     assert_eq!(chat.queue("One", "queue", &key).await, Ok(false));
     assert_eq!(chat.posts().len(), 3);
@@ -784,7 +794,7 @@ async fn a_paused_task_gets_neither_when_busy_nor_send() -> Result<()> {
         id
     };
     chat.look().await?;
-    assert_eq!(chat.list()["pause"], "paused");
+    assert_eq!(chat.pause()["pause"], "paused");
     let said = chat.queue("Two", "queue", &new_key()).await.unwrap_err();
     assert_eq!(said["code"], "task_paused");
     for change in [SEND, NOW] {
@@ -792,11 +802,21 @@ async fn a_paused_task_gets_neither_when_busy_nor_send() -> Result<()> {
         assert_eq!(said["code"], "task_paused");
     }
     assert_eq!(chat.writes(), vec![]);
-    // The person's own message goes on with the task, as before.
-    assert!(!chat.send("Go on").await?);
+    // Only the person's own Continue goes on with the task.
+    let error = chat.send("By itself").await.unwrap_err();
+    let error = serde_json::to_value(error.downcast_ref::<Unsent>())?;
+    assert_eq!(
+        (&error["outcome"], &error["code"]),
+        (&json!("refused"), &json!("task_paused"))
+    );
+    assert_eq!(chat.writes(), vec![]);
+    let goes_on = chat
+        .cloud
+        .continue_task("session", "Go on".into(), vec![], None);
+    assert!(!goes_on.await?);
     assert_eq!(chat.posts()[0].raw_body, r#"{"prompt":"Go on"}"#);
     chat.look().await?;
-    assert_eq!(chat.list()["pause"], Value::Null);
+    assert_eq!(chat.pause()["pause"], Value::Null);
     assert_eq!(chat.change(&id, QueueChange::Delete).await, Ok(false));
     Ok(())
 }

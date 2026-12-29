@@ -543,6 +543,14 @@ impl Store {
         }
         Ok(phase)
     }
+    /// The failure of the task's last turn, as its event has it. None if that ended well, was stopped, or still runs.
+    pub(super) fn cloud_failed_turn(&self, workspace_id: &str) -> Result<Option<Value>> {
+        let raw: Option<String> = self.conn.lock().query_row("SELECT raw FROM cloud_events WHERE workspace_id=?1 AND json_extract(raw,'$.type') IN ('user_message','turn_completed','turn_failed','cancelled','interrupted') ORDER BY seq DESC LIMIT 1", [workspace_id], |r| r.get(0)).optional()?;
+        let Some(raw) = raw else { return Ok(None) };
+        let event: RemoteEvent = serde_json::from_str(&raw)?;
+        let failed = matches!(event.kind.as_str(), "turn_failed" | "interrupted");
+        Ok(failed.then(|| json!({"type":event.kind,"ts":event.ts,"payload":{"code":event.payload["code"],"message":said(&event.payload,"")}})))
+    }
     pub(super) fn cloud_never_started(&self, workspace_id: &str) -> Result<Option<String>> {
         never_started(&self.conn.lock(), workspace_id)
     }
@@ -912,6 +920,14 @@ fn normalize(session: &str, event: &RemoteEvent, ts: i64) -> Value {
         "status" if p["reason"] == "changes_saved" => {
             json!({"type":"changesSaved","sessionId":session})
         }
+        // At a pause nothing failed. The task itself says what becomes of it.
+        "status" if super::pause::is_news(&p["reason"]) => {
+            let mut news = json!({"type":"sessionState","sessionId":session,"state":"idle","error":null,"phase":null});
+            if p["reason"] == super::pause::TASK_ENDED {
+                news["pauseReason"] = p["reason"].clone();
+            }
+            news
+        }
         "status" => {
             json!({"type":"sessionState","sessionId":session,"state":state(p["status"].as_str().unwrap_or("interrupted")),"error":if matches!(p["status"].as_str(),Some("failed"|"interrupted"|"expired")) {allocation.or(Some("Cloud execution stopped; reconnect for server state"))} else {None},"phase":Phase::of(p)})
         }
@@ -933,6 +949,10 @@ fn normalize(session: &str, event: &RemoteEvent, ts: i64) -> Value {
         // The one end of a turn whose cause the app shows (`notStarted` in `taskFailure.ts`): the task never ran.
         "interrupted" if p["code"] == NEVER_STARTED => {
             json!({"type":"turnEnd","sessionId":session,"stopReason":"interrupted","ts":ts,"failure":{"taskId":event.task_id,"code":NEVER_STARTED,"at":if ts > 0 {json!(ts)} else {Value::Null},"message":start_failed(p),"next":"new-task"}})
+        }
+        // The message that was to go on with a paused task. Its text goes back to the text box.
+        "interrupted" if p["code"] == super::pause::CONTINUE_FAILED => {
+            json!({"type":"turnEnd","sessionId":session,"stopReason":"interrupted","ts":ts,"failure":{"taskId":event.task_id,"code":super::pause::CONTINUE_FAILED,"at":if ts > 0 {json!(ts)} else {Value::Null},"message":said(p,super::pause::NOT_CONTINUED),"next":null}})
         }
         "turn_completed" | "turn_failed" | "cancelled" | "interrupted" => {
             json!({"type":"turnEnd","sessionId":session,"stopReason":p["stopReason"].as_str().unwrap_or(&event.kind),"ts":ts})
@@ -1034,6 +1054,10 @@ pub(super) const START_FAILED: &str =
     "The cloud computer for this task did not start. Your message is still here.";
 /// The cloud's own words for `NEVER_STARTED`: only they say whether to wait, and what it cost (Phantom's docs/API.md). On one line, and not endless.
 fn start_failed(payload: &Value) -> String {
+    said(payload, START_FAILED)
+}
+/// The cloud's own words in an event, or `otherwise`. The app makes them safe to show.
+fn said(payload: &Value, otherwise: &str) -> String {
     let said = payload["message"].as_str().unwrap_or("");
     let said: String = said
         .replace(char::is_control, " ")
@@ -1042,7 +1066,7 @@ fn start_failed(payload: &Value) -> String {
         .take(500)
         .collect();
     if said.is_empty() {
-        START_FAILED.into()
+        otherwise.into()
     } else {
         said
     }

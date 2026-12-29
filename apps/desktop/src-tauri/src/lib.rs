@@ -293,8 +293,14 @@ fn session_events(app: State<'_, App>, session_id: String) -> Res<Vec<Value>> {
 }
 
 #[tauri::command]
-async fn send_prompt(app: State<'_, App>, session_id: String, text: String, images: Option<Vec<String>>, operation: Option<String>) -> Result<Value, Value> {
-    let queued = app.core.send_prompt(&session_id, text, images.unwrap_or_default(), operation).await.map_err(unsent)?;
+async fn send_prompt(app: State<'_, App>, session_id: String, text: String, images: Option<Vec<String>>, operation: Option<String>, goes_on: Option<bool>) -> Result<Value, Value> {
+    let images = images.unwrap_or_default();
+    let sent = if goes_on == Some(true) {
+        app.core.continue_task(&session_id, text, images, operation).await
+    } else {
+        app.core.send_prompt(&session_id, text, images, operation).await
+    };
+    let queued = sent.map_err(unsent)?;
     Ok(serde_json::json!({ "queued": queued }))
 }
 

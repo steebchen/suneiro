@@ -11,6 +11,7 @@ mod endpoint;
 mod http;
 mod images;
 mod machine;
+mod pause;
 mod publish;
 mod queue;
 mod recovery;
@@ -81,6 +82,13 @@ pub struct CloudAccount {
     /// Tells a person who used an account on the previous deployment that accounts moved.
     pub notice: Option<String>,
 }
+/// What the UI is told only once the task itself was read.
+#[derive(Default)]
+struct Held {
+    events: Vec<(u64, Value)>,
+    /// Questions and permissions that ended with their turn.
+    closed: Vec<Value>,
+}
 
 pub struct Cloud {
     store: Arc<Store>,
@@ -103,6 +111,8 @@ pub struct Cloud {
     queue_limit: Mutex<Option<u64>>,
     /// The list of waiting messages that the UI has, by session.
     queues: Mutex<HashMap<String, queue::Shown>>,
+    /// The sessions whose task the UI knows as paused.
+    paused: Mutex<std::collections::HashSet<String>>,
     /// How often the user pressed Stop, by session.
     stops: Mutex<HashMap<String, u64>>,
     /// When the cloud was last asked whether a chat it can't find still exists, by workspace.
@@ -163,6 +173,7 @@ impl Cloud {
             archive_days: Mutex::new(None),
             queue_limit: Mutex::new(None),
             queues: Mutex::new(HashMap::new()),
+            paused: Mutex::default(),
             stops: Mutex::new(HashMap::new()),
             missing_since: Mutex::new(HashMap::new()),
         }))
@@ -1068,20 +1079,22 @@ impl Cloud {
         force_snapshot: bool,
     ) -> Result<()> {
         let link = self.store.cloud_link(&link.workspace_id)?;
-        let mut link = self.sync_events(link, task, session).await?;
-        let mut snapshot = self.task_snapshot(&link, task).await?;
-        // A message left the list: its event is in the chat before that, so it is never in neither, nor taken for deleted.
-        for _ in 0..2 {
-            if snapshot["lastSeq"]
-                .as_u64()
-                .is_none_or(|seq| seq <= link.cursor)
-                || !queue::left(&link.projection["task"], &snapshot["task"])
-            {
-                break;
+        // An event that the task has ended, and those after it, wait until the task says whether it is only paused.
+        let mut held = Held::default();
+        let read = self.read_all(link, task, session, &mut held).await;
+        let paused = read
+            .as_ref()
+            .is_ok_and(|(_, snapshot)| pause::state(&snapshot["task"]).is_some());
+        for (seq, mut event) in held.events {
+            if paused {
+                pause::without_end(&mut event);
             }
-            link = self.sync_events(link, task, session).await?;
-            snapshot = self.task_snapshot(&link, task).await?;
+            self.emit_event(session, seq, event);
         }
+        for request in &held.closed {
+            self.emit_resolved(session, request);
+        }
+        let (link, snapshot) = read?;
         if self.is_gone(&link, &snapshot["task"])? {
             return self.forget(&link);
         }
@@ -1118,6 +1131,37 @@ impl Cloud {
         self.set_connection(session, true);
         Ok(())
     }
+    /// The task's events up to its last one, and then the task.
+    async fn read_all(
+        &self,
+        link: Link,
+        task: &str,
+        session: &str,
+        held: &mut Held,
+    ) -> Result<(Link, Value)> {
+        let mut link = self.sync_events(link, task, session, held).await?;
+        let mut snapshot = self.task_snapshot(&link, task).await?;
+        // A message left the list: its event is in the chat before that, so it is never in neither, nor taken for deleted.
+        for _ in 0..2 {
+            if snapshot["lastSeq"]
+                .as_u64()
+                .is_none_or(|seq| seq <= link.cursor)
+                || !queue::left(&link.projection["task"], &snapshot["task"])
+            {
+                break;
+            }
+            link = self.sync_events(link, task, session, held).await?;
+            snapshot = self.task_snapshot(&link, task).await?;
+        }
+        Ok((link, snapshot))
+    }
+    fn emit_event(&self, session: &str, seq: u64, event: Value) {
+        self.emitter.emit_remote(Event::CloudEvent {
+            session_id: session.into(),
+            seq,
+            event,
+        });
+    }
     async fn task_snapshot(&self, link: &Link, task: &str) -> Result<Value> {
         let snapshot = self
             .read(
@@ -1131,8 +1175,14 @@ impl Cloud {
         );
         Ok(snapshot)
     }
-    /// Reads the task's events up to its last one.
-    async fn sync_events(&self, mut link: Link, task: &str, session: &str) -> Result<Link> {
+    /// Reads the task's events up to its last one. `held`: from the first that says the task has ended.
+    async fn sync_events(
+        &self,
+        mut link: Link,
+        task: &str,
+        session: &str,
+        held: &mut Held,
+    ) -> Result<Link> {
         loop {
             let page = self
                 .read(
@@ -1155,11 +1205,11 @@ impl Cloud {
             let before = link.cursor;
             let asked = cache::open_requests(&link.projection, &events);
             for (seq, event) in self.store.cloud_cache_page(&link, &events)? {
-                self.emitter.emit_remote(Event::CloudEvent {
-                    session_id: session.into(),
-                    seq,
-                    event,
-                });
+                if held.events.is_empty() && !pause::is_end(&event) {
+                    self.emit_event(session, seq, event);
+                } else {
+                    held.events.push((seq, event));
+                }
             }
             link = self.store.cloud_link(&link.workspace_id)?;
             // Closed by the end of their turn: no event of their own says so.
@@ -1168,7 +1218,12 @@ impl Cloud {
                 .iter()
                 .filter(|r| !open.iter().any(|o| o["id"] == r["id"]))
             {
-                self.emit_resolved(session, request);
+                // Never before the question itself.
+                if held.events.is_empty() {
+                    self.emit_resolved(session, request);
+                } else {
+                    held.closed.push(request.clone());
+                }
             }
             ensure!(
                 highwater >= link.cursor,
@@ -1215,10 +1270,17 @@ impl Cloud {
         if persist_metadata {
             self.take_archive(&workspace, task)?;
         }
+        let paused = pause::state(task).is_some();
+        if !paused {
+            self.emit_pause(session, &local_session.workspace_id, task)?;
+        }
         self.emitter.emit_remote(Event::SessionState {
             session_id: session.into(),
-            state: cache::state(status).into(),
-            error: if matches!(status, "failed" | "interrupted" | "expired") {
+            // A paused task can have any status, and nothing failed.
+            state: if paused { "idle" } else { cache::state(status) }.into(),
+            error: if paused {
+                None
+            } else if matches!(status, "failed" | "interrupted" | "expired") {
                 Some(
                     if let Some(message) =
                         self.store.cloud_never_started(&local_session.workspace_id)?
@@ -1235,8 +1297,15 @@ impl Cloud {
             } else {
                 None
             },
-            phase: Some(self.store.cloud_start(&local_session.workspace_id, task)?),
+            phase: if paused {
+                None
+            } else {
+                Some(self.store.cloud_start(&local_session.workspace_id, task)?)
+            },
         });
+        if paused {
+            self.emit_pause(session, &local_session.workspace_id, task)?;
+        }
         self.emitter.emit_remote(publish::task_event(session, task));
         self.emitter.emit_remote(Event::SessionCapabilities {
             session_id: session.into(),

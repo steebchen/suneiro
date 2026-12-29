@@ -30,7 +30,7 @@ import { afterEdit, inComposer, NEW_TASK, withoutSent, type Outgoing, type SentD
 import { chatStatus, lastTurn, type Phase, shortStatus } from "./cloudStatus";
 import { attachable } from "./cloudImages";
 import { CANT_SAY, IMAGE_LOST, isUnexplained, NO_CONNECTION, NOT_THERE, NOT_THERE_YET, pauseProblem, sendProblem } from "./web/sendProblem";
-import { CONTINUE_FAILED, NEVER_STARTED, type Pause } from "./taskFailure";
+import { CONTINUE_FAILED, fromPause, NEVER_STARTED, type Pause } from "./taskFailure";
 import type { MessageQueue } from "./web/messageQueue";
 import * as cloudQueue from "./web/queueActions";
 
@@ -131,7 +131,7 @@ export type SessionView = {
   phase: Phase | null;
   /** web: the cloud task takes no more messages; the way on is a new task */
   ended: boolean;
-  /** web: the task is paused, and goes on only with the person's own message (`continueTask`) */
+  /** the task is paused, and goes on only with the person's own message (`continueTask`) */
   pause?: Pause | null;
   /** ... for this reason, as the cloud says it */
   pauseReason?: string;
@@ -477,7 +477,7 @@ async function startFailed(e: unknown) {
 
 function handleEvents(events: CoreEvent[]) {
   if (!get().ready) { startupEvents.push(...events); return; }
-  events = events.map((e) => e.type === "cloudEvent" ? { ...e.event, cloudSeq: e.seq } : e).filter((e) => {
+  events = events.map((e) => (e.type === "cloudEvent" ? { ...e.event, cloudSeq: e.seq } : e.type === "cloudPause" ? fromPause(e) : e)).filter((e) => {
     if (!("sessionId" in e) || e.cloudSeq === undefined) return true;
     if (e.cloudSeq <= (cloudHighwater.get(e.sessionId) ?? -1)) return false;
     cloudHighwater.set(e.sessionId, e.cloudSeq);
@@ -814,8 +814,6 @@ function handleEvents(events: CoreEvent[]) {
           if (!IS_WEB && neverStarted(e)) v.ended = true;
           break;
         case "cloudQueue":
-          // The web's comes with the task's state.
-          if (e.pause !== undefined && (v.pause ?? null) !== e.pause) Object.assign(v, { pause: e.pause, pauseProblem: null });
           v = cloudQueue.took(v, sessionId, e);
           queues.push(sessionId);
           break;
@@ -2044,7 +2042,7 @@ export const actions = {
     void actions.send(sessionId, next.text, next.images);
   },
 
-  /** Web: the person goes on with a paused task, with what is in the text box. It is a message like any other. */
+  /** The person goes on with a paused task, with what is in the text box. It is a message like any other. */
   async continueTask(sessionId: string) {
     const view = get().views[sessionId];
     // One wish, one message: a second click can come before the first is drawn.
@@ -2079,6 +2077,15 @@ export const actions = {
       return void (await post(sessionId, { text, images, operation: same ? from!.pending!.operation : undefined, sent: from && inComposer(from) === "draft" ? from : undefined, edits: same ? undefined : from?.pending }, { blank }));
     }
     if (before && isCloudSession(sessionId)) {
+      if (before.pause) {
+        const back = () => {
+          actions.setDraft(sessionId, joined(text, get().drafts[sessionId]));
+          actions.setAttachments(sessionId, [...new Set([...images, ...(get().attachments[sessionId] ?? [])])]);
+        };
+        // As on the web: only text goes on with it, one message at a time.
+        if (before.pause !== "paused" || before.outgoing || images.length) return back();
+        return postOrReturn(sessionId, { text, images }, back, { blank });
+      }
       // The one above comes first.
       if (before.outgoing) return actions.queue(sessionId, text, images);
       return postOrReturn(sessionId, { text, images }, backToComposer(sessionId, { text, images }));
@@ -2386,6 +2393,8 @@ function takeBack(sessionId: string, end: Extract<CoreEvent, { type: "turnEnd" }
   else actions.recallSent(sessionId, { text, seq });
 }
 
+/** The Mac's core sends its events in batches, one every 16 ms. */
+const EVENTS_MS = 50;
 type Again = { /** Nothing goes back to the text box. */ blank?: boolean; /** A turn of another device runs: nothing is wrong with the message. */ busy?: () => void; seen?: number; /** an earlier try, open until `at`, may have reached the cloud */ doubt?: boolean; at?: number };
 
 /** The message on its way after what the cloud, or the core for it, says about its key; null once its event is in the chat. */
@@ -2425,7 +2434,7 @@ async function post(sessionId: string, { text, images, sent, edits, lost, operat
     if (view.cloudConnection?.connected === false) throw new Error("The connection to Suneiro Cloud is lost. Try again once it is back.");
     const picked = machineStored(sessionId);
     if (picked) await picked;
-    const answer = await api.sendPrompt(sessionId, text, images, operation);
+    const answer = await api.sendPrompt(sessionId, text, images, operation, !IS_WEB && !!view.pause);
     const out = now();
     if (out?.operation !== operation) return;
     const chat = chatNow(sessionId);
@@ -2457,12 +2466,15 @@ async function post(sessionId: string, { text, images, sent, edits, lost, operat
       return "refused";
     }
     // A paused task, or one that wasn't there any more when it was asked: the text goes back to its box, and why is said beside it.
-    if (IS_WEB && !unsure && (view.pause || get().views[chatNow(sessionId)]?.pause)) {
+    if (!unsure && (view.pause || get().views[chatNow(sessionId)]?.pause)) {
       const chat = chatNow(sessionId);
+      // The core has read the task again, and its events come a moment after its answer.
+      if (!IS_WEB) await new Promise((done) => setTimeout(done, EVENTS_MS));
+      if (now()?.operation !== operation) return;
       continuing.delete(sessionId);
       usePlanStore.getState().noteError(e);
       if (isPlanRequired(e)) void actions.explainPlanRefusal();
-      if (isModelRefusal(e)) void actions.loadCloudCatalogs(true);
+      if (isModelRefusal(e)) void actions.loadCloudCatalogs(IS_WEB);
       showOutgoing(chat, blank ? null : { ...out, state: "refused" });
       if (!blank) actions.editFailed(chat);
       const after = get().views[chat];

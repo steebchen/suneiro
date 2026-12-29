@@ -256,6 +256,11 @@ impl Core {
         }
     }
 
+    /// The user goes on with a paused cloud task: a paid turn, sent only if no other device was first (`cloud/pause.rs`).
+    pub async fn continue_task(self: &Arc<Self>, session_id: &str, text: String, images: Vec<String>, operation: Option<String>) -> Result<bool> {
+        self.cloud_chat(session_id)?.continue_task(session_id, text, images, operation).await
+    }
+
     fn cloud_chat(&self, session_id: &str) -> Result<&Arc<crate::cloud::Cloud>> {
         ensure!(self.is_cloud_session(session_id)?, "not a cloud chat");
         self.ensure_cloud_session_unrestricted(session_id)?;

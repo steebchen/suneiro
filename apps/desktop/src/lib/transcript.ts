@@ -3,7 +3,7 @@ import { foldPublish, openedBy, type PublishState } from "./cloudPublish";
 import { type CommandResult, recordedStep } from "./commandResult";
 import { stepCommand } from "./permission";
 import type { RootNoteRow } from "./root";
-import { changesMissing, CONNECTION_LOST, filesAfterPause, NEVER_STARTED, notStarted, saysMore, shortCommand, TASK_ENDED, type TaskFailure, type Unsaved } from "./taskFailure";
+import { changesMissing, CONNECTION_LOST, filesAfterPause, isCoreEnd, NEVER_STARTED, notStarted, saysMore, shortCommand, TASK_ENDED, type TaskFailure, type Unsaved } from "./taskFailure";
 
 export type ToolContent =
   | { type: "content"; content: { type: string; text?: string } }
@@ -157,6 +157,10 @@ export function applyEvents(t: Transcript, events: CoreEvent[], agent?: string):
   const forgetEnds = (failed = false) => {
     for (let i = items.length - 1; i >= 0 && items[i].kind !== "user"; i--) {
       const it = items[i];
+      if (it.kind === "error" && !it.failure && isCoreEnd(it.text)) {
+        remove(i);
+        continue;
+      }
       if (it.kind !== "error" || it.stays || it.failure?.next !== "new-task" || ["turn_failed", "files_gone"].includes(it.failure.code)) continue;
       if (failed && !it.failure.finished) items[i] = { ...it, stays: true };
       else remove(i);

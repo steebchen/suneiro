@@ -801,7 +801,7 @@ function Composer({ sessionId, workspaceId }: { sessionId: string; workspaceId: 
   const publishes = usePublishStore((s) => { const run = waitsFor(s.chats[sessionId] ?? newPublish); return run ? (run.update ? "update" : "create") : null; });
   const unfinished = usePublishStore((s) => !!s.chats[sessionId]?.run?.unfinished);
   // Paused: only the person's own message goes on, also an empty one, and one at a time.
-  const pause = useStore((s) => (IS_WEB && s.views[sessionId]?.pause) || null);
+  const pause = useStore((s) => s.views[sessionId]?.pause || null);
   const onItsWay = useStore((s) => ["sending", "checking", "accepted"].includes(s.views[sessionId]?.outgoing?.state ?? ""));
   const canSend = !publishes && !modelGone && !cloudGone && !ended && !planNeeded && !(closed && !started) && !recoveryBlocked && (!cloud || imageInput === true || images.length === 0) && !over.length && (pause ? pause === "paused" && !onItsWay && !images.length : !!draft.trim() || images.length > 0);
   /** `soon`: now, where that is offered, and otherwise after this turn like any other. */
@@ -809,7 +809,7 @@ function Composer({ sessionId, workspaceId }: { sessionId: string; workspaceId: 
     const text = draft.trim();
     if (pause) {
       if (!canSend) return;
-      offerNotifications();
+      if (IS_WEB) offerNotifications();
       void actions.continueTask(sessionId);
       ref.current?.focus();
       return;
