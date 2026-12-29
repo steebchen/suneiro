@@ -18,10 +18,10 @@ const ZONE = Intl.DateTimeFormat().resolvedOptions().timeZone;
 const CI = { id: "s1", runId: "r1", name: "Failing CI" };
 let runs = 7100;
 /** `tasks`: prompt -> its mark. Every request of the app is in `asked`. */
-const run = async ({ tasks = {}, refuseZone = false, ...options }, body) => {
+const run = async ({ tasks = {}, asking = [], refuseZone = false, ...options }, body) => {
   app.clearStorage();
   schedule.useScheduledShown.setState({ shown: false });
-  const p = fake.fakePhantom({ ids: ++runs, session: { subject: "user_1" }, plan: fake.plan("active"), features: { schedules: true }, limits: { schedules: { failuresInARow: 4, awayDays: 21 } }, launch: ({ prompt }) => /^(waits|keeps-running):/.exec(prompt)?.[1], ...options });
+  const p = fake.fakePhantom({ ids: ++runs, session: { subject: "user_1" }, plan: fake.plan("active"), features: { schedules: true }, limits: { schedules: { failuresInARow: 4, awayDays: 21 } }, launch: ({ prompt }) => /^(keeps-running):/.exec(prompt)?.[1], ...options });
   const asked = [];
   const fetch = async (url, init = {}) => {
     const { pathname: path } = new URL(String(url));
@@ -35,11 +35,12 @@ const run = async ({ tasks = {}, refuseZone = false, ...options }, body) => {
     assert.ok(task?.id, prompt);
     ids[prompt] = task.id;
     if (mark) p.tasks.get(task.id).schedule = mark;
+    if (asking.includes(prompt)) p.ask(task.id, "question", `ask-${task.id}`);
   }
   try {
     await app.open(p.endpoint, fetch);
     await until("the tasks", () => s().workspaces.length === Object.keys(tasks).length);
-    await body({ p, ids, asked, reload: async () => { await app.close(); await app.open(p.endpoint, fetch); await until("the tasks", () => s().workspaces.length > 0); } });
+    await body({ p, ids, asked, reload: async () => { await app.close(); await app.open(p.endpoint, fetch); await until("the tasks", () => s().workspaces.length === Object.keys(tasks).length); } });
   } finally {
     await app.close();
   }
@@ -94,7 +95,7 @@ test("tasks of schedules stand apart in the sidebar and under Tasks, with their 
   }));
 
 test("one that asks something, and one that the user did something with, stand in the list by themselves", () =>
-  run({ tasks: { "Mine": null, "Quiet run": CI, "waits: Asking run": { ...CI, runId: "r2" }, "Kept run": { ...CI, runId: "r3", kept: true } } }, async ({ p, ids }) => {
+  run({ asking: ["Asking run"], tasks: { "Mine": null, "Quiet run": CI, "Asking run": { ...CI, runId: "r2" }, "Kept run": { ...CI, runId: "r3", kept: true } } }, async ({ p, ids }) => {
     assert.ok(has(inRepos(), "Kept run") && has(inRepos(), "Asking run"), inRepos().join(" | "));
     assert.equal(text(line()), "1 task from schedules");
     // The user writes in it on another device.
