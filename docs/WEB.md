@@ -891,8 +891,8 @@ sidebar, Settings → Cloud and the command palette. State and wording live in
   The model requests a day are in `DAILY_MODEL_REQUESTS` there and the sandbox minutes a month in `MONTHLY_SANDBOX_MINUTES`,
   and nowhere else in the apps; they must be the accounts service's (`GET /v1/plans`), because capabilities report only the
   present plan's.
-- **What is never shown**: about the account's own plan, a price, an amount or a limit the API did not send; nothing counts
-  the credits yet, so none are shown as used or left. Usage is shown as reported.
+- **What is never shown**: about the account's own plan, a price, an amount or a limit the API did not send; and credits,
+  because nothing counts them yet. Usage is shown as reported.
   *Time per task* is capabilities `limits.maxExecutionSeconds`. *Tasks at once* is
   `limits.maxActiveTasks`, and only while the plan's own cap can't be the lower one. The
   plan's numbers for these two are never shown.

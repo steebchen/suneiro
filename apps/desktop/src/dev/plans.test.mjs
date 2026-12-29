@@ -80,11 +80,10 @@ test("no plan's text promises more than production and the accounts service give
 });
 
 test("every plan's text names its limits as upper limits, and only what Cloud has", () => {
-  for (const { id, entitlements: limits, features, priceDisplay } of PLANS)
+  for (const { id, entitlements: limits, features } of PLANS)
     assert.deepEqual(
       features,
       [
-        `${priceDisplay.split(" ")[0]} in AI and sandbox credits every month`,
         id === "cloud-starter" ? "Small cloud computers" : "Small, medium and large cloud computers",
         limits.maxConcurrentTasks === 1 ? "1 cloud task at a time" : `Up to ${limits.maxConcurrentTasks} cloud tasks at once`,
         `Up to ${limits.dailyTurns} turns and ${limits.dailyModelRequests.toLocaleString("en-US")} model requests a day`,
@@ -96,10 +95,14 @@ test("every plan's text names its limits as upper limits, and only what Cloud ha
     );
 });
 
+test("no plan's text promises credits: nothing counts or shows them", () => {
+  for (const { id, ...plan } of PLANS) assert.doesNotMatch(JSON.stringify(plan), /credit/i, id);
+});
+
 const PER_TASK = "Up to 150 minutes per task at a time, or 100 model requests if sooner";
 
 test("the time per task and its model requests are one sentence, the same on every plan", () => {
-  for (const { id, features } of PLANS) assert.equal(features[5], PER_TASK, id);
+  for (const { id, features } of PLANS) assert.equal(features[4], PER_TASK, id);
 });
 
 test("without a plan the card says the server's minutes, and only then", () => {

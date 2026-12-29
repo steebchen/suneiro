@@ -9,8 +9,7 @@ import { create } from "zustand";
  *
  * IDs and names mirror the accounts service catalog (`suneiro-waitlist/src/plans.ts`,
  * served at `GET /v1/plans`). The prices are the owner's of 28 December 2026, in US dollars;
- * show `priceDisplay` verbatim. Each plan includes its price in credits. Nothing counts them yet, so no
- * screen may say how much is used or left.
+ * show `priceDisplay` verbatim. Nothing counts credits yet, so no text here promises any.
  *
  * The limits, in `entitlements` and in the words of `features`, mirror what Phantom's
  * production gives every account today (`scripts/provision-production.ts`: 2 tasks at once,
@@ -54,7 +53,6 @@ const DAILY_TURNS = 50;
 const own = (id: PlanId) => ({ dailyTurns: DAILY_TURNS, dailyModelRequests: DAILY_MODEL_REQUESTS[id], monthlySandboxMinutes: MONTHLY_SANDBOX_MINUTES[id] });
 const perDay = (id: PlanId) => `Up to ${DAILY_TURNS} turns and ${DAILY_MODEL_REQUESTS[id].toLocaleString("en-US")} model requests a day`;
 const perMonth = (id: PlanId) => `Up to ${MONTHLY_SANDBOX_MINUTES[id].toLocaleString("en-US")} sandbox minutes a month`;
-const credits = (dollars: number) => `$${dollars} in AI and sandbox credits every month`;
 /** Phantom decides which sizes a plan gets (`machine-size.ts`); the larger ones for Cloud Team need steebchen/phantom#187. */
 const LARGER_MACHINES = "Small, medium and large cloud computers";
 export const PLANS: readonly Plan[] = [
@@ -67,7 +65,6 @@ export const PLANS: readonly Plan[] = [
     entitlements: { maxConcurrentTasks: 1, ...own("cloud-starter"), ...TASK },
     limitsPlaceholder: true,
     features: [
-      credits(19),
       "Small cloud computers",
       "1 cloud task at a time",
       perDay("cloud-starter"),
@@ -85,7 +82,6 @@ export const PLANS: readonly Plan[] = [
     entitlements: { maxConcurrentTasks: 2, ...own("cloud-pro"), ...TASK },
     limitsPlaceholder: true,
     features: [
-      credits(79),
       LARGER_MACHINES,
       "Up to 2 cloud tasks at once",
       perDay("cloud-pro"),
@@ -103,7 +99,6 @@ export const PLANS: readonly Plan[] = [
     entitlements: { maxConcurrentTasks: 2, ...own("cloud-team"), ...TASK },
     limitsPlaceholder: true,
     features: [
-      credits(199),
       LARGER_MACHINES,
       "Up to 2 cloud tasks at once",
       perDay("cloud-team"),

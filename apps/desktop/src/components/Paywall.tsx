@@ -282,7 +282,7 @@ export function CloudPlan() {
       {/* An entitled plan: its features and "Change plan", unless the limit prompt below already offers the plans. */}
       {current && current.status !== "unknown" && !required && !limitReached && (
         <div className="flex flex-wrap items-center gap-2 text-muted">
-          <span>{PLANS.find((plan) => plan.id === current.planId)?.features.slice(2, 4).join(" · ")}</span>
+          <span>{PLANS.find((plan) => plan.id === current.planId)?.features.slice(1, 3).join(" · ")}</span>
           <button type="button" className="underline hover:text-fg" onClick={() => void platform.openUrl(safePlansUrl(current.plansUrl)).catch(() => toast("Could not open suneiro.com. Visit suneiro.com/pricing in your browser."))}>
             Change plan
           </button>
