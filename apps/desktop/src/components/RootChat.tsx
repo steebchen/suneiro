@@ -28,6 +28,7 @@ export function RootButton() {
   const view = useStore((s) => s.views[ROOT_ID]);
   const waiting = useStore((s) => s.workspaces.filter((w) => inList(w) && workspaceActivity(s, w.id) === "needs-input").length);
   const asks = view?.questions.length ?? 0;
+  const question = useStore((s) => s.rootAsks) && view?.state !== "running" && !view?.outgoing;
   const narrow = useNarrow();
   // Only where the cloud deployment has a Root.
   if (IS_WEB && !view) return null;
@@ -35,6 +36,8 @@ export function RootButton() {
     ? "Needs your OK"
     : view?.state === "running"
       ? "Working…"
+      : question
+        ? "Needs your answer"
       : waiting
         ? `${waiting} ${IS_WEB ? "task" : "chat"}${waiting === 1 ? " needs" : "s need"} you`
         : `Oversees all your ${IS_WEB ? "tasks" : "chats"}`;
@@ -52,12 +55,12 @@ export function RootButton() {
       {narrow ? (
         <>
           <span className="shrink-0 text-sm font-medium text-fg">Root</span>
-          <span className={clsx("min-w-0 flex-1 truncate text-xs", asks || waiting ? "text-warn" : "text-muted")}>{status}</span>
+          <span className={clsx("min-w-0 flex-1 truncate text-xs", asks || question || waiting ? "text-warn" : "text-muted")}>{status}</span>
         </>
       ) : (
         <span className="min-w-0 flex-1">
           <span className="block font-medium text-fg">Root</span>
-          <span className={clsx("block truncate text-[11px]", asks || waiting ? "text-warn" : "text-muted")}>{status}</span>
+          <span className={clsx("block truncate text-[11px]", asks || question || waiting ? "text-warn" : "text-muted")}>{status}</span>
         </span>
       )}
       {view?.state === "running" ? (

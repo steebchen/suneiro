@@ -1,5 +1,5 @@
 import type { AgentDef, PublishCheck, PublishCommand, PublishOutcome, CloudAccount, CoreEvent, Repo, RootClaude, RootMemory, RootMemoryChange, RootModelChoice, RootModels, SavedChanges, Session, Settings, Workspace, Branch, OpenPr, PrivateRefs } from "../api";
-import { checkEnvelope, cloudState, cloudTask, EventLog, eventTime, isAsk, isClosed, modelName, normalizeEvent, savedDiffOf, snapshotEvents, type RemoteEvent, type TaskSnapshot } from "../phantomEvents";
+import { asksOf, checkEnvelope, cloudState, cloudTask, EventLog, eventTime, isAsk, isClosed, modelName, normalizeEvent, savedDiffOf, snapshotEvents, type RemoteEvent, type TaskSnapshot } from "../phantomEvents";
 import { fromRoot, ROOT_ID, type RootDraft } from "../root";
 import { readSchedule, readScheduleLimits, scheduledPrompt } from "../schedule";
 import { UnsupportedCommand, type Transport } from "../transport";
@@ -1164,6 +1164,7 @@ export class PhantomWebTransport implements Transport {
     link.times = { createdAt: task?.createdAt, executionExpiresAt: task?.executionExpiresAt, availabilityReason: task?.availabilityReason, pause: pauseOf(task) };
     const title = serverTitle(task);
     if (title) this.setTitle(link, title);
+    if (Array.isArray(task?.turns)) this.setAsks(link, asksOf(task));
     const schedule = readSchedule(task);
     if (JSON.stringify(schedule) !== JSON.stringify(link.workspace.schedule)) {
       link.workspace = { ...link.workspace, schedule };
@@ -1175,6 +1176,12 @@ export class PhantomWebTransport implements Transport {
       this.emit({ type: "workspaceActivity", workspaceId: link.workspace.id, at });
     }
     return true;
+  }
+
+  private setAsks(link: Link, asks: string | null) {
+    if ((link.workspace.asks ?? null) === asks) return;
+    link.workspace = { ...link.workspace, asks };
+    this.emit({ type: "workspaceAsks", workspaceId: link.root ? ROOT_ID : link.workspace.id, asks });
   }
 
   private importTask(task: any, askedAt = ++this.clock) {
@@ -1227,6 +1234,7 @@ export class PhantomWebTransport implements Transport {
       unread: false,
       ...(active ? { lastActivityAt: active } : {}),
       ...(schedule ? { schedule } : {}),
+      ...(asksOf(task) ? { asks: asksOf(task) } : {}),
     };
     const session: Session = { id: task.id, workspaceId: task.id, agentId: task.agent?.family ?? "claude", acpSessionId: null, title: "", createdAt: created, model: task.agent?.model ?? null, effort: task.agent?.effort ?? null, parentSessionId: null };
     const parentTaskId = typeof task.parentTaskId === "string" ? task.parentTaskId : null;
@@ -1827,6 +1835,8 @@ export class PhantomWebTransport implements Transport {
     if (link.quiet) return;
     if (link.root && events.some(changesTasks)) void this.handlers.cloud_refresh().catch(() => {});
     const sessionId = link.session.id;
+    // The next message ends it, before the task says so.
+    if (!replay && events.some((e) => e.type === "userMessage")) this.setAsks(link, null);
     // The task's own copy comes right after, also of a history that is read. Root is never paused.
     const shown = (link.root ? events : events.map(withoutEnd)).map((e) => (isAsk(e) && (replay || !link.log!.isOpen(e.requestId)) ? ({ type: "cloudIgnored", sessionId, cloudSeq: e.cloudSeq } as unknown as CoreEvent) : e));
     this.emit(...shown.map((event) => ({ type: "cloudEvent", sessionId, seq: event.cloudSeq!, event }) as CoreEvent), ...link.log!.closings(), ...(draft === undefined ? [] : [{ type: "rootDraft", sessionId, draft } as const]));
@@ -1938,6 +1948,8 @@ export class PhantomWebTransport implements Transport {
       link.workspace = { ...link.workspace, status, archivedAt: status === ARCHIVED ? Date.now() : null, deleteAt: null };
       events.unshift({ type: "workspaceStatus", workspaceId: link.workspace.id, status });
     }
+    // Root's chat has no turns there: it says it itself.
+    if (link.root) this.setAsks(link, (snapshot.task as { asks?: unknown } | undefined)?.asks === true ? "root" : null);
     if (!link.root) {
       events.push(cloudTask(link.session.id, snapshot.task!, hasEnded(snapshot.task!, link.log?.failure ?? null)));
       link.queue = caps.features?.messageQueue === true;

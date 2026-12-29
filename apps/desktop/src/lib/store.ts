@@ -285,6 +285,8 @@ type State = {
   archiveDays: ArchiveDays;
   /** Web: what the cloud says about schedules; null without them. */
   scheduleLimits: ScheduleLimits | null;
+  /** Web: Root's last answer ended with a question to the user. */
+  rootAsks: boolean;
   /** The question before the very first archiving; `answer` goes on, or not. */
   archiveAsk: { cloud: number; days: number; here: number; answer: (go: boolean) => void } | null;
   /** A repository about to be removed, with the folders of its archived workspaces, which stay. */
@@ -374,6 +376,7 @@ export const useStore = create<State>(() => ({
   cloudRetention: undefined,
   archiveDays: undefined,
   scheduleLimits: null,
+  rootAsks: false,
   openSchedule: null,
   archiveAsk: null,
   removeAsk: null,
@@ -489,6 +492,11 @@ async function startFailed(e: unknown) {
   set({ ready: true, startProblem: account.connected || isUnanswered(e) ? startProblem(e) : null, cloudAccount: account, settings, agents: [], repos: [], workspaces: [], sessions: {}, views: {}, selectedSession: {}, selectedWorkspace: null });
 }
 
+const workspaceOf = (sessionId: string) => Object.keys(get().sessions).find((id) => get().sessions[id].some((x) => x.id === sessionId));
+function setAsks(workspaceId: string | undefined, asks: string | null) {
+  if (get().workspaces.some((w) => w.id === workspaceId && (w.asks ?? null) !== asks)) set({ workspaces: get().workspaces.map((w) => (w.id === workspaceId ? { ...w, asks } : w)) });
+}
+
 function handleEvents(events: CoreEvent[]) {
   if (!get().ready) { startupEvents.push(...events); return; }
   events = events.map((e) => (e.type === "cloudEvent" ? { ...e.event, cloudSeq: e.seq } : e.type === "cloudPause" ? fromPause(e) : e)).filter((e) => {
@@ -520,7 +528,7 @@ function handleEvents(events: CoreEvent[]) {
   if (deleted || events.some((e) => e.type === "rootMemory" || e.type === "rootReplaced")) memoryChanged(deleted);
   /** Web: this account's Root, all of it. */
   const dropRoot = () => {
-    set({ rootModels: null, usage: get().usage.filter((u) => u.sessionId !== ROOT_ID) });
+    set({ rootModels: null, rootAsks: false, usage: get().usage.filter((u) => u.sessionId !== ROOT_ID) });
     if (!sessions[ROOT_ID]) return;
     forgetRoot();
     bySession.delete(ROOT_ID);
@@ -681,6 +689,14 @@ function handleEvents(events: CoreEvent[]) {
       set({ workspaces: inOrder(get().workspaces.map((w) => (w.id === e.workspaceId ? { ...w, lastActivityAt: e.at } : w))) });
       continue;
     }
+    if (e.type === "workspaceAsks") {
+      if (e.workspaceId === ROOT_ID) set({ rootAsks: e.asks !== null });
+      else setAsks(e.workspaceId, e.asks);
+      continue;
+    }
+    // The Mac's core says it with every read of the task; the next message ends it before that.
+    if (e.type === "cloudTask") setAsks(workspaceOf(e.sessionId), e.asks ?? null);
+    else if (!IS_WEB && e.type === "userMessage" && e.cloudSeq !== undefined) setAsks(workspaceOf(e.sessionId), null);
     if (e.type === "workspaceSchedule") {
       set({ workspaces: get().workspaces.map((w) => (w.id === e.workspaceId ? { ...w, schedule: e.schedule } : w)) });
       continue;
@@ -932,6 +948,8 @@ function handleEvents(events: CoreEvent[]) {
     for (const id of Object.keys(changesTick)) if (changesTick[id] !== s.changesTick[id]) scheduleDiffStats(id);
   }
   for (const a of attention) notifyAttention(a);
+  // The task was read after its turn: now it is known whether that ended with a question.
+  for (const [id, list] of bySession) if (ending.has(id) && list.some((e) => e.type === "cloudTask")) ending.get(id)!();
 }
 
 /** What the cloud offers, with the names of its models. */
@@ -1018,6 +1036,20 @@ type Attention = { sessionId: string; kind: "done" | "input" | "unanswered" | "u
 /** The turn ended because its task never started. */
 const neverStarted = (e: CoreEvent) => e.type === "turnEnd" && e.failure?.code === NEVER_STARTED;
 
+/** Cloud turns that ended just now: their notice waits for the task's own word, or for a few seconds. */
+const ending = new Map<string, () => void>();
+export const endingMs = { most: 5_000 };
+function whenRead(sessionId: string, tell: () => void) {
+  ending.get(sessionId)?.();
+  const once = () => {
+    clearTimeout(timer);
+    ending.delete(sessionId);
+    tell();
+  };
+  const timer = setTimeout(once, endingMs.most);
+  ending.set(sessionId, once);
+}
+
 /** Bold the workspace in the sidebar and post a macOS notification. */
 function notifyAttention(a: Attention) {
   const s = get();
@@ -1027,12 +1059,22 @@ function notifyAttention(a: Attention) {
   }
   const ws = s.workspaces.find((w) => (s.sessions[w.id] ?? []).some((x) => x.id === a.sessionId));
   if (!ws) return;
+  if (a.kind === "done" && isCloudWorkspace(ws)) whenRead(a.sessionId, () => tellEnd(a, ws.id));
+  else tellEnd(a, ws.id);
+}
+
+function tellEnd(a: Attention, workspaceId: string) {
+  const s = get();
+  const ws = s.workspaces.find((w) => w.id === workspaceId);
+  if (!ws) return;
   // Nobody waits for a run: it says something only in Root's chat.
   if (a.kind !== "input" && isScheduled(s, ws)) return;
   if (!ws.unread) void actions.markUnread(ws.id, true);
   if (document.hasFocus() && s.selectedWorkspace === ws.id) return;
   const title = ws.title || (s.sessions[ws.id] ?? []).find((x) => x.title)?.title || ws.name;
-  if (a.kind !== "input") void notifyOnce(a.notificationId, title, { done: "Finished", unanswered: "A question got no answer", unstarted: "The task did not start" }[a.kind]);
+  // The same words as for a question in the middle of a turn, once per turn.
+  if (a.kind === "done" && ws.asks) void notifyOnce(`asks:${ws.asks}`, "The agent needs your answer", title);
+  else if (a.kind !== "input") void notifyOnce(a.notificationId, title, { done: "Finished", unanswered: "A question got no answer", unstarted: "The task did not start" }[a.kind]);
 }
 
 function isVisible(sessionId: string) {
@@ -2273,11 +2315,14 @@ export const actions = {
 /** Aggregate status for sidebar dots. */
 export function workspaceActivity(s: Pick<State, "sessions" | "views" | "workspaces">, workspaceId: string): "needs-input" | "running" | "error" | "unread" | "idle" {
   const list = s.sessions[workspaceId] ?? [];
+  // Its last turn ended with a question. It counts until the next message, which can be on its way already.
+  const asks = !!s.workspaces.find((w) => w.id === workspaceId)?.asks;
   let result: ReturnType<typeof workspaceActivity> = "idle";
   for (const x of list) {
     const v = s.views[x.id];
     if (!v) continue;
     if (v.permissions.some((p) => !p.answer) || v.questions.length) return "needs-input";
+    if (asks && v.state !== "running" && (!v.outgoing || v.outgoing.state === "refused") && !workspaceStatus(s, workspaceId)?.busy) return "needs-input";
     if (v.state === "running" || workspaceStatus(s, workspaceId)?.busy) result = "running";
     else if (v.outgoing?.state === "refused" || v.outgoing?.state === "unsure" || (!v.pause && cloudQueue.needsUser(v.cloudQueue))) result = "error";
     else if (v.state === "error" && result === "idle") result = "error";
