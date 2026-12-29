@@ -1,5 +1,5 @@
 import { api } from "../api";
-import { actions, chatNow, inList, useStore } from "../store";
+import { actions, chatNow, inMainList, useStore } from "../store";
 import type { Destination } from "./webAuth";
 
 /**
@@ -14,6 +14,7 @@ export type Place =
   | { kind: "task"; taskId: string | null }
   | { kind: "new" }
   | { kind: "tasks" }
+  | { kind: "schedules" }
   /** `/`, and every address the app doesn't know. */
   | { kind: "start" };
 
@@ -22,6 +23,7 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 export function placeOf(pathname: string): Place {
   const path = pathname.replace(/\/+$/, "");
   if (path === "/tasks") return { kind: "tasks" };
+  if (path === "/schedules") return { kind: "schedules" };
   if (path === "/new") return { kind: "new" };
   if (!path.startsWith("/tasks/")) return { kind: "start" };
   const id = path.slice("/tasks/".length).toLowerCase();
@@ -66,6 +68,7 @@ function taskIdOf(s: Omit<Lists, "workspaces">, workspaceId: string): string | n
 function entryFor(s: State): Entry {
   const at = (place: Place, state: Entry["state"] = null) => ({ path: pathOf(place) ?? location.pathname, state });
   if (s.page === "home") return at({ kind: "tasks" });
+  if (s.page === "schedules") return at({ kind: "schedules" });
   if (s.page === "task") return at({ kind: "task", taskId: s.wantedTask?.taskId ?? null });
   if (s.page !== "workspace" || !s.selectedWorkspace) return at({ kind: "start" }, { page: s.page });
   const taskId = taskIdOf(s, s.selectedWorkspace);
@@ -108,7 +111,7 @@ function correct(go: () => void = () => {}) {
   }
 }
 
-const start = ({ workspaces }: Lists): Opening => ({ page: "workspace", selectedWorkspace: workspaces.find(inList)?.id ?? null, wantedTask: null });
+const start = (lists: Lists): Opening => ({ page: "workspace", selectedWorkspace: lists.workspaces.find((w) => inMainList(lists, w))?.id ?? null, wantedTask: null });
 
 /** What the address opens, without asking the cloud: a task that isn't here is looked for next (`look`). */
 function opening(lists: Lists): Opening & { named: boolean } {
@@ -116,6 +119,7 @@ function opening(lists: Lists): Opening & { named: boolean } {
   const place = placeOf(location.pathname);
   const none = { selectedWorkspace: null, wantedTask: null };
   if (place.kind === "tasks") return { ...none, page: "home", named: true };
+  if (place.kind === "schedules") return { ...none, page: "schedules", named: true };
   if (place.kind === "task") {
     const { taskId } = place;
     const known = taskId && workspaces.find((w) => taskIdOf(lists, w.id) === taskId);
@@ -176,6 +180,7 @@ function follow() {
   const page = kind === "start" ? history.state?.page : undefined;
   correct(() => {
     if (kind === "tasks") actions.openHome();
+    else if (kind === "schedules") actions.openSchedules();
     else if (open.wantedTask?.state === "looking") void look(open.wantedTask.taskId!);
     else if (open.wantedTask) useStore.setState(open);
     else if (page === "settings") actions.openSettings();

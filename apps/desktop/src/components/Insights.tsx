@@ -59,7 +59,7 @@ export function Insights() {
     if (id === ROOT_ID) return "Root";
     const w = workspaces.find((x) => x.id === id);
     const chatTitle = (sessions_[id] ?? []).find((x) => x.title)?.title;
-    return w ? w.title || chatTitle || w.name : "Deleted workspace";
+    return w ? w.title || chatTitle || w.name : "Deleted task";
   };
   const unpricedModels = [...new Set(rows.filter((u) => u.cost === null).map((u) => `${u.agent}:${u.model.split("[")[0]}`))];
 
@@ -134,7 +134,7 @@ export function Insights() {
             <Section title="By repository">
               <Table rows={groupBy(rows, (u) => u.repoId).map((g) => ({ ...g, label: g.key === ROOT_ID ? "Root" : (repos.find((r) => r.id === g.key)?.name ?? "Removed repository") }))} />
             </Section>
-            <Section title="Top workspaces">
+            <Section title="Top tasks">
               <Table rows={groupBy(rows, (u) => u.workspaceId).slice(0, 8).map((g) => ({ ...g, label: wsName(g.key) }))} />
             </Section>
           </div>

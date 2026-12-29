@@ -17,7 +17,7 @@ use std::{
 
 /// Said when somebody asks for a chat that the cloud has deleted by then (`NOT_IN_ARCHIVE` in lib/archive.ts).
 const NOT_IN_ARCHIVE: &str =
-    "This chat reached its deletion date and was deleted for good, so it can't be restored.";
+    "This task reached its deletion date and was deleted for good, so it can't be restored.";
 const MINUTE: i64 = 60_000;
 const DAY: i64 = 86_400_000;
 /// This clock and the cloud's may differ.
@@ -101,7 +101,7 @@ impl Cloud {
         let link = self.store.cloud_link(workspace_id)?;
         ensure!(
             self.auth.fingerprint()? == link.fingerprint,
-            "Reconnect the cloud account that owns this workspace"
+            "Reconnect the cloud account that owns this task"
         );
         Ok(link)
     }

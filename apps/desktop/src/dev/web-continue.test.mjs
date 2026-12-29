@@ -410,6 +410,26 @@ for (const [code, status, sentence, more] of [
       assert.equal(new Set(keys(p)).size, 2, "the next click is a new message");
     }));
 
+for (const words of ["Go on", ""])
+  test(`Continue with ${words ? "a text" : "nothing in the box"} after the day's model requests are used up: the chat says until when, the task stays paused, and it goes on later`, () =>
+    run(async (p, id) => {
+      await act(async () => p.requestsUsedUp(id));
+      await act(async () => p.pauseDone(id));
+      await until("paused", () => said().includes(U2) && !!go());
+      if (words) await type(words);
+      p.network.refuse = { status: 402, code: "plan_limit_reached", details: { limit: "dailyModelRequests", used: 3012, allowed: 3000, resetsAt: "2027-01-16T00:00:00.000Z", plan: "cloud-pro" } };
+      await click(go());
+      await until("the day's reason", () => problem() === "You've used all 3000 model requests of your plan for today. You can go on from 2027-01-16 00:00 UTC.");
+      assert.ok(said().includes(U2), "it is still paused, for its own reason");
+      assert.deepEqual([composer().value, view().outgoing, go().disabled], [words, null, false]);
+      await settle(50);
+      assert.deepEqual([posts(p).length, turns(p, id)], [1, ["Fix it"]], "nothing goes out by itself");
+      quiet();
+      await click(go());
+      await works(words || "Continue");
+      assert.equal(new Set(keys(p)).size, 2, "the next click is a new message");
+    }));
+
 test("a refused Continue without text leaves the box empty", () =>
   run(async (p, id) => {
     await paused(p, id);
@@ -724,9 +744,9 @@ const seenErrors = () => {
   const stop = app.useStore.subscribe(() => view()?.transcript.items.forEach((it) => it.kind === "error" && seen.add(it.text)));
   return () => (stop(), [...seen]);
 };
-const L1 = "This task is stopping because its machine stopped answering. If its files can be kept, you can continue here.";
-const L2 = "Paused because its machine stopped answering. Its files are kept.";
-const L3 = "The machine of this task stopped answering, and its files are no longer kept. The chat and its saved changes stay. To go on, start a new task.";
+const L1 = "This task is stopping because its cloud computer stopped answering. If its files can be kept, you can continue here.";
+const L2 = "Paused because its cloud computer stopped answering. Its files are kept.";
+const L3 = "The cloud computer for this task stopped answering, and its files are no longer kept. The chat and its saved changes stay. To go on, start a new task.";
 
 for (const [name, before] of [["in a turn", async () => {}], ["idle", idle]])
   test(`the machine of a task that is ${name} stops answering: the pause says so, never looks like a failure, and goes on`, () =>
@@ -761,6 +781,41 @@ test("the files of a task whose machine stopped answering are gone: the chat doe
     assert.equal(go(), undefined);
   }));
 
+const U1 = "This task has used its model requests and is stopping. If its files can be kept, you can continue here.";
+const U2 = "This task has used its model requests. Continue gives it as many again. Its files are kept.";
+for (const [name, before] of [["whose turn fails for it", async () => {}], ["that had answered", idle]])
+  test(`a task ${name} has used its model requests: the pause says so at once, never "stopped with an error", and goes on`, () =>
+    run(async (p, id) => {
+      const seen = new Set();
+      const stop = app.useStore.subscribe(() => view()?.transcript.items.forEach((it) => it.kind === "error" && seen.add(it.text)));
+      await before(p, id);
+      await act(async () => p.requestsUsedUp(id));
+      await until("stopping", () => said().includes(U1));
+      stop();
+      assert.ok([...seen].every((words) => words === "This task has used its 100 model requests. Continue gives it 100 more."), [...seen].join());
+      quiet();
+      assert.equal(go(), undefined);
+      await act(async () => p.pauseDone(id));
+      for (const again of [false, true]) {
+        if (again) await reload(p);
+        await until("paused", () => said().includes(U2) && !!go());
+        assert.ok(said().includes(COSTS));
+        quiet();
+        assert.equal(await dot(), "idle");
+      }
+      assert.doesNotMatch(main(), /time limit|task_requests_used_up/);
+      await click(go());
+      await works("Continue");
+    }));
+
+test("used-up model requests, and the files are gone: the cause stays, and a new task is the way on", () =>
+  run(async (p, id) => {
+    await act(async () => p.requestsUsedUp(id));
+    await act(async () => p.pauseDone(id, { gone: true }));
+    await until("the end", () => main().includes("This task has used its model requests, and its files are no longer kept. The chat and its saved changes stay. To go on, start a new task."));
+    assert.deepEqual([note(), go()], [null, undefined]);
+  }));
+
 test("a pause for a reason this app doesn't know names no cause", () =>
   run(async (p, id) => {
     await act(async () => p.reachLimit(id, { why: "paused_for_repairs" }));
@@ -776,7 +831,7 @@ test("a pause for a reason this app doesn't know names no cause", () =>
 // The sentences are those of the app before it knew of a pause.
 for (const [name, before, ends] of [
   ["in a turn", async () => {}, "This task reached its time limit before the agent was done, so it was stopped. Your message was not sent again."],
-  ["idle", idle, "This task reached its time limit, and its cloud workspace has ended. To go on, start a new task."],
+  ["idle", idle, "This task reached its time limit and can't be continued. To go on, start a new task."],
 ])
   test(`a cloud that says nothing of a pause: a task that is ${name} ends at its limit as before, live and after a reload`, () =>
     run(async (p, id) => {

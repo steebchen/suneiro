@@ -244,7 +244,7 @@ browserTest("3. a reload on Home stays there", async (b) => {
   b.session = "user_a";
   const one = await make(b, "First thing");
   const t = await signedIn(b, b.tab(), "/tasks/");
-  await t.p.until("Home", () => t.main().startsWith("Workspaces"));
+  await t.p.until("Home", () => t.main().startsWith("Tasks"));
   assert.deepEqual([t.path(), t.h.entries.length], ["/tasks", 1]);
   await settled(50);
   assert.equal(t.asked(events(one)), 0);
@@ -595,9 +595,8 @@ const PAGES = { "sign in": "Sign in to Suneiro Cloud", "create account": "Create
 async function goes(t, name = "sign in") {
   t.press(PAGES[name]);
   await t.p.until("the hosted page", () => t.p.went());
-  const went = new URL(t.p.went());
-  const authorize = name === "sign in" ? went : new URL(went.searchParams.get("redirectTo"), went);
-  t.h.open(went.href);
+  const authorize = new URL(t.p.went());
+  t.h.open(authorize.href);
   assert.equal(authorize.searchParams.get("redirect_uri"), APP, "the registered address, and nothing else");
   return authorize.href;
 }
@@ -844,7 +843,7 @@ for (const elsewhere of [false, true])
     } else await t.api.deleteCloudChat(one);
     await t.at("/tasks");
     assert.equal(t.s().page, "home");
-    assert.equal(t.p.text().includes("This chat was deleted from Suneiro Cloud."), elsewhere);
+    assert.equal(t.p.text().includes("This task was deleted from Suneiro Cloud."), elsewhere);
     assert.deepEqual(t.h.paths(), [`/tasks/${one}`, `/tasks/${two}`, "/tasks"]);
     t.h.step(-1);
     await t.shows("Second thing");

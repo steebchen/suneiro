@@ -5,6 +5,7 @@ import { mockSupervision } from "./supervision";
 import type { CloudConfig, CloudAccount, CloudProviderConnection, SavedChanges } from "../lib/api";
 import { isCloudWorkspace } from "../lib/cloud";
 import { createPublishMock } from "./publishMock";
+import { createQueueMock } from "./queueMock";
 import { NEVER_STARTED } from "../lib/taskFailure";
 import { createRepositoryConsentMock } from "./repositoryConsentMock";
 import { createRecoveryMock } from "./recoveryMock";
@@ -23,6 +24,8 @@ const previewReviews = new Map<string, { revision: string; contentHash: string; 
 
 let providerConnections: CloudProviderConnection[] = [];
 
+/** `?cloud-queue`: a cloud chat whose messages wait in Suneiro Cloud (`=off`, `=paused`). */
+const queuePreview = createQueueMock({ mode: new URLSearchParams(location.search).get("cloud-queue"), paused: new URLSearchParams(location.search).get("cloud-paused"), pause: new URLSearchParams(location.search).get("pause"), emit: (...all) => emit(...all) });
 const cloudHistory = new Map<string, any[]>(
   ["wc1", "wc2", "wc3"].map((id) => [
     `s-${id}`,
@@ -33,6 +36,7 @@ const cloudHistory = new Map<string, any[]>(
     ].map((event, i) => ({ ...event, cloudSeq: i + 1 })),
   ]),
 );
+if (queuePreview.history.length) cloudHistory.set("s-wq", queuePreview.history);
 
 
 let cloudConfig: CloudConfig = { endpoint: "https://cloud.preview.invalid" };
@@ -80,7 +84,7 @@ function send(ch: Channel, message: any) {
 let events: Channel | null = null;
 const emit = (...batch: any[]) => {
   const normalized = batch.map((event) => {
-    if (!event.sessionId || event.type === "cloudConnection" || event.type === "cloudTask" || event.type === "cloudMachine" || event.type === "cloudRecoveryState") return event;
+    if (!event.sessionId || event.type === "cloudConnection" || event.type === "cloudTask" || event.type === "cloudMachine" || event.type === "cloudQueue" || event.type === "cloudPause" || event.type === "cloudRecoveryState") return event;
     const session = Object.values(sessions).flat().find((x) => x.id === event.sessionId);
     if (!isCloudWorkspace(workspaces.find((w) => w.id === session?.workspaceId))) return event;
     const history = cloudHistory.get(event.sessionId) ?? [];
@@ -110,6 +114,7 @@ const repos = fresh ? [] : [
   { id: "r3", name: "docs", path: "/Users/dev/docs", defaultBranch: "main" },
 ];
 const workspaces: any[] = fresh ? [] : [
+  ...queuePreview.workspaces,
   { id: "w1", repoId: "r1", name: "tokyo", branch: "suneiro/tokyo", baseBranch: "main", path: "/Users/dev/suneiro/workspaces/acme-web/tokyo", status: "ready", createdAt: Date.now() - 3 * 3600e3, title: "Add API rate limiting", archivedAt: null, unread: false },
   { id: "w2", repoId: "r1", name: "lisbon", branch: "suneiro/lisbon", baseBranch: "main", path: "/Users/dev/suneiro/workspaces/acme-web/lisbon", status: "ready", createdAt: Date.now() - 26 * 3600e3, title: "", archivedAt: null, unread: false },
 ];
@@ -148,6 +153,7 @@ const conductorWorkspaces: { key: string; repoName: string; repoPath: string; pa
   imported: null,
 }));
 const sessions: Record<string, any[]> = fresh ? {} : {
+  ...queuePreview.sessions,
   ...Object.fromEntries(["wc1", "wc2", "wc3"].map((id) => [id, [{ id: `s-${id}`, workspaceId: id, agentId: "claude", acpSessionId: null, parentSessionId: null, title: "", createdAt: 1, model: "claude-sonnet-4-6", effort: null }]])),
   w1: [
     { id: "s1", workspaceId: "w1", agentId: "claude", acpSessionId: "a1", parentSessionId: null, title: "Add rate limiting to the API", createdAt: 1 },
@@ -453,6 +459,7 @@ const handlers: Record<string, (a: any) => any> = {
       return Promise.reject({ outcome: "unclear", message: "Preview", operation: a.operation, missing: true, imageLost: true });
     }
     supervision.admit(a.sessionId);
+    if (a.goesOn) queuePreview.goesOn(a.sessionId);
     if (recoveryWorkspace && isCloudWorkspace(recoveryWorkspace)) recoveryFixture.acknowledgeSend(recoveryWorkspace.id);
     previewCloudDrafts.delete(a.sessionId);
     // As the core passes on a Cloud task that lost its machine while a command ran, before anything was saved ("lost machine saved": something was).
@@ -590,7 +597,8 @@ const handlers: Record<string, (a: any) => any> = {
   respond_permission: (a) => {
     emit({ type: "permissionResolved", sessionId: a.sessionId, requestId: a.requestId }, { type: "turnEnd", sessionId: a.sessionId, stopReason: "end_turn", ts: Date.now() }, { type: "sessionState", sessionId: a.sessionId, state: "idle", error: null });
   },
-  cancel_prompt: () => {},
+  ...queuePreview.handlers,
+  cancel_prompt: (a) => queuePreview.cancel(a.sessionId),
   commit_and_push: async () => sleep(800),
   draft_pr: async () => {
     await sleep(1200);
@@ -672,7 +680,7 @@ const handlers: Record<string, (a: any) => any> = {
       if (event.type === "question") pending.set(event.requestId, event);
       if (event.type === "questionResolved") pending.delete(event.requestId);
     }
-    emit({ type: "sessionConfig", sessionId: a.sessionId, configOptions: mockSessionConfig(a.sessionId) }, { type: "cloudConnection", sessionId: a.sessionId, connected: true, error: null }, ...publishPreview.task(session!.workspaceId), { type: "sessionCapabilities", sessionId: a.sessionId, capabilities: { steering: false, images: false, resume: true, load: true } }, { type: "sessionState", sessionId: a.sessionId, state: pending.size ? "running" : "idle", error: null }, ...pending.values());
+    emit({ type: "sessionConfig", sessionId: a.sessionId, configOptions: mockSessionConfig(a.sessionId) }, { type: "cloudConnection", sessionId: a.sessionId, connected: true, error: null }, ...publishPreview.task(session!.workspaceId), { type: "sessionCapabilities", sessionId: a.sessionId, capabilities: { steering: false, images: false, resume: true, load: true } }, { type: "sessionState", sessionId: a.sessionId, state: pending.size ? "running" : "idle", error: null }, ...pending.values(), ...queuePreview.connect(a.sessionId));
   },
   recent_projects: () => [
     { path: "/Users/dev/projects/obsidian", name: "obsidian", lastUsed: Date.now() },

@@ -80,7 +80,7 @@ export function NewWorkspaceDialog({ repoId, onClose, initialLocation = null }: 
     <div className="fixed inset-0 z-50 flex items-start justify-center bg-black/30 pt-24" onMouseDown={onClose}>
       <div className="flex max-h-[70vh] w-[600px] flex-col overflow-hidden rounded-xl border border-border bg-elevated shadow-2xl" onMouseDown={(e) => e.stopPropagation()}>
         <div className="flex items-center gap-2 border-b border-border px-4 pt-3 pb-2">
-          <span className="font-medium">New workspace from…</span>
+          <span className="font-medium">New task from…</span>
           <span className="text-xs text-muted">{repo?.name}</span>
           <div className="flex-1" />
           <div className="inline-flex rounded-md border border-border p-0.5 text-xs">

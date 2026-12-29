@@ -8,20 +8,22 @@ import { create } from "zustand";
  * when it frees, ending in "(Suneiro Cloud plan_limit_reached, HTTP 402)".
  *
  * IDs and names mirror the accounts service catalog (`suneiro-waitlist/src/plans.ts`,
- * served at `GET /v1/plans`). Prices and limits are placeholders until pricing
- * is final; show `priceDisplay` verbatim.
+ * served at `GET /v1/plans`). The prices are the owner's of 28 December 2026, in US dollars;
+ * show `priceDisplay` verbatim. Nothing counts credits yet, so no text here promises any.
  *
  * The limits, in `entitlements` and in the words of `features`, mirror what Phantom's
  * production gives every account today (`scripts/provision-production.ts`: 2 tasks at once,
  * 50 turns in 24 hours, 150 minutes and 100 model requests per task), also where the accounts
  * service says more. Change them only together with steebchen/phantom#92 and
- * steebchen/suneiro-waitlist#10. Minutes per month are not decided, so no number is named here;
- * the apps show the server's (`usageLabel`).
+ * steebchen/suneiro-waitlist#10. Model requests a day and sandbox minutes a month are the plan's own,
+ * as the accounts service has them.
  */
 export type PlanId = "cloud-starter" | "cloud-pro" | "cloud-team";
 export interface PlanLimits {
   maxConcurrentTasks: number;
   dailyTurns: number;
+  dailyModelRequests: number;
+  monthlySandboxMinutes: number;
   maxTurnSeconds: number;
   maxModelRequests: number;
 }
@@ -35,23 +37,38 @@ export interface Plan {
   limitsPlaceholder: boolean;
   features: string[];
 }
-/** Every plan's time and model requests per task: one number each, in `entitlements` and in the words. */
+/** What a task gets at a time on every plan: one number each, in `entitlements` and in the words. Continue gives both again. */
 const TASK = { maxTurnSeconds: 9000, maxModelRequests: 100 };
 const perTask = ({ maxTurnSeconds, maxModelRequests }: Pick<PlanLimits, "maxTurnSeconds" | "maxModelRequests">) =>
-  `Up to ${taskTime(maxTurnSeconds)} per task, or ${maxModelRequests} model requests if sooner`;
+  `Up to ${taskTime(maxTurnSeconds)} per task at a time, or ${maxModelRequests} model requests if sooner`;
 const PER_TASK = perTask(TASK);
+/**
+ * Model requests a day: the only place in the apps with these numbers. They are those of the accounts service
+ * (`dailyModelRequests`), which Phantom enforces from steebchen/phantom#188 on; capabilities don't report them.
+ */
+const DAILY_MODEL_REQUESTS: Record<PlanId, number> = { "cloud-starter": 1_000, "cloud-pro": 3_000, "cloud-team": 6_500 };
+/** The same for sandbox minutes a month (`monthlySandboxMinutes`): the time that turns run in the billing period. */
+const MONTHLY_SANDBOX_MINUTES: Record<PlanId, number> = { "cloud-starter": 10_000, "cloud-pro": 40_000, "cloud-team": 80_000 };
+const DAILY_TURNS = 50;
+const own = (id: PlanId) => ({ dailyTurns: DAILY_TURNS, dailyModelRequests: DAILY_MODEL_REQUESTS[id], monthlySandboxMinutes: MONTHLY_SANDBOX_MINUTES[id] });
+const perDay = (id: PlanId) => `Up to ${DAILY_TURNS} turns and ${DAILY_MODEL_REQUESTS[id].toLocaleString("en-US")} model requests a day`;
+const perMonth = (id: PlanId) => `Up to ${MONTHLY_SANDBOX_MINUTES[id].toLocaleString("en-US")} sandbox minutes a month`;
+/** Phantom decides which sizes a plan gets (`machine-size.ts`); the larger ones for Cloud Team need steebchen/phantom#187. */
+const LARGER_MACHINES = "Small, medium and large cloud computers";
 export const PLANS: readonly Plan[] = [
   {
     id: "cloud-starter",
     name: "Cloud Starter",
     description: "For trying agents in the cloud, one task at a time.",
-    priceDisplay: "Price TBA",
-    pricePlaceholder: true,
-    entitlements: { maxConcurrentTasks: 1, dailyTurns: 50, ...TASK },
+    priceDisplay: "$19 a month",
+    pricePlaceholder: false,
+    entitlements: { maxConcurrentTasks: 1, ...own("cloud-starter"), ...TASK },
     limitsPlaceholder: true,
     features: [
+      "Small cloud computers",
       "1 cloud task at a time",
-      "Up to 50 turns per day",
+      perDay("cloud-starter"),
+      perMonth("cloud-starter"),
       PER_TASK,
       "The model gpt-6-luna included",
     ],
@@ -60,40 +77,41 @@ export const PLANS: readonly Plan[] = [
     id: "cloud-pro",
     name: "Cloud Pro",
     description: "For individual developers running agents in the cloud.",
-    priceDisplay: "Price TBA",
-    pricePlaceholder: true,
-    entitlements: { maxConcurrentTasks: 2, dailyTurns: 50, ...TASK },
+    priceDisplay: "$79 a month",
+    pricePlaceholder: false,
+    entitlements: { maxConcurrentTasks: 2, ...own("cloud-pro"), ...TASK },
     limitsPlaceholder: true,
     features: [
+      LARGER_MACHINES,
       "Up to 2 cloud tasks at once",
-      "Up to 50 turns per day",
+      perDay("cloud-pro"),
+      perMonth("cloud-pro"),
       PER_TASK,
       "The model gpt-6-luna included",
-      "Web app",
     ],
   },
   {
     id: "cloud-team",
     name: "Cloud Team",
     description: "For heavier use: more sandbox minutes per month.",
-    priceDisplay: "Price TBA",
-    pricePlaceholder: true,
-    entitlements: { maxConcurrentTasks: 2, dailyTurns: 50, ...TASK },
+    priceDisplay: "$199 a month",
+    pricePlaceholder: false,
+    entitlements: { maxConcurrentTasks: 2, ...own("cloud-team"), ...TASK },
     limitsPlaceholder: true,
     features: [
+      LARGER_MACHINES,
       "Up to 2 cloud tasks at once",
-      "Up to 50 turns per day",
+      perDay("cloud-team"),
+      perMonth("cloud-team"),
       PER_TASK,
       "The model gpt-6-luna included",
     ],
   },
 ];
 
-/**
- * The plans the apps offer to subscribe to. The others are not on sale yet; their names
- * above only tell which plan an account already has.
- */
-export const PLANS_ON_SALE: readonly PlanId[] = ["cloud-pro"];
+/** The plans the apps offer to subscribe to. */
+export const PLANS_ON_SALE: readonly PlanId[] = ["cloud-starter", "cloud-pro", "cloud-team"];
+export const isOnSale = (id: string | null): id is PlanId => PLANS_ON_SALE.some((plan) => plan === id);
 
 export const PLANS_URL = "https://suneiro.com/pricing";
 const ALLOWED_PLANS_ORIGIN = "https://suneiro.com";
@@ -185,8 +203,8 @@ export function cloudFullText(details: Record<string, unknown> = {}, places: rea
   const until = timeOfDay(Math.min(...named.map((place) => place.until)));
   if (finished.length)
     return n === 1
-      ? `${FULL} Your finished task still holds a place until about ${until}. Wait until then, or delete its chat to free the place, then try again. Deleting removes the chat for good, and ${LOST}`
-      : `${FULL} Your ${n} finished tasks still hold places, the first until about ${until}. Wait until then, or delete a chat you don't need to free its place, then try again. Deleting removes the chat for good, and ${LOST}`;
+      ? `${FULL} Your finished task still holds a place until about ${until}. Wait until then, or delete it to free the place, then try again. Deleting removes the task for good, and ${LOST}`
+      : `${FULL} Your ${n} finished tasks still hold places, the first until about ${until}. Wait until then, or delete a task you don't need to free its place, then try again. Deleting removes the task for good, and ${LOST}`;
   if (n)
     return n === 1
       ? `${FULL} Your running task holds a place until about ${until}, even if it finishes sooner. Wait until then, or stop it to free the place, then try again. Stopping ends the task, and ${LOST}`
@@ -254,6 +272,11 @@ function planLimitText({ limit, used, allowed, resetsAt }: Record<string, unknow
     const of = !count(allowed) ? "" : count(used) ? ` (${used} of ${allowed} minutes)` : ` (${allowed} minutes)`;
     const at = utcTime(resetsAt) !== null ? `; they reset at ${(resetsAt as string).slice(0, 16).replace("T", " ")} UTC` : "";
     return `Sandbox minutes of your plan used up for this billing period${of}${at}`;
+  }
+  if (limit === "dailyModelRequests") {
+    const all = count(allowed) && allowed > 1 ? `all ${allowed}` : "all";
+    const at = utcTime(resetsAt) !== null ? `. You can go on from ${(resetsAt as string).slice(0, 16).replace("T", " ")} UTC` : "";
+    return `You've used ${all} model requests of your plan for today${at}`;
   }
   if (limit !== "maxConcurrentTasks") return "A limit of your Suneiro Cloud plan is reached";
   if (allowed === 1) return "Your plan runs 1 cloud task at a time; wait for it to finish";
@@ -369,7 +392,7 @@ export function taskTime(seconds: number): string {
 export function planFeatures(plan: Plan, current: CurrentPlan | null): string[] {
   const seconds = current && current.status !== "unknown" && !current.entitled ? current.tasks?.secondsPerTask : undefined;
   if (seconds === undefined || seconds === plan.entitlements.maxTurnSeconds) return plan.features;
-  return plan.features.map((feature) => (feature === PER_TASK ? `Up to ${taskTime(seconds)} per task` : feature));
+  return plan.features.map((feature) => (feature === PER_TASK ? `Up to ${taskTime(seconds)} per task at a time` : feature));
 }
 
 /** "4 tasks at once · 20 minutes per task", as far as it is known. */
@@ -518,5 +541,7 @@ export function limitStillReached(reason: string, current: CurrentPlan | null): 
       usage.sandboxMinutesThisPeriod >= usage.limits.monthlySandboxMinutes
     );
   }
-  return false;
+  // Not in `usage` either, but the refusal said until when. Without a time the next read drops it.
+  const until = /^You've used all .*model requests of your plan .* from (\d{4}-\d\d-\d\d) (\d\d:\d\d) UTC/.exec(reason);
+  return !!until && Date.now() < Date.parse(`${until[1]}T${until[2]}Z`);
 }

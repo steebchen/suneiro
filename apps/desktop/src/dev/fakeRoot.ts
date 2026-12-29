@@ -80,6 +80,7 @@ export function fakeRoot(phantom: ReturnType<typeof fakePhantom>, model: RootMod
     },
     /** Root is off for this account. */
     off: false,
+    alwaysAllow: undefined as boolean | undefined,
     /** The next writes of this kind are refused, until it is taken back. */
     refuse: {} as Partial<Record<"message" | "model" | "delete" | "answer" | /** every write to what Root remembers */ "memory" | /** reading it */ "memories" | /** every write to the Claude connection */ "claude" | /** reading it */ "claudeRead", Refusal>>,
     /** The user's Claude connection, without its secret: the service never sends that back, and nothing here keeps it. */
@@ -98,6 +99,8 @@ export function fakeRoot(phantom: ReturnType<typeof fakePhantom>, model: RootMod
     claudeReasons: true,
     /** The next turn fails like this. */
     fail: null as { code: string; message: string } | null,
+    /** Root's last answer ended with a question. */
+    asks: false,
     /** Something the user allowed still runs. */
     acting: false,
     get taskId() {
@@ -126,6 +129,7 @@ export function fakeRoot(phantom: ReturnType<typeof fakePhantom>, model: RootMod
     },
     /** The chat is deleted, here or on another device. What Root remembers stays. */
     remove() {
+      if (cloud.alwaysAllow !== undefined) cloud.alwaysAllow = false;
       chats++;
       events.length = 0;
       pending.length = 0;
@@ -198,7 +202,7 @@ export function fakeRoot(phantom: ReturnType<typeof fakePhantom>, model: RootMod
   const row = (toolCallId: string, tool: string, rawInput: Json, ok: boolean, text: string, turn = turnId) =>
     push("acp", { update: { sessionUpdate: "tool_call", toolCallId, title: `mcp__suneiro-root__${tool}`, status: ok ? "completed" : "failed", rawInput, content: [{ type: "content", content: { type: "text", text } }] } }, turn);
   const snapshot = () => ({
-    task: { id: cloud.taskId, kind: "root", status, agent: { family: "codex", model: cloud.model, ...(payer ? { payer } : {}) }, lastSeq: events.length, createdAt: "2026-12-01T10:00:00.000Z", updatedAt: "2026-12-01T10:00:00.000Z" },
+    task: { id: cloud.taskId, kind: "root", status, ...(cloud.alwaysAllow !== undefined ? { alwaysAllow: { messages: cloud.alwaysAllow } } : {}), ...(cloud.asks ? { asks: true } : {}), agent: { family: "codex", model: cloud.model, ...(payer ? { payer } : {}) }, lastSeq: events.length, createdAt: "2026-12-01T10:00:00.000Z", updatedAt: "2026-12-01T10:00:00.000Z" },
     lastSeq: events.length,
     pendingRequests: [...pending],
     ...(choice ? { models: list(), modelOffered: offered() } : {}),
@@ -418,7 +422,7 @@ export function fakeRoot(phantom: ReturnType<typeof fakePhantom>, model: RootMod
     const verb = { start_chat: "start a task", message_chat: "send a message", stop_chat: "stop a task", clear_chats: many ? `clear ${tasks.length} tasks` : "clear a task", answer_question: "answer a question" }[tool]!;
     const request = {
       id: card.id, kind: "question", version: 1, message: `Root wants to ${verb} in ${project}`,
-      schema: { type: "object", required: ["decision"], properties: { decision: DECISION }, "x-suneiro-root": { verb, reason: decision.reason, project, chat: target.title, question: question?.message ?? "", text, chatId: target.chatId, workspaceId: target.workspaceId, ...(tool === "start_chat" ? { revision: REVISION, branch: "main", model: TASK_MODEL } : {}) } },
+      schema: { type: "object", required: ["decision"], properties: { decision: tool === "message_chat" && cloud.alwaysAllow !== undefined ? { ...DECISION, oneOf: [...DECISION.oneOf, { const: "allow_always", title: "Always allow" }] } : DECISION }, "x-suneiro-root": { verb, reason: decision.reason, project, chat: target.title, question: question?.message ?? "", text, chatId: target.chatId, workspaceId: target.workspaceId, ...(tool === "start_chat" ? { revision: REVISION, branch: "main", model: TASK_MODEL } : {}) } },
     };
     pending.push(request);
     push("question", { request });
@@ -600,6 +604,12 @@ export function fakeRoot(phantom: ReturnType<typeof fakePhantom>, model: RootMod
     const body = JSON.parse(String(init.body ?? "{}"));
     if (method === "PATCH" && !action && choice) {
       if (cloud.refuse.model) return refused(cloud.refuse.model);
+      if (typeof body.alwaysAllowMessages === "boolean" && cloud.alwaysAllow !== undefined) {
+        accept();
+        cloud.alwaysAllow = body.alwaysAllowMessages;
+        push("always_allow_changed", { messages: cloud.alwaysAllow, by: "user" });
+        return json(snapshot());
+      }
       if (!list().some((m) => m.id === body.model && !m.connect)) return error(400, "unsupported_model", "This model is not offered", { models: list() });
       accept();
       const option = () => ({ ...known(cloud.model), ...(payer ? { payer } : {}) });
@@ -640,13 +650,18 @@ export function fakeRoot(phantom: ReturnType<typeof fakePhantom>, model: RootMod
       const card = cards.get(sub);
       if (!card && decided.has(sub)) return decided.get(sub) === decision ? json({ task: snapshot().task, commandId: decided.get(`${sub}:command`) }, 202) : error(409, "answer_conflict", "This card was decided differently");
       if (!card) return error(404, "request_not_found", "This request is no longer open");
-      if (body.expectedVersion !== 1 || !["allow", "deny"].includes(decision)) return error(409, "stale_request", "Request changed");
+      const always = decision === "allow_always" && card.tool === "message_chat" && cloud.alwaysAllow !== undefined;
+      if (body.expectedVersion !== 1 || (!always && !["allow", "deny"].includes(decision))) return error(409, "stale_request", "Request changed");
       if (cloud.refuse.answer) return refused(cloud.refuse.answer);
       // The card stays open for a client that may.
-      const missing = decision === "allow" && missingScope(card.tool);
+      const missing = (always || decision === "allow") && missingScope(card.tool);
       if (missing) return error(403, "forbidden", missing);
       decided.set(sub, decision).set(`${sub}:command`, accept());
-      await decideCard(card, decision === "allow");
+      if (always) {
+        cloud.alwaysAllow = true;
+        push("always_allow_changed", { messages: true, by: "user" });
+      }
+      await decideCard(card, always || decision === "allow");
     } else if (action === "cancel") {
       accept();
       if (status === "running") {

@@ -263,6 +263,12 @@ export function normalizeEvent(session: string, event: RemoteEvent, ts: number, 
       value = note ? { type: "rootNote", sessionId: session, note } : { type: "cloudIgnored", sessionId: session };
       break;
     }
+    case "schedule_paused": {
+      const id = context.root ? str(p.scheduleId) : null;
+      const name = str(p.name);
+      value = id && name ? { type: "rootSchedulePaused", sessionId: session, schedule: { id, name, code: str(p.code) ?? "", chatId: str(p.chatId) } } : { type: "cloudIgnored", sessionId: session };
+      break;
+    }
     case "memory_saved":
     case "memory_removed": {
       const entry = context.root ? str(p.id) : null;
@@ -327,7 +333,14 @@ export function cloudTask(sessionId: string, task: Record<string, any>, ended: b
     executionExpiresAt: Number.isSafeInteger(end) && end > 0 ? end : null,
     ended,
     ...(str(task.machineSize) ? { machineSize: task.machineSize } : {}),
+    ...(asksOf(task) ? { asks: asksOf(task)! } : {}),
   };
+}
+
+/** The task's last turn, by its ID, if the cloud says that it ended with a question to the user (`turn.asks`). The next message ends it. As in `task_event` in `cloud/publish.rs`. */
+export function asksOf(task: any): string | null {
+  const last = Array.isArray(task?.turns) ? task.turns.at(-1) : null;
+  return last?.asks === true ? str(last.id) : null;
 }
 
 /** The cloud closed this request itself, whether somebody answered or not. */

@@ -73,7 +73,7 @@ browser shows the same.
   itself and leaves only if it is expired or gone. The read of every minute finds that out too, if all chats are on the
   first page; with more, it reads the other pages only when Root's chat names one that isn't on the first
   ([ROOT-CLOUD.md](ROOT-CLOUD.md), *A chat that was deleted*).
-- **Title**: `task.title`. Renaming is `PATCH /v1/tasks/{id} {title}` and offered only with
+- **Title**: `task.title`, in the Mac app, too, where a name that the user gives a task stays on that Mac. Renaming is `PATCH /v1/tasks/{id} {title}` and offered only with
   `features.rename`; a title the cloud refused goes back to the old one. A name given to a chat
   before its first message is sent along with it. An answer that was asked for before a rename,
   archive or restore finished never overwrites it (`asOf`).
@@ -127,12 +127,12 @@ browser shows the same.
   The desktop's Cloud chats do the same (`cloud/cache.rs`), as plain text without the task's details and the size.
 - **Repository lost**: a signed-in owner keeps reading such a chat. Its repository is listed as
   *Repository not connected* (`Repo.unavailable`; the task carries only an id), the composer is
-  replaced by the reason (`ReadOnlyNotice`), and every action except *Delete chat* is off without
+  replaced by the reason (`ReadOnlyNotice`), and every action except *Delete task* is off without
   asking the cloud. When a write is answered 404 the repository list is read again to tell this case
   from a deleted chat.
 - **A Phantom without this** (before steebchen/phantom#38): order by creation, the title from the
   first message once a chat was opened (*Cloud · 1234abcd* before), no rename, no saved diff.
-- **Archived chats** open from Home (and from Root's links) as they are: read from the API, with
+- **Archived chats** open from Tasks (`Home.tsx`; and from Root's links) as they are: read from the API, with
   `ReadOnlyNotice` instead of the composer and the saved diff in Changes. They are not in the sidebar.
   A chat that another device or Root archives while it is open here stays open and turns read-only.
   See *The archive* for what happens to them. With a Phantom that says nothing about its archive
@@ -142,7 +142,7 @@ browser shows the same.
   `resume_unavailable` counts too, and the chat then says so. The repository must be connected, as
   for renaming, but not for deleting. On the Mac an archived Cloud chat opens the same way; an
   archived workspace of the Mac itself has to be restored first.
-- **Rename** is in the chat's menu (*Chat options*, in the header and in Home) and in the sidebar's
+- **Rename** is in the chat's menu (*Task options*, in the header and in Tasks) and in the sidebar's
   right-click menu. An archived chat can be renamed and deleted too, but not continued.
 - **A sent message that is back in the composer** (*Start a new task with this message*, ↑, or a
   refused second send) is never written to the browser, edited or not (`lib/sentDraft.ts`). Over a
@@ -201,8 +201,8 @@ of the Mac itself is never deleted by it, and no sentence says so.
   device asks once with the whole rule (`FirstArchiveDialog`, `suneiro.archiveTold`); after that, and each
   time, a message names the date and offers *Undo* and *Open archive* (`ArchiveMessage`). Several at
   once are asked and told once. All ways to archive go through `actions.archiveWorkspaces`.
-- **Where archived chats are**: *Archive* below Home in the sidebar, in the command palette and as
-  *Archived* in Home. The next to go come first, those of the next 7 days in a part of their own. They
+- **Where archived chats are**: *Archive* below *Tasks* in the sidebar, in the command palette and as
+  *Archived* in Tasks. The next to go come first, those of the next 7 days in a part of their own. They
   are nowhere else: not in the sidebar, the palette's chats, the tabs of related chats, the counts,
   the notifications, the badge or the lists of the Mac's Root (the cloud's Root lists what the cloud gives it).
 - **Restore** never depends on a plan, on free places or on Cloud being open; only the next message
@@ -230,7 +230,7 @@ button on each waiting message send it **now**, only where that is offered (`now
 Mac, in a cloud chat with `features.messageQueue`, and on a machine that offers steering. Everywhere else ⌘Enter is Enter.
 **The app never builds "stop and send" from `cancel` and `messages` in a cloud chat**: after a stop the cloud deletes the machine.
 
-**Without `features.messageQueue`** (every cloud chat of the desktop, too) the list is the page's (`queued`), and says
+**Without `features.messageQueue`** the list is the page's (`queued`), and says
 "Keep this page open, or these won't be sent." The first message goes out when the turn ends well. After a Stop or a
 failed turn the others are `held`: they have *Send*, and nothing else sends them, no editor either. A 409 `turn_active`
 (another device was first) puts the message back in its place, for the end of that turn. The desktop core doesn't pass this
@@ -239,6 +239,8 @@ code on: there any 409 makes the app read the task again, and the message waits 
 **With it** the cloud's list (`task.queue`, missing while nothing waits) is the only one. The app sends nothing at the end of a turn there. It is read again after each of the app's own
 writes and at the event `queue_changed`, never taken from that event's numbers. The server is steebchen/phantom#131 (its `docs/API.md`, "Messages while a turn runs").
 `lib/web/messageQueue.ts` has the types and the sentences, `lib/web/queueActions.ts` what the user does, `phantomTransport.ts` the requests.
+
+In the Mac app the requests are the core's (`crates/core/src/cloud/queue.rs`), and *In the Mac app* below has what differs there.
 
 - **A new message** (`POST messages` with `whenBusy`) is in the list at once as "Sending…", one request after the other, in
   the order they were written. Without a clear answer the cloud is asked for its key, then it reads "Not confirmed", and *Try again* asks first and uses the same
@@ -263,6 +265,16 @@ writes and at the event `queue_changed`, never taken from that event's numbers. 
   No event says that another window's hold went on or ran out, so the list is read again when its time is over (`editingOver`).
 - **A machine that offers steering** (none today) takes text into the running turn; a waiting message is deleted from the list first, so it can't go out twice.
 
+**In the Mac app** the same rows and actions run over the core's commands `queue_message`, `queue_change`, `queue_editing`, `queue_lookup` and `queue_refresh`, and its event `cloudQueue`:
+
+- The core reads the task every second and tells the list when it is another one.
+- A new message follows the rules of every cloud message (*Sending a message* in `docs/CLOUD.md`): its key and its request are stored before it goes out, and nothing goes past one without a
+  clear answer ("First try the message above again."). After a restart of the app it is in the chat again, with *Try again*. *Delete* tells the core (`queue_forget`), which then never sends it again.
+- What is still on its way inside the app when the user presses Stop doesn't go out (`task_stopped`). If it met the Stop on the network and nobody can say what came of it, the core sends one more `cancel`.
+- An error is a `QueueProblem`: the cloud's code and the plain values of its details, never its words.
+
+Tests: `cloud/queue_tests.rs`. In the browser preview: `?cloud-queue`, `?cloud-queue=off`, `?cloud-queue=paused`.
+
 Tests: `src/dev/{web-queue,desktop-queue,web-message-queue,web-two-queues}.test.mjs`; `fake-queue.test.mjs` pins the fake server's answers to the real ones. By hand: `FAKE_QUEUE=1 npx tsx src/dev/fakePhantomServer.mjs`.
 
 ### Addresses
@@ -275,14 +287,14 @@ the store, and `address.ts` writes the address from there.
 | --- | --- |
 | A task: running, ended, archived or without its repository | `/tasks/<task id>` (Phantom's `task.id`) |
 | A new task before its first message | `/new` |
-| Home, the list of all tasks | `/tasks` |
+| Tasks (`Home.tsx`), the list of all of them | `/tasks` |
 | Settings, Billing, Account, Insights, Root, Root's memory, the empty start page | `/` |
 
 - **History**: opening something else is a new entry. The first address of a page load, corrections
   (capitals, a slash at the end, a query), the first message of a new task and the deletion of the
   open task replace the entry. Back and Forward write nothing. `history.state` holds only the name of
   the page at `/`, or the local ID of the draft at `/new`. The tab is always called *Suneiro*.
-- **At the start** a task or Home in the address comes first, then what a hosted page or GitHub left
+- **At the start** a task or Tasks in the address comes first, then what a hosted page or GitHub left
   behind (`goBackTo`), then the first task. Unsent text returns to its own chat in any case. `/` and
   unknown addresses open the first task; so does `/new` without a kept draft. Sign-in and billing
   returns count only at `/`.
@@ -452,12 +464,12 @@ store) plus about 1,260 web-only lines (`lib/web/*`, `WebSignIn`,
 ## Accounts, support and failed tasks
 
 - **Create account** and **Forgot password?** on the sign-in screen
-  (`WebSignIn.tsx`) open the deployment's hosted Ploy Auth pages,
-  `/_ploy/auth/sign-up` and `/_ploy/auth/forgot-password` (advertised as
-  `authentication.ployAuth`). The password never enters this app. Their
-  `redirectTo` is the PKCE authorize request as a path on the deployment's own
-  origin, the only kind of return target Ploy Auth accepts by default, so the user
-  ends at Phantom's sign-in page and from there back in the app.
+  (`WebSignIn.tsx`) open the same PKCE authorize request as *Sign in*, with
+  `page=sign-up` or `page=forgot-password`. Phantom notes that this browser started
+  it and leads on to its hosted Ploy Auth page (`authentication.ployAuth` says
+  whether there is one). The password is typed there, once, and never enters this
+  app; the way back goes straight on to it (steebchen/phantom
+  `docs/WEB-CLIENTS.md`, "One sign-in").
 - **Finishing in another tab**: the verification and reset emails open another tab,
   and a plain *Sign in* can turn into either flow on the hosted page, where the app
   can't see it. So every started flow is kept for other tabs, by `state`, in a list
@@ -518,7 +530,7 @@ store) plus about 1,260 web-only lines (`lib/web/*`, `WebSignIn`,
 - **Starting tasks**: `PlanGate` (`WebBilling.tsx`) says wherever a task is started
   what stands in the way, from what capabilities return: the plan can't be read
   (`plan.status: "unknown"`, or no answer; with *Try again*), there is no active plan
-  (without `features.billing` plans aren't on sale), or no agent is `available`. The
+  (without `features.billing` subscribing isn't available, which is a fault), or no agent is `available`. The
   transport reports the last one with every read as a `cloudTasks` event.
 - **Errors in words**: `lib/web/errorText.ts` turns an error into one sentence, by its
   code. Toasts and the sign-in screen use it; the desktop keeps its own texts.
@@ -576,7 +588,9 @@ store) plus about 1,260 web-only lines (`lib/web/*`, `WebSignIn`,
   `pauseState` alone decides (`pauseOf` in `lib/taskFailure.ts`), never its status, a code, a clock or an event's text:
   `pausing` (the machine is stopping; Send is off), `paused` (**Continue**) or `files_gone` (it has ended; *Start a new task*).
   The first two are a quiet note above the text box (`PauseNote` in `Chat.tsx`). An event at the limit names no failure until the task was read.
-  The task's `pauseReason` only chooses the words (`pauseText`): `paused_at_limit`, `paused_machine_lost`, `task_ended`, and for any other one a text without a cause.
+  The task's `pauseReason` only chooses the words (`pauseText`): `paused_at_limit`, `paused_machine_lost`,
+  `task_requests_used_up`, `task_ended`, and for any other one a text without a cause. Model requests that are used up are also the code of the turn's failure, which
+  shows the cloud's own sentence, since only that has their number. A reason in `PAUSE_NEWS` makes the page read the task at once.
   A cloud that sends no `pauseState` changes nothing: the task ends at its limit as above. So the web app and the cloud can go live in any order.
   - **Continue** is the person's next message: the text in the box, or "Continue" (`actions.continueTask`). It is a paid turn, so nothing sends it
     by itself: no timer, reload, reconnect or queue. Right before it the transport reads the task again (`stillPaused`), and the message goes out
@@ -596,6 +610,10 @@ store) plus about 1,260 web-only lines (`lib/web/*`, `WebSignIn`,
     The cloud begins with this pause about a minute after a Stop, and no event says so: the page reads a stopped task ten times, every 30 seconds
     (`watchPause`). A message in that minute goes out as always; one after it is refused with `pause_pending`, and then the note is the whole answer.
   - Tests: `src/dev/{web-continue,web-ended-task}.test.mjs`. By hand: `POST /__sandbox?do=limit` (or `stopped`, `failed`, `exited`), then `do=paused` or `do=gone` (`fakePhantomServer.mjs`).
+  - **In the Mac app** the note, its words and *Continue* are the same (`PauseNote`, `pauseText`). The core says what the task says (`cloud/pause.rs`, event `cloudPause`), and `fromPause`
+    makes the web's state of it. An event that the task has ended waits in the core until the task was read, so a pause never looks like a failure; one that an older chat has stored goes with the pause or
+    with the next message (`isCoreEnd`). `send_prompt` with `goesOn` reads the task right before it sends, as `stillPaused` does. The core reads it every second anyway, so there is no `pauseTiming`.
+    Tests: `cloud/pause_tests.rs`, `src/dev/desktop-queue.test.mjs`. In the browser preview: `?cloud-paused=<pauseReason>`, with `&pause=pausing` or `&pause=files_gone`.
 - **Too much output**: `turn_log_limit` on an `interrupted` event reads "This task stopped because one
   turn produced more output than Suneiro Cloud can store", with what to ask for next time. The cloud's
   other storage codes (`storage_pressure`, `storage_limit`) have no sentence of their own yet: the chat says that
@@ -658,7 +676,7 @@ store) plus about 1,260 web-only lines (`lib/web/*`, `WebSignIn`,
 - **Status** (`lib/cloudStatus.ts`; also in the desktop's Cloud chats): one line below the last message
   says what is happening until the answer, from what Phantom reports and never from a timer: sending,
   waiting to start, the start with its `step` (`sandbox`, `repository`, `agent`; without one, or with one
-  the app doesn't know, "Starting the cloud workspace…"), the agent is ready, waiting for the model,
+  the app doesn't know, "Starting the cloud computer…"), the agent is ready, waiting for the model,
   working. The time beside it counts from the message's own time in the cloud, so a reload doesn't
   reset it; a screen reader hears the text once per change, not the counter. While the connection is
   lost the line is gone and the notice above the composer says so. The sidebar's dot has the same words.
@@ -667,7 +685,7 @@ store) plus about 1,260 web-only lines (`lib/web/*`, `WebSignIn`,
   a message typed meanwhile goes out and doesn't wait for a turn). Phantom's `ready` is only an event; the task itself stays
   `provisioning` until the first message runs, so a read of the task doesn't take "The agent is ready…" back (`EventLog.start`, `cloud_start` in the desktop core).
   The desktop core passes on the same `phase` (status, step, late) with `SessionState`. History that an older app saved has
-  none until the task is read again: then all of a start is "Starting the cloud workspace…", and a follow-up is "Sending…".
+  none until the task is read again: then all of a start is "Starting the cloud computer…", and a follow-up is "Sending…".
 - **"Worked for"** at the end of a turn leaves out the time in which a question waited for the user (`waited`, from the
   times of the questions' own events). The desktop and Root's chat count all of it.
 - **A lost connection**: when the browser is back online the open chat asks at once, instead of waiting for the end of its
@@ -718,8 +736,8 @@ store) plus about 1,260 web-only lines (`lib/web/*`, `WebSignIn`,
   the app says so.
   Once a task's storage period is over Phantom deletes its events and answers
   `resync_required`; the task then opens with that explanation and no stream.
-- **Deleting a chat**: *Delete chat* is in the chat's menu (`ChatMenu` in the header and in
-  Home, also for archived chats; right-click in the sidebar), after a confirmation
+- **Deleting a chat**: *Delete task* is in the chat's menu (`ChatMenu` in the header and in
+  Tasks, also for archived ones; right-click in the sidebar), after a confirmation
   (`DeleteChat.tsx`, wording and refusals in `lib/web/deleteChat.ts`). It is
   `DELETE /v1/tasks/{id} {confirm: id}`. Phantom marks the task as expired, ends its
   storage period at once, then erases its events, commands,
@@ -855,9 +873,9 @@ sidebar, Settings → Cloud and the command palette. State and wording live in
 `lib/web/billing.ts`, the pages in `WebAccountPage.tsx` and `WebBilling.tsx`.
 
 - **Account**: account ID, email (only if the sign-in answer carries `email`;
-  Phantom sends none today), *Sign out*, and *Change password* through the hosted
-  reset page. There is no API to delete an account, so that section points to
-  support.
+  Phantom sends none today), the plan with the way to Billing, *Sign out*, and *Change password* through the hosted
+  reset page. There is no API to delete an account, so that section leads to a mail to
+  privacy@suneiro.com from the account's address, not to support, which is a public Discord.
 - **Billing** reads the plan from `GET /v1/capabilities` (`plan`,
   `features.billing`) and says it in plain words: state, paid until, cancelled at
   the period's end, failed payment, ended. *Subscribe* is
@@ -865,13 +883,36 @@ sidebar, Settings → Cloud and the command palette. State and wording live in
   `POST /v1/billing/portal` (steebchen/phantom#35); both answer with a hosted page
   that opens in the same tab. Without `features.billing`, or after a 503, the page
   says that billing isn't available and shows neither button.
-- **What is never shown**: a price, an amount or a limit the API did not send.
-  Capabilities carry no plan list, so the choices are the plans in `PLANS_ON_SALE`
-  (`lib/plans.ts`, today `cloud-pro` alone; the desktop's plan cards offer the same) by name only; the other known plans keep
-  their names for accounts that have one. The hosted checkout shows the price. Usage is shown as reported.
+- **Plans on offer**: capabilities carry no plan list, so the choices, their prices and what they include are
+  `PLANS` and `PLANS_ON_SALE` in `lib/plans.ts` (all three; the desktop's plan cards offer the same). The accounts
+  service must have the same ones on sale (`BILLING_PLANS_ON_SALE`), or checkout answers 400 `unknown_plan`. The hosted
+  checkout shows the price again. Under the plans are links to the terms and the
+  refund policy on suneiro.com; nothing says that anybody agrees to them.
+  The model requests a day are in `DAILY_MODEL_REQUESTS` there and the sandbox minutes a month in `MONTHLY_SANDBOX_MINUTES`,
+  and nowhere else in the apps; they must be the accounts service's (`GET /v1/plans`), because capabilities report only the
+  present plan's.
+- **What is never shown**: about the account's own plan, a price, an amount or a limit the API did not send; and credits,
+  because nothing counts them yet. Usage is shown as reported.
   *Time per task* is capabilities `limits.maxExecutionSeconds`. *Tasks at once* is
   `limits.maxActiveTasks`, and only while the plan's own cap can't be the lower one. The
   plan's numbers for these two are never shown.
+- **From the website**: `https://app.suneiro.com/?plan=<id>` opens Billing with that plan marked, after the sign-in if
+  one is needed (sessionStorage, so not over an email link that opens another tab). An unknown ID is ignored, and nothing
+  starts a checkout but the button.
+- **Tasks of schedules** (`task.schedule`, only from a cloud with `features.schedules`): `isScheduled` in `lib/store.ts` keeps them out of the sidebar, *Tasks*, their
+  numbers and the keys 1 to 9, until one asks something or the user did something with it (`kept`). One line at the end of both lists says how many there are and
+  shows them. In Root's chat a card about a schedule has a table (`cardParts`; a text in another form is shown whole), a run's note names its schedule, and
+  `schedule_paused` is a row. The browser's time zone goes to `PATCH /v1/settings` once per start, if the cloud has another one.
+- **A turn that ended with a question** (`turn.asks` of the last turn, set by the cloud): the task counts as *Needs your answer* in the list, the badge and Root's row
+  (`workspaceActivity`), also if its chat was never opened, until the user's next message is on its way. Its notice says so in place of *Finished*. In the chat the
+  question is the agent's last text, answered in the text box. The Mac app does the same (`asks` of `cloudTask`). A cloud without the field changes nothing.
+- **The page of schedules** (`/schedules`, `components/Schedules.tsx`, only with `features.schedules`): list, one schedule with its runs, form. All of it is
+  `/v1/schedules` (`lib/web/schedules.ts`): the service works out the times (`preview`) and names the limits. A change whose answer was lost keeps its
+  `Idempotency-Key` for the same change again. The form has no model and no computer: a schedule keeps the ones it has, and Root can change them.
+- **Before the first task**: `FirstTaskNotice` above a new task's text box says that the agent works without asking first
+  and what it can reach, until it is confirmed once in this browser (localStorage). It doesn't block sending. The Mac app shows the same above a
+  new Cloud task's text box, once per account. The wording is
+  the owner's, and true only while the service lets tasks with `plan: false` run without asking. Older tasks can still ask.
 - **Coming back**: set the accounts service's `CHECKOUT_SUCCESS_URL` to
   `https://app.suneiro.com/?checkout=success`, `CHECKOUT_CANCEL_URL` to
   `https://app.suneiro.com/?checkout=canceled` and `PORTAL_RETURN_URL` to
@@ -891,7 +932,7 @@ sidebar, Settings → Cloud and the command palette. State and wording live in
 - **Without an active plan** nothing is started: `PlanGate` above a new task's
   composer, in the private-repository dialog and on the empty start screen says so
   and leads to Billing; the send button is off, in a new draft and in a chat that already ran, and a refusal
-  (402 `plan_required`) leaves the message in the chat with *See plans*, or *Billing* while nothing is on sale; both open the
+  (402 `plan_required`) leaves the message in the chat with *See plans*, or *Billing* while subscribing isn't available; both open the
   Billing page. What happens to existing chats is
   said only as `lib/retention.ts` knows it. Phantom refuses new messages to existing tasks as well, so their composer
   says that.
@@ -909,7 +950,8 @@ sidebar, Settings → Cloud and the command palette. State and wording live in
     (`details.resetsAt`, else midnight UTC). Anything else counts as not said.
 - **Account limits** (429, the same on every plan, so no paywall): `daily_limit` counts the turns
   of the last 24 hours, not of a UTC day; 402 `plan_limit_reached` with `dailyTurns` reads the
-  same, because the 24 hours still apply after its reset at 00:00 UTC. `concurrency_limit` means
+  same, because the 24 hours still apply after its reset at 00:00 UTC. With `dailyModelRequests` the plan's model requests of
+  the UTC day are used up, and it says from when they go on (`details.resetsAt`). `concurrency_limit` means
   too many running turns, or with `details.limit: "sandboxes"` too many held tasks: a finished
   one counts until its time is over, up to about two and a half hours after it was created. `account_changes_rate_limited` means too many added
   repositories or changed connections; it says when to try again. The words are in `accountLimitText` (`lib/plans.ts`) and,

@@ -197,8 +197,8 @@ test("the plan in plain words: state, paid until, cancelled, failed payment, end
 
 test("billing says how long chats are kept exactly as Suneiro Cloud does, or not at all", async () => {
   for (const [options, sentence] of [
-    [{ retentionDays: 7 }, "Chats are deleted 7 days after their task was created."],
-    [{ retentionDays: null }, "Chats are kept until you delete them."],
+    [{ retentionDays: 7 }, "Tasks are deleted 7 days after they were created."],
+    [{ retentionDays: null }, "Tasks are kept until you delete them."],
     [{}, null],
   ]) {
     for (const billingOn of [true, false]) {
@@ -207,7 +207,7 @@ test("billing says how long chats are kept exactly as Suneiro Cloud does, or not
       const what = JSON.stringify({ ...options, billingOn });
       const check = (html, where) => {
         assert.doesNotMatch(html, /history stay|not affected/, `${what}, ${where}`);
-        assert.equal(html.split(/Chats are [^<]*? (?:created|them)\./).length - 1, sentence ? 1 : 0, `${what}, ${where}: said once, if at all`);
+        assert.equal(html.split(/Tasks are [^<]*? (?:created|them)\./).length - 1, sentence ? 1 : 0, `${what}, ${where}: said once, if at all`);
         if (sentence) assert.ok(html.includes(sentence), `${what}, ${where}`);
       };
       try {
@@ -230,8 +230,7 @@ test("billing says how long chats are kept exactly as Suneiro Cloud does, or not
   }
 });
 
-test("only the plan on sale can be subscribed to; the others keep their names", async () => {
-  assert.deepEqual(plans.PLANS_ON_SALE, ["cloud-pro"]);
+test("the three plans stand there with price and features, and each button sends its own plan", async () => {
   const p = phantom();
   const t = await tab(p);
   try {
@@ -239,15 +238,96 @@ test("only the plan on sale can be subscribed to; the others keep their names", 
       p.accounts.plan = plan;
       await actions.readPlan();
       const html = page("billing");
-      assert.deepEqual(html.match(/aria-label="Subscribe to [^"]*"/g), ['aria-label="Subscribe to Cloud Pro"'], String(plan.planId));
-      if (plan.planId) assert.ok(html.includes(plans.planName(plan.planId)), "an existing plan is still named");
+      assert.deepEqual(html.match(/aria-label="Subscribe to [^"]*"/g), PLANS.map(({ name }) => `aria-label="Subscribe to ${name}"`), String(plan.planId));
+      for (const { features, priceDisplay } of PLANS) for (const text of [...features, priceDisplay]) assert.ok(html.includes(text), text);
+      assert.match(html, /When a task has used its minutes or model requests, you can continue it with the same amount again\. All of it counts towards your plan\./);
+      assert.doesNotMatch(html, /Your choice/);
+    }
+    for (const { id } of PLANS) {
+      await billing.openCheckout(id);
+      useBilling.setState({ leaving: null });
+    }
+    assert.deepEqual(calls(p, "POST", "/v1/billing/checkout").map((call) => call.body), PLANS.map(({ id }) => ({ planId: id })));
+  } finally {
+    t.close();
+  }
+});
+
+test("the terms and the refund policy are linked where a plan can be bought, and nothing says that anybody agrees to them", async () => {
+  const p = phantom();
+  const t = await tab(p);
+  try {
+    for (const plan of ["none", "active", "past_due", "canceled"]) {
+      p.accounts.plan = fake.plan(plan);
+      await actions.readPlan();
+      for (const outcome of [null, "active", "late", "canceled"]) {
+        useBilling.setState({ outcome });
+        for (const name of ["billing", "account"]) {
+          const html = page(name);
+          const links = html.match(/href="https:\/\/suneiro\.com\/(terms|refunds)"/g) ?? [];
+          assert.equal(links.length, html.includes('aria-label="Subscribe to ') ? 2 : 0, `${name}, ${plan}, ${outcome}`);
+          assert.doesNotMatch(html, /\bagree/i, `${name}, ${plan}, ${outcome}`);
+        }
+      }
     }
   } finally {
     t.close();
   }
 });
 
-test("no limit, price or amount appears that the API did not send", async () => {
+test("a plan picked on the website is marked on the Billing page after the sign-in; it starts no checkout", async () => {
+  const p = phantom();
+  const goTo = async (address) => {
+    const { t, done } = await arrive(p, address);
+    await done;
+    const { page: at } = useStore.getState();
+    const html = page("billing");
+    t.close();
+    return { at, marked: html.match(/<li[^>]*aria-current="true".*?Subscribe to [^"]*/gs)?.map((li) => li.match(/Subscribe to .*/)[0]) ?? [], html };
+  };
+  const signedIn = await goTo("/?plan=cloud-team");
+  assert.deepEqual([signedIn.at, signedIn.marked], ["billing", ["Subscribe to Cloud Team"]]);
+  assert.match(signedIn.html, /Your choice/);
+  assert.equal(sessionStorage.getItem("suneiro.web.plan"), null);
+  assert.notEqual((await goTo("/")).at, "billing", "once");
+
+  // Signed out: it waits for the sign-in, which loads the page again.
+  assert.equal(billing.noteReturn(new URL("https://app.test/?plan=cloud-starter")), true);
+  setTransport({ invoke: async (command) => (command === "cloud_account" ? { connected: false } : []) });
+  await billing.resumeBilling();
+  assert.equal(sessionStorage.getItem("suneiro.web.plan"), "cloud-starter");
+  assert.deepEqual((await goTo("/?code=x")).marked, ["Subscribe to Cloud Starter"]);
+
+  for (const id of ["cloud-free", "", "%3Cscript%3E"]) {
+    const { at, marked } = await goTo(`/?plan=${id}`);
+    assert.notEqual(at, "billing", id);
+    assert.deepEqual(marked, [], id);
+  }
+  assert.equal(calls(p, "POST", "/v1/billing/checkout").length, 0);
+  assert.deepEqual(opened, []);
+});
+
+test("the account page names the plan and leads to Billing", async () => {
+  const p = phantom();
+  const t = await tab(p);
+  try {
+    for (const [plan, said, label] of [
+      [fake.plan("none"), /You don&#x27;t have a Cloud plan/, "See plans"],
+      [fake.plan("active", { planId: "cloud-team" }), /Your plan is active.*Cloud Team/s, "Billing"],
+      [fake.plan("canceled"), /Your plan has ended/, "See plans"],
+    ]) {
+      p.accounts.plan = plan;
+      await actions.readPlan();
+      const html = page("account").match(/<section aria-label="Plan".*?<\/section>/s)[0];
+      assert.match(html, said);
+      assert.ok(button(html, label), label);
+    }
+  } finally {
+    t.close();
+  }
+});
+
+test("outside the plans on offer, no limit, price or amount appears that the API did not send", async () => {
   const p = phantom();
   const t = await tab(p);
   try {
@@ -255,7 +335,7 @@ test("no limit, price or amount appears that the API did not send", async () => 
     for (const plan of [fake.plan("none"), fake.plan("active"), fake.plan("canceled")]) {
       p.accounts.plan = plan;
       await actions.readPlan();
-      for (const name of ["billing", "account", "settings", "workspace"]) {
+      for (const name of [...(plan.status === "active" ? ["billing"] : []), "account", "settings", "workspace"]) {
         const html = page(name);
         assert.doesNotMatch(html, /TBA|[$€£]\s?\d|\d+ (turns|cloud tasks?|sandbox)|at a time|per (month|day)/i, `${name}, ${plan.status}`);
         for (const { features, priceDisplay } of PLANS) for (const text of [...features, priceDisplay]) assert.ok(!html.includes(text), `${name}: ${text}`);
@@ -267,7 +347,7 @@ test("no limit, price or amount appears that the API did not send", async () => 
 });
 
 test("while billing is unavailable the page says so and has no subscribe or manage button", async () => {
-  const notOnSale = /Running tasks needs a Cloud plan\. Plans aren't on sale yet\. You can already add public repositories\./;
+  const notOnSale = /Running tasks needs a Cloud plan\. Subscribing isn't available right now\./;
   for (const [options, message, start] of [
     [{ billing: false }, /Billing isn't available right now, so you can't subscribe or change a plan here/, notOnSale],
     // A Phantom from before the billing routes says nothing about them.
@@ -360,6 +440,23 @@ for (const [name, refuse, said] of [
       t.close();
     }
   });
+
+test("the plan's model requests of the day are used up: the message stays and says when it goes on", async () => {
+  const p = phantom({ plan: fake.plan("active") });
+  const t = await tab(p);
+  try {
+    await actions.createWorkspace(fake.FAKE_REPO.id);
+    const { sessionId } = open();
+    p.capacity.refuse = { status: 402, code: "plan_limit_reached", message: "Your plan's model requests for today are used up", details: { limit: "dailyModelRequests", used: 3012, allowed: 3000, resetsAt: "2027-01-16T00:00:00.000Z", plan: "cloud-pro", upgradeUrl: "https://suneiro.com/pricing" } };
+    await actions.send(sessionId, "Fix the login");
+    const { outgoing } = useStore.getState().views[sessionId];
+    assert.deepEqual([outgoing.state, outgoing.text, outgoing.reason], ["refused", "Fix the login", "You've used all 3000 model requests of your plan for today. You can go on from 2027-01-16 00:00 UTC."]);
+    assert.equal(usePlanStore.getState().required, false);
+    assert.doesNotMatch(page("workspace").replace(/<[^>]+>/g, " "), /HTTP|Phantom|needs an active/);
+  } finally {
+    t.close();
+  }
+});
 
 test("Suneiro Cloud is full: said in plain words, the message and image stay, no paywall, and it can be sent again", async () => {
   const p = phantom({ plan: fake.plan("active") });
@@ -591,15 +688,18 @@ test("the browser's Back button and a plan bought elsewhere are noticed", async 
   }
 });
 
-test("account page: identity, password reset with the draft kept, sign out, deletion through support", async () => {
+test("account page: identity, password reset with the draft kept, sign out, deletion by mail", async () => {
   const p = phantom({ session: { subject: "user_1", email: "ada@example.com" } });
   const t = await tab(p);
   try {
     let html = page("account").replaceAll("&#x27;", "'");
     assert.match(html, /ada@example\.com/);
     assert.match(html, /user_1/);
-    assert.match(html, /You can't delete your account in the app yet\. Contact support/);
-    assert.ok(button(html, "Contact support"));
+    const deletion = html.match(/<section aria-label="Delete account".*?<\/section>/s)[0];
+    assert.match(deletion.replace(/<[^>]+>/g, ""), /You can't delete your account in the app yet\. To have it deleted, write to privacy@suneiro\.com from your account's email address\./);
+    const mail = new URL(deletion.match(/href="([^"]*)"/)[1].replaceAll("&amp;", "&"));
+    assert.deepEqual([mail.protocol, mail.pathname, ...mail.searchParams], ["mailto:", "privacy@suneiro.com", ["subject", "Delete my Suneiro account"], ["body", "Account ID: user_1"]]);
+    assert.doesNotMatch(deletion, /<button|Discord|support|\bdays?\b/i, "not our public Discord, and no promise of a time");
     // Phantom does not send an address today: then there is no email row.
     useStore.setState({ cloudAccount: { ...useStore.getState().cloudAccount, email: undefined } });
     html = page("account");
@@ -608,7 +708,9 @@ test("account page: identity, password reset with the draft kept, sign out, dele
     await actions.createWorkspace(fake.FAKE_REPO.id);
     actions.setDraft(open().sessionId, "Fix the login");
     await billing.openPasswordPage();
-    assert.equal(new URL(opened[0]).pathname, "/_ploy/auth/forgot-password");
+    const reset = new URL(opened[0]);
+    assert.equal(reset.pathname, "/v1/web-auth/authorize");
+    assert.equal(reset.searchParams.get("page"), "forgot-password");
     t.close();
     const back = await arrive(p, "/");
     await back.done;
@@ -623,7 +725,7 @@ test("account page: identity, password reset with the draft kept, sign out, dele
     useStore.setState({ cloudAccount: { configured: true, connected: true, endpoint: p.endpoint, subject: "key:t:k", error: null } });
     html = page("account");
     assert.match(html, /Signed in with an API key/);
-    assert.ok(!button(html, "Change password") && !button(html, "Contact support"));
+    assert.ok(!button(html, "Change password") && !html.includes("mailto:"));
   } finally {
     t.close();
   }

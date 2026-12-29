@@ -130,7 +130,7 @@ const live = (what) => until(what, () => /changed files? · [0-9a-f]{12}/.test(p
 /** Nothing of the server, the machine or the service behind it, anywhere on the page. */
 const plain = (what) => {
   const shown = [doc.body.textContent, ...[...doc.querySelectorAll("[aria-label],[title],[placeholder],[href]")].flatMap((el) => ["aria-label", "title", "placeholder", "href"].map((a) => el.getAttribute(a)))].join("\n");
-  assert.doesNotMatch(shown, /Symlink|special files|Cloud workspace command|workspace_|artifact|internal|HTTP \d|phantom|ploy|\bboat\b|replayed|TypeError|Failed to fetch/i, what);
+  assert.doesNotMatch(shown, /Symlink|special files|Cloud (workspace|task) command|workspace_|artifact|internal|HTTP \d|phantom|ploy|\bboat\b|replayed|TypeError|Failed to fetch/i, what);
   assert.doesNotMatch(panel(), /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i, what);
   assert.doesNotMatch(panel(), /all changes|up to date|nothing is lost/i, what);
 };

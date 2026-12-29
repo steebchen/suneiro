@@ -8,13 +8,14 @@ const GROUPS: [string, [string, string][]][] = [
     "App",
     [
       ["⌘K", "Command palette"],
-      ["⌘N", "New workspace"],
-      ["⇧⌘N", "New workspace from a branch or PR"],
+      ["⌘N", "New task"],
+      ["⇧⌘N", "New task from a branch or PR"],
       ["⇧⌘O", "Add repository"],
       // On the web the key belongs to the browser.
       ...(IS_WEB ? [] : [["⌘0", "Open Root"] satisfies [string, string]]),
-      ["⌘1 – ⌘9", "Go to workspace"],
-      ["⌘O", "Open workspace in editor"],
+      ["⌘1 – ⌘9", "Go to task"],
+      // There is no folder on this computer.
+      ...(IS_WEB ? [] : [["⌘O", "Open workspace in editor"] satisfies [string, string]]),
       ["⌘,", "Settings"],
       ["⌘/", "Keyboard shortcuts"],
     ],

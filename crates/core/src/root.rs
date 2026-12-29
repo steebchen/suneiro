@@ -567,6 +567,10 @@ impl Core {
     // ---- Tools ----
 
     pub(crate) async fn root_tool(self: &Arc<Self>, name: &str, args: &Value) -> Result<Value> {
+        if matches!(name, "list_chats" | "read_chat" | "search_chats") {
+            // Events are stored a moment late; what a chat said just now may still be queued.
+            self.store.flush_events();
+        }
         match name {
             "list_projects" => self.root_projects(),
             "list_chats" => self.root_list(args),
@@ -677,6 +681,8 @@ impl Core {
     async fn root_judge(self: &Arc<Self>, act: Act) -> Result<Value> {
         let answering = act.tool == "answer_question";
         let cloud = act.chat.as_ref().map(|(w, _)| w.is_cloud()).unwrap_or(act.args["where"] == "cloud") || act.clear.iter().any(|c| c.ws.is_cloud());
+        // In Suneiro Cloud one chat is a whole task; a workspace of this Mac can hold several.
+        let one = if cloud && act.clear.iter().all(|c| c.ws.is_cloud()) { "task" } else { "chat" };
         let values = leaves(&act.args["answers"]);
         let mut asked: Option<Ask> = None;
         let mut one_question = values.len() == 1;
@@ -691,7 +697,7 @@ impl Core {
             asked = Some(ask);
         }
         let chats = act.clear.iter().map(|c| c.sessions.len()).sum::<usize>();
-        let warn = (chats > 1).then(|| format!("This clears {chats} chats. You can restore them from Home."));
+        let warn = (chats > 1).then(|| format!("This clears {chats} {one}s. You can restore them from Archive."));
         let names = self.root_names(act.tool == "start_chat")?;
         let words = self.store.root_user_words()?;
         let action = Action {
@@ -734,7 +740,7 @@ impl Core {
                 let project = if many { projects.join(", ") } else { act.repo.name.clone() };
                 let (chat_id, workspace_id) = if many { (None, None) } else { (chat_id, workspace_id) };
                 let chat_title = act.chat.as_ref().map(|(w, s)| title(w, s)).unwrap_or_default();
-                let chat_title = if many { format!("{chats} chats") } else { chat_title };
+                let chat_title = if many { format!("{chats} {one}s") } else { chat_title };
                 // The question and the answers themselves, not the JSON around them.
                 let (question, shown) = match &asked {
                     Some(ask) => question_and_answer(ask, &act.args["answers"]),
@@ -749,12 +755,12 @@ impl Core {
                 cards.insert(id.clone(), act.clone());
                 drop(cards);
                 let verb = match act.tool.as_str() {
-                    "start_chat" if cloud => "start a Suneiro Cloud chat",
+                    "start_chat" if cloud => "start a Suneiro Cloud task",
                     "start_chat" => "start a chat",
                     "message_chat" => "send a message",
-                    "stop_chat" => "stop a chat",
-                    "clear_chats" if many => &format!("clear {chats} chats"),
-                    "clear_chats" => "clear a chat",
+                    "stop_chat" => &format!("stop a {one}"),
+                    "clear_chats" if many => &format!("clear {chats} {one}s"),
+                    "clear_chats" => &format!("clear a {one}"),
                     _ => "answer a question",
                 };
                 self.emitter.emit(Event::Question {
@@ -1180,7 +1186,9 @@ fn field<'a>(args: &'a Value, key: &str) -> Result<&'a str> {
 }
 
 fn title(ws: &Workspace, session: &Session) -> String {
-    [&session.title, &ws.title, &ws.name].into_iter().find(|t| !t.is_empty()).cloned().unwrap_or_default()
+    // A cloud task has one chat, and the user's own name for the task is the workspace's.
+    let names = if ws.is_cloud() { [&ws.title, &session.title] } else { [&session.title, &ws.title] };
+    names.into_iter().chain([&ws.name]).find(|t| !t.is_empty()).cloned().unwrap_or_default()
 }
 
 impl Clear {
@@ -1204,10 +1212,10 @@ fn cleared_in_cloud(clear: &[Clear], days: u64) -> String {
     let (cloud, local) = clear.iter().partition::<Vec<_>, _>(|c| c.ws.is_cloud());
     let days = if days == 1 { "1 day".into() } else { format!("{days} days") };
     let (which, them) = match (cloud.len(), local.is_empty()) {
-        (1, true) => ("This chat goes to the archive. Suneiro Cloud deletes it", "it"),
-        (1, false) => ("These chats go to the archive. Suneiro Cloud deletes the Cloud chat", "it"),
-        (_, true) => ("These chats go to the archive. Suneiro Cloud deletes them", "them"),
-        (_, false) => ("These chats go to the archive. Suneiro Cloud deletes the Cloud chats", "them"),
+        (1, true) => ("This task goes to the archive. Suneiro Cloud deletes it", "it"),
+        (1, false) => ("These tasks go to the archive. Suneiro Cloud deletes the Cloud task", "it"),
+        (_, true) => ("These tasks go to the archive. Suneiro Cloud deletes them", "them"),
+        (_, false) => ("These tasks go to the archive. Suneiro Cloud deletes the Cloud tasks", "them"),
     };
     format!("{which} for good after {days}. Until then you can restore {them} there.")
 }
@@ -1301,12 +1309,12 @@ mod tests {
         assert_eq!(local.lines(Some(30)), ["web-shop: Job"]);
         assert_eq!(
             cleared_in_cloud(std::slice::from_ref(&cloud), 30),
-            "This chat goes to the archive. Suneiro Cloud deletes it for good after 30 days. Until then you can restore it there."
+            "This task goes to the archive. Suneiro Cloud deletes it for good after 30 days. Until then you can restore it there."
         );
         // About a workspace of this Mac the card has its own sentence (`archive::RULE`).
         assert_eq!(
             cleared_in_cloud(&[local, cloud], 1),
-            "These chats go to the archive. Suneiro Cloud deletes the Cloud chat for good after 1 day. Until then you can restore it there."
+            "These tasks go to the archive. Suneiro Cloud deletes the Cloud task for good after 1 day. Until then you can restore it there."
         );
     }
 
@@ -1344,6 +1352,31 @@ mod tests {
             question_and_answer(&codex, &json!({"a": "Postgres", "b": "Yes"})),
             ("Which database?\nDrop the old tables?".into(), "Which database?: Postgres\nDrop the old tables?: Yes".into())
         );
+    }
+
+    /// Events are stored a moment late, and Root may read in that moment.
+    #[tokio::test]
+    async fn root_reads_what_a_chat_said_just_now() {
+        let tmp = tempfile::tempdir().unwrap();
+        let core = Core::new(tmp.path(), Arc::new(|_| {})).unwrap();
+        core.store.add_repo(&Repo { id: "r".into(), name: "web-shop".into(), path: "/r".into(), default_branch: "main".into() }).unwrap();
+        core.store
+            .add_workspace(&Workspace {
+                id: "w".into(), repo_id: "r".into(), name: "tokyo".into(), branch: "b".into(), base_branch: "main".into(), path: "/w".into(),
+                status: "ready".into(), created_at: 0, title: "Job".into(), archived_at: None, delete_at: None, unread: false,
+            })
+            .unwrap();
+        core.store
+            .add_session(&Session { id: "s".into(), workspace_id: "w".into(), agent_id: "claude".into(), acp_session_id: None, title: String::new(), created_at: 0, model: None, effort: None, parent_session_id: None })
+            .unwrap();
+        *core.store.root.origin.lock() = Some(Origin::User { text: "What happens in web-shop?".into(), at: now(), spent: false });
+        for (tool, args) in [("read_chat", json!({"chatId": "s"})), ("list_chats", json!({})), ("search_chats", json!({"query": "marker-search_chats"}))] {
+            let said = format!("marker-{tool}");
+            core.store.append_event("s", json!({"type": "userMessage", "sessionId": "s", "text": said, "ts": now()}));
+            let seen = core.root_tool(tool, &args).await.unwrap().to_string();
+            assert!(seen.contains(&said), "{tool}: {seen}");
+        }
+        core.shutdown();
     }
 
     /// The limits per chat are covered end to end in tests/root_chat.rs.

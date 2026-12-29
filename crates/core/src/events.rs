@@ -30,6 +30,29 @@ pub enum Event {
         connected: bool,
         error: Option<String>,
     },
+    /// The messages that wait in Suneiro Cloud, after a read of the task or an answer that has the list.
+    CloudQueue {
+        session_id: String,
+        /// None: the cloud keeps none itself (any more).
+        items: Option<Vec<Value>>,
+        /// Then: what is still in its list, only to be read and deleted.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        held: Option<Vec<Value>>,
+        limit: Option<u64>,
+    },
+    /// The task is paused, and its files are kept, or not. Comes with every news of such a task, and once when it goes on.
+    CloudPause {
+        session_id: String,
+        task_id: String,
+        /// `pausing`, `paused` or `files_gone`. None: it goes on.
+        pause: Option<String>,
+        /// The task's `pauseReason`, by which the UI chooses the words.
+        reason: Option<String>,
+        /// Until when its files are there, if the cloud says so.
+        kept_until: Option<i64>,
+        /// How its last turn failed, for one that ended before its limit: the event's type, time and payload.
+        cause: Option<Value>,
+    },
     /// A normalized event whose remote sequence was committed before delivery.
     CloudEvent {
         session_id: String,
@@ -101,6 +124,9 @@ pub enum Event {
         /// The machine it runs on, by its ID in the capabilities.
         #[serde(skip_serializing_if = "Option::is_none")]
         machine_size: Option<String>,
+        /// The last turn, by its ID, if it ended with a question to the user.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        asks: Option<String>,
     },
     /// Cloud chats that haven't started: the machine picked for the task; none: the account's default.
     CloudMachine {

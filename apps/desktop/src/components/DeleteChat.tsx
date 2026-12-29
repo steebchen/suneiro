@@ -15,6 +15,7 @@ import { useMenu } from "./useMenu";
 export function ChatMenu({ workspaceId, title, readOnly = false, buttonClass = "rounded p-2.5 text-muted hover:bg-hover hover:text-fg md:p-1.5", onRename, onArchive, onMemory, alwaysAllow }: { workspaceId: string; title: string; /** The account lost its repository: no renaming, no archiving. Deleting stays possible. */ readOnly?: boolean; buttonClass?: string; onRename?: () => void; onArchive?: () => void; /** Root's chat: the page of what it remembers. */ onMemory?: () => void; /** Root's chat: "Always allow" for its messages to tasks, when the cloud has it. */ alwaysAllow?: { on: boolean; toggle: () => void } }) {
   const blocked = useStore((s) => deleteBlocked(s, workspaceId));
   const reason = useId();
+  const kind = workspaceId === ROOT_ID ? "Chat" : "Task";
   const { open, triggerProps, menuProps, close } = useMenu("below");
 
   const item = "flex w-full items-start gap-2 rounded px-2 py-2.5 text-left text-[13px] outline-none max-md:min-h-11 max-md:py-3 max-md:text-[0.8125rem] md:py-1.5";
@@ -24,8 +25,8 @@ export function ChatMenu({ workspaceId, title, readOnly = false, buttonClass = "
     <div className="shrink-0" onClick={(e) => e.stopPropagation()}>
       <button
         type="button"
-        aria-label={`Chat options: ${title}`}
-        title="Chat options"
+        aria-label={`${kind} options: ${title}`}
+        title={`${kind} options`}
         {...triggerProps}
         className={buttonClass}
       >
@@ -35,7 +36,7 @@ export function ChatMenu({ workspaceId, title, readOnly = false, buttonClass = "
         createPortal(
           <div
             {...menuProps}
-            aria-label={`Chat options: ${title}`}
+            aria-label={`${kind} options: ${title}`}
             className="fixed z-50 w-60 max-w-[calc(100vw-16px)] rounded-md border border-border bg-elevated p-1 text-fg shadow-xl"
           >
             {(
@@ -107,7 +108,7 @@ export function ChatMenu({ workspaceId, title, readOnly = false, buttonClass = "
             >
               <Trash2 size={13} className={clsx("mt-0.5 shrink-0", blocked ? "text-faint" : "text-del-fg")} />
               <span className="min-w-0">
-                <span className={blocked ? "text-muted" : "text-del-fg"}>{workspaceId === ROOT_ID ? "Delete Root chat" : "Delete chat"}</span>
+                <span className={blocked ? "text-muted" : "text-del-fg"}>{workspaceId === ROOT_ID ? "Delete Root chat" : "Delete task"}</span>
                 {blocked && (
                   <span id={reason} className="block text-[11px] text-muted">
                     {blocked}
@@ -173,7 +174,7 @@ export function DeleteChatDialog({ target }: { target: DeleteTarget }) {
       else toast(text);
       return;
     }
-    toast(root && memory ? "Chat deleted. Root remembers nothing now." : "Chat deleted.", "info");
+    toast(root && memory ? "Chat deleted. Root remembers nothing now." : root ? "Chat deleted." : "Task deleted.", "info");
     close();
     // The chat's own button is gone or about to go.
     setTimeout(() => {
@@ -209,19 +210,19 @@ export function DeleteChatDialog({ target }: { target: DeleteTarget }) {
         onMouseDown={(e) => e.stopPropagation()}
       >
         <h2 id={`${id}t`} className="text-sm font-medium">
-          {left ? "Remove what Root remembers?" : root ? "Delete this Root chat?" : "Delete this chat?"}
+          {left ? "Remove what Root remembers?" : root ? "Delete this Root chat?" : "Delete this task?"}
         </h2>
         <div id={`${id}d`} className="space-y-2 text-muted">
           {!root && <p className="line-clamp-2 break-words text-fg">{title}</p>}
           {left ? null : root ? (
             <p>Its messages and open requests are deleted. Your tasks stay.</p>
           ) : draft ? (
-            <p>This chat was not started. Its unsent text and images are deleted for good and can't be restored.</p>
+            <p>This task was not started. Its unsent text and images are deleted for good and can't be restored.</p>
           ) : (
             <>
-              <p>The chat is deleted from Suneiro Cloud for good, with its messages, images, results and cloud workspace. It can't be restored.</p>
+              <p>The task is deleted from Suneiro Cloud for good, with its messages, images and results. It can't be restored.</p>
               <p>Work that wasn't pushed is lost. Branches and pull requests on GitHub stay.</p>
-              {hasRoot && <p>Root forgets this chat too. It may also forget other things you told it, even decisions about other chats. What you asked it to remember stays if it saved that right away, in your exact words.</p>}
+              {hasRoot && <p>Root forgets this task too. It may also forget other things you told it, even decisions about other tasks. What you asked it to remember stays if it saved that right away, in your exact words.</p>}
             </>
           )}
         </div>
@@ -245,7 +246,7 @@ export function DeleteChatDialog({ target }: { target: DeleteTarget }) {
             className={clsx("flex items-center gap-1.5 rounded-md border border-del-fg/50 bg-del-bg px-3 py-2.5 font-medium text-del-fg md:py-1.5", busy || blocked ? "cursor-default opacity-60" : "hover:border-del-fg")}
           >
             {busy ? <Loader2 size={13} className="animate-spin" /> : <Trash2 size={13} />}
-            {busy ? "Deleting…" : problem ? "Try again" : root ? "Delete Root chat" : "Delete chat"}
+            {busy ? "Deleting…" : problem ? "Try again" : root ? "Delete Root chat" : "Delete task"}
           </button>
         </div>
       </div>

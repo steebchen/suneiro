@@ -30,10 +30,12 @@ const PLAN_ERROR =
 const LIMIT_ERROR =
   "You've used all 50 cloud turns of the last 24 hours. Each turn comes back 24 hours after you used it. No plan has more turns (Suneiro Cloud plan_limit_reached, HTTP 402); the command was not accepted.";
 
-test("catalog has no free plan and only placeholder prices", () => {
+test("catalog has no free plan and the three prices, all on sale", () => {
   assert.deepEqual(PLANS.map((p) => p.id), ["cloud-starter", "cloud-pro", "cloud-team"]);
+  assert.deepEqual(PLANS.map((p) => p.priceDisplay), ["$19 a month", "$79 a month", "$199 a month"]);
+  assert.deepEqual(plans.PLANS_ON_SALE, PLANS.map((p) => p.id));
   for (const plan of PLANS) {
-    assert.equal(plan.pricePlaceholder, true);
+    assert.equal(plan.pricePlaceholder, false);
     assert.equal(plan.limitsPlaceholder, true);
     assert.ok(plan.entitlements.maxConcurrentTasks >= 1);
     assert.doesNotMatch(plan.priceDisplay, /free|\$0/i);
@@ -44,28 +46,36 @@ test("catalog has no free plan and only placeholder prices", () => {
 // Change it only together with steebchen/phantom#92 and steebchen/suneiro-waitlist#10.
 const PRODUCTION = { maxConcurrentTasks: 2, dailyTurns: 50, maxTurnSeconds: 9000, maxModelRequests: 100 };
 
+// The accounts service's numbers for each plan (`GET /v1/plans`, `suneiro-waitlist/src/plans.ts`).
+const OWN = {
+  "cloud-starter": { dailyModelRequests: 1_000, monthlySandboxMinutes: 10_000 },
+  "cloud-pro": { dailyModelRequests: 3_000, monthlySandboxMinutes: 40_000 },
+  "cloud-team": { dailyModelRequests: 6_500, monthlySandboxMinutes: 80_000 },
+};
+
 test("catalog mirrors production's limits", () => {
   assert.deepEqual(Object.fromEntries(PLANS.map((p) => [p.id, p.entitlements])), {
-    "cloud-starter": { ...PRODUCTION, maxConcurrentTasks: 1 },
-    "cloud-pro": PRODUCTION,
-    "cloud-team": PRODUCTION,
+    "cloud-starter": { ...PRODUCTION, maxConcurrentTasks: 1, ...OWN["cloud-starter"] },
+    "cloud-pro": { ...PRODUCTION, ...OWN["cloud-pro"] },
+    "cloud-team": { ...PRODUCTION, ...OWN["cloud-team"] },
   });
 });
 
-test("no plan's text promises more than production gives, or a number of minutes per month", () => {
+test("no plan's text promises more than production and the accounts service give", () => {
   for (const { id, description, features } of PLANS) {
     const text = [description, ...features].join("\n");
     for (const [said, most] of [
       [/([\d,]+) cloud tasks?\b/g, PRODUCTION.maxConcurrentTasks],
       [/([\d,]+) turns\b/g, PRODUCTION.dailyTurns],
       [/([\d,]+) minutes per task\b/g, PRODUCTION.maxTurnSeconds / 60],
-      [/([\d,]+) model requests\b/g, PRODUCTION.maxModelRequests],
+      [/([\d,]+) model requests if sooner\b/g, PRODUCTION.maxModelRequests],
+      [/([\d,]+) model requests a day\b/g, OWN[id].dailyModelRequests],
+      [/([\d,]+) sandbox minutes a month\b/g, OWN[id].monthlySandboxMinutes],
     ]) {
       const numbers = [...text.matchAll(said)].map((match) => Number(match[1].replaceAll(",", "")));
       assert.ok(numbers.length, `${id} names ${said}`);
       for (const number of numbers) assert.ok(number <= most, `${id}: ${number} is more than ${most} (${said})`);
     }
-    assert.doesNotMatch(text, /\d[^\n]*\bmonth/, id);
   }
 });
 
@@ -74,20 +84,25 @@ test("every plan's text names its limits as upper limits, and only what Cloud ha
     assert.deepEqual(
       features,
       [
+        id === "cloud-starter" ? "Small cloud computers" : "Small, medium and large cloud computers",
         limits.maxConcurrentTasks === 1 ? "1 cloud task at a time" : `Up to ${limits.maxConcurrentTasks} cloud tasks at once`,
-        `Up to ${limits.dailyTurns} turns per day`,
-        `Up to ${limits.maxTurnSeconds / 60} minutes per task, or ${limits.maxModelRequests} model requests if sooner`,
+        `Up to ${limits.dailyTurns} turns and ${limits.dailyModelRequests.toLocaleString("en-US")} model requests a day`,
+        `Up to ${limits.monthlySandboxMinutes.toLocaleString("en-US")} sandbox minutes a month`,
+        `Up to ${limits.maxTurnSeconds / 60} minutes per task at a time, or ${limits.maxModelRequests} model requests if sooner`,
         "The model gpt-6-luna included",
-        ...(id === "cloud-pro" ? ["Web app"] : []),
       ],
       id,
     );
 });
 
-const PER_TASK = "Up to 150 minutes per task, or 100 model requests if sooner";
+test("no plan's text promises credits: nothing counts or shows them", () => {
+  for (const { id, ...plan } of PLANS) assert.doesNotMatch(JSON.stringify(plan), /credit/i, id);
+});
+
+const PER_TASK = "Up to 150 minutes per task at a time, or 100 model requests if sooner";
 
 test("the time per task and its model requests are one sentence, the same on every plan", () => {
-  for (const { id, features } of PLANS) assert.equal(features[2], PER_TASK, id);
+  for (const { id, features } of PLANS) assert.equal(features[4], PER_TASK, id);
 });
 
 test("without a plan the card says the server's minutes, and only then", () => {
@@ -99,8 +114,8 @@ test("without a plan the card says the server's minutes, and only then", () => {
     ["the same as the copy", caps("none", 9000), PER_TASK],
     ["not reported", caps("none"), PER_TASK],
     ["reported as nonsense", caps("none", -1), PER_TASK],
-    ["another number: nothing about the requests, which the server doesn't report", caps("none", 1800), "Up to 30 minutes per task"],
-    ["an ended plan", caps("canceled", 600), "Up to 10 minutes per task"],
+    ["another number: nothing about the requests, which the server doesn't report", caps("none", 1800), "Up to 30 minutes per task at a time"],
+    ["an ended plan", caps("canceled", 600), "Up to 10 minutes per task at a time"],
     ["the present plan's number is not the offered one's", caps("active", 1800), PER_TASK],
     ["the plan can't be read", { plan: { status: "unknown" }, limits: { maxExecutionSeconds: 1800 } }, PER_TASK],
     ["nothing read yet", null, PER_TASK],
@@ -109,7 +124,7 @@ test("without a plan the card says the server's minutes, and only then", () => {
     store.reset();
     if (capabilities) store.setFromCapabilities(capabilities);
     const lines = [...renderToStaticMarkup(createElement(Paywall, {})).matchAll(/<li[^>]*>.*?<\/li>/gs)].map(([li]) => li.replace(/<[^>]+>/g, ""));
-    assert.deepEqual(lines, ["Up to 2 cloud tasks at once", "Up to 50 turns per day", expected, "The model gpt-6-luna included", "Web app"], what);
+    assert.deepEqual(lines, PLANS.flatMap(({ features }) => features.map((feature) => (feature === PER_TASK ? expected : feature))), what);
   }
   usePlanStore.getState().reset();
 });
@@ -146,14 +161,14 @@ test("a limit offers only the plans that raise it", () => {
   assert.match(html, /Plan limit reached/);
   assert.match(html, /they reset at 2027-02-05 12:30 UTC\.</);
   assert.match(html, /Your plan: Cloud Starter/);
-  assert.equal(html.match(/<button[^>]*>Upgrade/g)?.length, 1);
-  assert.doesNotMatch(html, /needs an active plan|Cloud Team|Up to 2,400 sandbox/);
-  // The plan on sale is not an upgrade for those who have it or a larger one.
-  for (const [planId, name] of [["cloud-pro", /Your plan: Cloud Pro/], ["cloud-team", /Your plan: Cloud Team/]]) {
-    const own = shown(MINUTES_ERROR, planId);
-    assert.match(own, name);
-    assert.doesNotMatch(own, /<button|Upgrade/, planId);
-  }
+  assert.equal(html.match(/<button[^>]*>Upgrade/g)?.length, 2);
+  assert.doesNotMatch(html, /needs an active plan|Up to 2,400 sandbox/);
+  const upgrades = (error, planId) => shown(error, planId).match(/<button[^>]*>Upgrade/g)?.length ?? 0;
+  assert.match(shown(MINUTES_ERROR, "cloud-pro"), /Your plan: Cloud Pro.*Cloud Team/s);
+  assert.deepEqual(["cloud-pro", "cloud-team"].map((id) => upgrades(MINUTES_ERROR, id)), [1, 0]);
+  // Cloud Team runs no more tasks at once than Cloud Pro.
+  const tasks = "Your plan runs 2 cloud tasks at a time; wait for one to finish (Suneiro Cloud plan_limit_reached, HTTP 402); the command was not accepted.";
+  assert.deepEqual(["cloud-starter", "cloud-pro", "cloud-team"].map((id) => upgrades(tasks, id)), [2, 0, 0]);
 });
 
 test("the turn limit offers no plan and names no reset at midnight, since every plan has the same turns", () => {
@@ -235,6 +250,34 @@ test("the limit prompt clears once fresh capabilities show the limit reset", () 
   store().setFromCapabilities(caps(100, false));
   assert.equal(store().limitReached, null);
   store().reset();
+});
+
+test("the day's model requests: the web says what the core says, and the notice stays until the time in it", () => {
+  const web = (details) => plans.accountLimitText("plan_limit_reached", { limit: "dailyModelRequests", ...details });
+  const said = "You've used all 2000 model requests of your plan for today";
+  // The same as in crates/core/src/cloud/http.rs.
+  assert.equal(web({ used: 2040, allowed: 2000, resetsAt: "2027-01-16T00:00:00.000Z" }), `${said}. You can go on from 2027-01-16 00:00 UTC`);
+  assert.equal(web({ allowed: "many", resetsAt: "tomorrow" }), "You've used all model requests of your plan for today");
+  assert.equal(plans.accountLimitText("plan_limit_reached", { limit: "gold" }), "A limit of your Suneiro Cloud plan is reached");
+
+  const store = () => usePlanStore.getState();
+  const active = { plan: { planId: "cloud-starter", status: "active", entitled: true, currentPeriodEnd: null, plansUrl: PLANS_URL } };
+  const kept = (text) => {
+    store().reset();
+    store().noteError(refused("Suneiro Cloud", text, "plan_limit_reached", 402));
+    store().startLoading();
+    store().setFromCapabilities(active);
+    return store().limitReached;
+  };
+  const at = (ms) => web({ allowed: 2000, resetsAt: new Date(ms).toISOString() });
+  const later = at(Date.now() + 3_600_000);
+  assert.equal(kept(later), `${later}.`);
+  assert.equal(kept(at(Date.now() - 3_600_000)), null);
+  assert.equal(kept(web({})), null);
+  store().reset();
+
+  const html = renderToStaticMarkup(createElement(Paywall, { limitReason: `${later}.`, currentPlanId: "cloud-starter", compact: true }));
+  assert.match(html, /Cloud Pro.*Upgrade/s, "a larger plan has more of them");
 });
 
 test("recognizes only Phantom's plan_required refusal", () => {
@@ -342,17 +385,17 @@ test("plan status row never spins once capabilities answered or failed", () => {
   assert.doesNotMatch(active, /animate-spin/);
 });
 
-test("paywall offers only the plan on sale, with a placeholder price; the others keep their names", () => {
+test("paywall offers the three plans with their prices, and each keeps its name", () => {
   const html = renderToStaticMarkup(createElement(Paywall, {}));
-  assert.deepEqual(PLANS.filter((plan) => html.includes(plan.name)).map((plan) => plan.id), ["cloud-pro"]);
-  assert.equal(html.match(/Choose plan/g)?.length, 1);
+  assert.deepEqual(PLANS.filter((plan) => html.includes(plan.name)).map((plan) => plan.id), plans.PLANS_ON_SALE);
+  assert.equal(html.match(/Choose plan/g)?.length, 3);
   const hint = renderToStaticMarkup(createElement(PlanRequiredHint));
-  assert.deepEqual(PLANS.filter((plan) => hint.includes(plan.name)).map((plan) => plan.id), ["cloud-pro"]);
+  assert.deepEqual(PLANS.filter((plan) => hint.includes(plan.name)).map((plan) => plan.id), plans.PLANS_ON_SALE);
   for (const plan of PLANS) {
     const status = renderToStaticMarkup(createElement(PlanStatus, { current: { status: "active", planId: plan.id, currentPeriodEnd: null, entitled: true, plansUrl: PLANS_URL }, required: false, load: "loaded" }));
     assert.match(status, new RegExp(plan.name));
   }
-  assert.match(html, /Price TBA/);
+  for (const { priceDisplay } of PLANS) assert.ok(html.includes(priceDisplay), priceDisplay);
   assert.match(html, /needs an active plan/);
 });
 

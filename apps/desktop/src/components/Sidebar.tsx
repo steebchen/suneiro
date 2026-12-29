@@ -7,6 +7,7 @@ import {
   ChevronRight,
   CircleDashed,
   CircleX,
+  Clock,
   Download,
   EyeOff,
   FolderPlus,
@@ -14,7 +15,7 @@ import {
   GitMerge,
   GitPullRequest,
   GitPullRequestClosed,
-  House,
+  List,
   Loader2,
   Mail,
   MailOpen,
@@ -27,7 +28,7 @@ import { checkSummary, prAppearance } from "../lib/pr";
 import { useResizable } from "../lib/resize";
 import { ResizeHandle } from "./ResizeHandle";
 import { RenameInput } from "./RenameInput";
-import { actions, canRename, cloudModel, formatCost, inList, repositoryLost, useStore, workspaceActivity, workspaceStatus } from "../lib/store";
+import { actions, canRename, cloudModel, formatCost, inList, inMainList, repositoryLost, scheduledIds, useStore, workspaceActivity, workspaceStatus } from "../lib/store";
 import { type PrStatus, type Repo, type Workspace } from "../lib/api";
 import { BrandMark } from "./BrandMark";
 import { AddRepoMenu } from "./AddRepoMenu";
@@ -35,6 +36,7 @@ import { RootButton } from "./RootChat";
 import { openRepoSettings } from "./RepoSettings";
 import { isCloudWorkspace, NO_REPOSITORY, NO_REPOSITORY_HINT } from "../lib/cloud";
 import { shortModelName } from "../lib/models";
+import { useScheduledShown } from "../lib/schedule";
 import { useNarrow } from "../lib/narrow";
 import { IS_WEB } from "../lib/platform";
 import { askDeleteChat, deleteBlocked } from "../lib/web/deleteChat";
@@ -176,6 +178,7 @@ export function Sidebar({ drawer = false, onNavigate }: { drawer?: boolean; onNa
       <div className="space-y-0.5 px-2 pb-2">
         <RootButton />
         <HomeButton />
+        {IS_WEB && <SchedulesButton />}
         <ArchiveButton />
                   {!IS_WEB && <InsightsButton />}
       </div>
@@ -196,6 +199,7 @@ export function Sidebar({ drawer = false, onNavigate }: { drawer?: boolean; onNa
             onPointerDown={(e) => startDrag(r.id, e)}
           />
         ))}
+        <ScheduledTasks narrow={narrow} />
       </div>
       <div className="shrink-0 border-t border-border p-2">
         {!IS_WEB && <UpdateButton />}
@@ -252,9 +256,21 @@ function ArchiveButton() {
   );
 }
 
+function SchedulesButton() {
+  const offered = useStore((s) => s.scheduleLimits !== null);
+  const active = useStore((s) => s.page === "schedules");
+  if (!offered) return null;
+  return (
+    <button data-navigates onClick={() => actions.openSchedules()} aria-current={active ? "page" : undefined} className={clsx("flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left", ROW, active ? "bg-hover font-medium text-fg" : "text-fg/90 hover:bg-hover/60")}>
+      <Clock size={14} className="shrink-0 text-muted" />
+      <span className="flex-1">Schedules</span>
+    </button>
+  );
+}
+
 function HomeButton() {
   const active = useStore((s) => s.page === "home" && s.homeFilter !== "archived");
-  const count = useStore((s) => s.workspaces.filter(inList).length);
+  const count = useStore((s) => s.workspaces.filter((w) => inMainList(s, w)).length);
   return (
     <button
       data-navigates
@@ -265,8 +281,8 @@ function HomeButton() {
         active ? "bg-hover font-medium text-fg" : "text-fg/90 hover:bg-hover/60",
       )}
     >
-      <House size={14} className="shrink-0 text-muted" />
-      <span className="flex-1">Home</span>
+      <List size={14} className="shrink-0 text-muted" />
+      <span className="flex-1">Tasks</span>
       <span className={clsx("text-[11px] text-faint", IS_WEB && "max-md:text-xs")}>{count}</span>
     </button>
   );
@@ -317,8 +333,10 @@ function RepoGroup({
   onPointerDown: (e: React.PointerEvent) => void;
 }) {
   const all = useStore((s) => s.workspaces);
-  const workspaces = useMemo(() => all.filter(inList), [all]);
+  const apart = useStore(scheduledIds);
+  const workspaces = useMemo(() => all.filter((w) => inList(w) && !apart.split(" ").includes(w.id)), [all, apart]);
   const list = workspaces.filter((w) => w.repoId === repo.id);
+  const empty = !all.some((w) => inList(w) && w.repoId === repo.id);
   return (
     <div data-repo-id={repo.id} className={clsx("relative pb-3", dragging && "opacity-50")}>
       {(dropBefore || dropAfter) && (
@@ -339,7 +357,7 @@ function RepoGroup({
           {collapsed && list.length > 0 && <span className="font-normal text-faint">{list.length}</span>}
         </button>
         {repo.unavailable && <EyeOff size={12} aria-label={NO_REPOSITORY_HINT} className={clsx("shrink-0 text-faint", IS_WEB && "max-md:mx-[16px]")} />}
-        {list.length === 0 && !repo.unavailable && (
+        {empty && !repo.unavailable && (
           <button
             data-no-drag
             onClick={() => actions.removeRepo(repo.id)}
@@ -352,7 +370,7 @@ function RepoGroup({
         {!IS_WEB && <><button
           data-no-drag
           onClick={() => actions.openNewFrom(repo.id)}
-          title="New workspace from a branch or pull request (⌘⇧N)"
+          title="New task from a branch or pull request (⌘⇧N)"
           className="hidden rounded p-1 hover:bg-hover hover:text-fg group-hover:block"
         >
           <GitBranch size={12} />
@@ -368,13 +386,36 @@ function RepoGroup({
         {!repo.unavailable && <button
           data-no-drag
           onClick={() => actions.createWorkspace(repo.id)}
-          title={narrow ? "New workspace" : "New workspace (⌘N)"}
+          title={narrow ? "New task" : "New task (⌘N)"}
           className={narrow ? ICON : "rounded p-1 hover:bg-hover hover:text-fg"}
         >
           <Plus size={narrow ? 16 : 13} />
         </button>}
       </div>
       {!collapsed && list.map((w) => <WorkspaceRow key={w.id} ws={w} index={workspaces.indexOf(w)} narrow={narrow} />)}
+    </div>
+  );
+}
+
+/** Web: the tasks that schedules made, below the list: one quiet line until the user wants to see them. */
+export const SCHEDULED_CLOCK = "Started by a schedule";
+export function scheduledLine(count: number, working: number) {
+  return `${count} task${count === 1 ? "" : "s"} from schedules${working ? ` · ${working} working` : ""}`;
+}
+function ScheduledTasks({ narrow }: { narrow: boolean }) {
+  const ids = useStore(scheduledIds);
+  const all = useStore((s) => s.workspaces);
+  const list = useMemo(() => all.filter((w) => ids.split(" ").includes(w.id)).sort((a, b) => b.createdAt - a.createdAt), [all, ids]);
+  const working = useStore((s) => (ids ? ids.split(" ").filter((id) => workspaceActivity(s, id) === "running").length : 0));
+  const { shown, toggle } = useScheduledShown();
+  if (!list.length) return null;
+  return (
+    <div data-scheduled-tasks>
+      <button onClick={toggle} aria-expanded={shown} className={clsx("flex w-full items-center gap-1 rounded-md px-1 py-1.5 text-left text-xs text-muted hover:text-fg", ROW)}>
+        <ChevronRight size={12} className={clsx("shrink-0 text-faint transition-transform", shown && "rotate-90")} />
+        {scheduledLine(list.length, working)}
+      </button>
+      {shown && list.map((w) => <WorkspaceRow key={w.id} ws={w} index={9} narrow={narrow} />)}
     </div>
   );
 }
@@ -391,7 +432,7 @@ const WorkspaceRow = memo(function WorkspaceRow({ ws, index, narrow }: { ws: Wor
   const [menu, setMenu] = useState<{ x: number; y: number } | null>(null);
   const [renaming, setRenaming] = useState(false);
   const title = ws.title || sessionTitle;
-  const display = title || (ws.status === "creating" ? "New workspace" : ws.name);
+  const display = title || (ws.status === "creating" ? "New task" : ws.name);
   const deletable = IS_WEB && isCloudWorkspace(ws);
   const blocked = useStore((s) => (deletable ? deleteBlocked(s, ws.id) : null));
   const readOnly = useStore((s) => repositoryLost(s, ws.repoId));
@@ -399,6 +440,7 @@ const WorkspaceRow = memo(function WorkspaceRow({ ws, index, narrow }: { ws: Wor
   const off = readOnly ? NO_REPOSITORY_HINT : null;
   const showArchive = !renaming && !readOnly && ws.status !== "creating";
   const titleClass = clsx(ws.unread ? "font-semibold text-fg" : selected ? "font-medium text-fg" : "text-fg/90", !title && !ws.unread && "text-muted");
+  const clock = ws.schedule && !ws.schedule.kept && <Clock size={12} role="img" aria-label={SCHEDULED_CLOCK} className="shrink-0 text-muted" />;
   const openMenu = (e: React.MouseEvent) => {
     e.preventDefault();
     setMenu({ x: e.clientX, y: e.clientY });
@@ -418,7 +460,7 @@ const WorkspaceRow = memo(function WorkspaceRow({ ws, index, narrow }: { ws: Wor
           : { label: "Mark as unread", icon: Mail, onSelect: () => actions.markUnread(ws.id, true) },
         ...(renamable ? [{ label: "Rename…", icon: Pencil, disabled: off, onSelect: () => setRenaming(true) }] : []),
         { label: "Archive", icon: Archive, disabled: off, onSelect: () => actions.archiveWorkspace(ws.id) },
-        ...(deletable ? [{ label: "Delete chat", icon: Trash2, disabled: blocked, onSelect: () => askDeleteChat(ws.id, display) }] : []),
+        ...(deletable ? [{ label: "Delete task", icon: Trash2, disabled: blocked, onSelect: () => askDeleteChat(ws.id, display) }] : []),
       ]}
     />
   );
@@ -429,6 +471,7 @@ const WorkspaceRow = memo(function WorkspaceRow({ ws, index, narrow }: { ws: Wor
         <PhoneRow
           ws={ws}
           title={display}
+          clock={clock}
           titleClass={titleClass}
           selected={selected}
           activity={activity}
@@ -457,7 +500,10 @@ const WorkspaceRow = memo(function WorkspaceRow({ ws, index, narrow }: { ws: Wor
           {renaming ? (
             <RenameInput initial={display} onDone={rename} />
           ) : (
-            <span className={clsx("flex-1 truncate", titleClass)}>{display}</span>
+            <>
+              {clock}
+              <span className={clsx("flex-1 truncate", titleClass)}>{display}</span>
+            </>
           )}
           <span className={clsx("shrink-0", showArchive && "group-hover:invisible")}>
             {pr ? <PrBadge pr={pr} /> : index < 9 && <span className="text-[10px] text-faint">⌘{index + 1}</span>}
@@ -479,7 +525,7 @@ const WorkspaceRow = memo(function WorkspaceRow({ ws, index, narrow }: { ws: Wor
               void actions.archiveWorkspace(ws.id);
             }}
             title="Archive"
-            aria-label="Archive workspace"
+            aria-label="Archive task"
             className="absolute top-1/2 right-1.5 hidden -translate-y-1/2 rounded p-1 text-muted group-hover:block hover:bg-hover hover:text-fg"
           >
             <Archive size={14} />
@@ -498,9 +544,11 @@ const STATE_WORDS = { "needs-input": NEEDS_ANSWER, running: "Working", error: "F
  * Web below the `md` width: a chat on one line, `status · title · model · menu`. The title keeps its space: what doesn't fit
  * beside it in full wraps to a second line, which is cut off. So the model is there as a whole or not at all.
  */
-function PhoneRow({ ws, title, titleClass, selected, activity, status, menu, onContextMenu, onRename }: {
+function PhoneRow({ ws, title, clock, titleClass, selected, activity, status, menu, onContextMenu, onRename }: {
   ws: Workspace;
   title: string;
+  /** A schedule made it. */
+  clock?: React.ReactNode;
   titleClass: string;
   selected: boolean;
   activity: ReturnType<typeof workspaceActivity>;
@@ -545,6 +593,7 @@ function PhoneRow({ ws, title, titleClass, selected, activity, status, menu, onC
           className="relative flex min-h-11 min-w-0 flex-1 items-center gap-2 rounded-md pl-2 text-left"
         >
           {mark}
+          {clock}
           <span className="flex h-lh min-w-0 flex-1 flex-wrap content-start items-baseline gap-x-2 overflow-hidden text-sm">
             <span className={clsx("max-w-full min-w-0 grow truncate", titleClass)}>{title}</span>
             {(asks || short) && (

@@ -1,6 +1,6 @@
 //! A message to a cloud task, from Send to the cloud's answer. The UI names it with a key, which
 //! is its Idempotency-Key each time it is tried, so the cloud takes it at most once.
-use super::{cache::Prompt, definite_rejection, http, images, Cloud};
+use super::{cache::Prompt, definite_rejection, http, images, pause, queue, Cloud};
 use crate::Event;
 use anyhow::{ensure, Context, Result};
 use reqwest::Method;
@@ -13,7 +13,15 @@ use std::sync::{atomic::Ordering, Arc};
 #[serde(tag = "outcome", rename_all = "camelCase")]
 pub enum Unsent {
     /// The cloud didn't take it, or it never left this app.
-    Refused { message: String },
+    Refused {
+        message: String,
+        /// About the messages that wait in the cloud (`queue_full`, `queue_unavailable`), and any reason why a paused
+        /// task doesn't go on, with its details.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        code: Option<String>,
+        #[serde(skip_serializing_if = "Value::is_null")]
+        details: Value,
+    },
     /// It may have arrived: only the cloud can say, asked by the key `operation`.
     Unclear {
         message: String,
@@ -25,9 +33,18 @@ pub enum Unsent {
         image_lost: bool,
     },
 }
+impl Unsent {
+    fn refused(message: String) -> Self {
+        Self::Refused {
+            message,
+            code: None,
+            details: Value::Null,
+        }
+    }
+}
 impl std::fmt::Display for Unsent {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let (Self::Refused { message } | Self::Unclear { message, .. }) = self;
+        let (Self::Refused { message, .. } | Self::Unclear { message, .. }) = self;
         f.write_str(message)
     }
 }
@@ -41,13 +58,24 @@ pub enum Lookup {
     Checking,
     /// The cloud doesn't have it (yet).
     Missing,
-    /// The cloud has it.
-    Found,
+    /// The cloud has it. `queued`: in its list of messages that wait, so the chat doesn't have it yet.
+    Found {
+        #[serde(skip_serializing_if = "std::ops::Not::not")]
+        queued: bool,
+    },
     /// Nobody can say. The message itself, for a chat that doesn't show it any more.
     Unsure { text: String, images: Vec<String> },
 }
 
-enum Sent {
+/// What kind of message it is.
+#[derive(Clone, Copy)]
+pub(super) struct How {
+    /// The user sent it while the agent worked (`queue_message`).
+    pub when_busy: Option<&'static str>,
+    /// The user goes on with a paused task (`pause.rs`).
+    pub goes_on: bool,
+}
+pub(super) enum Sent {
     Accepted,
     /// It did not go out: a message that the user had given up arrived after all.
     Earlier,
@@ -76,22 +104,54 @@ impl Cloud {
         text: String,
         images: Vec<String>,
     ) -> Result<()> {
-        self.send(session_id, text, images, None).await
+        self.send(session_id, text, images, None).await.map(drop)
     }
     /// Sends a message, or tries it again under the same key (`operation`). An error is an `Unsent`.
+    /// Returns whether it waits in the cloud's list, because another device was first with a turn.
     pub async fn send(
         self: &Arc<Self>,
         session_id: &str,
         text: String,
         images: Vec<String>,
         operation: Option<String>,
-    ) -> Result<()> {
+    ) -> Result<bool> {
+        self.send_as(session_id, text, images, operation, false)
+            .await
+    }
+    /// The user's message that goes on with a paused task. It goes out only if the task still is.
+    pub async fn continue_task(
+        self: &Arc<Self>,
+        session_id: &str,
+        text: String,
+        images: Vec<String>,
+        operation: Option<String>,
+    ) -> Result<bool> {
+        self.send_as(session_id, text, images, operation, true)
+            .await
+    }
+    async fn send_as(
+        self: &Arc<Self>,
+        session_id: &str,
+        text: String,
+        images: Vec<String>,
+        operation: Option<String>,
+        goes_on: bool,
+    ) -> Result<bool> {
+        let how = How {
+            when_busy: None,
+            goes_on,
+        };
         let key = operation.unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+        let stops = self.stops(session_id);
         let sent = {
             let lock = self.lock(session_id);
             let _guard = lock.lock().await;
-            self.submit(session_id, &key, text, &images).await
+            self.submit(session_id, &key, text, &images, how, stops)
+                .await
         };
+        if matches!(sent, Ok(Sent::Accepted | Sent::Unclear { .. })) {
+            self.stop_again(session_id, stops).await;
+        }
         let unsent = match sent {
             Ok(Sent::Accepted) => {
                 // Acceptance is durable even if the optional event reader disconnects.
@@ -100,13 +160,11 @@ impl Cloud {
                     self.set_connection(session_id, false);
                     self.emit_account();
                 }
-                return Ok(());
+                return self.store.cloud_was_queued(&key);
             }
             Ok(Sent::Earlier) => {
                 let _ = self.connect(session_id).await;
-                Unsent::Refused {
-                    message: EARLIER.into(),
-                }
+                Unsent::refused(EARLIER.into())
             }
             Ok(Sent::Unclear {
                 message,
@@ -126,21 +184,35 @@ impl Cloud {
                 missing: false,
                 image_lost: false,
             },
-            Err(error) => Unsent::Refused {
-                message: format!("{error:#}"),
-            },
+            Err(error) => {
+                self.if_switched_off(session_id, &error).await;
+                if goes_on {
+                    // Perhaps it goes on already, stops again, or is over: the app says why by what the task is now.
+                    let _ = self.queue_refresh(session_id).await;
+                }
+                let about = http::refusal(&error)
+                    .filter(|r| goes_on || r.code == "task_paused" || r.code.starts_with("queue_"));
+                Unsent::Refused {
+                    message: format!("{error:#}"),
+                    code: about.map(|r| r.code.clone()),
+                    details: about.map_or(Value::Null, |r| r.details.clone()),
+                }
+            }
         };
         if matches!(unsent, Unsent::Unclear { .. }) {
             self.show_unclear(session_id);
         }
         Err(unsent.into())
     }
-    async fn submit(
+    /// `stops`: how often the user had pressed Stop when they sent it.
+    pub(super) async fn submit(
         self: &Arc<Self>,
         session_id: &str,
         key: &str,
         text: String,
         images: &[String],
+        How { when_busy, goes_on }: How,
+        stops: u64,
     ) -> Result<Sent> {
         ensure!(
             uuid::Uuid::parse_str(key).is_ok(),
@@ -176,7 +248,7 @@ impl Cloud {
         let workspace = self.store.workspace(&link.workspace_id)?;
         ensure!(
             workspace.status != "archived",
-            "Restore the cloud workspace before replying"
+            "Restore this task before replying"
         );
         if again.is_some() {
             self.emit_lookup(session_id, key, link.cursor, Lookup::Checking);
@@ -190,6 +262,33 @@ impl Cloud {
         }
         let link = self.session_link(session_id)?;
         self.ensure_recovery_writes_allowed(&link)?;
+        // In a paused task it would wait behind the message that goes on with the task, and be a second paid turn.
+        let waiting = when_busy.is_some()
+            || again
+                .as_ref()
+                .is_some_and(|p| !p.request["whenBusy"].is_null());
+        let paused = pause::is_paused(&link.projection["task"]);
+        // Only the user's own Continue goes on with it. What the app sends by itself, or what was sent before the chat knew
+        // of the pause, doesn't.
+        if paused && (waiting || !goes_on) {
+            return Err(queue::paused());
+        }
+        if goes_on && !images.is_empty() {
+            return Err(http::Refusal::own(
+                "images_paused",
+                "Images can't be sent while the task is paused",
+            ));
+        }
+        // Said before its images go up.
+        if when_busy.is_some()
+            && again.is_none()
+            && self.store.cloud_unconfirmed(&link.workspace_id)?
+        {
+            return Err(http::Refusal::own(
+                "earlier_unconfirmed",
+                "First try the message above again.",
+            ));
+        }
         // The first request can still arrive: this one is the same, byte for byte.
         let again = match again {
             Some(Prompt { kind, request, .. }) => match self.restore_images(request).await {
@@ -205,7 +304,8 @@ impl Cloud {
             None => None,
         };
         // The turn of an unclear message may still be admitted.
-        let held = again.is_some() && self.permits.lock().contains_key(session_id);
+        let held = (again.is_some() || when_busy.is_some())
+            && self.permits.lock().contains_key(session_id);
         let permit = if held {
             None
         } else {
@@ -214,13 +314,25 @@ impl Cloud {
                     .admit(&self.store, session_id, &workspace.repo_id)?,
             )
         };
+        let admitted = permit.is_some();
         let (kind, request) = match again {
             Some(again) => {
+                if goes_on {
+                    self.still_paused(&link).await?;
+                }
+                self.not_stopped(session_id, stops)?;
                 self.store.cloud_sent_again(key)?;
                 again
             }
             None => {
-                let (kind, request) = self.new_prompt(&link, session_id, &text, images).await?;
+                let how = How { when_busy, goes_on };
+                let (kind, request) = self
+                    .new_prompt(&link, session_id, &text, images, how)
+                    .await?;
+                if goes_on {
+                    self.still_paused(&link).await?;
+                }
+                self.not_stopped(session_id, stops)?;
                 self.store.cloud_command_as(
                     key,
                     &link.workspace_id,
@@ -260,12 +372,29 @@ impl Cloud {
                 .cloud_prompt(key)?
                 .is_some_and(|p| p.state == "accepted");
             if refused && !accepted {
-                self.permits.lock().remove(session_id);
+                // The turn that it was to wait for runs on.
+                if when_busy.is_none() || admitted {
+                    self.permits.lock().remove(session_id);
+                }
                 return Err(error);
             }
             self.emit_lookup(session_id, key, link.cursor, Lookup::Checking);
             let asked = self.reconcile_commands(&link).await.is_ok();
             if self.unclear(key)? {
+                // The cloud itself broke off, doesn't have the message, and the task is still paused: then it was refused,
+                // and the next one has a key of its own.
+                if goes_on
+                    && asked
+                    && http::refused_with(&error, "operation_uncertain")
+                    && self.still_paused(&link).await.is_ok()
+                {
+                    self.store.cloud_command_result(key, None, true)?;
+                    self.permits.lock().remove(session_id);
+                    return Err(http::Refusal::own(
+                        "continue_unconfirmed",
+                        "Suneiro Cloud doesn't have this message",
+                    ));
+                }
                 return Ok(Sent::Unclear {
                     message: format!("{error:#}"),
                     missing: asked,
@@ -359,6 +488,7 @@ impl Cloud {
         session_id: &str,
         text: &str,
         images: &[String],
+        How { when_busy, goes_on }: How,
     ) -> Result<(&'static str, Value)> {
         let session = self.store.session(session_id)?;
         let caps = self.capabilities().await?;
@@ -366,31 +496,39 @@ impl Cloud {
             .as_array()
             .and_then(|a| a.iter().find(|a| a["family"] == session.agent_id))
             .context("Agent not offered by this cloud service")?;
-        ensure!(
-            agent["available"] == true,
-            "This agent is unavailable in cloud; no provider credential was substituted"
-        );
+        if agent["available"] != true {
+            return Err(http::Refusal::own(
+                "provider_unavailable",
+                "This agent is unavailable in cloud; no provider credential was substituted",
+            ));
+        }
         if let Some(model) = &session.model {
-            ensure!(
-                agent["models"]
-                    .as_array()
-                    .is_some_and(|ms| ms.iter().any(|m| m.as_str() == Some(model))),
-                "Selected model is not advertised for this cloud agent"
-            );
+            let offered = agent["models"]
+                .as_array()
+                .is_some_and(|ms| ms.iter().any(|m| m.as_str() == Some(model)));
+            if !offered {
+                return Err(http::Refusal::own(
+                    "unsupported_model",
+                    "Selected model is not advertised for this cloud agent",
+                ));
+            }
         }
         let prepared = self.prepare_images(link, &caps, agent, images).await?;
         if link.task_id.is_some() {
             let mut body = json!({"prompt":text});
+            // Another device can be first with a turn: then it waits, instead of being refused. Never in a paused task: of
+            // two devices' messages the second would wait, and be a second paid turn.
+            if self.queue_on() && !goes_on {
+                body["whenBusy"] = json!(when_busy.unwrap_or("queue"));
+            } else if when_busy.is_some() {
+                return Err(queue::unavailable());
+            }
             if !prepared.is_empty() {
                 body["attachmentIds"] = json!(self.upload_images(link, &prepared).await?);
             }
             return Ok(("message", body));
         }
-        let plan = self
-            .store
-            .setting(&format!("cloud_plan:{session_id}"))?
-            .as_deref()
-            == Some("true");
+        let plan = self.draft_plan(session_id, &session.agent_id)?;
         let mut agent = json!({"family":session.agent_id,"plan":plan});
         if let Some(model) = session.model {
             agent["model"] = json!(model);
@@ -415,7 +553,7 @@ impl Cloud {
         Ok(("create", body))
     }
     /// Whether nobody knows what came of the message with this key.
-    fn unclear(&self, key: &str) -> Result<bool> {
+    pub(super) fn unclear(&self, key: &str) -> Result<bool> {
         Ok(self
             .store
             .cloud_prompt(key)?
@@ -444,7 +582,12 @@ impl Cloud {
             let seen = self
                 .store
                 .cloud_seen_before(&link.workspace_id, message_turn(answer))?;
-            self.emit_lookup(session, key, seen, Lookup::Found);
+            let queued = answer["queuedId"].is_string();
+            self.emit_lookup(session, key, seen, Lookup::Found { queued });
+        }
+        if let (true, Some(session)) = (answer["queuedId"].is_string(), link.session_id.as_deref())
+        {
+            self.emit_queue(session, true)?;
         }
         Ok(())
     }

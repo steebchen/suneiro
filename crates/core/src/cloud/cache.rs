@@ -82,6 +82,15 @@ pub(super) struct Prompt {
     pub sent_at: i64,
 }
 
+/// A command as it was sent under its key, and what came of it.
+pub(super) struct Entry {
+    pub workspace_id: String,
+    pub kind: String,
+    pub request: Value,
+    pub state: String,
+    pub response: Value,
+}
+
 pub(super) struct RelatedBinding<'a> {
     pub source_session_id: &'a str,
     pub relation: &'a str,
@@ -180,7 +189,7 @@ impl Store {
             |r| r.get(0),
         )?;
         let cache: Value =
-            serde_json::from_str(&raw).context("Invalid cached cloud workspace metadata")?;
+            serde_json::from_str(&raw).context("Invalid cached cloud task metadata")?;
         Ok(cache.get(operation).cloned())
     }
     pub(super) fn cache_cloud_workspace_result(
@@ -295,7 +304,7 @@ impl Store {
         let conn = self.conn.lock();
         let changed = conn.execute("UPDATE cloud_links SET session_id=?2 WHERE workspace_id=?1 AND (session_id IS NULL OR session_id=?2) AND EXISTS(SELECT 1 FROM sessions WHERE id=?2 AND workspace_id=?1)", params![workspace_id,session_id])?;
         if changed != 1 {
-            bail!("Cloud tasks support one primary chat; create a related cloud workspace instead");
+            bail!("Cloud tasks support one primary chat; create a related cloud task instead");
         }
         Ok(())
     }
@@ -338,6 +347,8 @@ impl Store {
     /// At the start of the app no answer is under way any more: whatever still waits for one is uncertain.
     pub(super) fn cloud_forget_answers(&self) -> Result<()> {
         self.conn.lock().execute("UPDATE cloud_commands SET state='uncertain' WHERE state='pending' AND kind IN ('create','message')", [])?;
+        // What came of a change to a waiting message is in the cloud's list, and its row with the key is gone.
+        self.conn.lock().execute("UPDATE cloud_commands SET state='given_up' WHERE state IN ('pending','uncertain') AND kind='queue'", [])?;
         Ok(())
     }
     pub(super) fn cloud_prompt(&self, id: &str) -> Result<Option<Prompt>> {
@@ -352,6 +363,42 @@ impl Store {
             })
         })
         .transpose()
+    }
+    /// Whether an accepted message went into the cloud's list of messages that wait.
+    pub(super) fn cloud_was_queued(&self, id: &str) -> Result<bool> {
+        Ok(self
+            .cloud_entry(id)?
+            .is_some_and(|e| e.response["queuedId"].is_string()))
+    }
+    /// Any command of the ledger.
+    pub(super) fn cloud_entry(&self, id: &str) -> Result<Option<Entry>> {
+        let row: Option<(String, String, String, String, Option<String>)> = self
+            .conn
+            .lock()
+            .query_row(
+                "SELECT workspace_id,kind,request,state,response FROM cloud_commands WHERE id=?1",
+                [id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+            )
+            .optional()?;
+        row.map(|(workspace_id, kind, request, state, response)| {
+            Ok(Entry {
+                workspace_id,
+                kind,
+                request: serde_json::from_str(&request)?,
+                state,
+                response: response.map_or(Ok(Value::Null), |r| serde_json::from_str(&r))?,
+            })
+        })
+        .transpose()
+    }
+    /// The user took a waiting message without a clear answer out of the chat: it is never sent again, and holds up nothing.
+    pub(super) fn cloud_forget_message(&self, workspace_id: &str, id: &str) -> Result<()> {
+        self.conn.lock().execute(
+            "UPDATE cloud_commands SET state='given_up' WHERE id=?1 AND workspace_id=?2 AND state='uncertain' AND kind='message' AND json_extract(request,'$.whenBusy') IS NOT NULL",
+            [id, workspace_id],
+        )?;
+        Ok(())
     }
     /// The message goes out once more.
     pub(super) fn cloud_sent_again(&self, id: &str) -> Result<()> {
@@ -496,6 +543,14 @@ impl Store {
         }
         Ok(phase)
     }
+    /// The failure of the task's last turn, as its event has it. None if that ended well, was stopped, or still runs.
+    pub(super) fn cloud_failed_turn(&self, workspace_id: &str) -> Result<Option<Value>> {
+        let raw: Option<String> = self.conn.lock().query_row("SELECT raw FROM cloud_events WHERE workspace_id=?1 AND json_extract(raw,'$.type') IN ('user_message','turn_completed','turn_failed','cancelled','interrupted') ORDER BY seq DESC LIMIT 1", [workspace_id], |r| r.get(0)).optional()?;
+        let Some(raw) = raw else { return Ok(None) };
+        let event: RemoteEvent = serde_json::from_str(&raw)?;
+        let failed = matches!(event.kind.as_str(), "turn_failed" | "interrupted");
+        Ok(failed.then(|| json!({"type":event.kind,"ts":event.ts,"payload":{"code":event.payload["code"],"message":said(&event.payload,"")}})))
+    }
     pub(super) fn cloud_never_started(&self, workspace_id: &str) -> Result<Option<String>> {
         never_started(&self.conn.lock(), workspace_id)
     }
@@ -530,7 +585,7 @@ impl Store {
         let conn = self.conn.lock();
         let count = conn.execute("UPDATE cloud_links SET task_id=?2 WHERE workspace_id=?1 AND (task_id IS NULL OR task_id=?2)", params![workspace_id,task_id])?;
         if count != 1 {
-            bail!("Cloud workspace already belongs to a different task");
+            bail!("This chat already belongs to a different cloud task");
         }
         Ok(())
     }
@@ -742,14 +797,14 @@ fn cache_operation(result: &Value) -> Result<Option<&str>> {
     else {
         return Ok(None);
     };
-    anyhow::ensure!(result["revision"].as_str().is_some_and(super::valid_sha) && result["contentHash"].as_str().is_some_and(|hash|hash.len()==64 && hash.bytes().all(|b|b.is_ascii_hexdigit())),"Cloud workspace cache requires verified revision/content identity");
+    anyhow::ensure!(result["revision"].as_str().is_some_and(super::valid_sha) && result["contentHash"].as_str().is_some_and(|hash|hash.len()==64 && hash.bytes().all(|b|b.is_ascii_hexdigit())),"Cloud task cache requires verified revision/content identity");
     anyhow::ensure!(
         result["files"].is_array() && (operation != "review" || result["diff"].is_string()),
-        "Cloud workspace result is not a complete materialized immutable snapshot"
+        "Cloud task result is not a complete materialized immutable snapshot"
     );
     anyhow::ensure!(
         serde_json::to_vec(result)?.len() <= 1_000_000,
-        "Cloud workspace result exceeds the confirmed inline cache budget"
+        "Cloud task result exceeds the confirmed inline cache budget"
     );
     Ok(Some(operation))
 }
@@ -767,7 +822,7 @@ fn cache_workspace_in(
         |r| r.get(0),
     )?;
     let mut cache: Value = serde_json::from_str(&raw)?;
-    anyhow::ensure!(cache.is_object(), "Invalid cloud workspace cache");
+    anyhow::ensure!(cache.is_object(), "Invalid cloud task cache");
     cache[operation] = result.clone();
     conn.execute(
         "UPDATE cloud_links SET workspace_cache=?2 WHERE workspace_id=?1",
@@ -865,6 +920,14 @@ fn normalize(session: &str, event: &RemoteEvent, ts: i64) -> Value {
         "status" if p["reason"] == "changes_saved" => {
             json!({"type":"changesSaved","sessionId":session})
         }
+        // At a pause nothing failed. The task itself says what becomes of it.
+        "status" if super::pause::is_news(&p["reason"]) => {
+            let mut news = json!({"type":"sessionState","sessionId":session,"state":"idle","error":null,"phase":null});
+            if p["reason"] == super::pause::TASK_ENDED {
+                news["pauseReason"] = p["reason"].clone();
+            }
+            news
+        }
         "status" => {
             json!({"type":"sessionState","sessionId":session,"state":state(p["status"].as_str().unwrap_or("interrupted")),"error":if matches!(p["status"].as_str(),Some("failed"|"interrupted"|"expired")) {allocation.or(Some("Cloud execution stopped; reconnect for server state"))} else {None},"phase":Phase::of(p)})
         }
@@ -886,6 +949,10 @@ fn normalize(session: &str, event: &RemoteEvent, ts: i64) -> Value {
         // The one end of a turn whose cause the app shows (`notStarted` in `taskFailure.ts`): the task never ran.
         "interrupted" if p["code"] == NEVER_STARTED => {
             json!({"type":"turnEnd","sessionId":session,"stopReason":"interrupted","ts":ts,"failure":{"taskId":event.task_id,"code":NEVER_STARTED,"at":if ts > 0 {json!(ts)} else {Value::Null},"message":start_failed(p),"next":"new-task"}})
+        }
+        // The message that was to go on with a paused task. Its text goes back to the text box.
+        "interrupted" if p["code"] == super::pause::CONTINUE_FAILED => {
+            json!({"type":"turnEnd","sessionId":session,"stopReason":"interrupted","ts":ts,"failure":{"taskId":event.task_id,"code":super::pause::CONTINUE_FAILED,"at":if ts > 0 {json!(ts)} else {Value::Null},"message":said(p,super::pause::NOT_CONTINUED),"next":null}})
         }
         "turn_completed" | "turn_failed" | "cancelled" | "interrupted" => {
             json!({"type":"turnEnd","sessionId":session,"stopReason":p["stopReason"].as_str().unwrap_or(&event.kind),"ts":ts})
@@ -929,6 +996,10 @@ fn normalize(session: &str, event: &RemoteEvent, ts: i64) -> Value {
         _ => workspace_command(session, event)
             .unwrap_or_else(|| json!({"type":"cloudIgnored","sessionId":session})),
     };
+    // The entry of the cloud's list that became this message.
+    if value["type"] == "userMessage" && p["queuedId"].is_string() {
+        value["queuedId"] = p["queuedId"].clone();
+    }
     value["cloudSeq"] = json!(event.seq);
     value
 }
@@ -959,11 +1030,7 @@ fn workspace_command(session: &str, event: &RemoteEvent) -> Option<Value> {
         out
     };
     if phase == "done" && p["result"].is_object() {
-        value["result"] = known(
-            &p["result"],
-            &["revision", "contentHash", "branch", "url"],
-        )
-        .into();
+        value["result"] = known(&p["result"], &["revision", "contentHash", "branch", "url"]).into();
     }
     if phase == "done" && p["error"].is_object() {
         let mut error = known(&p["error"], &["code", "url"]);
@@ -987,6 +1054,10 @@ pub(super) const START_FAILED: &str =
     "The cloud computer for this task did not start. Your message is still here.";
 /// The cloud's own words for `NEVER_STARTED`: only they say whether to wait, and what it cost (Phantom's docs/API.md). On one line, and not endless.
 fn start_failed(payload: &Value) -> String {
+    said(payload, START_FAILED)
+}
+/// The cloud's own words in an event, or `otherwise`. The app makes them safe to show.
+fn said(payload: &Value, otherwise: &str) -> String {
     let said = payload["message"].as_str().unwrap_or("");
     let said: String = said
         .replace(char::is_control, " ")
@@ -995,7 +1066,7 @@ fn start_failed(payload: &Value) -> String {
         .take(500)
         .collect();
     if said.is_empty() {
-        START_FAILED.into()
+        otherwise.into()
     } else {
         said
     }
@@ -1118,6 +1189,15 @@ fn project(snapshot: &mut Value, event: &RemoteEvent) {
         "error" if event.payload["code"] == "resume_unavailable" => {
             snapshot["task"]["status"] = json!("interrupted");
             project_allocation(snapshot, &event.payload);
+        }
+        // It is in the chat now, and waits no more.
+        "user_message" if event.payload["queuedId"].is_string() => {
+            if let Some(queue) = snapshot
+                .pointer_mut("/task/queue")
+                .and_then(Value::as_array_mut)
+            {
+                queue.retain(|item| item["id"] != event.payload["queuedId"]);
+            }
         }
         "config" => snapshot["task"]["configOptions"] = event.payload["configOptions"].clone(),
         "session" => {

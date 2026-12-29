@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import clsx from "clsx";
-import { Archive, ArchiveRestore, GitBranch, GitPullRequest, Loader2, Search } from "lucide-react";
+import { Archive, ArchiveRestore, ChevronRight, Clock, GitBranch, GitPullRequest, Loader2, Search } from "lucide-react";
 import { prAppearance } from "../lib/pr";
 import { api, type KeptInArchive, type Workspace } from "../lib/api";
-import { actions, canRename, type HomeFilter, repositoryLost, useStore } from "../lib/store";
+import { actions, canRename, type HomeFilter, repositoryLost, scheduledIds, useStore, workspaceActivity } from "../lib/store";
+import { useScheduledShown } from "../lib/schedule";
 import { ago } from "../lib/time";
 import { useNow } from "../lib/useNow";
 import { ConductorHint } from "./ConductorImport";
@@ -14,6 +15,7 @@ import { useDeleteChat } from "../lib/web/deleteChat";
 import { ARCHIVE_RULE, ARCHIVE_RULE_HERE, byDeletion, deletionLabel, diskSpace, goesSoon, keptLabel, SOON_DAYS, shownDeletion } from "../lib/archive";
 import { ChatMenu } from "./DeleteChat";
 import { RenameInput } from "./RenameInput";
+import { SCHEDULED_CLOCK, scheduledLine } from "./Sidebar";
 
 /** Every workspace, including archived ones, with archive / restore. */
 export function Home() {
@@ -28,7 +30,11 @@ export function Home() {
   const [query, setQuery] = useState("");
   const [busy, setBusy] = useState<string | null>(null);
   const prs = useStore((s) => s.prs);
-  const done = active.filter((w) => w.status !== "archived" && prs[w.id] && prs[w.id]!.state !== "OPEN");
+  const ids = useStore(scheduledIds);
+  const apart = useMemo(() => new Set(ids ? ids.split(" ") : []), [ids]);
+  const working = useStore((s) => (ids ? ids.split(" ").filter((id) => workspaceActivity(s, id) === "running").length : 0));
+  const { shown, toggle } = useScheduledShown();
+  const done = active.filter((w) => w.status !== "archived" && !apart.has(w.id) && prs[w.id] && prs[w.id]!.state !== "OPEN");
 
   const refresh = useCallback(() => {
     api
@@ -55,16 +61,20 @@ export function Home() {
   }, [all, active]);
 
   const counts = {
-    active: merged.filter((w) => w.status !== "archived").length,
+    active: merged.filter((w) => w.status !== "archived" && !apart.has(w.id)).length,
     archived: merged.filter((w) => w.status === "archived").length,
   };
 
   const q = query.trim().toLowerCase();
   const visible = merged.filter(
     (w) =>
+      // A search finds them all.
+      (!!q || !apart.has(w.id)) &&
       (filter === "all" || (filter === "archived") === (w.status === "archived")) &&
       (!q || [w.title, w.name, w.branch].some((f) => f.toLowerCase().includes(q))),
   );
+
+  const scheduled = q || filter === "archived" ? [] : merged.filter((w) => apart.has(w.id)).sort((a, b) => b.createdAt - a.createdAt);
 
   const deletion = (w: Workspace) => shownDeletion(w, days);
   // In the archive those that go first come first: the next days in a part of their own, over all repositories.
@@ -82,7 +92,7 @@ export function Home() {
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       <header className={clsx("flex h-13 shrink-0 items-center gap-3 border-b border-border px-5", IS_WEB && "max-md:h-auto max-md:flex-wrap max-md:px-4 max-md:py-2.5")} data-tauri-drag-region>
-        <span className="font-medium">Workspaces</span>
+        <span className="font-medium">Tasks</span>
         <div className="flex-1" data-tauri-drag-region />
         {done.length > 0 && (
           <button
@@ -92,7 +102,7 @@ export function Home() {
               })
             }
             disabled={busy !== null}
-            title={`Archive the workspaces whose pull request was merged or closed:\n${done.map((w) => `• ${w.title || w.name}`).join("\n")}`}
+            title={`Archive the tasks whose pull request was merged or closed:\n${done.map((w) => `• ${w.title || w.name}`).join("\n")}`}
             className="flex items-center gap-1.5 rounded-md border border-border px-2.5 py-1 text-xs hover:bg-hover disabled:opacity-50"
           >
             {busy === "bulk" ? <Loader2 size={12} className="animate-spin" /> : <Archive size={12} />} Archive {done.length} merged
@@ -134,9 +144,9 @@ export function Home() {
             <div className="flex items-center gap-2 text-muted">
               <Loader2 size={13} className="animate-spin" /> Loading…
             </div>
-          ) : visible.length === 0 ? (
+          ) : visible.length === 0 && scheduled.length === 0 ? (
             <div className="py-16 text-center text-muted">
-              {q ? "No workspaces match your search." : filter === "archived" ? "Nothing archived yet." : "No workspaces yet."}
+              {q ? "No tasks match your search." : filter === "archived" ? "Nothing archived yet." : "No tasks yet. Start one with + next to a repository."}
             </div>
           ) : (
             <>
@@ -166,6 +176,21 @@ export function Home() {
                   </div>
                 </section>
               ))}
+              {scheduled.length > 0 && (
+                <section data-scheduled-tasks className="mb-8">
+                  <button onClick={toggle} aria-expanded={shown} className={clsx("mb-2 flex items-center gap-1 px-1 text-xs text-muted hover:text-fg", IS_WEB && "max-md:min-h-11")}>
+                    <ChevronRight size={12} className={clsx("shrink-0 text-faint transition-transform", shown && "rotate-90")} />
+                    {scheduledLine(scheduled.length, working)}
+                  </button>
+                  {shown && (
+                    <div className="overflow-hidden rounded-lg border border-border">
+                      {scheduled.map((w) => (
+                        <Row key={w.id} ws={w} now={now} repo={repos.find((r) => r.id === w.repoId)?.name} busy={busy === w.id} onRun={(fn) => run(w.id, fn)} />
+                      ))}
+                    </div>
+                  )}
+                </section>
+              )}
             </>
           )}
         </div>
@@ -210,7 +235,10 @@ function Row({ ws, now, repo, kept, busy, onRun }: { ws: Workspace; now: number;
             className="w-full py-1 max-md:text-base"
           />
         ) : (
-          <div className={clsx("truncate", archived ? "text-muted" : "font-medium")}>{title}</div>
+          <div className={clsx("flex items-center gap-1.5", archived ? "text-muted" : "font-medium")}>
+            {ws.schedule && !ws.schedule.kept && <Clock size={12} role="img" aria-label={SCHEDULED_CLOCK} className="shrink-0 text-muted" />}
+            <span className="truncate">{title}</span>
+          </div>
         )}
         <div className="mt-0.5 flex items-center gap-1.5 text-[11px] text-muted">
           <LocationTag workspace={ws} />
@@ -270,7 +298,7 @@ function Row({ ws, now, repo, kept, busy, onRun }: { ws: Workspace; now: number;
                   if (restored) actions.selectWorkspace(restored.id);
                 });
               }}
-              title={cloud ? "Restore the chat and continue where you left off" : "Bring the workspace back and continue where you left off"}
+              title={cloud ? "Restore the task and continue where you left off" : "Bring the workspace back and continue where you left off"}
               className="flex items-center gap-1.5 rounded-md border border-border px-2.5 py-1 text-xs hover:bg-hover max-md:min-h-11 max-md:px-3.5"
             >
               <ArchiveRestore size={12} /> Restore
@@ -287,7 +315,7 @@ function Row({ ws, now, repo, kept, busy, onRun }: { ws: Workspace; now: number;
                 e.stopPropagation();
                 onRun(() => actions.archiveWorkspace(ws.id));
               }}
-              title={cloud ? "Hide the chat in the archive, where it can be restored" : "Hide the workspace in the archive, where it can be restored"}
+              title={cloud ? "Hide the task in the archive, where it can be restored" : "Hide the workspace in the archive, where it can be restored"}
               className="invisible flex items-center gap-1.5 rounded-md px-2 py-1 text-xs text-muted group-hover:visible hover:bg-bg hover:text-fg"
             >
               <Archive size={12} /> Archive

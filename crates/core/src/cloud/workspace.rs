@@ -63,7 +63,7 @@ impl Cloud {
         let session = link
             .session_id
             .as_deref()
-            .context("Cloud workspace has no primary chat")?;
+            .context("Cloud task has no primary chat")?;
         self.session_link(session)
     }
     pub(super) async fn require_feature(
@@ -124,7 +124,7 @@ impl Cloud {
         input: Value,
     ) -> Result<Prepared> {
         let request: Request =
-            serde_json::from_value(input).context("Invalid cloud workspace operation")?;
+            serde_json::from_value(input).context("Invalid cloud task operation")?;
         let link = self.owned_workspace(workspace_id)?;
         let mutation = !matches!(
             request.operation,
@@ -149,7 +149,7 @@ impl Cloud {
                 .as_u64()
                 .filter(|n| *n > 0)
                 .map(|n| n.min(1_000_000) as usize)
-                .context("Cloud workspace result budget is invalid")?,
+                .context("Cloud task result budget is invalid")?,
             None => 1_000_000,
         };
         match request.operation {
@@ -191,7 +191,7 @@ impl Cloud {
         if let Some(path) = &request.path {
             ensure!(
                 safe_relative_path(path),
-                "Cloud workspace path must be repository-relative"
+                "Cloud task path must be repository-relative"
             );
         }
         if let Some(sha) = &request.checkpoint {
@@ -285,7 +285,7 @@ impl Cloud {
         let session = link
             .session_id
             .clone()
-            .context("Cloud workspace has no primary chat")?;
+            .context("Cloud task has no primary chat")?;
         Ok(Prepared {
             body: serde_json::to_value(&request)?,
             operation: request.operation,
@@ -320,7 +320,7 @@ impl Cloud {
         let command_id = accepted_command(&accepted, &prepared.link)?;
         drop(guard);
         loop {
-            let command=self.command(workspace_id,&command_id).await.with_context(||format!("Cloud workspace command {command_id} is durably accepted; observation failed, no mutation was replayed"))?;
+            let command=self.command(workspace_id,&command_id).await.with_context(||format!("Cloud task command {command_id} is durably accepted; observation failed, no mutation was replayed"))?;
             ensure!(
                 command["kind"] == "workspace",
                 "Cloud command is not a workspace operation"
@@ -328,12 +328,12 @@ impl Cloud {
             match command["status"].as_str() {
                 Some("completed") => return self.workspace_result(&prepared, &command),
                 Some("interrupted") => bail!(
-                    "Cloud workspace command {command_id} was interrupted; it was not replayed"
+                    "Cloud task command {command_id} was interrupted; it was not replayed"
                 ),
                 Some("accepted" | "dispatched") => {
                     tokio::time::sleep(Duration::from_millis(250)).await
                 }
-                _ => bail!("Cloud workspace command {command_id} returned invalid status"),
+                _ => bail!("Cloud task command {command_id} returned invalid status"),
             }
         }
     }
@@ -360,19 +360,19 @@ impl Cloud {
                 && error["code"] == "publish_revocation_pending"
                 && result.is_object());
         if error["code"] == "workspace_result_too_large" {
-            bail!("Cloud workspace command {command_id} exceeded the inline result budget; no content was truncated and no fallback or replay was attempted");
+            bail!("Cloud task command {command_id} exceeded the inline result budget; no content was truncated and no fallback or replay was attempted");
         }
         ensure!(
             !error.is_object() || done,
-            "Cloud workspace command {command_id} failed; reconnect to inspect its committed result"
+            "Cloud task command {command_id} failed; reconnect to inspect its committed result"
         );
         let result = result
             .as_object()
-            .context("Cloud workspace result is unavailable")?;
-        ensure!(serde_json::to_vec(result)?.len()<=*max_result_bytes,"Cloud workspace command {command_id} exceeded the serialized UTF-8 result budget; no content was truncated and no fallback or replay was attempted");
+            .context("Cloud task result is unavailable")?;
+        ensure!(serde_json::to_vec(result)?.len()<=*max_result_bytes,"Cloud task command {command_id} exceeded the serialized UTF-8 result budget; no content was truncated and no fallback or replay was attempted");
         ensure!(
             result.get("operation") == Some(&serde_json::to_value(operation)?),
-            "Cloud workspace result operation mismatch"
+            "Cloud task result operation mismatch"
         );
         if matches!(operation, Operation::Push | Operation::Pr) {
             ensure!(
@@ -432,7 +432,7 @@ impl Cloud {
                 && result["contentHash"].as_str().is_some_and(valid_hash)
                 && result["diff"].is_string()
                 && result["files"].is_array(),
-            "Cloud workspace review omitted bound content or tokens"
+            "Cloud task review omitted bound content or tokens"
         );
         Ok(result)
     }
@@ -441,13 +441,13 @@ impl Cloud {
         _workspace_id: &str,
         _checkpoint: &str,
     ) -> Result<String> {
-        bail!("Cloud restore requires the revision/content hash from the reviewed cloud workspace; use the guarded cloud operation");
+        bail!("Cloud restore requires the revision/content hash from the reviewed cloud task; use the guarded cloud operation");
     }
     pub async fn revert_file(&self, _workspace_id: &str, _path: &str) -> Result<()> {
-        bail!("Cloud revert requires the revision/content hash from the reviewed cloud workspace; use the guarded cloud operation");
+        bail!("Cloud revert requires the revision/content hash from the reviewed cloud task; use the guarded cloud operation");
     }
     pub async fn commit(&self, _workspace_id: &str, _message: &str) -> Result<String> {
-        bail!("Cloud commit requires the revision/content hash from the reviewed cloud workspace; use the guarded cloud operation");
+        bail!("Cloud commit requires the revision/content hash from the reviewed cloud task; use the guarded cloud operation");
     }
     pub async fn restore_checkpoint_at(
         self: &Arc<Self>,
@@ -550,11 +550,11 @@ fn valid_pr_url(value: &str, repository: &str, number: Option<u64>) -> bool {
 }
 /// The ID of the command that the cloud took for this chat's task.
 pub(super) fn accepted_command(accepted: &Value, link: &Link) -> Result<String> {
-    let command_id=accepted["commandId"].as_str().context("Cloud workspace acknowledgement omitted command ID; reconnect to reconcile, do not replay")?.to_owned();
+    let command_id=accepted["commandId"].as_str().context("Cloud task acknowledgement omitted command ID; reconnect to reconcile, do not replay")?.to_owned();
     uuid::Uuid::parse_str(&command_id).context("Invalid accepted cloud command ID")?;
     ensure!(
         accepted["task"]["id"].as_str() == link.task_id.as_deref(),
-        "Cloud workspace acknowledgement task mismatch"
+        "Cloud task acknowledgement task mismatch"
     );
     Ok(command_id)
 }

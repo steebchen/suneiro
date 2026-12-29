@@ -266,8 +266,8 @@ test("the web's shortcuts never name Open Root", () =>
     await press("/");
     const rows = [...doc.querySelectorAll("kbd")].filter((k) => k.closest(".fixed.inset-0")).map((k) => [k.textContent, k.previousElementSibling.textContent]);
     assert.deepEqual(rows, [
-      ["⌘K", "Command palette"], ["⌘N", "New workspace"], ["⇧⌘N", "New workspace from a branch or PR"], ["⇧⌘O", "Add repository"], ["⌘1 – ⌘9", "Go to workspace"],
-      ["⌘O", "Open workspace in editor"], ["⌘,", "Settings"], ["⌘/", "Keyboard shortcuts"],
+      ["⌘K", "Command palette"], ["⌘N", "New task"], ["⇧⌘N", "New task from a branch or PR"], ["⇧⌘O", "Add repository"], ["⌘1 – ⌘9", "Go to task"],
+      ["⌘,", "Settings"], ["⌘/", "Keyboard shortcuts"],
       ["⌘T", "New chat"], ["⌘W", "Close chat"], ["⇧⌘[  ⇧⌘]", "Previous / next chat"], ["⌘F", "Find in chat"],
       ["↩", "Send (queues while the agent works)"], ["⌘↩  ⌃↩", "Stop and send now, where offered"], ["⇧↩", "New line"], ["Esc", "Stop the agent"], ["⇧⇥", "Turn Plan on or off"], ["⇧⌘/", "Cycle effort"], ["⇧⌘E", "Toggle fast mode"],
       ["@  /", "Mention a file / run a command"], ["↑  ↓", "Earlier prompts"], ["⌘V", "Paste an image"],
@@ -284,9 +284,9 @@ test("the web's command list has Root only while it is on, and without a key", (
     assert.equal(rootButton()?.title, is === "on" ? "Root" : undefined, "the sidebar's button");
     await press("k");
     const entries = [...doc.querySelectorAll(".fixed.inset-0 [data-index]")];
-    assert.ok(entries.some((b) => /Home: all workspaces/.test(b.textContent)), "the list is there");
+    assert.ok(entries.some((b) => /Tasks: active and archived/.test(b.textContent)), "the list is there");
     const root = entries.filter((b) => /root/i.test(b.textContent));
-    assert.deepEqual(root.map((b) => b.textContent), is === "on" ? ["Root: ask about all chats"] : [], is);
+    assert.deepEqual(root.map((b) => b.textContent), is === "on" ? ["Root: ask about all tasks"] : [], is);
     assert.doesNotMatch(doc.body.outerHTML, /⌘0/, is);
     assert.ok(entries.some((b) => b.textContent === "Settings⌘,"), "the others keep theirs");
     if (is !== "on") return;

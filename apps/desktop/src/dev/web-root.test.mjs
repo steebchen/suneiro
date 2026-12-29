@@ -385,6 +385,18 @@ test("events this app doesn't know break neither the chat nor the count", () =>
     assert.equal(items("user").length, 2);
   }));
 
+test("Root's row says that its last answer asks something, until the user writes again", () =>
+  run({}, async (r) => {
+    const row = () => text(button("Root") ?? [...doc.querySelectorAll("aside button")].find((b) => /^Root/.test(text(b))));
+    r.cloud.asks = true;
+    await say("Start a task to fix the login");
+    await until("asked", () => /Needs your answer/.test(row()));
+    r.cloud.asks = false;
+    await say("In hello");
+    await until("answered", () => s().views.root.state === "idle" && !s().views.root.outgoing && !s().rootAsks);
+    assert.doesNotMatch(row(), /Needs your answer/);
+  }));
+
 // ---- What tasks told Root ----
 
 const rows = () => [...doc.querySelectorAll("main [data-root-note]")];
@@ -403,7 +415,7 @@ const withTask = (options, body) =>
     await body(r, tell, id);
   });
 const limit = (r) => (r.cloud.refuse.message = { status: 429, code: "root_limit_reached", details: { scope: "account" } });
-const link = (row) => row.querySelector("button[title^='Open this chat']");
+const link = (row) => row.querySelector("button[title^='Open this task']");
 /** A text of `n` lines is cut after three. There is no layout here. */
 const lines = (el) => 20 * el.textContent.split("\n").length;
 Object.defineProperty(win.HTMLElement.prototype, "scrollHeight", { configurable: true, get() { return this.matches("[data-note-text]") ? lines(this) : 0; } });
@@ -488,7 +500,7 @@ test("a deleted chat's note has no name, no words and no link", () =>
     limit(r);
     await tell("question", "Which bank key?");
     const gone = () => {
-      assert.equal(text(rows()[0]), "A chat that was deleted");
+      assert.equal(text(rows()[0]), "A task that was deleted");
       assert.ok(!rows()[0].querySelector("button"));
       assert.doesNotMatch(main(), /Removed|dark theme|bank key/);
       assert.equal(rows().length, 1);
@@ -875,6 +887,31 @@ test("the tokens of a chat are the same after a reload, and another answer adds 
     assert.equal(tokens(), 3 * ANSWER);
   }));
 
+test("Root is there as soon as the plan that brings it is read, without loading the page again", async () => {
+  app.clearStorage();
+  const p = fake.fakePhantom({ ids: ++runs, session: { subject: "user_1" }, plan: fake.plan("none"), billing: true });
+  const service = fakeRoot(p, () => "Hello.", undefined, { atOnce: true });
+  let paid = false;
+  const fetch = async (url, init) => {
+    const answer = await service.fetch(url, init);
+    if (paid || new URL(String(url)).pathname !== "/v1/capabilities") return answer;
+    const caps = await answer.json();
+    return Response.json({ ...caps, features: { ...caps.features, root: false } });
+  };
+  try {
+    await app.open(p.endpoint, fetch);
+    await settle(30);
+    const inSidebar = () => $('aside button[title="Root"]');
+    assert.ok(!inSidebar(), "not without a plan");
+    paid = true;
+    await act(() => actions.readPlan());
+    await openRoot();
+    assert.match(text($("main")), /What needs me\?/, "its first view");
+  } finally {
+    await app.close();
+  }
+});
+
 test("the tokens of a chat count once when a page of its history comes twice, or is lost on the way", () =>
   run({}, async (r) => {
     await asked("What needs me?");
@@ -928,6 +965,107 @@ test("a message without a clear answer: after a reload it is there with the chat
     await reload(r);
     assert.equal(tokens(), 3 * ANSWER);
   }));
+
+// Always allow is a service setting, not a local approval of future cards.
+const allowSetting = (r) => { r.cloud.alwaysAllow = false; };
+const allowsMessages = () => s().rootModels?.alwaysAllow?.messages;
+
+test("Always allow: toggling survives a reload, a refused change stays off", () =>
+  run({ before: allowSetting }, async (r) => {
+    const toggle = async (on) => {
+      await click(options());
+      const entry = $("[role=menuitemcheckbox]");
+      assert.equal(entry?.getAttribute("aria-checked"), String(on));
+      await click(entry);
+    };
+    await toggle(false);
+    await until("enabled", allowsMessages);
+    await reload(r);
+    assert.equal(allowsMessages(), true);
+    r.lose("PATCH", "answer");
+    await toggle(true);
+    await until("disabled", () => allowsMessages() === false);
+    r.cloud.refuse.model = { status: 409, code: "root_busy" };
+    await toggle(false);
+    await until("refusal", () => s().toast);
+    assert.match(s().toast.text, /wasn't changed/);
+    assert.equal(allowsMessages(), false);
+    assert.deepEqual(writes(r, "PATCH").map((x) => x.body), [true, false, true].map((alwaysAllowMessages) => ({ alwaysAllowMessages })));
+  }));
+
+test("Always allow: lost write answer and lost read are unknown; refresh without another write", () => {
+  let reads = 0;
+  return run({ before(r) {
+    allowSetting(r);
+    const { fetch } = r;
+    let changed = false;
+    r.fetch = async (url, init) => {
+      if (new URL(String(url)).pathname === "/v1/root") {
+        if (init?.method === "PATCH") {
+          changed = true;
+          r.lose("PATCH", "answer");
+        } else if (changed && ++reads === 1) throw new TypeError("Lost read");
+      }
+      return fetch(url, init);
+    };
+  } }, async (r) => {
+    await act(() => actions.setRootAlwaysAllow(true));
+    await until("unknown", () => s().toast);
+    assert.match(s().toast.text, /didn’t confirm the change/);
+    await until("refreshed", () => reads >= 2 && allowsMessages());
+    assert.equal(writes(r, "PATCH").length, 1);
+  });
+});
+
+test("Always allow: an unconfirmed switch-off stops a waiting prompt and hides the stale switch", () => {
+  let release;
+  let offline = false;
+  return run({ before(r) {
+    r.cloud.alwaysAllow = true;
+    const { fetch } = r;
+    r.fetch = async (url, init) => {
+      if (new URL(String(url)).pathname === "/v1/root") {
+        if (init?.method === "PATCH") {
+          await new Promise((done) => { release = done; });
+          offline = true;
+          r.lose("PATCH", "request");
+        } else if (offline) throw new TypeError("Lost read");
+      }
+      return fetch(url, init);
+    };
+  } }, async (r) => {
+    await click(options());
+    await click($("[role=menuitemcheckbox]"));
+    await until("switch pending", () => release);
+    await say("Send a message");
+    await act(async () => release());
+    await until("not sent", () => $("main [data-send-problem]"));
+    assert.match(text($("main [data-send-problem]")), /Check Always allow/);
+    assert.equal(allowsMessages(), undefined);
+    assert.equal(r.cloud.alwaysAllow, true);
+    assert.equal(writes(r, "POST").length, 0);
+  });
+});
+
+test("Always allow on a message card persists but never approves a new task", () =>
+  withTask({ before: allowSetting }, async (r) => {
+    const chatId = [...r.p.tasks.keys()][0];
+    const card = () => $("[aria-label='Root needs your OK']");
+    r.model.turn = async (_, call) => (await call("message_chat", { chatId, text: "Add a test" }), "Asked.");
+    await say("What else is needed?");
+    await until("message card", card);
+    await click(button("Always allow", card()));
+    await until("allowed", () => allowsMessages() && !card());
+    assert.equal(writes(r, "POST").at(-1).body.response.content.decision, "allow_always");
+    await reload(r);
+    assert.equal(allowsMessages(), true);
+    r.model.turn = async (_, call) => (await call("start_chat", { projectId: fake.FAKE_REPO.id, prompt: "Fix login" }), "Asked.");
+    await say("What about login?");
+    await until("start card", card);
+    assert.ok(!button("Always allow", card()));
+    assert.equal(r.p.tasks.size, 1);
+  }));
+
 
 test("a second tab has the same tokens as the first, for what was there and for what comes", () =>
   run({}, async (r) => {
@@ -1057,17 +1195,17 @@ test("the card of a task to start has its model, branch and short commit, and th
     r.p.archive.days = 30;
     await reload(r);
     await until("the card once more", card);
-    assert.match(text(card()), /Cleared chats go to the archive\. You can restore them there until Suneiro Cloud deletes them for good after 30 days\./);
+    assert.match(text(card()), /Cleared tasks go to the archive\. You can restore them there until Suneiro Cloud deletes them for good after 30 days\./);
     assert.doesNotMatch(text(card()), /may not be restorable once/);
   }));
 
 // ---- Deleting another chat: what Root forgets with it ----
 
-const FORGETS = "Root forgets this chat too. It may also forget other things you told it, even decisions about other chats. What you asked it to remember stays if it saved that right away, in your exact words.";
+const FORGETS = "Root forgets this task too. It may also forget other things you told it, even decisions about other tasks. What you asked it to remember stays if it saved that right away, in your exact words.";
 /** The question before the open chat is deleted. */
 const askInChat = async () => {
   await click($("main header [aria-haspopup=menu]"), "the chat's menu");
-  await click([...doc.querySelectorAll("[role=menuitem]")].find((b) => /^Delete chat/.test(text(b))), "Delete chat");
+  await click([...doc.querySelectorAll("[role=menuitem]")].find((b) => /^Delete task/.test(text(b))), "Delete task");
 };
 const said = () => [...dialog().querySelectorAll("p:not([role])")].map(text);
 
@@ -1077,7 +1215,7 @@ test("the question before a chat is deleted says what Root forgets with it, also
     await askInChat();
     assert.deepEqual(said(), [
       "Rotate the bank keys",
-      "The chat is deleted from Suneiro Cloud for good, with its messages, images, results and cloud workspace. It can't be restored.",
+      "The task is deleted from Suneiro Cloud for good, with its messages, images and results. It can't be restored.",
       "Work that wasn't pushed is lost. Branches and pull requests on GitHub stay.",
       FORGETS,
     ]);
@@ -1099,7 +1237,7 @@ test("a draft that was never sent is nothing that Root knows, and Root's own cha
   run({}, async () => {
     await app.newChat();
     await askInChat();
-    assert.deepEqual(said().slice(1), ["This chat was not started. Its unsent text and images are deleted for good and can't be restored."]);
+    assert.deepEqual(said().slice(1), ["This task was not started. Its unsent text and images are deleted for good and can't be restored."]);
     await click(button("Cancel", dialog()));
     await openRoot();
     await ask();

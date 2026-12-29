@@ -3,9 +3,11 @@
  * Phantom names, the task ID, the error code and what to do next. Phantom's own error
  * text is matched, never shown; only what the agent itself reported for a failed turn
  * is quoted, without paths, addresses and keys, what the cloud says of files that a pause
- * lost (`filesAfterPause`), because their names are the news, and of a machine that did not start (`notStarted`),
+ * lost (`filesAfterPause`), because their names are the news, of used-up model requests, because only it has their number,
+ * and of a machine that did not start (`notStarted`),
  * because its code doesn't say whether to wait. Nothing is guessed: an unnamed cause says so.
  */
+import type { CoreEvent } from "./api";
 import { visible } from "./permission";
 import { redact } from "./redact";
 import { expiredMessage, type Retention, STORAGE_ENDED, withChatKept } from "./retention";
@@ -73,6 +75,9 @@ const MAY = " If its files can be kept, you can continue here.";
 export const TASK_ENDED = "task_ended";
 /** When a message goes on with a task that ended before its limit: how long the cloud needs to see its machine stopped. Only here; once that is shorter: "in a moment". */
 export const GO_ON_IN = "in about 2 minutes";
+/** The task has made all the model requests it gets at a time. The code of its turn's failure, and its `pauseReason`. How many they were is only in the cloud's text of the failure. */
+export const REQUESTS_USED_UP = "task_requests_used_up";
+const USED_UP = "This task has used its model requests";
 /** What the chat says by the task's `pauseReason`. */
 const PAUSE_TEXTS: Record<string, Record<Pause | "files_gone", string>> = {
   paused_at_limit: {
@@ -81,9 +86,14 @@ const PAUSE_TEXTS: Record<string, Record<Pause | "files_gone", string>> = {
     files_gone: `This task reached its time limit, and its files are no longer kept. ${GONE}`,
   },
   paused_machine_lost: {
-    pausing: `This task is stopping because its machine stopped answering.${MAY}`,
-    paused: `Paused because its machine stopped answering.${KEPT}`,
-    files_gone: `The machine of this task stopped answering, and its files are no longer kept. ${GONE}`,
+    pausing: `This task is stopping because its cloud computer stopped answering.${MAY}`,
+    paused: `Paused because its cloud computer stopped answering.${KEPT}`,
+    files_gone: `The cloud computer for this task stopped answering, and its files are no longer kept. ${GONE}`,
+  },
+  [REQUESTS_USED_UP]: {
+    pausing: `${USED_UP} and is stopping.${MAY}`,
+    paused: `${USED_UP}. Continue gives it as many again.${KEPT}`,
+    files_gone: `${USED_UP}, and its files are no longer kept. ${GONE}`,
   },
   [TASK_ENDED]: {
     pausing: `This task is stopping. You can go on ${GO_ON_IN}.`,
@@ -109,13 +119,13 @@ export const PAUSE = {
   images: "Images can't be sent while the task is paused. Continue first, then add them.",
 };
 /** Reasons of a status event that the task has news of its pause. */
-export const PAUSE_NEWS = new Set<unknown>(["paused_at_limit", "paused_machine_lost", TASK_ENDED, "files_gone"]);
+export const PAUSE_NEWS = new Set<unknown>(["paused_at_limit", "paused_machine_lost", REQUESTS_USED_UP, TASK_ENDED, "files_gone"]);
 export const CONTINUE_FAILED = "continue_failed";
 /** Only that the workspace is gone: the task itself can say why. */
 const RELEASED = "sandbox_released";
 /** The desktop still says `allocationMessage`. `limit` ("30 minutes") only as the cloud reports it. */
 const timeUp = (finished: boolean, limit?: string) =>
-  `This task reached its time limit${limit ? ` of ${limit}` : ""}${finished ? `, and its cloud workspace has ended.${GO_ON}` : " before the agent was done, so it was stopped. Your message was not sent again."}`;
+  `This task reached its time limit${limit ? ` of ${limit}` : ""}${finished ? ` and can't be continued.${GO_ON}` : " before the agent was done, so it was stopped. Your message was not sent again."}`;
 const STOPPED = "runner_stopped";
 /** The runner ends itself this long before the task's time is up (Phantom's `EXECUTION_RESERVE_MS`). */
 const STOPS_BEFORE_MS = 15_000;
@@ -241,22 +251,25 @@ const CAUSES: Record<string, Known> = {
   [NEVER_STARTED]: over(START_FAILED),
   execution_allocation_ending: over(allocationMessage("execution_allocation_ending")!),
   execution_allocation_expired: over(timeUp(false)),
-  resume_unavailable: over("This task's cloud workspace stopped and can't be resumed."),
+  resume_unavailable: over("This task stopped and can't be continued."),
   connection_revoked: over("The provider connection this task used was removed, so the task was stopped."),
   private_execution_unavailable: over("Suneiro Cloud can't run this task right now. Nothing was sent again."),
-  runner_stopped: over("The cloud workspace for this task stopped, or never started. Your message was not sent again."),
-  execution_ended: over("The cloud workspace for this task ended before the agent was done. Your message was not sent again."),
+  runner_stopped: over("The cloud computer for this task stopped, or never started. Your message was not sent again."),
+  execution_ended: over("This task ended before the agent was done. Your message was not sent again."),
   [CONNECTION_LOST]: over(`${LOST}${LOST_END}`),
+  [REQUESTS_USED_UP]: over(`${USED_UP}.`),
   turn_log_limit: over("This task stopped because one turn produced more output than Suneiro Cloud can store. Its work up to then may be incomplete. Start a new task, and ask for shorter output or smaller steps."),
   request_deadline_expired: over("A question or permission request in this task was not answered in time, so the task was stopped."),
-  runner_restarted: over("The cloud workspace restarted while it worked on your message. The message was not sent again."),
+  // The service says it in its own words, older events with an older one.
+  runner_failed: over("The cloud computer had an internal error, so the task was stopped."),
+  runner_restarted: over("The cloud computer restarted while it worked on your message. The message was not sent again."),
   retention_expired: over(STORAGE_ENDED),
   // The web chat shows this one as a status (lib/cloudStatus.ts), never as a failure.
   launch_uncertain: notice("Suneiro Cloud could not confirm yet that this task started. It keeps checking and does not send your message twice."),
   [CONTINUE_FAILED]: notice("This task could not be continued, and the agent didn't get your message. If its files can still be kept, you can try again once the task has stopped. That can take up to its full time limit."),
   config_rejected: notice("The agent did not accept this setting. The task keeps the previous one."),
   diff_unavailable: notice(changesMissing({ since: null })),
-  container_user_unmapped: notice("A container this task started uses a user ID that cloud workspaces don't support."),
+  container_user_unmapped: notice("A container this task started uses a user ID that Suneiro Cloud doesn't support."),
 };
 
 /** Fixed sentences Phantom sends without a code (reconcile.ts, retention.ts, runtime). */
@@ -302,7 +315,7 @@ function named(...values: unknown[]): string | null {
 }
 
 /** What a finished task says once its cloud workspace is gone, whichever way it went. */
-export const FINISHED = `This task is finished, and its cloud workspace has ended.${GO_ON}`;
+export const FINISHED = `This task is finished and can't be continued.${GO_ON}`;
 /** The user or the account ended the task; the reason is worth reading also after a finished turn. */
 const KEEPS_REASON = new Set(["connection_revoked", "private_execution_unavailable"]);
 /** `failure` of a task whose last turn had ended before. The end of its storage period is another matter: the chat goes too. */
@@ -360,7 +373,7 @@ export function eventCause(event: FailedEvent, availabilityReason?: unknown, ret
   const code = (p.code === CONTINUE_FAILED || p.reason === CONTINUE_FAILED ? CONTINUE_FAILED : null) ?? (ended && allocationMessage(ended) ? ended : null) ?? named(p.message) ?? named(p.code, p.reason);
   if (code) {
     const known = CAUSES[code];
-    return { failure: { ...base, code, message: code === "resume_unavailable" ? withChatKept(known.message, retention) : ((p.code === code && notStarted(code, p.message)) || known.message), next: known.next }, named: true, ends: known.ends };
+    return { failure: { ...base, code, message: code === "resume_unavailable" ? withChatKept(known.message, retention) : ((p.code === code && (notStarted(code, p.message) || (code === REQUESTS_USED_UP && readable(p.message)))) || known.message), next: known.next }, named: true, ends: known.ends };
   }
   if (event.type === "turn_failed") {
     const shown = readable(p.message);
@@ -391,4 +404,25 @@ export function snapshotFailure(task: Record<string, any>, known: TaskFailure | 
   const before = !!own && !own.finished && !allocationMessage(own.code) && own.code !== "resume_unavailable" && CAUSES[own.code]?.ends === true;
   if (allocation && !before && !(status === "failed" && known)) return { ...base, code: task.availabilityReason, message: allocation };
   return known ?? { ...base, code: status, message: STATUS[status] };
+}
+
+/** What the Mac's core said of a task's end before the task told that it is only paused. Nothing of it is true then. */
+export const isCoreEnd = (message: string) =>
+  message === "Cloud execution stopped; reconnect for server state" || /^Cloud task (?:failed|interrupted|expired); no prompt was replayed$/.test(message) || message === allocationMessage(TIME_UP) || message === allocationMessage("execution_allocation_ending");
+
+/** Desktop: what the core says of a paused task, as the web's own state of it, so that both have the same words. */
+export function fromPause({ sessionId, taskId, pause, reason, keptUntil, cause }: Extract<CoreEvent, { type: "cloudPause" }>): CoreEvent {
+  const known = cause ? (eventCause({ ...cause, taskId })?.failure ?? null) : null;
+  const failure = snapshotFailure({ id: taskId, status: "idle", pauseState: pause, pauseReason: reason }, known);
+  return {
+    type: "sessionState",
+    sessionId,
+    state: "idle",
+    error: null,
+    ended: pause === "files_gone",
+    pause: pause === "files_gone" ? null : pause,
+    ...(reason ? { pauseReason: reason } : {}),
+    ...(keptUntil ? { keptUntil } : {}),
+    ...(failure ? { failure } : {}),
+  };
 }

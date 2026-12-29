@@ -80,11 +80,10 @@ test("accounts: create account and reset password open the hosted pages and lead
 
   await t.invoke("cloud_sign_up", { email: "", password: "" });
   const signUp = new URL(navigated);
-  assert.equal(signUp.origin + signUp.pathname, "https://phantom.test/_ploy/auth/sign-up");
-  // Ploy Auth returns only to its own origin: the return target is a path there, the authorize request.
-  const back = signUp.searchParams.get("redirectTo");
-  assert.match(back, /^\/v1\/web-auth\/authorize\?/);
-  const authorize = new URL(back, phantom.endpoint).searchParams;
+  // Through the authorize request, so that Suneiro Cloud knows this browser started it; it leads on to Ploy Auth's page.
+  assert.equal(signUp.origin + signUp.pathname, "https://phantom.test/v1/web-auth/authorize");
+  const authorize = signUp.searchParams;
+  assert.equal(authorize.get("page"), "sign-up");
   assert.equal(authorize.get("redirect_uri"), "https://app.test/");
   assert.equal(authorize.get("code_challenge_method"), "S256");
 
@@ -97,8 +96,9 @@ test("accounts: create account and reset password open the hosted pages and lead
   await assert.rejects(newTab().complete(done), /already used\. Sign in again/);
 
   const reset = new URL(await t.invoke("cloud_forgot_password_url"));
-  assert.equal(reset.pathname, "/_ploy/auth/forgot-password");
-  const state = new URL(reset.searchParams.get("redirectTo"), phantom.endpoint).searchParams.get("state");
+  assert.equal(reset.pathname, "/v1/web-auth/authorize");
+  assert.equal(reset.searchParams.get("page"), "forgot-password");
+  const state = reset.searchParams.get("state");
   now += 86_400_001;
   await assert.rejects(newTab().complete(new URL(`https://app.test/?code=c&state=${state}`)), /Sign in again/, "a day-old link is refused");
 
@@ -106,6 +106,7 @@ test("accounts: create account and reset password open the hosted pages and lead
   assert.equal(shared.map.size, 0, "the day-old one is gone");
   await newTab().begin();
   assert.equal(new URL(navigated).pathname, "/v1/web-auth/authorize");
+  assert.ok(!new URL(navigated).searchParams.has("page"));
   assert.deepEqual(JSON.parse(shared.map.get("suneiro.webAuth.pendingLink")).map((started) => started.state), [new URL(navigated).searchParams.get("state")]);
   assert.ok(!requests.some((p) => p.startsWith("/_ploy/")), "the app itself never calls the account endpoints");
 
@@ -212,7 +213,7 @@ test("an expired task says what happened to its chat, and promises nothing the c
   const ENDED = "This task reached the end of its storage period. Its chat history was deleted.";
   for (const [options, expired, purged] of [
     [{ retentionDays: 7 }, ENDED, ENDED],
-    [{ retentionDays: null }, "This task expired. Its chat is kept.", "This task expired. Its chat history was deleted."],
+    [{ retentionDays: null }, "This task expired. Its history is kept.", "This task expired. Its chat history was deleted."],
     // It named the cause, but not how long it keeps chats.
     [{}, ENDED, ENDED],
   ]) {
@@ -255,24 +256,24 @@ test("how long chats are kept is only said when the cloud says it", async () => 
   assert.equal(chatRetention({ limits: { retentionDays: 7 } }), 7);
   assert.equal(chatRetention({ limits: { retentionDays: null } }), null);
   for (const caps of [null, {}, { limits: {} }, { limits: { retentionDays: "7" } }, { limits: { retentionDays: 0 } }, { limits: { retentionDays: 1.5 } }]) assert.equal(chatRetention(caps), undefined, JSON.stringify(caps));
-  assert.equal(chatsKept(7), "Chats are deleted 7 days after their task was created.");
-  assert.equal(chatsKept(1), "Chats are deleted 1 day after their task was created.");
-  assert.equal(chatsKept(null), "Chats are kept until you delete them.");
+  assert.equal(chatsKept(7), "Tasks are deleted 7 days after they were created.");
+  assert.equal(chatsKept(1), "Tasks are deleted 1 day after they were created.");
+  assert.equal(chatsKept(null), "Tasks are kept until you delete them.");
   assert.equal(chatsKept(undefined), "");
   assert.equal(expiredMessage(undefined, false), "This task expired.");
 
   const { eventCause } = await mod("/src/lib/taskFailure.ts");
   const expired = (payload, days) => eventCause({ type: "status", taskId: "t", ts: "2026-12-01T10:00:00Z", payload: { status: "expired", ...payload } }, undefined, days).failure.message;
   assert.equal(expired({}, 7), "This task reached the end of its storage period. Its chat history was deleted.");
-  assert.equal(expired({}, null), "This task expired. Its chat is kept.");
+  assert.equal(expired({}, null), "This task expired. Its history is kept.");
   assert.equal(expired({}, undefined), "This task expired.");
   assert.equal(expired({ purged: true }, null), "This task expired. Its chat history was deleted.");
 
   // A task that can't be resumed keeps its chat for just as long.
   const stopped = (days) => eventCause({ type: "error", taskId: "t", ts: "2026-12-01T10:00:00Z", payload: { code: "resume_unavailable" } }, undefined, days).failure.message;
-  assert.equal(stopped(undefined), "This task's cloud workspace stopped and can't be resumed.");
-  assert.match(stopped(7), /can't be resumed\. Chats are deleted 7 days after/);
-  assert.match(stopped(null), /can't be resumed\. This chat is kept\./);
+  assert.equal(stopped(undefined), "This task stopped and can't be continued.");
+  assert.match(stopped(7), /can't be continued\. Tasks are deleted 7 days after/);
+  assert.match(stopped(null), /can't be continued\. This task is kept\./);
 });
 
 test("private repositories: the way to give access only where the cloud can connect them", async () => {

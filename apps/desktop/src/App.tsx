@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import clsx from "clsx";
 import { FolderPlus, Menu as MenuIcon } from "lucide-react";
-import { actions, inList, startBadgeSync, toast, useStore } from "./lib/store";
+import { actions, inMainList, startBadgeSync, toast, useStore } from "./lib/store";
 import { CommandPalette } from "./components/CommandPalette";
 import { AddRepoMenu } from "./components/AddRepoMenu";
 import { PR_TAB } from "./components/PrView";
@@ -18,6 +18,7 @@ import { Welcome } from "./components/Welcome";
 import { Home } from "./components/Home";
 import { RootView } from "./components/RootChat";
 import { RootMemoryPage } from "./components/RootMemory";
+import { SchedulesPage } from "./components/Schedules";
 import { Insights } from "./components/Insights";
 import { NewWorkspaceDialog } from "./components/NewWorkspaceDialog";
 import { ConductorHint, ConductorImportDialog } from "./components/ConductorImport";
@@ -185,7 +186,7 @@ export function App() {
         e.preventDefault();
         actions.openRoot();
       } else if (e.key >= "1" && e.key <= "9") {
-        const ws = s.workspaces.filter(inList)[Number(e.key) - 1];
+        const ws = s.workspaces.filter((w) => inMainList(s, w))[Number(e.key) - 1];
         if (ws) {
           e.preventDefault();
           actions.selectWorkspace(ws.id);
@@ -242,6 +243,8 @@ export function App() {
           <BillingPage />
         ) : IS_WEB && page === "account" ? (
           <AccountPage />
+        ) : IS_WEB && page === "schedules" ? (
+          <SchedulesPage />
         ) : IS_WEB && page === "rootMemory" ? (
           <RootMemoryPage />
         ) : page === "root" ? (
@@ -255,7 +258,7 @@ export function App() {
         ) : (
           <div className="flex flex-1 flex-col items-center justify-center gap-3" data-tauri-drag-region>
             <BrandMark size={64} className="mb-3 text-fg" />
-            <div className="text-lg font-medium">{hasRepos ? "No workspace selected" : "Welcome to Suneiro"}</div>
+            <div className="text-lg font-medium">{hasRepos ? "No task open" : "Welcome to Suneiro"}</div>
             <div className="max-w-sm text-center text-muted">
               {IS_WEB
                 ? "Run coding tasks in Suneiro Cloud on your GitHub repositories."
