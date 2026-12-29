@@ -887,6 +887,31 @@ test("the tokens of a chat are the same after a reload, and another answer adds 
     assert.equal(tokens(), 3 * ANSWER);
   }));
 
+test("Root is there as soon as the plan that brings it is read, without loading the page again", async () => {
+  app.clearStorage();
+  const p = fake.fakePhantom({ ids: ++runs, session: { subject: "user_1" }, plan: fake.plan("none"), billing: true });
+  const service = fakeRoot(p, () => "Hello.", undefined, { atOnce: true });
+  let paid = false;
+  const fetch = async (url, init) => {
+    const answer = await service.fetch(url, init);
+    if (paid || new URL(String(url)).pathname !== "/v1/capabilities") return answer;
+    const caps = await answer.json();
+    return Response.json({ ...caps, features: { ...caps.features, root: false } });
+  };
+  try {
+    await app.open(p.endpoint, fetch);
+    await settle(30);
+    const inSidebar = () => $('aside button[title="Root"]');
+    assert.ok(!inSidebar(), "not without a plan");
+    paid = true;
+    await act(() => actions.readPlan());
+    await openRoot();
+    assert.match(text($("main")), /What needs me\?/, "its first view");
+  } finally {
+    await app.close();
+  }
+});
+
 test("the tokens of a chat count once when a page of its history comes twice, or is lost on the way", () =>
   run({}, async (r) => {
     await asked("What needs me?");

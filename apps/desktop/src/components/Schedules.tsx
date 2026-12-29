@@ -8,6 +8,10 @@ import { webButton, WebPage, webPrimary } from "./WebBilling";
 
 /** Web: tasks that Suneiro Cloud starts at set times: the list, one of them with its runs, and the form. The service works out every time and number. */
 
+const inMinutes = (seconds: number) => {
+  const count = Math.round(seconds / 60);
+  return `${count} ${count === 1 ? "minute" : "minutes"}`;
+};
 const NONE: ScheduleLimits = {};
 const useLimits = () => useStore((s) => s.scheduleLimits) ?? NONE;
 const toList = () => actions.openSchedules();
@@ -258,7 +262,7 @@ function OneSchedule({ id, onEdit }: { id: string; onEdit: (schedule: Schedule) 
                 {reading && <Loader2 size={12} className="animate-spin" />} Show older runs
               </button>
             )}
-            {value.month && <p className="text-muted">{value.month.runs} {value.month.runs === 1 ? "run" : "runs"}, {Math.round(value.month.seconds / 60)} minutes this month.</p>}
+            {value.month && <p className="text-muted">{value.month.runs} {value.month.runs === 1 ? "run" : "runs"}, {inMinutes(value.month.seconds)} this month.</p>}
           </section>
         </>
       )}
