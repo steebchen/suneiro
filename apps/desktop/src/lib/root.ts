@@ -92,6 +92,8 @@ const FAILED: Record<string, string> = { start_chat: `Didn't start a ${ONE}`, me
 const SCHEDULES = ["schedule_task", "change_schedule", "set_schedule"];
 
 /** One of Root's tool calls in words, or null for any other tool. */
+const NOT_SENT = "Not sent: Root was stopped or Always allow was switched off before it went out.";
+
 export function rootStep(call: ToolCall): RootStep | null {
   const tool = /suneiro-root(?:__|[ ./:]+)(\w+)/.exec(call.title ?? "")?.[1];
   if (!tool) return null;
@@ -106,6 +108,8 @@ export function rootStep(call: ToolCall): RootStep | null {
   const sent = input.prompt ?? input.text ?? null;
   const step = (label: string, tone: RootStep["tone"], detail: string | null = null): RootStep => ({ tool, label, chat, detail: tone === "failed" && detail ? customerText(detail) : detail, tone });
   if (raw === REMOVED) return call.status === "failed" ? step(FAILED[tool] ?? "That didn't work", "failed", REMOVED_STEP.label) : { ...REMOVED_STEP, tool };
+  // A message "Always allow" would have sent, cut off by Stop or by switching it off: the cloud's own sentence.
+  if (call.status === "failed" && input.auto === true && tool === "message_chat") return step(raw || NOT_SENT, "failed", typeof sent === "string" ? sent : null);
   if (call.status === "failed" || (out === null && raw && call.status === "completed")) return step(FAILED[tool] ?? "That didn't work", "failed", raw || null);
   if (out?.status === "waiting_for_user") return step("Held for your OK, not done yet", "ask", out.why ?? null);
   // Half done or unconfirmed: never shown as done, and never as if nothing happened.
@@ -115,6 +119,8 @@ export function rootStep(call: ToolCall): RootStep | null {
   if (out?.executed === "partial") return step(`${IS_WEB ? "Task" : "Chat"} created, but it didn't get its message`, "failed", out.problem ?? null);
   if (out?.executed === "unknown") return step(`Not confirmed, check the ${ONE}`, "failed", out.problem ?? null);
   if (tool === "remember" && out?.done && out.executed === false) return step("Already in Root's memory", "read");
+  // Sent because "Always allow" is on: no card was shown for it, so the row says so.
+  if (out?.done && input.auto === true && tool === "message_chat") return step("Sent without asking (Always allow is on)", "done", typeof sent === "string" ? sent : null);
   if (out?.done && SCHEDULES.includes(tool)) return step(DONE[out.done] ?? out.done, "done", typeof out.name === "string" ? out.name : null);
   if (out?.done) return step(DONE[out.done] ?? out.done, "done", typeof sent === "string" ? sent : afterwards);
   const count = (n: unknown, one: string) => (typeof n === "number" ? ` (${n} ${one}${n === 1 ? "" : "s"})` : "");

@@ -1313,6 +1313,20 @@ export const actions = {
     else if (!required) usePlanStore.setState({ required: true });
   },
 
+  /** Web: "Always allow" for Root's messages to tasks, on or off. The switch shows what the cloud answered, never a guess. */
+  async setRootAlwaysAllow(on: boolean) {
+    const { epoch } = usePlanStore.getState();
+    try {
+      await api.setRootAlwaysAllow(on);
+    } catch (e) {
+      if (usePlanStore.getState().epoch !== epoch) return;
+      usePlanStore.getState().noteError(e, epoch);
+      if ((e as { code?: unknown })?.code === "root_setting_unconfirmed") {
+        toast("Suneiro Cloud didn’t confirm the change. Refresh the page to check Always allow before sending another message.");
+      } else toast(`The setting wasn't changed. ${errorText(e)}`);
+    }
+  },
+
   /** Web: the user's choice of Root's model. If the cloud doesn't take it, the old one is back, with the reason. */
   async chooseRootModel(id: string) {
     const known = get().rootModels;

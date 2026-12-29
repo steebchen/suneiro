@@ -50,7 +50,7 @@ import { REMOVED, REMOVED_STEP, ROOT_ID, chatNotes, fromRoot, isAutomatic, noteW
 import { FromRootMessage, FromScheduleMessage, NoteCards, NoteRow, RootEmpty, RootRequestCard, RootStepRow, SchedulePausedRow, schedulePausedText } from "./RootChat";
 import { scheduledPrompt } from "../lib/schedule";
 import { ROOT_SUMMARY, RootMemoryRow, rootMemoryText } from "./RootMemory";
-import { RootFailure, RootLine, RootModelGone, RootModelLine, RootModelPicker, rootModelText } from "./RootModel";
+import { alwaysAllowText, RootFailure, RootLine, RootModelGone, RootModelLine, RootModelPicker, rootModelText } from "./RootModel";
 
 export function Chat({ sessionId, workspaceId }: { sessionId: string; workspaceId: string }) {
   const items = useStore((s) => s.views[sessionId]?.transcript.items) ?? EMPTY;
@@ -272,7 +272,7 @@ export function Chat({ sessionId, workspaceId }: { sessionId: string; workspaceI
 
 const EMPTY: Item[] = [];
 /** Rows in Root's chat that nobody said: with only these it has no conversation yet. */
-const BESIDE: Item["kind"][] = ["rootModel", "rootMemory", "rootSummary"];
+const BESIDE: Item["kind"][] = ["rootModel", "rootAlwaysAllow", "rootMemory", "rootSummary"];
 
 /** Root's automatic message with the notes of tasks. */
 const isNoteList = (it: Item) => it.kind === "user" && chatNotes(it.text) !== null;
@@ -294,6 +294,8 @@ function itemText(it: Item, rootModels: RootModels | null): string {
       return `Pull request #${it.number} opened`;
     case "rootModel":
       return rootModelText(it, rootModels);
+    case "rootAlwaysAllow":
+      return alwaysAllowText(it);
     case "rootMemory":
       return rootMemoryText(it);
     case "rootSummary":
@@ -456,6 +458,8 @@ const Row = memo(function Row({ item: told, sessionId, noted }: { item: Item; se
       return <PullRequestRow number={item.number} url={item.url} />;
     case "rootModel":
       return <RootModelLine item={item} />;
+    case "rootAlwaysAllow":
+      return <RootLine>{alwaysAllowText(item)}</RootLine>;
     case "rootMemory":
       return <RootMemoryRow item={item} />;
     case "rootSummary":

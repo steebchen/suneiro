@@ -96,6 +96,8 @@ type Link = {
   models?: RootModels | null;
   modelNames?: Map<string, string>;
   changing?: Promise<unknown>;
+  /** Only a Root read started after this clock tick can resolve a lost permission change. */
+  permissionUnknownSince?: number;
   /** What Root is writing. A task has none. */
   drafts?: RootDrafts;
   /** Which of Root's cards and turns are about deleted chats. */
@@ -445,6 +447,7 @@ export class PhantomWebTransport implements Transport {
     },
     root_chat: () => this.rootChat(),
     set_root_model: ({ model }: { model: string }) => this.setRootModel(model),
+    set_root_always_allow: ({ on }: { on: boolean }) => this.setRootAlwaysAllow(on),
     delete_root_chat: () => this.deleteRoot(),
     root_memories: async (): Promise<RootMemory[]> => {
       const entries = (await this.memory("GET"))?.memories;
@@ -1368,7 +1371,15 @@ export class PhantomWebTransport implements Transport {
       const models = answer.models.flatMap((m: any) => (typeof m?.id === "string" && m.id ? [{ id: m.id as string, name: modelName(m) ?? m.id, ...payerOf(m) }] : []));
       for (const m of models) names.set(m.id, m.name);
       const id = String(answer.task?.agent?.model ?? link.session.model ?? "");
-      state = { models, model: { id, name: names.get(id) ?? null }, offered: answer.modelOffered !== false && models.some((m: RootModelChoice) => m.id === id && !m.connect) };
+      const always = answer?.task?.alwaysAllow;
+      state = { models, model: { id, name: names.get(id) ?? null }, offered: answer.modelOffered !== false && models.some((m: RootModelChoice) => m.id === id && !m.connect), ...(always && typeof always.messages === "boolean" ? { alwaysAllow: { messages: always.messages, ...(always.messages && typeof always.since === "string" ? { since: always.since } : {}) } } : {}) };
+    }
+    if (link.permissionUnknownSince !== undefined) {
+      if (state?.alwaysAllow && Number.isFinite(asked) && asked > link.permissionUnknownSince && answer.task.id === link.taskId) {
+        link.permissionUnknownSince = undefined;
+      } else if (state) {
+        state.alwaysAllow = undefined;
+      }
     }
     if (JSON.stringify(state) === JSON.stringify(link.models ?? null)) return;
     link.models = state;
@@ -1392,6 +1403,49 @@ export class PhantomWebTransport implements Transport {
     } finally {
       link.changing = undefined;
     }
+  }
+
+  /** "Always allow" for Root's messages to tasks, on or off. Its new state comes from the cloud's answer, never assumed. */
+  private async setRootAlwaysAllow(on: boolean) {
+    const link = this.root;
+    if (!link?.models?.alwaysAllow || typeof on !== "boolean") throw new Error("This setting isn't available in Suneiro Cloud yet");
+    if (link.changing || link.deleting) throw new Error("Root's chat is being changed already. Try again in a moment.");
+    const change = this.changeAlwaysAllow(link, on);
+    // As with model changes, a prompt sent meanwhile depends on this choice.
+    link.changing = change.then(() => null, () => new PhantomError(0, "root_setting_unconfirmed", "Check Always allow before sending"));
+    try {
+      await change;
+    } finally {
+      link.changing = undefined;
+    }
+  }
+
+  private async changeAlwaysAllow(link: Link, on: boolean) {
+    const { features } = await this.capabilities();
+    if (this.isOld(link)) throw new Error("Root’s chat changed. Open it again.");
+    let answer: any;
+    try {
+      answer = await this.holding(link, () => this.mutate(link, "PATCH", "", { alwaysAllowMessages: on }));
+    } catch (e) {
+      if (isRefusal(link, e)) throw e;
+      // No clear answer: what the cloud has now says it.
+      if (this.isOld(link)) throw e;
+      answer = await this.read("/v1/root").catch(() => null);
+    }
+    if (answer?.task?.id !== link.taskId || typeof answer?.task?.alwaysAllow?.messages !== "boolean") {
+      if (!this.isOld(link)) {
+        link.permissionUnknownSince = ++this.clock;
+          // Don't show the old switch as fact while the cloud can't confirm its state.
+        if (link.models) {
+          link.models = { ...link.models, alwaysAllow: undefined };
+          this.emit({ type: "rootModels", state: link.models });
+        }
+        void this.syncAgain(link);
+      }
+      throw new PhantomError(0, "root_setting_unconfirmed", "Suneiro Cloud didn't confirm the change");
+    }
+    this.learnModels(link, answer, features);
+    if (answer.task.alwaysAllow.messages !== on) throw new Error("Setting not applied");
   }
 
   private async changeModel(link: Link, model: string) {
@@ -1824,6 +1878,12 @@ export class PhantomWebTransport implements Transport {
   private show(link: Link, events: CoreEvent[], replay: boolean, draft?: RootDraft | null) {
     if (!events.length && draft === undefined) return;
     for (const e of events) if (e.type === "rootModel" && e.model.name) (link.modelNames ??= new Map()).set(e.model.id, e.model.name);
+    // A change of "Always allow" (a click, the menu, or Root switching it off when asked) shows in the switch at once.
+    const always = link.root && !replay ? events.slice().reverse().find((e) => e.type === "rootAlwaysAllow") : undefined;
+    if (always?.type === "rootAlwaysAllow" && link.models?.alwaysAllow && link.models.alwaysAllow.messages !== always.on && !this.isOld(link)) {
+      link.models = { ...link.models, alwaysAllow: { messages: always.on } };
+      this.emit({ type: "rootModels", state: link.models });
+    }
     link.history.push(...events);
     // Phantom before titles, and chats Root started: the first message names the chat.
     if (!link.root && !link.workspace.title) {
@@ -2526,7 +2586,12 @@ export class PhantomWebTransport implements Transport {
     // The user has just chosen another model: without it the message is not what they meant to send.
     const { accounts } = this;
     const failed = link.changing && (await link.changing);
-    if (failed) throw failed instanceof PhantomError && failed.code === "root_model_unconfirmed" ? failed : new PhantomError(0, "root_model_unchanged", "The model wasn't changed");
+    if (link.permissionUnknownSince !== undefined) {
+      // Even if this refresh succeeds, let the user see the setting before sending.
+      if (!failed) await this.syncAgain(link);
+      throw new PhantomError(0, link.permissionUnknownSince === undefined ? "root_setting_refreshed" : "root_setting_unconfirmed", "Check Always allow before sending");
+    }
+    if (failed) throw failed instanceof PhantomError && (failed.code === "root_model_unconfirmed" || failed.code === "root_setting_unconfirmed") ? failed : new PhantomError(0, "root_model_unchanged", "The model wasn't changed");
     // Signed out while it waited: it must not reach the next account's Root.
     if (accounts !== this.accounts) throw new Error("You signed out. Your message was not sent.");
     let accepted: any;

@@ -247,6 +247,10 @@ export function normalizeEvent(session: string, event: RemoteEvent, ts: number, 
       value = str(p.to?.id) ? { type: "rootModel", sessionId: session, change: "changed", model: { id: p.to.id, name: modelName(p.to) } } : { type: "cloudIgnored", sessionId: session };
       break;
     }
+    case "always_allow_changed": {
+      value = context.root && typeof p.messages === "boolean" ? { type: "rootAlwaysAllow", sessionId: session, on: p.messages, by: p.by === "root" ? "root" : "user" } : { type: "cloudIgnored", sessionId: session };
+      break;
+    }
     case "model_unavailable": {
       const { model } = p;
       // The user's own Claude also has a payer when the model isn't offered any more: only the reason says that it was the connection.
