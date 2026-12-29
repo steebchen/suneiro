@@ -1182,7 +1182,9 @@ fn field<'a>(args: &'a Value, key: &str) -> Result<&'a str> {
 }
 
 fn title(ws: &Workspace, session: &Session) -> String {
-    [&session.title, &ws.title, &ws.name].into_iter().find(|t| !t.is_empty()).cloned().unwrap_or_default()
+    // A cloud task has one chat, and the user's own name for the task is the workspace's.
+    let names = if ws.is_cloud() { [&ws.title, &session.title] } else { [&session.title, &ws.title] };
+    names.into_iter().chain([&ws.name]).find(|t| !t.is_empty()).cloned().unwrap_or_default()
 }
 
 impl Clear {

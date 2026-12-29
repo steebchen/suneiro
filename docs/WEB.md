@@ -73,7 +73,7 @@ browser shows the same.
   itself and leaves only if it is expired or gone. The read of every minute finds that out too, if all chats are on the
   first page; with more, it reads the other pages only when Root's chat names one that isn't on the first
   ([ROOT-CLOUD.md](ROOT-CLOUD.md), *A chat that was deleted*).
-- **Title**: `task.title`. Renaming is `PATCH /v1/tasks/{id} {title}` and offered only with
+- **Title**: `task.title`, in the Mac app, too, where a name that the user gives a task stays on that Mac. Renaming is `PATCH /v1/tasks/{id} {title}` and offered only with
   `features.rename`; a title the cloud refused goes back to the old one. A name given to a chat
   before its first message is sent along with it. An answer that was asked for before a rename,
   archive or restore finished never overwrites it (`asOf`).
