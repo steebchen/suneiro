@@ -90,8 +90,12 @@ impl QueueProblem {
     }
 }
 
+/// The app has its own words for this code. These are for Root and for the phone, which have no Continue there.
 pub(super) fn paused() -> anyhow::Error {
-    http::Refusal::own("task_paused", "The task was paused.")
+    http::Refusal::own(
+        "task_paused",
+        "This task is paused. Open it on the Mac and press Continue.",
+    )
 }
 pub(super) fn unavailable() -> anyhow::Error {
     http::Refusal::own(
