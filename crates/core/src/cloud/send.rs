@@ -528,11 +528,7 @@ impl Cloud {
             }
             return Ok(("message", body));
         }
-        let plan = self
-            .store
-            .setting(&format!("cloud_plan:{session_id}"))?
-            .as_deref()
-            == Some("true");
+        let plan = self.draft_plan(session_id, &session.agent_id)?;
         let mut agent = json!({"family":session.agent_id,"plan":plan});
         if let Some(model) = session.model {
             agent["model"] = json!(model);

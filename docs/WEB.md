@@ -73,7 +73,7 @@ browser shows the same.
   itself and leaves only if it is expired or gone. The read of every minute finds that out too, if all chats are on the
   first page; with more, it reads the other pages only when Root's chat names one that isn't on the first
   ([ROOT-CLOUD.md](ROOT-CLOUD.md), *A chat that was deleted*).
-- **Title**: `task.title`. Renaming is `PATCH /v1/tasks/{id} {title}` and offered only with
+- **Title**: `task.title`, in the Mac app, too, where a name that the user gives a task stays on that Mac. Renaming is `PATCH /v1/tasks/{id} {title}` and offered only with
   `features.rename`; a title the cloud refused goes back to the old one. A name given to a chat
   before its first message is sent along with it. An answer that was asked for before a rename,
   archive or restore finished never overwrites it (`asOf`).
@@ -530,7 +530,7 @@ store) plus about 1,260 web-only lines (`lib/web/*`, `WebSignIn`,
 - **Starting tasks**: `PlanGate` (`WebBilling.tsx`) says wherever a task is started
   what stands in the way, from what capabilities return: the plan can't be read
   (`plan.status: "unknown"`, or no answer; with *Try again*), there is no active plan
-  (without `features.billing` plans aren't on sale), or no agent is `available`. The
+  (without `features.billing` subscribing isn't available, which is a fault), or no agent is `available`. The
   transport reports the last one with every read as a `cloudTasks` event.
 - **Errors in words**: `lib/web/errorText.ts` turns an error into one sentence, by its
   code. Toasts and the sign-in screen use it; the desktop keeps its own texts.
@@ -873,7 +873,7 @@ sidebar, Settings → Cloud and the command palette. State and wording live in
 `lib/web/billing.ts`, the pages in `WebAccountPage.tsx` and `WebBilling.tsx`.
 
 - **Account**: account ID, email (only if the sign-in answer carries `email`;
-  Phantom sends none today), *Sign out*, and *Change password* through the hosted
+  Phantom sends none today), the plan with the way to Billing, *Sign out*, and *Change password* through the hosted
   reset page. There is no API to delete an account, so that section leads to a mail to
   privacy@suneiro.com from the account's address, not to support, which is a public Discord.
 - **Billing** reads the plan from `GET /v1/capabilities` (`plan`,
@@ -883,13 +883,26 @@ sidebar, Settings → Cloud and the command palette. State and wording live in
   `POST /v1/billing/portal` (steebchen/phantom#35); both answer with a hosted page
   that opens in the same tab. Without `features.billing`, or after a 503, the page
   says that billing isn't available and shows neither button.
-- **What is never shown**: a price, an amount or a limit the API did not send.
-  Capabilities carry no plan list, so the choices are the plans in `PLANS_ON_SALE`
-  (`lib/plans.ts`, today `cloud-pro` alone; the desktop's plan cards offer the same) by name only; the other known plans keep
-  their names for accounts that have one. The hosted checkout shows the price. Usage is shown as reported.
+- **Plans on offer**: capabilities carry no plan list, so the choices, their prices and what they include are
+  `PLANS` and `PLANS_ON_SALE` in `lib/plans.ts` (all three; the desktop's plan cards offer the same). The accounts
+  service must have the same ones on sale (`BILLING_PLANS_ON_SALE`), or checkout answers 400 `unknown_plan`. The hosted
+  checkout shows the price again. Under the plans are links to the terms and the
+  refund policy on suneiro.com; nothing says that anybody agrees to them.
+  The model requests a day are in `DAILY_MODEL_REQUESTS` there and the sandbox minutes a month in `MONTHLY_SANDBOX_MINUTES`,
+  and nowhere else in the apps; they must be the accounts service's (`GET /v1/plans`), because capabilities report only the
+  present plan's.
+- **What is never shown**: about the account's own plan, a price, an amount or a limit the API did not send; and credits,
+  because nothing counts them yet. Usage is shown as reported.
   *Time per task* is capabilities `limits.maxExecutionSeconds`. *Tasks at once* is
   `limits.maxActiveTasks`, and only while the plan's own cap can't be the lower one. The
   plan's numbers for these two are never shown.
+- **From the website**: `https://app.suneiro.com/?plan=<id>` opens Billing with that plan marked, after the sign-in if
+  one is needed (sessionStorage, so not over an email link that opens another tab). An unknown ID is ignored, and nothing
+  starts a checkout but the button.
+- **Before the first task**: `FirstTaskNotice` above a new task's text box says that the agent works without asking first
+  and what it can reach, until it is confirmed once in this browser (localStorage). It doesn't block sending. The Mac app shows the same above a
+  new Cloud task's text box, once per account. The wording is
+  the owner's, and true only while the service lets tasks with `plan: false` run without asking. Older tasks can still ask.
 - **Coming back**: set the accounts service's `CHECKOUT_SUCCESS_URL` to
   `https://app.suneiro.com/?checkout=success`, `CHECKOUT_CANCEL_URL` to
   `https://app.suneiro.com/?checkout=canceled` and `PORTAL_RETURN_URL` to
@@ -909,7 +922,7 @@ sidebar, Settings → Cloud and the command palette. State and wording live in
 - **Without an active plan** nothing is started: `PlanGate` above a new task's
   composer, in the private-repository dialog and on the empty start screen says so
   and leads to Billing; the send button is off, in a new draft and in a chat that already ran, and a refusal
-  (402 `plan_required`) leaves the message in the chat with *See plans*, or *Billing* while nothing is on sale; both open the
+  (402 `plan_required`) leaves the message in the chat with *See plans*, or *Billing* while subscribing isn't available; both open the
   Billing page. What happens to existing chats is
   said only as `lib/retention.ts` knows it. Phantom refuses new messages to existing tasks as well, so their composer
   says that.
