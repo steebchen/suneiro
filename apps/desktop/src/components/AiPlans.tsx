@@ -1,8 +1,8 @@
 import { type FormEvent, type ReactNode, useEffect, useId, useRef, useState } from "react";
-import { Loader2 } from "lucide-react";
+import { Loader2, Check } from "lucide-react";
 import { api, type RootClaude } from "../lib/api";
 import { ROOT_ID } from "../lib/root";
-import { toast, useStore } from "../lib/store";
+import { toast, useStore, actions } from "../lib/store";
 import { claudeProblem, CONNECTION_STATE } from "../lib/web/rootClaude";
 import { webButton, webPrimary } from "./WebBilling";
 
@@ -42,6 +42,7 @@ function Connection({ root }: { root: boolean }) {
   const [problem, setProblem] = useState<string | null>(null);
   /** It couldn't be read, and the account may connect Claude; the page stays while it is tried again. */
   const [unread, setUnread] = useState(false);
+  const models = useStore((s) => s.rootModels);
   const wanted = useStore((s) => s.toAiPlans);
   const field = useRef<HTMLInputElement>(null);
   const heading = useRef<HTMLHeadingElement>(null);
@@ -100,7 +101,8 @@ function Connection({ root }: { root: boolean }) {
     heading.current?.focus({ preventScroll: true });
     useStore.setState({ toAiPlans: false });
   }, [shown, wanted]);
-  if (!shown) return null;
+  if (!shown && !root) return null;
+  const changing = busy === "save" || busy === "remove";
 
   const toHeading = () => setTimeout(() => heading.current?.focus({ preventScroll: true }));
   const save = (e: FormEvent) => {
@@ -120,74 +122,127 @@ function Connection({ root }: { root: boolean }) {
       <h3 ref={heading} id={`${id}h`} tabIndex={-1} className="scroll-mt-4 text-[13px] font-medium outline-none">
         Your AI plans
       </h3>
-      {!idle && <p className="text-muted">Root can answer with Claude on your own plan or key. Your tasks don't use it.</p>}
-      {claude && (
-        <div className="space-y-2 rounded-lg border border-border px-4 py-3">
-          <div data-claude className="flex flex-wrap items-center gap-x-3 gap-y-1">
-            <span className="font-medium">{KINDS[claude.kind].name}</span>{" "}
-            <span className="text-muted">{[added(claude.addedAt), state || idle ? "" : "Connected"].filter(Boolean).join(" · ")}</span>
-          </div>
-          {state && (
-            <p role="status" className="text-warn">
-              {state}
-            </p>
+      {root && (
+        <>
+          <p className="leading-relaxed text-muted">Choose a model for Root’s next message. Cloud tasks and sandbox time still count toward your Suneiro plan.</p>
+          {models && !models.offered && (
+            <p role="status" className="rounded-md bg-warn/10 px-3 py-2">Your selected model is unavailable. Reconnect or choose another model. Root won’t switch automatically.</p>
           )}
-          {idle && <p>This connection is stored but not used, and you can remove it.</p>}
-          <button type="button" disabled={!!busy} onClick={() => void disconnect()} className={webButton}>
-            {busy === "remove" && <Loader2 size={12} className="animate-spin" />}
-            Disconnect
-          </button>
-        </div>
+          <div data-gateway className="space-y-2 rounded-lg border border-border px-4 py-3">
+            <div className="flex flex-wrap items-center gap-2">
+              <h4 className="text-[13px] font-medium">Suneiro AI Gateway</h4>
+              <span className="rounded bg-hover px-1.5 py-0.5 text-muted">Default</span>
+            </div>
+            <p className="leading-relaxed text-muted">Included in your Suneiro Cloud plan, subject to its usage limits.</p>
+            <Models busy={changing} />
+          </div>
+        </>
       )}
-      {(claude === null || state) && (
-        <form aria-label="Connect Claude" onSubmit={save} className="space-y-3">
-          <fieldset disabled={!!busy} className="flex flex-wrap gap-x-5 gap-y-2">
-            <legend className="sr-only">What to connect</legend>
-            {(Object.keys(KINDS) as Kind[]).map((k) => (
-              <label key={k} className="flex items-center gap-2 max-md:min-h-10">
-                <input type="radio" name={`${id}k`} checked={kind === k} onChange={() => setKind(k)} className="size-4 shrink-0 accent-accent" />
-                {KINDS[k].name}
-              </label>
-            ))}
-          </fieldset>
-          {kind && (
+      {shown && (
+        <div data-claude-panel className="space-y-3 rounded-lg border border-border px-4 py-3">
+          {!idle && (
             <>
-              <p id={`${id}t`} className="leading-relaxed text-muted">
-                {KINDS[kind].help}
-              </p>
-              <div className="flex flex-wrap gap-2">
-                <input
-                  ref={field}
-                  type="password"
-                  aria-label={KINDS[kind].field}
-                  aria-describedby={`${id}t`}
-                  placeholder={KINDS[kind].field}
-                  autoComplete="off"
-                  spellCheck={false}
-                  readOnly={!!busy}
-                  onInput={(e) => (setFilled(!!e.currentTarget.value.trim()), setProblem(null))}
-                  className="min-w-0 flex-1 basis-56 rounded-md border border-border bg-bg px-3 py-1.5 text-[13px] outline-none focus:border-accent max-md:text-base"
-                />
-                <button type="submit" disabled={!!busy || !filled} className={webPrimary}>
-                  {busy === "save" && <Loader2 size={12} className="animate-spin" />}
-                  Save
-                </button>
-              </div>
+              <h4 className="text-[13px] font-medium">Claude <span className="ml-1 text-xs font-normal text-muted">Optional</span></h4>
+              <p className="leading-relaxed text-muted">Claude plan usage counts toward your subscription limits. Anthropic bills API key usage separately. {!claude && "Connecting doesn’t switch models."}</p>
             </>
           )}
-        </form>
-      )}
-      {problem && (
-        <p role="alert" className="rounded-md bg-del-bg px-3 py-2 text-del-fg">
-          {problem}
-        </p>
-      )}
-      {claude === undefined && (
-        <button type="button" disabled={!!busy} onClick={() => void read()} className={webButton}>
-          {busy && <Loader2 size={12} className="animate-spin" />}
-          Try again
-        </button>
+          {claude && (
+            <div className="space-y-2">
+              <div data-claude className="flex flex-wrap items-center gap-x-3 gap-y-1">
+                <span className="font-medium">{KINDS[claude.kind].name}</span>{" "}
+                <span className="text-muted">{[added(claude.addedAt), state || idle ? "" : "Connected"].filter(Boolean).join(" · ")}</span>
+              </div>
+              {state && (
+                <p role="status" className="text-warn">
+                  {state}
+                </p>
+              )}
+              {root && !idle && !state && <Models payer={claude.kind === "plan_token" ? "claude_plan" : "anthropic_key"} busy={changing} />}
+              {idle && <p>This connection is stored but not used, and you can remove it.</p>}
+              <button type="button" disabled={!!busy || !!models?.choosing} onClick={() => void disconnect()} className={webButton}>
+                {busy === "remove" && <Loader2 size={12} className="animate-spin" />}
+                Disconnect
+              </button>
+            </div>
+          )}
+          {(claude === null || state) && (
+            <form aria-label="Connect Claude" onSubmit={save} className="space-y-3">
+              <fieldset disabled={!!busy} className="flex flex-wrap gap-x-5 gap-y-2">
+                <legend className="sr-only">What to connect</legend>
+                {(Object.keys(KINDS) as Kind[]).map((k) => (
+                  <label key={k} className="flex items-center gap-2 max-md:min-h-10">
+                    <input type="radio" name={`${id}k`} checked={kind === k} onChange={() => setKind(k)} className="size-4 shrink-0 accent-accent" />
+                    {KINDS[k].name}
+                  </label>
+                ))}
+              </fieldset>
+              {kind && (
+                <>
+                  <p id={`${id}t`} className="leading-relaxed text-muted">
+                    {KINDS[kind].help}
+                  </p>
+                  <div className="flex flex-wrap gap-2">
+                    <input
+                      ref={field}
+                      type="password"
+                      aria-label={KINDS[kind].field}
+                      aria-describedby={`${id}t`}
+                      placeholder={KINDS[kind].field}
+                      autoComplete="off"
+                      spellCheck={false}
+                      readOnly={!!busy}
+                      onInput={(e) => (setFilled(!!e.currentTarget.value.trim()), setProblem(null))}
+                      className="min-w-0 flex-1 basis-56 rounded-md border border-border bg-bg px-3 py-1.5 text-[13px] outline-none focus:border-accent max-md:text-base"
+                    />
+                    <button type="submit" disabled={!!busy || !filled} className={webPrimary}>
+                      {busy === "save" && <Loader2 size={12} className="animate-spin" />}
+                      Save
+                    </button>
+                  </div>
+                </>
+              )}
+            </form>
+          )}
+          {problem && (
+            <p role="alert" className="rounded-md bg-del-bg px-3 py-2 text-del-fg">
+              {problem}
+            </p>
+          )}
+          {claude === undefined && (
+            <button type="button" disabled={!!busy} onClick={() => void read()} className={webButton}>
+              {busy && <Loader2 size={12} className="animate-spin" />}
+              Try again
+            </button>
+          )}
+        </div>
       )}
     </section>
+  );
+}
+
+/** Only an explicit click changes the server's model and payer. Never select on mount or disconnect. */
+function Models({ payer, busy }: { payer?: "claude_plan" | "anthropic_key"; busy: boolean }) {
+  const state = useStore((s) => s.rootModels);
+  const options = state?.models.filter((m) => !m.connect && m.payer === payer) ?? [];
+  if (!options.length) return <p className="text-muted">{state ? "No models available." : "Checking available models…"}</p>;
+  return (
+    <div className="flex flex-wrap gap-2">
+      {options.map(({ id, name }) => {
+        const selected = !!state?.offered && state.model.id === id;
+        return (
+          <button
+            key={id}
+            type="button"
+            aria-pressed={selected}
+            disabled={busy || !!state?.choosing}
+            className={selected ? webPrimary : webButton}
+            onClick={() => void actions.chooseRootModel(id)}
+          >
+            {state?.choosing === id ? <Loader2 size={13} className="animate-spin" /> : selected && <Check size={13} />}
+            {name}
+          </button>
+        );
+      })}
+    </div>
   );
 }

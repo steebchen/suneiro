@@ -79,7 +79,8 @@ async function run({ allowed = true, root = true, before }, body) {
 }
 const connected = (kind = "plan_token", state = "connected") => (r) => void (r.cloud.claude = { kind, addedAt: "2026-12-20T10:00:00.000Z", state });
 const click = (el, what = "what to click") => (assert.ok(el, `${what} isn't there`), app.click(el));
-const page = () => $("main section[data-ai-plans]");
+const plans = () => $("main section[data-ai-plans]");
+const page = () => $("main [data-claude-panel]");
 const field = () => $("main section[data-ai-plans] input[type=password]");
 const alertIn = (el) => text(el?.querySelector("[role=alert]"));
 const radio = (name) => [...page().querySelectorAll("label")].find((l) => text(l) === name)?.querySelector("input[type=radio]");
@@ -142,7 +143,8 @@ test("an account that may not connect Claude sees nothing of it", () =>
     await until("asked", () => r.asked("GET").length === 1);
     await settle(30);
     assert.ok(!page());
-    assert.doesNotMatch(text($("main")), /AI plans|Claude|Anthropic/);
+    assert.match(text(plans()), /Suneiro AI Gateway/);
+    assert.doesNotMatch(text($("main")), /Claude|Anthropic|Codex|ChatGPT/);
     await openRoot();
     assert.doesNotMatch(text($("main")), /Claude|Anthropic/);
   }));
@@ -151,14 +153,14 @@ test("without Root and without a connection nothing shows, also when it can't be
   run({ root: false, before: (r) => (r.cloud.off = true) }, async (r) => {
     await openSettings();
     await settle(60);
-    assert.ok(!page());
+    assert.ok(!plans());
     await act(async () => actions.openSettings(false));
     r.cloud.refuse.claudeRead = { status: 503, code: "cloud_unavailable" };
     await openSettings();
     await settle(60);
     assert.ok(!page());
     assert.equal(s().toast, null);
-    assert.doesNotMatch(text($("main")), /AI plans|Claude|Anthropic/);
+    assert.doesNotMatch(text($("main")), /Claude|Anthropic|Codex|ChatGPT/);
   }));
 
 test("not known whether the account may: nothing shows, unless Root's models say so", async () => {
@@ -202,7 +204,7 @@ for (const [name, kind, secret, help, payer] of [
   test(`${name}: pasted once, saved, and gone from the page; then only what it is, since when, its state and Disconnect`, () =>
     run({}, async (r) => {
       await openPage();
-      assert.match(text(page()), /^Your AI plans/);
+      assert.match(text(plans()), /^Your AI plans/);
       assert.ok(!field(), "first the choice");
       assert.ok(![...page().querySelectorAll("input[type=radio]")].some((x) => x.checked), "nothing is chosen for the user");
       await click(radio(name));
@@ -222,7 +224,7 @@ for (const [name, kind, secret, help, payer] of [
       const about = text($("[data-claude]"));
       assert.equal(about, `${name} Added ${date(r.cloud.claude.addedAt)} · Connected`);
       assert.ok(!field() && !radio(name));
-      assert.deepEqual([...page().querySelectorAll("button")].map(text), ["Disconnect"]);
+      assert.ok(button("Disconnect", page()));
       nowhere(r);
       plain(text(page()));
 
@@ -406,7 +408,7 @@ const NOT_IN_USE = "This connection is stored but not used, and you can remove i
 const ADDED = "2026-12-20T10:00:00.000Z";
 /** The page has the connection, that nobody uses it, and the way to remove it. Nothing else. */
 const isOutOfUse = (kind) => {
-  assert.equal(text(page()), `Your AI plans${kind} Added ${date(ADDED)}${NOT_IN_USE}Disconnect`);
+  assert.equal(text(page()), `${kind} Added ${date(ADDED)}${NOT_IN_USE}Disconnect`);
   assert.ok(!page().querySelector("form, input, [role=alert]"), "nothing to connect again with");
 };
 const OUT_OF_USE = {
@@ -426,7 +428,7 @@ for (const [what, { before, ...options }] of Object.entries(OUT_OF_USE))
         assert.equal(r.asked("DELETE").length, 1);
         assert.equal(s().toast, null, "without an error");
         assert.equal(s().page, "settings");
-        assert.doesNotMatch(text($("main")), /AI plans|Claude|Anthropic/);
+        assert.doesNotMatch(text($("main")), /Claude|Anthropic|Codex|ChatGPT/);
       }));
 
 test("out of use, and disconnecting it: refused, lost, and gone already", () =>
@@ -522,6 +524,39 @@ test("signed out while it is saved: the next account sees nothing of it", () =>
     assert.ok(!doc.documentElement.outerHTML.includes(SECRET) && !app.stored().includes(SECRET) && !holds(s(), SECRET) && !holds(app.transport(), SECRET));
   }));
 
+test("Settings preserves Gateway Luna, persists explicit Claude selection and requires an explicit return after disconnect", () =>
+  run({ before: (r) => {
+    r.cloud.models = [{ id: "gpt-6-luna", name: "GPT-6 Luna" }, FLASH];
+    r.cloud.model = "gpt-6-luna";
+  } }, async (r) => {
+    const selected = () => text(plans().querySelector('[aria-pressed="true"]'));
+    const changes = () => r.log.filter((x) => x.method === "PATCH" && x.path === "/v1/root").map((x) => JSON.parse(x.body).model);
+    await openPage();
+    assert.match(text(plans()), /Suneiro AI GatewayDefault.*Claude Optional/);
+    assert.doesNotMatch(text(plans()), /Codex|ChatGPT|Phantom/i);
+    assert.equal(selected(), "GPT-6 Luna");
+    await save();
+    await until("Claude model", () => button(LARGE.name, page()));
+    assert.equal(selected(), "GPT-6 Luna");
+    assert.deepEqual(changes(), []);
+    await click(button(LARGE.name, page()));
+    await until("chosen", () => selected() === LARGE.name);
+    await app.close();
+    await app.open(r.p.endpoint, r.fetch);
+    await until("restored", () => s().rootModels?.model.id === LARGE.id);
+    await openPage();
+    assert.equal(selected(), LARGE.name);
+    await click(button("Disconnect", page()));
+    await until("unavailable", () => !s().rootModels.offered);
+    assert.ok(!plans().querySelector('[aria-pressed="true"]'));
+    assert.match(text(plans()), /won’t switch automatically/);
+    assert.deepEqual(changes(), [LARGE.id]);
+    await click(button("GPT-6 Luna", plans()));
+    await until("back on Gateway", () => selected() === "GPT-6 Luna");
+    assert.deepEqual(changes(), [LARGE.id, "gpt-6-luna"]);
+    nowhere(r);
+  }));
+
 // ---- Who pays ----
 
 const picker = () => $("main button[aria-haspopup=menu][aria-label^='Model:']");
@@ -538,14 +573,14 @@ test("before a connection: Claude leads to the page, and nothing is chosen", () 
     assert.deepEqual(choices().map(text), [...ROOT_MODELS.map((m) => `${m.name} · included in Suneiro Cloud`), `${CONNECT_CLAUDE.name} · connect Claude`]);
     await click(choices().at(-1));
     await until("the page", () => s().page === "settings" && page());
-    await until("the keyboard is there", () => doc.activeElement === page().querySelector("h3"));
+    await until("the keyboard is there", () => doc.activeElement === plans().querySelector("h3"));
     assert.equal(r.log.filter((x) => x.method === "PATCH").length, 0);
     assert.equal(r.cloud.model, FLASH.id);
     // Only this way in moves the page.
     await openRoot();
     await openPage();
     await settle(20);
-    assert.ok(doc.activeElement !== page().querySelector("h3"));
+    assert.ok(doc.activeElement !== plans().querySelector("h3"));
   }));
 
 test("the message box says who pays, for every kind of payer", () =>
