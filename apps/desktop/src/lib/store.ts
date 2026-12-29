@@ -1295,6 +1295,8 @@ export const actions = {
       usePlanStore.getState().setFromCapabilities(capabilities, epoch);
       takeMachines(capabilities, asOf);
       set({ cloudFeatures: cloudFeatures(capabilities), cloudRetention: chatRetention(capabilities), archiveDays: archiveDays(capabilities) });
+      // It may have come with a plan that was just bought.
+      void actions.loadCloudRoot();
       return true;
     } catch (e) {
       usePlanStore.getState().loadFailed(e, epoch);
