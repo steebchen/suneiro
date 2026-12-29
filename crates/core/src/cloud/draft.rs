@@ -117,6 +117,21 @@ impl Cloud {
         });
     }
 }
+/// Whether a cloud task of this agent can plan, as `canPlan` in lib/web/agentMode.ts. Codex can't yet: with Plan its task fails at the start.
+pub(crate) fn can_plan(agent_id: &str) -> bool {
+    agent_id != "codex"
+}
+impl Cloud {
+    /// Whether the task that starts from this draft plans. The draft's own choice stays stored, for an agent that can.
+    pub(super) fn draft_plan(&self, session_id: &str, agent_id: &str) -> Result<bool> {
+        Ok(can_plan(agent_id)
+            && self
+                .store
+                .setting(&format!("cloud_plan:{session_id}"))?
+                .as_deref()
+                == Some("true"))
+    }
+}
 pub(super) fn draft_agent<'a>(caps: &'a Value, agent_id: &str) -> Result<&'a Value> {
     caps["agents"]
         .as_array()

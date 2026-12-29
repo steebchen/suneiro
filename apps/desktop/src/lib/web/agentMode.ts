@@ -5,7 +5,7 @@ const NEVER_ASKS = new Set(["full-access", "agent-full-access", "bypassPermissio
 /** Their modes in which they may ask first. Any other mode is unknown here, and nothing is said about it. */
 const MAY_ASK = new Set(["read-only", "auto", "agent", "default", "acceptEdits", "plan"]);
 
-/** Web: whether a cloud task of this agent can plan. Codex can't yet: with Plan it doesn't start, and a later switch is rejected. */
+/** Whether a cloud task of this agent can plan, as `can_plan` in crates/core/src/cloud/draft.rs. Codex can't yet: with Plan it doesn't start, and a later switch is rejected. */
 export const canPlan = (agentId: string | undefined) => agentId !== "codex";
 
 /**
