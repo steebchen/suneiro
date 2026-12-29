@@ -124,6 +124,9 @@ pub enum Event {
         /// The machine it runs on, by its ID in the capabilities.
         #[serde(skip_serializing_if = "Option::is_none")]
         machine_size: Option<String>,
+        /// The last turn, by its ID, if it ended with a question to the user.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        asks: Option<String>,
     },
     /// Cloud chats that haven't started: the machine picked for the task; none: the account's default.
     CloudMachine {

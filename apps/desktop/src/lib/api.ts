@@ -29,6 +29,8 @@ export type Workspace = {
   unread: boolean;
   /** Web: when the Cloud chat last did something, as Suneiro Cloud says; its list is sorted by it. */
   lastActivityAt?: number;
+  /** Cloud: its last turn, by its ID, ended with a question to the user (`asksOf`). */
+  asks?: string | null;
   /** Web: a schedule made this task. */
   schedule?: TaskSchedule;
   /** Archived: when it will be deleted for good. A Cloud chat by Suneiro Cloud, as it says itself; a workspace of this Mac by Suneiro. Null: there is no date. */
@@ -258,7 +260,7 @@ export type CoreEvent = (| { type: "cloudRecoveryState"; sessionId: string; stat
   /** Cloud: one of the commands that end in a pull request was taken, or has finished. A result can come with an error: then its work is done and only something after it failed. */
   | { type: "workspaceCommand"; sessionId: string; commandId: string; operation: "commit" | "push" | "pr"; phase: "queued" | "done"; result?: { revision?: string; contentHash?: string; branch?: string; url?: string; number?: number }; error?: { code: string; url?: string; number?: number } }
   /** Cloud: what the task says of its pull request, and until when its machine is there at the latest (ms). */
-  | { type: "cloudTask"; sessionId: string; taskId: string; repositoryId: string; publish: { branch: string; available: boolean; reason?: string } | null; executionExpiresAt: number | null; /** Nothing runs in it any more. */ ended: boolean; /** The machine it runs on, by the ID in the capabilities. Not there: the cloud doesn't say. */ machineSize?: string }
+  | { type: "cloudTask"; sessionId: string; taskId: string; /** the last turn, if it ended with a question */ asks?: string; repositoryId: string; publish: { branch: string; available: boolean; reason?: string } | null; executionExpiresAt: number | null; /** Nothing runs in it any more. */ ended: boolean; /** The machine it runs on, by the ID in the capabilities. Not there: the cloud doesn't say. */ machineSize?: string }
   /** Cloud, a chat that hasn't started: the machine picked for its task; null: the account's default. */
   | { type: "cloudMachine"; sessionId: string; size: string | null }
   | { type: "checkpoint"; sessionId: string; commit: string }
@@ -333,6 +335,8 @@ export type CoreEvent = (| { type: "cloudRecoveryState"; sessionId: string; stat
   | { type: "workspaceTitle"; workspaceId: string; title: string }
   /** Web: the Cloud chat's new place in the list. */
   | { type: "workspaceActivity"; workspaceId: string; at: number }
+  /** Web: for a task whose chat isn't open, too, and for Root's own chat. */
+  | { type: "workspaceAsks"; workspaceId: string; asks: string | null }
   | { type: "workspaceSchedule"; workspaceId: string; schedule: TaskSchedule | undefined }
   /** What Suneiro Cloud says about an archived chat. `restorable`: web. */
   | { type: "workspaceArchive"; workspaceId: string; archivedAt: number | null; deleteAt: number | null; restorable?: boolean }

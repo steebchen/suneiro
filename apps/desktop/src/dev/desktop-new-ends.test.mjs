@@ -54,6 +54,27 @@ test("Mac: the message also goes along into a task on this Mac, and a cancelled 
   assert.equal(s().newTaskDraft, null);
 });
 
+test("Mac: a turn that ended with a question is told as one, once, and not as finished", { timeout: 60_000 }, async () => {
+  app.clearStorage();
+  app.notified.length = 0;
+  const c = fake.fakePhantom({ ids: 3402, session: { subject: "user_1" }, plan: fake.plan("active"), launch: () => "keeps-running" });
+  await app.open(c.endpoint, c.fetch);
+  await app.newChat();
+  const workspaceId = s().selectedWorkspace;
+  const sessionId = app.sessionOf(workspaceId);
+  await act(() => actions.send(sessionId, "Greet by name"));
+  await act(async () => actions.openHome());
+  await act(async () => useStore.setState({ selectedWorkspace: null }));
+  const id = [...c.tasks.keys()].at(-1);
+  c.tasks.get(id).turns.at(-1).asks = true;
+  await act(async () => c.finish(id, "Which name?"));
+  await act(() => actions.reconnectCloud(sessionId));
+  await until("told", () => app.notified.length);
+  assert.deepEqual(app.notified.map(([title, words]) => [title, words]), [["The agent needs your answer", "Greet by name"]]);
+  const { workspaceActivity } = await app.load("/src/lib/store.ts");
+  assert.equal(workspaceActivity(s(), workspaceId), "needs-input");
+});
+
 test("Mac: a notification says that it did not start, not that it finished", { timeout: 60_000 }, async () => {
   app.notified.length = 0;
   await neverStarted({ away: true });

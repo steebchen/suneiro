@@ -59,6 +59,12 @@ pub(super) fn task_event(session_id: &str, task: &Value) -> Event {
             .as_str()
             .filter(|size| !size.is_empty())
             .map(str::to_owned),
+        asks: task["turns"]
+            .as_array()
+            .and_then(|turns| turns.last())
+            .filter(|turn| turn["asks"] == true)
+            .and_then(|turn| turn["id"].as_str())
+            .map(str::to_owned),
     }
 }
 /// Nothing runs in this task any more. `hasEnded` in `taskFailure.ts`.

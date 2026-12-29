@@ -903,6 +903,9 @@ sidebar, Settings → Cloud and the command palette. State and wording live in
   numbers and the keys 1 to 9, until one asks something or the user did something with it (`kept`). One line at the end of both lists says how many there are and
   shows them. In Root's chat a card about a schedule has a table (`cardParts`; a text in another form is shown whole), a run's note names its schedule, and
   `schedule_paused` is a row. The browser's time zone goes to `PATCH /v1/settings` once per start, if the cloud has another one.
+- **A turn that ended with a question** (`turn.asks` of the last turn, set by the cloud): the task counts as *Needs your answer* in the list, the badge and Root's row
+  (`workspaceActivity`), also if its chat was never opened, until the user's next message is on its way. Its notice says so in place of *Finished*. In the chat the
+  question is the agent's last text, answered in the text box. The Mac app does the same (`asks` of `cloudTask`). A cloud without the field changes nothing.
 - **The page of schedules** (`/schedules`, `components/Schedules.tsx`, only with `features.schedules`): list, one schedule with its runs, form. All of it is
   `/v1/schedules` (`lib/web/schedules.ts`): the service works out the times (`preview`) and names the limits. A change whose answer was lost keeps its
   `Idempotency-Key` for the same change again. The form has no model and no computer: a schedule keeps the ones it has, and Root can change them.

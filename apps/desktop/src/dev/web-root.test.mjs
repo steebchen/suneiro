@@ -385,6 +385,18 @@ test("events this app doesn't know break neither the chat nor the count", () =>
     assert.equal(items("user").length, 2);
   }));
 
+test("Root's row says that its last answer asks something, until the user writes again", () =>
+  run({}, async (r) => {
+    const row = () => text(button("Root") ?? [...doc.querySelectorAll("aside button")].find((b) => /^Root/.test(text(b))));
+    r.cloud.asks = true;
+    await say("Start a task to fix the login");
+    await until("asked", () => /Needs your answer/.test(row()));
+    r.cloud.asks = false;
+    await say("In hello");
+    await until("answered", () => s().views.root.state === "idle" && !s().views.root.outgoing && !s().rootAsks);
+    assert.doesNotMatch(row(), /Needs your answer/);
+  }));
+
 // ---- What tasks told Root ----
 
 const rows = () => [...doc.querySelectorAll("main [data-root-note]")];

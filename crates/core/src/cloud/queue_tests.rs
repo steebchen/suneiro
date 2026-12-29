@@ -763,6 +763,29 @@ async fn a_message_that_went_out_is_in_the_chat_before_it_leaves_the_list() -> R
     Ok(())
 }
 
+/// A turn can end with a question. Only the last one counts, and an older cloud never says so.
+#[tokio::test]
+async fn the_task_says_whether_its_last_turn_asks() -> Result<()> {
+    let chat = chat(true, "idle").await?;
+    let asks = || -> Value {
+        let events = chat.events.lock();
+        let last = events.iter().rfind(|e| e["type"] == "cloudTask");
+        last.expect("the task")["asks"].clone()
+    };
+    for (turns, said) in [
+        (json!([]), Value::Null),
+        (json!([{"id":"t1"}]), Value::Null),
+        (json!([{"id":"t1","asks":"yes"}]), Value::Null),
+        (json!([{"id":"t1"},{"id":"t2","asks":true}]), json!("t2")),
+        (json!([{"id":"t2","asks":true},{"id":"t3"}]), Value::Null),
+    ] {
+        chat.fake.lock().task["turns"] = turns.clone();
+        chat.cloud.queue_refresh("session").await?;
+        assert_eq!(asks(), said, "{turns}");
+    }
+    Ok(())
+}
+
 #[tokio::test]
 async fn a_task_has_its_title_from_the_cloud_and_the_users_own_name_wins() -> Result<()> {
     let chat = chat(true, "running").await?;

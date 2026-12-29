@@ -98,6 +98,8 @@ export function fakeRoot(phantom: ReturnType<typeof fakePhantom>, model: RootMod
     claudeReasons: true,
     /** The next turn fails like this. */
     fail: null as { code: string; message: string } | null,
+    /** Root's last answer ended with a question. */
+    asks: false,
     /** Something the user allowed still runs. */
     acting: false,
     get taskId() {
@@ -198,7 +200,7 @@ export function fakeRoot(phantom: ReturnType<typeof fakePhantom>, model: RootMod
   const row = (toolCallId: string, tool: string, rawInput: Json, ok: boolean, text: string, turn = turnId) =>
     push("acp", { update: { sessionUpdate: "tool_call", toolCallId, title: `mcp__suneiro-root__${tool}`, status: ok ? "completed" : "failed", rawInput, content: [{ type: "content", content: { type: "text", text } }] } }, turn);
   const snapshot = () => ({
-    task: { id: cloud.taskId, kind: "root", status, agent: { family: "codex", model: cloud.model, ...(payer ? { payer } : {}) }, lastSeq: events.length, createdAt: "2026-12-01T10:00:00.000Z", updatedAt: "2026-12-01T10:00:00.000Z" },
+    task: { id: cloud.taskId, kind: "root", status, ...(cloud.asks ? { asks: true } : {}), agent: { family: "codex", model: cloud.model, ...(payer ? { payer } : {}) }, lastSeq: events.length, createdAt: "2026-12-01T10:00:00.000Z", updatedAt: "2026-12-01T10:00:00.000Z" },
     lastSeq: events.length,
     pendingRequests: [...pending],
     ...(choice ? { models: list(), modelOffered: offered() } : {}),
