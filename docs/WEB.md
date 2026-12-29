@@ -900,7 +900,8 @@ sidebar, Settings → Cloud and the command palette. State and wording live in
   one is needed (sessionStorage, so not over an email link that opens another tab). An unknown ID is ignored, and nothing
   starts a checkout but the button.
 - **Before the first task**: `FirstTaskNotice` above a new task's text box says that the agent works without asking first
-  and what it can reach, until it is confirmed once in this browser (localStorage). It doesn't block sending. The wording is
+  and what it can reach, until it is confirmed once in this browser (localStorage). It doesn't block sending. The Mac app shows the same above a
+  new Cloud task's text box, once per account. The wording is
   the owner's, and true only while the service lets tasks with `plan: false` run without asking. Older tasks can still ask.
 - **Coming back**: set the accounts service's `CHECKOUT_SUCCESS_URL` to
   `https://app.suneiro.com/?checkout=success`, `CHECKOUT_CANCEL_URL` to

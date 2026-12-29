@@ -956,7 +956,7 @@ function Composer({ sessionId, workspaceId }: { sessionId: string; workspaceId: 
     {cloud && !ended && <CloudModelNotice sessionId={sessionId} workspaceId={workspaceId} />}
     {cloud && !root && <CloudMachineNotice sessionId={sessionId} />}
     {IS_WEB && cloud && <PlanGate where={ended ? "ended" : started ? "task" : "draft"} className="mb-2" />}
-    {IS_WEB && cloud && !started && !ended && <FirstTaskNotice />}
+    {cloud && !started && !ended && <FirstTaskNotice />}
     {pause && <PauseNote sessionId={sessionId} pause={pause} disabled={!canSend} busy={onItsWay} onContinue={() => send()} />}
     <div
       onDragOver={(e) => { if (dropsHere && e.dataTransfer.types.includes("Files")) e.preventDefault(); }}

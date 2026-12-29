@@ -3,6 +3,7 @@ import clsx from "clsx";
 import { ArrowLeft, Check, CreditCard, Loader2, RotateCw, X } from "lucide-react";
 import { TASKS_CLOSED } from "../lib/cloud";
 import { isOnSale, planFeatures, planName, PLANS, planUnread, statusLabel, taskLimitsLabel, taskTime, usageLabel, usePlanStore } from "../lib/plans";
+import { IS_WEB } from "../lib/platform";
 import { chatsKept } from "../lib/retention";
 import { actions, useStore } from "../lib/store";
 import { day, openCheckout, openPortal, planWords, useBilling, waitForPlan } from "../lib/web/billing";
@@ -370,18 +371,22 @@ export function PlanGate({ where, className }: { where: "draft" | "dialog" | "ta
 
 /** The owner approves this wording. True only while the service lets the agents work without asking (`plan: false`). */
 const FIRST_TASK = "The agent works without asking you first. It changes files, runs commands and uses the open internet on its own, in a cloud computer. Text hidden in a repository or on a web page can mislead it, so don't give it repositories or messages with secrets in them.";
-const FIRST_TASK_KEY = "suneiro.web.firstTaskRead";
-const wasRead = () => {
+const wasRead = (key: string) => {
   try {
-    return localStorage.getItem(FIRST_TASK_KEY) !== null;
+    return localStorage.getItem(key) !== null;
   } catch {
     return false;
   }
 };
 
-/** Above a new task's text box, until the user has confirmed it once in this browser. Without a plan `PlanGate` stands there instead. */
+/** Above a new cloud task's text box, until the user has confirmed it once: in this browser, or on this Mac for this account. Web: without a plan `PlanGate` stands there instead. */
 export function FirstTaskNotice() {
-  const [read, setRead] = useState(wasRead);
+  const account = useStore((s) => (IS_WEB ? null : `${s.cloudAccount?.endpoint} ${s.cloudAccount?.subject}`));
+  const key = account === null ? "suneiro.web.firstTaskRead" : `suneiro.firstCloudTaskRead ${account}`;
+  return <Unread key={key} id={key} />;
+}
+function Unread({ id }: { id: string }) {
+  const [read, setRead] = useState(() => wasRead(id));
   const required = usePlanStore((s) => s.required);
   if (read || required) return null;
   return (
@@ -392,7 +397,7 @@ export function FirstTaskNotice() {
         onClick={() => {
           setRead(true);
           try {
-            localStorage.setItem(FIRST_TASK_KEY, "1");
+            localStorage.setItem(id, "1");
           } catch {}
         }}
         className={webButton}

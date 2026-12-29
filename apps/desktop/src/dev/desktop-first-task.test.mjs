@@ -92,7 +92,7 @@ const button = (name, within = $("main")) => [...within.querySelectorAll("button
 const plan = () => [...$("main").querySelectorAll("button")].find((b) => /^(Auto|Plan)/.test(text(b)));
 const open = async (id) => {
   await act(async () => actions.selectWorkspace(id));
-  await until(id, () => composer() && useStore.getState().views[id + "-chat"]?.state === "idle");
+  await until(id, () => composer() && useStore.getState().selectedWorkspace === id && (id === "local" || useStore.getState().views["cloud-chat"]?.cloudConnection?.connected));
   await settle(5);
 };
 /** The app started anew; what this Mac remembers stays. */
@@ -152,7 +152,7 @@ test("Plan is offered where the agent can plan: not for a Codex cloud task, but 
     const container = doc.createElement("div");
     doc.body.appendChild(container);
     const ui = createRoot(container);
-    await act(async () => ui.render(createElement(CommandPalette, { onClose: () => {} })));
+    await act(async () => ui.render(createElement(CommandPalette, { onClose: () => {}, onShortcuts: () => {} })));
     const listed = /Switch to (Plan|Auto) mode/.test(text(doc.body));
     await act(async () => ui.unmount());
     container.remove();
