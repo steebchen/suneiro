@@ -567,6 +567,10 @@ impl Core {
     // ---- Tools ----
 
     pub(crate) async fn root_tool(self: &Arc<Self>, name: &str, args: &Value) -> Result<Value> {
+        if matches!(name, "list_chats" | "read_chat" | "search_chats") {
+            // Events are stored a moment late; what a chat said just now may still be queued.
+            self.store.flush_events();
+        }
         match name {
             "list_projects" => self.root_projects(),
             "list_chats" => self.root_list(args),
@@ -1348,6 +1352,31 @@ mod tests {
             question_and_answer(&codex, &json!({"a": "Postgres", "b": "Yes"})),
             ("Which database?\nDrop the old tables?".into(), "Which database?: Postgres\nDrop the old tables?: Yes".into())
         );
+    }
+
+    /// Events are stored a moment late, and Root may read in that moment.
+    #[tokio::test]
+    async fn root_reads_what_a_chat_said_just_now() {
+        let tmp = tempfile::tempdir().unwrap();
+        let core = Core::new(tmp.path(), Arc::new(|_| {})).unwrap();
+        core.store.add_repo(&Repo { id: "r".into(), name: "web-shop".into(), path: "/r".into(), default_branch: "main".into() }).unwrap();
+        core.store
+            .add_workspace(&Workspace {
+                id: "w".into(), repo_id: "r".into(), name: "tokyo".into(), branch: "b".into(), base_branch: "main".into(), path: "/w".into(),
+                status: "ready".into(), created_at: 0, title: "Job".into(), archived_at: None, delete_at: None, unread: false,
+            })
+            .unwrap();
+        core.store
+            .add_session(&Session { id: "s".into(), workspace_id: "w".into(), agent_id: "claude".into(), acp_session_id: None, title: String::new(), created_at: 0, model: None, effort: None, parent_session_id: None })
+            .unwrap();
+        *core.store.root.origin.lock() = Some(Origin::User { text: "What happens in web-shop?".into(), at: now(), spent: false });
+        for (tool, args) in [("read_chat", json!({"chatId": "s"})), ("list_chats", json!({})), ("search_chats", json!({"query": "marker-search_chats"}))] {
+            let said = format!("marker-{tool}");
+            core.store.append_event("s", json!({"type": "userMessage", "sessionId": "s", "text": said, "ts": now()}));
+            let seen = core.root_tool(tool, &args).await.unwrap().to_string();
+            assert!(seen.contains(&said), "{tool}: {seen}");
+        }
+        core.shutdown();
     }
 
     /// The limits per chat are covered end to end in tests/root_chat.rs.
