@@ -96,6 +96,8 @@ type Link = {
   models?: RootModels | null;
   modelNames?: Map<string, string>;
   changing?: Promise<unknown>;
+  /** Only a Root read started after this clock tick can resolve a lost permission change. */
+  permissionUnknownSince?: number;
   /** What Root is writing. A task has none. */
   drafts?: RootDrafts;
   /** Which of Root's cards and turns are about deleted chats. */
@@ -1372,6 +1374,13 @@ export class PhantomWebTransport implements Transport {
       const always = answer?.task?.alwaysAllow;
       state = { models, model: { id, name: names.get(id) ?? null }, offered: answer.modelOffered !== false && models.some((m: RootModelChoice) => m.id === id && !m.connect), ...(always && typeof always.messages === "boolean" ? { alwaysAllow: { messages: always.messages, ...(always.messages && typeof always.since === "string" ? { since: always.since } : {}) } } : {}) };
     }
+    if (link.permissionUnknownSince !== undefined) {
+      if (state?.alwaysAllow && Number.isFinite(asked) && asked > link.permissionUnknownSince && answer.task.id === link.taskId) {
+        link.permissionUnknownSince = undefined;
+      } else if (state) {
+        state.alwaysAllow = undefined;
+      }
+    }
     if (JSON.stringify(state) === JSON.stringify(link.models ?? null)) return;
     link.models = state;
     this.emit({ type: "rootModels", state });
@@ -1425,7 +1434,8 @@ export class PhantomWebTransport implements Transport {
     }
     if (answer?.task?.id !== link.taskId || typeof answer?.task?.alwaysAllow?.messages !== "boolean") {
       if (!this.isOld(link)) {
-        // Don't show the old switch as fact while the cloud can't confirm its state.
+        link.permissionUnknownSince = ++this.clock;
+          // Don't show the old switch as fact while the cloud can't confirm its state.
         if (link.models) {
           link.models = { ...link.models, alwaysAllow: undefined };
           this.emit({ type: "rootModels", state: link.models });
@@ -2576,6 +2586,11 @@ export class PhantomWebTransport implements Transport {
     // The user has just chosen another model: without it the message is not what they meant to send.
     const { accounts } = this;
     const failed = link.changing && (await link.changing);
+    if (link.permissionUnknownSince !== undefined) {
+      // Even if this refresh succeeds, let the user see the setting before sending.
+      if (!failed) await this.syncAgain(link);
+      throw new PhantomError(0, link.permissionUnknownSince === undefined ? "root_setting_refreshed" : "root_setting_unconfirmed", "Check Always allow before sending");
+    }
     if (failed) throw failed instanceof PhantomError && (failed.code === "root_model_unconfirmed" || failed.code === "root_setting_unconfirmed") ? failed : new PhantomError(0, "root_model_unchanged", "The model wasn't changed");
     // Signed out while it waited: it must not reach the next account's Root.
     if (accounts !== this.accounts) throw new Error("You signed out. Your message was not sent.");

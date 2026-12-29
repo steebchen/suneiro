@@ -1020,30 +1020,49 @@ test("Always allow: lost write answer and lost read are unknown; refresh without
 test("Always allow: an unconfirmed switch-off stops a waiting prompt and hides the stale switch", () => {
   let release;
   let offline = false;
+  let attempts = 0;
+  let failedReads = 0;
   return run({ before(r) {
     r.cloud.alwaysAllow = true;
     const { fetch } = r;
     r.fetch = async (url, init) => {
       if (new URL(String(url)).pathname === "/v1/root") {
         if (init?.method === "PATCH") {
+          attempts++;
           await new Promise((done) => { release = done; });
           offline = true;
           r.lose("PATCH", "request");
-        } else if (offline) throw new TypeError("Lost read");
+        } else if (offline) {
+          failedReads++;
+          throw new TypeError("Lost read");
+        }
       }
       return fetch(url, init);
     };
   } }, async (r) => {
     await click(options());
+    assert.match(text($("[role=menuitemcheckbox]")), /resume paused tasks and use plan time/);
     await click($("[role=menuitemcheckbox]"));
     await until("switch pending", () => release);
     await say("Send a message");
     await act(async () => release());
     await until("not sent", () => $("main [data-send-problem]"));
-    assert.match(text($("main [data-send-problem]")), /Check Always allow/);
+    const problem = () => $("main [data-send-problem]");
+    const retry = () => click(button("Try again", problem()));
+    assert.match(text(problem()), /refresh the setting/);
     assert.equal(allowsMessages(), undefined);
     assert.equal(r.cloud.alwaysAllow, true);
+    const before = failedReads;
+    await retry();
+    await until("still blocked", () => failedReads > before && problem());
     assert.equal(writes(r, "POST").length, 0);
+    offline = false;
+    await retry();
+    await until("confirmed on", () => allowsMessages() && /Check Always allow/.test(text(problem())));
+    assert.equal(writes(r, "POST").length, 0, "refresh alone never sends");
+    await retry();
+    await until("sent after confirmation", () => writes(r, "POST").length === 1);
+    assert.equal(attempts, 1, "never repeat the permission write");
   });
 });
 

@@ -1322,7 +1322,7 @@ export const actions = {
       if (usePlanStore.getState().epoch !== epoch) return;
       usePlanStore.getState().noteError(e, epoch);
       if ((e as { code?: unknown })?.code === "root_setting_unconfirmed") {
-        toast("Suneiro Cloud didn’t confirm the change. Check Always allow in Root’s menu before sending another message.");
+        toast("Suneiro Cloud didn’t confirm the change. Refresh the page to check Always allow before sending another message.");
       } else toast(`The setting wasn't changed. ${errorText(e)}`);
     }
   },
