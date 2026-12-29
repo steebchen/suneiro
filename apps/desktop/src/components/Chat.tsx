@@ -784,7 +784,7 @@ function Composer({ sessionId, workspaceId }: { sessionId: string; workspaceId: 
   const started = useStore((s) => taskStarted(s.views[sessionId]));
   const planNeeded = usePlanStore((s) => IS_WEB && s.required) && cloud;
   const mode = IS_WEB && cloud ? cloudMode(agentId, plan, config) : null;
-  const planOffered = !(IS_WEB && cloud) || canPlan(agentId);
+  const planOffered = !cloud || canPlan(agentId);
   const closed = useStore((s) => IS_WEB && s.cloudTasksClosed) && cloud;
   // The task says so before any message is refused; the text stays, and "Start a new task" takes it along.
   const ended = useStore((s) => s.views[sessionId]?.ended ?? false) && cloud;

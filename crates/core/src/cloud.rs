@@ -7,6 +7,7 @@ mod bootstrap;
 mod cache;
 mod consent;
 mod draft;
+pub(crate) use draft::can_plan;
 mod endpoint;
 mod http;
 mod images;
@@ -654,11 +655,7 @@ impl Cloud {
         self.emit_draft_configuration(&session, agent, &caps["features"]);
         self.emitter.emit_remote(Event::SessionMode {
             session_id: session_id.into(),
-            plan: self
-                .store
-                .setting(&format!("cloud_plan:{session_id}"))?
-                .as_deref()
-                == Some("true"),
+            plan: self.draft_plan(session_id, &session.agent_id)?,
         });
         self.emit_machine(session_id)?;
         self.set_connection(session_id, true);
