@@ -567,6 +567,10 @@ impl Core {
     // ---- Tools ----
 
     pub(crate) async fn root_tool(self: &Arc<Self>, name: &str, args: &Value) -> Result<Value> {
+        if matches!(name, "list_chats" | "read_chat" | "search_chats") {
+            // Events are stored a moment late; what a chat said just now may still be queued.
+            self.store.flush_events();
+        }
         match name {
             "list_projects" => self.root_projects(),
             "list_chats" => self.root_list(args),
