@@ -23,7 +23,7 @@ const LAPSED = { ...ACTIVE, status: "canceled", entitled: false };
 const REPO = { id: "repo-1", name: "octo/hello", path: "/Users/dev/hello", defaultBranch: "main" };
 
 /** The backend the store talks to: one scripted Suneiro Cloud account. */
-const cloud = { account: { configured: true, connected: false, endpoint: "https://cloud.test", subject: null, error: null }, plan: ACTIVE, repo: "authorized", refuse: null, calls: [] };
+const cloud = { account: { configured: true, connected: false, endpoint: "https://cloud.test", subject: null, error: null }, plan: ACTIVE, repo: "authorized", refuse: null, calls: [], begun: [], cancelled: [] };
 // The real modules through Vite (the screens import assets like the brand mark), as the app loads them.
 const server = await createServer({ root: fileURLToPath(new URL("../..", import.meta.url)), logLevel: "silent", appType: "custom", server: { middlewareMode: true, hmr: false, watch: null } });
 test.after(() => server.close());
@@ -59,6 +59,15 @@ setTransport({
       case "send_prompt":
         // As Tauri: the core's error as a plain string.
         throw cloud.refuse;
+      case "cloud_begin_sign_in":
+        cloud.begun.push(args);
+        if (cloud.beginRefuse) throw cloud.beginRefuse;
+        return { id: `sign-in-${cloud.begun.length}`, url: "https://cloud.test/v1/desktop-auth/authorize?state=s" };
+      case "cloud_finish_sign_in":
+        return new Promise((resolve, reject) => (cloud.browser = { id: args.id, resolve, reject }));
+      case "cloud_cancel_sign_in":
+        cloud.cancelled.push(args.id);
+        return null;
       case "list_branches":
         return [{ name: "feature/login", subject: "Redesign the login", updatedAt: Date.now(), remote: false }];
       case "open_prs":
@@ -153,7 +162,7 @@ test("signed out: This Mac is the default, Cloud says why, and local work starts
   const dialog = newTask();
   assert.deepEqual(dialog, { selected: "local", reason: "Sign in to Suneiro Cloud to run tasks there.", start: "Start on this Mac", startEnabled: true });
   assert.equal(newFrom().selected, "local");
-  assert.match(welcome(), /Create account|Sign up|Email/i);
+  assert.match(welcome(), /Create an account/);
   assert.ok(!cloud.calls.includes("create_cloud_workspace"));
 });
 
@@ -442,33 +451,107 @@ async function withNewTaskInCloud(check) {
   }
 }
 
-test("someone moved off the previous deployment can create an account in Settings, or say they have one", async () => {
-  await reset();
-  cloud.account = { ...cloud.account, notice: MOVED };
-  await actions.refreshCloudAccount();
+const { setPlatform, platform } = await load("/src/lib/platform.ts");
+/** Renders a screen while signed out, with a browser that `opens` or doesn't. */
+async function withSignIn(screen, check, { opens = true } = {}) {
   const win = new Window();
   const container = win.document.createElement("div");
   win.document.body.appendChild(container);
   const root = createRoot(container);
+  const opened = [];
+  setPlatform({ ...platform, kind: "desktop", openUrl: async (url) => void (opened.push(url), opens || (await Promise.reject(new Error("no browser")))) });
+  Object.assign(cloud, { begun: [], cancelled: [], browser: null, beginRefuse: null });
+  const act = (run) => React.act(async () => (await run(), await settle(), await settle()));
+  const labels = () => [...container.querySelectorAll('[aria-label="Suneiro account"] button, [aria-label="Sign-in in the browser"] button')].map((b) => b.textContent.trim());
+  const press = (label) => act(() => [...container.querySelectorAll("button")].find((b) => b.textContent.trim() === label).click());
   try {
-    await React.act(async () => root.render(createElement(CloudSettings)));
-    await React.act(async () => settle());
-    assert.equal(container.querySelector('[data-testid="cloud-notice"]').textContent, MOVED);
-    const form = () => container.querySelector("form");
-    assert.equal(form().getAttribute("aria-label"), "Create a Suneiro account");
-    const buttons = () => [...form().querySelectorAll("button")];
-    assert.deepEqual(buttons().map((b) => b.textContent.trim()), ["Create account", "I already have an account"]);
-    await React.act(async () => {
-      buttons()[1].click();
-      await settle();
-    });
-    assert.equal(form().getAttribute("aria-label"), "Sign in to Suneiro Cloud");
+    await act(() => root.render(createElement(screen)));
+    await check({ container, opened, act, labels, press, leave: () => act(() => root.render(null)) });
   } finally {
     await React.act(async () => root.unmount());
     await win.happyDOM.close();
+  }
+}
+const alertOf = (container) => container.querySelector('[role="alert"]')?.textContent ?? null;
+
+test("someone moved off the previous deployment is offered a new account first in Settings", async () => {
+  await reset();
+  cloud.account = { ...cloud.account, notice: MOVED };
+  await actions.refreshCloudAccount();
+  try {
+    await withSignIn(CloudSettings, ({ container, labels }) => {
+      assert.equal(container.querySelector('[data-testid="cloud-notice"]').textContent, MOVED);
+      assert.deepEqual(labels(), ["Create an account", "Sign in"]);
+    });
+  } finally {
     cloud.account = { ...cloud.account, notice: null };
     await actions.refreshCloudAccount();
   }
+});
+
+test("no screen of the Mac app asks for an email or a password, and sign-in goes through the browser", async () => {
+  await reset();
+  for (const [screen, order] of [
+    [CloudSettings, ["Sign in", "Create an account"]],
+    [Welcome, ["Create an account", "Sign in"]],
+  ])
+    await withSignIn(screen, async ({ container, opened, act, labels, press }) => {
+      await signOut();
+      assert.deepEqual(labels(), order);
+      const fields = [...container.querySelectorAll('input[type="password"], input[type="email"]')].map((input) => input.getAttribute("aria-label"));
+      assert.deepEqual(fields, screen === CloudSettings ? ["Tenant-scoped API key"] : [], "only the developer's key");
+      await press("Create an account");
+      assert.deepEqual(cloud.begun, [{ create: true }]);
+      assert.deepEqual(opened, ["https://cloud.test/v1/desktop-auth/authorize?state=s"]);
+      assert.match(container.textContent, /Finish signing in in your browser\./);
+      assert.deepEqual(labels(), ["Open the page again", "Cancel"]);
+      await press("Open the page again");
+      assert.equal(opened.length, 2);
+      cloud.account = { ...cloud.account, connected: true, subject: "ada@example.com" };
+      cloud.calls = [];
+      await act(() => cloud.browser.resolve(cloud.account));
+      assert.match(container.textContent, /ada@example\.com/);
+      assert.ok(cloud.calls.includes("cloud_capabilities"), "the catalogs are read again");
+      assert.deepEqual(labels(), []);
+    });
+  await signOut();
+});
+
+test("a sign-in that is cancelled, fails or can't open the browser says what to do", async () => {
+  await reset();
+  await withSignIn(CloudSettings, async ({ container, act, labels, press }) => {
+    await press("Sign in");
+    assert.deepEqual(cloud.begun, [{ create: false }]);
+    await press("Cancel");
+    assert.deepEqual(cloud.cancelled, ["sign-in-1"]);
+    assert.deepEqual(labels(), ["Sign in", "Create an account"]);
+    await act(() => cloud.browser.reject("Sign-in was cancelled."));
+    assert.equal(alertOf(container), null, "the person knows");
+    await press("Sign in");
+    await act(() => cloud.browser.reject("Sign-in took too long. Click Sign in to try again."));
+    assert.equal(alertOf(container), "Sign-in took too long. Click Sign in to try again.");
+    assert.deepEqual(labels(), ["Sign in", "Create an account"]);
+    cloud.beginRefuse = "Suneiro Cloud can't sign you in through the browser yet. Try again later.";
+    await press("Sign in");
+    assert.equal(alertOf(container), cloud.beginRefuse);
+  });
+  await withSignIn(
+    CloudSettings,
+    async ({ container, press }) => {
+      await press("Sign in");
+      assert.match(container.textContent, /The browser didn't open\. Copy this address into it: https:\/\/cloud\.test\/v1\/desktop-auth\/authorize\?state=s/);
+    },
+    { opens: false },
+  );
+});
+
+test("leaving the page ends a sign-in that waits for the browser", async () => {
+  await reset();
+  await withSignIn(CloudSettings, async ({ press, leave }) => {
+    await press("Sign in");
+    await leave();
+    assert.deepEqual(cloud.cancelled, ["sign-in-1"]);
+  });
 });
 
 test("Refresh tasks in Settings reads the catalogs again at once", async () => {

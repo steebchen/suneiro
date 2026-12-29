@@ -1,9 +1,9 @@
 //! Optional cloud commands; authentication and transport remain in core.
 use super::{err, App, Res};
 use serde_json::Value;
-use suneiro_core::cloud::{CloudAccount, CloudConfig, SignUp};
+use suneiro_core::cloud::{CloudAccount, CloudConfig, SignInPage};
 use suneiro_core::Workspace;
-use tauri::State;
+use tauri::{AppHandle, Manager, State};
 
 #[tauri::command]
 pub async fn cloud_recovery_preview(
@@ -111,29 +111,29 @@ pub fn cloud_account(app: State<'_, App>) -> CloudAccount {
 pub async fn cloud_connect_key(app: State<'_, App>, api_key: String) -> Res<CloudAccount> {
     app.core.cloud_connect_key(&api_key).await.map_err(err)
 }
+/// Which page to open in the browser; `cloud_finish_sign_in` waits for its answer.
 #[tauri::command]
-pub async fn cloud_sign_in(
+pub async fn cloud_begin_sign_in(app: State<'_, App>, create: bool) -> Res<SignInPage> {
+    app.core.cloud_begin_sign_in(create).await.map_err(err)
+}
+#[tauri::command]
+pub async fn cloud_finish_sign_in(
+    handle: AppHandle,
     app: State<'_, App>,
-    email: String,
-    password: String,
+    id: String,
 ) -> Res<CloudAccount> {
-    app.core.cloud_sign_in(&email, &password).await.map_err(err)
+    let account = app.core.cloud_finish_sign_in(&id).await.map_err(err)?;
+    // The person is still looking at the browser.
+    if let Some(window) = handle.get_webview_window("main") {
+        let _ = window.unminimize();
+        let _ = window.show();
+        let _ = window.set_focus();
+    }
+    Ok(account)
 }
 #[tauri::command]
-pub async fn cloud_sign_up(app: State<'_, App>, email: String, password: String) -> Res<SignUp> {
-    app.core.cloud_sign_up(&email, &password).await.map_err(err)
-}
-#[tauri::command]
-pub async fn cloud_resend_verification(app: State<'_, App>, email: String) -> Res<()> {
-    app.core
-        .cloud_resend_verification(&email)
-        .await
-        .map_err(err)
-}
-/// Opens a hosted account page (only `/forgot-password`) in the browser.
-#[tauri::command]
-pub fn cloud_forgot_password_url(app: State<'_, App>) -> Res<String> {
-    app.core.cloud_account_page("/forgot-password").map_err(err)
+pub fn cloud_cancel_sign_in(app: State<'_, App>, id: String) {
+    app.core.cloud_cancel_sign_in(&id)
 }
 #[tauri::command]
 pub fn cloud_sign_out(app: State<'_, App>) -> Res<()> {

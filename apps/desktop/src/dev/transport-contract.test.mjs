@@ -63,6 +63,8 @@ test("the web cloud subset uses the desktop command names and argument shapes", 
   for (const command of ["queue_message", "queue_change", "queue_editing", "queue_lookup", "queue_refresh"]) webOnly.add(command);
   // The desktop knows its sign-in without asking the cloud.
   webOnly.add("cloud_resume");
+  // The web app leaves for the hosted pages; the Mac app waits for the browser's answer (`cloud_begin_sign_in`).
+  for (const command of ["cloud_sign_in", "cloud_sign_up", "cloud_forgot_password_url"]) webOnly.add(command);
   for (const command of Object.keys(t.handlers)) {
     if (!webOnly.has(command)) assert.ok(desktop.has(command), `${command} is a Tauri command`);
     assert.ok(apiSource.includes(`"${command}"`), `${command} is called from api.ts`);

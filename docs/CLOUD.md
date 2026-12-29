@@ -16,19 +16,29 @@ sequence-bound cache            detached ACP supervisor          database / obje
 chat, questions, review    <-   status / replay / results    <-  generic platform services
 ```
 
-Phantom is developed separately in `/Users/steebchen/projects/phantom`. Suneiro accounts live on the Phantom deployment itself: Ploy Auth serves email-and-password sign-up and sign-in at `/_ploy/auth` on its origin, and Phantom maps each account to its own tenant. A scoped bearer/API key remains available for operators. Billing can be added later without changing task ownership.
+Phantom is developed separately in `/Users/steebchen/projects/phantom`. Suneiro accounts live on the Phantom deployment itself: Ploy Auth serves sign-up and sign-in on hosted pages at `/_ploy/auth` on its origin, and Phantom maps each account to its own tenant. A scoped bearer/API key remains available for operators. Billing can be added later without changing task ownership.
 
 An API key is bound server-side to a tenant, capabilities and authorized repositories. A caller never chooses its tenant by posting a user ID. Desktop credentials must not be a shared operator-wide key.
 
 ## Connecting
 
 1. Deploy Phantom following that repository's instructions and configure its authorized repositories, capabilities, resource limits, storage and runner image. Finish the Ploy platform changes required by the enabled capabilities; building local source does not upgrade the hosted platform.
-2. In Suneiro Settings, open Cloud. The endpoint defaults to production, `https://api.cloud.suneiro.com`. For development, override it under Advanced connection settings or at build time with `SUNEIRO_CLOUD_ENDPOINT`; staging is `https://cloud.suneiro.com`. Accounts belong to one deployment: a staging account does not sign in to production. Before any password is sent, public discovery (`/.well-known/phantom`) must advertise `authentication.ployAuth.path = "/_ploy/auth"`.
-3. **Create an account** with email and password. Ploy Auth emails a verification link; after opening it, **Sign in** in the app. The desktop asks for a token pair (`"transport": "token"`), keeps it in the OS credential store and never stores the password. **Forgot password?** opens the hosted reset page in the browser. Sign-up is open to anyone; there is no waitlist or invitation. Nothing runs until the account has a paid plan (there is no free plan): new cloud work is refused with 402 `plan_required` and the app shows the plan picker. Each plan has limits (concurrent tasks, turns per UTC day, sandbox minutes per billing period, seconds per turn); over one, Phantom answers 402 `plan_limit_reached` and the app says which limit was reached and when it resets, with an upgrade prompt. An unverified email is refused with 403 `email_verification_required` until the Ploy link is opened and the user signs in again. The switch is staged: it takes effect per deployment once Phantom runs with `access.mode=plan` and plan enforcement on. A deployment in invite mode refuses new tasks with 403 `cloud_invite_required`, which the app handles.
+2. In Suneiro Settings, open Cloud. The endpoint defaults to production, `https://api.cloud.suneiro.com`. For development, override it under Advanced connection settings or at build time with `SUNEIRO_CLOUD_ENDPOINT`; staging is `https://cloud.suneiro.com`. Accounts belong to one deployment: a staging account does not sign in to production. Public discovery (`/.well-known/phantom`) must advertise `authentication.ployAuth.path = "/_ploy/auth"` and, for signing in, `authentication.desktop` with exactly the addresses below.
+3. **Sign in** or **Create an account**: both open the browser, and no email or password is typed into the app ([below](#signing-in-through-the-browser)). The login is kept in the OS credential store. Sign-up is open to anyone; there is no waitlist or invitation. Nothing runs until the account has a paid plan (there is no free plan): new cloud work is refused with 402 `plan_required` and the app shows the plan picker. Each plan has limits (concurrent tasks, turns per UTC day, sandbox minutes per billing period, seconds per turn); over one, Phantom answers 402 `plan_limit_reached` and the app says which limit was reached and when it resets, with an upgrade prompt. An unverified email is refused with 403 `email_verification_required` until the Ploy link is opened and the user signs in again. The switch is staged: it takes effect per deployment once Phantom runs with `access.mode=plan` and plan enforcement on. A deployment in invite mode refuses new tasks with 403 `cloud_invite_required`, which the app handles.
 4. For a private development/service deployment, use a tenant-scoped Phantom key instead. The key entry clears after submission. Both authentication paths store desktop credentials only in the OS credential store. Rotating refresh tokens are consumed locally before the refresh request; an uncertain refresh response requires signing in again rather than replaying an old refresh token.
 5. Create a task and choose **Cloud**. Available agents/models come from the server, not from installed local CLIs. If cloud is disconnected or no suitable agent is enabled, the creation action stays unavailable with an explanation.
 
 HTTPS is required except literal loopback HTTP development endpoints. Redirects are not followed for authenticated service requests. Endpoint/account identity is bound to cached task links: reconnect the original account to operate on an older task. Signing out may retain local read-only history but cannot authorize requests.
+
+### Signing in through the browser
+
+`cloud/browser_sign_in.rs` (RFC 8252 with PKCE):
+
+1. `cloud_begin_sign_in` reads discovery, opens a port on `127.0.0.1` and returns the page `/v1/desktop-auth/authorize` with a challenge and a state. The app opens it in the system browser.
+2. The browser comes back to `http://127.0.0.1:<port>/callback`. Only a `GET` with this host and the right state counts; anything else is refused and doesn't end the wait. The first valid answer closes the port.
+3. `cloud_finish_sign_in` trades the code for a login at `/v1/desktop-auth/token`, once: a lost answer is never sent again. Then the main window comes to the front.
+
+One sign-in waits at a time, for at most 15 minutes. Cancel, leaving the page, signing out, another deployment, a key or a second sign-in ends it. If its answer still arrives, nothing is kept and the new login is revoked, as when the keychain refuses it. Refresh and sign-out stay at `/_ploy/auth`. The address, state, code and tokens never go into a log or an error. Tests: `cloud/browser_sign_in_tests.rs`, `dev/cloud-first.test.mjs`.
 
 ### Moving from staging to production
 
@@ -107,7 +117,7 @@ Desktop-unsent follow-ups remain held after restoration until the user explicitl
 
 ## Security boundaries
 
-- Accounts use the deployment's own Ploy Auth: password sign-in with a short-lived JWT access token and a rotating refresh token. Phantom checks every request through its `PLOY_AUTH` binding, so a revoked session stops working at once. No embedded desktop client secret.
+- Accounts use the deployment's own Ploy Auth: sign-in in the browser, with a short-lived JWT access token and a rotating refresh token. Phantom checks every request through its `PLOY_AUTH` binding, so a revoked session stops working at once. No embedded desktop client secret.
 - The Ploy Auth user ID, not a matching email address, identifies a cloud account. Server memberships and resource capabilities authorize tasks.
 - The supervisor receives only task-scoped credentials. The operator's project AI token, sandbox control credentials and cross-tenant secrets must never enter an untrusted checkout.
 - Long tasks need renewable task-limited inference access. A short-lived delegated gateway token cannot simply be injected once and assumed to last forever.

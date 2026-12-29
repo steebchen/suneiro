@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Cloud, Laptop, Loader2 } from "lucide-react";
 import clsx from "clsx";
 import { api, type CloudConfig, type TaskLocation } from "../lib/api";
@@ -9,7 +9,7 @@ import { CloudRepositoryAccess } from "./CloudRepositoryAccess";
 import { CloudPlan, PlanRequiredHint } from "./Paywall";
 import { MachineSizeSetting } from "./CloudMachine";
 import { canStart, LOCATION_DETAIL, LOCATION_HINT, LOCATION_LABEL, MAC_KEEPS_WORKING, rememberLocation } from "../lib/taskLocation";
-import { customerText, isInviteRequired, usePlanStore } from "../lib/plans";
+import { customerText, usePlanStore } from "../lib/plans";
 import { useCloudReadiness, useTaskLocation } from "../lib/cloudReadiness";
 import type { CloudReadiness } from "../lib/taskLocation";
 
@@ -263,7 +263,7 @@ export function CloudSettings() {
           {account.notice}
         </p>
       )}
-      {configured && !account?.connected && <CloudSignInForm key={account?.notice ? "moved" : "form"} prepare={save} initialMode={account?.notice ? "signUp" : "signIn"} />}
+      {configured && !account?.connected && <CloudSignIn prepare={save} newcomer={!!account?.notice} />}
       {(error || account?.error) && (
         <p role="alert" className="selectable text-danger">
           {error || (account?.error && customerText(account.error))}
@@ -354,121 +354,100 @@ export function CloudSettings() {
     </div>
   );
 }
-/** Sign in to (or create) a Suneiro account. Used in onboarding and in Settings → Cloud. */
-export function CloudSignInForm({ prepare, initialMode = "signIn" }: { prepare?: () => Promise<void>; initialMode?: "signIn" | "signUp" }) {
-  const [mode, setMode] = useState<"signIn" | "signUp">(initialMode);
-  const [email, setEmail] = useState("");
-  const [password, setPassword] = useState("");
-  const [verifying, setVerifying] = useState<string | null>(null);
+/**
+ * Signs in to a Suneiro account, or creates one, in the browser: no password enters the app.
+ * Used in onboarding and in Settings → Cloud. `newcomer`: creating an account is the main way.
+ */
+export function CloudSignIn({ prepare, newcomer = false }: { prepare?: () => Promise<void>; newcomer?: boolean }) {
   const [busy, setBusy] = useState(false);
+  const [page, setPage] = useState<string | null>(null);
+  const [unopened, setUnopened] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const run = async (action: () => Promise<unknown>) => {
+  const attempt = useRef<{ id?: string } | null>(null);
+  const stop = () => {
+    const id = attempt.current?.id;
+    attempt.current = null;
+    if (id) void api.cloudCancelSignIn(id).catch(() => {});
+  };
+  useEffect(() => stop, []);
+  const open = (url: string) => openCloudBrowser(url).then(() => setUnopened(false), () => setUnopened(true));
+  const start = async (create: boolean) => {
+    const mine: { id?: string } = {};
+    attempt.current = mine;
     setBusy(true);
     setError(null);
+    setUnopened(false);
     try {
-      await action();
+      await prepare?.();
+      const { id, url } = await api.cloudBeginSignIn(create);
+      if (attempt.current !== mine) return void api.cloudCancelSignIn(id).catch(() => {});
+      mine.id = id;
+      setPage(url);
+      await Promise.all([api.cloudFinishSignIn(id), open(url)]);
+      await actions.refreshCloudAccount();
+      await actions.loadCloudCatalogs();
     } catch (e) {
-      setError(customerText(String(e)));
+      if (attempt.current === mine) setError(customerText(String(e)));
     } finally {
-      setBusy(false);
+      if (attempt.current === mine) {
+        attempt.current = null;
+        setPage(null);
+        setBusy(false);
+      }
     }
   };
-  const input = "selectable w-full rounded-md border border-border bg-bg px-2.5 py-1.5 text-xs outline-none focus:border-accent";
-  return (
-    <form
-      aria-label={mode === "signUp" ? "Create a Suneiro account" : "Sign in to Suneiro Cloud"}
-      className="space-y-2 text-xs"
-      onSubmit={(e) => {
-        e.preventDefault();
-        void run(async () => {
-          await prepare?.();
-          if (mode === "signUp") {
-            const next = await api.cloudSignUp(email, password);
-            if (next === "verifyEmail") {
-              setVerifying(email.trim());
-              setMode("signIn");
-              return;
-            }
-          } else {
-            await api.cloudSignIn(email, password);
-          }
-          setPassword("");
-          setVerifying(null);
-          await actions.refreshCloudAccount();
-          await actions.loadCloudCatalogs();
-        });
-      }}
-    >
-      {verifying && (
-        <p role="status" className="selectable rounded-md bg-hover px-2.5 py-2">
-          We sent a verification link to {verifying}. Open it, then sign in below.{" "}
-          <button
-            type="button"
-            disabled={busy}
-            className="underline hover:text-fg"
-            onClick={() =>
-              void run(async () => {
-                await api.cloudResendVerification(verifying);
-                toast("Verification email sent", "info");
-              })
-            }
-          >
-            Send it again
-          </button>
+  const main = "flex items-center gap-1.5 rounded-md bg-accent px-3 py-1.5 text-accent-fg disabled:opacity-50";
+  const other = "rounded-md border border-border px-3 py-1.5 hover:bg-hover disabled:opacity-50";
+  if (page)
+    return (
+      <div role="status" aria-label="Sign-in in the browser" className="space-y-2 text-xs">
+        <p className="flex items-center gap-1.5">
+          <Loader2 size={12} className="animate-spin" /> Finish signing in in your browser.
         </p>
-      )}
-      <div className="grid gap-2 sm:grid-cols-2">
-        <input aria-label="Email" type="email" autoComplete="email" placeholder="Email" value={email} onChange={(e) => setEmail(e.target.value)} disabled={busy} className={input} required />
-        <input
-          aria-label="Password"
-          type="password"
-          autoComplete={mode === "signUp" ? "new-password" : "current-password"}
-          placeholder={mode === "signUp" ? "Choose a password" : "Password"}
-          value={password}
-          onChange={(e) => setPassword(e.target.value)}
-          disabled={busy}
-          className={input}
-          required
-        />
-      </div>
-      <div className="flex flex-wrap items-center gap-3">
-        <button disabled={busy || !email.trim() || !password} className="flex items-center gap-1.5 rounded-md bg-accent px-3 py-1.5 text-accent-fg disabled:opacity-50">
-          {busy && <Loader2 size={12} className="animate-spin" />}
-          {mode === "signUp" ? "Create account" : "Sign in"}
-        </button>
-        <button
-          type="button"
-          disabled={busy}
-          className="text-muted underline hover:text-fg"
-          onClick={() => {
-            setMode(mode === "signUp" ? "signIn" : "signUp");
-            setError(null);
-          }}
-        >
-          {mode === "signUp" ? "I already have an account" : "Create an account"}
-        </button>
-        {mode === "signIn" && (
+        {unopened && (
+          <p className="text-muted">
+            The browser didn't open. Copy this address into it: <span className="selectable break-all text-fg">{page}</span>
+          </p>
+        )}
+        <div className="flex flex-wrap gap-2">
+          <button type="button" className={other} onClick={() => void open(page)}>
+            Open the page again
+          </button>
           <button
             type="button"
-            disabled={busy}
-            className="text-muted underline hover:text-fg"
-            onClick={() =>
-              void run(async () => {
-                await prepare?.();
-                await openCloudBrowser(await api.cloudForgotPasswordUrl());
-              })
-            }
+            className={other}
+            onClick={() => {
+              stop();
+              setPage(null);
+              setBusy(false);
+            }}
           >
-            Forgot password?
+            Cancel
           </button>
-        )}
+        </div>
       </div>
+    );
+  const buttons = [
+    <button key="in" type="button" disabled={busy} className={newcomer ? other : main} onClick={() => void start(false)}>
+      Sign in
+    </button>,
+    <button key="up" type="button" disabled={busy} className={newcomer ? main : other} onClick={() => void start(true)}>
+      Create an account
+    </button>,
+  ];
+  return (
+    <div role="group" aria-label="Suneiro account" className="space-y-2 text-xs">
+      <div className="flex flex-wrap items-center gap-2">
+        {newcomer ? buttons.reverse() : buttons}
+        {busy && <Loader2 size={12} className="animate-spin" />}
+      </div>
+      <p className="text-muted">Opens your browser and brings you back here.</p>
       {error && (
         <p role="alert" className="selectable text-danger">
-          {isInviteRequired(error) ? `Suneiro Cloud isn't open for this account yet.${MAC_KEEPS_WORKING}` : error}
+          {error}
         </p>
       )}
-    </form>
+    </div>
   );
 }
 /** Cloud isn't open for this account yet (Phantom `cloud_invite_required`). */

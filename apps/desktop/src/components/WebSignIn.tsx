@@ -54,14 +54,14 @@ export function WebSignIn() {
           <div className="mt-2 flex w-full max-w-xs flex-col gap-2">
             <button
               disabled={busy}
-              onClick={() => void run(() => api.cloudSignIn("", ""))}
+              onClick={() => void run(() => api.cloudSignIn())}
               className="flex items-center justify-center gap-2 rounded-md bg-accent px-3 py-2 font-medium text-accent-fg disabled:opacity-50"
             >
               {busy ? <Loader2 size={14} className="animate-spin" /> : <Cloud size={14} />} Sign in to Suneiro Cloud
             </button>
             <button
               disabled={busy}
-              onClick={() => void run(() => api.cloudSignUp("", ""))}
+              onClick={() => void run(() => api.cloudSignUp())}
               className="flex items-center justify-center gap-2 rounded-md border border-border px-3 py-2 font-medium hover:bg-hover disabled:opacity-50"
             >
               <UserPlus size={14} /> Create account

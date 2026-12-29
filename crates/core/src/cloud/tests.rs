@@ -1,6 +1,8 @@
 use super::*;
 #[path = "account_changes_tests.rs"]
 mod account_changes_tests;
+#[path = "browser_sign_in_tests.rs"]
+mod browser_sign_in_tests;
 #[path = "archive_tests.rs"]
 mod archive_tests;
 #[path = "endpoint_tests.rs"]
@@ -476,19 +478,12 @@ fn ploy_session(access: &str, refresh: &str) -> Value {
     json!({"accessToken": access, "accessExpiresAt": "2030-01-01T00:00:00.000Z", "refreshToken": refresh, "refreshExpiresAt": "2030-01-08T00:00:00.000Z"})
 }
 #[tokio::test]
-async fn password_sign_in_and_serialized_rotating_refresh() -> Result<()> {
+async fn a_stored_login_loads_refreshes_once_and_signs_out() -> Result<()> {
     let refreshes = Arc::new(AtomicUsize::new(0));
     let count = refreshes.clone();
     let (first, second) = (access_token("a1", 30), access_token("a2", 3600));
-    let (a1, a2) = (first.clone(), second.clone());
+    let a2 = second.clone();
     let fixture = server(move |r| {
-        if r.path == "/_ploy/auth/signin" {
-            assert_eq!(r.body["email"], "ada@example.com");
-            assert_eq!(r.body["password"], "correct horse battery");
-            assert_eq!(r.body["transport"], "token");
-            assert!(!r.headers.contains_key("origin"), "token transport is refused with an Origin header");
-            return Reply::ok(json!({"user": {"id": "user-1", "email": "ada@example.com", "emailVerified": true}, "session": ploy_session(&a1, "r1")}));
-        }
         if r.path == "/_ploy/auth/token" {
             assert_eq!(r.body["grant_type"], "refresh_token");
             assert_eq!(r.body["refresh_token"], "r1");
@@ -503,22 +498,18 @@ async fn password_sign_in_and_serialized_rotating_refresh() -> Result<()> {
     })
     .await;
     let vault = Arc::new(Vault::default());
-    let auth = Arc::new(auth::Auth::new(
-        http::client()?,
-        CloudConfig {
-            endpoint: fixture.endpoint.clone(),
-        },
-        vault.clone(),
-    ));
-    auth.sign_in(" ada@example.com ", "correct horse battery")
-        .await?;
+    let config = CloudConfig {
+        endpoint: fixture.endpoint.clone(),
+    };
+    // The format of the keychain entry that people have.
+    vault.save(
+        &auth::namespace(&config),
+        &json!({"access": first, "refresh": "r1", "expires": 0, "subject": "user-1", "email": "ada@example.com"})
+            .to_string(),
+    )?;
+    let auth = Arc::new(auth::Auth::new(http::client()?, config, vault.clone()));
     assert!(auth.account().connected);
     assert_eq!(auth.account().subject.as_deref(), Some("ada@example.com"));
-    let stored = vault.values.lock().values().next().unwrap().clone();
-    assert!(
-        !stored.contains("correct horse battery"),
-        "passwords never enter the vault"
-    );
     let (a, b) = tokio::join!(auth.token(), auth.token());
     assert_eq!(a?, second);
     assert_eq!(b?, second);
@@ -573,65 +564,6 @@ async fn lost_refresh_ack_is_consumed_once_even_after_restart() -> Result<()> {
     assert!(vault.values.lock().is_empty());
     assert!(!auth.account().connected);
     assert!(!restarted.account().connected);
-    Ok(())
-}
-#[tokio::test]
-async fn refused_or_malformed_sign_in_never_enters_vault() -> Result<()> {
-    let fixture = server(|r| {
-        if r.path != "/_ploy/auth/signin" {
-            return Reply::error(404);
-        }
-        match r.body["email"].as_str().unwrap_or("") {
-            "wrong@example.com" => Reply {
-                status: 401,
-                body: json!({"error": "Invalid credentials", "code": "invalid_credentials"}),
-                drop: false,
-            },
-            "new@example.com" => Reply {
-                status: 403,
-                body: json!({"error": "Verify", "code": "email_not_verified"}),
-                drop: false,
-            },
-            "nosession@example.com" => {
-                Reply::ok(json!({"user": {"id": "user-1", "email": "nosession@example.com"}}))
-            }
-            _ => Reply::ok(
-                json!({"user": {"id": "user-1"}, "session": ploy_session("not-a-jwt", "r1")}),
-            ),
-        }
-    })
-    .await;
-    let vault = Arc::new(Vault::default());
-    let auth = auth::Auth::new(
-        http::client()?,
-        CloudConfig {
-            endpoint: fixture.endpoint.clone(),
-        },
-        vault.clone(),
-    );
-    let wrong = auth
-        .sign_in("wrong@example.com", "pw")
-        .await
-        .unwrap_err()
-        .to_string();
-    assert!(wrong.contains("Wrong email or password"), "{wrong}");
-    let unverified = auth
-        .sign_in("new@example.com", "pw")
-        .await
-        .unwrap_err()
-        .to_string();
-    assert!(unverified.contains("Verify your email"), "{unverified}");
-    assert!(auth.sign_in("nosession@example.com", "pw").await.is_err());
-    assert!(auth.sign_in("bad-token@example.com", "pw").await.is_err());
-    assert!(auth.sign_in("not-an-email", "pw").await.is_err());
-    assert!(auth.sign_in("ada@example.com", "").await.is_err());
-    assert_eq!(
-        fixture.requests.lock().len(),
-        4,
-        "invalid input never reaches the server"
-    );
-    assert!(vault.values.lock().is_empty());
-    assert!(!auth.account().connected);
     Ok(())
 }
 #[tokio::test]
@@ -1834,97 +1766,6 @@ async fn public_repository_registration_requires_native_consent_and_never_expand
         .all(|r| !r.raw_body.contains("native-access") && !r.raw_body.contains("native-refresh")));
     native.detach();
     cloud.detach();
-    Ok(())
-}
-#[tokio::test]
-async fn sign_up_needs_ploy_auth_discovery_and_email_verification_before_sign_in() -> Result<()> {
-    let verified = Arc::new(AtomicUsize::new(0));
-    let state = verified.clone();
-    let access = access_token("account-access", 3600);
-    let token = access.clone();
-    let fixture = server(move |r| {
-        if r.path == "/.well-known/phantom" {
-            assert!(!r.headers.contains_key("authorization"));
-            return Reply::ok(json!({"schemaVersion":1,"authentication":{"mode":"bearer","ployAuth":{"path":"/_ploy/auth","signup":true}}}));
-        }
-        if r.path == "/_ploy/auth/signup" {
-            assert_eq!(r.body["email"], "new@example.com");
-            assert!(r.body.get("transport").is_none());
-            return Reply::ok(json!({"user":{"id":"user-new","email":"new@example.com","emailVerified":false},"emailVerificationRequired":true}));
-        }
-        if r.path == "/_ploy/auth/email/verify/request" {
-            return Reply::ok(json!({"success": true}));
-        }
-        if r.path == "/_ploy/auth/signin" {
-            if state.load(Ordering::SeqCst) == 0 {
-                return Reply { status: 403, body: json!({"code":"email_not_verified"}), drop: false };
-            }
-            return Reply::ok(json!({"user":{"id":"user-new","email":"new@example.com","emailVerified":true},"session":ploy_session(&token,"account-refresh")}));
-        }
-        if r.path == "/v1/capabilities" {
-            return Reply::ok(capabilities());
-        }
-        if r.path == "/v1/tasks?limit=100" {
-            return Reply::ok(json!({"tasks":[]}));
-        }
-        Reply::error(404)
-    })
-    .await;
-    let (_dir, store, cloud, vault, _) = setup(&fixture.endpoint);
-    cloud.bootstrap().await?;
-    assert_eq!(
-        cloud.sign_up("new@example.com", "a long password").await?,
-        auth::SignUp::VerifyEmail
-    );
-    assert!(!cloud.account().connected);
-    cloud.resend_verification("new@example.com").await?;
-    let early = cloud
-        .sign_in("new@example.com", "a long password")
-        .await
-        .unwrap_err()
-        .to_string();
-    assert!(early.contains("Verify your email"), "{early}");
-    verified.store(1, Ordering::SeqCst);
-    let account = cloud.sign_in("new@example.com", "a long password").await?;
-    assert!(account.connected);
-    assert_eq!(account.subject.as_deref(), Some("new@example.com"));
-    assert_eq!(
-        cloud.account_page("/forgot-password")?,
-        format!("{}/_ploy/auth/forgot-password", fixture.endpoint)
-    );
-    let settings: String =
-        store
-            .conn
-            .lock()
-            .query_row("SELECT group_concat(value) FROM settings", [], |r| r.get(0))?;
-    assert!(!settings.contains("account-refresh") && !settings.contains(&access));
-    assert!(!settings.contains("a long password"));
-    assert!(vault
-        .values
-        .lock()
-        .values()
-        .any(|v| v.contains("account-refresh")));
-    cloud.sign_out()?;
-    Ok(())
-}
-#[tokio::test]
-async fn deployments_without_ploy_auth_are_refused_before_any_password_is_sent() -> Result<()> {
-    let fixture = server(|r| {
-        if r.path == "/.well-known/phantom" {
-            return Reply::ok(json!({"schemaVersion":1,"authentication":{"mode":"bearer"}}));
-        }
-        Reply::error(404)
-    })
-    .await;
-    let (_dir, _store, cloud, vault, _) = setup(&fixture.endpoint);
-    assert!(cloud.sign_in("ada@example.com", "pw").await.is_err());
-    assert!(cloud.sign_up("ada@example.com", "pw").await.is_err());
-    assert!(fixture
-        .requests
-        .lock()
-        .iter()
-        .all(|r| r.path == "/.well-known/phantom"));
-    assert!(vault.values.lock().is_empty());
     Ok(())
 }
 #[tokio::test]
