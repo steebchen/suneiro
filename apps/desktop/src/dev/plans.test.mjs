@@ -46,18 +46,22 @@ test("catalog has no free plan and the three prices, all on sale", () => {
 // Change it only together with steebchen/phantom#92 and steebchen/suneiro-waitlist#10.
 const PRODUCTION = { maxConcurrentTasks: 2, dailyTurns: 50, maxTurnSeconds: 9000, maxModelRequests: 100 };
 
-// The accounts service's number for each plan (`suneiro-waitlist/src/plans.ts`).
-const DAILY_MODEL_REQUESTS = { "cloud-starter": 1_000, "cloud-pro": 3_000, "cloud-team": 6_500 };
+// The accounts service's numbers for each plan (`GET /v1/plans`, `suneiro-waitlist/src/plans.ts`).
+const OWN = {
+  "cloud-starter": { dailyModelRequests: 1_000, monthlySandboxMinutes: 10_000 },
+  "cloud-pro": { dailyModelRequests: 3_000, monthlySandboxMinutes: 40_000 },
+  "cloud-team": { dailyModelRequests: 6_500, monthlySandboxMinutes: 80_000 },
+};
 
 test("catalog mirrors production's limits", () => {
   assert.deepEqual(Object.fromEntries(PLANS.map((p) => [p.id, p.entitlements])), {
-    "cloud-starter": { ...PRODUCTION, maxConcurrentTasks: 1, dailyModelRequests: DAILY_MODEL_REQUESTS["cloud-starter"] },
-    "cloud-pro": { ...PRODUCTION, dailyModelRequests: DAILY_MODEL_REQUESTS["cloud-pro"] },
-    "cloud-team": { ...PRODUCTION, dailyModelRequests: DAILY_MODEL_REQUESTS["cloud-team"] },
+    "cloud-starter": { ...PRODUCTION, maxConcurrentTasks: 1, ...OWN["cloud-starter"] },
+    "cloud-pro": { ...PRODUCTION, ...OWN["cloud-pro"] },
+    "cloud-team": { ...PRODUCTION, ...OWN["cloud-team"] },
   });
 });
 
-test("no plan's text promises more than production gives, or a number of minutes per month", () => {
+test("no plan's text promises more than production and the accounts service give", () => {
   for (const { id, description, features } of PLANS) {
     const text = [description, ...features].join("\n");
     for (const [said, most] of [
@@ -65,13 +69,13 @@ test("no plan's text promises more than production gives, or a number of minutes
       [/([\d,]+) turns\b/g, PRODUCTION.dailyTurns],
       [/([\d,]+) minutes per task\b/g, PRODUCTION.maxTurnSeconds / 60],
       [/([\d,]+) model requests if sooner\b/g, PRODUCTION.maxModelRequests],
-      [/([\d,]+) model requests a day\b/g, DAILY_MODEL_REQUESTS[id]],
+      [/([\d,]+) model requests a day\b/g, OWN[id].dailyModelRequests],
+      [/([\d,]+) sandbox minutes a month\b/g, OWN[id].monthlySandboxMinutes],
     ]) {
       const numbers = [...text.matchAll(said)].map((match) => Number(match[1].replaceAll(",", "")));
       assert.ok(numbers.length, `${id} names ${said}`);
       for (const number of numbers) assert.ok(number <= most, `${id}: ${number} is more than ${most} (${said})`);
     }
-    assert.doesNotMatch(text, /\d[^\n]*minutes[^\n]*\bmonth/, id);
   }
 });
 
@@ -84,6 +88,7 @@ test("every plan's text names its limits as upper limits, and only what Cloud ha
         id === "cloud-starter" ? "Small cloud computers" : "Small, medium and large cloud computers",
         limits.maxConcurrentTasks === 1 ? "1 cloud task at a time" : `Up to ${limits.maxConcurrentTasks} cloud tasks at once`,
         `Up to ${limits.dailyTurns} turns and ${limits.dailyModelRequests.toLocaleString("en-US")} model requests a day`,
+        `Up to ${limits.monthlySandboxMinutes.toLocaleString("en-US")} sandbox minutes a month`,
         `Up to ${limits.maxTurnSeconds / 60} minutes per task at a time, or ${limits.maxModelRequests} model requests if sooner`,
         "The model gpt-6-luna included",
       ],
@@ -94,7 +99,7 @@ test("every plan's text names its limits as upper limits, and only what Cloud ha
 const PER_TASK = "Up to 150 minutes per task at a time, or 100 model requests if sooner";
 
 test("the time per task and its model requests are one sentence, the same on every plan", () => {
-  for (const { id, features } of PLANS) assert.equal(features[4], PER_TASK, id);
+  for (const { id, features } of PLANS) assert.equal(features[5], PER_TASK, id);
 });
 
 test("without a plan the card says the server's minutes, and only then", () => {

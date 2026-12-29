@@ -16,14 +16,15 @@ import { create } from "zustand";
  * production gives every account today (`scripts/provision-production.ts`: 2 tasks at once,
  * 50 turns in 24 hours, 150 minutes and 100 model requests per task), also where the accounts
  * service says more. Change them only together with steebchen/phantom#92 and
- * steebchen/suneiro-waitlist#10. Minutes per month are not decided, so no number is named here;
- * the apps show the server's (`usageLabel`).
+ * steebchen/suneiro-waitlist#10. Model requests a day and sandbox minutes a month are the plan's own,
+ * as the accounts service has them.
  */
 export type PlanId = "cloud-starter" | "cloud-pro" | "cloud-team";
 export interface PlanLimits {
   maxConcurrentTasks: number;
   dailyTurns: number;
   dailyModelRequests: number;
+  monthlySandboxMinutes: number;
   maxTurnSeconds: number;
   maxModelRequests: number;
 }
@@ -47,9 +48,12 @@ const PER_TASK = perTask(TASK);
  * (`dailyModelRequests`), which Phantom enforces from steebchen/phantom#188 on; capabilities don't report them.
  */
 const DAILY_MODEL_REQUESTS: Record<PlanId, number> = { "cloud-starter": 1_000, "cloud-pro": 3_000, "cloud-team": 6_500 };
+/** The same for sandbox minutes a month (`monthlySandboxMinutes`): the time that turns run in the billing period. */
+const MONTHLY_SANDBOX_MINUTES: Record<PlanId, number> = { "cloud-starter": 10_000, "cloud-pro": 40_000, "cloud-team": 80_000 };
 const DAILY_TURNS = 50;
-const daily = (id: PlanId) => ({ dailyTurns: DAILY_TURNS, dailyModelRequests: DAILY_MODEL_REQUESTS[id] });
+const own = (id: PlanId) => ({ dailyTurns: DAILY_TURNS, dailyModelRequests: DAILY_MODEL_REQUESTS[id], monthlySandboxMinutes: MONTHLY_SANDBOX_MINUTES[id] });
 const perDay = (id: PlanId) => `Up to ${DAILY_TURNS} turns and ${DAILY_MODEL_REQUESTS[id].toLocaleString("en-US")} model requests a day`;
+const perMonth = (id: PlanId) => `Up to ${MONTHLY_SANDBOX_MINUTES[id].toLocaleString("en-US")} sandbox minutes a month`;
 const credits = (dollars: number) => `$${dollars} in AI and sandbox credits every month`;
 /** Phantom decides which sizes a plan gets (`machine-size.ts`); the larger ones for Cloud Team need steebchen/phantom#187. */
 const LARGER_MACHINES = "Small, medium and large cloud computers";
@@ -60,13 +64,14 @@ export const PLANS: readonly Plan[] = [
     description: "For trying agents in the cloud, one task at a time.",
     priceDisplay: "$19 a month",
     pricePlaceholder: false,
-    entitlements: { maxConcurrentTasks: 1, ...daily("cloud-starter"), ...TASK },
+    entitlements: { maxConcurrentTasks: 1, ...own("cloud-starter"), ...TASK },
     limitsPlaceholder: true,
     features: [
       credits(19),
       "Small cloud computers",
       "1 cloud task at a time",
       perDay("cloud-starter"),
+      perMonth("cloud-starter"),
       PER_TASK,
       "The model gpt-6-luna included",
     ],
@@ -77,13 +82,14 @@ export const PLANS: readonly Plan[] = [
     description: "For individual developers running agents in the cloud.",
     priceDisplay: "$79 a month",
     pricePlaceholder: false,
-    entitlements: { maxConcurrentTasks: 2, ...daily("cloud-pro"), ...TASK },
+    entitlements: { maxConcurrentTasks: 2, ...own("cloud-pro"), ...TASK },
     limitsPlaceholder: true,
     features: [
       credits(79),
       LARGER_MACHINES,
       "Up to 2 cloud tasks at once",
       perDay("cloud-pro"),
+      perMonth("cloud-pro"),
       PER_TASK,
       "The model gpt-6-luna included",
     ],
@@ -94,13 +100,14 @@ export const PLANS: readonly Plan[] = [
     description: "For heavier use: more sandbox minutes per month.",
     priceDisplay: "$199 a month",
     pricePlaceholder: false,
-    entitlements: { maxConcurrentTasks: 2, ...daily("cloud-team"), ...TASK },
+    entitlements: { maxConcurrentTasks: 2, ...own("cloud-team"), ...TASK },
     limitsPlaceholder: true,
     features: [
       credits(199),
       LARGER_MACHINES,
       "Up to 2 cloud tasks at once",
       perDay("cloud-team"),
+      perMonth("cloud-team"),
       PER_TASK,
       "The model gpt-6-luna included",
     ],
