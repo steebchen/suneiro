@@ -33,8 +33,12 @@ async function openPlan(planId: PlanId, plansUrl?: string) {
 const onSale = PLANS.filter((plan) => PLANS_ON_SALE.includes(plan.id));
 /** `PLANS` goes from the smallest plan to the largest; an unknown one can still be upgraded. */
 const rank = (planId: string | null | undefined) => PLANS.findIndex((plan) => plan.id === planId);
-/** The plans on sale that raise the limit named by `reason` for an account on `planId`. Turns are the same on every plan. */
-const upgrades = (reason: string, planId: string | null | undefined) => (isTurnLimit(reason) ? [] : onSale.filter((plan) => rank(plan.id) > rank(planId)));
+/** The plans on sale that raise the limit named by `reason` for an account on `planId`. Turns are the same on every plan, tasks at once on some. */
+const upgrades = (reason: string, planId: string | null | undefined) => {
+  if (isTurnLimit(reason)) return [];
+  const atOnce = reason.startsWith("Your plan runs ") ? (PLANS[rank(planId)]?.entitlements.maxConcurrentTasks ?? 0) : 0;
+  return onSale.filter((plan) => rank(plan.id) > rank(planId) && plan.entitlements.maxConcurrentTasks > atOnce);
+};
 
 /**
  * Plan picker shown when Phantom answers 402 plan_required, and the
@@ -278,7 +282,7 @@ export function CloudPlan() {
       {/* An entitled plan: its features and "Change plan", unless the limit prompt below already offers the plans. */}
       {current && current.status !== "unknown" && !required && !limitReached && (
         <div className="flex flex-wrap items-center gap-2 text-muted">
-          <span>{PLANS.find((plan) => plan.id === current.planId)?.features.slice(0, 2).join(" · ")}</span>
+          <span>{PLANS.find((plan) => plan.id === current.planId)?.features.slice(1, 3).join(" · ")}</span>
           <button type="button" className="underline hover:text-fg" onClick={() => void platform.openUrl(safePlansUrl(current.plansUrl)).catch(() => toast("Could not open suneiro.com. Visit suneiro.com/pricing in your browser."))}>
             Change plan
           </button>

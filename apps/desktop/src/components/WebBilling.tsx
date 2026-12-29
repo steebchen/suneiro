@@ -1,8 +1,8 @@
-import { type ReactNode, useEffect } from "react";
+import { type ReactNode, useEffect, useState } from "react";
 import clsx from "clsx";
-import { ArrowLeft, CreditCard, Loader2, RotateCw, X } from "lucide-react";
+import { ArrowLeft, Check, CreditCard, Loader2, RotateCw, X } from "lucide-react";
 import { TASKS_CLOSED } from "../lib/cloud";
-import { planName, PLANS_ON_SALE, planUnread, statusLabel, taskLimitsLabel, taskTime, usageLabel, usePlanStore } from "../lib/plans";
+import { isOnSale, planFeatures, planName, PLANS, planUnread, statusLabel, taskLimitsLabel, taskTime, usageLabel, usePlanStore } from "../lib/plans";
 import { chatsKept } from "../lib/retention";
 import { actions, useStore } from "../lib/store";
 import { day, openCheckout, openPortal, planWords, useBilling, waitForPlan } from "../lib/web/billing";
@@ -80,69 +80,112 @@ function ReturnNotice() {
   return null;
 }
 
-/** Web: the current plan, and subscribing or managing it on the hosted pages. */
-export function BillingPage() {
-  const current = usePlanStore((s) => s.current);
-  const required = usePlanStore((s) => s.required);
-  const load = usePlanStore((s) => s.load);
-  const limitReached = usePlanStore((s) => s.limitReached);
-  const apiKey = useStore((s) => s.cloudAccount?.subject?.startsWith("key:") ?? false);
-  // Nothing about billing is said before Suneiro Cloud has answered once.
-  const known = useStore((s) => Object.keys(s.cloudFeatures).length > 0);
-  const offered = useStore((s) => s.cloudFeatures.billing === true);
+/** Reads the plan when a page that shows it opens. What a hosted page left to say goes with the page. */
+function usePlanRead() {
   useEffect(() => {
     if (!useBilling.getState().wait) void actions.readPlan();
     return () => {
       if (!useBilling.getState().wait) useBilling.setState({ problem: null, outcome: null });
     };
   }, []);
+}
+
+/** The plan as Suneiro Cloud reports it, on the Billing and the Account page. */
+function PlanSummary({ title, children }: { title: string; children?: ReactNode }) {
+  const current = usePlanStore((s) => s.current);
+  const required = usePlanStore((s) => s.required);
+  const load = usePlanStore((s) => s.load);
+  const limitReached = usePlanStore((s) => s.limitReached);
+  const known = useStore(cloudAnswered);
   const retention = useStore((s) => s.cloudRetention);
   const archive = useStore((s) => s.archiveDays);
   const words = planWords(current, required, retention, archive);
   const plan = current && current.status !== "unknown" ? current : null;
   const usage = plan?.usage ? usageLabel(plan.usage) : "";
   const tasks = plan?.entitled ? plan.tasks : undefined;
-  const again = (
+  return (
+    <section aria-label={title} className="space-y-3">
+      <h2 className="text-[15px] font-semibold">{title}</h2>
+      {!known && load !== "failed" ? (
+        <p role="status" className="flex items-center gap-2 text-muted">
+          <Loader2 size={13} className="animate-spin" /> Checking your plan…
+        </p>
+      ) : !known ? (
+        <div role="status" className="flex flex-wrap items-center gap-3 text-muted">
+          Your plan couldn't be read. <CheckAgain />
+        </div>
+      ) : (
+        <>
+          <div role="status" className="space-y-1">
+            <p className={clsx("text-[13px] font-medium", words.warn && "text-warn")}>{words.title}</p>
+            {words.detail && <p className="text-muted">{words.detail}</p>}
+            {limitReached && !required && <p className="text-warn">{limitReached}</p>}
+            {load === "failed" && <p className="text-muted">This is the last known state. It couldn't be refreshed just now.</p>}
+          </div>
+          {plan && plan.status !== "none" && (
+            <dl className="divide-y divide-border rounded-lg border border-border">
+              <WebRow label="Plan">
+                <span className="font-medium">{planName(plan.planId)}</span>
+                <span className={clsx("rounded px-1.5 py-0.5", plan.entitled ? "bg-hover" : "bg-del-bg text-del-fg")}>{plan.status === "canceled" ? "Ended" : plan.cancelAtPeriodEnd ? "Cancelled" : statusLabel(plan)}</span>
+              </WebRow>
+              {plan.currentPeriodEnd && <WebRow label={plan.status === "trialing" ? "Trial until" : "Paid until"}>{day(plan.currentPeriodEnd)}</WebRow>}
+              {usage && <WebRow label="Used">{usage}</WebRow>}
+              {tasks?.atOnce !== undefined && <WebRow label="Tasks at once">{tasks.atOnce}</WebRow>}
+              {tasks?.secondsPerTask !== undefined && <WebRow label="Time per task">{taskTime(tasks.secondsPerTask)}</WebRow>}
+            </dl>
+          )}
+        </>
+      )}
+      {children}
+    </section>
+  );
+}
+
+/** Nothing about billing is said before Suneiro Cloud has answered once. */
+const cloudAnswered = (s: ReturnType<typeof useStore.getState>) => Object.keys(s.cloudFeatures).length > 0;
+
+function CheckAgain() {
+  const load = usePlanStore((s) => s.load);
+  return (
     <button type="button" disabled={load === "loading"} onClick={() => void actions.readPlan()} className={webButton}>
       <RotateCw size={12} className={clsx(load === "loading" && "animate-spin")} /> Check again
     </button>
   );
+}
+
+/** Account page: the plan, and the way to the page where it is bought or changed. */
+export function AccountPlan() {
+  usePlanRead();
+  const current = usePlanStore((s) => s.current);
+  const required = usePlanStore((s) => s.required);
+  const offered = useStore((s) => s.cloudFeatures.billing === true);
+  const subscribe = offered && planWords(current, required, null).next === "subscribe";
+  return (
+    <PlanSummary title="Plan">
+      <button type="button" onClick={() => actions.openBilling()} className={subscribe ? webPrimary : webButton}>
+        <CreditCard size={12} /> {subscribe ? "See plans" : "Billing"}
+      </button>
+    </PlanSummary>
+  );
+}
+
+/** Web: the current plan, and subscribing or managing it on the hosted pages. */
+export function BillingPage() {
+  usePlanRead();
+  const current = usePlanStore((s) => s.current);
+  const required = usePlanStore((s) => s.required);
+  const apiKey = useStore((s) => s.cloudAccount?.subject?.startsWith("key:") ?? false);
+  const known = useStore(cloudAnswered);
+  const offered = useStore((s) => s.cloudFeatures.billing === true);
+  const retention = useStore((s) => s.cloudRetention);
+  const archive = useStore((s) => s.archiveDays);
+  const words = planWords(current, required, retention, archive);
+  const plan = current && current.status !== "unknown" ? current : null;
+  const again = <CheckAgain />;
   return (
     <WebPage title="Billing">
       <ReturnNotice />
-      <section aria-label="Current plan" className="space-y-3">
-        <h2 className="text-[15px] font-semibold">Current plan</h2>
-        {!known && load !== "failed" ? (
-          <p role="status" className="flex items-center gap-2 text-muted">
-            <Loader2 size={13} className="animate-spin" /> Checking your plan…
-          </p>
-        ) : !known ? (
-          <div role="status" className="flex flex-wrap items-center gap-3 text-muted">
-            Your plan couldn't be read. {again}
-          </div>
-        ) : (
-          <>
-            <div role="status" className="space-y-1">
-              <p className={clsx("text-[13px] font-medium", words.warn && "text-warn")}>{words.title}</p>
-              {words.detail && <p className="text-muted">{words.detail}</p>}
-              {limitReached && !required && <p className="text-warn">{limitReached}</p>}
-              {load === "failed" && <p className="text-muted">This is the last known state. It couldn't be refreshed just now.</p>}
-            </div>
-            {plan && plan.status !== "none" && (
-              <dl className="divide-y divide-border rounded-lg border border-border">
-                <WebRow label="Plan">
-                  <span className="font-medium">{planName(plan.planId)}</span>
-                  <span className={clsx("rounded px-1.5 py-0.5", plan.entitled ? "bg-hover" : "bg-del-bg text-del-fg")}>{plan.status === "canceled" ? "Ended" : plan.cancelAtPeriodEnd ? "Cancelled" : statusLabel(plan)}</span>
-                </WebRow>
-                {plan.currentPeriodEnd && <WebRow label={plan.status === "trialing" ? "Trial until" : "Paid until"}>{day(plan.currentPeriodEnd)}</WebRow>}
-                {usage && <WebRow label="Used">{usage}</WebRow>}
-                {tasks?.atOnce !== undefined && <WebRow label="Tasks at once">{tasks.atOnce}</WebRow>}
-                {tasks?.secondsPerTask !== undefined && <WebRow label="Time per task">{taskTime(tasks.secondsPerTask)}</WebRow>}
-              </dl>
-            )}
-          </>
-        )}
-      </section>
+      <PlanSummary title="Current plan" />
       {known && (offered ? <BillingActions next={words.next} ended={plan?.status === "canceled"} again={again} /> : (
         <section aria-label="Subscription" className="space-y-2 rounded-lg border border-border px-4 py-3">
           <p>{apiKey ? "Billing belongs to a Suneiro account. You are signed in with an API key." : "Billing isn't available right now, so you can't subscribe or change a plan here."}</p>
@@ -155,7 +198,8 @@ export function BillingPage() {
 }
 
 function BillingActions({ next, ended, again }: { next: "subscribe" | "manage" | null; ended: boolean; again: ReactNode }) {
-  const { leaving, problem, wait, outcome } = useBilling();
+  const { leaving, problem, wait, outcome, picked } = useBilling();
+  const current = usePlanStore((s) => s.current);
   // A picture is only in this page's memory; text and place are kept (billing.ts).
   const images = useStore((s) => Object.values(s.attachments).some((list) => list.length > 0));
   // Not while a finished checkout is still being confirmed: nobody should pay twice.
@@ -178,16 +222,40 @@ function BillingActions({ next, ended, again }: { next: "subscribe" | "manage" |
         <>
           <h2 className="text-[15px] font-semibold">Subscribe</h2>
           <ul className="divide-y divide-border rounded-lg border border-border">
-            {PLANS_ON_SALE.map((id) => (
-              <li key={id} className="flex items-center gap-3 px-4 py-2.5">
-                <span className="min-w-0 flex-1 font-medium">{planName(id)}</span>
-                <button type="button" disabled={leaving !== null} onClick={() => void openCheckout(id)} aria-label={`Subscribe to ${planName(id)}`} className={webPrimary}>
-                  Subscribe
-                </button>
+            {PLANS.filter((plan) => isOnSale(plan.id)).map((plan) => (
+              <li key={plan.id} aria-current={picked === plan.id || undefined} className={clsx("space-y-3 px-4 py-4 first:rounded-t-lg last:rounded-b-lg", picked === plan.id && "bg-elevated ring-1 ring-accent")}>
+                <div className="flex flex-wrap items-center gap-x-4 gap-y-3">
+                  <div className="min-w-0 flex-1 basis-40 space-y-0.5">
+                    <h3 className="flex flex-wrap items-baseline gap-x-2 text-[13px] font-medium">
+                      {plan.name}
+                      {picked === plan.id && <span className="text-xs font-normal text-accent">Your choice</span>}
+                    </h3>
+                    <p className="text-[13px]">{plan.priceDisplay}</p>
+                  </div>
+                  <button type="button" disabled={leaving !== null} onClick={() => void openCheckout(plan.id)} aria-label={`Subscribe to ${plan.name}`} className={webPrimary}>
+                    Subscribe
+                  </button>
+                </div>
+                <ul className="grid gap-x-4 gap-y-1.5 text-muted sm:grid-cols-2">
+                  {planFeatures(plan, current).map((feature) => (
+                    <li key={feature} className="flex items-start gap-1.5">
+                      <Check size={12} className="mt-0.5 shrink-0 text-accent" /> {feature}
+                    </li>
+                  ))}
+                </ul>
               </li>
             ))}
           </ul>
+          <p className="text-muted">When a task has used its minutes or model requests, you can continue it with the same amount again. All of it counts towards your plan.</p>
           <p className="text-muted">Checkout opens in this tab and shows the price before you pay. Your unsent drafts are kept.</p>
+          <p className="flex flex-wrap gap-x-4 gap-y-1 text-muted">
+            <a className="underline hover:text-fg max-md:py-2.5" href="https://suneiro.com/terms" target="_blank" rel="noreferrer">
+              Terms of service
+            </a>
+            <a className="underline hover:text-fg max-md:py-2.5" href="https://suneiro.com/refunds" target="_blank" rel="noreferrer">
+              Refund policy
+            </a>
+          </p>
         </>
       )}
       {problem && (
@@ -268,7 +336,7 @@ export function PlanGate({ where, className }: { where: "draft" | "dialog" | "ta
       <StartNotice label="Plan needed" className={className}>
         <div className="space-y-0.5">
           <p className="font-medium">
-            {where === "task" ? "New messages need a Cloud plan." : "Running tasks needs a Cloud plan."} Plans aren't on sale yet. You can already add public repositories.
+            {where === "task" ? "New messages need a Cloud plan." : "Running tasks needs a Cloud plan."} Subscribing isn't available right now.
           </p>
           {ran && chatsKept(retention, archive) && <p className="text-muted">{chatsKept(retention, archive)}</p>}
         </div>
@@ -296,6 +364,41 @@ export function PlanGate({ where, className }: { where: "draft" | "dialog" | "ta
           {next === "manage" ? "Manage billing" : "Subscribe"}
         </button>
       )}
+    </StartNotice>
+  );
+}
+
+/** The owner approves this wording. True only while the service lets the agents work without asking (`plan: false`). */
+const FIRST_TASK = "The agent works without asking you first. It changes files, runs commands and uses the open internet on its own, in a cloud computer. Text hidden in a repository or on a web page can mislead it, so don't give it repositories or messages with secrets in them.";
+const FIRST_TASK_KEY = "suneiro.web.firstTaskRead";
+const wasRead = () => {
+  try {
+    return localStorage.getItem(FIRST_TASK_KEY) !== null;
+  } catch {
+    return false;
+  }
+};
+
+/** Above a new task's text box, until the user has confirmed it once in this browser. Without a plan `PlanGate` stands there instead. */
+export function FirstTaskNotice() {
+  const [read, setRead] = useState(wasRead);
+  const required = usePlanStore((s) => s.required);
+  if (read || required) return null;
+  return (
+    <StartNotice label="Before your first task" className="mb-2">
+      <p className="min-w-0 flex-1 basis-56 leading-relaxed">{FIRST_TASK}</p>
+      <button
+        type="button"
+        onClick={() => {
+          setRead(true);
+          try {
+            localStorage.setItem(FIRST_TASK_KEY, "1");
+          } catch {}
+        }}
+        className={webButton}
+      >
+        I understand
+      </button>
     </StartNotice>
   );
 }
