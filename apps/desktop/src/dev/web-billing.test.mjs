@@ -708,7 +708,9 @@ test("account page: identity, password reset with the draft kept, sign out, dele
     await actions.createWorkspace(fake.FAKE_REPO.id);
     actions.setDraft(open().sessionId, "Fix the login");
     await billing.openPasswordPage();
-    assert.equal(new URL(opened[0]).pathname, "/_ploy/auth/forgot-password");
+    const reset = new URL(opened[0]);
+    assert.equal(reset.pathname, "/v1/web-auth/authorize");
+    assert.equal(reset.searchParams.get("page"), "forgot-password");
     t.close();
     const back = await arrive(p, "/");
     await back.done;

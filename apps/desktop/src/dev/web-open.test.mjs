@@ -80,11 +80,10 @@ test("accounts: create account and reset password open the hosted pages and lead
 
   await t.invoke("cloud_sign_up", { email: "", password: "" });
   const signUp = new URL(navigated);
-  assert.equal(signUp.origin + signUp.pathname, "https://phantom.test/_ploy/auth/sign-up");
-  // Ploy Auth returns only to its own origin: the return target is a path there, the authorize request.
-  const back = signUp.searchParams.get("redirectTo");
-  assert.match(back, /^\/v1\/web-auth\/authorize\?/);
-  const authorize = new URL(back, phantom.endpoint).searchParams;
+  // Through the authorize request, so that Suneiro Cloud knows this browser started it; it leads on to Ploy Auth's page.
+  assert.equal(signUp.origin + signUp.pathname, "https://phantom.test/v1/web-auth/authorize");
+  const authorize = signUp.searchParams;
+  assert.equal(authorize.get("page"), "sign-up");
   assert.equal(authorize.get("redirect_uri"), "https://app.test/");
   assert.equal(authorize.get("code_challenge_method"), "S256");
 
@@ -97,8 +96,9 @@ test("accounts: create account and reset password open the hosted pages and lead
   await assert.rejects(newTab().complete(done), /already used\. Sign in again/);
 
   const reset = new URL(await t.invoke("cloud_forgot_password_url"));
-  assert.equal(reset.pathname, "/_ploy/auth/forgot-password");
-  const state = new URL(reset.searchParams.get("redirectTo"), phantom.endpoint).searchParams.get("state");
+  assert.equal(reset.pathname, "/v1/web-auth/authorize");
+  assert.equal(reset.searchParams.get("page"), "forgot-password");
+  const state = reset.searchParams.get("state");
   now += 86_400_001;
   await assert.rejects(newTab().complete(new URL(`https://app.test/?code=c&state=${state}`)), /Sign in again/, "a day-old link is refused");
 
@@ -106,6 +106,7 @@ test("accounts: create account and reset password open the hosted pages and lead
   assert.equal(shared.map.size, 0, "the day-old one is gone");
   await newTab().begin();
   assert.equal(new URL(navigated).pathname, "/v1/web-auth/authorize");
+  assert.ok(!new URL(navigated).searchParams.has("page"));
   assert.deepEqual(JSON.parse(shared.map.get("suneiro.webAuth.pendingLink")).map((started) => started.state), [new URL(navigated).searchParams.get("state")]);
   assert.ok(!requests.some((p) => p.startsWith("/_ploy/")), "the app itself never calls the account endpoints");
 

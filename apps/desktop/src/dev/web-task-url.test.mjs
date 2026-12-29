@@ -595,9 +595,8 @@ const PAGES = { "sign in": "Sign in to Suneiro Cloud", "create account": "Create
 async function goes(t, name = "sign in") {
   t.press(PAGES[name]);
   await t.p.until("the hosted page", () => t.p.went());
-  const went = new URL(t.p.went());
-  const authorize = name === "sign in" ? went : new URL(went.searchParams.get("redirectTo"), went);
-  t.h.open(went.href);
+  const authorize = new URL(t.p.went());
+  t.h.open(authorize.href);
   assert.equal(authorize.searchParams.get("redirect_uri"), APP, "the registered address, and nothing else");
   return authorize.href;
 }
