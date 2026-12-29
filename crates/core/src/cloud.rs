@@ -1159,6 +1159,25 @@ impl Cloud {
             event,
         });
     }
+    /// The task's name in the cloud is the chat's here. A name that the user gave it on this Mac is the workspace's, and wins.
+    fn take_title(&self, session: &Session, task: &Value) -> Result<()> {
+        let title = task["title"].as_str().unwrap_or("");
+        let title = title
+            .split(|c: char| c.is_whitespace() || c.is_control())
+            .filter(|word| !word.is_empty())
+            .collect::<Vec<_>>()
+            .join(" ");
+        // An older cloud has none, or takes the marker of Root's messages for one.
+        if title.is_empty() || title.starts_with("[From Root]") || title == session.title {
+            return Ok(());
+        }
+        self.store.set_session_title(&session.id, &title)?;
+        self.emitter.emit_remote(Event::SessionTitle {
+            session_id: session.id.clone(),
+            title,
+        });
+        Ok(())
+    }
     async fn task_snapshot(&self, link: &Link, task: &str) -> Result<Value> {
         let snapshot = self
             .read(
@@ -1266,6 +1285,7 @@ impl Cloud {
         let workspace = self.store.workspace(&local_session.workspace_id)?;
         if persist_metadata {
             self.take_archive(&workspace, task)?;
+            self.take_title(&local_session, task)?;
         }
         let paused = pause::state(task).is_some();
         if !paused {

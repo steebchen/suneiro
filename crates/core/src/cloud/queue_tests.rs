@@ -764,6 +764,44 @@ async fn a_message_that_went_out_is_in_the_chat_before_it_leaves_the_list() -> R
 }
 
 #[tokio::test]
+async fn a_task_has_its_title_from_the_cloud_and_the_users_own_name_wins() -> Result<()> {
+    let chat = chat(true, "running").await?;
+    let told = || -> Vec<Value> {
+        let events = chat.events.lock();
+        let titles = events.iter().filter(|e| e["type"] == "sessionTitle");
+        titles.map(|e| e["title"].clone()).collect()
+    };
+    // An older cloud has none, or Root's marker.
+    for title in [
+        Value::Null,
+        json!(" "),
+        json!("[From Root] Sent by the user's Root chat"),
+    ] {
+        chat.fake.lock().task["title"] = title;
+        chat.cloud.queue_refresh("session").await?;
+    }
+    assert_eq!(chat.store.session("session")?.title, "");
+    for _ in 0..2 {
+        chat.fake.lock().task["title"] = json!("Fix the\n login ");
+        chat.cloud.queue_refresh("session").await?;
+    }
+    assert_eq!(told(), ["Fix the login"], "once, on one line");
+    // Renamed on another device.
+    chat.fake.lock().task["title"] = json!("Login");
+    chat.look().await?;
+    assert_eq!(chat.store.session("session")?.title, "Login");
+    assert_eq!(told(), ["Fix the login", "Login"]);
+    // In the archive's list, too, where the app has no chats.
+    let listed = || Ok::<_, anyhow::Error>(chat.store.all_workspaces()?[0].title.clone());
+    assert_eq!(listed()?, "Login");
+    assert_eq!(chat.store.workspace("workspace")?.title, "");
+    chat.store.set_workspace_title("workspace", "Mine")?;
+    chat.cloud.queue_refresh("session").await?;
+    assert_eq!(listed()?, "Mine");
+    Ok(())
+}
+
+#[tokio::test]
 async fn an_answer_that_never_has_the_list_does_not_empty_it() -> Result<()> {
     let chat = chat(true, "running").await?;
     chat.fake.lock().add("One");
