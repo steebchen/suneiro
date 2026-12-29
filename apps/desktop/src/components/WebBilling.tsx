@@ -368,6 +368,8 @@ export function PlanGate({ where, className }: { where: "draft" | "dialog" | "ta
   );
 }
 
+/** The owner approves this wording. True only while the service lets the agents work without asking (`plan: false`). */
+const FIRST_TASK = "The agent works without asking you first. It changes files, runs commands and uses the open internet on its own, in a cloud computer. Text hidden in a repository or on a web page can mislead it, so don't give it repositories or messages with secrets in them.";
 const FIRST_TASK_KEY = "suneiro.web.firstTaskRead";
 const wasRead = () => {
   try {
@@ -384,7 +386,7 @@ export function FirstTaskNotice() {
   if (read || required) return null;
   return (
     <StartNotice label="Before your first task" className="mb-2">
-      <p className="min-w-0 flex-1 basis-56">The agent works in a cloud computer with open internet access. Don't use repositories with secrets in them.</p>
+      <p className="min-w-0 flex-1 basis-56 leading-relaxed">{FIRST_TASK}</p>
       <button
         type="button"
         onClick={() => {

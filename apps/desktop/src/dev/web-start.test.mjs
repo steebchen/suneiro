@@ -287,7 +287,7 @@ test("the sign-in page says that signing up is free and a task needs a plan, abo
 
 test("before the first task: what the agent can reach, until it is confirmed once in this browser", () =>
   run({ plan: fake.plan("none"), billing: true }, async (p, net) => {
-    const said = "The agent works in a cloud computer with open internet access. Don't use repositories with secrets in them.";
+    const said = "The agent works without asking you first. It changes files, runs commands and uses the open internet on its own, in a cloud computer. Text hidden in a repository or on a web page can mislead it, so don't give it repositories or messages with secrets in them.";
     await app.open(p.endpoint, net.fetch);
     await act(() => actions.createWorkspace(fake.FAKE_REPO.id));
     await until("the plan's notice", () => main().includes("Starting a Cloud task needs an active plan."));
