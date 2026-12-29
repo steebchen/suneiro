@@ -903,6 +903,9 @@ sidebar, Settings → Cloud and the command palette. State and wording live in
   numbers and the keys 1 to 9, until one asks something or the user did something with it (`kept`). One line at the end of both lists says how many there are and
   shows them. In Root's chat a card about a schedule has a table (`cardParts`; a text in another form is shown whole), a run's note names its schedule, and
   `schedule_paused` is a row. The browser's time zone goes to `PATCH /v1/settings` once per start, if the cloud has another one.
+- **The page of schedules** (`/schedules`, `components/Schedules.tsx`, only with `features.schedules`): list, one schedule with its runs, form. All of it is
+  `/v1/schedules` (`lib/web/schedules.ts`): the service works out the times (`preview`) and names the limits. A change whose answer was lost keeps its
+  `Idempotency-Key` for the same change again. The form has no model and no computer: a schedule keeps the ones it has, and Root can change them.
 - **Before the first task**: `FirstTaskNotice` above a new task's text box says that the agent works without asking first
   and what it can reach, until it is confirmed once in this browser (localStorage). It doesn't block sending. The Mac app shows the same above a
   new Cloud task's text box, once per account. The wording is

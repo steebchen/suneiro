@@ -331,7 +331,9 @@ type State = {
   settings: Settings | null;
   agentStatus: AgentStatus[] | null;
   /** "rootMemory", "account", "billing" and "task" exist on the web only. */
-  page: "workspace" | "settings" | "home" | "insights" | "root" | "rootMemory" | "account" | "billing" | "task";
+  page: "workspace" | "settings" | "home" | "insights" | "root" | "rootMemory" | "account" | "billing" | "schedules" | "task";
+  /** Web: which one the page of schedules shows; null: the list. */
+  openSchedule: string | null;
   /** Web, page "task": the task of the address, which isn't open (lib/web/address.ts). `taskId` null: not an ID. */
   wantedTask: { taskId: string | null; state: "looking" | "missing" | "unanswered" } | null;
   /** notes to Root waiting until the user writes to it */
@@ -372,6 +374,7 @@ export const useStore = create<State>(() => ({
   cloudRetention: undefined,
   archiveDays: undefined,
   scheduleLimits: null,
+  openSchedule: null,
   archiveAsk: null,
   removeAsk: null,
   archiveNotice: null,
@@ -1730,6 +1733,11 @@ export const actions = {
   /** Web: where the user connects their own Claude for Root. */
   openAiPlans() {
     set({ page: "settings", toAiPlans: true });
+  },
+
+  /** Web: the page of schedules, or one of them. */
+  openSchedules(id: string | null = null) {
+    set({ page: "schedules", openSchedule: id });
   },
 
   /** Web only, like `openAccount`. */
