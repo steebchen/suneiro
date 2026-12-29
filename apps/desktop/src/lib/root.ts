@@ -1,3 +1,4 @@
+import { customerText } from "./plans";
 import { IS_WEB } from "./platform";
 import type { ToolCall } from "./transcript";
 
@@ -96,7 +97,7 @@ export function rootStep(call: ToolCall): RootStep | null {
   const input = call.rawInput ?? {};
   const chat = typeof out?.chatId === "string" && typeof out.workspaceId === "string" ? { sessionId: out.chatId, workspaceId: out.workspaceId, title: String(out.title ?? ONE), project: String(out.project ?? "") } : null;
   const sent = input.prompt ?? input.text ?? null;
-  const step = (label: string, tone: RootStep["tone"], detail: string | null = null): RootStep => ({ tool, label, chat, detail, tone });
+  const step = (label: string, tone: RootStep["tone"], detail: string | null = null): RootStep => ({ tool, label, chat, detail: tone === "failed" && detail ? customerText(detail) : detail, tone });
   if (raw === REMOVED) return call.status === "failed" ? step(FAILED[tool] ?? "That didn't work", "failed", REMOVED_STEP.label) : { ...REMOVED_STEP, tool };
   if (call.status === "failed" || (out === null && raw && call.status === "completed")) return step(FAILED[tool] ?? "That didn't work", "failed", raw || null);
   if (out?.status === "waiting_for_user") return step("Held for your OK, not done yet", "ask", out.why ?? null);

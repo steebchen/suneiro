@@ -45,6 +45,19 @@ test("Root's tool calls read as what it did, with the target chat", () => {
   assert.equal(rootStep(call("clear_chats", { done: "cleared", executed: true, ...target, afterwards: "Suneiro deletes it." })).detail, "Suneiro deletes it.");
   const some = rootStep(call("clear_chats", { executed: "partial", problem: "Cleared 1 of 2.", ...target }));
   assert.deepEqual([some.tone, some.label, some.detail], ["failed", "Not everything was cleared", "Cleared 1 of 2."]);
+  // A chat of Root keeps the errors it got: one from before 0.13 is shown in the words of today.
+  const old = "Phantom workspace_busy (HTTP 409); command was not retried";
+  const now = "Suneiro Cloud refused this (workspace_busy, HTTP 409); it was not retried.";
+  for (const [tool, out, said] of [
+    ["stop_chat", old, now],
+    ["start_chat", { executed: "partial", problem: old, ...target }, now],
+    ["message_chat", { executed: "unknown", problem: old, ...target }, now],
+    ["clear_chats", { executed: "partial", problem: `Billing: ${old}`, ...target }, `Billing: ${now}`],
+  ]) {
+    const step = rootStep(call(tool, out));
+    assert.deepEqual([step.tone, step.detail], ["failed", said], tool);
+  }
+  assert.equal(rootStep(call("message_chat", { done: "sent", ...target }, { rawInput: { text: old } })).detail, old, "what was sent stays word for word");
   const refused = rootStep(call("answer_question", "userQuote must repeat the user's own words"));
   assert.deepEqual([refused.tone, refused.label], ["failed", "Didn't answer the question"]);
   assert.equal(rootStep(call("list_chats", { total: 1, chats: [] })).label, "Looked across your chats (1 chat)");
