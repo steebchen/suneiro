@@ -290,7 +290,11 @@ fn read_answer(head: &str, expected: &Expected) -> Result<Answer, &'static str> 
     let Some(("/callback", query)) = target.split_once('?') else {
         return Err("404 Not Found");
     };
+    if request.next().is_some() || query.contains('#') {
+        return Err(REFUSED);
+    }
     let hosts: Vec<&str> = lines
+        .take_while(|line| !line.is_empty())
         .filter_map(|line| line.split_once(':'))
         .filter(|(name, _)| name.eq_ignore_ascii_case("host"))
         .map(|(_, value)| value.trim())
@@ -304,12 +308,16 @@ fn read_answer(head: &str, expected: &Expected) -> Result<Answer, &'static str> 
             .query_pairs()
             .filter(|(key, _)| key == name)
             .map(|(_, value)| value.into_owned());
-        values.next().filter(|_| values.next().is_none())
+        let first = values.next();
+        if values.next().is_some() {
+            return Err(REFUSED);
+        }
+        Ok(first)
     };
-    if !one("state").is_some_and(|state| same(&state, &expected.state)) {
+    if !one("state")?.is_some_and(|state| same(&state, &expected.state)) {
         return Err(REFUSED);
     }
-    match (one("code"), one("error")) {
+    match (one("code")?, one("error")?) {
         (Some(code), None) if !code.is_empty() && code.len() <= MAX_CODE => Ok(Answer::Code(code)),
         (None, Some(error)) if error == "access_denied" => Ok(Answer::Cancelled),
         _ => Err(REFUSED),

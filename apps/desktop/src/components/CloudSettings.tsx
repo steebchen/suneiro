@@ -165,7 +165,6 @@ export function CloudSettings() {
   const account = useStore((s) => s.cloudAccount);
   const [config, setConfig] = useState<CloudConfig | null>(null);
   const [dirty, setDirty] = useState(false);
-  const [key, setKey] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -237,7 +236,6 @@ export function CloudSettings() {
               onClick={() =>
                 void run(async () => {
                   await api.cloudSignOut();
-                  setKey("");
                   await actions.refreshCloudAccount();
                 })
               }
@@ -310,45 +308,6 @@ export function CloudSettings() {
           >
             Save configuration
           </button>
-          <details className="mt-3">
-            <summary className="cursor-pointer text-muted">
-              Manual connection (development)
-            </summary>
-            <p className="my-2 text-muted">
-              Use a tenant-scoped Suneiro Cloud service key. Credentials are kept in
-              the system keyring, never browser storage.
-            </p>
-            <form
-              className="flex gap-2"
-              onSubmit={(e) => {
-                e.preventDefault();
-                const secret = key;
-                setKey("");
-                void run(async () => {
-                  await save();
-                  const account = await api.cloudConnectKey(secret);
-                  useStore.setState({ cloudAccount: account });
-                  await actions.loadCloudCatalogs();
-                });
-              }}
-            >
-              <input
-                aria-label="Tenant-scoped API key"
-                type="password"
-                autoComplete="off"
-                value={key}
-                onChange={(e) => setKey(e.target.value)}
-                disabled={busy}
-                className={input}
-              />
-              <button
-                disabled={busy || !key.trim() || !config.endpoint}
-                className="shrink-0 rounded-md border border-border px-3 py-1.5 hover:bg-hover disabled:opacity-50"
-              >
-                Connect key
-              </button>
-            </form>
-          </details>
         </details>
       )}
     </div>
@@ -379,6 +338,7 @@ export function CloudSignIn({ prepare, newcomer = false }: { prepare?: () => Pro
     setUnopened(false);
     try {
       await prepare?.();
+      if (attempt.current !== mine) return;
       const { id, url } = await api.cloudBeginSignIn(create);
       if (attempt.current !== mine) return void api.cloudCancelSignIn(id).catch(() => {});
       mine.id = id;

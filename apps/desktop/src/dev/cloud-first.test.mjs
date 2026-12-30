@@ -451,7 +451,8 @@ async function withNewTaskInCloud(check) {
   }
 }
 
-const { setPlatform, platform } = await load("/src/lib/platform.ts");
+const { setPlatform } = await load("/src/lib/platform.ts");
+const { desktopPlatform } = await load("/src/lib/platformDesktop.ts");
 /** Renders a screen while signed out, with a browser that `opens` or doesn't. */
 async function withSignIn(screen, check, { opens = true } = {}) {
   const win = new Window();
@@ -459,7 +460,13 @@ async function withSignIn(screen, check, { opens = true } = {}) {
   win.document.body.appendChild(container);
   const root = createRoot(container);
   const opened = [];
-  setPlatform({ ...platform, kind: "desktop", openUrl: async (url) => void (opened.push(url), opens || (await Promise.reject(new Error("no browser")))) });
+  setPlatform({
+    ...desktopPlatform,
+    openUrl: async (url) => {
+      opened.push(url);
+      if (!opens) throw new Error("no browser");
+    },
+  });
   Object.assign(cloud, { begun: [], cancelled: [], browser: null, beginRefuse: null });
   const act = (run) => React.act(async () => (await run(), await settle(), await settle()));
   const labels = () => [...container.querySelectorAll('[aria-label="Suneiro account"] button, [aria-label="Sign-in in the browser"] button')].map((b) => b.textContent.trim());
@@ -468,6 +475,7 @@ async function withSignIn(screen, check, { opens = true } = {}) {
     await act(() => root.render(createElement(screen)));
     await check({ container, opened, act, labels, press, leave: () => act(() => root.render(null)) });
   } finally {
+    setPlatform(desktopPlatform);
     await React.act(async () => root.unmount());
     await win.happyDOM.close();
   }
@@ -499,7 +507,8 @@ test("no screen of the Mac app asks for an email or a password, and sign-in goes
       await signOut();
       assert.deepEqual(labels(), order);
       const fields = [...container.querySelectorAll('input[type="password"], input[type="email"]')].map((input) => input.getAttribute("aria-label"));
-      assert.deepEqual(fields, screen === CloudSettings ? ["Tenant-scoped API key"] : [], "only the developer's key");
+      assert.deepEqual(fields, [], "no Cloud credential fields");
+      assert.doesNotMatch(container.textContent, /Manual connection|Connect key/);
       await press("Create an account");
       assert.deepEqual(cloud.begun, [{ create: true }]);
       assert.deepEqual(opened, ["https://cloud.test/v1/desktop-auth/authorize?state=s"]);

@@ -104,6 +104,7 @@ export function planWords(plan: CurrentPlan | null, required: boolean, retention
 
 const PROBLEMS: Record<string, string> = {
   already_subscribed: "This account already has a subscription. Open Manage billing to change it.",
+  payment_open: "An earlier checkout is still open. This does not confirm payment. To avoid paying twice, wait until it closes before subscribing again. Use Check again to see if your plan is active. If this continues, contact support@suneiro.com.",
   no_billing_account: "There is no billing record for this account yet, so there is nothing to manage.",
   unknown_plan: "This plan can't be subscribed to right now.",
   native_sign_in_required: "Billing belongs to a Suneiro account. You are signed in with an API key.",

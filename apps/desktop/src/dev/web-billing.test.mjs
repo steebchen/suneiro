@@ -123,6 +123,7 @@ test("each refusal gets its own sentence, never the server's text", async () => 
       [403, "native_sign_in_required", undefined, /signed in with an API key/],
       [404, "no_billing_account", undefined, /no billing record/],
       [409, "already_subscribed", undefined, /already has a subscription\. Open Manage billing/],
+      [409, "payment_open", undefined, /^An earlier checkout is still open\. This does not confirm payment\. To avoid paying twice, wait until it closes before subscribing again\./],
       [429, "billing_rate_limited", { retryAfterSeconds: 130 }, /Try again in 3 minutes/],
       [429, "billing_rate_limited", undefined, /in a few minutes/],
       [503, "billing_unavailable", undefined, /isn't available right now/],
@@ -144,6 +145,7 @@ test("each refusal gets its own sentence, never the server's text", async () => 
     let html = page("billing");
     assert.ok(button(html, "Manage billing"));
     assert.ok(!button(html, "Subscribe to Cloud Pro"));
+
     // An outage shows as one, without buttons that can't work.
     p.accounts.refuse = { status: 503, code: "billing_unavailable" };
     await billing.openCheckout("cloud-pro");
@@ -687,6 +689,39 @@ test("the browser's Back button and a plan bought elsewhere are noticed", async 
     t.close();
   }
 });
+
+for (const status of ["none", "canceled"])
+  test(`an open payment blocks another checkout until the user returns later (${status})`, async () => {
+    const p = phantom({ plan: fake.plan(status) });
+    const t = await tab(p);
+    try {
+      p.accounts.refuse = { status: 409, code: "payment_open" };
+      await billing.openCheckout("cloud-pro");
+      const check = () => {
+        const html = page("billing");
+        assert.match(html, /role="alert"[^>]*>An earlier checkout is still open\. This does not confirm payment\. To avoid paying twice, wait until it closes before subscribing again\./);
+        assert.match(html, /Check again to see if your plan is active.*support@suneiro\.com/);
+        assert.doesNotMatch(html, /internal billing detail|payment_open/);
+        assert.ok(button(html, "Check again"));
+        assert.ok(!button(html, "Manage billing"));
+        assert.match(button(html, "Subscribe to Cloud Pro"), /disabled/);
+        assert.doesNotMatch(html, /<button(?![^>]*disabled)[^>]*aria-label="Subscribe to/);
+      };
+      check();
+      await actions.readPlan();
+      check();
+      p.accounts.plan = fake.plan("active");
+      await actions.readPlan();
+      const active = page("billing");
+      assert.doesNotMatch(active, /earlier checkout|Subscribe to Cloud Pro/);
+      assert.ok(button(active, "Manage billing"));
+      assert.equal(calls(p, "POST", "/v1/billing/checkout").length, 1);
+      assert.equal(calls(p, "POST", "/v1/billing/portal").length, 0);
+      assert.deepEqual(opened, []);
+    } finally {
+      t.close();
+    }
+  });
 
 test("account page: identity, password reset with the draft kept, sign out, deletion by mail", async () => {
   const p = phantom({ session: { subject: "user_1", email: "ada@example.com" } });

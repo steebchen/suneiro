@@ -722,7 +722,6 @@ pub fn run() {
             cloud::cloud_config,
             cloud::save_cloud_config,
             cloud::cloud_account,
-            cloud::cloud_connect_key,
             cloud::cloud_begin_sign_in,
             cloud::cloud_finish_sign_in,
             cloud::cloud_cancel_sign_in,

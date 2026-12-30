@@ -1295,6 +1295,8 @@ export const actions = {
       usePlanStore.getState().setFromCapabilities(capabilities, epoch);
       takeMachines(capabilities, asOf);
       set({ cloudFeatures: cloudFeatures(capabilities), cloudRetention: chatRetention(capabilities), archiveDays: archiveDays(capabilities) });
+      // It may have come with a plan that was just bought.
+      void actions.loadCloudRoot();
       return true;
     } catch (e) {
       usePlanStore.getState().loadFailed(e, epoch);
@@ -1309,6 +1311,20 @@ export const actions = {
     if (current && current.status !== "unknown" && current.entitled) toast("Your plan is active now. Send your message again.", "info");
     // The refusal stands when the plan is not reported or can't be checked.
     else if (!required) usePlanStore.setState({ required: true });
+  },
+
+  /** Web: "Always allow" for Root's messages to tasks, on or off. The switch shows what the cloud answered, never a guess. */
+  async setRootAlwaysAllow(on: boolean) {
+    const { epoch } = usePlanStore.getState();
+    try {
+      await api.setRootAlwaysAllow(on);
+    } catch (e) {
+      if (usePlanStore.getState().epoch !== epoch) return;
+      usePlanStore.getState().noteError(e, epoch);
+      if ((e as { code?: unknown })?.code === "root_setting_unconfirmed") {
+        toast("Suneiro Cloud didn’t confirm the change. Refresh the page to check Always allow before sending another message.");
+      } else toast(`The setting wasn't changed. ${errorText(e)}`);
+    }
   },
 
   /** Web: the user's choice of Root's model. If the cloud doesn't take it, the old one is back, with the reason. */

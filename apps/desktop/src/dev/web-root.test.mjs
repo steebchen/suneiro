@@ -887,6 +887,31 @@ test("the tokens of a chat are the same after a reload, and another answer adds 
     assert.equal(tokens(), 3 * ANSWER);
   }));
 
+test("Root is there as soon as the plan that brings it is read, without loading the page again", async () => {
+  app.clearStorage();
+  const p = fake.fakePhantom({ ids: ++runs, session: { subject: "user_1" }, plan: fake.plan("none"), billing: true });
+  const service = fakeRoot(p, () => "Hello.", undefined, { atOnce: true });
+  let paid = false;
+  const fetch = async (url, init) => {
+    const answer = await service.fetch(url, init);
+    if (paid || new URL(String(url)).pathname !== "/v1/capabilities") return answer;
+    const caps = await answer.json();
+    return Response.json({ ...caps, features: { ...caps.features, root: false } });
+  };
+  try {
+    await app.open(p.endpoint, fetch);
+    await settle(30);
+    const inSidebar = () => $('aside button[title="Root"]');
+    assert.ok(!inSidebar(), "not without a plan");
+    paid = true;
+    await act(() => actions.readPlan());
+    await openRoot();
+    assert.match(text($("main")), /What needs me\?/, "its first view");
+  } finally {
+    await app.close();
+  }
+});
+
 test("the tokens of a chat count once when a page of its history comes twice, or is lost on the way", () =>
   run({}, async (r) => {
     await asked("What needs me?");
@@ -940,6 +965,126 @@ test("a message without a clear answer: after a reload it is there with the chat
     await reload(r);
     assert.equal(tokens(), 3 * ANSWER);
   }));
+
+// Always allow is a service setting, not a local approval of future cards.
+const allowSetting = (r) => { r.cloud.alwaysAllow = false; };
+const allowsMessages = () => s().rootModels?.alwaysAllow?.messages;
+
+test("Always allow: toggling survives a reload, a refused change stays off", () =>
+  run({ before: allowSetting }, async (r) => {
+    const toggle = async (on) => {
+      await click(options());
+      const entry = $("[role=menuitemcheckbox]");
+      assert.equal(entry?.getAttribute("aria-checked"), String(on));
+      await click(entry);
+    };
+    await toggle(false);
+    await until("enabled", allowsMessages);
+    await reload(r);
+    assert.equal(allowsMessages(), true);
+    r.lose("PATCH", "answer");
+    await toggle(true);
+    await until("disabled", () => allowsMessages() === false);
+    r.cloud.refuse.model = { status: 409, code: "root_busy" };
+    await toggle(false);
+    await until("refusal", () => s().toast);
+    assert.match(s().toast.text, /wasn't changed/);
+    assert.equal(allowsMessages(), false);
+    assert.deepEqual(writes(r, "PATCH").map((x) => x.body), [true, false, true].map((alwaysAllowMessages) => ({ alwaysAllowMessages })));
+  }));
+
+test("Always allow: lost write answer and lost read are unknown; refresh without another write", () => {
+  let reads = 0;
+  return run({ before(r) {
+    allowSetting(r);
+    const { fetch } = r;
+    let changed = false;
+    r.fetch = async (url, init) => {
+      if (new URL(String(url)).pathname === "/v1/root") {
+        if (init?.method === "PATCH") {
+          changed = true;
+          r.lose("PATCH", "answer");
+        } else if (changed && ++reads === 1) throw new TypeError("Lost read");
+      }
+      return fetch(url, init);
+    };
+  } }, async (r) => {
+    await act(() => actions.setRootAlwaysAllow(true));
+    await until("unknown", () => s().toast);
+    assert.match(s().toast.text, /didn’t confirm the change/);
+    await until("refreshed", () => reads >= 2 && allowsMessages());
+    assert.equal(writes(r, "PATCH").length, 1);
+  });
+});
+
+test("Always allow: an unconfirmed switch-off stops a waiting prompt and hides the stale switch", () => {
+  let release;
+  let offline = false;
+  let attempts = 0;
+  let failedReads = 0;
+  return run({ before(r) {
+    r.cloud.alwaysAllow = true;
+    const { fetch } = r;
+    r.fetch = async (url, init) => {
+      if (new URL(String(url)).pathname === "/v1/root") {
+        if (init?.method === "PATCH") {
+          attempts++;
+          await new Promise((done) => { release = done; });
+          offline = true;
+          r.lose("PATCH", "request");
+        } else if (offline) {
+          failedReads++;
+          throw new TypeError("Lost read");
+        }
+      }
+      return fetch(url, init);
+    };
+  } }, async (r) => {
+    await click(options());
+    assert.match(text($("[role=menuitemcheckbox]")), /resume paused tasks and use plan time/);
+    await click($("[role=menuitemcheckbox]"));
+    await until("switch pending", () => release);
+    await say("Send a message");
+    await act(async () => release());
+    await until("not sent", () => $("main [data-send-problem]"));
+    const problem = () => $("main [data-send-problem]");
+    const retry = () => click(button("Try again", problem()));
+    assert.match(text(problem()), /refresh the setting/);
+    assert.equal(allowsMessages(), undefined);
+    assert.equal(r.cloud.alwaysAllow, true);
+    const before = failedReads;
+    await retry();
+    await until("still blocked", () => failedReads > before && problem());
+    assert.equal(writes(r, "POST").length, 0);
+    offline = false;
+    await retry();
+    await until("confirmed on", () => allowsMessages() && /Check Always allow/.test(text(problem())));
+    assert.equal(writes(r, "POST").length, 0, "refresh alone never sends");
+    await retry();
+    await until("sent after confirmation", () => writes(r, "POST").length === 1);
+    assert.equal(attempts, 1, "never repeat the permission write");
+  });
+});
+
+test("Always allow on a message card persists but never approves a new task", () =>
+  withTask({ before: allowSetting }, async (r) => {
+    const chatId = [...r.p.tasks.keys()][0];
+    const card = () => $("[aria-label='Root needs your OK']");
+    r.model.turn = async (_, call) => (await call("message_chat", { chatId, text: "Add a test" }), "Asked.");
+    await say("What else is needed?");
+    await until("message card", card);
+    await click(button("Always allow", card()));
+    await until("allowed", () => allowsMessages() && !card());
+    assert.equal(writes(r, "POST").at(-1).body.response.content.decision, "allow_always");
+    await reload(r);
+    assert.equal(allowsMessages(), true);
+    r.model.turn = async (_, call) => (await call("start_chat", { projectId: fake.FAKE_REPO.id, prompt: "Fix login" }), "Asked.");
+    await say("What about login?");
+    await until("start card", card);
+    assert.ok(!button("Always allow", card()));
+    assert.equal(r.p.tasks.size, 1);
+  }));
+
 
 test("a second tab has the same tokens as the first, for what was there and for what comes", () =>
   run({}, async (r) => {

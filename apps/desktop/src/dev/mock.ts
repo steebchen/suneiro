@@ -367,7 +367,6 @@ const handlers: Record<string, (a: any) => any> = {
   cloud_config: () => ({ ...cloudConfig }),
   save_cloud_config: (a) => { cloudConfig = { ...a.config }; cloudAccount = { ...cloudAccount, configured: !!cloudConfig.endpoint, endpoint: cloudConfig.endpoint, connected: false, subject: null }; emit({ type: "cloudAccount", account: cloudAccount }); },
   cloud_account: () => ({ ...cloudAccount }),
-  cloud_connect_key: (a) => { if (!a.apiKey?.trim() || !cloudConfig.endpoint) throw new Error("Configure an endpoint and tenant-scoped key."); repositoryPreview.setNativeOwner(false); cloudAccount = { ...cloudAccount, connected: true, subject: "Preview tenant", notice: null }; emit({ type: "cloudAccount", account: cloudAccount }); return { ...cloudAccount }; },
   // Signs in by itself after a moment, as if the person had finished in the browser.
   cloud_begin_sign_in: () => { if (!cloudConfig.endpoint) throw new Error("Configure the cloud endpoint."); return { id: (browserSignIn = crypto.randomUUID()), url: cloudConfig.endpoint + "/v1/desktop-auth/authorize" }; },
   cloud_finish_sign_in: async (a) => { await new Promise((done) => setTimeout(done, 3000)); if (browserSignIn !== a.id) throw new Error("Sign-in was cancelled."); repositoryPreview.setNativeOwner(true); cloudAccount = { ...cloudAccount, connected: true, subject: "ada@example.com", notice: null }; emit({ type: "cloudAccount", account: cloudAccount }); return cloudAccount; },

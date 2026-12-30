@@ -195,9 +195,10 @@ impl Auth {
         Ok(digest(&format!("{}\n{}", key(&self.config()), subject)))
     }
     pub fn change_config(&self, config: CloudConfig) {
+        let mut current = self.credential.lock();
         self.generation.fetch_add(1, Ordering::SeqCst);
         *self.config.lock() = config;
-        *self.credential.lock() = None;
+        *current = None;
         *self.error.lock() = None;
     }
     /// Whatever was signing in or refreshing until now can't store a login any more.
@@ -311,16 +312,17 @@ impl Auth {
         )
     }
     pub fn sign_out(&self) -> Result<()> {
-        let credential = {
+        let (credential, config) = {
             let mut current = self.credential.lock();
             self.generation.fetch_add(1, Ordering::SeqCst);
+            let config = self.config();
             let removed = current.take();
-            self.vault.remove(&key(&self.config()))?;
-            removed
+            self.vault.remove(&key(&config))?;
+            (removed, config)
         };
         *self.error.lock() = None;
         if let Some(refresh) = credential.and_then(|credential| credential.refresh) {
-            self.revoke(&self.config(), refresh);
+            self.revoke(&config, refresh);
         }
         Ok(())
     }
@@ -350,6 +352,9 @@ impl Auth {
         generation: u64,
     ) -> Result<()> {
         let _guard = self.gate.lock().await;
+        if !self.is_current(generation) || self.config() != *config {
+            bail!("Sign-in was cancelled.");
+        }
         let response = self
             .client
             .post(format!(

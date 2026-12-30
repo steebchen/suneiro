@@ -107,10 +107,6 @@ pub fn save_cloud_config(app: State<'_, App>, config: CloudConfig) -> Res<()> {
 pub fn cloud_account(app: State<'_, App>) -> CloudAccount {
     app.core.cloud_account()
 }
-#[tauri::command]
-pub async fn cloud_connect_key(app: State<'_, App>, api_key: String) -> Res<CloudAccount> {
-    app.core.cloud_connect_key(&api_key).await.map_err(err)
-}
 /// Which page to open in the browser; `cloud_finish_sign_in` waits for its answer.
 #[tauri::command]
 pub async fn cloud_begin_sign_in(app: State<'_, App>, create: bool) -> Res<SignInPage> {

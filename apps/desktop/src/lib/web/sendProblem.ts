@@ -58,6 +58,8 @@ const REFUSALS: Record<string, SendProblem> = {
   // With another one to choose, the notice at the text box says it instead.
   root_model_not_offered: { reason: "Root's model is no longer offered in Suneiro Cloud. Try again later." },
   // The app's own: the choice of the model that the message waited for has failed, or nobody knows.
+  root_setting_unconfirmed: { reason: "Always allow couldn't be confirmed. While it’s unknown, Try again will only refresh the setting." },
+  root_setting_refreshed: { reason: "Check Always allow in Root's menu before sending again." },
   root_model_unconfirmed: { reason: "Suneiro Cloud didn't confirm the new model. Check which one Root has, then send it again." },
   root_model_unchanged: { reason: "The model wasn't changed. Check which one Root has, then send it again." },
   execution_allocation_ending: ENDED,

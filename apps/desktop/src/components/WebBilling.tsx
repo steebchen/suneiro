@@ -206,8 +206,10 @@ function BillingActions({ next, ended, again }: { next: "subscribe" | "manage" |
   // Not while a finished checkout is still being confirmed: nobody should pay twice.
   const confirming = wait === "success" || outcome === "late";
   const existing = problem?.code === "already_subscribed";
+  // A plan refresh can confirm a subscription, but cannot tell us when an open payment expires.
+  const paymentOpen = problem?.code === "payment_open" && (!current || current.status === "unknown" || next !== "manage");
   const subscribe = next !== "manage" && !existing && !confirming;
-  const manage = (next !== "subscribe" || ended || existing) && problem?.code !== "no_billing_account" && !confirming;
+  const manage = !paymentOpen && (next !== "subscribe" || ended || existing) && problem?.code !== "no_billing_account" && !confirming;
   if (problem?.code === "billing_unavailable")
     return (
       <section aria-label="Subscription" className="space-y-2 rounded-lg border border-border px-4 py-3">
@@ -219,6 +221,12 @@ function BillingActions({ next, ended, again }: { next: "subscribe" | "manage" |
     );
   return (
     <section aria-label="Subscription" className="space-y-3">
+      {paymentOpen && (
+        <div className="space-y-2 rounded-md border border-warn/50 px-4 py-3">
+          <p role="alert">{problem.message}</p>
+          {again}
+        </div>
+      )}
       {subscribe && (
         <>
           <h2 className="text-[15px] font-semibold">Subscribe</h2>
@@ -233,7 +241,7 @@ function BillingActions({ next, ended, again }: { next: "subscribe" | "manage" |
                     </h3>
                     <p className="text-[13px]">{plan.priceDisplay}</p>
                   </div>
-                  <button type="button" disabled={leaving !== null} onClick={() => void openCheckout(plan.id)} aria-label={`Subscribe to ${plan.name}`} className={webPrimary}>
+                  <button type="button" disabled={paymentOpen || leaving !== null} onClick={() => void openCheckout(plan.id)} aria-label={`Subscribe to ${plan.name}`} className={webPrimary}>
                     Subscribe
                   </button>
                 </div>
@@ -259,7 +267,7 @@ function BillingActions({ next, ended, again }: { next: "subscribe" | "manage" |
           </p>
         </>
       )}
-      {problem && (
+      {problem && problem.code !== "payment_open" && (
         <p role="alert" className="text-danger">
           {problem.message}
         </p>
@@ -271,7 +279,7 @@ function BillingActions({ next, ended, again }: { next: "subscribe" | "manage" |
             <CreditCard size={12} /> Manage billing
           </button>
         )}
-        {!confirming && again}
+        {!confirming && !paymentOpen && again}
         <BackToDraft />
         {leaving && (
           <span role="status" className="flex items-center gap-1.5 text-muted">

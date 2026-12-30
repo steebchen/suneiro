@@ -213,6 +213,8 @@ async fn nothing_but_the_right_answer_ends_the_wait() -> Result<()> {
             ),
             "400",
         ),
+        (get(&host, &format!("{right}&code=y")), "400"),
+        (get(&host, &format!("{right}&error=a&error=b")), "400"),
         (get("evil.example", &right), "400"),
         (get(&host, &right).replace("GET", "POST"), "400"),
         (endless, "400"),

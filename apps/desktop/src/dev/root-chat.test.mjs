@@ -72,6 +72,16 @@ test("Root's tool calls read as what it did, with the target chat", () => {
   assert.equal(rootStep({ toolCallId: "t", title: "Edit file" }), null);
 });
 
+test("a message sent because Always allow is on says so", () => {
+  const call = { title: "mcp__suneiro-root__message_chat", status: "completed", rawInput: { auto: true, text: "find a file" }, content: [{ type: "content", content: { type: "text", text: JSON.stringify({ done: "sent", executed: true }) } }] };
+  assert.equal(rootStep(call).label, "Sent without asking (Always allow is on)");
+  assert.equal(rootStep(call).detail, "find a file");
+  const cut = rootStep({ ...call, status: "failed", content: [{ type: "content", content: { type: "text", text: "Not sent: Root was stopped or Always allow was switched off before it went out." } }] });
+  assert.equal(cut.label, "Not sent: Root was stopped or Always allow was switched off before it went out.");
+  assert.equal(cut.tone, "failed");
+  assert.notEqual(rootStep({ ...call, rawInput: { text: "find a file" } }).label, "Sent without asking (Always allow is on)", "a click or a typed command: as before");
+});
+
 test("Root is pinned in the sidebar, explains itself and asks before unrequested actions", { timeout: 60_000 }, async () => {
   const useSyncExternalStore = React.useSyncExternalStore;
   React.useSyncExternalStore = (subscribe, getSnapshot) => useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
@@ -96,6 +106,11 @@ test("Root is pinned in the sidebar, explains itself and asks before unrequested
     // A click shows at once: both buttons lock and the pressed one says what happens.
     const held = renderToStaticMarkup(createElement(chat.RootCardButtons, { sending: "allow", failed: null, onDecide: () => {} }));
     assert.ok(held.includes("Allowed, sending…") && (held.match(/disabled=""/g) ?? []).length === 2, "held: both locked, sending");
+    // "Always allow" only where the cloud offers it, with what it covers.
+    const plain = renderToStaticMarkup(createElement(chat.RootCardButtons, { sending: null, failed: null, onDecide: () => {} }));
+    assert.ok(!plain.includes("Always allow"), "no third choice unless offered");
+    const offered = renderToStaticMarkup(createElement(chat.RootCardButtons, { sending: null, failed: null, always: true, onDecide: () => {} }));
+    assert.ok(offered.includes("Always allow") && offered.includes("still asks before starting, stopping or deleting") && offered.includes("Uses your plan") && offered.includes("Text from one task can influence what Root sends to another"), "third choice with its small print");
     // A lost answer: the card keeps the question and says the app's own reason, never that nothing was sent.
     const { api } = await server.ssrLoadModule("/src/lib/api.ts"), { actions } = await server.ssrLoadModule("/src/lib/store.ts"), real = api.answerQuestion;
     useStore.setState({ views: { root: { questions: [{ requestId: "q" }], permissions: [] } } });

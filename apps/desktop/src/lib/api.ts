@@ -235,7 +235,8 @@ export type RootMemoryChange = Partial<Pick<RootMemory, "text" | "kind" | "proje
 export type RootModelChoice = { id: string; name: string; payer?: "claude_plan" | "anthropic_key" | "other"; connect?: true };
 /** Web: the user's own Claude for Root, as the cloud tells it: never the token or key itself. */
 export type RootClaude = { kind: "api_key" | "plan_token"; /** as text */ addedAt: string; state: "connected" | "not_accepted" | "ended"; /** False: only stored. Root isn't there for it, so it can be removed and nothing else. */ inUse?: false };
-export type RootModels = { models: RootModelChoice[]; model: RootModel; /** Root can answer with `model`; without that it takes no message. False with `model` in the list: somebody else would pay for it than when it was chosen. */ offered: boolean };
+export type RootModels = { models: RootModelChoice[]; model: RootModel; /** Root can answer with `model`; without that it takes no message. False with `model` in the list: somebody else would pay for it than when it was chosen. */ offered: boolean; /** "Always allow" for Root's messages to the user's tasks (steebchen/phantom, `task.alwaysAllow`). Missing: a cloud from before it, so no switch and no third button. */ alwaysAllow?: RootAlwaysAllow };
+export type RootAlwaysAllow = { messages: boolean; since?: string };
 
 // Raw ACP session/update payload; the transcript reducer interprets it.
 export type AcpUpdate = { sessionUpdate: string; [key: string]: any };
@@ -278,6 +279,8 @@ export type CoreEvent = (| { type: "cloudRecoveryState"; sessionId: string; stat
   | { type: "messageLookup"; sessionId: string; operation: string; state: "checking" | "missing" | "found" | /** Web: the cloud had it, in a Root chat that was deleted since */ "deleted"; seen?: number; /** Web: it can't arrive any more. */ final?: true; /** Desktop, found: it waits in the cloud's list, so the chat doesn't have it yet. */ queued?: true }
   | { type: "messageLookup"; sessionId: string; operation: string; state: "unsure"; seen: number; text: string; images: string[] }
   /** Web, Root's chat: its model is another one now, or can't answer any more. */
+  /** Web, Root: "Always allow" for messages to tasks was switched on or off; `by: "root"` only ever off, when the user told Root to stop. */
+  | { type: "rootAlwaysAllow"; sessionId: string; on: boolean; by: "user" | "root" }
   | { type: "rootModel"; sessionId: string; change: "changed" | "gone"; model: RootModel; /** With "gone", whether it was the user's Claude connection that was missing. Not there: the cloud didn't say. */ needsClaude?: boolean }
   /** Web, Root's chat: what a task told Root. */
   | { type: "rootNote"; sessionId: string; note: RootNoteRow }
@@ -510,6 +513,7 @@ export const api = {
   rootChat: () => invoke<{ session: Session; held: number } | null>("root_chat"),
   /** Web: the model Root answers with from the next message on. */
   setRootModel: (model: string) => invoke<void>("set_root_model", { model }),
+  setRootAlwaysAllow: (on: boolean) => invoke<void>("set_root_always_allow", { on }),
   /** Web: deletes Root's chat for good; resolves once it is gone and the new one is there (`rootReplaced`). */
   deleteRootChat: () => invoke<void>("delete_root_chat"),
   /** Web: what Root remembers, the newest first. */
