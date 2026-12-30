@@ -30,7 +30,7 @@ Local tasks use the agent CLIs you already have and the subscriptions you're alr
 
 - macOS (Linux and Windows are planned; the core is platform-neutral)
 - Rust 1.85+, Node 22+, pnpm
-- `git`, and optionally `gh` (for PRs)
+- `git`, and optionally `gh`, signed in with `gh auth login` (to list and clone your GitHub repositories, private ones too, and for PRs)
 - At least one agent: `claude`, `codex` or `opencode`. The Claude and Codex ACP adapters run via `npx`.
 
 ## Development

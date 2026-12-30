@@ -120,6 +120,16 @@ async fn conductor_import(app: State<'_, App>, keys: Vec<String>, history: bool)
 }
 
 #[tauri::command]
+async fn github_repositories() -> Res<Vec<suneiro_core::forge::Repository>> {
+    suneiro_core::forge::repositories().await.map_err(err)
+}
+
+#[tauri::command]
+async fn github_problem(app: State<'_, App>, workspace_id: String) -> Res<Option<String>> {
+    app.core.github_problem(&workspace_id).await.map_err(err)
+}
+
+#[tauri::command]
 async fn clone_repo(app: State<'_, App>, spec: String) -> Res<Repo> {
     app.core.clone_repo(&spec).await.map_err(err)
 }
@@ -158,8 +168,8 @@ async fn create_workspace_from(
 }
 
 #[tauri::command]
-async fn list_branches(app: State<'_, App>, repo_id: String) -> Res<Value> {
-    let list = app.core.branches(&repo_id).await.map_err(err)?;
+async fn list_branches(app: State<'_, App>, repo_id: String, fetch: Option<bool>) -> Res<Value> {
+    let list = if fetch == Some(true) { app.core.fetched_branches(&repo_id).await } else { app.core.branches(&repo_id).await }.map_err(err)?;
     serde_json::to_value(list).map_err(|e| e.to_string())
 }
 
@@ -761,6 +771,8 @@ pub fn run() {
             conductor_scan,
             conductor_import,
             clone_repo,
+            github_repositories,
+            github_problem,
             list_workspaces,
             create_workspace,
             create_workspace_from,

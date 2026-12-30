@@ -710,6 +710,16 @@ const handlers: Record<string, (a: any) => any> = {
     }
     return { imported, skipped: [], scriptsFor: [] };
   },
+  github_problem: () => null,
+  github_repositories: async () => {
+    await sleep(300);
+    return [
+      { name: "octocat/notes", private: true, canPush: true, archived: false, description: "Personal notes" },
+      { name: "acme/billing", private: true, canPush: true, archived: false, description: "Invoices and payments" },
+      { name: "acme/handbook", private: true, canPush: false, archived: false, description: null },
+      { name: "octocat/hello-world", private: false, canPush: true, archived: true, description: "My first repository" },
+    ];
+  },
   clone_repo: async (a) => {
     await sleep(800);
     return { id: `r${Date.now()}`, name: a.spec.split("/").pop(), path: `/Users/dev/projects/${a.spec.split("/").pop()}`, defaultBranch: "main" };

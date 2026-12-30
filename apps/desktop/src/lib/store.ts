@@ -730,7 +730,7 @@ function handleEvents(events: CoreEvent[]) {
       continue;
     }
     if (e.type === "workspacePr") {
-      set({ prs: { ...get().prs, [e.workspaceId]: e.pr } });
+      set({ prs: e.refused ? without(get().prs, [e.workspaceId]) : { ...get().prs, [e.workspaceId]: e.pr } });
       continue;
     }
     if (e.type === "workspaceTitle") {
@@ -1492,6 +1492,11 @@ export const actions = {
 
   openInsights() {
     set({ page: "insights" });
+  },
+
+  /** GitHub refuses to tell about this workspace's pull request: it goes, with its buttons, without waiting for the next poll. */
+  forgetPr(workspaceId: string) {
+    set({ prs: without(get().prs, [workspaceId]) });
   },
 
   async loadRecents() {

@@ -16,7 +16,7 @@ import {
   RefreshCw,
 } from "lucide-react";
 import { api } from "../lib/api";
-import { useStore } from "../lib/store";
+import { actions, useStore } from "../lib/store";
 import { checkSummary } from "../lib/pr";
 import { platform } from "../lib/platform";
 
@@ -110,23 +110,42 @@ export function PrView({ workspaceId }: { workspaceId: string }) {
   const [loading, setLoading] = useState(false);
   const [tab, setTab] = useState<Tab>("description");
 
+  // Only the last question counts: an earlier answer could be from before access ended.
+  const asked = useRef(0);
   const load = useCallback(async () => {
+    const turn = ++asked.current;
     setLoading(true);
+    const known = () => useStore.getState().prs[workspaceId];
     try {
-      setData(await api.prDetails(workspaceId));
-      setError(null);
+      for (;;) {
+        const before = known();
+        const details = await api.prDetails(workspaceId);
+        if (turn !== asked.current) return;
+        const refused: string | undefined = details?.refused;
+        // A poll has read the pull request since: access is back, and this refusal is from before that. What is shown stays, and it asks again.
+        if (refused && known() !== undefined && known() !== before) continue;
+        setData(refused ? null : details);
+        setError(refused ?? null);
+        if (refused) actions.forgetPr(workspaceId);
+        return;
+      }
     } catch (e) {
-      setError(String(e));
+      if (turn === asked.current) setError(String(e));
     } finally {
-      setLoading(false);
+      if (turn === asked.current) setLoading(false);
     }
   }, [workspaceId]);
 
+  const known = summary !== undefined;
   useEffect(() => {
+    // GitHub no longer tells about pull requests here: what was read before goes too.
+    if (!known) setData(null);
+    // And once it tells again, why it didn't is over.
+    else setError(null);
     void load();
     const id = setInterval(() => document.visibilityState === "visible" && void load(), 60_000);
     return () => clearInterval(id);
-  }, [load]);
+  }, [load, known]);
 
   const pull = data?.pull;
   const checks = summary ? checkSummary(summary) : null;

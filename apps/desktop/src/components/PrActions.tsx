@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import clsx from "clsx";
-import { Archive, ArrowUpRight, Check, GitMerge, GitPullRequest, Loader2, Sparkles, Upload, Wrench, X } from "lucide-react";
+import { Archive, ArrowUpRight, Check, CircleAlert, GitMerge, GitPullRequest, Loader2, Sparkles, Upload, Wrench, X } from "lucide-react";
 import { PR_TAB } from "./PrView";
 import { api, type Workspace } from "../lib/api";
 import { checkSummary, prAppearance } from "../lib/pr";
@@ -21,6 +21,26 @@ export function PrActions({ workspace, sessionId }: { workspace: Workspace; sess
   }, [workspace.id]);
   const refresh = () => void api.refreshPrs().catch(() => {});
 
+  // Without an answer from GitHub there is nothing to offer, but it says why.
+  const [problem, setProblem] = useState<string | null>(null);
+  const [checked, setChecked] = useState(0);
+  const unknown = pr === undefined;
+  useEffect(() => {
+    if (!unknown) return;
+    let current = true;
+    api.githubProblem(workspace.id).then(
+      (why) => {
+        if (!current) return;
+        setProblem(why);
+        if (!why && checked) refresh();
+      },
+      () => current && setProblem(null),
+    );
+    return () => {
+      current = false;
+    };
+  }, [workspace.id, unknown, checked]);
+
   const run = async (fn: () => Promise<unknown>, done?: string) => {
     setBusy(true);
     try {
@@ -34,7 +54,19 @@ export function PrActions({ workspace, sessionId }: { workspace: Workspace; sess
     }
   };
 
-  if (pr === undefined) return null;
+  if (pr === undefined)
+    return problem ? (
+      <button
+        onClick={() => {
+          toast(problem);
+          setChecked((n) => n + 1);
+        }}
+        title={problem}
+        className="flex items-center gap-1.5 rounded-md border border-border px-2.5 py-1 text-xs text-muted hover:bg-hover hover:text-fg"
+      >
+        <CircleAlert size={12} /> No access to GitHub
+      </button>
+    ) : null;
 
   if (!pr) {
     return (

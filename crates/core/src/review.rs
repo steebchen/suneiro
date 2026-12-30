@@ -1,6 +1,6 @@
 //! Restricted reviewers and explicit, revision-checked workspace integration.
 use crate::{
-    env, git,
+    git,
     store::now,
     verification::{revision, Revision},
     Core, Event, Session,
@@ -128,7 +128,7 @@ impl Core {
         }
         let target_revision = revision(&target_path).await?;
         let source = revision(&source_path).await?;
-        let out = env::tokio_command("git")
+        let out = git::command()
             .args([
                 "merge-tree",
                 "--write-tree",
@@ -140,10 +140,7 @@ impl Core {
             .output()
             .await?;
         if !out.status.success() && out.status.code() != Some(1) {
-            bail!(
-                "cannot preview integration: {}",
-                String::from_utf8_lossy(&out.stderr)
-            );
+            return Err(git::failed("previewing the integration", &out.stderr));
         }
         let output = String::from_utf8_lossy(&out.stdout);
         let mut conflicts: Vec<String> = output

@@ -63,6 +63,18 @@ fn capture() -> Option<HashMap<String, String>> {
     env.contains_key("PATH").then_some(env)
 }
 
+/// For git and gh that Suneiro runs itself: whatever they can't do with the logins they find fails. Nothing asks in a
+/// terminal or a window (askpass programs, also git's `core.askPass`, and Git Credential Manager).
+pub(crate) const NO_QUESTIONS: [(&str, &str); 7] = [
+    ("GIT_TERMINAL_PROMPT", "0"),
+    ("GIT_ASKPASS", ""),
+    ("SSH_ASKPASS", ""),
+    ("SSH_ASKPASS_REQUIRE", "never"),
+    ("GCM_INTERACTIVE", "never"),
+    ("GH_PROMPT_DISABLED", "1"),
+    ("GH_NO_UPDATE_NOTIFIER", "1"),
+];
+
 pub fn tokio_command(program: &str) -> tokio::process::Command {
     let mut cmd = tokio::process::Command::new(program);
     cmd.env_clear().envs(login_env());
