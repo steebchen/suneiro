@@ -1,8 +1,30 @@
 //! Compatibility at the native OpenCode boundary. Provider/model IDs come from
 //! the user's CLI, never from Suneiro's own credential store or a static catalog.
 
+use std::collections::HashMap;
+use std::path::Path;
+
 use anyhow::{bail, Context, Result};
 use serde_json::Value;
+
+/// Everything OpenCode reads to choose its web search. One that the user set, also
+/// to switch it off, stays as it is.
+const WEB_SEARCH: [&str; 6] = [
+    "OPENCODE_ENABLE_EXA",
+    "OPENCODE_EXPERIMENTAL",
+    "OPENCODE_EXPERIMENTAL_EXA",
+    "OPENCODE_ENABLE_PARALLEL",
+    "OPENCODE_EXPERIMENTAL_PARALLEL",
+    "OPENCODE_WEBSEARCH_PROVIDER",
+];
+
+/// OpenCode has a `websearch` tool, but offers it by itself only to models of its own
+/// provider. A model of any other one, such as LLM Gateway, loads search pages with
+/// curl instead. This is OpenCode's switch for all of them; Exa runs its search.
+pub fn web_search_env(program: &str, env: &HashMap<String, String>) -> Option<(&'static str, &'static str)> {
+    let opencode = Path::new(program).file_stem().is_some_and(|name| name == "opencode");
+    (opencode && !WEB_SEARCH.iter().any(|key| env.contains_key(*key))).then_some((WEB_SEARCH[0], "1"))
+}
 
 pub fn prompt_result(result: Result<Value>, images: bool) -> Result<Value> {
     result.context(if images {
@@ -123,6 +145,20 @@ mod tests {
             ["OpenAI", "DevPass (LLM Gateway)"]
         );
         assert!(providers("└ 0 credentials").is_empty());
+    }
+
+    #[test]
+    fn web_search_is_on_for_every_provider_unless_the_user_chose() {
+        let mut env = HashMap::from([("PATH".to_string(), "/bin".to_string())]);
+        for program in ["opencode", "/opt/bin/opencode"] {
+            assert_eq!(web_search_env(program, &env), Some(("OPENCODE_ENABLE_EXA", "1")));
+        }
+        assert_eq!(web_search_env("npx", &env), None);
+        for (key, value) in [("OPENCODE_ENABLE_EXA", "false"), ("OPENCODE_ENABLE_PARALLEL", "1")] {
+            env.insert(key.into(), value.into());
+            assert_eq!(web_search_env("opencode", &env), None, "{key}");
+            env.remove(key);
+        }
     }
 
     #[test]

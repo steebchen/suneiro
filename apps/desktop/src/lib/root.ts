@@ -88,7 +88,7 @@ export type RootStep = {
 const ONE = IS_WEB ? "task" : "chat";
 
 const DONE: Record<string, string> = { started: "Started", "message sent": "Wrote to", stopped: "Stopped", "stop requested": "Asked to stop", answered: "Answered", cleared: "Cleared", following: "Following", "not following": "No longer following", remembered: "Remembered", forgotten: "Removed from memory", scheduled: "Scheduled", "schedule changed": "Changed the schedule", "schedule paused": "Paused the schedule", "schedule resumed": "Resumed the schedule", "run requested": "Started a run", "schedule deleted": "Deleted the schedule" };
-const FAILED: Record<string, string> = { start_chat: `Didn't start a ${ONE}`, message_chat: "Didn't send the message", stop_chat: `Didn't stop the ${ONE}`, clear_chats: "Didn't clear anything", answer_question: "Didn't answer the question", remember: "Didn't save it to memory", forget: "Didn't remove it from memory", recall: "Couldn't look in Root's memory", schedule_task: "Didn't schedule it", change_schedule: "Didn't change the schedule", set_schedule: "Didn't change the schedule", list_schedules: "Couldn't look at your schedules" };
+const FAILED: Record<string, string> = { start_chat: `Didn't start a ${ONE}`, message_chat: "Didn't send the message", stop_chat: `Didn't stop the ${ONE}`, clear_chats: "Didn't clear anything", answer_question: "Didn't answer the question", remember: "Didn't save it to memory", forget: "Didn't remove it from memory", recall: "Couldn't look in Root's memory", schedule_task: "Didn't schedule it", change_schedule: "Didn't change the schedule", set_schedule: "Didn't change the schedule", list_schedules: "Couldn't look at your schedules", web_search: "Couldn't search the web" };
 const SCHEDULES = ["schedule_task", "change_schedule", "set_schedule"];
 
 /** One of Root's tool calls in words, or null for any other tool. */
@@ -133,6 +133,8 @@ export function rootStep(call: ToolCall): RootStep | null {
       return step("Read", "read");
     case "search_chats":
       return step(`Searched ${ONE}s for “${input.query ?? ""}”${count(out?.chats?.length, "match").replace("matchs", "matches")}`, "read");
+    case "web_search":
+      return step(input.query ? `Searched the web for “${input.query}”` : "Searched the web", "read");
     case "recall":
       return step(`Looked in Root's memory${count(out?.entries?.length, "entry").replace("entrys", "entries")}`, "read");
     case "list_schedules":

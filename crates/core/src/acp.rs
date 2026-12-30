@@ -162,6 +162,7 @@ impl AcpConnection {
     ) -> Result<(Arc<Self>, mpsc::UnboundedReceiver<Incoming>)> {
         let mut cmd = tokio_command(program);
         account.apply(&mut cmd);
+        cmd.envs(crate::opencode::web_search_env(program, crate::env::login_env()));
         cmd.args(args)
             .current_dir(cwd)
             .stdin(Stdio::piped())

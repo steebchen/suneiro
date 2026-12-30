@@ -21,6 +21,11 @@ quota, endpoint, or image support work; the provider validates those when used.
   links. This is agent transport support, not proof that every provider model has
   vision. Structured questions, when emitted as ACP elicitation, always await the
   user, even with automatic permission acceptance.
+- Web search: OpenCode offers its own `websearch` tool only to models of its own
+  provider. Suneiro starts it with `OPENCODE_ENABLE_EXA=1`, so models of every
+  provider get it. Exa runs the search and sees the query. A variable for web search
+  that the user set for OpenCode is left alone (`OPENCODE_ENABLE_EXA=0` switches it
+  off), and so is a `websearch` permission in the user's OpenCode config.
 - Steering is negotiated separately. Without it, Suneiro cancels the active turn
   and submits a new prompt. Reconnect prefers advertised resume, otherwise load;
   replayed updates are suppressed so stored transcript history is not duplicated.
