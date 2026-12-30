@@ -7,8 +7,12 @@ use anyhow::{bail, Context, Result};
 use serde::Serialize;
 
 use crate::env::tokio_command;
+use crate::forge;
 
 pub async fn git(cwd: &Path, args: &[&str]) -> Result<String> {
+    if matches!(args.first(), Some(&("fetch" | "push" | "ls-remote"))) {
+        return at_remote(cwd, args).await;
+    }
     let out = tokio_command("git")
         .args(args)
         .current_dir(cwd)
@@ -23,6 +27,56 @@ pub async fn git(cwd: &Path, args: &[&str]) -> Result<String> {
         );
     }
     Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+/// A command that talks to the remote. It uses the login that the user's git has. Where GitHub doesn't take that one or
+/// there is none, the login of the GitHub CLI gets one try, as `gh auth setup-git` would set it up, but for this command
+/// only: `gh repo clone` works without it, and what follows on a private repository has to as well.
+async fn at_remote(cwd: &Path, args: &[&str]) -> Result<String> {
+    const GH_LOGIN: &[&str] = &["-c", "credential.https://github.com.helper=", "-c", "credential.https://github.com.helper=!gh auth git-credential"];
+    let run = async |login: &[&str]| {
+        tokio_command("git")
+            .args(login)
+            .args(args)
+            .current_dir(cwd)
+            // Nobody can answer a question here, and the answers are read in English.
+            .env("GIT_TERMINAL_PROMPT", "0")
+            .env("LANGUAGE", "en")
+            .stdin(std::process::Stdio::null())
+            .kill_on_drop(true)
+            .output()
+            .await
+            .context("failed to run git")
+    };
+    let mut out = run(&[]).await?;
+    if !out.status.success() && on_github(cwd).await {
+        let said = String::from_utf8_lossy(&out.stderr).into_owned();
+        let missing = forge::login_missing(&said);
+        if missing || forge::repository_hidden(&said) {
+            let again = run(GH_LOGIN).await?;
+            if again.status.success() || missing {
+                out = again;
+            }
+        }
+        if !out.status.success() {
+            return Err(forge::failure(&String::from_utf8_lossy(&out.stderr)));
+        }
+    }
+    if !out.status.success() {
+        bail!("{}", forge::scrub(&format!("git {} failed: {}", args.join(" "), String::from_utf8_lossy(&out.stderr).trim())));
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+/// Whether `origin` is a repository on github.com.
+pub async fn on_github(repo: &Path) -> bool {
+    let out = tokio_command("git").args(["config", "--get", "remote.origin.url"]).current_dir(repo).output().await;
+    out.is_ok_and(|out| forge::github_repo(String::from_utf8_lossy(&out.stdout).trim()).is_some())
+}
+
+/// Why what is known of the remote may be out of date, if GitHub refused to tell. Without a connection work just goes on.
+fn refused(fetched: Result<String>) -> Option<anyhow::Error> {
+    fetched.err().filter(forge::is_refused)
 }
 
 async fn git_ok(cwd: &Path, args: &[&str]) -> bool {
@@ -62,13 +116,14 @@ pub async fn base_ref(repo: &Path, base_branch: &str) -> String {
     }
 }
 
-pub async fn create_worktree(repo: &Path, path: &Path, branch: &str, base_branch: &str) -> Result<()> {
-    let _ = git(repo, &["fetch", "origin", base_branch]).await;
+/// Returns why the base may be out of date, if GitHub refused to give the latest.
+pub async fn create_worktree(repo: &Path, path: &Path, branch: &str, base_branch: &str) -> Result<Option<anyhow::Error>> {
+    let stale = refused(git(repo, &["fetch", "origin", base_branch]).await);
     let base = base_ref(repo, base_branch).await;
     let path = path.to_string_lossy();
     // --no-track: the new branch has no upstream until it's pushed.
     git(repo, &["worktree", "add", "--no-track", "-b", branch, &path, &base]).await?;
-    Ok(())
+    Ok(stale)
 }
 
 /// Whether origin has a branch of this name (as of the last fetch).
@@ -153,10 +208,15 @@ pub async fn checked_out_at(repo: &Path, branch: &str) -> Option<String> {
 /// Make sure a local branch exists for `branch`, creating one that tracks
 /// origin's if needed. An existing local branch that's strictly behind
 /// origin's is fast-forwarded, so a PR opens at its latest commit.
-pub async fn ensure_local_branch(repo: &Path, branch: &str) -> Result<()> {
-    let _ = git(repo, &["fetch", "-q", "origin", branch]).await;
+/// Returns why it may be out of date, if GitHub refused to give the latest.
+pub async fn ensure_local_branch(repo: &Path, branch: &str) -> Result<Option<anyhow::Error>> {
+    let fetched = git(repo, &["fetch", "-q", "origin", branch]).await;
     let remote = format!("origin/{branch}");
     if !branch_exists(repo, branch).await {
+        if !remote_branch_exists(repo, branch).await {
+            fetched?;
+            bail!("origin has no branch {branch}");
+        }
         git(repo, &["branch", "--track", branch, &remote]).await?;
     } else if remote_branch_exists(repo, branch).await
         && git_ok(repo, &["merge-base", "--is-ancestor", &format!("refs/heads/{branch}"), &remote]).await
@@ -164,7 +224,7 @@ pub async fn ensure_local_branch(repo: &Path, branch: &str) -> Result<()> {
         // Not checked out anywhere (callers make sure), so moving it is safe.
         git(repo, &["branch", "-f", branch, &remote]).await?;
     }
-    Ok(())
+    Ok(refused(fetched))
 }
 
 /// The `stash@{n}` whose message contains `marker`, if any. Stashes are shared
@@ -346,7 +406,7 @@ pub async fn commit_all(wt: &Path, message: &str) -> Result<()> {
 }
 
 pub async fn push(wt: &Path, branch: &str) -> Result<()> {
-    git(wt, &["push", "-u", "origin", branch]).await?;
+    git(wt, &["push", "-u", "origin", &format!("refs/heads/{branch}:refs/heads/{branch}")]).await?;
     Ok(())
 }
 

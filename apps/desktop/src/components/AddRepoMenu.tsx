@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "re
 import { createPortal } from "react-dom";
 import clsx from "clsx";
 import { ArrowDownToLine, Folder, FolderOpen, Globe, Loader2, Lock } from "lucide-react";
+import { api, type GithubRepository } from "../lib/api";
 import { actions, useStore } from "../lib/store";
 import { pickRepo } from "../App";
 import { useConductorPending } from "./ConductorImport";
@@ -56,6 +57,40 @@ export function PrivateRepositoryRow({ onClose }: { onClose: () => void }) {
   );
 }
 
+/** Repositories that the GitHub CLI's login can open, own and organizations', filtered by what is typed. */
+function GithubRepositories({ query, busy, onPick }: { query: string; busy: boolean; onPick: (name: string) => void }) {
+  const [all, setAll] = useState<GithubRepository[] | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  useEffect(() => {
+    let shown = true;
+    api.githubRepositories().then((list) => shown && setAll(list), (e) => shown && setError(String(e)));
+    return () => {
+      shown = false;
+    };
+  }, []);
+  if (error) return <p role="alert" className="px-2.5 py-2 text-xs break-words whitespace-pre-line text-muted">{error}</p>;
+  if (!all)
+    return (
+      <p role="status" className="flex items-center gap-2 px-2.5 py-2 text-xs text-muted">
+        <Loader2 size={12} className="animate-spin" /> Loading your repositories…
+      </p>
+    );
+  const typed = query.trim().toLowerCase();
+  const found = all.filter((r) => r.name.toLowerCase().includes(typed)).slice(0, 50);
+  if (!found.length) return <p className="px-2.5 py-2 text-xs text-muted">{typed ? "Not in your list. Clone tries it anyway." : "GitHub lists no repositories for your account."}</p>;
+  return (
+    <div role="group" aria-label="Your GitHub repositories" className="max-h-64 overflow-y-auto">
+      {found.map((r) => (
+        <button key={r.name} disabled={busy} onClick={() => onPick(r.name)} title={r.description ?? r.name} className={clsx(row, "py-1.5 text-xs disabled:opacity-50")}>
+          {r.private ? <Lock size={13} aria-label="Private" className="shrink-0 text-faint" /> : <Globe size={13} aria-label="Public" className="shrink-0 text-faint" />}
+          <span className="min-w-0 flex-1 truncate">{r.name}</span>
+          {(r.archived || !r.canPush) && <span className="shrink-0 text-[11px] text-muted">{r.archived ? "Archived" : "Read only"}</span>}
+        </button>
+      ))}
+    </div>
+  );
+}
+
 function Popover({ anchor, align, onClose }: { anchor: HTMLElement; align: "left" | "right" | "center"; onClose: () => void }) {
   const recents = useStore((s) => s.recents);
   const conductor = useStore((s) => !!s.conductor?.detected);
@@ -91,10 +126,10 @@ function Popover({ anchor, align, onClose }: { anchor: HTMLElement; align: "left
     void actions.addRepo(path);
   };
 
-  const clone = async () => {
-    if (!spec.trim()) return;
+  const clone = async (name = spec.trim()) => {
+    if (!name || busy) return;
     setBusy(true);
-    const ok = await actions.cloneRepo(spec.trim());
+    const ok = await actions.cloneRepo(name);
     setBusy(false);
     if (ok) onClose();
   };
@@ -137,7 +172,7 @@ function Popover({ anchor, align, onClose }: { anchor: HTMLElement; align: "left
               if (e.key === "Enter") void clone();
               if (e.key === "Escape") (IS_WEB ? onClose() : setCloning(false));
             }}
-            placeholder="owner/repo or URL"
+            placeholder={IS_WEB ? "owner/repo or URL" : "Search yours, or owner/repo or URL"}
             disabled={busy}
             className="selectable min-w-0 flex-1 rounded-md border border-border bg-bg px-2 py-1 text-[13px] outline-none focus:border-accent"
           />
@@ -150,7 +185,18 @@ function Popover({ anchor, align, onClose }: { anchor: HTMLElement; align: "left
             {IS_WEB ? (busy ? "Adding" : "Add") : busy ? "Cloning" : "Clone"}
           </button>
         </div>
-        {IS_WEB && <PrivateRepositoryRow onClose={onClose} />}
+        {IS_WEB ? (
+          <PrivateRepositoryRow onClose={onClose} />
+        ) : (
+          <GithubRepositories
+            query={spec}
+            busy={busy}
+            onPick={(name) => {
+              setSpec(name);
+              void clone(name);
+            }}
+          />
+        )}
         </>
       ) : (
         <button className={row} onClick={() => setCloning(true)}>

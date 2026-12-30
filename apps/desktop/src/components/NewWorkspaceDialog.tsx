@@ -6,6 +6,7 @@ import { isCloudWorkspace } from "../lib/cloud";
 import { useShallow } from "zustand/react/shallow";
 import { actions, useStore } from "../lib/store";
 import { ago } from "../lib/time";
+import { IS_WEB } from "../lib/platform";
 import { TaskLocationPicker, CloudLocationHints } from "./CloudSettings";
 import { useCloudReadiness, useTaskLocation } from "../lib/cloudReadiness";
 import type { TaskLocation } from "../lib/api";
@@ -23,6 +24,7 @@ export function NewWorkspaceDialog({ repoId, onClose, initialLocation = null }: 
   const [active, setActive] = useState(0);
   const [branches, setBranches] = useState<Branch[] | null>(null);
   const [prs, setPrs] = useState<OpenPr[] | null>(null);
+  const [branchError, setBranchError] = useState<string | null>(null);
   const [prError, setPrError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const readiness = useCloudReadiness(repoId);
@@ -34,11 +36,20 @@ export function NewWorkspaceDialog({ repoId, onClose, initialLocation = null }: 
   const listRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
-    api.listBranches(repoId).then(setBranches, () => setBranches([]));
+    let shown = true;
+    const listed = api.listBranches(repoId).then((list) => shown && setBranches(list), () => shown && setBranches([]));
+    // What this Mac knows is there at once; what was pushed since follows.
+    if (!IS_WEB)
+      void listed
+        .then(() => (shown ? api.listBranches(repoId, true) : null))
+        .then((list) => shown && list && setBranches(list), (e) => shown && setBranchError(String(e)));
     api.openPrs(repoId).then(setPrs, (e) => {
       setPrs([]);
       setPrError(String(e));
     });
+    return () => {
+      shown = false;
+    };
   }, [repoId]);
 
   const rows = useMemo<Row[]>(() => {
@@ -122,6 +133,11 @@ export function NewWorkspaceDialog({ repoId, onClose, initialLocation = null }: 
           />
           {busy && <Loader2 size={13} className="animate-spin text-muted" />}
         </div>
+        {tab === "branch" && branchError && (
+          <div role="status" className="border-b border-border px-4 py-2 text-xs break-words whitespace-pre-line text-muted">
+            Branches as of the last fetch. {branchError}
+          </div>
+        )}
         <div ref={listRef} aria-disabled={blocked} data-start-refused={blocked ? "" : undefined} className="min-h-24 flex-1 overflow-y-auto p-1">
           {loading ? (
             <div className="flex items-center gap-2 px-3 py-3 text-muted">

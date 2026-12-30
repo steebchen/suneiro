@@ -198,6 +198,8 @@ export type UpdateStatus = {
   automatic: boolean;
 };
 
+/** On github.com, as the GitHub CLI's login on this Mac sees it. `name` is `owner/name`. */
+export type GithubRepository = { name: string; private: boolean; canPush: boolean; archived: boolean; description: string | null };
 export type Branch = { name: string; remote: boolean; updatedAt: number; subject: string };
 export type OpenPr = {
   number: number;
@@ -535,6 +537,10 @@ export const api = {
   recentProjects: () => invoke<{ path: string; name: string; lastUsed: number }[]>("recent_projects"),
   conductorScan: () => invoke<ConductorScan>("conductor_scan"),
   conductorImport: (keys: string[], history: boolean) => invoke<ConductorImportReport>("conductor_import", { keys, history }),
+  /** Desktop: what the GitHub CLI's login can open: own, shared and organizations' repositories, private ones too. */
+  githubRepositories: () => invoke<GithubRepository[]>("github_repositories"),
+  /** Desktop: why pull requests can't be read (gh missing, signed out or refused); null when that isn't it. */
+  githubProblem: (workspaceId: string) => invoke<string | null>("github_problem", { workspaceId }),
   cloneRepo: (spec: string) => invoke<Repo>("clone_repo", { spec }),
   /** Mac: why archived workspaces of this Mac stay, and how many bytes their folders take. */
   keptInArchive: () => invoke<KeptInArchive[]>("kept_in_archive"),
@@ -546,7 +552,8 @@ export const api = {
   createWorkspace: (repoId: string) => invoke<Workspace>("create_workspace", { repoId }),
   createWorkspaceFrom: (repoId: string, branch: string | null, pr: number | null) =>
     invoke<Workspace>("create_workspace_from", { repoId, branch, pr }),
-  listBranches: (repoId: string) => invoke<Branch[]>("list_branches", { repoId }),
+  /** Desktop: `fetch` asks origin first; without it the list is as of the last fetch. */
+  listBranches: (repoId: string, fetch?: boolean) => invoke<Branch[]>("list_branches", fetch ? { repoId, fetch } : { repoId }),
   openPrs: (repoId: string) => invoke<OpenPr[]>("open_prs", { repoId }),
   listAllWorkspaces: () => invoke<Workspace[]>("list_all_workspaces"),
   restoreWorkspace: (workspaceId: string) => invoke<Workspace>("restore_workspace", { workspaceId }),

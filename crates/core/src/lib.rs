@@ -277,6 +277,17 @@ impl Core {
         git::branches(Path::new(&repo.path)).await
     }
 
+    /// The same once origin was asked which branches it has now.
+    pub async fn fetched_branches(&self, repo_id: &str) -> Result<Vec<git::Branch>> {
+        let repo = self.store.repo(repo_id)?;
+        let path = Path::new(&repo.path);
+        if git::git(path, &["remote"]).await?.lines().any(|name| name == "origin") {
+            let fetch = git::git(path, &["fetch", "-q", "origin"]);
+            tokio::time::timeout(std::time::Duration::from_secs(60), fetch).await.map_err(|_| anyhow!("origin didn't answer"))??;
+        }
+        git::branches(path).await
+    }
+
     /// Open pull requests to start a workspace from.
     pub async fn open_prs(&self, repo_id: &str) -> Result<Vec<Value>> {
         let repo = self.store.repo(repo_id)?;
@@ -291,29 +302,14 @@ impl Core {
 
     /// Clone `owner/repo` (or a URL) with `gh` into ~/projects (or ~) and add it.
     pub async fn clone_repo(&self, spec: &str) -> Result<Repo> {
-        let spec = spec.trim().trim_end_matches(".git");
-        let name = spec
-            .rsplit(['/', ':'])
-            .next()
-            .filter(|n| !n.is_empty())
-            .ok_or_else(|| anyhow!("enter owner/repo or a URL"))?;
+        let source = forge::CloneSource::parse(spec).await?;
         let home = dirs::home_dir().ok_or_else(|| anyhow!("no home directory"))?;
         let parent = if home.join("projects").is_dir() {
             home.join("projects")
         } else {
             home
         };
-        let dest = parent.join(name);
-        if !dest.exists() {
-            let out = tokio_command("gh")
-                .args(["repo", "clone", spec, &dest.to_string_lossy()])
-                .output()
-                .await
-                .map_err(|_| anyhow!("the GitHub CLI (gh) is required to clone"))?;
-            if !out.status.success() {
-                bail!("{}", String::from_utf8_lossy(&out.stderr).trim());
-            }
-        }
+        let dest = source.clone_into(&parent).await?;
         self.add_repo(&dest.to_string_lossy()).await
     }
 
@@ -551,6 +547,14 @@ impl Core {
         });
     }
 
+    /// GitHub refused the latest commits: the work goes on with what is on this Mac, and the setup log says so.
+    fn say_stale(&self, ws: &Workspace, why: Option<anyhow::Error>) {
+        if let Some(why) = why {
+            let data = format!("Started from what this Mac last fetched, which may be out of date. {why}\n");
+            self.emitter.emit(Event::ScriptOutput { workspace_id: ws.id.clone(), data });
+        }
+    }
+
     /// Create the worktree and copy configured files. Returns the setup script, if any.
     async fn prepare_worktree_at(
         &self,
@@ -566,10 +570,12 @@ impl Core {
             if let Some(start) = start_ref {
                 git::git(repo_path, &["worktree", "add", "--no-track", "-b", &ws.branch, &path.to_string_lossy(), start]).await?;
             } else {
-            git::create_worktree(repo_path, &path, &ws.branch, &ws.base_branch).await?;
+            let stale = git::create_worktree(repo_path, &path, &ws.branch, &ws.base_branch).await?;
+            self.say_stale(ws, stale);
             }
         } else {
-            git::ensure_local_branch(repo_path, &ws.branch).await?;
+            let stale = git::ensure_local_branch(repo_path, &ws.branch).await?;
+            self.say_stale(ws, stale);
             git::add_worktree(repo_path, &path, &ws.branch).await?;
             if let Some(stash) = git::stash_find(repo_path, &archive_marker(&ws.id)).await {
                 if let Err(e) = git::stash_pop(&path, &stash).await {
@@ -1199,7 +1205,7 @@ impl Core {
     }
 
     /// Fetch the base branch, unless that happened recently (or `force`).
-    async fn fetch_base(&self, ws: &Workspace, path: &Path, force: bool) {
+    async fn fetch_base(&self, ws: &Workspace, path: &Path, force: bool) -> Result<()> {
         let key = format!("{}\0{}", ws.repo_id, ws.base_branch);
         let fresh = self
             .fetched
@@ -1207,16 +1213,17 @@ impl Core {
             .get(&key)
             .is_some_and(|t| t.elapsed().as_secs() < 60);
         if fresh && !force {
-            return;
+            return Ok(());
         }
-        let _ = git::git(path, &["fetch", "-q", "origin", &ws.base_branch]).await;
+        let fetched = git::git(path, &["fetch", "-q", "origin", &ws.base_branch]).await;
         self.fetched.lock().insert(key, std::time::Instant::now());
+        fetched.map(|_| ())
     }
 
     /// Ahead/behind the base branch, and any merge in progress.
     pub async fn sync_status(&self, workspace_id: &str) -> Result<git::SyncStatus> {
         let (ws, path) = self.ws_path(workspace_id)?;
-        self.fetch_base(&ws, &path, false).await;
+        let _ = self.fetch_base(&ws, &path, false).await;
         git::sync_status(&path, &ws.base_branch).await
     }
 
@@ -1226,7 +1233,10 @@ impl Core {
         let _guard = lock.try_lock().map_err(|_| anyhow!("workspace operation already running"))?;
         self.ensure_verification_idle(workspace_id)?;
         let (ws, path) = self.ws_path(workspace_id)?;
-        self.fetch_base(&ws, &path, true).await;
+        // Merging an old base would look like being up to date. Without a connection or an origin the known one is merged.
+        if let Some(refused) = self.fetch_base(&ws, &path, true).await.err().filter(forge::is_refused) {
+            return Err(refused);
+        }
         let result = git::merge_base_branch(&path, &ws.base_branch).await;
         self.emitter.emit(Event::WorkspaceStatus {
             workspace_id: ws.id,
@@ -1251,6 +1261,17 @@ impl Core {
     pub async fn pr_status(&self, workspace_id: &str) -> Result<Option<Value>> {
         let (ws, path) = self.ws_path(workspace_id)?;
         forge::pr_status(&path, &ws.branch).await
+    }
+
+    /// Why there are no pull requests to see for a workspace whose repository is on GitHub: gh is missing or signed
+    /// out, or GitHub refuses. `None` for every other reason.
+    pub async fn github_problem(&self, workspace_id: &str) -> Result<Option<String>> {
+        let (ws, path) = self.ws_path(workspace_id)?;
+        if !git::on_github(&path).await {
+            return Ok(None);
+        }
+        let asked = tokio::time::timeout(forge::ANSWER, forge::pr_status(&path, &ws.branch)).await;
+        Ok(asked.ok().and_then(Result::err).filter(forge::is_refused).map(|e| e.to_string()))
     }
 
     /// Commit pending changes (using the title as message), push, open a PR.

@@ -1,0 +1,130 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { fileURLToPath } from "node:url";
+import { Window } from "happy-dom";
+import { createServer } from "vite";
+
+// Mac app: private repositories as the GitHub CLI's login sees them. The core's half is crates/core/tests/private_github.rs.
+const win = new Window({ url: "http://localhost/", width: 1440, height: 900 });
+for (const name of ["document", "localStorage", "sessionStorage", "HTMLElement", "Element", "Node", "Event", "KeyboardEvent", "MouseEvent", "MutationObserver", "ResizeObserver", "getComputedStyle", "requestAnimationFrame", "cancelAnimationFrame"])
+  Object.defineProperty(globalThis, name, { value: typeof win[name] === "function" && /^[a-z]/.test(name) ? win[name].bind(win) : win[name], configurable: true, writable: true });
+globalThis.window = win;
+globalThis.IS_REACT_ACT_ENVIRONMENT = true;
+win.HTMLElement.prototype.scrollIntoView ??= () => {};
+const server = await createServer({ root: fileURLToPath(new URL("../..", import.meta.url)), logLevel: "silent", appType: "custom", server: { middlewareMode: true, hmr: false, watch: null } });
+test.after(async () => {
+  await server.close();
+  await win.happyDOM.close();
+});
+const load = (path) => server.ssrLoadModule(path);
+const { setTransport } = await load("/src/lib/transport.ts");
+const SIGNED_OUT = "You aren't signed in to GitHub on this Mac. Run `gh auth login` in a terminal, then try again.";
+const REPO = { id: "repo", name: "api", path: "/tmp/api", defaultBranch: "main" };
+const WS = { id: "ws", repoId: "repo", name: "Oslo", branch: "suneiro/oslo", baseBranch: "main", path: "/tmp/oslo", status: "ready", createdAt: 1, title: "", archivedAt: null, unread: false };
+let answers = {};
+const calls = [];
+setTransport({
+  kind: "tauri",
+  subscribe: async () => {},
+  stream: async () => {},
+  invoke: async (command, args) => {
+    calls.push([command, args]);
+    return answers[command] ? answers[command](args) : command.startsWith("list_") ? [] : null;
+  },
+});
+const { act, createElement } = await import("react");
+const { createRoot } = await import("react-dom/client");
+const { useStore } = await load("/src/lib/store.ts");
+const doc = win.document;
+const said = () => doc.body.textContent.replace(/\s+/g, " ");
+const button = (name) => [...doc.querySelectorAll("button")].find((b) => b.textContent.includes(name));
+const click = (name) => act(async () => button(name).click());
+const refuse = async () => {
+  throw SIGNED_OUT;
+};
+async function until(what, done) {
+  for (let i = 0; i < 200; i++) {
+    if (done()) return;
+    await act(() => new Promise((r) => setTimeout(r, 5)));
+  }
+  assert.fail(`timed out: ${what}; ${said()}`);
+}
+async function show(element, replies, check) {
+  answers = replies;
+  calls.length = 0;
+  const at = doc.body.appendChild(doc.createElement("div"));
+  const root = createRoot(at);
+  await act(async () => root.render(element));
+  await check();
+  await act(async () => root.unmount());
+  at.remove();
+}
+const { AddRepoMenu } = await load("/src/components/AddRepoMenu.tsx");
+const { NewWorkspaceDialog } = await load("/src/components/NewWorkspaceDialog.tsx");
+const { PrActions } = await load("/src/components/PrActions.tsx");
+const menu = createElement(AddRepoMenu, { trigger: (open) => createElement("button", { onClick: open }, "Add repository") });
+
+test("own and organizations' private repositories are listed, filtered and cloned by a click", () => {
+  const row = (name, rest) => ({ name, private: true, canPush: true, archived: false, description: null, ...rest });
+  const list = [row("octocat/notes"), row("acme/billing", { canPush: false }), row("octocat/hello", { private: false })];
+  return show(menu, { github_repositories: () => list, clone_repo: refuse }, async () => {
+    await click("Add repository");
+    assert.ok(!calls.some(([command]) => command === "github_repositories"), "GitHub is asked only for this");
+    await click("Clone from GitHub");
+    await until("the list", () => button("octocat/notes"));
+    assert.ok(button("octocat/notes").querySelector('[aria-label="Private"]') && button("octocat/hello").querySelector('[aria-label="Public"]'));
+    assert.match(button("acme/billing").textContent, /Read only/);
+    const input = doc.querySelector("input");
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(win.HTMLInputElement.prototype, "value").set.call(input, "ACME");
+      input.dispatchEvent(new win.Event("input", { bubbles: true }));
+    });
+    assert.ok(button("acme/billing") && !button("octocat/notes"));
+    await click("acme/billing");
+    await until("the refusal", () => useStore.getState().toast);
+    assert.deepEqual(calls.filter(([command]) => command === "clone_repo"), [["clone_repo", { spec: "acme/billing" }]]);
+    assert.ok(button("acme/billing"), "it stays open to try again");
+  });
+});
+
+test("signed out: the way to sign in is in place of the list, and typing a name still works", () =>
+  show(menu, { github_repositories: refuse }, async () => {
+    await click("Add repository");
+    await click("Clone from GitHub");
+    await until("the reason", () => said().includes(SIGNED_OUT));
+    assert.ok(doc.querySelector("input") && !doc.querySelector("input").disabled);
+  }));
+
+test("branches: those on this Mac at once, then those on GitHub, or why not", async () => {
+  useStore.setState({ repos: [REPO], workspaces: [] });
+  const branch = (name) => ({ name, subject: "", remote: true, updatedAt: 1 });
+  const dialog = createElement(NewWorkspaceDialog, { repoId: "repo", onClose: () => {}, initialLocation: "local" });
+  await show(dialog, { list_branches: ({ fetch }) => (fetch ? [branch("known"), branch("pushed-later")] : [branch("known")]) }, async () => {
+    await until("both", () => /known.*pushed-later/.test(said()));
+    assert.deepEqual(calls.filter(([command]) => command === "list_branches").map(([, args]) => args), [{ repoId: "repo" }, { repoId: "repo", fetch: true }]);
+  });
+  await show(dialog, { list_branches: ({ fetch }) => (fetch ? refuse() : [branch("known")]) }, async () => {
+    await until("the reason", () => said().includes(`Branches as of the last fetch. ${SIGNED_OUT}`));
+    assert.ok(button("known"));
+  });
+});
+
+test("a workspace whose pull requests can't be read says why, and asks again", async () => {
+  useStore.setState({ workspaces: [WS], prs: {}, sessions: {} });
+  const page = createElement(PrActions, { workspace: WS });
+  let why = SIGNED_OUT;
+  await show(page, { github_problem: () => why }, async () => {
+    await until("the reason", () => button("No access to GitHub"));
+    assert.equal(button("No access to GitHub").title, SIGNED_OUT);
+    assert.ok(!button("Create PR"));
+    why = null;
+    calls.length = 0;
+    await click("No access to GitHub");
+    await until("solved", () => !button("No access to GitHub"));
+    assert.ok(calls.some(([command]) => command === "refresh_prs"));
+    await act(async () => useStore.setState({ prs: { ws: null } }));
+    assert.ok(button("Create PR"));
+  });
+  useStore.setState({ prs: {} });
+  await show(page, {}, async () => assert.ok(!button("No access to GitHub"), "a repository that isn't on GitHub"));
+});
