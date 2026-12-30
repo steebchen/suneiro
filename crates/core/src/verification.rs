@@ -23,7 +23,7 @@ pub async fn revision(path: &Path) -> Result<Revision> {
         .await?
         .trim()
         .to_string();
-    let out = env::tokio_command("git")
+    let out = git::command()
         .args([
             "ls-files",
             "-z",

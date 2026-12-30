@@ -234,6 +234,9 @@ pub enum Event {
     WorkspacePr {
         workspace_id: String,
         pr: Value,
+        /// GitHub no longer tells: what was known before is not to be shown or used.
+        #[serde(skip_serializing_if = "std::ops::Not::not")]
+        refused: bool,
     },
     ScriptOutput {
         workspace_id: String,

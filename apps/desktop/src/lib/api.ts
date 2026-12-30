@@ -351,7 +351,8 @@ export type CoreEvent = (| { type: "cloudRecoveryState"; sessionId: string; stat
   | { type: "cloudTasks"; closed: boolean; /** null: a cloud without schedules */ schedules?: ScheduleLimits | null; /** what capabilities say about the agents and their models */ agents?: unknown; /** and about the deletion of archived chats */ archiveDays?: number | null; /** and about the machines */ machineSizes?: unknown }
   /** `baseBranch`: web, once the repository's default branch is known. */
   | { type: "workspaceBranch"; workspaceId: string; branch: string; baseBranch?: string }
-  | { type: "workspacePr"; workspaceId: string; pr: PrStatus | null }
+  /** `refused`: GitHub no longer tells, so what was known before is gone. */
+  | { type: "workspacePr"; workspaceId: string; pr: PrStatus | null; refused?: boolean }
   | { type: "scriptOutput"; workspaceId: string; data: string }
   | { type: "chrome"; status: ChromeStatus | null }
   | { type: "rootStatus"; held: number }

@@ -3,28 +3,36 @@
 
 use std::path::{Path, PathBuf};
 
-use anyhow::{bail, Context, Result};
+use anyhow::{anyhow, bail, Context, Result};
 use serde::Serialize;
 
-use crate::env::tokio_command;
+use crate::env::{tokio_command, NO_QUESTIONS};
 use crate::forge;
+
+/// Every git that Suneiro runs starts here: it can't ask anybody anything.
+pub(crate) fn command() -> tokio::process::Command {
+    let mut git = tokio_command("git");
+    git.envs(NO_QUESTIONS).stdin(std::process::Stdio::null());
+    git
+}
+
+/// What git said when it failed, to be shown: without logins, which can be in its arguments and its answer.
+pub(crate) fn failed(what: &str, said: &[u8]) -> anyhow::Error {
+    anyhow!("{}", forge::scrub(&format!("{what} failed: {}", String::from_utf8_lossy(said).trim())))
+}
 
 pub async fn git(cwd: &Path, args: &[&str]) -> Result<String> {
     if matches!(args.first(), Some(&("fetch" | "push" | "ls-remote"))) {
         return at_remote(cwd, args).await;
     }
-    let out = tokio_command("git")
+    let out = command()
         .args(args)
         .current_dir(cwd)
         .output()
         .await
         .context("failed to run git")?;
     if !out.status.success() {
-        bail!(
-            "git {} failed: {}",
-            args.join(" "),
-            String::from_utf8_lossy(&out.stderr).trim()
-        );
+        return Err(failed(&format!("git {}", args.join(" ")), &out.stderr));
     }
     Ok(String::from_utf8_lossy(&out.stdout).into_owned())
 }
@@ -35,14 +43,12 @@ pub async fn git(cwd: &Path, args: &[&str]) -> Result<String> {
 async fn at_remote(cwd: &Path, args: &[&str]) -> Result<String> {
     const GH_LOGIN: &[&str] = &["-c", "credential.https://github.com.helper=", "-c", "credential.https://github.com.helper=!gh auth git-credential"];
     let run = async |login: &[&str]| {
-        tokio_command("git")
+        command()
             .args(login)
             .args(args)
             .current_dir(cwd)
-            // Nobody can answer a question here, and the answers are read in English.
-            .env("GIT_TERMINAL_PROMPT", "0")
+            // The answers are read in English.
             .env("LANGUAGE", "en")
-            .stdin(std::process::Stdio::null())
             .kill_on_drop(true)
             .output()
             .await
@@ -63,14 +69,14 @@ async fn at_remote(cwd: &Path, args: &[&str]) -> Result<String> {
         }
     }
     if !out.status.success() {
-        bail!("{}", forge::scrub(&format!("git {} failed: {}", args.join(" "), String::from_utf8_lossy(&out.stderr).trim())));
+        return Err(failed(&format!("git {}", args.join(" ")), &out.stderr));
     }
     Ok(String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
 /// Whether `origin` is a repository on github.com.
 pub async fn on_github(repo: &Path) -> bool {
-    let out = tokio_command("git").args(["config", "--get", "remote.origin.url"]).current_dir(repo).output().await;
+    let out = command().args(["config", "--get", "remote.origin.url"]).current_dir(repo).output().await;
     out.is_ok_and(|out| forge::github_repo(String::from_utf8_lossy(&out.stdout).trim()).is_some())
 }
 
@@ -332,7 +338,7 @@ pub async fn file_diff(wt: &Path, base_branch: &str, path: &str) -> Result<Strin
         return git(wt, &["diff", "--no-renames", &mb, "--", path]).await;
     }
     // Untracked: diff against /dev/null. Exit code 1 means "differences found".
-    let out = tokio_command("git")
+    let out = command()
         .args(["diff", "--no-index", "--", "/dev/null", path])
         .current_dir(wt)
         .output()
@@ -442,7 +448,7 @@ pub async fn sync_status(wt: &Path, base_branch: &str) -> Result<SyncStatus> {
 /// none if it went through cleanly.
 pub async fn merge_base_branch(wt: &Path, base_branch: &str) -> Result<Vec<String>> {
     let base = base_ref(wt, base_branch).await;
-    let out = tokio_command("git")
+    let out = command()
         .args(["merge", "--autostash", "--no-edit", &base])
         .current_dir(wt)
         .output()
@@ -455,9 +461,7 @@ pub async fn merge_base_branch(wt: &Path, base_branch: &str) -> Result<Vec<Strin
         return Ok(conflicts);
     }
     if conflicts.is_empty() {
-        let msg = String::from_utf8_lossy(&out.stderr);
-        let msg = if msg.trim().is_empty() { String::from_utf8_lossy(&out.stdout) } else { msg };
-        bail!("merge failed: {}", msg.trim());
+        return Err(failed("merge", if out.stderr.trim_ascii().is_empty() { &out.stdout } else { &out.stderr }));
     }
     Ok(conflicts)
 }
@@ -478,18 +482,18 @@ pub async fn checkpoint(wt: &Path, refname: &str) -> Result<String> {
     let tmp = std::env::temp_dir().join(format!("suneiro-index-{}", uuid::Uuid::new_v4()));
     let _ = tokio::fs::copy(index.trim(), &tmp).await;
     let with_index = |args: &'static [&'static str]| {
-        let mut cmd = tokio_command("git");
+        let mut cmd = command();
         cmd.args(args).current_dir(wt).env("GIT_INDEX_FILE", &tmp);
         cmd
     };
     let result = async {
         let out = with_index(&["add", "-A"]).output().await?;
         if !out.status.success() {
-            bail!("git add failed: {}", String::from_utf8_lossy(&out.stderr).trim());
+            return Err(failed("git add", &out.stderr));
         }
         let out = with_index(&["write-tree"]).output().await?;
         if !out.status.success() {
-            bail!("git write-tree failed: {}", String::from_utf8_lossy(&out.stderr).trim());
+            return Err(failed("git write-tree", &out.stderr));
         }
         Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
     }
@@ -533,6 +537,20 @@ mod tests {
         std::fs::write(dir.join("a.txt"), "one\n").unwrap();
         git(dir, &["add", "."]).await.unwrap();
         git(dir, &["commit", "-qm", "init"]).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn no_failure_shows_a_login() {
+        let tmp = tempfile::tempdir().unwrap();
+        init_repo(tmp.path()).await;
+        for (user, link) in [("me:s3cret@", "https://me:s3cret@git.acme.test/o/r.git"), ("me:it's3cret@", "https://me:it's3cret@git.acme.test/o/r.git")] {
+            for args in [&["remote", "get-url", link][..], &["rev-parse", "--verify", link], &["fetch", "--no-such-option", link], &["commit", "-m", link]] {
+                let said = format!("{:#}", git(tmp.path(), args).await.unwrap_err());
+                assert!(!said.contains(user) && !said.contains("s3cret") && said.contains("https://git.acme.test/o/r.git"), "{said}");
+            }
+            let said = format!("{:#}", failed("merge", format!("cannot read {link}").as_bytes()));
+            assert_eq!(said, "merge failed: cannot read https://git.acme.test/o/r.git");
+        }
     }
 
     #[tokio::test]

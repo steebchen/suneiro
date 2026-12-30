@@ -57,11 +57,20 @@ impl GitHub {
             format!("[user]\n\tname = t\n\temail = t@t\n[init]\n\tdefaultBranch = main\n[http]\n\tproxy = http://127.0.0.1:{port}\n\tsslVerify = false\n"),
         )
         .unwrap();
-        for name in ["no_proxy", "NO_PROXY", "https_proxy", "HTTPS_PROXY", "ALL_PROXY", "all_proxy", "GH_TOKEN", "GITHUB_TOKEN", "GIT_ASKPASS", "SSH_ASKPASS"] {
+        for name in ["no_proxy", "NO_PROXY", "https_proxy", "HTTPS_PROXY", "ALL_PROXY", "all_proxy", "GH_TOKEN", "GITHUB_TOKEN"] {
             std::env::remove_var(name);
         }
         std::env::set_var("HOME", root.join("home"));
         std::env::set_var("GIT_CONFIG_GLOBAL", root.join("gitconfig"));
+        // Every program that would open a window for a login; `asked` says that one was started.
+        let window = root.join("bin/window");
+        std::fs::write(&window, format!("#!/bin/sh\necho \"$@\" >> '{}'\necho typed\n", root.join("asked").display())).unwrap();
+        std::fs::set_permissions(&window, std::fs::Permissions::from_mode(0o755)).unwrap();
+        for name in ["GIT_ASKPASS", "SSH_ASKPASS"] {
+            std::env::set_var(name, &window);
+        }
+        std::env::set_var("SSH_ASKPASS_REQUIRE", "force");
+        run(root, &["config", "--global", "core.askPass", &window.to_string_lossy()]);
         std::env::set_var("GIT_CONFIG_NOSYSTEM", "1");
         std::env::set_var("PATH", format!("{}:{}", root.join("bin").display(), std::env::var("PATH").unwrap()));
         std::env::set_var("SUNEIRO_NO_AI_TITLES", "1");
@@ -161,6 +170,17 @@ async fn a_private_repository_from_the_clone_to_the_pull_request() {
     let other = core.clone_repo("other/api").await.unwrap();
     assert_eq!(other.path, root.join("home/projects/other-api").to_string_lossy());
     assert_eq!(std::fs::read_to_string(Path::new(&other.path).join("app.txt")).unwrap(), "other/api\n");
+    // A link in the way, to an empty folder or to nothing: nothing is written where it points to.
+    let (link, outside) = (root.join("home/projects/notes"), root.join("outside"));
+    std::fs::create_dir(&outside).unwrap();
+    for target in [&outside, &root.join("nowhere")] {
+        std::os::unix::fs::symlink(target, &link).unwrap();
+        let said = core.clone_repo("notes").await.unwrap_err().to_string();
+        assert!(said.contains("is a link to another place"), "{said}");
+        std::fs::remove_file(&link).unwrap();
+    }
+    assert!(std::fs::read_dir(&outside).unwrap().next().is_none() && !root.join("nowhere").exists());
+    assert!(!root.join("home/projects/octocat-notes").exists());
     assert_eq!(core.clone_repo("notes").await.unwrap().name, "notes");
     refused(core.clone_repo("acme/secret").await.unwrap_err(), "GitHub doesn't show this repository to your account.");
     assert!(!root.join("home/projects/secret").exists());
@@ -199,6 +219,19 @@ async fn a_private_repository_from_the_clone_to_the_pull_request() {
     assert!(log.contains("work fetch acme/api") && log.trim_end().ends_with("octocat fetch acme/api"), "its own login goes first");
     std::fs::write(&own, plain).unwrap();
 
+    // Without a connection what is known of the pull request stays.
+    core.poll_prs().await;
+    assert_eq!(core.cached_prs()[&ws.id]["number"], 1);
+    let offline = |on: bool| {
+        let mut state = github.state();
+        state["offline"] = json!(on);
+        github.save(&state);
+    };
+    offline(true);
+    core.poll_prs().await;
+    offline(false);
+    assert_eq!(core.cached_prs()[&ws.id]["number"], 1);
+
     // Read only: fetching works, and a push changes nothing on GitHub.
     github.login(Some(READ));
     core.fetched_branches(&acme.id).await.unwrap();
@@ -212,6 +245,13 @@ async fn a_private_repository_from_the_clone_to_the_pull_request() {
     let mut state = github.state();
     state["tokens"][READ]["access"].as_object_mut().unwrap().remove("acme/api");
     github.save(&state);
+    core.poll_prs().await;
+    assert!(!core.cached_prs().contains_key(&ws.id), "nor stays the pull request, with what can be done to it");
+    let gone = format!(r#""workspaceId":"{}","pr":null,"refused":true"#, ws.id);
+    let told = || said.lock().iter().filter(|e| e.contains(&gone)).count();
+    assert_eq!(told(), 1);
+    core.poll_prs().await;
+    assert_eq!(told(), 1, "once");
     refused(core.fetched_branches(&acme.id).await.unwrap_err(), "GitHub doesn't show this repository to your account.");
     refused(core.merge_base_branch(&ws.id).await.unwrap_err(), "GitHub doesn't show this repository to your account.");
     refused(anyhow::anyhow!(core.github_problem(&ws.id).await.unwrap().unwrap()), "GitHub doesn't show this repository to your account.");
@@ -235,8 +275,13 @@ async fn a_private_repository_from_the_clone_to_the_pull_request() {
 
     // Signed in again, the same task goes on.
     github.login(Some(FULL));
+    core.poll_prs().await;
+    assert_eq!(core.cached_prs()[&ws.id]["number"], 1);
     core.push(&ws.id).await.unwrap();
     assert_eq!(github.commit("acme/api", &ws.branch), Some(head(&ws).await));
+
+    let asked = std::fs::read_to_string(root.join("asked")).unwrap_or_default();
+    assert!(asked.is_empty(), "a window asked: {asked}");
 
     // gh's login is nowhere but in gh.
     let config = std::fs::read_to_string(Path::new(&acme.path).join(".git/config")).unwrap();

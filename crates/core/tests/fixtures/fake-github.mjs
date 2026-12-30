@@ -1,6 +1,6 @@
 // github.com for one test, on this machine only: an HTTPS proxy that answers for github.com with the bare repositories in
 // <root>/repos, and (as `gh`) the GitHub CLI over the same state. <root>/state.json is read for every request:
-// { login, tokens: { <token>: { user, access: { "owner/name": "read" | "write" } } }, prs: [] }; `login` is gh's token.
+// { login, tokens: { <token>: { user, access: { "owner/name": "read" | "write" } } }, prs: [], offline }; `login` is gh's token.
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import http from "node:http";
@@ -75,6 +75,7 @@ function gh(args) {
     return;
   }
   if (!state.login) return fail("To get started with GitHub CLI, please run:  gh auth login", 4);
+  if (state.offline) return fail("error connecting to api.github.com\ncheck your internet connection or https://githubstatus.com");
   if (!who) return fail("HTTP 401: Bad credentials (https://api.github.com/graphql)\nTry authenticating with:  gh auth login");
   if (command === "api") {
     if (args.includes("user")) return print(who.user);

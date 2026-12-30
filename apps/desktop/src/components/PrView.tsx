@@ -110,23 +110,31 @@ export function PrView({ workspaceId }: { workspaceId: string }) {
   const [loading, setLoading] = useState(false);
   const [tab, setTab] = useState<Tab>("description");
 
+  // Only the last question counts: an earlier answer could be from before access ended.
+  const asked = useRef(0);
   const load = useCallback(async () => {
+    const turn = ++asked.current;
     setLoading(true);
     try {
-      setData(await api.prDetails(workspaceId));
+      const details = await api.prDetails(workspaceId);
+      if (turn !== asked.current) return;
+      setData(details);
       setError(null);
     } catch (e) {
-      setError(String(e));
+      if (turn === asked.current) setError(String(e));
     } finally {
-      setLoading(false);
+      if (turn === asked.current) setLoading(false);
     }
   }, [workspaceId]);
 
+  const known = summary !== undefined;
   useEffect(() => {
+    // GitHub no longer tells about pull requests here: what was read before goes too.
+    if (!known) setData(null);
     void load();
     const id = setInterval(() => document.visibilityState === "visible" && void load(), 60_000);
     return () => clearInterval(id);
-  }, [load]);
+  }, [load, known]);
 
   const pull = data?.pull;
   const checks = summary ? checkSummary(summary) : null;

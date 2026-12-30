@@ -22,10 +22,11 @@ const SIGNED_OUT = "You aren't signed in to GitHub on this Mac. Run `gh auth log
 const REPO = { id: "repo", name: "api", path: "/tmp/api", defaultBranch: "main" };
 const WS = { id: "ws", repoId: "repo", name: "Oslo", branch: "suneiro/oslo", baseBranch: "main", path: "/tmp/oslo", status: "ready", createdAt: 1, title: "", archivedAt: null, unread: false };
 let answers = {};
+let emit;
 const calls = [];
 setTransport({
   kind: "tauri",
-  subscribe: async () => {},
+  subscribe: async (listener) => void (emit = listener),
   stream: async () => {},
   invoke: async (command, args) => {
     calls.push([command, args]);
@@ -34,7 +35,7 @@ setTransport({
 });
 const { act, createElement } = await import("react");
 const { createRoot } = await import("react-dom/client");
-const { useStore } = await load("/src/lib/store.ts");
+const { actions, useStore } = await load("/src/lib/store.ts");
 const doc = win.document;
 const said = () => doc.body.textContent.replace(/\s+/g, " ");
 const button = (name) => [...doc.querySelectorAll("button")].find((b) => b.textContent.includes(name));
@@ -55,9 +56,12 @@ async function show(element, replies, check) {
   const at = doc.body.appendChild(doc.createElement("div"));
   const root = createRoot(at);
   await act(async () => root.render(element));
-  await check();
-  await act(async () => root.unmount());
-  at.remove();
+  try {
+    await check();
+  } finally {
+    await act(async () => root.unmount());
+    at.remove();
+  }
 }
 const { AddRepoMenu } = await load("/src/components/AddRepoMenu.tsx");
 const { NewWorkspaceDialog } = await load("/src/components/NewWorkspaceDialog.tsx");
@@ -106,6 +110,33 @@ test("branches: those on this Mac at once, then those on GitHub, or why not", as
   await show(dialog, { list_branches: ({ fetch }) => (fetch ? refuse() : [branch("known")]) }, async () => {
     await until("the reason", () => said().includes(`Branches as of the last fetch. ${SIGNED_OUT}`));
     assert.ok(button("known"));
+  });
+});
+
+test("access that ends takes the pull request and everything to do with it off the screen", async () => {
+  const pr = { number: 7, url: "https://github.com/acme/api/pull/7", state: "OPEN", title: "Secret plan", isDraft: false, mergeable: "MERGEABLE", mergeStateStatus: "CLEAN", statusCheckRollup: [] };
+  const details = { pull: { title: pr.title, number: 7, state: "open", html_url: pr.url, body_html: "" }, comments: [], reviews: [], reviewComments: [], checks: [] };
+  const { PrView } = await load("/src/components/PrView.tsx");
+  let late;
+  let read = () => details;
+  answers = { get_settings: () => ({ theme: "system", loadout: [], enabledAgents: [], opencodeModels: [] }) };
+  await act(() => actions.init());
+  useStore.setState({ workspaces: [WS], sessions: {}, prs: { ws: pr } });
+  const page = createElement("div", null, createElement(PrActions, { workspace: WS }), createElement(PrView, { workspaceId: "ws" }));
+  await show(page, { pr_details: () => read(), github_problem: () => SIGNED_OUT }, async () => {
+    await until("the pull request", () => button("Merge") && button("Push") && /Secret plan/.test(said()));
+    // One more question is on its way when access ends, and its answer comes after that.
+    read = () => new Promise((resolve) => (late = resolve));
+    await act(async () => doc.querySelector('[title="Refresh"]').click());
+    read = refuse;
+    await act(async () => emit([{ type: "workspacePr", workspaceId: "ws", pr: null, refused: true }]));
+    await until("why", () => button("No access to GitHub") && said().includes(SIGNED_OUT));
+    await act(async () => late(details));
+    for (const name of ["Merge", "Push", "Create PR", "#7"]) assert.ok(!button(name), name);
+    assert.doesNotMatch(said(), /Secret plan/);
+    read = () => details;
+    await act(async () => emit([{ type: "workspacePr", workspaceId: "ws", pr }]));
+    await until("it is back", () => button("Merge") && /Secret plan/.test(said()));
   });
 });
 

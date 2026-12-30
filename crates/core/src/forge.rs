@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tokio::io::AsyncWriteExt;
 
-use crate::env::tokio_command;
+use crate::env::{tokio_command, NO_QUESTIONS};
 
 async fn gh(cwd: &Path, args: &[&str]) -> Result<String> {
     #[cfg(test)]
@@ -19,10 +19,7 @@ async fn gh(cwd: &Path, args: &[&str]) -> Result<String> {
     let out = tokio_command(program)
         .args(args)
         .current_dir(cwd)
-        // Nobody can answer a question here.
-        .env("GH_PROMPT_DISABLED", "1")
-        .env("GH_NO_UPDATE_NOTIFIER", "1")
-        .env("GIT_TERMINAL_PROMPT", "0")
+        .envs(NO_QUESTIONS)
         .stdin(Stdio::null())
         .kill_on_drop(true)
         .output()
@@ -94,14 +91,14 @@ pub(crate) fn repository_hidden(said: &str) -> bool {
     said.to_lowercase().contains("repository not found")
 }
 
-/// Without the login in a link and without GitHub tokens.
+/// Without the login in a link (quotes can be part of one) and without GitHub tokens.
 pub(crate) fn scrub(text: &str) -> String {
     let mut out = String::new();
     let mut rest = text;
     while let Some(at) = rest.find("://") {
         let (before, link) = rest.split_at(at + 3);
         out.push_str(before);
-        let end = link.find(|c: char| c.is_whitespace() || "/?#'\"`".contains(c)).unwrap_or(link.len());
+        let end = link.find(|c: char| c.is_whitespace() || "/?#".contains(c)).unwrap_or(link.len());
         rest = &link[link[..end].rfind('@').map_or(0, |at| at + 1)..];
     }
     out.push_str(rest);
@@ -211,6 +208,10 @@ impl CloneSource {
         let owner = self.github.as_deref().and_then(|repo| repo.split('/').next());
         for name in std::iter::once(self.name.clone()).chain(owner.map(|owner| format!("{owner}-{}", self.name))) {
             let folder = parent.join(name);
+            // What it points to is somewhere else, and the user didn't choose that.
+            if folder.is_symlink() {
+                bail!("{} is a link to another place, so nothing is cloned there. Move it away, or open the project from its folder.", folder.display());
+            }
             if self.is_at(&folder).await {
                 return Ok(folder);
             }
@@ -347,7 +348,7 @@ fn image_url(url: &str) -> Result<reqwest::Url> {
 pub async fn fetch_image(url: &str) -> Result<String> {
     use base64::Engine;
     let url = image_url(url)?;
-    let token = tokio_command("gh").args(["auth", "token", "--hostname", "github.com"]).stdin(Stdio::null()).output().await;
+    let token = tokio_command("gh").args(["auth", "token", "--hostname", "github.com"]).envs(NO_QUESTIONS).stdin(Stdio::null()).output().await;
     let token = token.map(|out| String::from_utf8_lossy(&out.stdout).trim().to_string()).unwrap_or_default();
     let mut cmd = tokio_command("curl");
     // The login goes through stdin: every process on this Mac can read the arguments of another one.

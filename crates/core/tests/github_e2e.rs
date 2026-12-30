@@ -67,7 +67,7 @@ async fn pr_status_open_failing_merged_closed() {
     let core = Core::new(
         &tmp.path().join("data"),
         Arc::new(move |e| {
-            if let Event::WorkspacePr { workspace_id, pr } = e {
+            if let Event::WorkspacePr { workspace_id, pr, .. } = e {
                 sink_prs.lock().insert(workspace_id, pr);
             }
         }),

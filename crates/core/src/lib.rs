@@ -1122,9 +1122,20 @@ impl Core {
             if mine.is_empty() {
                 continue;
             }
-            // Not a GitHub repo, gh missing or signed out: just show nothing.
-            let Ok(prs) = forge::list_prs(Path::new(&repo.path)).await else {
-                continue;
+            let prs = match forge::list_prs(Path::new(&repo.path)).await {
+                Ok(prs) => prs,
+                // Access ended: nothing that was read with it stays, nor what can be done with it.
+                Err(e) if forge::is_refused(&e) => {
+                    for ws in mine {
+                        let known = self.prs.lock().remove(&ws.id).is_some();
+                        if known {
+                            self.emitter.emit(Event::WorkspacePr { workspace_id: ws.id.clone(), pr: Value::Null, refused: true });
+                        }
+                    }
+                    continue;
+                }
+                // Not a GitHub repo, or no connection.
+                Err(_) => continue,
             };
             for ws in mine {
                 let pr = prs
@@ -1138,6 +1149,7 @@ impl Core {
                     self.emitter.emit(Event::WorkspacePr {
                         workspace_id: ws.id.clone(),
                         pr,
+                        refused: false,
                     });
                 }
             }

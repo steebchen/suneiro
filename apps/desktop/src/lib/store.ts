@@ -730,7 +730,7 @@ function handleEvents(events: CoreEvent[]) {
       continue;
     }
     if (e.type === "workspacePr") {
-      set({ prs: { ...get().prs, [e.workspaceId]: e.pr } });
+      set({ prs: e.refused ? without(get().prs, [e.workspaceId]) : { ...get().prs, [e.workspaceId]: e.pr } });
       continue;
     }
     if (e.type === "workspaceTitle") {

@@ -19,7 +19,6 @@ use rusqlite::{params, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
-use crate::env::tokio_command;
 use crate::store::now;
 use crate::{forge, git, Core, Event, Repo, Store, Workspace, WorkspaceJob, ARCHIVED_FOLDER};
 
@@ -256,7 +255,7 @@ impl Store {
 // ---- git, with nothing in the user's settings that could hide a change ----
 
 async fn ask_with(at: &Path, args: &[&str], envs: &[(&str, &str)]) -> Result<String> {
-    let mut command = tokio_command("git");
+    let mut command = git::command();
     for name in ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR"] {
         command.env_remove(name);
     }
@@ -266,12 +265,12 @@ async fn ask_with(at: &Path, args: &[&str], envs: &[(&str, &str)]) -> Result<Str
         .current_dir(at)
         .env("GIT_OPTIONAL_LOCKS", "0")
         .env("GIT_NO_REPLACE_OBJECTS", "1")
-        .env("GIT_TERMINAL_PROMPT", "0")
         .envs(envs.iter().copied())
-        .stdin(Stdio::null())
         .kill_on_drop(true);
     let out = command.output().await.context("failed to run git")?;
-    ensure!(out.status.success(), "git {} failed: {}", args.join(" "), String::from_utf8_lossy(&out.stderr).trim());
+    if !out.status.success() {
+        return Err(git::failed(&format!("git {}", args.join(" ")), &out.stderr));
+    }
     Ok(String::from_utf8(out.stdout)?)
 }
 async fn ask(at: &Path, args: &[&str]) -> Result<String> {
@@ -418,7 +417,7 @@ struct Refs {
 }
 impl Refs {
     async fn prepare(common: &Path, refs: &[(String, String)]) -> Result<Self> {
-        let mut git = tokio_command("git")
+        let mut git = git::command()
             .args(["update-ref", "--stdin"])
             .current_dir(common)
             .stdin(Stdio::piped())
