@@ -1494,12 +1494,9 @@ export const actions = {
     set({ page: "insights" });
   },
 
-  /**
-   * GitHub refuses to tell about this workspace's pull request: it goes, with its buttons, without waiting for the next poll.
-   * `known`: what was there when GitHub was asked. Anything newer comes from the core, which keeps the order.
-   */
-  forgetPr(workspaceId: string, known: PrStatus | null | undefined) {
-    if (get().prs[workspaceId] === known) set({ prs: without(get().prs, [workspaceId]) });
+  /** GitHub refuses to tell about this workspace's pull request: it goes, with its buttons, without waiting for the next poll. */
+  forgetPr(workspaceId: string) {
+    set({ prs: without(get().prs, [workspaceId]) });
   },
 
   async loadRecents() {

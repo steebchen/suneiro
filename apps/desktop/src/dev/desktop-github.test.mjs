@@ -160,12 +160,54 @@ test("access that ends takes the pull request and everything to do with it off t
     read = () => DETAILS;
     await act(async () => emit([{ type: "workspacePr", workspaceId: "ws", pr: PR }]));
     await until("it is back", () => button("Merge") && /Secret plan/.test(said()));
-    // Access ended and was given again while the page's refusal was on its way: the newer poll counts.
-    read = () => new Promise((resolve) => (late = resolve));
-    await act(async () => doc.querySelector('[title="Refresh"]').click());
-    await act(async () => emit([{ type: "workspacePr", workspaceId: "ws", pr: { ...PR, title: "Newer" } }]));
-    await act(async () => late({ refused: SIGNED_OUT }));
-    assert.ok(button("Merge") && !button("No access to GitHub"));
+  });
+});
+
+test("access that is given again: the page, its buttons and the reason agree, whether the refusal or the poll comes first", async () => {
+  const waiting = [];
+  const answer = (details) => act(async () => waiting.shift()(details));
+  const poll = (title) => act(async () => emit([{ type: "workspacePr", workspaceId: "ws", pr: { ...PR, title } }]));
+  const refresh = () => act(async () => doc.querySelector('[title="Refresh"]').click());
+  const titled = (title) => ({ ...DETAILS, pull: { ...DETAILS.pull, title } });
+  const open = (title, why) => {
+    assert.ok(button("Merge") && button("Push") && !button("No access to GitHub"), why);
+    assert.ok(said().includes(title), `${why}: ${said()}`);
+    assert.ok(!said().includes(SIGNED_OUT), why);
+  };
+  const closed = (why) => {
+    for (const name of ["Merge", "Push", "Create PR", "#7"]) assert.ok(!button(name), `${why}: ${name}`);
+    assert.doesNotMatch(said(), /Secret plan|Recovered/, why);
+    assert.ok(said().includes(SIGNED_OUT) && button("No access to GitHub"), why);
+  };
+  await show(pullRequest(), { pr_details: () => new Promise((resolve) => waiting.push(resolve)), github_problem: () => SIGNED_OUT }, async () => {
+    await answer(DETAILS);
+    open("Secret plan", "at first");
+
+    // The poll first: the refusal that was on its way is out of date.
+    await refresh();
+    await poll("Recovered");
+    await answer({ refused: SIGNED_OUT });
+    open("Secret plan", "after the late refusal");
+    assert.equal(waiting.length, 1, "it asks again at once");
+    await answer(titled("Recovered"));
+    open("Recovered", "with the new answer");
+    assert.equal(waiting.length, 0);
+
+    // The same, but access ends again: the refusal of the second question has nothing newer to it.
+    await refresh();
+    await poll("Recovered again");
+    await answer({ refused: SIGNED_OUT });
+    await answer({ refused: SIGNED_OUT });
+    closed("refused after the poll");
+    await answer({ refused: SIGNED_OUT });
+    closed("and when the page asks once more");
+
+    // The refusal first, then the poll: the reason goes with it, also while the page is still being read.
+    await poll("Recovered");
+    assert.ok(button("Merge") && !button("No access to GitHub") && !said().includes(SIGNED_OUT));
+    await answer(titled("Recovered"));
+    open("Recovered", "after the refusal");
+    assert.equal(waiting.length, 0);
   });
 });
 

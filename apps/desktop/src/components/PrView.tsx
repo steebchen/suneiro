@@ -115,14 +115,20 @@ export function PrView({ workspaceId }: { workspaceId: string }) {
   const load = useCallback(async () => {
     const turn = ++asked.current;
     setLoading(true);
-    const pr = useStore.getState().prs[workspaceId];
+    const known = () => useStore.getState().prs[workspaceId];
     try {
-      const details = await api.prDetails(workspaceId);
-      if (turn !== asked.current) return;
-      const refused: string | undefined = details?.refused;
-      setData(refused ? null : details);
-      setError(refused ?? null);
-      if (refused) actions.forgetPr(workspaceId, pr);
+      for (;;) {
+        const before = known();
+        const details = await api.prDetails(workspaceId);
+        if (turn !== asked.current) return;
+        const refused: string | undefined = details?.refused;
+        // A poll has read the pull request since: access is back, and this refusal is from before that. What is shown stays, and it asks again.
+        if (refused && known() !== undefined && known() !== before) continue;
+        setData(refused ? null : details);
+        setError(refused ?? null);
+        if (refused) actions.forgetPr(workspaceId);
+        return;
+      }
     } catch (e) {
       if (turn === asked.current) setError(String(e));
     } finally {
@@ -134,6 +140,8 @@ export function PrView({ workspaceId }: { workspaceId: string }) {
   useEffect(() => {
     // GitHub no longer tells about pull requests here: what was read before goes too.
     if (!known) setData(null);
+    // And once it tells again, why it didn't is over.
+    else setError(null);
     void load();
     const id = setInterval(() => document.visibilityState === "visible" && void load(), 60_000);
     return () => clearInterval(id);
