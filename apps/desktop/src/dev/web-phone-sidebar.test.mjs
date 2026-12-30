@@ -436,6 +436,32 @@ test("the web from 768 px: the sidebar is what it was", () =>
     assert.equal(shape($("aside").outerHTML), WEB_SIDEBAR);
   }));
 
+test("a queued drawer scroll does not dismiss the task menu before Escape returns focus", () =>
+  run({}, async (p) => {
+    await resize({ width: 320, height: 568 });
+    await p.start("Review");
+    await app.open(p.endpoint, p.fetch);
+    await openDrawer();
+    const trigger = menuOf("Review");
+    const aside = trigger.closest("aside");
+    let top = 260;
+    trigger.getBoundingClientRect = () => ({ left: 211, right: 255, top, bottom: top + 88 });
+    const scroll = () => act(async () => void aside.dispatchEvent(new win.Event("scroll")));
+    // With 200% text the drawer scrolls to the button before the click, but reports it after.
+    await click(trigger);
+    await scroll();
+    assert.equal(items().length, 3, "the trigger has not moved since the menu opened");
+    await key("ArrowDown");
+    assert.ok(doc.activeElement === items()[1]);
+    await key("Escape");
+    assert.ok(doc.activeElement === trigger);
+    assert.ok(drawer());
+    await click(trigger);
+    top -= 50;
+    await scroll();
+    assert.equal(items().length, 0, "moving the trigger still dismisses the menu");
+  }));
+
 test("turning the phone changes the row and back", () =>
   run({}, async (p) => {
     await p.start("Fix the login");

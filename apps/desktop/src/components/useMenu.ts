@@ -9,11 +9,13 @@ export function useMenu(side: "below" | "above") {
   const [pos, setPos] = useState<{ top: number; right?: number; left?: number }>();
   const trigger = useRef<HTMLButtonElement>(null);
   const list = useRef<HTMLDivElement>(null);
+  const anchor = useRef<DOMRect | null>(null);
   const items = () => [...(list.current?.querySelectorAll<HTMLElement>("[role^=menuitem]") ?? [])];
 
   const place = () => {
     if (!trigger.current || !list.current) return;
     const r = trigger.current.getBoundingClientRect();
+    anchor.current = r;
     const { offsetHeight: height, offsetWidth: width } = list.current;
     if (side === "above") setPos({ top: Math.max(8, r.top - height - 4), left: Math.max(8, Math.min(r.left, window.innerWidth - width - 8)) });
     else setPos({ top: Math.max(8, Math.min(r.bottom + 4, window.innerHeight - height - 8)), right: Math.max(8, Math.min(window.innerWidth - r.right, window.innerWidth - width - 8)) });
@@ -28,6 +30,12 @@ export function useMenu(side: "below" | "above") {
   useEffect(() => {
     if (!open) return;
     const outside = (e: Event) => {
+      // A drawer can scroll the button into view before the click but deliver the scroll
+      // after placement. Dismissing then strands focus on the document before Escape.
+      if (e.type === "scroll" && trigger.current && e.target instanceof Element && e.target.contains(trigger.current)) {
+        const rect = trigger.current.getBoundingClientRect();
+        if (rect.bottom === anchor.current?.bottom && rect.right === anchor.current.right) return;
+      }
       if (!trigger.current?.contains(e.target as Node) && !list.current?.contains(e.target as Node)) setOpen(false);
     };
     const resize = side === "above" ? place : () => setOpen(false);
