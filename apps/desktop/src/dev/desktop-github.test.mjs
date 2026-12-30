@@ -160,6 +160,12 @@ test("access that ends takes the pull request and everything to do with it off t
     read = () => DETAILS;
     await act(async () => emit([{ type: "workspacePr", workspaceId: "ws", pr: PR }]));
     await until("it is back", () => button("Merge") && /Secret plan/.test(said()));
+    // Access ended and was given again while the page's refusal was on its way: the newer poll counts.
+    read = () => new Promise((resolve) => (late = resolve));
+    await act(async () => doc.querySelector('[title="Refresh"]').click());
+    await act(async () => emit([{ type: "workspacePr", workspaceId: "ws", pr: { ...PR, title: "Newer" } }]));
+    await act(async () => late({ refused: SIGNED_OUT }));
+    assert.ok(button("Merge") && !button("No access to GitHub"));
   });
 });
 

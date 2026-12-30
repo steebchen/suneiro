@@ -269,6 +269,46 @@ async fn a_private_repository_from_the_clone_to_the_pull_request() {
     core.poll_prs().await;
     assert!(!core.cached_prs().contains_key(&ws.id));
     assert_eq!(gone(&ws), 2);
+
+    // A poll that GitHub answered before access ended, but that arrives after the page was refused, restores nothing.
+    access(true);
+    core.poll_prs().await;
+    let known = |ws: &Workspace| core.cached_prs().contains_key(&ws.id);
+    assert!(known(&ws) && known(&feature));
+    let hold = |on: bool| {
+        let mut state = github.state();
+        state["hold"] = json!(on);
+        github.save(&state);
+    };
+    hold(true);
+    let late = tokio::spawn({
+        let core = core.clone();
+        async move { core.poll_prs().await }
+    });
+    for _ in 0..400 {
+        if root.join("held").exists() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    assert!(root.join("held").exists() && !late.is_finished(), "GitHub has answered, and the poll doesn't know yet");
+    hold(false);
+    access(false);
+    assert!(core.pr_details(&ws.id).await.unwrap()["refused"].is_string());
+    assert!(!known(&ws) && !known(&feature) && !late.is_finished());
+    let events = || said.lock().iter().filter(|e| e.contains(r#""type":"workspacePr""#)).count();
+    let heard = events();
+    std::fs::write(root.join("release"), "").unwrap();
+    late.await.unwrap();
+    assert!(!known(&ws) && !known(&feature), "in no workspace of the repository");
+    assert_eq!(events(), heard, "and the UI hears nothing of it");
+    // Access that is given again counts with the next poll.
+    access(true);
+    core.poll_prs().await;
+    assert!(core.cached_prs()[&ws.id]["number"] == 1 && known(&feature));
+    assert_eq!(events(), heard + 2);
+    access(false);
+    core.poll_prs().await;
     refused(core.fetched_branches(&acme.id).await.unwrap_err(), "GitHub doesn't show this repository to your account.");
     refused(core.merge_base_branch(&ws.id).await.unwrap_err(), "GitHub doesn't show this repository to your account.");
     refused(anyhow::anyhow!(core.github_problem(&ws.id).await.unwrap().unwrap()), "GitHub doesn't show this repository to your account.");

@@ -156,6 +156,8 @@ pub struct Core {
     emitter: Emitter,
     /// Last PR info sent per workspace, to only emit changes.
     prs: parking_lot::Mutex<std::collections::HashMap<String, Value>>,
+    /// How often GitHub refused each repo. Held while `prs` changes and the UI is told, so both happen in one order.
+    pr_refusals: parking_lot::Mutex<std::collections::HashMap<String, u64>>,
     pr_refresh: tokio::sync::Notify,
     /// When each repo's base branch was last fetched, to fetch at most once a minute.
     fetched: parking_lot::Mutex<std::collections::HashMap<String, std::time::Instant>>,
@@ -197,6 +199,7 @@ impl Core {
             accounts,
             emitter,
             prs: Default::default(),
+            pr_refusals: Default::default(),
             pr_refresh: tokio::sync::Notify::new(),
             fetched: Default::default(),
             jobs: Default::default(),
@@ -1112,8 +1115,11 @@ impl Core {
         self.prs.lock().clone()
     }
 
-    /// Access to their repository ended: nothing that was read with it stays, nor what can be done with it.
-    fn forget_prs(&self, workspaces: &[&Workspace]) {
+    /// Access to their repository ended: nothing that was read with it stays, nor what can be done with it. A poll that
+    /// is still on its way is from before that, and its answer won't count.
+    fn forget_prs(&self, repo_id: &str, workspaces: &[&Workspace]) {
+        let mut refusals = self.pr_refusals.lock();
+        *refusals.entry(repo_id.into()).or_default() += 1;
         for ws in workspaces {
             let known = self.prs.lock().remove(&ws.id).is_some();
             if known {
@@ -1132,15 +1138,20 @@ impl Core {
             if mine.is_empty() {
                 continue;
             }
+            let before = self.pr_refusals.lock().get(&repo.id).copied().unwrap_or_default();
             let prs = match forge::list_prs(Path::new(&repo.path)).await {
                 Ok(prs) => prs,
                 Err(e) if forge::is_refused(&e) => {
-                    self.forget_prs(&mine);
+                    self.forget_prs(&repo.id, &mine);
                     continue;
                 }
                 // Not a GitHub repo, or no connection.
                 Err(_) => continue,
             };
+            let refusals = self.pr_refusals.lock();
+            if refusals.get(&repo.id).copied().unwrap_or_default() != before {
+                continue;
+            }
             for ws in mine {
                 let pr = prs
                     .iter()
@@ -1356,7 +1367,7 @@ impl Core {
         match forge::pr_details(&path, &ws.branch).await {
             Err(e) if forge::is_refused(&e) => {
                 let all = self.store.workspaces()?;
-                self.forget_prs(&all.iter().filter(|w| w.repo_id == ws.repo_id && !w.is_cloud()).collect::<Vec<_>>());
+                self.forget_prs(&ws.repo_id, &all.iter().filter(|w| w.repo_id == ws.repo_id && !w.is_cloud()).collect::<Vec<_>>());
                 Ok(serde_json::json!({ "refused": e.to_string() }))
             }
             details => details,

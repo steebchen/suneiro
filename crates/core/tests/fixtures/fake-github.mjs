@@ -1,6 +1,6 @@
 // github.com for one test, on this machine only: an HTTPS proxy that answers for github.com with the bare repositories in
 // <root>/repos, and (as `gh`) the GitHub CLI over the same state. <root>/state.json is read for every request:
-// { login, tokens: { <token>: { user, access: { "owner/name": "read" | "write" } } }, prs: [], offline }; `login` is gh's token.
+// { login, tokens: { <token>: { user, access: { "owner/name": "read" | "write" } } }, prs: [], offline, hold }; `login` is gh's token.
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import http from "node:http";
@@ -98,7 +98,14 @@ function gh(args) {
   const repo = git("config", "--get", "remote.origin.url").replace("https://github.com/", "").replace(/\.git$/, "");
   if (!who.access[repo]) return fail(`GraphQL: Could not resolve to a Repository with the name '${repo}'. (repository)`);
   const prs = state.prs.filter((pr) => pr.repo === repo);
-  if (sub === "list") return print(prs);
+  if (sub === "list") {
+    // The answer is what it was when asked, and arrives when the test lets it.
+    if (state.hold) {
+      writeFileSync(join(root, "held"), "");
+      while (!existsSync(join(root, "release"))) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10);
+    }
+    return print(prs);
+  }
   if (sub === "view") {
     const pr = prs.find((pr) => pr.headRefName === args[2] || String(pr.number) === args[2]);
     return pr ? print(pr) : fail(`no pull requests found for branch "${args[2]}"`);

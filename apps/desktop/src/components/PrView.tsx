@@ -115,13 +115,14 @@ export function PrView({ workspaceId }: { workspaceId: string }) {
   const load = useCallback(async () => {
     const turn = ++asked.current;
     setLoading(true);
+    const pr = useStore.getState().prs[workspaceId];
     try {
       const details = await api.prDetails(workspaceId);
       if (turn !== asked.current) return;
       const refused: string | undefined = details?.refused;
       setData(refused ? null : details);
       setError(refused ?? null);
-      if (refused) actions.forgetPr(workspaceId);
+      if (refused) actions.forgetPr(workspaceId, pr);
     } catch (e) {
       if (turn === asked.current) setError(String(e));
     } finally {
