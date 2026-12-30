@@ -77,6 +77,12 @@ function gh(args) {
   if (!state.login) return fail("To get started with GitHub CLI, please run:  gh auth login", 4);
   if (state.offline) return fail("error connecting to api.github.com\ncheck your internet connection or https://githubstatus.com");
   if (!who) return fail("HTTP 401: Bad credentials (https://api.github.com/graphql)\nTry authenticating with:  gh auth login");
+  if (command === "api" && sub.startsWith("repos/")) {
+    const [, repo, kind, number, more] = /^repos\/([^/]+\/[^/]+)\/(pulls|issues)\/(\d+)(\/\w+)?/.exec(sub);
+    if (!who.access[repo]) return fail("gh: Not Found (HTTP 404)");
+    const pr = state.prs.find((pr) => pr.repo === repo && pr.number === Number(number));
+    return print(kind === "pulls" && !more ? { number: pr.number, title: pr.title, state: "open" } : []);
+  }
   if (command === "api") {
     if (args.includes("user")) return print(who.user);
     const page = Number(/[?&]page=(\d+)/.exec(args.find((arg) => arg.startsWith("user/repos")))[1]);

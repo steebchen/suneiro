@@ -628,6 +628,7 @@ export const api = {
   refreshPrs: () => invoke<void>("refresh_prs"),
   renameWorkspace: (workspaceId: string, title: string) => invoke<void>("rename_workspace", { workspaceId, title }),
   setWorkspaceUnread: (workspaceId: string, unread: boolean) => invoke<void>("set_workspace_unread", { workspaceId, unread }),
+  /** `{ refused }`, with the reason, when GitHub doesn't let this account see it any more; an error is anything else. */
   prDetails: (workspaceId: string) => invoke<any>("pr_details", { workspaceId }),
   fetchImage: (url: string) => invoke<string>("fetch_image", { url }),
   mergePr: (workspaceId: string) => invoke<void>("merge_pr", { workspaceId }),

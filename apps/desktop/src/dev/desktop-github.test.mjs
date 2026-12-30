@@ -113,29 +113,52 @@ test("branches: those on this Mac at once, then those on GitHub, or why not", as
   });
 });
 
+const PR = { number: 7, url: "https://github.com/acme/api/pull/7", state: "OPEN", title: "Secret plan", isDraft: false, mergeable: "MERGEABLE", mergeStateStatus: "CLEAN", statusCheckRollup: [] };
+const DETAILS = { pull: { title: PR.title, number: 7, state: "open", html_url: PR.url, body_html: "" }, comments: [], reviews: [], reviewComments: [], checks: [] };
+const { PrView } = await load("/src/components/PrView.tsx");
+const pullRequest = () => {
+  useStore.setState({ workspaces: [WS], sessions: {}, prs: { ws: PR } });
+  return createElement("div", null, createElement(PrActions, { workspace: WS }), createElement(PrView, { workspaceId: "ws" }));
+};
+
+test("a refused refresh of the page alone, without a poll, takes the pull request away; a lost connection doesn't", async () => {
+  let read = () => DETAILS;
+  const refresh = () => act(async () => doc.querySelector('[title="Refresh"]').click());
+  await show(pullRequest(), { pr_details: () => read(), github_problem: () => SIGNED_OUT }, async () => {
+    await until("the pull request", () => button("Merge") && button("Push") && /Secret plan/.test(said()));
+    read = async () => {
+      throw "error connecting to api.github.com";
+    };
+    await refresh();
+    assert.equal(calls.filter(([command]) => command === "pr_details").length, 2);
+    assert.ok(button("Merge") && button("Push") && button("#7") && /Secret plan/.test(said()), "it stays without a connection");
+    read = () => ({ refused: SIGNED_OUT });
+    await refresh();
+    for (const name of ["Merge", "Push", "Create PR", "#7"]) assert.ok(!button(name), name);
+    assert.doesNotMatch(said(), /Secret plan/);
+    assert.ok(said().includes(SIGNED_OUT) && button("No access to GitHub"));
+    assert.ok(!("ws" in useStore.getState().prs));
+  });
+});
+
 test("access that ends takes the pull request and everything to do with it off the screen", async () => {
-  const pr = { number: 7, url: "https://github.com/acme/api/pull/7", state: "OPEN", title: "Secret plan", isDraft: false, mergeable: "MERGEABLE", mergeStateStatus: "CLEAN", statusCheckRollup: [] };
-  const details = { pull: { title: pr.title, number: 7, state: "open", html_url: pr.url, body_html: "" }, comments: [], reviews: [], reviewComments: [], checks: [] };
-  const { PrView } = await load("/src/components/PrView.tsx");
   let late;
-  let read = () => details;
+  let read = () => DETAILS;
   answers = { get_settings: () => ({ theme: "system", loadout: [], enabledAgents: [], opencodeModels: [] }) };
   await act(() => actions.init());
-  useStore.setState({ workspaces: [WS], sessions: {}, prs: { ws: pr } });
-  const page = createElement("div", null, createElement(PrActions, { workspace: WS }), createElement(PrView, { workspaceId: "ws" }));
-  await show(page, { pr_details: () => read(), github_problem: () => SIGNED_OUT }, async () => {
+  await show(pullRequest(), { pr_details: () => read(), github_problem: () => SIGNED_OUT }, async () => {
     await until("the pull request", () => button("Merge") && button("Push") && /Secret plan/.test(said()));
     // One more question is on its way when access ends, and its answer comes after that.
     read = () => new Promise((resolve) => (late = resolve));
     await act(async () => doc.querySelector('[title="Refresh"]').click());
-    read = refuse;
+    read = () => ({ refused: SIGNED_OUT });
     await act(async () => emit([{ type: "workspacePr", workspaceId: "ws", pr: null, refused: true }]));
     await until("why", () => button("No access to GitHub") && said().includes(SIGNED_OUT));
-    await act(async () => late(details));
+    await act(async () => late(DETAILS));
     for (const name of ["Merge", "Push", "Create PR", "#7"]) assert.ok(!button(name), name);
     assert.doesNotMatch(said(), /Secret plan/);
-    read = () => details;
-    await act(async () => emit([{ type: "workspacePr", workspaceId: "ws", pr }]));
+    read = () => DETAILS;
+    await act(async () => emit([{ type: "workspacePr", workspaceId: "ws", pr: PR }]));
     await until("it is back", () => button("Merge") && /Secret plan/.test(said()));
   });
 });

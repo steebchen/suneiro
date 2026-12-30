@@ -16,7 +16,7 @@ import {
   RefreshCw,
 } from "lucide-react";
 import { api } from "../lib/api";
-import { useStore } from "../lib/store";
+import { actions, useStore } from "../lib/store";
 import { checkSummary } from "../lib/pr";
 import { platform } from "../lib/platform";
 
@@ -118,8 +118,10 @@ export function PrView({ workspaceId }: { workspaceId: string }) {
     try {
       const details = await api.prDetails(workspaceId);
       if (turn !== asked.current) return;
-      setData(details);
-      setError(null);
+      const refused: string | undefined = details?.refused;
+      setData(refused ? null : details);
+      setError(refused ?? null);
+      if (refused) actions.forgetPr(workspaceId);
     } catch (e) {
       if (turn === asked.current) setError(String(e));
     } finally {

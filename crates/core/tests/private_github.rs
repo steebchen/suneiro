@@ -227,8 +227,10 @@ async fn a_private_repository_from_the_clone_to_the_pull_request() {
         state["offline"] = json!(on);
         github.save(&state);
     };
+    assert_eq!(core.pr_details(&ws.id).await.unwrap()["pull"]["title"], "Add work");
     offline(true);
     core.poll_prs().await;
+    assert!(core.pr_details(&ws.id).await.unwrap_err().to_string().contains("error connecting"));
     offline(false);
     assert_eq!(core.cached_prs()[&ws.id]["number"], 1);
 
@@ -242,16 +244,31 @@ async fn a_private_repository_from_the_clone_to_the_pull_request() {
     assert_eq!(github.commit("acme/api", &ws.branch), before);
 
     // Access to the one repository ended: work on this Mac goes on, and nothing old passes for the latest.
-    let mut state = github.state();
-    state["tokens"][READ]["access"].as_object_mut().unwrap().remove("acme/api");
-    github.save(&state);
+    let access = |on: bool| {
+        let mut state = github.state();
+        let list = state["tokens"][READ]["access"].as_object_mut().unwrap();
+        if on { list.insert("acme/api".into(), json!("read")) } else { list.remove("acme/api") };
+        github.save(&state);
+    };
+    let gone = |ws: &Workspace| {
+        let event = format!(r#""workspaceId":"{}","pr":null,"refused":true"#, ws.id);
+        said.lock().iter().filter(|e| e.contains(&event)).count()
+    };
+    // Nor stays the pull request, with what can be done to it, whether its page or a poll hears of it first.
+    access(false);
+    let details = core.pr_details(&ws.id).await.unwrap();
+    refused(anyhow::anyhow!(details["refused"].as_str().unwrap().to_string()), "GitHub doesn't show this repository to your account.");
+    assert!(details.get("pull").is_none() && !core.cached_prs().contains_key(&ws.id));
+    assert_eq!((gone(&ws), gone(&feature)), (1, 1), "every workspace of the repository, without a poll");
     core.poll_prs().await;
-    assert!(!core.cached_prs().contains_key(&ws.id), "nor stays the pull request, with what can be done to it");
-    let gone = format!(r#""workspaceId":"{}","pr":null,"refused":true"#, ws.id);
-    let told = || said.lock().iter().filter(|e| e.contains(&gone)).count();
-    assert_eq!(told(), 1);
+    assert_eq!(gone(&ws), 1, "once");
+    access(true);
     core.poll_prs().await;
-    assert_eq!(told(), 1, "once");
+    assert_eq!(core.cached_prs()[&ws.id]["number"], 1);
+    access(false);
+    core.poll_prs().await;
+    assert!(!core.cached_prs().contains_key(&ws.id));
+    assert_eq!(gone(&ws), 2);
     refused(core.fetched_branches(&acme.id).await.unwrap_err(), "GitHub doesn't show this repository to your account.");
     refused(core.merge_base_branch(&ws.id).await.unwrap_err(), "GitHub doesn't show this repository to your account.");
     refused(anyhow::anyhow!(core.github_problem(&ws.id).await.unwrap().unwrap()), "GitHub doesn't show this repository to your account.");

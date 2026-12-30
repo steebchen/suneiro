@@ -1112,6 +1112,16 @@ impl Core {
         self.prs.lock().clone()
     }
 
+    /// Access to their repository ended: nothing that was read with it stays, nor what can be done with it.
+    fn forget_prs(&self, workspaces: &[&Workspace]) {
+        for ws in workspaces {
+            let known = self.prs.lock().remove(&ws.id).is_some();
+            if known {
+                self.emitter.emit(Event::WorkspacePr { workspace_id: ws.id.clone(), pr: Value::Null, refused: true });
+            }
+        }
+    }
+
     pub async fn poll_prs(&self) {
         let Ok(workspaces) = self.store.workspaces() else {
             return;
@@ -1124,14 +1134,8 @@ impl Core {
             }
             let prs = match forge::list_prs(Path::new(&repo.path)).await {
                 Ok(prs) => prs,
-                // Access ended: nothing that was read with it stays, nor what can be done with it.
                 Err(e) if forge::is_refused(&e) => {
-                    for ws in mine {
-                        let known = self.prs.lock().remove(&ws.id).is_some();
-                        if known {
-                            self.emitter.emit(Event::WorkspacePr { workspace_id: ws.id.clone(), pr: Value::Null, refused: true });
-                        }
-                    }
+                    self.forget_prs(&mine);
                     continue;
                 }
                 // Not a GitHub repo, or no connection.
@@ -1345,9 +1349,18 @@ impl Core {
         Ok(())
     }
 
+    /// The pull request, or `{"refused": why}` when GitHub doesn't let this account see it any more; then what is known
+    /// of the repository's pull requests goes at once. An error, such as a lost connection, changes nothing.
     pub async fn pr_details(&self, workspace_id: &str) -> Result<Value> {
         let (ws, path) = self.ws_path(workspace_id)?;
-        forge::pr_details(&path, &ws.branch).await
+        match forge::pr_details(&path, &ws.branch).await {
+            Err(e) if forge::is_refused(&e) => {
+                let all = self.store.workspaces()?;
+                self.forget_prs(&all.iter().filter(|w| w.repo_id == ws.repo_id && !w.is_cloud()).collect::<Vec<_>>());
+                Ok(serde_json::json!({ "refused": e.to_string() }))
+            }
+            details => details,
+        }
     }
 
     pub async fn merge_pr(&self, workspace_id: &str) -> Result<()> {
