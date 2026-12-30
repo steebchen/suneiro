@@ -42,14 +42,15 @@ import { commandPermission } from "../lib/permission";
 import { changesMissing, CONTINUE_FAILED, LOST_WHILE, type Pause, PAUSE, pauseText, TASK_ENDED } from "../lib/taskFailure";
 import { CloudTaskFailure } from "./CloudTaskFailure";
 import { CloudAccessPendingNotice, PlanLimitNotice, PlanRequiredNotice } from "./Paywall";
-import { PlanGate } from "./WebBilling";
+import { FirstTaskNotice, PlanGate } from "./WebBilling";
 import { customerText, isInviteRequired, isPlanLimitReached, isPlanRequired, planLimitReason, usePlanStore } from "../lib/plans";
 import { IS_WEB, platform } from "../lib/platform";
 import { AccountSwitch, ChatAccount } from "./ChatAccount";
 import { REMOVED, REMOVED_STEP, ROOT_ID, chatNotes, fromRoot, isAutomatic, noteWords, rootStep } from "../lib/root";
-import { FromRootMessage, NoteCards, NoteRow, RootEmpty, RootRequestCard, RootStepRow } from "./RootChat";
+import { FromRootMessage, FromScheduleMessage, NoteCards, NoteRow, RootEmpty, RootRequestCard, RootStepRow, SchedulePausedRow, schedulePausedText } from "./RootChat";
+import { scheduledPrompt } from "../lib/schedule";
 import { ROOT_SUMMARY, RootMemoryRow, rootMemoryText } from "./RootMemory";
-import { RootFailure, RootLine, RootModelGone, RootModelLine, RootModelPicker, rootModelText } from "./RootModel";
+import { alwaysAllowText, RootFailure, RootLine, RootModelGone, RootModelLine, RootModelPicker, rootModelText } from "./RootModel";
 
 export function Chat({ sessionId, workspaceId }: { sessionId: string; workspaceId: string }) {
   const items = useStore((s) => s.views[sessionId]?.transcript.items) ?? EMPTY;
@@ -271,7 +272,7 @@ export function Chat({ sessionId, workspaceId }: { sessionId: string; workspaceI
 
 const EMPTY: Item[] = [];
 /** Rows in Root's chat that nobody said: with only these it has no conversation yet. */
-const BESIDE: Item["kind"][] = ["rootModel", "rootMemory", "rootSummary"];
+const BESIDE: Item["kind"][] = ["rootModel", "rootAlwaysAllow", "rootMemory", "rootSummary"];
 
 /** Root's automatic message with the notes of tasks. */
 const isNoteList = (it: Item) => it.kind === "user" && chatNotes(it.text) !== null;
@@ -293,12 +294,16 @@ function itemText(it: Item, rootModels: RootModels | null): string {
       return `Pull request #${it.number} opened`;
     case "rootModel":
       return rootModelText(it, rootModels);
+    case "rootAlwaysAllow":
+      return alwaysAllowText(it);
     case "rootMemory":
       return rootMemoryText(it);
     case "rootSummary":
       return ROOT_SUMMARY[it.change];
     case "rootNote":
       return Object.values(noteWords(it.note)).join(" ");
+    case "rootSchedulePaused":
+      return schedulePausedText(it.schedule);
     default:
       return "";
   }
@@ -366,6 +371,8 @@ const Row = memo(function Row({ item: told, sessionId, noted }: { item: Item; se
       if (notes) return noted ? null : <NoteCards notes={notes} />;
       const root = fromRoot(item.text);
       if (root !== null) return <FromRootMessage text={root} />;
+      const scheduled = scheduledPrompt(item.text);
+      if (scheduled !== null) return <FromScheduleMessage sessionId={sessionId} text={scheduled} />;
       return (
         <div className="group flex items-start justify-end gap-1.5 pt-5 pb-1">
           {item.checkpoint && <RestoreButton sessionId={sessionId} commit={item.checkpoint} />}
@@ -451,12 +458,16 @@ const Row = memo(function Row({ item: told, sessionId, noted }: { item: Item; se
       return <PullRequestRow number={item.number} url={item.url} />;
     case "rootModel":
       return <RootModelLine item={item} />;
+    case "rootAlwaysAllow":
+      return <RootLine>{alwaysAllowText(item)}</RootLine>;
     case "rootMemory":
       return <RootMemoryRow item={item} />;
     case "rootSummary":
       return <RootLine>{ROOT_SUMMARY[item.change]}</RootLine>;
     case "rootNote":
       return <NoteRow note={item.note} />;
+    case "rootSchedulePaused":
+      return <SchedulePausedRow schedule={item.schedule} />;
     case "error":
       if (sessionId === ROOT_ID && item.failure) return <RootFailure text={item.text} />;
       return item.failure ? (
@@ -784,7 +795,7 @@ function Composer({ sessionId, workspaceId }: { sessionId: string; workspaceId: 
   const started = useStore((s) => taskStarted(s.views[sessionId]));
   const planNeeded = usePlanStore((s) => IS_WEB && s.required) && cloud;
   const mode = IS_WEB && cloud ? cloudMode(agentId, plan, config) : null;
-  const planOffered = !(IS_WEB && cloud) || canPlan(agentId);
+  const planOffered = !cloud || canPlan(agentId);
   const closed = useStore((s) => IS_WEB && s.cloudTasksClosed) && cloud;
   // The task says so before any message is refused; the text stays, and "Start a new task" takes it along.
   const ended = useStore((s) => s.views[sessionId]?.ended ?? false) && cloud;
@@ -801,7 +812,7 @@ function Composer({ sessionId, workspaceId }: { sessionId: string; workspaceId: 
   const publishes = usePublishStore((s) => { const run = waitsFor(s.chats[sessionId] ?? newPublish); return run ? (run.update ? "update" : "create") : null; });
   const unfinished = usePublishStore((s) => !!s.chats[sessionId]?.run?.unfinished);
   // Paused: only the person's own message goes on, also an empty one, and one at a time.
-  const pause = useStore((s) => (IS_WEB && s.views[sessionId]?.pause) || null);
+  const pause = useStore((s) => s.views[sessionId]?.pause || null);
   const onItsWay = useStore((s) => ["sending", "checking", "accepted"].includes(s.views[sessionId]?.outgoing?.state ?? ""));
   const canSend = !publishes && !modelGone && !cloudGone && !ended && !planNeeded && !(closed && !started) && !recoveryBlocked && (!cloud || imageInput === true || images.length === 0) && !over.length && (pause ? pause === "paused" && !onItsWay && !images.length : !!draft.trim() || images.length > 0);
   /** `soon`: now, where that is offered, and otherwise after this turn like any other. */
@@ -809,7 +820,7 @@ function Composer({ sessionId, workspaceId }: { sessionId: string; workspaceId: 
     const text = draft.trim();
     if (pause) {
       if (!canSend) return;
-      offerNotifications();
+      if (IS_WEB) offerNotifications();
       void actions.continueTask(sessionId);
       ref.current?.focus();
       return;
@@ -956,6 +967,7 @@ function Composer({ sessionId, workspaceId }: { sessionId: string; workspaceId: 
     {cloud && !ended && <CloudModelNotice sessionId={sessionId} workspaceId={workspaceId} />}
     {cloud && !root && <CloudMachineNotice sessionId={sessionId} />}
     {IS_WEB && cloud && <PlanGate where={ended ? "ended" : started ? "task" : "draft"} className="mb-2" />}
+    {cloud && !started && !ended && <FirstTaskNotice />}
     {pause && <PauseNote sessionId={sessionId} pause={pause} disabled={!canSend} busy={onItsWay} onContinue={() => send()} />}
     <div
       onDragOver={(e) => { if (dropsHere && e.dataTransfer.types.includes("Files")) e.preventDefault(); }}

@@ -232,10 +232,10 @@ export class WebAuth {
   }
 
   /**
-   * The hosted page's URL. Creating an account and resetting a password happen on the
-   * deployment's Ploy Auth pages, which return to the same authorize request afterwards
-   * (a path on their own origin, so it is an allowed return target): the user signs in
-   * there and lands back in this app.
+   * The authorize request, which leads on to the deployment's Ploy Auth page: to sign in,
+   * to create an account or to reset a password. The password is typed there and nowhere
+   * else. Every page starts here, so that the deployment knows on the way back that this
+   * browser asked for it, and goes straight on to this app.
    */
   async pageUrl(page: AuthPage): Promise<string> {
     const meta = await this.discover();
@@ -255,10 +255,8 @@ export class WebAuth {
       code_challenge_method: "S256",
       state: pending.state,
     }).toString();
-    if (page === "signIn") return url.toString();
-    const hosted = new URL(`${meta.accounts!.path}/${page === "signUp" ? "sign-up" : "forgot-password"}`, this.endpoint);
-    hosted.searchParams.set("redirectTo", url.pathname + url.search);
-    return hosted.toString();
+    if (page !== "signIn") url.searchParams.set("page", page === "signUp" ? "sign-up" : "forgot-password");
+    return url.toString();
   }
 
   /** Changes the list of waiting flows while no other tab does. `step` never throws. */

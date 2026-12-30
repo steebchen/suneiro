@@ -730,6 +730,71 @@ test("a task that ended while its question waited isn't told as finished", () =>
     ]);
   }));
 
+// ---- A turn that ended with a question ----
+
+const { workspaceActivity } = await app.load("/src/lib/store.ts");
+/** The turn ends well, and Phantom says of it whether its last words ask the user something. */
+const ends = (p, id, asks) => {
+  const task = p.tasks.get(id);
+  Object.assign(task.turns.at(-1), { outcome: "completed", ...(asks ? { asks: true } : {}) });
+  task.status = "idle";
+  tell(p, id, "turn_completed", { stopReason: "end_turn" }, task.turns.at(-1).id);
+};
+const activity = (id) => workspaceActivity(s(), id);
+const listRow = (title) => [...doc.querySelectorAll('aside [role="button"]')].find((el) => text(el).includes(title));
+
+test("a turn that ended with a question: the list says so, and one notice does, in place of Finished", () =>
+  run(async (p) => {
+    const [first, second] = await two(p);
+    await goes("hidden");
+    ends(p, second, true);
+    await until("told", () => os.shown.length);
+    await app.settle(30);
+    assert.deepEqual(said(), [["The agent needs your answer", "Add docs"]]);
+    assert.equal(activity(second), "needs-input");
+    assert.match(text(listRow("Add docs")), /Needs your answer/);
+    assert.equal(line(), null, "no request waits, so there is no line and no deadline");
+    ends(p, first, false);
+    await until("told", () => os.shown.length === 2);
+    assert.deepEqual(said()[1], ["Fix the login", "Finished"]);
+    // Looking at it is no answer.
+    await goes("here");
+    await app.openChat("Add docs");
+    assert.equal(activity(second), "needs-input");
+  }));
+
+test("a task that wasn't opened says it from the list alone, without a notice, and only for its last turn", () =>
+  run(async (p) => {
+    const [asked, answered] = [await p.start("Add docs"), await p.start("Bump the version")];
+    ends(p, asked, true);
+    ends(p, answered, true);
+    const { turns } = p.tasks.get(answered);
+    turns.push({ ...turns.at(-1), id: uuid("next"), asks: undefined });
+    await p.start("Fix the login");
+    await goes("hidden");
+    await app.open(p.endpoint, stays(p));
+    await until("the list", () => activity(asked) === "needs-input");
+    assert.notEqual(activity(answered), "needs-input");
+    await app.settle(30);
+    assert.deepEqual(said(), []);
+  }));
+
+test("sending ends it before the cloud answers, and a refused message brings it back", () =>
+  run(async (p) => {
+    const id = await one(p);
+    ends(p, id, true);
+    await until("asked", () => activity(id) === "needs-input");
+    let go;
+    p.network.hold = new Promise((r) => (go = r));
+    p.network.refuse = { status: 403, code: "forbidden" };
+    const sent = act(() => actions.send(app.sessionOf(id), "Blue.").catch(() => {}));
+    await until("on its way", () => activity(id) !== "needs-input");
+    go();
+    await sent;
+    await until("refused", () => s().views[app.sessionOf(id)].outgoing?.state === "refused");
+    assert.equal(activity(id), "needs-input");
+  }));
+
 // ---- Another account ----
 
 test("signing out leaves nothing of the question", () =>

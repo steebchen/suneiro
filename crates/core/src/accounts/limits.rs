@@ -213,7 +213,7 @@ pub(crate) fn epoch_ms(text: &str) -> Option<i64> {
     // Days since 1970 in the proleptic Gregorian calendar, years starting in March.
     let (y, m) = if month > 2 { (year, month - 3) } else { (year - 1, month + 9) };
     let days = 365 * y + y.div_euclid(4) - y.div_euclid(100) + y.div_euclid(400) + (153 * m + 2) / 5 + day - 1 - 719_468;
-    Some(((days * 24 + hours) * 60 + minutes - offset) * 60_000 + (seconds * 1000.0) as i64)
+    Some(((days * 24 + hours) * 60 + minutes - offset) * 60_000 + (seconds * 1000.0).round() as i64)
 }
 
 #[cfg(test)]
@@ -238,6 +238,8 @@ mod tests {
         assert_eq!(epoch_ms("2026-12-27T04:00:00+00:00"), Some(1_798_344_000_000));
         assert_eq!(epoch_ms("2026-12-27T05:30:00.500+01:30"), Some(1_798_344_000_500));
         assert_eq!(epoch_ms("2024-02-29T12:00:00Z"), Some(1_709_208_000_000));
+        // 16.194 * 1000.0 is 16193.999999999998.
+        assert_eq!(epoch_ms("1970-01-01T00:00:16.194Z"), Some(16_194));
         assert_eq!(epoch_ms("tomorrow"), None);
     }
 

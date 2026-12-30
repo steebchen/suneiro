@@ -247,6 +247,10 @@ export function normalizeEvent(session: string, event: RemoteEvent, ts: number, 
       value = str(p.to?.id) ? { type: "rootModel", sessionId: session, change: "changed", model: { id: p.to.id, name: modelName(p.to) } } : { type: "cloudIgnored", sessionId: session };
       break;
     }
+    case "always_allow_changed": {
+      value = context.root && typeof p.messages === "boolean" ? { type: "rootAlwaysAllow", sessionId: session, on: p.messages, by: p.by === "root" ? "root" : "user" } : { type: "cloudIgnored", sessionId: session };
+      break;
+    }
     case "model_unavailable": {
       const { model } = p;
       // The user's own Claude also has a payer when the model isn't offered any more: only the reason says that it was the connection.
@@ -257,6 +261,12 @@ export function normalizeEvent(session: string, event: RemoteEvent, ts: number, 
     case "note": {
       const note = context.root ? noteRow(p) : null;
       value = note ? { type: "rootNote", sessionId: session, note } : { type: "cloudIgnored", sessionId: session };
+      break;
+    }
+    case "schedule_paused": {
+      const id = context.root ? str(p.scheduleId) : null;
+      const name = str(p.name);
+      value = id && name ? { type: "rootSchedulePaused", sessionId: session, schedule: { id, name, code: str(p.code) ?? "", chatId: str(p.chatId) } } : { type: "cloudIgnored", sessionId: session };
       break;
     }
     case "memory_saved":
@@ -323,7 +333,14 @@ export function cloudTask(sessionId: string, task: Record<string, any>, ended: b
     executionExpiresAt: Number.isSafeInteger(end) && end > 0 ? end : null,
     ended,
     ...(str(task.machineSize) ? { machineSize: task.machineSize } : {}),
+    ...(asksOf(task) ? { asks: asksOf(task)! } : {}),
   };
+}
+
+/** The task's last turn, by its ID, if the cloud says that it ended with a question to the user (`turn.asks`). The next message ends it. As in `task_event` in `cloud/publish.rs`. */
+export function asksOf(task: any): string | null {
+  const last = Array.isArray(task?.turns) ? task.turns.at(-1) : null;
+  return last?.asks === true ? str(last.id) : null;
 }
 
 /** The cloud closed this request itself, whether somebody answered or not. */

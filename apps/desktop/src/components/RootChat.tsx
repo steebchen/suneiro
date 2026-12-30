@@ -1,11 +1,12 @@
 import { useLayoutEffect, useRef, useState } from "react";
 import clsx from "clsx";
-import { ArrowRight, Check, CircleAlert, CircleCheck, Eraser, Loader2, MessageCircleQuestion, Network, Search, ShieldQuestion, X } from "lucide-react";
+import { ArrowRight, Check, CircleAlert, CircleCheck, Clock, Eraser, Loader2, MessageCircleQuestion, Network, Search, ShieldQuestion, X } from "lucide-react";
 import { useNarrow } from "../lib/narrow";
 import { clearedInCloud } from "../lib/archive";
 import { IS_WEB } from "../lib/platform";
 import { actions, inList, rootNeedsModel, useStore, workspaceActivity, type PendingQuestion } from "../lib/store";
-import { ROOT_ID, noteWords, type RootNote, type RootNoteRow, type RootRequest, type RootStep } from "../lib/root";
+import { ROOT_ID, noteWords, type RootNote, type RootNoteRow, type RootRequest, type RootSchedulePaused, type RootStep } from "../lib/root";
+import { type CardSchedule, cardParts, pausedWhy } from "../lib/schedule";
 import { Chat } from "./Chat";
 import { ChatMenu } from "./DeleteChat";
 import { Markdown } from "./Markdown";
@@ -27,6 +28,7 @@ export function RootButton() {
   const view = useStore((s) => s.views[ROOT_ID]);
   const waiting = useStore((s) => s.workspaces.filter((w) => inList(w) && workspaceActivity(s, w.id) === "needs-input").length);
   const asks = view?.questions.length ?? 0;
+  const question = useStore((s) => s.rootAsks) && view?.state !== "running" && !view?.outgoing;
   const narrow = useNarrow();
   // Only where the cloud deployment has a Root.
   if (IS_WEB && !view) return null;
@@ -34,6 +36,8 @@ export function RootButton() {
     ? "Needs your OK"
     : view?.state === "running"
       ? "Working…"
+      : question
+        ? "Needs your answer"
       : waiting
         ? `${waiting} ${IS_WEB ? "task" : "chat"}${waiting === 1 ? " needs" : "s need"} you`
         : `Oversees all your ${IS_WEB ? "tasks" : "chats"}`;
@@ -51,12 +55,12 @@ export function RootButton() {
       {narrow ? (
         <>
           <span className="shrink-0 text-sm font-medium text-fg">Root</span>
-          <span className={clsx("min-w-0 flex-1 truncate text-xs", asks || waiting ? "text-warn" : "text-muted")}>{status}</span>
+          <span className={clsx("min-w-0 flex-1 truncate text-xs", asks || question || waiting ? "text-warn" : "text-muted")}>{status}</span>
         </>
       ) : (
         <span className="min-w-0 flex-1">
           <span className="block font-medium text-fg">Root</span>
-          <span className={clsx("block truncate text-[11px]", asks || waiting ? "text-warn" : "text-muted")}>{status}</span>
+          <span className={clsx("block truncate text-[11px]", asks || question || waiting ? "text-warn" : "text-muted")}>{status}</span>
         </span>
       )}
       {view?.state === "running" ? (
@@ -82,6 +86,7 @@ function useBlocked(): { text: string; action: string; run: () => void } | null 
 export function RootView() {
   const session = useStore((s) => s.sessions[ROOT_ID]?.[0]);
   const held = useStore((s) => s.rootHeld);
+  const alwaysAllow = useStore((s) => s.rootModels?.alwaysAllow);
   const blocked = useBlocked();
   return (
     <div className="flex min-h-0 flex-1 flex-col">
@@ -91,7 +96,7 @@ export function RootView() {
         <span className="truncate text-xs text-muted" data-tauri-drag-region>
           {IS_WEB ? "Sees all your Cloud tasks." : "Sees all your chats, on this Mac and in Suneiro Cloud."}
         </span>
-        {IS_WEB && session && <div className="ml-auto"><ChatMenu workspaceId={ROOT_ID} title="Root" onMemory={actions.openRootMemory} /></div>}
+        {IS_WEB && session && <div className="ml-auto"><ChatMenu workspaceId={ROOT_ID} title="Root" onMemory={actions.openRootMemory} alwaysAllow={alwaysAllow ? { on: alwaysAllow.messages, toggle: () => void actions.setRootAlwaysAllow(!alwaysAllow.messages) } : undefined} /></div>}
       </header>
       {blocked && (
         <div className="flex flex-wrap items-center gap-3 border-b border-border bg-warn/10 px-4 py-2.5 text-xs">
@@ -200,14 +205,14 @@ export function NoteRow({ note }: { note: RootNoteRow }) {
   return (
     <div data-root-note={note.kind} className="my-1.5 rounded-lg border border-border bg-panel px-3 py-2">
       <div className="flex items-start gap-1.5 text-xs leading-5">
-        <kind.icon size={13} aria-hidden className={clsx("mt-[3.5px] shrink-0", note.deleted ? "text-faint" : kind.tone)} />
+        {note.schedule ? <Clock size={13} aria-hidden className="mt-[3.5px] shrink-0 text-muted" /> : <kind.icon size={13} aria-hidden className={clsx("mt-[3.5px] shrink-0", note.deleted ? "text-faint" : kind.tone)} />}
         <p className="min-w-0 wrap-anywhere text-muted">
           {note.deleted ? (
             chat
           ) : (
             <>
               <button onClick={() => actions.openChat(note.chatId, note.chatId)} title={`Open this task in ${note.project}`} className="text-left font-medium text-accent underline-offset-2 hover:underline">
-                {chat}
+                {note.schedule ? <>From the schedule <b className="font-semibold">{note.schedule.name}</b></> : chat}
               </button>{" "}
               {says}
             </>
@@ -215,6 +220,29 @@ export function NoteRow({ note }: { note: RootNoteRow }) {
         </p>
       </div>
       {text && <NoteText text={text} />}
+    </div>
+  );
+}
+
+export const schedulePausedText = ({ name, code }: RootSchedulePaused) => `The schedule ${name} paused${pausedWhy(code, useStore.getState().scheduleLimits)}`;
+
+/** Web: the service paused a schedule. The task is the one it was about, if there is one. */
+export function SchedulePausedRow({ schedule: { name, code, chatId } }: { schedule: RootSchedulePaused }) {
+  const why = useStore((s) => pausedWhy(code, s.scheduleLimits));
+  return (
+    <div data-schedule-paused={code} className="my-1.5 flex items-start gap-1.5 rounded-lg border border-border bg-panel px-3 py-2 text-xs leading-5">
+      <CircleAlert size={13} aria-hidden className="mt-[3.5px] shrink-0 text-warn" />
+      <p className="min-w-0 wrap-anywhere text-muted">
+        The schedule <b className="font-semibold text-fg">{name}</b> paused{why}
+        {chatId && (
+          <>
+            {" "}
+            <button onClick={() => actions.openChat(chatId, chatId)} className="font-medium text-accent underline-offset-2 hover:underline">
+              Open the task
+            </button>
+          </>
+        )}
+      </p>
     </div>
   );
 }
@@ -259,6 +287,42 @@ export function FromRootMessage({ text }: { text: string }) {
   );
 }
 
+/** The prompt that a schedule sent. The service's line for the agent isn't shown. */
+export function FromScheduleMessage({ sessionId, text }: { sessionId: string; text: string }) {
+  const schedule = useStore((s) => s.workspaces.find((w) => s.sessions[w.id]?.some((x) => x.id === sessionId))?.schedule);
+  return (
+    <div className="flex justify-end pt-5 pb-1">
+      <div className="max-w-[85%] rounded-xl border border-border bg-panel px-3.5 py-2">
+        <p className="mb-1 flex items-center gap-1.5 text-[11px] text-muted">
+          <Clock size={12} aria-hidden className="shrink-0" />
+          <span className="min-w-0 wrap-anywhere">Started by {schedule ? <>the schedule <button onClick={() => actions.openSchedules(schedule.id)} className="font-semibold text-accent underline-offset-2 hover:underline">{schedule.name}</button></> : "a schedule"}</span>
+        </p>
+        <div className="selectable text-[13.5px] leading-relaxed whitespace-pre-wrap wrap-anywhere">{text}</div>
+      </div>
+    </div>
+  );
+}
+
+/** What a card about a schedule allows, line by line, and then the whole prompt. */
+function ScheduleCardText({ parts }: { parts: NonNullable<ReturnType<typeof cardParts>> }) {
+  return (
+    <>
+      {parts.says.map((line) => (
+        <p key={line} className="mt-1 text-xs">{line}</p>
+      ))}
+      <dl aria-label="Schedule" className="selectable mt-2 grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1 text-xs">
+        {parts.rows.map(([label, value]) => (
+          <div key={label} className="contents">
+            <dt className="text-muted">{label}</dt>
+            <dd className="wrap-anywhere">{value}</dd>
+          </div>
+        ))}
+      </dl>
+    </>
+  );
+}
+const cardText = (text: string, schedule: CardSchedule | undefined) => (schedule ? cardParts(text, schedule) : null);
+
 /** One thing Root looked at or did. */
 export function RootStepRow({ step, running }: { step: RootStep; running: boolean }) {
   const Icon = running ? Loader2 : step.tone === "read" ? Search : step.tone === "ask" ? ShieldQuestion : step.tone === "failed" ? X : step.tone === "removed" ? Eraser : Check;
@@ -285,9 +349,13 @@ export function RootRequestCard({ question, request }: { question: PendingQuesti
   const model = useStore((s) => s.rootModels?.models.find((m) => m.id === request.model)?.name) ?? request.model;
   const about = ([["Model", model], ["Branch", request.branch], ["Commit", request.revision?.slice(0, 7)]] as const).filter(([, value]) => !!value);
   // The click shows at once: the buttons lock, the card says what is happening, and a send that fails says so on the card with a retry (Luca, 28 Dec).
-  const [sending, setSending] = useState<"allow" | "deny" | null>(null);
+  const [sending, setSending] = useState<RootDecision | null>(null);
   const [failed, setFailed] = useState<RootCardFailure | null>(null);
-  const decide = async (decision: "allow" | "deny") => {
+  // The cloud offers "Always allow" itself, only on a card that sends a message to a task.
+  const choices = question.schema?.properties?.decision?.oneOf;
+  const always = IS_WEB && (request.verb === "send a message" || request.verb === "continue a paused task with a message") &&
+    Array.isArray(choices) && choices.some((o) => o?.const === "allow_always");
+  const decide = async (decision: RootDecision) => {
     if (sending) return;
     setSending(decision);
     setFailed(null);
@@ -296,6 +364,8 @@ export function RootRequestCard({ question, request }: { question: PendingQuesti
     setSending(null);
     if (problem) setFailed({ decision, problem });
   };
+  const parts = cardText(request.text, request.schedule);
+  const words = parts ? parts.prompt : request.text;
   return (
     <div role="group" aria-label="Root needs your OK" className="mb-2 rounded-xl border border-warn/50 bg-elevated p-3.5 shadow-sm">
       <div className="flex flex-wrap items-center gap-x-1.5 gap-y-1 text-[13.5px] font-medium">
@@ -321,24 +391,26 @@ export function RootRequestCard({ question, request }: { question: PendingQuesti
           <span className="text-muted">The {IS_WEB ? "task" : "chat"} asks: </span>{request.question}
         </div>
       )}
-      {request.text && (
+      {parts && <ScheduleCardText parts={parts} />}
+      {words && (
         // Plain text on purpose: formatting could hide part of what will be sent.
-        <div aria-label={request.question ? "Answer" : "Text"} className="selectable mt-2 max-h-56 overflow-y-auto rounded-md border border-border bg-bg px-3 py-2 text-[12.5px] whitespace-pre-wrap">{request.text}</div>
+        <div aria-label={request.question ? "Answer" : parts ? "Task" : "Text"} className="selectable mt-2 max-h-56 overflow-y-auto rounded-md border border-border bg-bg px-3 py-2 text-[12.5px] whitespace-pre-wrap">{words}</div>
       )}
-      <RootCardButtons sending={sending} failed={failed} onDecide={(decision) => void decide(decision)} />
+      <RootCardButtons sending={sending} failed={failed} always={always} onDecide={(decision) => void decide(decision)} />
     </div>
   );
 }
 
 /** Why the last click on a card did not go through, in the words the cloud's answer has (never a guess). */
-export type RootCardFailure = { decision: "allow" | "deny"; problem: string };
+export type RootDecision = "allow" | "allow_always" | "deny";
+export type RootCardFailure = { decision: RootDecision; problem: string };
 
 /**
  * The card's buttons. A click shows at once: both lock, the pressed one says what is happening, and a
  * send that did not go through shows its real reason with a retry (Luca, 28 Dec). The cloud runs the
  * same decision only once, so trying again is safe.
  */
-export function RootCardButtons({ sending, failed, onDecide }: { sending: "allow" | "deny" | null; failed: RootCardFailure | null; onDecide: (decision: "allow" | "deny") => void }) {
+export function RootCardButtons({ sending, failed, always = false, onDecide }: { sending: RootDecision | null; failed: RootCardFailure | null; /** The cloud offers "Always allow" on this card. */ always?: boolean; onDecide: (decision: RootDecision) => void }) {
   const locked = sending !== null;
   return (
     <div className="mt-3 flex flex-wrap items-center gap-2">
@@ -361,6 +433,23 @@ export function RootCardButtons({ sending, failed, onDecide }: { sending: "allow
         {sending === "deny" && <Loader2 size={12} className="animate-spin" />}
         {sending === "deny" ? "Declining…" : failed?.decision === "deny" ? "Try again: don't allow" : "Don't allow"}
       </button>
+      {always && (
+        <button
+          onClick={() => onDecide("allow_always")}
+          disabled={locked}
+          aria-busy={sending === "allow_always"}
+          aria-describedby="root-always-allow-note"
+          className={clsx("flex items-center gap-1 rounded-md border border-accent/60 px-3 py-1.5 text-xs font-medium text-accent hover:bg-hover", locked && "cursor-default opacity-60")}
+        >
+          {sending === "allow_always" && <Loader2 size={12} className="animate-spin" />}
+          {sending === "allow_always" ? "Saving and sending…" : failed?.decision === "allow_always" ? "Try again: always allow" : "Always allow"}
+        </button>
+      )}
+      {always && (
+        <p id="root-always-allow-note" className="w-full text-[11px] text-muted">
+          Always allow: from now on Root sends messages to your tasks, and continues paused ones for them, without asking. It still asks before starting, stopping or deleting a task. Messages prompted by notes or after a restart still need approval. Text from one task can influence what Root sends to another. Uses your plan. Switch off in Root's menu.
+        </p>
+      )}
       {failed && !locked && (
         <span role="alert" className="selectable flex items-center gap-1 text-xs text-danger">
           <CircleAlert size={12} className="shrink-0" /> {failed.problem}

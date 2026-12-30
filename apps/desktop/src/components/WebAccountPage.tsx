@@ -4,7 +4,7 @@ import { Check, Copy, KeyRound, Loader2, LogOut, Mail } from "lucide-react";
 import { api } from "../lib/api";
 import { actions, useStore } from "../lib/store";
 import { openPasswordPage, useBilling } from "../lib/web/billing";
-import { webButton, WebPage, WebRow } from "./WebBilling";
+import { AccountPlan, webButton, WebPage, WebRow } from "./WebBilling";
 
 /** Mail, not support: that is our public Discord. */
 const PRIVACY_EMAIL = "privacy@suneiro.com";
@@ -49,6 +49,7 @@ export function AccountPage() {
           {busy ? <Loader2 size={12} className="animate-spin" /> : <LogOut size={12} />} Sign out
         </button>
       </section>
+      <AccountPlan />
       {!apiKey && (
         <>
           <section aria-label="Password" className="space-y-3">

@@ -1,5 +1,7 @@
 //! Messages that wait in Suneiro Cloud. Each is a paid turn: it never goes out twice, nor after the user's Stop.
 use super::*;
+#[path = "pause_tests.rs"]
+mod pause_tests;
 
 /// What becomes of the next write to the queue.
 #[derive(Clone, Copy, PartialEq)]
@@ -329,6 +331,14 @@ impl Chat {
     fn list(&self) -> Value {
         self.lists().pop().expect("a list")
     }
+    fn pauses(&self) -> Vec<Value> {
+        let events = self.events.lock();
+        let pauses = events.iter().filter(|e| e["type"] == "cloudPause");
+        pauses.cloned().collect()
+    }
+    fn pause(&self) -> Value {
+        self.pauses().pop().expect("a pause")
+    }
     fn turns(&self) -> Vec<String> {
         self.fake.lock().turns.clone()
     }
@@ -381,7 +391,7 @@ async fn a_message_waits_goes_next_or_is_a_turn_and_the_list_is_the_clouds() -> 
     let list = chat.list();
     assert_eq!(texts(&list), ["Two", "Now"]);
     assert_eq!(list["limit"], 5);
-    assert_eq!((&list["pause"], list.get("held")), (&Value::Null, None));
+    assert_eq!(list.get("held"), None);
     // The same key again is the same message.
     assert_eq!(chat.queue("One", "queue", &key).await, Ok(false));
     assert_eq!(chat.posts().len(), 3);
@@ -753,6 +763,67 @@ async fn a_message_that_went_out_is_in_the_chat_before_it_leaves_the_list() -> R
     Ok(())
 }
 
+/// A turn can end with a question. Only the last one counts, and an older cloud never says so.
+#[tokio::test]
+async fn the_task_says_whether_its_last_turn_asks() -> Result<()> {
+    let chat = chat(true, "idle").await?;
+    let asks = || -> Value {
+        let events = chat.events.lock();
+        let last = events.iter().rfind(|e| e["type"] == "cloudTask");
+        last.expect("the task")["asks"].clone()
+    };
+    for (turns, said) in [
+        (json!([]), Value::Null),
+        (json!([{"id":"t1"}]), Value::Null),
+        (json!([{"id":"t1","asks":"yes"}]), Value::Null),
+        (json!([{"id":"t1"},{"id":"t2","asks":true}]), json!("t2")),
+        (json!([{"id":"t2","asks":true},{"id":"t3"}]), Value::Null),
+    ] {
+        chat.fake.lock().task["turns"] = turns.clone();
+        chat.cloud.queue_refresh("session").await?;
+        assert_eq!(asks(), said, "{turns}");
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_task_has_its_title_from_the_cloud_and_the_users_own_name_wins() -> Result<()> {
+    let chat = chat(true, "running").await?;
+    let told = || -> Vec<Value> {
+        let events = chat.events.lock();
+        let titles = events.iter().filter(|e| e["type"] == "sessionTitle");
+        titles.map(|e| e["title"].clone()).collect()
+    };
+    // An older cloud has none, or Root's marker.
+    for title in [
+        Value::Null,
+        json!(" "),
+        json!("[From Root] Sent by the user's Root chat"),
+    ] {
+        chat.fake.lock().task["title"] = title;
+        chat.cloud.queue_refresh("session").await?;
+    }
+    assert_eq!(chat.store.session("session")?.title, "");
+    for _ in 0..2 {
+        chat.fake.lock().task["title"] = json!("Fix the\n login ");
+        chat.cloud.queue_refresh("session").await?;
+    }
+    assert_eq!(told(), ["Fix the login"], "once, on one line");
+    // Renamed on another device.
+    chat.fake.lock().task["title"] = json!("Login");
+    chat.look().await?;
+    assert_eq!(chat.store.session("session")?.title, "Login");
+    assert_eq!(told(), ["Fix the login", "Login"]);
+    // In the archive's list, too, where the app has no chats.
+    let listed = || Ok::<_, anyhow::Error>(chat.store.all_workspaces()?[0].title.clone());
+    assert_eq!(listed()?, "Login");
+    assert_eq!(chat.store.workspace("workspace")?.title, "");
+    chat.store.set_workspace_title("workspace", "Mine")?;
+    chat.cloud.queue_refresh("session").await?;
+    assert_eq!(listed()?, "Mine");
+    Ok(())
+}
+
 #[tokio::test]
 async fn an_answer_that_never_has_the_list_does_not_empty_it() -> Result<()> {
     let chat = chat(true, "running").await?;
@@ -784,7 +855,7 @@ async fn a_paused_task_gets_neither_when_busy_nor_send() -> Result<()> {
         id
     };
     chat.look().await?;
-    assert_eq!(chat.list()["pause"], "paused");
+    assert_eq!(chat.pause()["pause"], "paused");
     let said = chat.queue("Two", "queue", &new_key()).await.unwrap_err();
     assert_eq!(said["code"], "task_paused");
     for change in [SEND, NOW] {
@@ -792,11 +863,21 @@ async fn a_paused_task_gets_neither_when_busy_nor_send() -> Result<()> {
         assert_eq!(said["code"], "task_paused");
     }
     assert_eq!(chat.writes(), vec![]);
-    // The person's own message goes on with the task, as before.
-    assert!(!chat.send("Go on").await?);
+    // Only the person's own Continue goes on with the task.
+    let error = chat.send("By itself").await.unwrap_err();
+    let error = serde_json::to_value(error.downcast_ref::<Unsent>())?;
+    assert_eq!(
+        (&error["outcome"], &error["code"]),
+        (&json!("refused"), &json!("task_paused"))
+    );
+    assert_eq!(chat.writes(), vec![]);
+    let goes_on = chat
+        .cloud
+        .continue_task("session", "Go on".into(), vec![], None);
+    assert!(!goes_on.await?);
     assert_eq!(chat.posts()[0].raw_body, r#"{"prompt":"Go on"}"#);
     chat.look().await?;
-    assert_eq!(chat.list()["pause"], Value::Null);
+    assert_eq!(chat.pause()["pause"], Value::Null);
     assert_eq!(chat.change(&id, QueueChange::Delete).await, Ok(false));
     Ok(())
 }

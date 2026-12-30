@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import clsx from "clsx";
-import { Archive, ArrowDownToLine, ArrowRight, ChartColumn, CreditCard, FolderPlus, GitBranch, Keyboard, List, ListChecks, Network, Plus, Search, Settings as SettingsIcon, UserRound } from "lucide-react";
+import { Archive, ArrowDownToLine, ArrowRight, ChartColumn, Clock, CreditCard, FolderPlus, GitBranch, Keyboard, List, ListChecks, Network, Plus, Search, Settings as SettingsIcon, UserRound } from "lucide-react";
+import { isCloudWorkspace } from "../lib/cloud";
 import { actions, inList, readOnlyReason, useStore } from "../lib/store";
 import { AgentIcon, effortName, findModel, modelName } from "../lib/models";
 import { pickRepo } from "../App";
@@ -58,7 +59,7 @@ export function CommandPalette({ onClose, onShortcuts }: { onClose: () => void; 
           run: () => actions.createSession(ws.id, l.agent, l.model, l.effort),
         });
       }
-      if (sessionId && !readOnlyReason(s, ws.id) && (!IS_WEB || canPlan(s.sessions[ws.id]?.find((x) => x.id === sessionId)?.agentId))) {
+      if (sessionId && !readOnlyReason(s, ws.id) && (!(IS_WEB || isCloudWorkspace(ws)) || canPlan(s.sessions[ws.id]?.find((x) => x.id === sessionId)?.agentId))) {
         out.push({
           id: "plan",
           label: IS_WEB ? (s.views[sessionId]?.plan ? "Turn Plan off" : "Turn Plan on") : s.views[sessionId]?.plan ? "Switch to Auto mode" : "Switch to Plan mode",
@@ -87,6 +88,7 @@ export function CommandPalette({ onClose, onShortcuts }: { onClose: () => void; 
         run: () => actions.openNewFrom(r.id),
       });
     }
+    if (IS_WEB && s.scheduleLimits) out.push({ id: "schedules", label: "Schedules", icon: <Clock size={13} />, group: "Go to", run: () => actions.openSchedules() });
     if (IS_WEB)
       out.push(
         { id: "billing", label: "Billing: your Cloud plan", icon: <CreditCard size={13} />, group: "Go to", run: () => actions.openBilling() },

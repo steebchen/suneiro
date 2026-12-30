@@ -2,8 +2,8 @@ import type { CoreEvent } from "./api";
 import { foldPublish, openedBy, type PublishState } from "./cloudPublish";
 import { type CommandResult, recordedStep } from "./commandResult";
 import { stepCommand } from "./permission";
-import type { RootNoteRow } from "./root";
-import { changesMissing, CONNECTION_LOST, filesAfterPause, NEVER_STARTED, notStarted, saysMore, shortCommand, TASK_ENDED, type TaskFailure, type Unsaved } from "./taskFailure";
+import type { RootNoteRow, RootSchedulePaused } from "./root";
+import { changesMissing, CONNECTION_LOST, filesAfterPause, isCoreEnd, NEVER_STARTED, notStarted, saysMore, shortCommand, TASK_ENDED, type TaskFailure, type Unsaved } from "./taskFailure";
 
 export type ToolContent =
   | { type: "content"; content: { type: string; text?: string } }
@@ -38,8 +38,12 @@ export type Item =
   | { kind: "turnEnd"; key: string; stopReason: string; ts: number; startedAt: number | null; /** how much of it the turn waited for the user */ waited?: number }
   /** Web, Root's chat: its model is another one now (`later`: only from the next message on, because an answer was running), or can't answer any more. */
   | { kind: "rootModel"; key: string; change: "changed" | "gone"; id: string; name: string | null; later?: true; /** as in the event */ needsClaude?: boolean }
+  /** Web, Root's chat: "Always allow" for messages to tasks was switched on or off. */
+  | { kind: "rootAlwaysAllow"; key: string; on: boolean; by: "user" | "root" }
   /** Web, Root's chat: what a task told Root, also when Root didn't answer. */
   | { kind: "rootNote"; key: string; note: RootNoteRow }
+  /** Web, Root's chat: the service paused a schedule. */
+  | { kind: "rootSchedulePaused"; key: string; schedule: RootSchedulePaused }
   /** Web, Root's chat: an entry of its memory, at the place where it was saved first. `text` null: it went with a deleted chat; `removed`: the entry is gone. `seq`: the event that the text is from. */
   | { kind: "rootMemory"; key: string; id: string; text: string | null; removed?: true; seq?: number }
   /** Web, Root's chat: Root works from a summary of what is above, or without it. */
@@ -69,7 +73,7 @@ export type Transcript = {
 export const emptyTranscript = (): Transcript => ({ items: [], toolIndex: {}, planIndex: null, usage: null, seq: 0 });
 
 /** What can come in the middle of a turn and is no part of it: Root's model can change then, a task can tell Root something, and so on. */
-const isAside = (item: Item | undefined) => isUnsaved(item) || (!!item && ["rootModel", "rootNote", "rootMemory", "rootSummary"].includes(item.kind));
+const isAside = (item: Item | undefined) => isUnsaved(item) || (!!item && ["rootModel", "rootAlwaysAllow", "rootNote", "rootSchedulePaused", "rootMemory", "rootSummary"].includes(item.kind));
 const isUnsaved = (item: Item | undefined) => item?.kind === "error" && !!item.unsaved;
 
 /** The last turn never ran, and the task has ended with it. */
@@ -157,6 +161,10 @@ export function applyEvents(t: Transcript, events: CoreEvent[], agent?: string):
   const forgetEnds = (failed = false) => {
     for (let i = items.length - 1; i >= 0 && items[i].kind !== "user"; i--) {
       const it = items[i];
+      if (it.kind === "error" && !it.failure && isCoreEnd(it.text)) {
+        remove(i);
+        continue;
+      }
       if (it.kind !== "error" || it.stays || it.failure?.next !== "new-task" || ["turn_failed", "files_gone"].includes(it.failure.code)) continue;
       if (failed && !it.failure.finished) items[i] = { ...it, stays: true };
       else remove(i);
@@ -221,6 +229,12 @@ export function applyEvents(t: Transcript, events: CoreEvent[], agent?: string):
         items.push({ kind: "rootModel", key: key(), change: e.change, id: e.model.id, name: e.model.name, ...(running ? { later: true as const } : {}), ...(e.needsClaude === undefined ? {} : { needsClaude: e.needsClaude }) });
         break;
       }
+      case "rootAlwaysAllow":
+        items.push({ kind: "rootAlwaysAllow", key: key(), on: e.on, by: e.by });
+        break;
+      case "rootSchedulePaused":
+        items.push({ kind: "rootSchedulePaused", key: key(), schedule: e.schedule });
+        break;
       case "rootNote": {
         const at = items.findIndex((it) => it.kind === "rootNote" && it.note.noteId === e.note.noteId);
         if (at < 0) items.push({ kind: "rootNote", key: key(), note: e.note });

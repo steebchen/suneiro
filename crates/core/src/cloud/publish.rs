@@ -42,10 +42,7 @@ pub(super) fn task_event(session_id: &str, task: &Value) -> Event {
     Event::CloudTask {
         session_id: session_id.into(),
         task_id: task["id"].as_str().unwrap_or("").into(),
-        repository_id: task["source"]["repositoryId"]
-            .as_str()
-            .unwrap_or("")
-            .into(),
+        repository_id: task["source"]["repositoryId"].as_str().unwrap_or("").into(),
         publish: match (publish["branch"].as_str(), publish["available"].as_bool()) {
             (Some(branch), Some(available)) => {
                 let mut value = json!({"branch":branch,"available":available});
@@ -62,13 +59,24 @@ pub(super) fn task_event(session_id: &str, task: &Value) -> Event {
             .as_str()
             .filter(|size| !size.is_empty())
             .map(str::to_owned),
+        asks: task["turns"]
+            .as_array()
+            .and_then(|turns| turns.last())
+            .filter(|turn| turn["asks"] == true)
+            .and_then(|turn| turn["id"].as_str())
+            .map(str::to_owned),
     }
 }
 /// Nothing runs in this task any more. `hasEnded` in `taskFailure.ts`.
 fn has_ended(task: &Value, status: &str) -> bool {
+    if let (Some(pause), true) = (super::pause::state(task), status != "archived") {
+        return pause == "files_gone";
+    }
     status != "archived"
         && (matches!(status, "failed" | "interrupted" | "expired")
-            || task["availabilityReason"].as_str().is_some_and(|r| !r.is_empty()))
+            || task["availabilityReason"]
+                .as_str()
+                .is_some_and(|r| !r.is_empty()))
 }
 /// Between two looks at the same thing: longer each time.
 fn pause(tried: u32) -> Duration {
@@ -264,7 +272,10 @@ impl Cloud {
             match self.command(&link.workspace_id, command_id).await {
                 Ok(command) if command["kind"] != "workspace" => return Ok(None),
                 Ok(command)
-                    if matches!(command["status"].as_str(), Some("completed" | "interrupted")) =>
+                    if matches!(
+                        command["status"].as_str(),
+                        Some("completed" | "interrupted")
+                    ) =>
                 {
                     return Ok(Some(command))
                 }

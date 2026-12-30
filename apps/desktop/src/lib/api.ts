@@ -3,7 +3,8 @@ import { transport } from "./transport";
 import type { Pause, TaskFailure, Unsaved } from "./taskFailure";
 import type { Phase } from "./cloudStatus";
 import type { Asked } from "./transcript";
-import type { RootDraft, RootNoteRow } from "./root";
+import type { RootDraft, RootNoteRow, RootSchedulePaused } from "./root";
+import type { ScheduleLimits, TaskSchedule } from "./schedule";
 import type { QueueChange, QueueItem } from "./web/messageQueue";
 
 /** Every command goes through the current transport (Tauri on desktop, Phantom on web). */
@@ -28,6 +29,10 @@ export type Workspace = {
   unread: boolean;
   /** Web: when the Cloud chat last did something, as Suneiro Cloud says; its list is sorted by it. */
   lastActivityAt?: number;
+  /** Cloud: its last turn, by its ID, ended with a question to the user (`asksOf`). */
+  asks?: string | null;
+  /** Web: a schedule made this task. */
+  schedule?: TaskSchedule;
   /** Archived: when it will be deleted for good. A Cloud chat by Suneiro Cloud, as it says itself; a workspace of this Mac by Suneiro. Null: there is no date. */
   deleteAt?: number | null;
   /** Web, archived chats: false when a Suneiro Cloud that says nothing about its archive won't restore it any more. It can only be read. */
@@ -230,7 +235,8 @@ export type RootMemoryChange = Partial<Pick<RootMemory, "text" | "kind" | "proje
 export type RootModelChoice = { id: string; name: string; payer?: "claude_plan" | "anthropic_key" | "other"; connect?: true };
 /** Web: the user's own Claude for Root, as the cloud tells it: never the token or key itself. */
 export type RootClaude = { kind: "api_key" | "plan_token"; /** as text */ addedAt: string; state: "connected" | "not_accepted" | "ended"; /** False: only stored. Root isn't there for it, so it can be removed and nothing else. */ inUse?: false };
-export type RootModels = { models: RootModelChoice[]; model: RootModel; /** Root can answer with `model`; without that it takes no message. False with `model` in the list: somebody else would pay for it than when it was chosen. */ offered: boolean };
+export type RootModels = { models: RootModelChoice[]; model: RootModel; /** Root can answer with `model`; without that it takes no message. False with `model` in the list: somebody else would pay for it than when it was chosen. */ offered: boolean; /** "Always allow" for Root's messages to the user's tasks (steebchen/phantom, `task.alwaysAllow`). Missing: a cloud from before it, so no switch and no third button. */ alwaysAllow?: RootAlwaysAllow };
+export type RootAlwaysAllow = { messages: boolean; since?: string };
 
 // Raw ACP session/update payload; the transcript reducer interprets it.
 export type AcpUpdate = { sessionUpdate: string; [key: string]: any };
@@ -248,12 +254,14 @@ export type CoreEvent = (| { type: "cloudRecoveryState"; sessionId: string; stat
   | { type: "sessionUpdate"; sessionId: string; update: AcpUpdate }
   /** `queuedId`: the entry of the cloud's list (`cloudQueue`) that became this message. */
   | { type: "userMessage"; sessionId: string; text: string; ts: number; images?: string[]; queuedId?: string }
-  /** The messages that wait in Suneiro Cloud, and how many it takes; `items` null where it keeps none itself. `pause`: desktop, as in `sessionState` on the web; null while the queue is off, too. */
-  | { type: "cloudQueue"; sessionId: string; items: QueueItem[] | null; /** The cloud's queue is switched off: what is still in it (`items` is null then). */ held?: QueueItem[]; limit: number | null; pause?: Pause | null }
+  /** The messages that wait in Suneiro Cloud, and how many it takes; `items` null where it keeps none itself. */
+  | { type: "cloudQueue"; sessionId: string; items: QueueItem[] | null; /** The cloud's queue is switched off: what is still in it (`items` is null then). */ held?: QueueItem[]; limit: number | null }
+  /** Desktop: the cloud task is paused, or its files are gone (`cloud/pause.rs`); null: it goes on. The store reads it as the web's `sessionState` (`fromPause`). `cause`: the event of its last turn's failure. */
+  | { type: "cloudPause"; sessionId: string; taskId: string; pause: Pause | "files_gone" | null; reason: string | null; keptUntil: number | null; cause: { type: string; ts: string; payload: Record<string, unknown> } | null }
   /** Cloud: one of the commands that end in a pull request was taken, or has finished. A result can come with an error: then its work is done and only something after it failed. */
   | { type: "workspaceCommand"; sessionId: string; commandId: string; operation: "commit" | "push" | "pr"; phase: "queued" | "done"; result?: { revision?: string; contentHash?: string; branch?: string; url?: string; number?: number }; error?: { code: string; url?: string; number?: number } }
   /** Cloud: what the task says of its pull request, and until when its machine is there at the latest (ms). */
-  | { type: "cloudTask"; sessionId: string; taskId: string; repositoryId: string; publish: { branch: string; available: boolean; reason?: string } | null; executionExpiresAt: number | null; /** Nothing runs in it any more. */ ended: boolean; /** The machine it runs on, by the ID in the capabilities. Not there: the cloud doesn't say. */ machineSize?: string }
+  | { type: "cloudTask"; sessionId: string; taskId: string; /** the last turn, if it ended with a question */ asks?: string; repositoryId: string; publish: { branch: string; available: boolean; reason?: string } | null; executionExpiresAt: number | null; /** Nothing runs in it any more. */ ended: boolean; /** The machine it runs on, by the ID in the capabilities. Not there: the cloud doesn't say. */ machineSize?: string }
   /** Cloud, a chat that hasn't started: the machine picked for its task; null: the account's default. */
   | { type: "cloudMachine"; sessionId: string; size: string | null }
   | { type: "checkpoint"; sessionId: string; commit: string }
@@ -271,9 +279,12 @@ export type CoreEvent = (| { type: "cloudRecoveryState"; sessionId: string; stat
   | { type: "messageLookup"; sessionId: string; operation: string; state: "checking" | "missing" | "found" | /** Web: the cloud had it, in a Root chat that was deleted since */ "deleted"; seen?: number; /** Web: it can't arrive any more. */ final?: true; /** Desktop, found: it waits in the cloud's list, so the chat doesn't have it yet. */ queued?: true }
   | { type: "messageLookup"; sessionId: string; operation: string; state: "unsure"; seen: number; text: string; images: string[] }
   /** Web, Root's chat: its model is another one now, or can't answer any more. */
+  /** Web, Root: "Always allow" for messages to tasks was switched on or off; `by: "root"` only ever off, when the user told Root to stop. */
+  | { type: "rootAlwaysAllow"; sessionId: string; on: boolean; by: "user" | "root" }
   | { type: "rootModel"; sessionId: string; change: "changed" | "gone"; model: RootModel; /** With "gone", whether it was the user's Claude connection that was missing. Not there: the cloud didn't say. */ needsClaude?: boolean }
   /** Web, Root's chat: what a task told Root. */
   | { type: "rootNote"; sessionId: string; note: RootNoteRow }
+  | { type: "rootSchedulePaused"; sessionId: string; schedule: RootSchedulePaused }
   /** Web, Root's chat: Root remembers this from now on, or no longer. `text` null: it went with a chat that was deleted. */
   | { type: "rootMemory"; sessionId: string; id: string; change: "saved"; text: string | null }
   | { type: "rootMemory"; sessionId: string; id: string; change: "removed" }
@@ -327,12 +338,15 @@ export type CoreEvent = (| { type: "cloudRecoveryState"; sessionId: string; stat
   | { type: "workspaceTitle"; workspaceId: string; title: string }
   /** Web: the Cloud chat's new place in the list. */
   | { type: "workspaceActivity"; workspaceId: string; at: number }
+  /** Web: for a task whose chat isn't open, too, and for Root's own chat. */
+  | { type: "workspaceAsks"; workspaceId: string; asks: string | null }
+  | { type: "workspaceSchedule"; workspaceId: string; schedule: TaskSchedule | undefined }
   /** What Suneiro Cloud says about an archived chat. `restorable`: web. */
   | { type: "workspaceArchive"; workspaceId: string; archivedAt: number | null; deleteAt: number | null; restorable?: boolean }
   /** Web: the account's repositories changed, or which of them it can still use. */
   | { type: "cloudRepositories"; repos: Repo[] }
   /** Web: whether Suneiro Cloud runs tasks at all right now, each time it says what it offers. */
-  | { type: "cloudTasks"; closed: boolean; /** what capabilities say about the agents and their models */ agents?: unknown; /** and about the deletion of archived chats */ archiveDays?: number | null; /** and about the machines */ machineSizes?: unknown }
+  | { type: "cloudTasks"; closed: boolean; /** null: a cloud without schedules */ schedules?: ScheduleLimits | null; /** what capabilities say about the agents and their models */ agents?: unknown; /** and about the deletion of archived chats */ archiveDays?: number | null; /** and about the machines */ machineSizes?: unknown }
   /** `baseBranch`: web, once the repository's default branch is known. */
   | { type: "workspaceBranch"; workspaceId: string; branch: string; baseBranch?: string }
   | { type: "workspacePr"; workspaceId: string; pr: PrStatus | null }
@@ -371,7 +385,7 @@ export type InboxItem = { id: string; sessionId: string; workspaceId: string; re
 export type RepoControls = { maxConcurrent: number; paused: boolean; warningUsd: number | null; stopUsd: number | null; spendSince: number };
 export type ResourceUsage = { sessions: number; running: number; turns: number; inputTokens: number; cachedTokens: number; outputTokens: number; reportedUsd: number; estimatedUsd: number; unknownTurns: number };
 
-type Unsent = { outcome: "refused" | "unclear" | "stopped"; message: string; operation?: string; missing?: boolean; /** an image of it was changed or deleted, so it can't be sent again */ imageLost?: boolean; /** refused, about the messages that wait in the cloud */ code?: string; details?: Record<string, unknown> };
+type Unsent = { outcome: "refused" | "unclear" | "stopped"; message: string; operation?: string; missing?: boolean; /** an image of it was changed or deleted, so it can't be sent again */ imageLost?: boolean; /** refused: about the messages that wait in the cloud, or why a paused task doesn't go on */ code?: string; details?: Record<string, unknown> };
 /**
  * Desktop: a cloud message that the core couldn't send (`cloud/send.rs`). Without an `operation` it was refused, otherwise only the cloud can say, asked by that key.
  * Or, in a chat on this Mac, one sent now that the user's Stop took back (`TakenBack` in `agent.rs`).
@@ -388,7 +402,7 @@ class UnsentError extends Error {
     super(message);
     this.definite = outcome === "refused";
     this.stopped = outcome === "stopped";
-    Object.assign(this, outcome === "unclear" ? { operation, missing, imageLost } : { code, details });
+    Object.assign(this, outcome === "unclear" ? { operation, missing, imageLost } : { code, details, ...(code ? { name: "PhantomError" } : {}) });
   }
   /** Toasts show the core's sentence. */
   toString() {
@@ -495,10 +509,13 @@ export const api = {
   rootChat: () => invoke<{ session: Session; held: number } | null>("root_chat"),
   /** Web: the model Root answers with from the next message on. */
   setRootModel: (model: string) => invoke<void>("set_root_model", { model }),
+  setRootAlwaysAllow: (on: boolean) => invoke<void>("set_root_always_allow", { on }),
   /** Web: deletes Root's chat for good; resolves once it is gone and the new one is there (`rootReplaced`). */
   deleteRootChat: () => invoke<void>("delete_root_chat"),
   /** Web: what Root remembers, the newest first. */
   rootMemories: () => invoke<RootMemory[]>("root_memories"),
+  /** Web: `/v1/schedules` and what is below it. Every change has a key; the same key again changes nothing more. */
+  schedules: <T>(method: string, path: string, body?: unknown, key?: string) => invoke<T>("cloud_schedules", { method, path, body, key }),
   addRootMemory: (text: string, projectId: string | null) => invoke<RootMemory>("add_root_memory", { text, projectId }),
   changeRootMemory: (id: string, change: RootMemoryChange) => invoke<RootMemory>("change_root_memory", { id, change }),
   /** Resolves once the entry is gone, also if it was before. */
@@ -560,8 +577,8 @@ export const api = {
   detachSession: (sessionId: string) => invoke<Session>("detach_session", { sessionId }),
   deleteSession: (sessionId: string) => invoke<void>("delete_session", { sessionId }),
   sessionEvents: (sessionId: string) => invoke<CoreEvent[]>("session_events", { sessionId }),
-  /** `operation`: cloud chats, the message's Idempotency-Key, the same each time it is sent. */
-  sendPrompt: (sessionId: string, text: string, images: string[] = [], operation?: string) => invoke<{ queued: boolean } | undefined | void>("send_prompt", { sessionId, text, images, ...(operation ? { operation } : {}) }).catch(unsent),
+  /** `operation`: cloud chats, the message's Idempotency-Key, the same each time it is sent. `goesOn`: the chat says that the task is paused. The core sends it only if it still is; the web's transport knows by itself. */
+  sendPrompt: (sessionId: string, text: string, images: string[] = [], operation?: string, goesOn = false) => invoke<{ queued: boolean } | undefined | void>("send_prompt", { sessionId, text, images, ...(operation ? { operation } : {}), ...(goesOn ? { goesOn } : {}) }).catch(unsent),
   steer: (sessionId: string, text: string, images: string[] = []) =>
     invoke<"injected" | "interrupted" | "sent">("steer", { sessionId, text, images }).catch(unsent),
   /** A cloud with `features.messageQueue` (lib/web/queueActions.ts). `again`: it was sent before, without a clear answer. */

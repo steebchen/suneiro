@@ -45,6 +45,19 @@ test("Root's tool calls read as what it did, with the target chat", () => {
   assert.equal(rootStep(call("clear_chats", { done: "cleared", executed: true, ...target, afterwards: "Suneiro deletes it." })).detail, "Suneiro deletes it.");
   const some = rootStep(call("clear_chats", { executed: "partial", problem: "Cleared 1 of 2.", ...target }));
   assert.deepEqual([some.tone, some.label, some.detail], ["failed", "Not everything was cleared", "Cleared 1 of 2."]);
+  // A chat of Root keeps the errors it got: one from before 0.13 is shown in the words of today.
+  const old = "Phantom workspace_busy (HTTP 409); command was not retried";
+  const now = "Suneiro Cloud refused this (workspace_busy, HTTP 409); it was not retried.";
+  for (const [tool, out, said] of [
+    ["stop_chat", old, now],
+    ["start_chat", { executed: "partial", problem: old, ...target }, now],
+    ["message_chat", { executed: "unknown", problem: old, ...target }, now],
+    ["clear_chats", { executed: "partial", problem: `Billing: ${old}`, ...target }, `Billing: ${now}`],
+  ]) {
+    const step = rootStep(call(tool, out));
+    assert.deepEqual([step.tone, step.detail], ["failed", said], tool);
+  }
+  assert.equal(rootStep(call("message_chat", { done: "sent", ...target }, { rawInput: { text: old } })).detail, old, "what was sent stays word for word");
   const refused = rootStep(call("answer_question", "userQuote must repeat the user's own words"));
   assert.deepEqual([refused.tone, refused.label], ["failed", "Didn't answer the question"]);
   assert.equal(rootStep(call("list_chats", { total: 1, chats: [] })).label, "Looked across your chats (1 chat)");
@@ -57,6 +70,16 @@ test("Root's tool calls read as what it did, with the target chat", () => {
   const failed = rootStep(call("start_chat", removed, { status: "failed" }));
   assert.deepEqual([failed.tone, failed.label, failed.detail], ["failed", "Didn't start a chat", "This part was removed because a task was deleted."]);
   assert.equal(rootStep({ toolCallId: "t", title: "Edit file" }), null);
+});
+
+test("a message sent because Always allow is on says so", () => {
+  const call = { title: "mcp__suneiro-root__message_chat", status: "completed", rawInput: { auto: true, text: "find a file" }, content: [{ type: "content", content: { type: "text", text: JSON.stringify({ done: "sent", executed: true }) } }] };
+  assert.equal(rootStep(call).label, "Sent without asking (Always allow is on)");
+  assert.equal(rootStep(call).detail, "find a file");
+  const cut = rootStep({ ...call, status: "failed", content: [{ type: "content", content: { type: "text", text: "Not sent: Root was stopped or Always allow was switched off before it went out." } }] });
+  assert.equal(cut.label, "Not sent: Root was stopped or Always allow was switched off before it went out.");
+  assert.equal(cut.tone, "failed");
+  assert.notEqual(rootStep({ ...call, rawInput: { text: "find a file" } }).label, "Sent without asking (Always allow is on)", "a click or a typed command: as before");
 });
 
 test("Root is pinned in the sidebar, explains itself and asks before unrequested actions", { timeout: 60_000 }, async () => {
@@ -83,6 +106,11 @@ test("Root is pinned in the sidebar, explains itself and asks before unrequested
     // A click shows at once: both buttons lock and the pressed one says what happens.
     const held = renderToStaticMarkup(createElement(chat.RootCardButtons, { sending: "allow", failed: null, onDecide: () => {} }));
     assert.ok(held.includes("Allowed, sending…") && (held.match(/disabled=""/g) ?? []).length === 2, "held: both locked, sending");
+    // "Always allow" only where the cloud offers it, with what it covers.
+    const plain = renderToStaticMarkup(createElement(chat.RootCardButtons, { sending: null, failed: null, onDecide: () => {} }));
+    assert.ok(!plain.includes("Always allow"), "no third choice unless offered");
+    const offered = renderToStaticMarkup(createElement(chat.RootCardButtons, { sending: null, failed: null, always: true, onDecide: () => {} }));
+    assert.ok(offered.includes("Always allow") && offered.includes("still asks before starting, stopping or deleting") && offered.includes("Uses your plan") && offered.includes("Text from one task can influence what Root sends to another"), "third choice with its small print");
     // A lost answer: the card keeps the question and says the app's own reason, never that nothing was sent.
     const { api } = await server.ssrLoadModule("/src/lib/api.ts"), { actions } = await server.ssrLoadModule("/src/lib/store.ts"), real = api.answerQuestion;
     useStore.setState({ views: { root: { questions: [{ requestId: "q" }], permissions: [] } } });

@@ -24,13 +24,14 @@ import { forgetCaches, onMoved, onSent } from "./forgetChat";
 import { cloudPause } from "./cloudPause";
 import { isModelRefusal, learnNames, modelGoneText, nameKey } from "./cloudModel";
 import { isMachineRefusal, MACHINE_REFUSED } from "./cloudMachine";
+import { fromSchedule, type ScheduleLimits } from "./schedule";
 import { dropGoneMachine, forgetMachines, handleMachineEvents, machinesAsOf, machineStored, takeMachines, useMachines } from "./machineStore";
 import { modelOption } from "./models";
 import { afterEdit, inComposer, NEW_TASK, withoutSent, type Outgoing, type SentDraft, type SentRef, type StoredMessage, type StoredSentDraft } from "./sentDraft";
 import { chatStatus, lastTurn, type Phase, shortStatus } from "./cloudStatus";
 import { attachable } from "./cloudImages";
 import { CANT_SAY, IMAGE_LOST, isUnexplained, NO_CONNECTION, NOT_THERE, NOT_THERE_YET, pauseProblem, sendProblem } from "./web/sendProblem";
-import { CONTINUE_FAILED, NEVER_STARTED, type Pause } from "./taskFailure";
+import { CONTINUE_FAILED, fromPause, NEVER_STARTED, type Pause } from "./taskFailure";
 import type { MessageQueue } from "./web/messageQueue";
 import * as cloudQueue from "./web/queueActions";
 
@@ -79,7 +80,14 @@ export const idAfterReload = (s: Pick<State, "views">, sessionId: string, id = s
 
 /** A chat of the list. An archived one the user opened to read (`openArchived`) is only in the store. */
 export const inList = (workspace: Workspace) => workspace.status !== "archived";
-const firstListed = (workspaces: Workspace[]) => workspaces.find(inList)?.id ?? null;
+/** Web: a task that a schedule made stands apart (`ScheduledTasks`), until it asks something or the user does something with it. */
+export const isScheduled = (s: Pick<State, "sessions" | "views" | "workspaces">, workspace: Workspace) =>
+  !!workspace.schedule && inList(workspace) && fromSchedule(workspace.schedule, workspaceActivity(s, workspace.id) === "needs-input");
+/** What stands in the sidebar and under Tasks, with its numbers and keys. */
+export const inMainList = (s: Pick<State, "sessions" | "views" | "workspaces">, workspace: Workspace) => inList(workspace) && !isScheduled(s, workspace);
+/** The IDs of the tasks that stand apart, as one string: a new one only when they change. */
+export const scheduledIds = (s: Pick<State, "sessions" | "views" | "workspaces">) => s.workspaces.filter((w) => isScheduled(s, w)).map((w) => w.id).join(" ");
+const firstListed = (workspaces: Workspace[]) => workspaces.find((w) => inMainList({ ...get(), workspaces }, w))?.id ?? null;
 
 /** Why this Cloud chat can only be read, or null. */
 export function readOnlyReason(s: Pick<State, "repos" | "workspaces">, workspaceId: string): ReadOnly | null {
@@ -131,7 +139,7 @@ export type SessionView = {
   phase: Phase | null;
   /** web: the cloud task takes no more messages; the way on is a new task */
   ended: boolean;
-  /** web: the task is paused, and goes on only with the person's own message (`continueTask`) */
+  /** the task is paused, and goes on only with the person's own message (`continueTask`) */
   pause?: Pause | null;
   /** ... for this reason, as the cloud says it */
   pauseReason?: string;
@@ -275,6 +283,10 @@ type State = {
   cloudRetention: Retention;
   /** After how many days Suneiro Cloud deletes an archived chat, as it says itself (lib/archive.ts). */
   archiveDays: ArchiveDays;
+  /** Web: what the cloud says about schedules; null without them. */
+  scheduleLimits: ScheduleLimits | null;
+  /** Web: Root's last answer ended with a question to the user. */
+  rootAsks: boolean;
   /** The question before the very first archiving; `answer` goes on, or not. */
   archiveAsk: { cloud: number; days: number; here: number; answer: (go: boolean) => void } | null;
   /** A repository about to be removed, with the folders of its archived workspaces, which stay. */
@@ -321,7 +333,9 @@ type State = {
   settings: Settings | null;
   agentStatus: AgentStatus[] | null;
   /** "rootMemory", "account", "billing" and "task" exist on the web only. */
-  page: "workspace" | "settings" | "home" | "insights" | "root" | "rootMemory" | "account" | "billing" | "task";
+  page: "workspace" | "settings" | "home" | "insights" | "root" | "rootMemory" | "account" | "billing" | "schedules" | "task";
+  /** Web: which one the page of schedules shows; null: the list. */
+  openSchedule: string | null;
   /** Web, page "task": the task of the address, which isn't open (lib/web/address.ts). `taskId` null: not an ID. */
   wantedTask: { taskId: string | null; state: "looking" | "missing" | "unanswered" } | null;
   /** notes to Root waiting until the user writes to it */
@@ -361,6 +375,9 @@ export const useStore = create<State>(() => ({
   cloudFeatures: {},
   cloudRetention: undefined,
   archiveDays: undefined,
+  scheduleLimits: null,
+  rootAsks: false,
+  openSchedule: null,
   archiveAsk: null,
   removeAsk: null,
   archiveNotice: null,
@@ -475,9 +492,14 @@ async function startFailed(e: unknown) {
   set({ ready: true, startProblem: account.connected || isUnanswered(e) ? startProblem(e) : null, cloudAccount: account, settings, agents: [], repos: [], workspaces: [], sessions: {}, views: {}, selectedSession: {}, selectedWorkspace: null });
 }
 
+const workspaceOf = (sessionId: string) => Object.keys(get().sessions).find((id) => get().sessions[id].some((x) => x.id === sessionId));
+function setAsks(workspaceId: string | undefined, asks: string | null) {
+  if (get().workspaces.some((w) => w.id === workspaceId && (w.asks ?? null) !== asks)) set({ workspaces: get().workspaces.map((w) => (w.id === workspaceId ? { ...w, asks } : w)) });
+}
+
 function handleEvents(events: CoreEvent[]) {
   if (!get().ready) { startupEvents.push(...events); return; }
-  events = events.map((e) => e.type === "cloudEvent" ? { ...e.event, cloudSeq: e.seq } : e).filter((e) => {
+  events = events.map((e) => (e.type === "cloudEvent" ? { ...e.event, cloudSeq: e.seq } : e.type === "cloudPause" ? fromPause(e) : e)).filter((e) => {
     if (!("sessionId" in e) || e.cloudSeq === undefined) return true;
     if (e.cloudSeq <= (cloudHighwater.get(e.sessionId) ?? -1)) return false;
     cloudHighwater.set(e.sessionId, e.cloudSeq);
@@ -506,7 +528,7 @@ function handleEvents(events: CoreEvent[]) {
   if (deleted || events.some((e) => e.type === "rootMemory" || e.type === "rootReplaced")) memoryChanged(deleted);
   /** Web: this account's Root, all of it. */
   const dropRoot = () => {
-    set({ rootModels: null, usage: get().usage.filter((u) => u.sessionId !== ROOT_ID) });
+    set({ rootModels: null, rootAsks: false, usage: get().usage.filter((u) => u.sessionId !== ROOT_ID) });
     if (!sessions[ROOT_ID]) return;
     forgetRoot();
     bySession.delete(ROOT_ID);
@@ -520,7 +542,7 @@ function handleEvents(events: CoreEvent[]) {
   for (const e of events) {
     if (e.type === "cloudAccount") {
       const before = get().cloudAccount;
-      set({ cloudAccount: e.account, ...(!e.account.connected ? { startProblem: null, cloudTasksClosed: false, cloudCatalogs: {}, cloudFeatures: {}, cloudRetention: undefined, archiveDays: undefined, archiveNotice: null, cloudScopes: [], cloudRepositoryPolicy: { ...noRepositoryPolicy }, cloudRepositories: [] } : {}) });
+      set({ cloudAccount: e.account, ...(!e.account.connected ? { startProblem: null, cloudTasksClosed: false, cloudCatalogs: {}, cloudFeatures: {}, cloudRetention: undefined, archiveDays: undefined, scheduleLimits: null, archiveNotice: null, cloudScopes: [], cloudRepositoryPolicy: { ...noRepositoryPolicy }, cloudRepositories: [] } : {}) });
       // Plan, invite and repository answers belong to one account: forget them on sign-out or an account switch.
       if (!e.account.connected || before?.subject !== e.account.subject || before?.endpoint !== e.account.endpoint) {
         set({ modelChoices: {}, cloudModelNames: {} });
@@ -667,6 +689,18 @@ function handleEvents(events: CoreEvent[]) {
       set({ workspaces: inOrder(get().workspaces.map((w) => (w.id === e.workspaceId ? { ...w, lastActivityAt: e.at } : w))) });
       continue;
     }
+    if (e.type === "workspaceAsks") {
+      if (e.workspaceId === ROOT_ID) set({ rootAsks: e.asks !== null });
+      else setAsks(e.workspaceId, e.asks);
+      continue;
+    }
+    // The Mac's core says it with every read of the task; the next message ends it before that.
+    if (e.type === "cloudTask") setAsks(workspaceOf(e.sessionId), e.asks ?? null);
+    else if (!IS_WEB && e.type === "userMessage" && e.cloudSeq !== undefined) setAsks(workspaceOf(e.sessionId), null);
+    if (e.type === "workspaceSchedule") {
+      set({ workspaces: get().workspaces.map((w) => (w.id === e.workspaceId ? { ...w, schedule: e.schedule } : w)) });
+      continue;
+    }
     if (e.type === "cloudRepositories") {
       set({ repos: keepOrder(get().repos, e.repos) });
       continue;
@@ -676,7 +710,7 @@ function handleEvents(events: CoreEvent[]) {
       // A new object for the same models would make the app check its repositories again, which reads this again.
       const listed = (all: Record<string, Catalog>) => JSON.stringify(Object.entries(all).map(([family, { models }]) => [family, models]));
       takeMachines(e, machinesAsOf());
-      set({ cloudTasksClosed: e.closed, ...(e.archiveDays === undefined ? {} : { archiveDays: e.archiveDays }), ...(listed(catalogs) === listed(get().cloudCatalogs) ? {} : offering(catalogs)) });
+      set({ cloudTasksClosed: e.closed, ...(e.archiveDays === undefined ? {} : { archiveDays: e.archiveDays }), ...(e.schedules === undefined ? {} : { scheduleLimits: e.schedules }), ...(listed(catalogs) === listed(get().cloudCatalogs) ? {} : offering(catalogs)) });
       continue;
     }
     if (e.type === "delegationChanged") {
@@ -814,8 +848,6 @@ function handleEvents(events: CoreEvent[]) {
           if (!IS_WEB && neverStarted(e)) v.ended = true;
           break;
         case "cloudQueue":
-          // The web's comes with the task's state.
-          if (e.pause !== undefined && (v.pause ?? null) !== e.pause) Object.assign(v, { pause: e.pause, pauseProblem: null });
           v = cloudQueue.took(v, sessionId, e);
           queues.push(sessionId);
           break;
@@ -916,6 +948,8 @@ function handleEvents(events: CoreEvent[]) {
     for (const id of Object.keys(changesTick)) if (changesTick[id] !== s.changesTick[id]) scheduleDiffStats(id);
   }
   for (const a of attention) notifyAttention(a);
+  // The task was read after its turn: now it is known whether that ended with a question.
+  for (const [id, list] of bySession) if (ending.has(id) && list.some((e) => e.type === "cloudTask")) ending.get(id)!();
 }
 
 /** What the cloud offers, with the names of its models. */
@@ -1002,6 +1036,20 @@ type Attention = { sessionId: string; kind: "done" | "input" | "unanswered" | "u
 /** The turn ended because its task never started. */
 const neverStarted = (e: CoreEvent) => e.type === "turnEnd" && e.failure?.code === NEVER_STARTED;
 
+/** Cloud turns that ended just now: their notice waits for the task's own word, or for a few seconds. */
+const ending = new Map<string, () => void>();
+export const endingMs = { most: 5_000 };
+function whenRead(sessionId: string, tell: () => void) {
+  ending.get(sessionId)?.();
+  const once = () => {
+    clearTimeout(timer);
+    ending.delete(sessionId);
+    tell();
+  };
+  const timer = setTimeout(once, endingMs.most);
+  ending.set(sessionId, once);
+}
+
 /** Bold the workspace in the sidebar and post a macOS notification. */
 function notifyAttention(a: Attention) {
   const s = get();
@@ -1011,10 +1059,22 @@ function notifyAttention(a: Attention) {
   }
   const ws = s.workspaces.find((w) => (s.sessions[w.id] ?? []).some((x) => x.id === a.sessionId));
   if (!ws) return;
+  if (a.kind === "done" && isCloudWorkspace(ws)) whenRead(a.sessionId, () => tellEnd(a, ws.id));
+  else tellEnd(a, ws.id);
+}
+
+function tellEnd(a: Attention, workspaceId: string) {
+  const s = get();
+  const ws = s.workspaces.find((w) => w.id === workspaceId);
+  if (!ws) return;
+  // Nobody waits for a run: it says something only in Root's chat.
+  if (a.kind !== "input" && isScheduled(s, ws)) return;
   if (!ws.unread) void actions.markUnread(ws.id, true);
   if (document.hasFocus() && s.selectedWorkspace === ws.id) return;
   const title = ws.title || (s.sessions[ws.id] ?? []).find((x) => x.title)?.title || ws.name;
-  if (a.kind !== "input") void notifyOnce(a.notificationId, title, { done: "Finished", unanswered: "A question got no answer", unstarted: "The task did not start" }[a.kind]);
+  // The same words as for a question in the middle of a turn, once per turn.
+  if (a.kind === "done" && ws.asks) void notifyOnce(`asks:${ws.asks}`, "The agent needs your answer", title);
+  else if (a.kind !== "input") void notifyOnce(a.notificationId, title, { done: "Finished", unanswered: "A question got no answer", unstarted: "The task did not start" }[a.kind]);
 }
 
 function isVisible(sessionId: string) {
@@ -1235,6 +1295,8 @@ export const actions = {
       usePlanStore.getState().setFromCapabilities(capabilities, epoch);
       takeMachines(capabilities, asOf);
       set({ cloudFeatures: cloudFeatures(capabilities), cloudRetention: chatRetention(capabilities), archiveDays: archiveDays(capabilities) });
+      // It may have come with a plan that was just bought.
+      void actions.loadCloudRoot();
       return true;
     } catch (e) {
       usePlanStore.getState().loadFailed(e, epoch);
@@ -1249,6 +1311,20 @@ export const actions = {
     if (current && current.status !== "unknown" && current.entitled) toast("Your plan is active now. Send your message again.", "info");
     // The refusal stands when the plan is not reported or can't be checked.
     else if (!required) usePlanStore.setState({ required: true });
+  },
+
+  /** Web: "Always allow" for Root's messages to tasks, on or off. The switch shows what the cloud answered, never a guess. */
+  async setRootAlwaysAllow(on: boolean) {
+    const { epoch } = usePlanStore.getState();
+    try {
+      await api.setRootAlwaysAllow(on);
+    } catch (e) {
+      if (usePlanStore.getState().epoch !== epoch) return;
+      usePlanStore.getState().noteError(e, epoch);
+      if ((e as { code?: unknown })?.code === "root_setting_unconfirmed") {
+        toast("Suneiro Cloud didn’t confirm the change. Refresh the page to check Always allow before sending another message.");
+      } else toast(`The setting wasn't changed. ${errorText(e)}`);
+    }
   },
 
   /** Web: the user's choice of Root's model. If the cloud doesn't take it, the old one is back, with the reason. */
@@ -1717,6 +1793,11 @@ export const actions = {
     set({ page: "settings", toAiPlans: true });
   },
 
+  /** Web: the page of schedules, or one of them. */
+  openSchedules(id: string | null = null) {
+    set({ page: "schedules", openSchedule: id });
+  },
+
   /** Web only, like `openAccount`. */
   openBilling() {
     set({ page: "billing" });
@@ -2044,7 +2125,7 @@ export const actions = {
     void actions.send(sessionId, next.text, next.images);
   },
 
-  /** Web: the person goes on with a paused task, with what is in the text box. It is a message like any other. */
+  /** The person goes on with a paused task, with what is in the text box. It is a message like any other. */
   async continueTask(sessionId: string) {
     const view = get().views[sessionId];
     // One wish, one message: a second click can come before the first is drawn.
@@ -2079,6 +2160,15 @@ export const actions = {
       return void (await post(sessionId, { text, images, operation: same ? from!.pending!.operation : undefined, sent: from && inComposer(from) === "draft" ? from : undefined, edits: same ? undefined : from?.pending }, { blank }));
     }
     if (before && isCloudSession(sessionId)) {
+      if (before.pause) {
+        const back = () => {
+          actions.setDraft(sessionId, joined(text, get().drafts[sessionId]));
+          actions.setAttachments(sessionId, [...new Set([...images, ...(get().attachments[sessionId] ?? [])])]);
+        };
+        // As on the web: only text goes on with it, one message at a time.
+        if (before.pause !== "paused" || before.outgoing || images.length) return back();
+        return postOrReturn(sessionId, { text, images }, back, { blank });
+      }
       // The one above comes first.
       if (before.outgoing) return actions.queue(sessionId, text, images);
       return postOrReturn(sessionId, { text, images }, backToComposer(sessionId, { text, images }));
@@ -2241,11 +2331,14 @@ export const actions = {
 /** Aggregate status for sidebar dots. */
 export function workspaceActivity(s: Pick<State, "sessions" | "views" | "workspaces">, workspaceId: string): "needs-input" | "running" | "error" | "unread" | "idle" {
   const list = s.sessions[workspaceId] ?? [];
+  // Its last turn ended with a question. It counts until the next message, which can be on its way already.
+  const asks = !!s.workspaces.find((w) => w.id === workspaceId)?.asks;
   let result: ReturnType<typeof workspaceActivity> = "idle";
   for (const x of list) {
     const v = s.views[x.id];
     if (!v) continue;
     if (v.permissions.some((p) => !p.answer) || v.questions.length) return "needs-input";
+    if (asks && v.state !== "running" && (!v.outgoing || v.outgoing.state === "refused") && !workspaceStatus(s, workspaceId)?.busy) return "needs-input";
     if (v.state === "running" || workspaceStatus(s, workspaceId)?.busy) result = "running";
     else if (v.outgoing?.state === "refused" || v.outgoing?.state === "unsure" || (!v.pause && cloudQueue.needsUser(v.cloudQueue))) result = "error";
     else if (v.state === "error" && result === "idle") result = "error";
@@ -2283,7 +2376,7 @@ export function startBadgeSync() {
   let last = -1;
   const update = async () => {
     const s = get();
-    const count = s.workspaces.filter((w) => inList(w) && (w.unread || workspaceActivity(s, w.id) === "needs-input")).length;
+    const count = s.workspaces.filter((w) => inMainList(s, w) && (w.unread || workspaceActivity(s, w.id) === "needs-input")).length;
     if (count === last) return;
     last = count;
     await platform.setBadgeCount(count);
@@ -2386,6 +2479,8 @@ function takeBack(sessionId: string, end: Extract<CoreEvent, { type: "turnEnd" }
   else actions.recallSent(sessionId, { text, seq });
 }
 
+/** The Mac's core sends its events in batches, one every 16 ms. */
+const EVENTS_MS = 50;
 type Again = { /** Nothing goes back to the text box. */ blank?: boolean; /** A turn of another device runs: nothing is wrong with the message. */ busy?: () => void; seen?: number; /** an earlier try, open until `at`, may have reached the cloud */ doubt?: boolean; at?: number };
 
 /** The message on its way after what the cloud, or the core for it, says about its key; null once its event is in the chat. */
@@ -2425,7 +2520,7 @@ async function post(sessionId: string, { text, images, sent, edits, lost, operat
     if (view.cloudConnection?.connected === false) throw new Error("The connection to Suneiro Cloud is lost. Try again once it is back.");
     const picked = machineStored(sessionId);
     if (picked) await picked;
-    const answer = await api.sendPrompt(sessionId, text, images, operation);
+    const answer = await api.sendPrompt(sessionId, text, images, operation, !IS_WEB && !!view.pause);
     const out = now();
     if (out?.operation !== operation) return;
     const chat = chatNow(sessionId);
@@ -2457,12 +2552,15 @@ async function post(sessionId: string, { text, images, sent, edits, lost, operat
       return "refused";
     }
     // A paused task, or one that wasn't there any more when it was asked: the text goes back to its box, and why is said beside it.
-    if (IS_WEB && !unsure && (view.pause || get().views[chatNow(sessionId)]?.pause)) {
+    if (!unsure && (view.pause || get().views[chatNow(sessionId)]?.pause)) {
       const chat = chatNow(sessionId);
+      // The core has read the task again, and its events come a moment after its answer.
+      if (!IS_WEB) await new Promise((done) => setTimeout(done, EVENTS_MS));
+      if (now()?.operation !== operation) return;
       continuing.delete(sessionId);
       usePlanStore.getState().noteError(e);
       if (isPlanRequired(e)) void actions.explainPlanRefusal();
-      if (isModelRefusal(e)) void actions.loadCloudCatalogs(true);
+      if (isModelRefusal(e)) void actions.loadCloudCatalogs(IS_WEB);
       showOutgoing(chat, blank ? null : { ...out, state: "refused" });
       if (!blank) actions.editFailed(chat);
       const after = get().views[chat];

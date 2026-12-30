@@ -338,7 +338,10 @@ impl Store {
     pub fn all_workspaces(&self) -> Result<Vec<Workspace>> {
         let conn = self.conn.lock();
         let mut stmt = conn.prepare(
-            "SELECT id, repo_id, name, branch, base_branch, path, status, created_at, title, archived_at, delete_at, unread FROM workspaces WHERE id != 'root' AND id NOT IN (SELECT workspace_id FROM cloud_hidden) ORDER BY COALESCE(archived_at, created_at) DESC",
+            // The app has no chats of the archived ones: a cloud task without a name of its own comes with its chat's.
+            "SELECT id, repo_id, name, branch, base_branch, path, status, created_at,
+             CASE WHEN title = '' AND path LIKE 'phantom://%' THEN COALESCE((SELECT s.title FROM sessions s WHERE s.workspace_id = workspaces.id AND s.title != '' ORDER BY s.created_at LIMIT 1), '') ELSE title END,
+             archived_at, delete_at, unread FROM workspaces WHERE id != 'root' AND id NOT IN (SELECT workspace_id FROM cloud_hidden) ORDER BY COALESCE(archived_at, created_at) DESC",
         )?;
         let rows = stmt.query_map([], row_to_workspace)?;
         Ok(rows.collect::<Result<_, _>>()?)
