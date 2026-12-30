@@ -328,12 +328,13 @@ async fn an_overtaken_sign_in_never_keeps_a_login() -> Result<()> {
         assert!(vault.values.lock().is_empty(), "{how}");
 
         // While the code is being exchanged.
-        let go = Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let held = go.clone();
+        let (go, receiver) = std::sync::mpsc::channel::<()>();
+        let held = Mutex::new(receiver);
         let fixture = deployment(move |_| {
-            while !held.load(Ordering::SeqCst) {
-                std::thread::sleep(Duration::from_millis(5));
-            }
+            // Let Tokio service discovery for a second sign-in while this reply waits.
+            tokio::task::block_in_place(|| {
+                held.lock().recv_timeout(Duration::from_secs(10)).unwrap();
+            });
             Reply::ok(login())
         })
         .await;
@@ -344,7 +345,7 @@ async fn an_overtaken_sign_in_never_keeps_a_login() -> Result<()> {
         until("the exchange", || asked(&fixture, TOKEN) == 1).await;
         // A second sign-in reads discovery from the same deployment.
         overtake(&cloud, &page, how).await?;
-        go.store(true, Ordering::SeqCst);
+        go.send(())?;
         assert_eq!(error(waiting.await?), "Sign-in was cancelled.", "{how}");
         assert!(
             vault.values.lock().is_empty() && !cloud.account().connected,
