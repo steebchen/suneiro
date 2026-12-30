@@ -58,6 +58,57 @@ async fn knock(host: &str, request: &str) -> String {
 fn get(host: &str, target: &str) -> String {
     format!("GET {target} HTTP/1.1\r\nHost: {host}\r\n\r\n")
 }
+/// Connect while this sign-in owns the port. A fresh connect after it ends can
+/// reach an unrelated listener that the OS assigned the same ephemeral port.
+struct LateBrowser(TcpStream, String);
+impl LateBrowser {
+    async fn connect(url: &str) -> Result<Self> {
+        let host = host(url);
+        let state = &query(url)["state"];
+        let request = get(&host, &format!("/callback?code=late&state={state}"));
+        Ok(Self(TcpStream::connect(host).await?, request))
+    }
+
+    async fn assert_closed(mut self) -> Result<()> {
+        let result = tokio::time::timeout(Duration::from_secs(2), async {
+            self.0.write_all(self.1.as_bytes()).await?;
+            self.0.read(&mut [0u8; 1]).await
+        })
+        .await
+        .context("late callback was left open")?;
+        match result {
+            Ok(0) => Ok(()), // EOF after accept
+            Ok(_) => bail!("the old sign-in answered a late callback"),
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    std::io::ErrorKind::ConnectionReset
+                        | std::io::ErrorKind::BrokenPipe
+                        | std::io::ErrorKind::ConnectionAborted
+                ) =>
+            {
+                Ok(())
+            }
+            Err(e) => Err(e.into()),
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_reused_port_cannot_answer_for_the_cancelled_sign_in() -> Result<()> {
+    let bind = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let address = bind.local_addr()?;
+    let url = format!("http://{address}/?redirect_uri=http://{address}/callback&state=test");
+    let late = LateBrowser::connect(&url).await?;
+    drop(bind);
+    // Force the old probe's race: the address is listening again, but the
+    // original connection must still be closed. No code goes to the new owner.
+    let other = tokio::net::TcpListener::bind(address).await?;
+    late.assert_closed().await?;
+    drop(other);
+    Ok(())
+}
+
 /// What the browser brings back.
 async fn answer(url: &str, with: &str) -> String {
     let (host, state) = (host(url), query(url)["state"].clone());
@@ -92,6 +143,7 @@ async fn the_browser_brings_the_login_back_and_the_port_closes() -> Result<()> {
     let fixture = deployment(|_| Reply::ok(login())).await;
     let (_dir, store, cloud, vault, _) = setup(&fixture.endpoint);
     let page = cloud.begin_sign_in(false).await?;
+    let late_browser = LateBrowser::connect(&page.url).await?;
     assert!(page
         .url
         .starts_with(&format!("{}/v1/desktop-auth/authorize?", fixture.endpoint)));
@@ -147,7 +199,7 @@ async fn the_browser_brings_the_login_back_and_the_port_closes() -> Result<()> {
         exchange.body,
         json!({"grant_type":"authorization_code","client_id":"suneiro-desktop","redirect_uri":sent["redirect_uri"],"code":"the-code","code_verifier":verifier})
     );
-    assert_eq!(answer(&page.url, "code=again").await, "closed");
+    late_browser.assert_closed().await?;
     let kept = vault.values.lock().values().next().unwrap().clone();
     let kept: Value = serde_json::from_str(&kept)?;
     assert_eq!(
@@ -263,6 +315,7 @@ async fn a_cancel_or_a_long_wait_asks_nothing_and_closes_the_port() -> Result<()
     let (_dir, _store, cloud, vault, _) = setup(&fixture.endpoint);
 
     let page = cloud.begin_sign_in(false).await?;
+    let late_browser = LateBrowser::connect(&page.url).await?;
     let waiting = finishing(&cloud, &page);
     let reply = answer(&page.url, "error=access_denied").await;
     assert!(
@@ -270,17 +323,19 @@ async fn a_cancel_or_a_long_wait_asks_nothing_and_closes_the_port() -> Result<()
         "{reply}"
     );
     assert_eq!(error(waiting.await?), "Sign-in was cancelled.");
-    assert_eq!(answer(&page.url, "code=late").await, "closed");
+    late_browser.assert_closed().await?;
 
     let page = cloud.begin_sign_in(false).await?;
+    let late_browser = LateBrowser::connect(&page.url).await?;
     let waiting = finishing(&cloud, &page);
     cloud.cancel_sign_in("another");
     assert!(!waiting.is_finished());
     cloud.cancel_sign_in(&page.id);
     assert_eq!(error(waiting.await?), "Sign-in was cancelled.");
-    assert_eq!(answer(&page.url, "code=late").await, "closed");
+    late_browser.assert_closed().await?;
 
     let page = cloud.begin_sign_in(false).await?;
+    let late_browser = LateBrowser::connect(&page.url).await?;
     let late = cloud
         .finish_within(&page.id, Duration::from_millis(50))
         .await;
@@ -288,7 +343,7 @@ async fn a_cancel_or_a_long_wait_asks_nothing_and_closes_the_port() -> Result<()
         error(late),
         "Sign-in took too long. Click Sign in to try again."
     );
-    assert_eq!(answer(&page.url, "code=late").await, "closed");
+    late_browser.assert_closed().await?;
 
     assert_eq!(asked(&fixture, TOKEN), 0);
     assert!(vault.values.lock().is_empty() && !cloud.account().connected);
@@ -320,10 +375,11 @@ async fn an_overtaken_sign_in_never_keeps_a_login() -> Result<()> {
         let fixture = deployment(|_| Reply::ok(login())).await;
         let (_dir, _store, cloud, vault, _) = setup(&fixture.endpoint);
         let page = cloud.begin_sign_in(false).await?;
+        let late_browser = LateBrowser::connect(&page.url).await?;
         let waiting = finishing(&cloud, &page);
         overtake(&cloud, &page, how).await?;
         assert_eq!(error(waiting.await?), "Sign-in was cancelled.", "{how}");
-        assert_eq!(answer(&page.url, "code=late").await, "closed", "{how}");
+        late_browser.assert_closed().await?;
         assert_eq!(asked(&fixture, TOKEN), 0, "{how}");
         assert!(vault.values.lock().is_empty(), "{how}");
 
