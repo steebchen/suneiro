@@ -36,6 +36,11 @@ setTransport({
 const { act, createElement } = await import("react");
 const { createRoot } = await import("react-dom/client");
 const { actions, useStore } = await load("/src/lib/store.ts");
+// The store listens to the core, as in the app, whichever test runs.
+test.before(async () => {
+  answers = { get_settings: () => ({ theme: "system", loadout: [], enabledAgents: [], opencodeModels: [] }) };
+  await act(() => actions.init());
+});
 const doc = win.document;
 const said = () => doc.body.textContent.replace(/\s+/g, " ");
 const button = (name) => [...doc.querySelectorAll("button")].find((b) => b.textContent.includes(name));
@@ -65,7 +70,9 @@ async function show(element, replies, check) {
 }
 const { AddRepoMenu } = await load("/src/components/AddRepoMenu.tsx");
 const { NewWorkspaceDialog } = await load("/src/components/NewWorkspaceDialog.tsx");
+// All are loaded before the first test: a wait between two lets a filtered run end, and close the window, before the rest is there.
 const { PrActions } = await load("/src/components/PrActions.tsx");
+const { PrView } = await load("/src/components/PrView.tsx");
 const menu = createElement(AddRepoMenu, { trigger: (open) => createElement("button", { onClick: open }, "Add repository") });
 
 test("own and organizations' private repositories are listed, filtered and cloned by a click", () => {
@@ -115,7 +122,6 @@ test("branches: those on this Mac at once, then those on GitHub, or why not", as
 
 const PR = { number: 7, url: "https://github.com/acme/api/pull/7", state: "OPEN", title: "Secret plan", isDraft: false, mergeable: "MERGEABLE", mergeStateStatus: "CLEAN", statusCheckRollup: [] };
 const DETAILS = { pull: { title: PR.title, number: 7, state: "open", html_url: PR.url, body_html: "" }, comments: [], reviews: [], reviewComments: [], checks: [] };
-const { PrView } = await load("/src/components/PrView.tsx");
 const pullRequest = () => {
   useStore.setState({ workspaces: [WS], sessions: {}, prs: { ws: PR } });
   return createElement("div", null, createElement(PrActions, { workspace: WS }), createElement(PrView, { workspaceId: "ws" }));
@@ -144,8 +150,6 @@ test("a refused refresh of the page alone, without a poll, takes the pull reques
 test("access that ends takes the pull request and everything to do with it off the screen", async () => {
   let late;
   let read = () => DETAILS;
-  answers = { get_settings: () => ({ theme: "system", loadout: [], enabledAgents: [], opencodeModels: [] }) };
-  await act(() => actions.init());
   await show(pullRequest(), { pr_details: () => read(), github_problem: () => SIGNED_OUT }, async () => {
     await until("the pull request", () => button("Merge") && button("Push") && /Secret plan/.test(said()));
     // One more question is on its way when access ends, and its answer comes after that.
