@@ -58,6 +58,8 @@ test("Root's tool calls read as what it did, with the target chat", () => {
     assert.deepEqual([step.tone, step.detail], ["failed", said], tool);
   }
   assert.equal(rootStep(call("message_chat", { done: "sent", ...target }, { rawInput: { text: old } })).detail, old, "what was sent stays word for word");
+  assert.deepEqual([rootStep(call("web_search", { searched: true }, { rawInput: { query: "Go release" } })).label, rootStep(call("web_search", { searched: true })).label], ["Searched the web for “Go release”", "Searched the web"]);
+  assert.equal(rootStep(call("web_search", "The web search failed.", { status: "failed" })).label, "Couldn't search the web");
   const refused = rootStep(call("answer_question", "userQuote must repeat the user's own words"));
   assert.deepEqual([refused.tone, refused.label], ["failed", "Didn't answer the question"]);
   assert.equal(rootStep(call("list_chats", { total: 1, chats: [] })).label, "Looked across your chats (1 chat)");
