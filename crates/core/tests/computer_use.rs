@@ -364,7 +364,50 @@ async fn turning_on_registers_our_extension_with_chrome_and_nothing_else() {
     assert_eq!(manifest["path"], app.executable.to_str().unwrap());
     let key = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../extensions/chrome/manifest.json")).unwrap();
     let key = serde_json::from_str::<Value>(&key).unwrap()["key"].as_str().unwrap().to_owned();
-    assert_eq!(manifest["allowed_origins"], json!([format!("chrome-extension://{}/", extension_id(&key))]));
+    let mut origins = vec!["chrome-extension://klejncpipagdmepgngpeklbmhmkjkbfg/".to_owned()];
+    // The development key is public, so a release build must not trust its id.
+    if cfg!(debug_assertions) {
+        origins.push(format!("chrome-extension://{}/", extension_id(&key)));
+    }
+    assert_eq!(manifest["allowed_origins"], json!(origins));
+}
+
+#[tokio::test]
+async fn the_scripted_agent_and_its_child_end_with_the_app() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut agent = Command::new("node")
+        .arg(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/chrome_agent.mjs"))
+        .current_dir(dir.path())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    let mut input = agent.stdin.take().unwrap();
+    let mut output = BufReader::new(agent.stdout.take().unwrap());
+    // Answers `initialize` with its own request, then runs on without reading its stdin,
+    // so only being stopped ends it in time.
+    let script = r#"echo $$ > child.pid; read -r line; printf '%s\n' "$line"; exec sleep 60"#;
+    let server = json!({"name":"suneiro-computer","command":"/bin/sh","args":["-c", script],"env":[]});
+    write_line(&mut input, &json!({"jsonrpc":"2.0","id":1,"method":"session/new","params":{"mcpServers":[server]}})).await.unwrap();
+    let started = tokio::time::timeout(WAIT, read_line(&mut output)).await.unwrap().unwrap().unwrap();
+    assert!(started["result"]["sessionId"].is_string(), "{started}");
+    let child: i32 = std::fs::read_to_string(dir.path().join("child.pid")).unwrap().trim().parse().unwrap();
+    let runs = || unsafe { libc::kill(child, 0) == 0 };
+    assert!(runs());
+
+    drop(input);
+    let ended = tokio::time::timeout(Duration::from_secs(5), async {
+        agent.wait().await.unwrap();
+        while runs() {
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await;
+    if ended.is_err() && runs() {
+        unsafe { libc::kill(child, libc::SIGKILL) };
+    }
+    assert!(ended.is_ok(), "the agent or its child still runs 5 seconds after its stdin closed");
 }
 /// Chrome's rule: the first 16 bytes of the key's SHA-256, written with a–p.
 fn extension_id(key: &str) -> String {

@@ -15,6 +15,7 @@ function start(servers) {
   writeFileSync("agent.json", JSON.stringify({ servers: servers.map((server) => server.name), leaked, env: chrome?.env.map(({ name, value }) => [name, value]) ?? [] }));
   if (!chrome) return;
   const child = spawn(chrome.command, chrome.args, { env: { ...process.env, ...Object.fromEntries(chrome.env.map(({ name, value }) => [name, value])) }, stdio: ["pipe", "pipe", "inherit"] });
+  process.on("exit", () => child.kill());
   let next = 0;
   const waiting = new Map();
   lines(child.stdout, (msg) => { waiting.get(msg.id)?.(msg); waiting.delete(msg.id); });
@@ -52,4 +53,4 @@ lines(process.stdin, async ({ id, method, params }) => {
     default:
       if (id !== undefined) send({ id, error: { code: -32601, message: "nope" } });
   }
-});
+}).on("close", () => process.exit()); // the app is gone; a running child would keep this process alive
