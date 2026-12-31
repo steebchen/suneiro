@@ -555,7 +555,8 @@ const WEB_SIDEBAR = `<aside style="width: 280px;" class="relative flex shrink-0 
 <svg width="13" class="lucide lucide-plus">
 </button>
 </div>
-<div role="button" class="group relative flex w-full flex-col rounded-md px-2 py-1.5 text-left hover:bg-hover/60">
+<div class="group relative rounded-md hover:bg-hover/60">
+<div role="button" class="flex w-full flex-col px-2 py-1.5 text-left">
 <div class="flex w-full items-center gap-2">
 <span class="h-2 w-2 shrink-0 rounded-full bg-warn" role="img" aria-label="Needs your answer" title="Needs your answer" data-workspace-status="">
 </span>
@@ -572,11 +573,13 @@ const WEB_SIDEBAR = `<aside style="width: 280px;" class="relative flex shrink-0 
 <span class="shrink-0 group-hover:invisible">
 </span>
 </div>
-<button title="Archive" aria-label="Archive task" class="absolute top-1/2 right-1.5 hidden -translate-y-1/2 rounded p-1 text-muted group-hover:block hover:bg-hover hover:text-fg">
+</div>
+<button tabindex="-1" title="Archive" aria-label="Archive task" class="pointer-events-none absolute top-1/2 right-1.5 -translate-y-1/2 rounded p-1 text-muted opacity-0 group-hover:pointer-events-auto group-hover:opacity-100 hover:bg-hover hover:text-fg">
 <svg width="14" class="lucide lucide-archive">
 </button>
 </div>
-<div role="button" class="group relative flex w-full flex-col rounded-md px-2 py-1.5 text-left bg-hover">
+<div class="group relative rounded-md bg-hover">
+<div role="button" class="flex w-full flex-col px-2 py-1.5 text-left">
 <div class="flex w-full items-center gap-2">
 <span class="h-2 w-2 shrink-0 rounded-full bg-faint/50">
 </span>
@@ -593,7 +596,8 @@ const WEB_SIDEBAR = `<aside style="width: 280px;" class="relative flex shrink-0 
 <span class="shrink-0 group-hover:invisible">
 </span>
 </div>
-<button title="Archive" aria-label="Archive task" class="absolute top-1/2 right-1.5 hidden -translate-y-1/2 rounded p-1 text-muted group-hover:block hover:bg-hover hover:text-fg">
+</div>
+<button tabindex="-1" title="Archive" aria-label="Archive task" class="pointer-events-none absolute top-1/2 right-1.5 -translate-y-1/2 rounded p-1 text-muted opacity-0 group-hover:pointer-events-auto group-hover:opacity-100 hover:bg-hover hover:text-fg">
 <svg width="14" class="lucide lucide-archive">
 </button>
 </div>
@@ -674,7 +678,8 @@ const MAC_SIDEBAR = `<aside style="width: 280px;" class="relative flex shrink-0 
 <svg width="13" class="lucide lucide-plus">
 </button>
 </div>
-<div role="button" class="group relative flex w-full flex-col rounded-md px-2 py-1.5 text-left bg-hover">
+<div class="group relative rounded-md bg-hover">
+<div role="button" class="flex w-full flex-col px-2 py-1.5 text-left">
 <div class="flex w-full items-center gap-2">
 <span class="h-2 w-2 shrink-0 rounded-full bg-faint/50">
 </span>
@@ -695,11 +700,13 @@ const MAC_SIDEBAR = `<aside style="width: 280px;" class="relative flex shrink-0 
 </span>
 </span>
 </div>
-<button title="Archive" aria-label="Archive task" class="absolute top-1/2 right-1.5 hidden -translate-y-1/2 rounded p-1 text-muted group-hover:block hover:bg-hover hover:text-fg">
+</div>
+<button tabindex="-1" title="Archive" aria-label="Archive task" class="pointer-events-none absolute top-1/2 right-1.5 -translate-y-1/2 rounded p-1 text-muted opacity-0 group-hover:pointer-events-auto group-hover:opacity-100 hover:bg-hover hover:text-fg">
 <svg width="14" class="lucide lucide-archive">
 </button>
 </div>
-<div role="button" class="group relative flex w-full flex-col rounded-md px-2 py-1.5 text-left hover:bg-hover/60">
+<div class="group relative rounded-md hover:bg-hover/60">
+<div role="button" class="flex w-full flex-col px-2 py-1.5 text-left">
 <div class="flex w-full items-center gap-2">
 <span class="h-2 w-2 shrink-0 rounded-full bg-faint/50">
 </span>
@@ -716,11 +723,13 @@ const MAC_SIDEBAR = `<aside style="width: 280px;" class="relative flex shrink-0 
 <span class="shrink-0 group-hover:invisible">
 </span>
 </div>
-<button title="Archive" aria-label="Archive task" class="absolute top-1/2 right-1.5 hidden -translate-y-1/2 rounded p-1 text-muted group-hover:block hover:bg-hover hover:text-fg">
+</div>
+<button tabindex="-1" title="Archive" aria-label="Archive task" class="pointer-events-none absolute top-1/2 right-1.5 -translate-y-1/2 rounded p-1 text-muted opacity-0 group-hover:pointer-events-auto group-hover:opacity-100 hover:bg-hover hover:text-fg">
 <svg width="14" class="lucide lucide-archive">
 </button>
 </div>
-<div role="button" class="group relative flex w-full flex-col rounded-md px-2 py-1.5 text-left hover:bg-hover/60">
+<div class="group relative rounded-md hover:bg-hover/60">
+<div role="button" class="flex w-full flex-col px-2 py-1.5 text-left">
 <div class="flex w-full items-center gap-2">
 <span class="h-2 w-2 shrink-0 rounded-full bg-faint/50">
 </span>
@@ -737,7 +746,8 @@ const MAC_SIDEBAR = `<aside style="width: 280px;" class="relative flex shrink-0 
 <span class="shrink-0 group-hover:invisible">
 </span>
 </div>
-<button title="Archive" aria-label="Archive task" class="absolute top-1/2 right-1.5 hidden -translate-y-1/2 rounded p-1 text-muted group-hover:block hover:bg-hover hover:text-fg">
+</div>
+<button tabindex="-1" title="Archive" aria-label="Archive task" class="pointer-events-none absolute top-1/2 right-1.5 -translate-y-1/2 rounded p-1 text-muted opacity-0 group-hover:pointer-events-auto group-hover:opacity-100 hover:bg-hover hover:text-fg">
 <svg width="14" class="lucide lucide-archive">
 </button>
 </div>

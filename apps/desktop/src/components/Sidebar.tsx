@@ -486,47 +486,43 @@ const WorkspaceRow = memo(function WorkspaceRow({ ws, index, narrow }: { ws: Wor
   return (
     <>
       <div
-        role="button"
-        onClick={() => !renaming && actions.selectWorkspace(ws.id)}
         onContextMenu={openMenu}
-        className={clsx(
-          "group relative flex w-full flex-col rounded-md px-2 py-1.5 text-left",
-          selected ? "bg-hover" : "hover:bg-hover/60",
-          menu && !selected && "bg-hover/60",
-        )}
+        className={clsx("group relative rounded-md", selected ? "bg-hover" : "hover:bg-hover/60", menu && !selected && "bg-hover/60")}
       >
-        <div className="flex w-full items-center gap-2">
-          <StatusDot activity={activity} setup={ws.status} label={asks ? NEEDS_ANSWER : status} />
-          {renaming ? (
-            <RenameInput initial={display} onDone={rename} />
-          ) : (
-            <>
-              {clock}
-              <span className={clsx("flex-1 truncate", titleClass)}>{display}</span>
-            </>
-          )}
-          <span className={clsx("shrink-0", showArchive && "group-hover:invisible")}>
-            {pr ? <PrBadge pr={pr} /> : index < 9 && <span className="text-[10px] text-faint">⌘{index + 1}</span>}
-          </span>
-        </div>
-        <div className="flex items-center gap-1 pl-4 text-[11px] text-muted">
-          <LocationTag workspace={ws} />
-          {(ws.branch || asks) && <span className="text-faint">·</span>}
-          {/* The dot says it to a screen reader. */}
-          <span aria-hidden={asks || undefined} title={asks ? NEEDS_ANSWER : undefined} className={clsx("min-w-0 flex-1 truncate", asks && "font-medium text-warn")}>{asks ? NEEDS_ANSWER : ws.status === "creating" ? (isCloudWorkspace(ws) ? "Creating cloud sandbox…" : "Creating worktree…") : ws.branch}</span>
-          <span className={clsx("shrink-0", showArchive && "group-hover:invisible")}>
-            <DiffStat workspaceId={ws.id} />
-          </span>
+        {/* The archive button stays outside: WebKit passes an accessibility press on a button to a button inside it. */}
+        <div role="button" onClick={() => !renaming && actions.selectWorkspace(ws.id)} className="flex w-full flex-col px-2 py-1.5 text-left">
+          <div className="flex w-full items-center gap-2">
+            <StatusDot activity={activity} setup={ws.status} label={asks ? NEEDS_ANSWER : status} />
+            {renaming ? (
+              <RenameInput initial={display} onDone={rename} />
+            ) : (
+              <>
+                {clock}
+                <span className={clsx("flex-1 truncate", titleClass)}>{display}</span>
+              </>
+            )}
+            <span className={clsx("shrink-0", showArchive && "group-hover:invisible")}>
+              {pr ? <PrBadge pr={pr} /> : index < 9 && <span className="text-[10px] text-faint">⌘{index + 1}</span>}
+            </span>
+          </div>
+          <div className="flex items-center gap-1 pl-4 text-[11px] text-muted">
+            <LocationTag workspace={ws} />
+            {(ws.branch || asks) && <span className="text-faint">·</span>}
+            {/* The dot says it to a screen reader. */}
+            <span aria-hidden={asks || undefined} title={asks ? NEEDS_ANSWER : undefined} className={clsx("min-w-0 flex-1 truncate", asks && "font-medium text-warn")}>{asks ? NEEDS_ANSWER : ws.status === "creating" ? (isCloudWorkspace(ws) ? "Creating cloud sandbox…" : "Creating worktree…") : ws.branch}</span>
+            <span className={clsx("shrink-0", showArchive && "group-hover:invisible")}>
+              <DiffStat workspaceId={ws.id} />
+            </span>
+          </div>
         </div>
         {showArchive && (
           <button
-            onClick={(e) => {
-              e.stopPropagation();
-              void actions.archiveWorkspace(ws.id);
-            }}
+            onClick={() => void actions.archiveWorkspace(ws.id)}
+            // Seen on hover, but always there for a screen reader. Tab skips it, as it skips the row.
+            tabIndex={-1}
             title="Archive"
             aria-label="Archive task"
-            className="absolute top-1/2 right-1.5 hidden -translate-y-1/2 rounded p-1 text-muted group-hover:block hover:bg-hover hover:text-fg"
+            className="pointer-events-none absolute top-1/2 right-1.5 -translate-y-1/2 rounded p-1 text-muted opacity-0 group-hover:pointer-events-auto group-hover:opacity-100 hover:bg-hover hover:text-fg"
           >
             <Archive size={14} />
           </button>
