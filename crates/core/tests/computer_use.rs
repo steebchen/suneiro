@@ -21,6 +21,8 @@ use tokio::{
 
 const WAIT: Duration = Duration::from_secs(20);
 const PAGE: &str = "http://localhost:3000";
+const STORE_ORIGIN: &str = "chrome-extension://klejncpipagdmepgngpeklbmhmkjkbfg/";
+const DEVELOPMENT_ORIGIN: &str = "chrome-extension://bajeknnlhpehkmpggbbmeekidgpechjd/";
 const ACT: &str = r#"{"name":"suneiro_computer_act","arguments":{"action":"click","snapshot":"s","element":"1"}}"#;
 const OBSERVE: &str = r#"{"name":"suneiro_computer_observe","arguments":{}}"#;
 
@@ -110,7 +112,10 @@ impl App {
         command.envs(env.iter().copied()).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).kill_on_drop(true).spawn().unwrap()
     }
     fn host(&self) -> Tab {
-        let mut child = self.run(&["chrome-extension://test/"], &[]);
+        self.host_for(STORE_ORIGIN)
+    }
+    fn host_for(&self, origin: &str) -> Tab {
+        let mut child = self.run(&[origin], &[]);
         Tab { input: child.stdin.take().unwrap(), output: child.stdout.take().unwrap(), child }
     }
     async fn share(&self) -> Tab {
@@ -319,7 +324,7 @@ async fn a_program_posing_as_the_app_gets_no_page() {
     std::fs::set_permissions(socket.parent().unwrap(), std::fs::Permissions::from_mode(0o700)).unwrap();
     let listener = tokio::net::UnixListener::bind(&socket).unwrap();
     std::fs::set_permissions(&socket, std::fs::Permissions::from_mode(0o600)).unwrap();
-    let mut child = app.run(&["chrome-extension://test/"], &[("SUNEIRO_COMPUTER_PEER", "/bin/sh")]);
+    let mut child = app.run(&[STORE_ORIGIN], &[("SUNEIRO_COMPUTER_PEER", "/bin/sh")]);
     let mut tab = Tab { input: child.stdin.take().unwrap(), output: child.stdout.take().unwrap(), child };
     tab.write(json!({"hello":{"origin":PAGE}})).await;
     let (stream, _) = tokio::time::timeout(WAIT, listener.accept()).await.unwrap().unwrap();
@@ -364,12 +369,38 @@ async fn turning_on_registers_our_extension_with_chrome_and_nothing_else() {
     assert_eq!(manifest["path"], app.executable.to_str().unwrap());
     let key = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../extensions/chrome/manifest.json")).unwrap();
     let key = serde_json::from_str::<Value>(&key).unwrap()["key"].as_str().unwrap().to_owned();
-    let mut origins = vec!["chrome-extension://klejncpipagdmepgngpeklbmhmkjkbfg/".to_owned()];
-    // The development key is public, so a release build must not trust its id.
+    assert_eq!(DEVELOPMENT_ORIGIN, format!("chrome-extension://{}/", extension_id(&key)));
+    let mut origins = vec![STORE_ORIGIN];
+    // The development id is for debug builds only.
     if cfg!(debug_assertions) {
-        origins.push(format!("chrome-extension://{}/", extension_id(&key)));
+        origins.push(DEVELOPMENT_ORIGIN);
     }
     assert_eq!(manifest["allowed_origins"], json!(origins));
+}
+
+#[tokio::test]
+async fn the_host_refuses_other_extensions_before_it_does_anything() {
+    let app = App::new();
+    let refused = [
+        "chrome-extension://test/".to_owned(),
+        "chrome-extension://".to_owned(),
+        STORE_ORIGIN.trim_end_matches('/').to_owned(),
+        format!("{STORE_ORIGIN}popup.html"),
+        STORE_ORIGIN.replace("fg/", "fh/"),
+        STORE_ORIGIN.to_uppercase().replace("CHROME-EXTENSION", "chrome-extension"),
+    ];
+    let development = (!cfg!(debug_assertions)).then(|| DEVELOPMENT_ORIGIN.to_owned());
+    for origin in refused.into_iter().chain(development) {
+        // A host that got as far as looking for the app would answer "refused" here.
+        let mut tab = app.host_for(&origin);
+        assert_eq!(tab.read().await, None, "{origin}");
+        let status = tokio::time::timeout(WAIT, tab.child.wait()).await.expect("the host ends").unwrap();
+        assert_eq!(status.code(), Some(1), "{origin}");
+    }
+    let accepted = cfg!(debug_assertions).then_some(DEVELOPMENT_ORIGIN);
+    for origin in [STORE_ORIGIN].into_iter().chain(accepted) {
+        assert_eq!(app.host_for(origin).read().await.unwrap()["event"], "refused", "{origin} looks for the app");
+    }
 }
 
 #[tokio::test]

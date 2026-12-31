@@ -13,6 +13,14 @@ fn cli_args_recognize_desktop_flag_and_chrome_launch() {
     assert_eq!(cli_args(&args(&["--other"])), None);
     assert_eq!(cli_args(&[]), None);
 }
+#[cfg(unix)]
+#[test]
+fn only_a_debug_build_lists_the_development_extension() {
+    let store = "chrome-extension://klejncpipagdmepgngpeklbmhmkjkbfg/";
+    let development = "chrome-extension://bajeknnlhpehkmpggbbmeekidgpechjd/";
+    let expected = if cfg!(debug_assertions) { vec![store, development] } else { vec![store] };
+    assert_eq!(bridge::extension_origins(), expected);
+}
 #[test]
 fn actions_cannot_smuggle_scripts_or_extra_properties() {
     for value in [

@@ -27,9 +27,11 @@ use tokio::{
 };
 
 pub const HOST: &str = "com.suneiro.computer_use";
-/// Ids of our extension: from the Chrome Web Store, and in debug builds also loaded
-/// from `extensions/chrome`. That id comes from the public `key` in its manifest, so
-/// anyone can make an extension with it: release builds must not trust it.
+/// Extension ids that may start the host: the Chrome Web Store's, and in debug builds
+/// also that of `extensions/chrome` (from the `key` in its manifest). An id doesn't
+/// prove where an extension was installed from: both public keys are public, so an
+/// unpacked extension can have either id. Leaving the development id out of release
+/// builds separates the builds; it doesn't authenticate the extension.
 #[cfg(not(debug_assertions))]
 pub const EXTENSION_IDS: &[&str] = &["klejncpipagdmepgngpeklbmhmkjkbfg"];
 #[cfg(debug_assertions)]
@@ -301,15 +303,21 @@ impl Chrome {
     }
 }
 
-/// Writes our host into Chrome's own folder, so Chrome can start it for our
-/// extension only. Touches no Chrome profile.
+/// The origins of [`EXTENSION_IDS`], as Chrome writes them in its host manifest and
+/// passes them to the host.
+pub(super) fn extension_origins() -> Vec<String> {
+    EXTENSION_IDS.iter().map(|id| format!("chrome-extension://{id}/")).collect()
+}
+
+/// Writes our host into Chrome's own folder, so Chrome starts it only for the ids in
+/// [`EXTENSION_IDS`]. Touches no Chrome profile.
 fn register_host(app: &App) -> Result<()> {
     let Some(folder) = &app.hosts else { return Ok(()) };
     ensure!(
         folder.parent().is_some_and(Path::is_dir),
         "Google Chrome isn't set up on this Mac. Install it, open it once, then try again."
     );
-    let origins: Vec<String> = EXTENSION_IDS.iter().map(|id| format!("chrome-extension://{id}/")).collect();
+    let origins = extension_origins();
     let manifest = json!({"name":HOST,"description":"Suneiro: use one shared Chrome tab in a chat","path":app.executable,"type":"stdio","allowed_origins":origins});
     let text = serde_json::to_string_pretty(&manifest)?;
     let path = folder.join(format!("{HOST}.json"));

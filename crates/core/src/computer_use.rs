@@ -511,7 +511,8 @@ pub async fn serve<R: AsyncBufRead + Unpin, W: AsyncWrite + Unpin>(
 }
 
 /// Arguments for computer use if this process was launched for it: after
-/// [`MCP_FLAG`], or by Chrome (which passes the extension origin first).
+/// [`MCP_FLAG`], or by Chrome (which passes the extension origin first). Any extension
+/// origin counts, so that an unexpected one never starts the UI; [`run_cli`] refuses it.
 pub fn cli_args(args: &[String]) -> Option<Vec<String>> {
     match args.first().map(String::as_str) {
         Some(MCP_FLAG) => Some(args[1..].to_vec()),
@@ -527,7 +528,11 @@ pub async fn run_cli(args: Vec<String>) -> Result<()> {
     let target = match args.as_slice() {
         [first, ..] if first.starts_with("chrome-extension://") => {
             #[cfg(unix)]
-            return native_host::run().await;
+            {
+                // Chrome checks its host manifest too, but that file can be old or changed.
+                ensure!(bridge::extension_origins().iter().any(|origin| origin == first), "this extension may not use Suneiro");
+                return native_host::run().await;
+            }
             #[cfg(not(unix))]
             bail!("the Chrome native host requires macOS or Linux");
         }
