@@ -2,7 +2,7 @@
 
 A chat can read one Chrome tab the user shares and act in it, with the user approving every action. It works the same with Claude Code, Codex and OpenCode, on the Mac, in Google Chrome.
 
-Status: built and proven locally. Release builds offer it with [the extension from the Chrome Web Store](https://chromewebstore.google.com/detail/klejncpipagdmepgngpeklbmhmkjkbfg) (`EXTENSION_URL` in `computer_use/bridge.rs`); debug builds also accept the id of the one in this repository. Store version 1.0.0 has a gap: the shortcut can miss a share that is just starting. The fix is in `worker.mjs` and reaches users only with a new store version.
+Status: built and proven locally. Release builds offer it with [the extension from the Chrome Web Store](https://chromewebstore.google.com/detail/klejncpipagdmepgngpeklbmhmkjkbfg) (`EXTENSION_URL` in `computer_use/bridge.rs`); debug builds also accept the id of the one in this repository. Store version 1.0.0 has a gap: the shortcut can miss a share that is just starting. Version 1.0.1 fixes that, and the app refuses older ones (`MIN_EXTENSION_VERSION`), so 1.0.1 has to be in the store before an app with this check is released.
 
 ## What it does and doesn't do
 
@@ -50,6 +50,7 @@ flowchart LR
 - Enter on a link or button is a click on it, under the same rules. Enter in a field presses the first submit button that belongs to its form.
 - If the page points a link or form elsewhere during the action, it isn't followed.
 - Turning the switch on writes `com.suneiro.computer_use.json` into Chrome's `NativeMessagingHosts` folder, for the ids in `EXTENSION_IDS` only. The host checks the origin Chrome passes against the same list before it does anything else.
+- The extension names its version with the page. If it is missing, malformed or older than `MIN_EXTENSION_VERSION`, the app refuses before anything is shared, and the extension shows how to update. That is about compatibility: any program can claim a version.
 
 ## Security
 
@@ -81,7 +82,7 @@ node --test scripts/computer-smoke/check.mjs                        # no model, 
 node scripts/computer-smoke/run.mjs codex gpt-6-luna --out /tmp/cu  # a real agent on its own login; pick a cheap model
 ```
 
-To use it by hand: `pnpm dev`, then load `extensions/chrome` in `chrome://extensions` (Developer mode, Load unpacked). The `key` in its manifest fixes its id. `EXTENSION_IDS` allows that id only in debug builds; release builds allow only the store's id. A copy without the `key`, such as the unzipped store package, gets another id when loaded unpacked, and the host refuses it, also in `scripts/computer-smoke`.
+To use it by hand: `pnpm dev`, then load `extensions/chrome` in `chrome://extensions` (Developer mode, Load unpacked). The `key` in its manifest fixes its id. `EXTENSION_IDS` allows that id only in debug builds; release builds allow only the store's id. A copy without the `key`, such as the unzipped store package, gets another id when loaded unpacked, and the host refuses it, also in `scripts/computer-smoke`. The smoke scripts load this folder, so they send its version; an older copy in `EXTENSION` is refused.
 
 Real agents, 23 December 2026, through the app core, on a small task app with a seeded counter bug (4 approvals). The task text told them to use only these tools:
 

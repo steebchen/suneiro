@@ -1,9 +1,11 @@
 import { test, mock } from 'node:test';
 import assert from 'node:assert/strict';
 import { webcrypto } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 
 // Node 18 lacks a global crypto; on 19+ it is a read-only getter that already works.
 if (!globalThis.crypto) Object.defineProperty(globalThis, 'crypto', { value: webcrypto, configurable: true });
+const MANIFEST = JSON.parse(readFileSync(new URL('./manifest.json', import.meta.url), 'utf8'));
 const ORIGIN = 'https://example.com';
 const POPUP = { id: 'test-extension', url: 'chrome-extension://test-extension/popup.html' };
 let loads = 0;
@@ -70,7 +72,7 @@ async function fixture(t, { saved, restoring } = {}) {
       set: async values => { for (const [key, value] of Object.entries(values)) session.set(key, value); },
       remove: async key => { session.delete(key); },
     } },
-    runtime: { id: 'test-extension', getURL: path => 'chrome-extension://test-extension/' + path, connectNative: () => { connects++; return native; }, onMessage: popupEvent },
+    runtime: { id: 'test-extension', getManifest: () => MANIFEST, getURL: path => 'chrome-extension://test-extension/' + path, connectNative: () => { connects++; return native; }, onMessage: popupEvent },
     commands: { onCommand: event() },
     tabs: { query: async () => [tab], get: async id => { if (id !== tab.id) throw new Error('No tab'); return tab; }, onRemoved: event(), onUpdated: event(), onReplaced: event() },
     scripting: { executeScript: async ({ target, args }) => {
@@ -172,10 +174,10 @@ test('the approval opens by itself under the toolbar button', async t => {
   f.tick(1200);
   await settle();
 });
-test('the app hears which site is shared, and can refuse it', async t => {
+test('the app hears which site is shared and by which version, and can refuse it', async t => {
   const f = await fixture(t);
   await f.popup('start', { tabId: 1 });
-  assert.deepEqual(f.posted, [{ hello: { origin: ORIGIN } }]);
+  assert.deepEqual(f.posted, [{ hello: { origin: ORIGIN, version: MANIFEST.version } }]);
   f.native.onMessage.fire({ event: 'refused', reason: 'Open Suneiro and turn on Chrome in a chat first.' });
   const status = await f.status();
   assert.deepEqual([status.origin, status.notice], [undefined, 'Open Suneiro and turn on Chrome in a chat first.']);

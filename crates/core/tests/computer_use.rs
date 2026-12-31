@@ -34,6 +34,11 @@ struct App {
     runtime: PathBuf,
     dir: tempfile::TempDir,
 }
+/// What the extension in this repository says first.
+fn hello() -> Value {
+    let manifest: Value = serde_json::from_str(include_str!("../../../extensions/chrome/manifest.json")).unwrap();
+    json!({"hello":{"origin":PAGE,"version":manifest["version"]}})
+}
 /// The extension's end of a real host process.
 struct Tab {
     child: Child,
@@ -119,8 +124,11 @@ impl App {
         Tab { input: child.stdin.take().unwrap(), output: child.stdout.take().unwrap(), child }
     }
     async fn share(&self) -> Tab {
-        let mut tab = self.host();
-        tab.write(json!({"hello":{"origin":PAGE}})).await;
+        self.share_from(STORE_ORIGIN).await
+    }
+    async fn share_from(&self, origin: &str) -> Tab {
+        let mut tab = self.host_for(origin);
+        tab.write(hello()).await;
         assert_eq!(tab.read().await.unwrap()["event"], "ready");
         self.phase(Phase::Shared).await;
         tab
@@ -326,7 +334,7 @@ async fn a_program_posing_as_the_app_gets_no_page() {
     std::fs::set_permissions(&socket, std::fs::Permissions::from_mode(0o600)).unwrap();
     let mut child = app.run(&[STORE_ORIGIN], &[("SUNEIRO_COMPUTER_PEER", "/bin/sh")]);
     let mut tab = Tab { input: child.stdin.take().unwrap(), output: child.stdout.take().unwrap(), child };
-    tab.write(json!({"hello":{"origin":PAGE}})).await;
+    tab.write(hello()).await;
     let (stream, _) = tokio::time::timeout(WAIT, listener.accept()).await.unwrap().unwrap();
     assert_eq!(tab.read().await.unwrap()["event"], "refused");
     assert_eq!(read_line(&mut BufReader::new(stream)).await.unwrap(), None);
@@ -401,6 +409,57 @@ async fn the_host_refuses_other_extensions_before_it_does_anything() {
     for origin in [STORE_ORIGIN].into_iter().chain(accepted) {
         assert_eq!(app.host_for(origin).read().await.unwrap()["event"], "refused", "{origin} looks for the app");
     }
+}
+
+#[tokio::test]
+async fn an_extension_without_the_stop_fix_shares_nothing_and_says_how_to_update() {
+    let app = App::new();
+    let chat = app.chat().await;
+    app.core.set_chrome(&chat, true).unwrap();
+    // Version 1.0.0 names only the page.
+    let old = [json!({"origin":PAGE}), json!({"origin":PAGE,"version":"1.0.0"}), json!({"origin":PAGE,"version":"newest"}), json!({"origin":PAGE,"version":2})];
+    let refuse = |hello: Value| {
+        let mut tab = app.host();
+        async move {
+            tab.write(json!({"hello":hello})).await;
+            let answer = tab.read().await.unwrap();
+            assert_eq!(answer["event"], "refused", "{hello}");
+            let reason = answer["reason"].as_str().unwrap();
+            assert!(reason.contains("Update the Suneiro extension to 1.0.1") && reason.contains("chrome://extensions"), "{reason}");
+            assert!(reason.chars().count() <= 200, "the extension cuts the rest");
+            tab.ended().await;
+        }
+    };
+    for hello in &old {
+        refuse(hello.clone()).await;
+        let status = app.core.chrome.status().unwrap();
+        assert_eq!((status.phase, status.origin), (Phase::Waiting, None), "{hello}");
+    }
+    assert!(!app.log.lock().iter().any(|e| matches!(e, Event::Chrome { status: Some(s) } if s.origin.is_some())), "never shown as shared");
+    assert!(app.ask(&chat, OBSERVE).await.contains("No Chrome tab is shared"));
+
+    // A share that works survives an old extension's attempt.
+    let mut tab = app.share().await;
+    refuse(old[0].clone()).await;
+    app.send(&chat, OBSERVE);
+    assert_eq!(tab.read().await.unwrap()["method"], "observe");
+    tab.write(json!({"result":{"snapshot":"s","elements":[]}})).await;
+    assert!(app.reply().await.contains(r#""snapshot":"s""#));
+
+    // A later version is welcome too.
+    let mut later = app.host();
+    later.write(json!({"hello":{"origin":PAGE,"version":"1.2"}})).await;
+    assert_eq!(later.read().await.unwrap()["event"], "ready");
+}
+
+/// What `pnpm dev` and `scripts/computer-smoke` load: this repository's folder, by its own id.
+#[cfg(debug_assertions)]
+#[tokio::test]
+async fn the_development_extension_can_share_with_a_debug_build() {
+    let app = App::new();
+    let chat = app.chat().await;
+    app.core.set_chrome(&chat, true).unwrap();
+    let _tab = app.share_from(DEVELOPMENT_ORIGIN).await;
 }
 
 #[tokio::test]

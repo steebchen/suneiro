@@ -207,7 +207,7 @@ async function start(tabId) {
   check(generation);
   const connection = browser.runtime.connectNative(HOST);
   port = connection;
-  connection.postMessage({ hello: { origin: grant.origin } });
+  connection.postMessage({ hello: { origin: grant.origin, version: browser.runtime.getManifest().version } });
   remember({ origin: grant.origin, tabId: tab.id });
   connection.onMessage.addListener(message => {
     if (generation !== epoch) return;
