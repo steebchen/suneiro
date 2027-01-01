@@ -115,6 +115,7 @@ impl Server {
     fn setting(&mut self, name: &str, value: &str) {
         let key = name.trim_start_matches('-').replace('_', "-").to_ascii_lowercase();
         let ordinary = match key.strip_prefix("x-").unwrap_or(&key) {
+            "suneiro-mcp-role" => matches!(value, "root" | "chat"),
             "node-env" => matches!(value, "development" | "production" | "test"),
             "retries" | "retry-count" => value.parse::<u32>().is_ok(),
             _ => false,
