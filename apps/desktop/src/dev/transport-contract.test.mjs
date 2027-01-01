@@ -61,6 +61,8 @@ test("the web cloud subset uses the desktop command names and argument shapes", 
   for (const command of ["cloud_schedules", "root_memories", "add_root_memory", "change_root_memory", "remove_root_memory", "clear_root_memory", "root_claude", "connect_root_claude", "disconnect_root_claude"]) webOnly.add(command);
   // The messages that wait in the cloud (`features.messageQueue`): the Mac app keeps its own.
   for (const command of ["queue_message", "queue_change", "queue_editing", "queue_lookup", "queue_refresh"]) webOnly.add(command);
+  // The Mac app shows tasks with several repositories, but only the web app creates them.
+  webOnly.add("add_task_repository").add("remove_task_repository");
   // The desktop knows its sign-in without asking the cloud.
   webOnly.add("cloud_resume");
   // The web app leaves for the hosted pages; the Mac app waits for the browser's answer (`cloud_begin_sign_in`).
