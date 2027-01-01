@@ -11,7 +11,8 @@ const isSource = (s: any): s is TaskSource => typeof s?.repositoryId === "string
 /** The repositories after the first one, in the task's own order. One that can't be read makes the whole answer wrong: it is never left out in silence. */
 export function additionalSources(task: any): TaskSource[] {
   const list = task?.additionalSources;
-  if (list === undefined || list === null) return [];
+  // Only a task without the field has one repository. Anything else in its place is an answer that can't be read.
+  if (list === undefined) return [];
   if (!Array.isArray(list) || !list.every(isSource) || new Set([task.source?.repositoryId, ...list.map((s) => s.repositoryId)]).size !== list.length + 1) throw new Error("Cloud task has invalid repositories");
   return list.map(({ repositoryId, revision, path }) => ({ repositoryId, revision, ...(typeof path === "string" ? { path } : {}) }));
 }

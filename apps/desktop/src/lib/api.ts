@@ -275,7 +275,7 @@ export type CoreEvent = (| { type: "cloudRecoveryState"; sessionId: string; stat
   | { type: "cloudRepositoryAccess"; sessionId: string; lost: TaskRepository[] }
   /** Web: `Workspace.mismatch`. */
   | { type: "workspaceMismatch"; workspaceId: string; mismatch: boolean }
-  /** Web: the task's first repository is another one than its chat was listed under. */
+  /** Web: the task's first repository, or what it started from there, is another one than its chat was listed with. */
   | { type: "workspaceRepository"; workspaceId: string; repoId: string; branch: string; baseBranch: string }
   | { type: "checkpoint"; sessionId: string; commit: string }
   | { type: "checkpointRestored"; sessionId: string; commit: string; undo: string | null; ts: number }

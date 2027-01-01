@@ -879,13 +879,14 @@ export class PhantomWebTransport implements Transport {
       sources = additionalSources(task);
     } catch {}
     const first = task.source;
-    // An answer without any source says nothing about a task with one repository.
-    if (!first && !sources?.length && !link.additional.length && !link.unread && !link.workspace.mismatch) return;
     // Nobody knows yet what an unread one should have: the first whole answer says it.
     const same = !!sources && typeof first?.repositoryId === "string" && validSha(first.revision) && (link.unread || (first.repositoryId === link.repositoryId && first.revision === link.revision && sameSources(sources, link.additional)));
     if (same) {
       const { defaultBranch } = this.knownRepo(first.repositoryId);
-      this.setSources(link, { repositoryId: first.repositoryId, revision: first.revision, additional: sources!, branch: validBranch(first.branch) ? first.branch : defaultBranch, baseBranch: defaultBranch });
+      const moved = link.workspace.repoId !== first.repositoryId;
+      // What is known of its branches stays, unless it is of another repository.
+      const { branch, baseBranch } = moved ? { branch: validBranch(first.branch) ? first.branch : defaultBranch, baseBranch: defaultBranch } : link.workspace;
+      this.setSources(link, { repositoryId: first.repositoryId, revision: first.revision, additional: sources!, branch, baseBranch });
     }
     if (!!link.workspace.mismatch === !same) return;
     link.workspace = { ...link.workspace, mismatch: !same };
@@ -894,18 +895,18 @@ export class PhantomWebTransport implements Transport {
 
   /** What a task has, in every place at once: what its commands are about, where its chat is listed, and what the chat and its changes show. */
   private setSources(link: Link, { repositoryId, revision, additional, branch, baseBranch }: Pick<Link, "repositoryId" | "revision" | "additional"> & Pick<Workspace, "branch" | "baseBranch">) {
-    const moved = link.workspace.repoId !== repositoryId;
-    const changed = moved || link.repositoryId !== repositoryId || link.revision !== revision || !sameSources(additional, link.additional);
+    const { workspace } = link;
+    const relisted = workspace.repoId !== repositoryId || workspace.branch !== branch || workspace.baseBranch !== baseBranch;
+    const changed = workspace.repoId !== repositoryId || link.repositoryId !== repositoryId || link.revision !== revision || !sameSources(additional, link.additional);
     Object.assign(link, { repositoryId, revision, additional, unread: false });
-    if (!changed) return;
     // They were read as another repository's.
-    link.results.clear();
-    if (moved) {
-      link.workspace = { ...link.workspace, repoId: repositoryId, branch, baseBranch };
+    if (changed) link.results.clear();
+    if (relisted) {
+      link.workspace = { ...workspace, repoId: repositoryId, branch, baseBranch };
       this.announceRepos();
       this.emit({ type: "workspaceRepository", workspaceId: link.workspace.id, repoId: repositoryId, branch, baseBranch });
     }
-    if (link.snapshot?.task) this.emit(this.taskEvent(link, link.snapshot.task));
+    if (changed && link.snapshot?.task) this.emit(this.taskEvent(link, link.snapshot.task));
   }
 
   /** Its repositories are those that were checked, never what an answer says that doesn't match. */
@@ -1324,6 +1325,7 @@ export class PhantomWebTransport implements Transport {
       // It stays in the list, and can be read.
       unread = true;
     }
+    if (!validSha(task.source.revision)) unread = true;
     const repo = this.knownRepo(repositoryId);
     const archived = task.status === ARCHIVED;
     const archive = readArchive(task);
