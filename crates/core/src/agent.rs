@@ -50,6 +50,8 @@ struct LiveSession {
     agent: AgentDef,
     cwd: PathBuf,
     conn: tokio::sync::Mutex<Option<Arc<AcpConnection>>>,
+    /// The user's MCP servers that its agent started with (`Mcp::revision`).
+    mcp_revision: Mutex<Option<u64>>,
     acp_session_id: Mutex<Option<String>>,
     /// Our request id -> JSON-RPC id of the agent's pending permission request.
     permissions: Mutex<HashMap<String, Value>>,
@@ -182,16 +184,36 @@ impl Agents {
     fn chrome(&self) -> Option<Arc<crate::computer_use::bridge::Chrome>> {
         Some(self.core.lock().as_ref()?.upgrade()?.chrome.clone())
     }
-    /// The chat's Chrome switch was turned on after its agent started, and agents
-    /// take tools only at startup: stop it, so the next connect brings them along.
-    #[cfg(unix)]
-    async fn restart_for_chrome(&self, s: &LiveSession, unused: bool) -> Result<()> {
+    fn mcp(&self) -> Option<Arc<crate::mcp::Mcp>> {
+        Some(self.core.lock().as_ref()?.upgrade()?.mcp.clone())
+    }
+    /// The chat's Chrome switch was turned on or the user's MCP servers changed after
+    /// its agent started, and agents take tools only at startup.
+    fn tools_changed(&self, s: &LiveSession) -> bool {
+        #[cfg(unix)]
+        if self.chrome().is_some_and(|chrome| chrome.needs_restart(&s.id)) {
+            return true;
+        }
+        let Some(had) = *s.mcp_revision.lock() else { return false };
+        self.mcp().is_some_and(|mcp| mcp.revision() != had)
+    }
+    /// Stops the agent, so the next connect brings the tools along.
+    async fn restart_for_tools(&self, s: &LiveSession, unused: bool) -> Result<()> {
         crate::accounts::disconnect(&s.transport, &s.conn).await;
+        // Not every agent goes on with the model its conversation had: Codex takes the one in its configuration.
+        let now = {
+            let config = s.config.lock();
+            let current = |option: Option<&Value>| option.and_then(|o| o["currentValue"].as_str()).map(str::to_string);
+            (current(crate::catalog::model_option(&config)), current(crate::catalog::effort_option(&config)))
+        };
+        if now.0.is_some() {
+            *s.initial.lock() = Some(now);
+        }
         // Agents don't save a conversation without messages, so there is none to resume.
         if unused {
             let session = self.store.session(&s.id)?;
             *s.acp_session_id.lock() = None;
-            *s.initial.lock() = Some((session.model, session.effort));
+            s.initial.lock().get_or_insert((session.model, session.effort));
         }
         Ok(())
     }
@@ -211,6 +233,19 @@ impl Agents {
             servers.push(config);
         }
         servers
+    }
+    /// Suneiro's own tools, and the user's MCP servers where the chat may have any tools.
+    async fn mcp_servers(&self, s: &LiveSession, caps: &Value) -> Result<Value> {
+        let mut servers = self.delegation_servers(&s.id);
+        let Some(mcp) = self.mcp().filter(|_| !is_root(&s.id) && !self.is_reviewer(&s.id)) else { return Ok(servers) };
+        let http = caps.pointer("/mcpCapabilities/http").and_then(Value::as_bool).unwrap_or(false);
+        // The keychain can wait for the user.
+        let (revision, own) = tokio::task::spawn_blocking(move || mcp.for_agent(http)).await??;
+        *s.mcp_revision.lock() = Some(revision);
+        if let Some(servers) = servers.as_array_mut() {
+            servers.extend(own);
+        }
+        Ok(servers)
     }
 
     pub(crate) async fn prepare_reviewer(self: &Arc<Self>, session_id: &str) -> Result<String> {
@@ -254,6 +289,7 @@ impl Agents {
             agent: self.def(&session.agent_id)?,
             cwd,
             conn: tokio::sync::Mutex::new(None),
+            mcp_revision: Mutex::default(),
             acp_session_id: Mutex::new(session.acp_session_id.clone()),
             permissions: Mutex::default(),
             questions: Mutex::default(),
@@ -386,7 +422,7 @@ impl Agents {
             Ordering::SeqCst,
         );
         let cwd = s.cwd.to_string_lossy().to_string();
-        let mcp_servers = self.delegation_servers(&s.id);
+        let mcp_servers = self.mcp_servers(s, &caps).await?;
         let existing = s.acp_session_id.lock().clone();
         let is_new = existing.is_none();
         let response = if let Some(id) = &existing {
@@ -440,7 +476,7 @@ impl Agents {
         if let Some(moving) = &moving {
             *s.initial.lock() = Some(moving.wanted());
         }
-        if is_new || moving.is_some() || (matches!(s.agent.id.as_str(), "opencode" | "codex") && s.initial.lock().is_some()) {
+        if is_new || s.initial.lock().is_some() {
             // Claude permission-mode changes can switch models; apply the user's pin last.
             if s.agent.id == "claude" {
                 if let Err(e) = self.apply_mode(s, &conn).await {
@@ -972,11 +1008,7 @@ impl Agents {
         let ws = self.store.workspace(&s.workspace_id)?;
         let permit = self.admissions.admit(&self.store, session_id, &ws.repo_id)?;
         // Before the turn starts: a failed look must not leave the chat "working".
-        #[cfg(unix)]
-        let restart = match self.chrome() {
-            Some(chrome) if chrome.needs_restart(&s.id) => Some(!self.store.has_user_message(&s.id)?),
-            _ => None,
-        };
+        let restart = if self.tools_changed(&s) { Some(!self.store.has_user_message(&s.id)?) } else { None };
         {
             // A Stop finds either no turn or this one, never half of it. For a replacement, `steer_with` holds the lock already.
             let _ending = replacement.is_none().then(|| s.ending.lock());
@@ -999,9 +1031,8 @@ impl Agents {
                 if crate::accounts::should_move(&this.core, &s.id, &s.agent.id) {
                     crate::accounts::disconnect(&s.transport, &s.conn).await;
                 }
-                #[cfg(unix)]
                 if let Some(unused) = restart {
-                    this.restart_for_chrome(&s, unused).await?;
+                    this.restart_for_tools(&s, unused).await?;
                 }
                 let conn = this.connect(&s).await?;
                 let checkpoint = this.checkpoint(&s).await;

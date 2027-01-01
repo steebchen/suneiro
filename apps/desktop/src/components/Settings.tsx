@@ -10,6 +10,8 @@ import { followTheme, xtermTheme } from "../lib/xtermTheme";
 import { AgentIcon } from "../lib/models";
 import { ACCOUNT_PROVIDERS, loadAccounts } from "../lib/accounts";
 import { AgentAccounts } from "./AgentAccounts";
+import { Segmented, Toggle } from "./Controls";
+import { McpServers } from "./McpServers";
 import { ModelSettings } from "./ModelSettings";
 import { RepoSettings } from "./RepoSettings";
 import { CloudSettings } from "./CloudSettings";
@@ -76,6 +78,9 @@ export function Settings() {
           <Section title="Agents on this Mac" description="For tasks on this Mac, Suneiro drives the agent CLIs you already use, with your existing subscriptions. The CLIs keep the logins themselves; Suneiro only remembers which accounts you added and their order.">
             <AgentSetup />
           </Section>
+            <Section title="MCP servers" description="Tools for every task on this Mac, whatever agent it runs on.">
+              <McpServers />
+            </Section>
             <Section title="Default models">
             <ModelSettings />
             <Field label="Default to plan mode in new chats" hint="New chats start in plan mode instead of auto-accepting changes. Shift+Tab switches any time.">
@@ -394,34 +399,5 @@ function TextInput({ value, onCommit }: { value: string; onCommit: (v: string) =
       onKeyDown={(e) => e.key === "Enter" && (e.target as HTMLInputElement).blur()}
       className="selectable w-64 rounded-md border border-border bg-bg px-2.5 py-1.5 font-mono text-xs outline-none focus:border-accent"
     />
-  );
-}
-
-function Segmented<T extends string>({ value, options, onChange }: { value: T; options: [T, string][]; onChange: (v: T) => void }) {
-  return (
-    <div className="inline-flex rounded-md border border-border p-0.5">
-      {options.map(([v, label]) => (
-        <button
-          key={v}
-          onClick={() => onChange(v)}
-          className={clsx("rounded px-3 py-1 text-xs", value === v ? "bg-hover font-medium" : "text-muted hover:text-fg")}
-        >
-          {label}
-        </button>
-      ))}
-    </div>
-  );
-}
-
-function Toggle({ checked, onChange }: { checked: boolean; onChange: (v: boolean) => void }) {
-  return (
-    <button
-      role="switch"
-      aria-checked={checked}
-      onClick={() => onChange(!checked)}
-      className={clsx("relative h-5 w-9 shrink-0 rounded-full transition-colors", checked ? "bg-accent" : "bg-border")}
-    >
-      <span className={clsx("absolute top-0.5 left-0.5 h-4 w-4 rounded-full bg-white shadow transition-transform", checked && "translate-x-4")} />
-    </button>
   );
 }

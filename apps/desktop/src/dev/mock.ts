@@ -1,6 +1,7 @@
 
 import { mockAccounts } from "./accountsMock";
 import { mockChrome } from "./chromeMock";
+import { mockMcp } from "./mcpMock";
 import { mockSupervision } from "./supervision";
 import type { CloudConfig, CloudAccount, CloudProviderConnection, SavedChanges } from "../lib/api";
 import { isCloudWorkspace } from "../lib/cloud";
@@ -429,6 +430,7 @@ const handlers: Record<string, (a: any) => any> = {
   report_error: () => undefined,
   ...mockAccounts(emit),
   ...mockChrome(emit),
+  ...mockMcp(),
   detect_agents: async () => {
     await sleep(400);
     return [
