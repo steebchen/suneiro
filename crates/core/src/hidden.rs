@@ -120,7 +120,8 @@ impl Server {
             "retries" | "retry-count" => value.parse::<u32>().is_ok(),
             _ => false,
         };
-        if ordinary {
+        let directory = name.starts_with("--") && matches!(key.as_str(), "directory" | "dir" | "cwd") && Path::new(value).is_absolute() && Path::new(value).is_dir();
+        if ordinary || directory {
             self.all.add(value);
         } else {
             // Some adapters print only the credential, without its authentication scheme.
@@ -326,6 +327,20 @@ mod tests {
             let mut msg = update("agent_message_chunk", "", text);
             hidden.clean_message(&mut msg);
             assert_eq!(msg.pointer("/params/update/content/0/text").unwrap(), expected);
+        }
+    }
+
+    #[test]
+    fn directory_flags_keep_existing_paths_in_prose_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().to_str().unwrap();
+        for args in [json!(["--directory",path]),json!([format!("--directory={path}")])] {
+            let hidden = Hidden::of(&json!([{"args":args}]));
+            let text = format!("See {path}/notes.md");
+            let mut msg = update("agent_message_chunk", "", &text);
+            hidden.clean_message(&mut msg);
+            assert_eq!(msg.pointer("/params/update/content/0/text").unwrap(), &text);
+            assert!(!hidden.clean(&text).contains(path));
         }
     }
 
