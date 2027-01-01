@@ -1066,23 +1066,23 @@ test("Always allow: an unconfirmed switch-off stops a waiting prompt and hides t
   });
 });
 
-const board = () => $('[aria-label="Task board"]');
+const board = () => $('[aria-label="Plan items"]');
 const changeField = (field, value) => act(async () => {
   const proto = field.tagName === "INPUT" ? win.HTMLInputElement.prototype : win.HTMLSelectElement.prototype;
   Object.getOwnPropertyDescriptor(proto, "value").set.call(field, value);
   field.dispatchEvent(new win.Event(field.tagName === "INPUT" ? "input" : "change", { bubbles: true }));
 });
 
-test("Home keeps a project task's status and chat link on reload without starting another task", () =>
+test("Home keeps a plan item’s status and task link on reload without starting another task", () =>
   withTask({}, async (r) => {
     await act(async () => actions.openHome());
     await until("task board", board);
-    await click(button("Add task", board()));
-    await changeField($('[aria-label="Task title"]'), "Review contrast");
+    await click(button("Add plan item", board()));
+    await changeField($('[aria-label="Plan item title"]'), "Review contrast");
     await changeField($('[aria-label="Project"]'), s().workspaces[0].repoId);
-    const chat = $('[aria-label="Linked chat"]');
+    const chat = $('[aria-label="Linked task"]');
     await changeField(chat, chat.options[1].value);
-    await click(button("Save task", board()));
+    await click(button("Save plan item", board()));
     const status = () => $('[aria-label="Status of Review contrast"]');
     assert.equal(status().value, "Draft");
     for (const stage of ["Open", "In progress", "Done"]) await changeField(status(), stage);
@@ -1141,6 +1141,75 @@ test("Root routes a double click to one exact task question, never a permission"
     assert.equal(sent.length, 1);
   });
 });
+
+const openBoard = async () => {
+  await act(async () => actions.openHome());
+  await until("plan items", board);
+};
+const planItem = async (title, linked = false) => {
+  await click(button("Add plan item", board()));
+  await changeField($('[aria-label="Plan item title"]'), title);
+  if (linked) {
+    await changeField($('[aria-label="Project"]'), s().workspaces[0].repoId);
+    const task = $('[aria-label="Linked task"]');
+    await changeField(task, task.options[1].value);
+  }
+  await click(button("Save plan item", board()));
+};
+
+test("a plan item linked before the first message follows the durable task ID", () =>
+  run({}, async (r) => {
+    await until("repository", () => s().repos.some((repo) => !repo.unavailable));
+    const draft = await app.newChat();
+    await openBoard();
+    await planItem("Check the draft", true);
+    await act(async () => actions.selectWorkspace(draft));
+    await app.send("Audit the navigation");
+    const [id] = r.p.tasks.keys();
+    assert.notEqual(id, draft);
+    await reload(r);
+    await openBoard();
+    const link = [...board().querySelectorAll("button")].find((b) => text(b).includes("Audit the navigation"));
+    await click(link);
+    assert.equal(s().selectedWorkspace, id);
+  }));
+
+test("removing a plan item persists without removing the linked task", () =>
+  withTask({}, async (r) => {
+    await openBoard();
+    await planItem("Review today", true);
+    await click(button("Review today", board()));
+    await click(button("Remove plan item", board()));
+    assert.ok(!button("Review today", board()));
+    await reload(r);
+    await openBoard();
+    assert.ok(!button("Review today", board()));
+    assert.equal(r.p.tasks.size, 1);
+  }));
+
+test("concurrent answers share identical submissions but reject a different answer", () => {
+  const writes = [];
+  return withTask({ before(r) {
+    const { fetch } = r;
+    r.fetch = async (url, init) => {
+      if (String(url).endsWith("/answer")) writes.push(JSON.parse(init.body));
+      return fetch(url, init);
+    };
+  } }, async (r, _, workspaceId) => {
+    const [id] = r.p.tasks.keys();
+    const requestId = crypto.randomUUID();
+    r.p.ask(id, "question", requestId);
+    const answer = (choice) => app.api.answerQuestion(app.sessionOf(workspaceId), requestId, { action: "accept", content: { choice } });
+    await act(async () => {
+      const first = answer("Amber");
+      const same = answer("Amber");
+      await assert.rejects(answer("Blue"), (error) => error.code === "answer_conflict");
+      await Promise.all([first, same]);
+    });
+    assert.deepEqual(writes.map((w) => w.response.content.choice), ["Amber"]);
+  });
+});
+
 
 
 test("Always allow on a message card persists but never approves a new task", () =>

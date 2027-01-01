@@ -49,6 +49,7 @@ browser shows the same.
 
 | In the browser | Kept where | What it is |
 | --- | --- | --- |
+| `suneiro.home:` + endpoint and account ID | localStorage, retained on sign-out | Home plan item titles in plain text, stages, project IDs and linked task IDs. Removing a plan item does not affect the task. |
 | `suneiro.web.drafts`, `suneiro.web.leave`, `suneiro.web.consentReturn` | sessionStorage, over a reload and while the user is on GitHub or a hosted page, at most an hour and for the same account | Text and start point of what was **not sent** yet, in every chat; of a sent message that is back in the composer only its task and event ID, and a message that was refused or got **no clear answer** only until the cloud is known to have it (below) |
 | `suneiro.web.pullRequests` | localStorage, for the same account, at most 50 tasks | Per task the last step of its pull request that was asked for: step, idempotency key, time and target branch. Never a title, a description or a file (*Pull requests* below) |
 | Attached images, and waiting messages where the cloud keeps none (`queued` in `lib/store.ts`) | memory | **Not sent** yet; a reload loses them, except the text of the one message that was refused or got no clear answer, which is kept as above. Dropped on sign-out |
@@ -439,9 +440,10 @@ the token, too (`webAuth.ts`), over a `BroadcastChannel`, in memory only:
   it at once and are refused. A token that was refused is never taken from another tab again.
 - Without `BroadcastChannel` each tab gets tokens of its own, as before.
 
-Tokens are never written to `localStorage`. The only `localStorage` keys are
-per-device conveniences (the theme, the dismissed desktop banner, panel widths,
-collapsed repositories) and the one-time verifiers of started sign-ins. For
+Tokens are never written to `localStorage`. In addition to view settings and sign-in
+verifiers, Home stores plan items per account in this browser, not in the cloud.
+Signing out does not clear them. Anyone with access to this browser profile can
+read the titles in local storage, even when signed out. For
 development, *Use a tenant API key* keeps a Phantom key in memory for the tab.
 
 The server side (CORS allowlist, web client, cookie refresh) is in the Phantom

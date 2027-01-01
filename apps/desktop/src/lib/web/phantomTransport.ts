@@ -32,6 +32,7 @@ import { forgetUnsent } from "./consentReturn";
 import { CLOUD_NOT_OPEN } from "./errorText";
 import { noteCloudError } from "./support";
 import { cloudUnreachable, startLimit, type WebAuth } from "./webAuth";
+import { boardKey, movePlanLinks } from "./taskBoard";
 
 /**
  * The web app's backend: the cloud subset of the desktop commands, served
@@ -2455,6 +2456,10 @@ export class PhantomWebTransport implements Transport {
 
   /** The draft is this task now. If the list was first and the task has its chat already, the draft goes into that one. Returns the task's chat. */
   private async begin(link: Link, task: any): Promise<Link> {
+    const key = boardKey(this.options.auth.account());
+    if (key && this.options.storage && this.links.get(link.workspace.id) === link && !this.closed) {
+      movePlanLinks(this.options.storage, key, link.workspace, task.id);
+    }
     const listed = this.byTask(task.id);
     if (listed) {
       moveUnsent({ workspaceId: link.workspace.id, sessionId: link.session.id }, task.id);
@@ -2658,11 +2663,15 @@ export class PhantomWebTransport implements Transport {
     // Root and the task can show the same question. One answer wins while the server checks its version.
     const key = JSON.stringify([this.accounts, asked[0], asked[1], asked[2]]);
     const active = this.answering.get(key);
-    if (active) return active;
+    const response = JSON.stringify(asked[3]);
+    if (active) {
+      if (active.response === response) return active.result;
+      return Promise.reject(new PhantomError(409, "answer_conflict", "This question was already answered."));
+    }
     const limit = startLimit();
     const late = new Promise<never>((_, reject) => limit.addEventListener("abort", () => reject(answerUnconfirmed())));
     const result = Promise.race([late, this.sendAnswer(limit, ...asked)]).finally(() => this.answering.delete(key));
-    this.answering.set(key, result);
+    this.answering.set(key, { response, result });
     return result;
   }
 
@@ -3206,7 +3215,7 @@ export class PhantomWebTransport implements Transport {
         return repo.visibility === "private" ? repo : null;
       }
 
-    private readonly answering = new Map<string, Promise<void>>();
+  private readonly answering = new Map<string, { response: string; result: Promise<void> }>();
 }
 
 function sleep(ms: number, signal?: AbortSignal) {
