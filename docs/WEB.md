@@ -1016,6 +1016,15 @@ cd ../.. && git worktree remove .worktrees/web-deploy && git branch -D deploy/we
 Each deploy is a fast-forward of the Ploy repository's `main` from the new
 `origin/main`; never use `--force`.
 
+Request nothing from `/assets/` of the new build before Ploy reports the
+deployment as `success` (`ploy api deployment list --project
+00028nRbNyoReJDwSkqH --branch main --limit 1`), not even to see whether it is
+live: Ploy's edge keeps the 404 of a file that isn't there yet for 4 hours, also
+after the deployment, and the app then often doesn't start. A build can wait
+minutes for its machine. Ask Ploy, then look at `x-ploy-deployment-id` of `/`,
+and only then at the files. If it happened, roll back: the earlier build's files
+have other names.
+
 ## Tests
 
 - `src/dev/phantom-events.test.mjs`: event normalization against
