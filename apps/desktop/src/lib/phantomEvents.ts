@@ -513,6 +513,9 @@ export class EventLog {
   private waited = 0;
   private waitsSince: number | null = null;
   private raw = new Map<number, string>();
+  // Old writers keep target IDs but discard display fields. Keep only the IDs for
+  // exact replay comparison, never a second copy of the input or tool result.
+  private readonly legacyTargets = new Map<number, Record<string, unknown>>();
   /** The event of each turn's prompt. */
   readonly prompts = new Map<string, number>();
   /**
@@ -559,20 +562,31 @@ export class EventLog {
   }
 
   /** Accept only an exact deletion projection (including older permanent redactions). */
-  private lostText(event: RemoteEvent) {
-      if (!this.context()?.root) return false;
-      const was = this.raw.get(event.seq)!;
-      const now = JSON.stringify(event);
-      return [displayEvent, legacyWithoutText].some((project) =>
-        JSON.stringify(project(JSON.parse(was))) === now || JSON.stringify(project(event)) === was,
-      );
-  }
+        private lostText(event: RemoteEvent) {
+        if (!this.context()?.root) return false;
+        const was = this.raw.get(event.seq)!;
+        const before: RemoteEvent = JSON.parse(was);
+        const now = JSON.stringify(event);
+        const targets = this.legacyTargets.get(event.seq);
+        if (targets) {
+          const legacy = legacyWithoutText(before);
+          legacy.payload.update.rawInput = targets;
+          if (JSON.stringify(legacy) === now) return true;
+        }
+        return [displayEvent, legacyWithoutText].some((project) =>
+          JSON.stringify(project(before)) === now || JSON.stringify(project(event)) === was,
+        );
+      }
   /** Every event so far, as the cloud sent it. */
   rows = () => [...this.raw.values()].map((raw) => JSON.parse(raw) as RemoteEvent);
   /** Drop hidden tool data and return only changed rows, normalized. */
   forget(events: RemoteEvent[]): CoreEvent[] {
     const out = events.map(displayEvent).filter((event) => this.raw.get(event.seq) !== JSON.stringify(event));
     for (const event of out) {
+      if (event.type === "acp" && event.payload.update?.sessionUpdate === "tool_call" && !this.legacyTargets.has(event.seq)) {
+        const original = JSON.parse(this.raw.get(event.seq)!);
+        this.legacyTargets.set(event.seq, legacyWithoutText(original).payload.update.rawInput);
+      }
       this.raw.set(event.seq, JSON.stringify(event));
     }
     // Closing a card is independent of whether its display text changed.

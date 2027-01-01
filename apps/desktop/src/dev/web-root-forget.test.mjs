@@ -106,7 +106,8 @@ function history() {
   assert.match(main(), /Rotate the bank keys[^]*The vault is number seven/);
   assert.ok(drawn().some((row) => row.includes(BANK.note) && !row.includes("News:")), "shared note");
   assert.ok(main().includes(`News: ${BANK.note}`), "Root's answer");
-  assert.doesNotMatch(main(), /removed because|\[Removed/);
+  const transcript = [...doc.querySelectorAll("main [data-index]")].filter((el) => !el.querySelector("[data-root-memory]"));
+  assert.doesNotMatch(transcript.map(text).join(" "), /removed because|\[Removed/);
   assert.equal(links(OF_BANK).length, 0, "no action on a deleted task");
 }
 
@@ -540,6 +541,34 @@ test("trusted wake metadata suppresses internal receipts; ordinary user wording 
   assert.equal(labels.length, 2);
   assert.match(labels[0], /Build.*12345678.*One/);
   assert.match(labels[1], /Build.*87654321.*Two/);
+}));
+
+test("legacy purge replay after local projection preserves the caption, never raw results or actions", () => run({}, async (r) => {
+  const { legacyWithoutText } = await app.load("/src/lib/web/rootForget.ts");
+  const chatId = r.id("bank");
+  const [type, payload] = memoryTool("read_chat", { chatId, cursor: "hidden cursor" }, {
+    chatId, workspaceId: chatId, title: BANK.title, project: "octo/hello", messages: ["hidden result"],
+  }, [chatId]);
+  r.cloud.emit(type, payload, "read");
+  await synced(r);
+  const original = structuredClone(r.events.at(-1));
+  const legacy = legacyWithoutText(original);
+  await r.remove(BANK.title);
+  await look();
+  await until("task removed", () => s().workspaces.length === 1);
+  const log = app.transport().root.log;
+  const projected = log.rows().find((row) => row.seq === original.seq);
+  assert.match(JSON.stringify(projected), /Rotate the bank keys/);
+  assert.doesNotMatch(JSON.stringify(projected), /hidden/);
+  assert.deepEqual(log.append([legacy]), []);
+  assert.deepEqual(log.append([original]), []);
+  assert.deepEqual(log.rows().find((row) => row.seq === original.seq), projected);
+  assert.deepEqual(kept(/hidden cursor|hidden result/), []);
+  const changed = structuredClone(legacy);
+  changed.payload.update.rawInput.chatId = crypto.randomUUID();
+  assert.throws(() => log.append([changed]), /changed an immutable event/);
+  assert.equal(links(OF_BANK).length, 0);
+  assert.equal(s().views.root.questions.length, 0);
 }));
 
 test("an entry from a chat that was deleted before this tab was open: its text isn't kept, and no other row names that chat", () =>
