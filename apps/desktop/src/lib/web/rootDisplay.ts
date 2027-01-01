@@ -11,7 +11,7 @@ export function noteMessage(text: string): string {
   if (!text.startsWith(notes)) return text;
   let items: unknown;
   try { items = JSON.parse(text.slice(notes.length).trimStart().split("\n")[0]); } catch { items = []; }
-  const rows = Array.isArray(items) ? items.map(object).filter((row) => typeof row.chatId === "string" && typeof row.text === "string").map((row) => strings(row, ["chatId", "workspaceId", "project", "title", "kind", "text"])) : [];
+  const rows = Array.isArray(items) ? items.map(object).filter((row) => typeof row.chatId === "string" && typeof row.text === "string" && row.from !== "Suneiro").map((row) => strings(row, ["chatId", "workspaceId", "project", "title", "kind", "text"])) : [];
   return `${notes}\n${JSON.stringify(rows)}`;
 }
 

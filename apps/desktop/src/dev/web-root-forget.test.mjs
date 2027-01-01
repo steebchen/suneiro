@@ -578,6 +578,34 @@ test("legacy purge replay after local projection preserves the caption, never ra
   assert.equal(s().views.root.questions.length, 0);
 }));
 
+test("legacy waiting text and distinct updates from one task survive replay and deletion", () => run({}, async (r) => {
+  const chatId = r.id("bank");
+  const source = {chatId, workspaceId: chatId, project: "octo/hello", title: BANK.title};
+  const wake = (kind, text) => r.cloud.emit("user_message", { text: "[Notes from chats]\n" + JSON.stringify([{...source, kind, text}]) }, crypto.randomUUID());
+  wake("waiting", "WAIT-SHOWN");
+  r.cloud.emit("note", { ...source, noteId: "first", kind: "finished", text: "FIRST" });
+  wake("finished", "FIRST");
+  wake("finished", "SECOND");
+  r.cloud.emit("note", { ...source, noteId: "permission", kind: "waiting", text: "WAIT-HIDDEN" });
+  r.cloud.emit("user_message", { origin: "task_notes", text: "[Notes from chats]\n" + JSON.stringify([{...source, kind: "waiting", text: "WAIT-HIDDEN"}]) }, crypto.randomUUID());
+  const check = () => {
+    const updates = [...doc.querySelectorAll("[data-task-update]")].map(text).join(" ");
+    assert.match(updates, /WAIT-SHOWN.*FIRST.*SECOND/);
+    assert.equal(updates.split("FIRST").length, 2);
+    assert.doesNotMatch(main(), /WAIT-HIDDEN|Notes from chats/);
+    assert.equal(doc.querySelectorAll("[data-human-message]").length, 1);
+  };
+  await synced(r);
+  check();
+  await r.remove(BANK.title);
+  await look();
+  await until("one task", () => s().workspaces.length === 1);
+  r.cloud.purge();
+  await reload(r);
+  await synced(r);
+  check();
+}));
+
 test("an entry from a chat that was deleted before this tab was open: its text isn't kept, and no other row names that chat", () =>
   run({ started: false }, async (r) => {
     await app.newChat("Rotate the bank keys");

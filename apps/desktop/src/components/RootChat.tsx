@@ -184,7 +184,9 @@ export function NoteCards({ notes }: { notes: RootNote[] }) {
 
 /** Web: what one task told Root. All of it comes from the task, so it is shown as text and never formatted. */
 export function NoteRow({ note, legacy = false }: { note: RootNoteRow & { workspaceId?: string }; legacy?: boolean }) {
-  const { says, text } = noteWords(note);
+  const { says, text: visible } = noteWords(note);
+  // Before standalone notes, waiting text was part of the visible wake card.
+  const text = legacy ? note.text : visible;
   const available = useTaskLink(note.chatId);
   const kind = KIND[note.kind] ?? KIND.question;
   if (note.deleted) return <div data-root-note={note.kind} className="py-2 text-xs text-muted">A task that was deleted</div>;

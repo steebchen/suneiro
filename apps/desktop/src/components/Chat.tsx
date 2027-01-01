@@ -67,12 +67,21 @@ export function Chat({ sessionId, workspaceId }: { sessionId: string; workspaceI
   const noted = useMemo(() => {
     const byItem = new Map<string, NonNullable<ReturnType<typeof chatNotes>>>();
     if (sessionId !== ROOT_ID) return byItem;
-    const seen = new Set<string>();
+    // A matching standalone update consumes one copy in the corresponding wake.
+    const pending: { chatId: string; kind: string; text: string }[] = [];
     for (const item of items) {
-      if (item.kind === "rootNote") seen.add(item.note.chatId);
+      if (item.kind === "rootNote") pending.push(item.note);
       if (item.kind !== "user") continue;
       const updates = chatNotes(item.text);
-      if (updates) byItem.set(item.key, updates.filter((n) => !seen.has(n.chatId)));
+      if (!updates) continue;
+      byItem.set(item.key, updates.filter((n) => {
+        const at = pending.findIndex((row) => row.chatId === n.chatId && row.kind === n.kind &&
+          (row.text === n.text || (n.kind === "waiting" && !row.text)));
+        if (at < 0) return true;
+        pending.splice(at, 1);
+        return false;
+      }));
+      pending.length = 0;
     }
     return byItem;
   }, [items, sessionId]);
