@@ -23,10 +23,15 @@ whether it is on.
 - **Not sent elsewhere by an edit.** With a new host or program, saved values have to be entered again.
 - **Never logged** and never in an event, an error report or a chat. An agent's configuration file that can't be read is
   named without the parser's message, which can quote the file.
-- **Not in what an agent reports** (`crates/core/src/hidden.rs`). Its errors, its last output, everything it says before its
-  first prompt and a tool that failed before it ran can quote a server's entry. The address after the host, the arguments and
-  the values are replaced with `[hidden]` where the app reads them, so before they are shown, stored or given to the chat that
-  delegated the task. A tool that fails during a turn loses only what looks like a credential, not file names.
+- **Not in what an agent sends or prints** (`crates/core/src/hidden.rs`). An agent can quote a server's entry at any time,
+  for example in a warning about a slow start. So the app replaces these with `[hidden]` where it reads the agent's output,
+  before it is shown, stored or given to the chat that delegated the task:
+  - in errors, the agent's last output and every tool that failed: the address after the host, all arguments and all values;
+  - in everything else: header and variable values from 4 characters, and parts of the address and arguments from 8. What is
+    shorter, or an ordinary setting like `production`, only if the message names the server or one of its settings.
+
+  A folder or file that exists is no secret, and so file names stay readable. A model that read a value itself and writes it
+  in small pieces is not covered.
 - **Never given to the model.** On the Mac the agent's own process gets the values, as with its own servers, because it
   makes the connection. It runs as the user, so this is no barrier against a command that looks for them. In the cloud the
   agent doesn't get them at all: it connects to a relay in the task's supervisor, which adds the address and headers.
@@ -34,7 +39,7 @@ whether it is on.
 ## Kinds of server
 
 - **Mac: remote (Streamable HTTP) and local command.** All three agents take both through ACP. SSE is left out: it is
-  deprecated, and Codex doesn't take it. Remote needs HTTPS, except on this machine.
+  deprecated, and Codex doesn't take it. Remote needs HTTPS, except on this machine, and no `#` part.
 - **Cloud: remote only.** A local command would run beside the agent with its secrets in reach, and needs programs the
   machine may not have. Only public addresses, which the relay checks when it connects.
 - **Cloud tasks that run on the account's own provider key** have no relay and so no MCP servers. None are offered today.
@@ -50,7 +55,7 @@ Where an agent has a server of the same name itself, the agent decides which of 
 ## The agents' own servers (Mac)
 
 Read from files for display. Nothing is started and no network is used. An entry
-that the agent couldn't use, or a command with its arguments in the same text, is left out. Only name, host or program, and on/off leave the core.
+that the agent couldn't use (each has its own form), or a command that is more than a program, is left out. Only name, host or program, and on/off leave the core.
 
 | Agent | The user's | A repository's |
 |---|---|---|

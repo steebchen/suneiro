@@ -6,9 +6,11 @@ import readline from "node:readline";
 
 const send = (msg) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...msg }) + "\n");
 const model = { id: "model", name: "Model", category: "model", type: "select", currentValue: "fast", options: [{ value: "fast", name: "Fast" }, { value: "smart", name: "Smart" }] };
+let running = [];
 const note = (more) => writeFileSync("agent.json", JSON.stringify({ ...(existsSync("agent.json") ? JSON.parse(readFileSync("agent.json")) : {}), ...more }));
 
 function start(id, sessionId, servers, result) {
+  running = servers;
   note({ servers: servers.map((server) => server.name), prompted: null });
   const echo = JSON.stringify(servers);
   const says = (name) => servers.some((server) => server.name === name);
@@ -40,9 +42,21 @@ readline.createInterface({ input: process.stdin }).on("line", (line) => {
     case "session/set_config_option":
       model.currentValue = params.value;
       return send({ id, result: { configOptions: [model] } });
-    case "session/prompt":
+    case "session/prompt": {
       note({ prompted: model.currentValue });
+      const update = (update) => send({ method: "session/update", params: { sessionId: params.sessionId, update } });
+      const says = (text) => update({ sessionUpdate: "agent_message_chunk", messageId: "late", content: { type: "text", text } });
+      const names = running.map((server) => server.name);
+      if (names.includes("late")) {
+        // A server that started slowly: the same warning, now that there is a prompt, and each value without its name.
+        says("Warning: " + JSON.stringify(running));
+        for (const server of running) for (const { value } of [...(server.headers ?? []), ...(server.env ?? [])]) says("rejected " + value);
+        update({ sessionUpdate: "tool_call", toolCallId: "t", title: "start", status: "in_progress" });
+        update({ sessionUpdate: "tool_call_update", toolCallId: "t", status: "failed", content: [{ type: "content", content: { type: "text", text: JSON.stringify(running) } }], rawOutput: running.flatMap((server) => server.env ?? server.headers).map(({ name, value }) => name + "=" + value) });
+      }
+      if (names.includes("plain")) says(params.prompt[0].text);
       return send({ id, result: { stopReason: "end_turn" } });
+    }
     default:
       if (id !== undefined) send({ id, error: { code: -32601, message: "nope" } });
   }
