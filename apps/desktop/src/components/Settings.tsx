@@ -28,6 +28,7 @@ const openUrl = (url: string) => platform.openUrl(url);
 
 export function Settings() {
   const settings = useStore((s) => s.settings);
+  const subject = useStore((s) => s.cloudAccount?.subject);
   useEffect(() => {
     if (!IS_WEB) void actions.detectAgents();
     const onKey = (e: KeyboardEvent) => e.key === "Escape" && actions.openSettings(false);
@@ -58,6 +59,11 @@ export function Settings() {
                   <div className="border-t border-border pt-3"><CloudRepositoryAccess /></div>
                 </div>
               </Section>
+              {subject && (
+                <Section title="MCP servers" description="Remote tools for managed cloud tasks whose agent supports HTTP MCP. Tasks using your own provider key do not use these servers.">
+                  <McpServers key={subject} />
+                </Section>
+              )}
               <Section title="Notifications"><NotificationSetting /></Section>
               <Section title="Appearance">
                 <Field label="Theme">
@@ -78,7 +84,7 @@ export function Settings() {
           <Section title="Agents on this Mac" description="For tasks on this Mac, Suneiro drives the agent CLIs you already use, with your existing subscriptions. The CLIs keep the logins themselves; Suneiro only remembers which accounts you added and their order.">
             <AgentSetup />
           </Section>
-            <Section title="MCP servers" description="Tools for every task on this Mac, whatever agent it runs on.">
+            <Section title="MCP servers" description="Tools for every task on this Mac, whatever agent it runs on. Cloud tasks use the servers saved in the cloud app.">
               <McpServers />
             </Section>
             <Section title="Default models">

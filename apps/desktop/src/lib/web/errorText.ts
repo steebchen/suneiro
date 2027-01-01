@@ -74,6 +74,9 @@ export function errorText(error: unknown): string {
     const seconds = (error as { details?: { retryAfterSeconds?: unknown } }).details?.retryAfterSeconds;
     if (Number.isSafeInteger(seconds) && (seconds as number) > 0 && (seconds as number) <= 86_400) return `GitHub is limiting requests right now. Try again in ${taskTime(Math.ceil((seconds as number) / 60) * 60)}.`;
   }
+  if (code === "invalid_mcp_server") return "Check the server name, URL and headers. Names must be unique.";
+  if (code === "mcp_server_not_found") return "This MCP server was removed.";
+  if (code === "mcp_request_failed" || code === "mcp_server_unavailable") return "Suneiro Cloud couldn't confirm the MCP server request. Reopen Settings to check the saved list.";
   if (code === "project_budget_exhausted") return cloudFullText();
   if (code === "root_limit_reached") return rootLimitText(error);
   // As 503 it only says that the cloud can't answer.

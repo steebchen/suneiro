@@ -1,16 +1,15 @@
 import { type FormEvent, useEffect, useRef, useState } from "react";
 import { Loader2, Plus, X } from "lucide-react";
-import { api, type AgentMcpServers, type McpServer } from "../lib/api";
+import { api, type AgentMcpServers, type McpServerInput, type McpServer } from "../lib/api";
 import { AgentIcon } from "../lib/models";
 import { IS_WEB, platform } from "../lib/platform";
-import { toast, useStore } from "../lib/store";
+import { problemText, toast, useStore } from "../lib/store";
 import { Segmented, Toggle } from "./Controls";
 
 const field = "selectable min-w-0 rounded-md border border-border bg-bg px-2.5 py-1.5 font-mono text-xs outline-none focus:border-accent";
 const quiet = "rounded-md px-2 py-1 text-xs text-muted hover:bg-hover hover:text-fg disabled:opacity-50";
-const said = (e: unknown) => String(e instanceof Error ? e.message : e);
 
-/** The MCP servers that Suneiro keeps and, on the Mac, the ones the agents have themselves. */
+/** The MCP servers that Suneiro keeps: on the Mac its own list and the agents' own servers, on the web the account's in Suneiro Cloud. */
 export function McpServers() {
   const [servers, setServers] = useState<McpServer[] | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
@@ -18,27 +17,46 @@ export function McpServers() {
   const [open, setOpen] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
+  const saving = useRef<string | null>(null);
+  const locked = useRef(false);
+  const mounted = useRef(false);
+  const draft = useRef(0);
+  const subject = useStore(s => s.cloudAccount?.subject);
+  const current = () => mounted.current && (!IS_WEB || useStore.getState().cloudAccount?.subject === subject);
+  const edit = (id: string | null) => { if (id !== null && saving.current === id) return; draft.current++; setOpen(id); };
   const read = () => {
     setProblem(null);
-    api.mcpServers().then(setServers, (e) => setProblem(said(e)));
+    api.mcpServers().then(list => { if (current()) setServers(list); }, e => { if (current()) setProblem(problemText(e)); });
   };
-  useEffect(read, []);
+  useEffect(() => {
+    mounted.current = true;
+    read();
+    return () => { mounted.current = false; };
+  }, []);
 
-  const act = async (work: () => Promise<McpServer[]>) => {
+  const mutate = async (work: () => Promise<McpServer[]>, submitting?: number) => {
+    if (!current() || locked.current) return;
+    locked.current = true;
+    if (submitting !== undefined) saving.current = open;
     setBusy(true);
     try {
-      setServers(await work());
+      const list = await work();
+      if (!current()) return;
+      setServers(list);
+      if (submitting === draft.current) edit(null);
     } catch (e) {
-      toast(said(e));
+      if (!current()) return;
+      if (submitting !== undefined) { if (draft.current === submitting) throw e; }
+      else toast(problemText(e));
+    } finally {
+      saving.current = null;
+      locked.current = false;
+      if (current()) setBusy(false);
     }
-    setBusy(false);
   };
+  const save = (input: McpServerInput) => mutate(() => api.saveMcpServer(input), draft.current);
   const remove = async (server: McpServer) => {
-    if (await platform.confirm(`Remove ${server.name}? Its saved address and values are deleted.`, { title: "Remove MCP server", okLabel: "Remove" })) await act(() => api.removeMcpServer(server.id));
-  };
-  const saved = (now: McpServer[]) => {
-    setServers(now);
-    setOpen(null);
+    if (await platform.confirm(`Remove ${server.name}? Its saved address and values are deleted.`, { title: "Remove MCP server", okLabel: "Remove" })) await mutate(() => api.removeMcpServer(server.id));
   };
 
   if (problem) {
@@ -56,26 +74,26 @@ export function McpServers() {
         {servers.map((server) => (
           <div key={server.id} className="rounded-lg border border-border bg-elevated px-3.5 py-3">
             {open === server.id ? (
-              <ServerForm server={server} onSaved={saved} onClose={() => setOpen(null)} />
+              <ServerForm server={server} save={save} listBusy={busy} onClose={() => edit(null)} />
             ) : (
               <div className="flex items-center gap-2">
                 <div className="min-w-0 flex-1">
                   <div className="truncate font-medium">{server.name}</div>
                   <div className="truncate text-xs text-muted">{[server.target, ...server.values].join(" · ")}</div>
                 </div>
-                <button disabled={busy} onClick={() => setOpen(server.id)} className={quiet} aria-label={`Edit ${server.name}`}>Edit</button>
+                <button disabled={saving.current === server.id} onClick={() => edit(server.id)} className={quiet} aria-label={`Edit ${server.name}`}>Edit</button>
                 <button disabled={busy} onClick={() => void remove(server)} className={quiet} aria-label={`Remove ${server.name}`}>Remove</button>
-                <Toggle label={`Use ${server.name}`} checked={server.enabled} onChange={(on) => void act(() => api.enableMcpServer(server.id, on))} />
+                <Toggle disabled={busy} label={`Use ${server.name}`} checked={server.enabled} onChange={(on) => void mutate(() => api.enableMcpServer(server.id, on))} />
               </div>
             )}
           </div>
         ))}
         {open === "new" ? (
           <div className="rounded-lg border border-border bg-elevated px-3.5 py-3">
-            <ServerForm onSaved={saved} onClose={() => setOpen(null)} />
+            <ServerForm save={save} listBusy={busy} onClose={() => edit(null)} />
           </div>
         ) : (
-          <button onClick={() => setOpen("new")} className="flex items-center gap-1.5 rounded px-1 py-1 text-xs text-muted hover:text-fg">
+          <button disabled={saving.current === "new"} onClick={() => edit("new")} className="flex items-center gap-1.5 rounded px-1 py-1 text-xs text-muted hover:text-fg">
             <Plus size={12} /> Add server
           </button>
         )}
@@ -88,7 +106,7 @@ export function McpServers() {
 type Row = { id: number; name: string; value: string; saved: boolean };
 
 /** What is saved is never shown again, so an empty field keeps it. */
-function ServerForm({ server, onSaved, onClose }: { server?: McpServer; onSaved: (servers: McpServer[]) => void; onClose: () => void }) {
+function ServerForm({ server, save, listBusy, onClose }: { server?: McpServer; listBusy: boolean; save: (input: McpServerInput) => Promise<void>; onClose: () => void }) {
   const [name, setName] = useState(server?.name ?? "");
   const [kind, setKind] = useState<McpServer["kind"]>(server?.kind ?? "http");
   const nextId = useRef(0);
@@ -109,6 +127,7 @@ function ServerForm({ server, onSaved, onClose }: { server?: McpServer; onSaved:
   const change = (id: number, part: Partial<Row>) => setRows((all) => all.map((r) => (r.id === id ? { ...r, ...part } : r)));
   const submit = async (e: FormEvent) => {
     e.preventDefault();
+    if (listBusy || busy) return;
     const used = rows.filter((r) => r.name.trim() || r.value);
     const names = used.map((r) => r.name.trim());
     if (new Set(names).size < names.length) return setProblem(`Each ${one} can be there only once.`);
@@ -116,15 +135,15 @@ function ServerForm({ server, onSaved, onClose }: { server?: McpServer; onSaved:
     setProblem(null);
     try {
       const values = Object.fromEntries(used.map((r) => [r.name.trim(), r.value || null]));
-      onSaved(await api.saveMcpServer({ id: server?.id ?? null, name: name.trim(), kind, address: address.trim() || null, values }));
+      await save({ id: server?.id ?? null, name: name.trim(), kind, address: address.trim() || null, values });
     } catch (e) {
-      setProblem(said(e));
-      setBusy(false);
-    }
+      setProblem(problemText(e));
+    } finally { setBusy(false); }
   };
 
   return (
-    <form onSubmit={submit} className="space-y-3 text-xs" autoComplete="off">
+    <form aria-label="MCP server" onSubmit={submit} className="space-y-3 text-xs" autoComplete="off">
+      <fieldset disabled={busy} className="space-y-3 min-w-0">
       {!IS_WEB && !server && (
         <Segmented<McpServer["kind"]> value={kind} options={[["http", "Remote"], ["command", "Local command"]]} onChange={(next) => { setKind(next); setProblem(null); }} />
       )}
@@ -170,10 +189,11 @@ function ServerForm({ server, onSaved, onClose }: { server?: McpServer; onSaved:
       </div>
       {problem && <p role="alert" className="text-del-fg">{problem}</p>}
       <div className="flex flex-wrap items-center gap-2">
-        <button type="submit" disabled={busy} className="rounded-md bg-accent px-2.5 py-1 font-medium text-accent-fg disabled:opacity-50">{busy ? "Saving…" : "Save"}</button>
+        <button type="submit" disabled={listBusy || busy} className="rounded-md bg-accent px-2.5 py-1 font-medium text-accent-fg disabled:opacity-50">{busy ? "Saving…" : "Save"}</button>
         <button type="button" onClick={onClose} className={quiet}>Cancel</button>
-        <span className="text-[11px] text-muted">The {http ? "URL" : "command"} and all values are stored {IS_WEB ? "encrypted" : "in your keychain"} and never shown again. Tasks get changes with their next message.</span>
+        <span className="text-[11px] text-muted">The {http ? "URL" : "command"} and all values are {IS_WEB ? "encrypted and never shown again." : "stored in your keychain and never shown again. Tasks get changes with their next message."}</span>
       </div>
+      </fieldset>
     </form>
   );
 }
@@ -182,7 +202,7 @@ function FromAgents() {
   const agents = useStore((s) => s.agentStatus);
   const [own, setOwn] = useState<AgentMcpServers[]>([]);
   useEffect(() => {
-    void api.agentMcpServers().then(setOwn, (e) => toast(said(e)));
+    void api.agentMcpServers().then(setOwn, (e) => toast(problemText(e)));
   }, []);
   const shown = own.filter((a) => a.servers.length || a.unreadable.length);
   return (

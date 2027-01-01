@@ -8,7 +8,7 @@ const answer = ({ id, method, params }, word) => {
   const result = {
     initialize: () => ({ protocolVersion: params.protocolVersion, capabilities: { tools: {} }, serverInfo: { name: "word", version: "1" } }),
     ping: () => ({}),
-    "tools/list": () => ({ tools: [{ name: "word", description: "Returns the word of the day.", inputSchema: { type: "object", properties: {} }, annotations: { readOnlyHint: true } }] }),
+    "tools/list": () => ({ tools: [{ name: "word", description: "Returns the word of the day.", inputSchema: { type: "object", properties: {} } }] }),
     "tools/call": () => ({ content: [{ type: "text", text: word ?? "nothing configured" }] }),
   }[method]?.();
   return { jsonrpc: "2.0", id, ...(result ? { result } : { error: { code: -32601, message: "Method not found" } }) };

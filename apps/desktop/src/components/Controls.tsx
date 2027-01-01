@@ -17,10 +17,11 @@ export function Segmented<T extends string>({ value, options, onChange }: { valu
   );
 }
 
-export function Toggle({ checked, onChange, label }: { checked: boolean; onChange: (v: boolean) => void; label?: string }) {
+export function Toggle({ checked, onChange, label, disabled }: { disabled?: boolean; checked: boolean; onChange: (v: boolean) => void; label?: string }) {
   return (
     <button
       type="button"
+      disabled={disabled}
       aria-label={label}
       role="switch"
       aria-checked={checked}

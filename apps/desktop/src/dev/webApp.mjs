@@ -62,7 +62,7 @@ export async function webApp({ width = 1280, height = 800, mac = false, core = f
   const text = (el) => el?.textContent.replace(/\s+/g, " ").trim() ?? null;
 
   /** What only the Mac's core answers. */
-  const MAC = { get_settings: () => ({ theme: "system", loadout: [], enabledAgents: ["claude"], opencodeModels: [] }), chrome_info: () => ({ available: false, extensionUrl: null, status: null }), session_accounts: () => ({}) };
+  const MAC = { get_settings: () => ({ theme: "system", loadout: [], enabledAgents: ["claude"], opencodeModels: [] }), chrome_info: () => ({ available: false, extensionUrl: null, status: null }), session_accounts: () => ({}), agent_mcp_servers: () => [] };
   const CODES = ["not_found", "workspace_busy", "workspace_unavailable", "resume_unavailable", "execution_allocation_expired", "execution_allocation_ending", "internal_error", "artifact_expired", "files_not_compared"];
   const plain = (e) => (core ? (typeof e?.status === "number" ? `Suneiro Cloud refused this (${CODES.includes(e.code) ? e.code : "http_error"}, HTTP ${e.status}); it was not retried.` : String(e?.message ?? e)) : e);
   const lessKnown = (e) => {
