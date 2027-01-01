@@ -20,6 +20,7 @@ export interface Transport {
     onData: (data: Uint8Array) => void,
     onExit: () => void,
   ): Promise<void>;
+  canOpenTask?(id: string): boolean;
 }
 
 let current: Transport = tauriTransport;

@@ -1124,6 +1124,9 @@ export class PhantomWebTransport implements Transport {
     await this.checkNamed();
   }
 
+  // Historical references do not themselves authorize navigation.
+  canOpenTask = (id: string) => !this.closed && !this.removed.has(id) && !!this.byTask(id);
+
   private namedByRoot = () => chatsIn(this.root?.log?.rows() ?? []);
 
   /** Root's rows can tell of a chat that this tab never had in its list, because it was deleted before: until the chat is erased, the cloud still sends its text. */
@@ -1816,8 +1819,8 @@ export class PhantomWebTransport implements Transport {
   }
 
   /**
-   * What Root's chat has of deleted chats goes at once, by the cloud's own rule (rootForget.ts). The cloud does the same later, and says so
-   * only to whoever reads the chat again. `fresh`: new events that the app hasn't seen yet; returned without the text.
+   * Keep the visible transcript, not the underlying tool payloads or pending actions.
+   * Apply the same projection to cached and incoming events before publishing them.
    */
   private forgetChats(root: Link, fresh: CoreEvent[] = []): CoreEvent[] {
     const log = this.ensureLog(root);
@@ -1899,7 +1902,11 @@ export class PhantomWebTransport implements Transport {
     // The next message ends it, before the task says so.
     if (!replay && events.some((e) => e.type === "userMessage")) this.setAsks(link, null);
     // The task's own copy comes right after, also of a history that is read. Root is never paused.
-    const shown = (link.root ? events : events.map(withoutEnd)).map((e) => (isAsk(e) && (replay || !link.log!.isOpen(e.requestId)) ? ({ type: "cloudIgnored", sessionId, cloudSeq: e.cloudSeq } as unknown as CoreEvent) : e));
+    const shown = (link.root ? events : events.map(withoutEnd)).map((e): CoreEvent => {
+      if (!isAsk(e) || (!replay && link.log!.isOpen(e.requestId))) return e;
+      if (link.root && e.type === "question") return { type: "rootCard", sessionId, cloudSeq: e.cloudSeq, requestId: e.requestId, schema: e.schema };
+      return { type: "cloudIgnored", sessionId, cloudSeq: e.cloudSeq } as unknown as CoreEvent;
+    });
     this.emit(...shown.map((event) => ({ type: "cloudEvent", sessionId, seq: event.cloudSeq!, event }) as CoreEvent), ...link.log!.closings(), ...(draft === undefined ? [] : [{ type: "rootDraft", sessionId, draft } as const]));
     this.arrived(link);
   }

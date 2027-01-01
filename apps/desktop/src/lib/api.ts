@@ -299,7 +299,8 @@ export type CoreEvent = (| { type: "cloudRecoveryState"; sessionId: string; stat
   | { type: "rootMemory"; sessionId: string; id: string; change: "removed" }
   /** Web, Root's chat: from here on Root works from a summary of the rows above (`compacted`), or without them (`reset`). */
   | { type: "rootSummary"; sessionId: string; change: "compacted" | "reset" }
-  /** Web, Root's chat: a chat was deleted, and these rows of the past stand without its text from now on. */
+  /** Web: an inert record of a request; never place it in the pending queue. */
+  | { type: "rootCard"; sessionId: string; requestId: string; schema: unknown }
   | { type: "rootRemoved"; sessionId: string; rows: CoreEvent[] }
   /** Web, Root's chat: what it is writing, the whole text so far; null when that is over. Never stored: only the rows of the turn count. */
   | { type: "rootDraft"; sessionId: string; draft: RootDraft | null }

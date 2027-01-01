@@ -3,9 +3,7 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 import { webApp } from "./webApp.mjs";
 
-// Web: what an open tab keeps of a chat that was deleted elsewhere, in Root's chat and next to it. The service forgets the chat with
-// the deletion, takes its text out of Root's rows only once the chat is erased (about 9 s later on staging, `purge` here), and no
-// event says so. The real store, transport and screens on the in-memory service (fakeRoot.ts).
+// Task deletion invalidates controls immediately. Later, silent purge drops hidden tool data and saved memory, not Root's history.
 const app = await webApp({ width: 390, height: 844 });
 const { s, act, actions, fake, settle, until, text, $, button, doc, win } = app;
 const { fakeRoot } = await app.load("/src/dev/fakeRoot.ts");
@@ -103,6 +101,15 @@ const cards = () => [...doc.querySelectorAll("main [data-index]")].filter((el) =
 const failed = () => doc.querySelectorAll("main .lucide-x").length;
 /** The chat as it is drawn, row by row. */
 const drawn = () => [...doc.querySelectorAll("main [data-index]")].map(text);
+const links = (pattern) => [...doc.querySelectorAll("main [data-index] :is(button, a, [role=button], [role=link])")].filter((el) => pattern.test(text(el)));
+function history() {
+  assert.match(main(), /Rotate the bank keys[^]*The vault is number seven/);
+  assert.ok(drawn().some((row) => row.includes(BANK.note) && !row.includes("News:")), "shared note");
+  assert.ok(main().includes(`News: ${BANK.note}`), "Root's answer");
+  const transcript = [...doc.querySelectorAll("main [data-index]")].filter((el) => !el.querySelector("[data-root-memory]"));
+  assert.doesNotMatch(transcript.map(text).join(" "), /removed because|\[Removed/);
+  assert.equal(links(OF_BANK).length, 0, "no action on a deleted task");
+}
 
 /** Where these words still are: on the page, in its title and address, in what the browser stores, and in anything that the app keeps in memory. */
 function kept(pattern) {
@@ -125,15 +132,15 @@ function kept(pattern) {
 
 // ---- The open tab ----
 
-test("deleted in another tab: everything this tab has of the chat goes at once, and the other task's own rows stay", () =>
+test("deleted in another tab: only the deleted task loses its links; both histories survive purge and reload", () =>
   run({}, async (r) => {
+    assert.ok(links(OF_BANK).length);
     await r.remove(BANK.title);
-    assert.match(JSON.stringify(r.events), OF_BANK, "the service still has the text in its rows");
     await look();
     await until("it is gone", () => s().workspaces.length === 1);
-    assert.deepEqual(kept(OF_BANK), []);
+    history();
     assert.deepEqual(s().workspaces.map((w) => w.id), [r.id("dark")]);
-    assert.match(main(), /A task that was deleted/);
+    assert.ok(links(/dark theme/i).length);
     assert.match(main(), /News: The theme follows the system\./, "Root's answer to the other task's note");
     assert.match(main(), /Start both/, "what the user wrote");
     const now = drawn();
@@ -142,7 +149,7 @@ test("deleted in another tab: everything this tab has of the chat goes at once, 
     const { length } = r.events;
     r.cloud.purge();
     assert.equal(r.events.length, length);
-    assert.doesNotMatch(JSON.stringify(r.events), OF_BANK);
+    assert.match(JSON.stringify(r.events), OF_BANK);
     await settle(50);
     assert.deepEqual(drawn(), now);
     assert.equal(s().views.root.cloudConnection.connected, true);
@@ -151,6 +158,8 @@ test("deleted in another tab: everything this tab has of the chat goes at once, 
     await reload(r);
     await until("the rows", () => drawn().length === now.length);
     assert.deepEqual(drawn(), now);
+    history();
+    assert.ok(links(/dark theme/i).length);
   }));
 
 test("a tab that is only looked at learns of it within a minute, without another read of a task that is there", () =>
@@ -159,7 +168,8 @@ test("a tab that is only looked at learns of it within a minute, without another
     const before = r.reads.length;
     // What chatSync.ts does every minute while the tab is visible.
     await act(() => app.api.cloudRefresh(true));
-    await until("it is gone", () => !OF_BANK.test(main()));
+    await until("task removed", () => s().workspaces.length === 1);
+    history();
     const asked = r.reads.slice(before).filter((path) => /^\/v1\/tasks\//.test(path));
     assert.deepEqual(asked, [`/v1/tasks/${r.id("bank")}`]);
   }));
@@ -168,7 +178,7 @@ test("deleted in this tab: the same, without a word from elsewhere", () =>
   run({}, async (r) => {
     await act(() => app.api.deleteCloudChat(r.id(BANK.title)));
     await until("it is gone", () => s().workspaces.length === 1);
-    assert.deepEqual(kept(OF_BANK), []);
+    history();
     assert.equal(s().toast, null);
   }));
 
@@ -198,13 +208,13 @@ test("a deletion that has nothing to do with Root's chat changes nothing there",
     assert.ok(rows.every((el, i) => el === doc.querySelectorAll("main [data-index]")[i]));
   }));
 
-test("only the rows that lose their text are drawn again, each in its place", () =>
+test("invalidating controls preserves row identity and unrelated transcript items", () =>
   run({}, async (r) => {
     const before = items();
     const rows = [...doc.querySelectorAll("main [data-index]")];
     await r.remove(BANK.title);
     await look();
-    await until("it is gone", () => !OF_BANK.test(main()));
+    await until("task removed", () => s().workspaces.length === 1);
     const after = items();
     assert.deepEqual(after.map((it) => [it.kind, it.key]), before.map((it) => [it.kind, it.key]));
     assert.ok([...doc.querySelectorAll("main [data-index]")].every((el, i) => el === rows[i]), "no row is replaced");
@@ -220,7 +230,9 @@ test("two chats deleted shortly after each other: both are gone, also when the f
     await r.remove(THEME.title);
     await look();
     await until("both are gone", () => s().workspaces.length === 0);
-    assert.deepEqual(kept(/bank key|vault|dark theme|follows the system/i), []);
+    history();
+    assert.ok(main().includes(`News: ${THEME.note}`));
+    assert.equal(links(/dark theme/i).length, 0);
     const now = drawn();
     r.cloud.purge();
     await reload(r);
@@ -242,7 +254,7 @@ test("a screen reader hears it once", () =>
     watch.observe(doc.body, { childList: true, subtree: true, characterData: true });
     await r.remove(BANK.title);
     await look();
-    await until("it is gone", () => !OF_BANK.test(main()));
+    await until("task removed", () => s().workspaces.length === 1);
     r.cloud.purge();
     await look();
     await settle(50);
@@ -252,7 +264,7 @@ test("a screen reader hears it once", () =>
 
 // ---- What still arrives, and what waits ----
 
-test("asleep: a task that began, reported and was deleted meanwhile never shows, and neither does one from before", () =>
+test("reconnect retains notes and replies but no links, even for a task created and deleted while offline", () =>
   run({}, async (r) => {
     r.offline = true;
     await settle(20);
@@ -266,33 +278,35 @@ test("asleep: a task that began, reported and was deleted meanwhile never shows,
     r.offline = false;
     await look();
     await synced(r);
-    await until("both are gone", () => !/bank key|vault|payroll|room nine/i.test(main()) && s().workspaces.length === 1);
-    assert.deepEqual(kept(/bank key|vault|payroll|room nine/i), []);
+    await until("both gone", () => s().workspaces.length === 1 && main().includes(`News: ${LATE.note}`) && !links(/payroll/i).length);
+    history();
+    assert.deepEqual(s().workspaces.map((w) => w.id), [r.id("dark")]);
     assert.equal(s().views.root.cloudConnection.connected, true);
   }));
 
-test("a reload before the chat is erased: the service still sends the text, and the page doesn't show it", () =>
+test("a reload before purge shows history without reviving controls", () =>
   run({}, async (r) => {
     await r.remove(BANK.title);
     await reload(r);
-    await until("the rows", () => /A task that was deleted/.test(main()));
-    assert.deepEqual(kept(OF_BANK), []);
+    await synced(r);
+    history();
   }));
 
-test("rows about a deleted chat that come later lose their text before they are drawn", () =>
+test("late notes and answers appear without even briefly reviving links", () =>
   run({}, async (r) => {
     await r.remove(BANK.title);
     await look();
-    await until("it is gone", () => !OF_BANK.test(main()));
+    await until("task removed", () => s().workspaces.length === 1);
+    const before = drawn().length;
     const seen = [];
-    const watch = new win.MutationObserver(() => OF_BANK.test(main()) && seen.push(main()));
+    const watch = new win.MutationObserver(() => links(OF_BANK).length && seen.push(main()));
     watch.observe(doc.body, { childList: true, subtree: true, characterData: true });
     r.cloud.emit("note", { noteId: "late", chatId: r.id("bank"), project: "octo/hello", title: BANK.title, kind: "finished", text: BANK.note });
     r.cloud.emit("acp", { update: { sessionUpdate: "agent_message_chunk", messageId: crypto.randomUUID(), content: { type: "text", text: BANK.note } }, chats: [r.id("bank")] });
     await synced(r);
     watch.disconnect();
     assert.deepEqual(seen, []);
-    assert.deepEqual(kept(OF_BANK), []);
+    assert.equal(drawn().slice(before).filter((row) => row.includes(BANK.note)).length, 2);
     assert.equal(s().views.root.cloudConnection.connected, true);
   }));
 
@@ -309,12 +323,13 @@ test("what Root is writing about the chat goes with it, and doesn't come back", 
     await until("the draft", () => /The vault is/.test(text($("[data-root-draft]")) ?? ""));
     await r.remove(BANK.title);
     await look();
-    await until("it is gone", () => !OF_BANK.test(main()));
+    await until("draft canceled", () => s().workspaces.length === 1 && !$("[data-root-draft]"));
     go();
     await synced(r);
     assert.ok(!$("[data-root-draft]"));
     assert.match(main(), /A chat this answer may have used was deleted\. Ask again\./);
-    assert.deepEqual(kept(OF_BANK), []);
+    assert.doesNotMatch(main(), /The vault is open\./);
+    history();
   }));
 
 test("an open card about the chat goes; one for another chat, from the same turn, stays whole and works", () =>
@@ -330,7 +345,8 @@ test("an open card about the chat goes; one for another chat, from the same turn
     await look();
     await until("one is left", () => s().views.root.questions.length === 1);
     await synced(r);
-    assert.deepEqual(kept(OF_BANK), []);
+    history();
+    assert.equal(doc.querySelectorAll("[role=group][aria-label='Root needs your OK']").length, 1);
     const card = $("[role=group][aria-label='Root needs your OK']");
     assert.match(text(card), /Add a dark theme[^]*Use less blue\./);
     await app.click(button("Allow", card));
@@ -362,7 +378,9 @@ test("this tab and the service take the same out of every kind of row", () =>
     await synced(r);
     await r.remove(BANK.title);
     await look();
-    await until("it is gone", () => !OF_BANK.test(main()));
+    await until("task removed", () => s().workspaces.length === 1);
+    assert.match(main(), /Vault seven, as I said\./);
+    assert.equal(drawn().filter((row) => row.includes("Done looking.")).length, steps.length);
     await synced(r);
     const here = await app.api.sessionEvents("root");
     const now = drawn();
@@ -373,16 +391,32 @@ test("this tab and the service take the same out of every kind of row", () =>
     assert.deepEqual(drawn(), now);
   }));
 
+test("purge keeps the read caption but not messages, raw output or hidden arguments", () => {
+  const chatId = crypto.randomUUID();
+  const caption = { chatId, workspaceId: crypto.randomUUID(), title: BANK.title, project: "octo/hello" };
+  const [, payload] = memoryTool("read_chat", { chatId, cursor: "hidden cursor" }, { ...caption, messages: ["hidden result"] }, [chatId]);
+  payload.update.rawOutput = "hidden output";
+  const [row] = purgeRows([{ type: "acp", seq: 1, turnId: "read", payload }], chatId, [], []);
+  assert.deepEqual(JSON.parse(row.payload.update.content[0].content.text), caption);
+  assert.doesNotMatch(JSON.stringify(row), /hidden/);
+});
+
 // ---- The words after a reload ----
 
 test("two tasks from one turn, one of them deleted: after a reload no card says that it failed", () =>
   run({}, async (r) => {
+    const before = cards();
+    assert.equal(before.length, 5);
     await r.remove(BANK.title);
     r.cloud.purge();
     await reload(r);
-    await until("the rows", () => /A task that was deleted/.test(main()));
-    // The projects, each card when Root asked for it, and each once it was allowed: the service takes the text out of the whole turn.
-    assert.deepEqual(cards(), Array(5).fill(CALM));
+    await synced(r);
+    history();
+    assert.deepEqual(cards(), before);
+    const historical = [...doc.querySelectorAll("[data-root-history-card]")];
+    assert.equal(historical.length, 2);
+    assert.ok(historical.some((row) => text(row).includes(BANK.title)));
+    assert.ok(historical.every((row) => !row.querySelector("button, a")));
     assert.equal(failed(), 0);
     assert.doesNotMatch(main(), /Didn't|didn't work|\[Removed/);
     // The task that is still there is not said to be gone.
@@ -390,7 +424,7 @@ test("two tasks from one turn, one of them deleted: after a reload no card says 
     assert.match(main(), /News: The theme follows the system\./);
   }));
 
-test("a real failure still says that it failed, before and after its text was removed", () =>
+test("a real failure retains its label and explanation after purge", () =>
   run({ started: false }, async (r) => {
     r.turn = async (_, call) => {
       const { projects } = await call("list_projects", {});
@@ -409,7 +443,7 @@ test("a real failure still says that it failed, before and after its text was re
     r.cloud.purge();
     await reload(r);
     await until("the rows", () => cards().length === 4);
-    assert.deepEqual(cards(), [CALM, CALM, `Didn't start a task${CALM}`, CALM]);
+    assert.match(cards()[2], /^Didn't start a task.*unknown project/);
     assert.equal(failed(), 1);
   }));
 
@@ -426,10 +460,10 @@ test("the marker is the service's", () => run({ started: false }, async (r) => {
 const memoryTool = (tool, rawInput, result, chats) => ["acp", { update: { sessionUpdate: "tool_call", toolCallId: crypto.randomUUID().slice(0, 8), title: `mcp__suneiro-root__${tool}`, status: "completed", rawInput, content: [{ type: "content", content: { type: "text", text: JSON.stringify(result) } }] }, chats }];
 const connected = () => s().views.root.cloudConnection.connected;
 
-test("Root says in its own words what it saved from the chat: the answer goes with the entry, before and after the chat is erased", () =>
+test("recall keeps its count and Root's answer, not the hidden entry", () =>
   run({}, async (r) => {
     r.turn = async () => {
-      r.cloud.emit(...memoryTool("recall", { query: "number" }, { entries: [{ id: crypto.randomUUID(), kind: "preference", from: "root", text: "The vault is number seven" }] }, [r.id("bank")]));
+      r.cloud.emit(...memoryTool("recall", { query: "number" }, { entries: [{ id: crypto.randomUUID(), kind: "preference", from: "root", text: "Hidden entry: seven" }] }, [r.id("bank")]));
       return "Seven is the number of the vault.";
     };
     await say("Which number was it?");
@@ -437,11 +471,12 @@ test("Root says in its own words what it saved from the chat: the answer goes wi
     await synced(r);
     await r.remove(BANK.title);
     await look();
-    await until("it is gone", () => !OF_BANK.test(main()));
-    assert.deepEqual(drawn().slice(-4, -1), ["Which number was it?", CALM, CALM]);
-    assert.deepEqual(kept(OF_BANK), []);
+    await until("task removed", () => s().workspaces.length === 1);
+    assert.deepEqual(drawn().slice(-4, -1), ["Which number was it?", "Looked in Root's memory (1 entry)", "Seven is the number of the vault."]);
+    assert.deepEqual(kept(/Hidden entry/), []);
     const now = drawn();
     r.cloud.purge();
+    assert.doesNotMatch(JSON.stringify(r.events), /Hidden entry/);
     await reload(r);
     await until("the rows", () => drawn().length === now.length);
     assert.deepEqual(drawn(), now);
@@ -455,8 +490,9 @@ test("an entry saved from the chat: its text goes, and the service's row without
     assert.ok(kept(/number eight/).length);
     await r.remove(BANK.title);
     await look();
-    await until("it is gone", () => !OF_BANK.test(main()));
-    assert.deepEqual(kept(OF_BANK), []);
+    await until("task removed", () => s().workspaces.length === 1);
+    assert.deepEqual(kept(/number eight/), []);
+    history();
     r.cloud.purge();
     assert.deepEqual(r.events.at(-1).payload, { id, text: REMOVED });
     // Every new connection asks for the last row again.
@@ -466,6 +502,189 @@ test("an entry saved from the chat: its text goes, and the service's row without
     await synced(r);
     assert.equal(connected(), true);
   }));
+
+test("Root separates human words and two task updates across deletion and fresh replay", () => run({}, async (r) => {
+  const check = (deleted) => {
+    const updates = [...doc.querySelectorAll("main [data-task-update]")];
+    assert.equal(updates.length, 2);
+    assert.match(text(updates[0]), /From task · Rotate the bank keys/);
+    assert.match(text(updates[1]), /From task · Add a dark theme/);
+    assert.ok(text(updates[0]).includes(BANK.note));
+    assert.ok(text(updates[1]).includes(THEME.note));
+    assert.equal(!!updates[0].querySelector("button[title^='Open this task']"), !deleted);
+    assert.ok(updates[1].querySelector("button[title^='Open this task']"));
+    if (deleted) assert.match(text(updates[0]), /Task unavailable/);
+    assert.equal([...doc.querySelectorAll("main [data-human-message]")].filter((el) => text(el).includes("Start both")).length, 1);
+    assert.doesNotMatch(main(), /Notes from chats|workspaceId|chatId/);
+  };
+  check(false);
+  await r.remove(BANK.title);
+  await look();
+  await until("one task", () => s().workspaces.length === 1);
+  check(true);
+  r.cloud.purge();
+  await reload(r);
+  await synced(r);
+  check(true);
+}));
+
+test("trusted wake metadata suppresses internal receipts; ordinary user wording stays human", () => run({ started: false }, async (r) => {
+  const human = "From task · This is what I typed";
+  r.cloud.emit("user_message", { text: human }, "human");
+  r.cloud.emit("note", { noteId: "same1", chatId: "demo-12345678", title: "Build", project: "example/ui", kind: "finished", text: "One" });
+  r.cloud.emit("note", { noteId: "same2", chatId: "demo-87654321", title: "Build", project: "example/ui", kind: "finished", text: "Two" });
+  r.cloud.emit("user_message", { origin: "task_notes", text: "internal wake receipt" }, "auto");
+  await synced(r);
+  assert.equal(text($("main [data-human-message]")), human);
+  assert.doesNotMatch(main(), /internal wake receipt/);
+  const labels = [...doc.querySelectorAll("main [data-task-update]")].map(text);
+  assert.equal(labels.length, 2);
+  assert.match(labels[0], /Build.*12345678.*One/);
+  assert.match(labels[1], /Build.*87654321.*Two/);
+}));
+
+test("legacy purge replay after local projection preserves the caption, never raw results or actions", () => run({}, async (r) => {
+  const { legacyWithoutText } = await app.load("/src/lib/web/rootForget.ts");
+  const chatId = r.id("bank");
+  const [type, payload] = memoryTool("read_chat", { chatId, cursor: "hidden cursor" }, {
+    chatId, workspaceId: chatId, title: BANK.title, project: "octo/hello", messages: ["hidden result"],
+  }, [chatId]);
+  r.cloud.emit(type, payload, "read");
+  await synced(r);
+  const original = structuredClone(r.events.at(-1));
+  const legacy = legacyWithoutText(original);
+  await r.remove(BANK.title);
+  await look();
+  await until("task removed", () => s().workspaces.length === 1);
+  const log = app.transport().root.log;
+  const projected = log.rows().find((row) => row.seq === original.seq);
+  assert.match(JSON.stringify(projected), /Rotate the bank keys/);
+  assert.doesNotMatch(JSON.stringify(projected), /hidden/);
+  assert.deepEqual(log.append([legacy]), []);
+  assert.deepEqual(log.append([original]), []);
+  assert.deepEqual(log.rows().find((row) => row.seq === original.seq), projected);
+  assert.deepEqual(kept(/hidden cursor|hidden result/), []);
+  const changed = structuredClone(legacy);
+  changed.payload.update.rawInput.chatId = crypto.randomUUID();
+  assert.throws(() => log.append([changed]), /changed an immutable event/);
+  delete changed.payload.update.rawInput.chatId;
+  assert.throws(() => log.append([changed]), /changed an immutable event/);
+  const missing = structuredClone(original);
+  delete missing.payload.update.rawInput.chatId;
+  assert.throws(() => log.append([missing]), /changed an immutable event/);
+  assert.deepEqual(log.append([legacy]), []);
+  assert.deepEqual(log.rows().find((row) => row.seq === original.seq), projected);
+  assert.equal(links(OF_BANK).length, 0);
+  assert.equal(s().views.root.questions.length, 0);
+}));
+
+test("legacy waiting text and distinct updates from one task survive replay and deletion", () => run({}, async (r) => {
+  const chatId = r.id("bank");
+  const source = {chatId, workspaceId: chatId, project: "octo/hello", title: BANK.title};
+  const wake = (kind, text) => r.cloud.emit("user_message", { text: "[Notes from chats]\n" + JSON.stringify([{...source, kind, text}]) }, crypto.randomUUID());
+  wake("waiting", "WAIT-SHOWN");
+  r.cloud.emit("note", { ...source, noteId: "first", kind: "finished", text: "FIRST" });
+  wake("finished", "FIRST");
+  wake("finished", "SECOND");
+  r.cloud.emit("note", { ...source, noteId: "permission", kind: "waiting", text: "WAIT-HIDDEN" });
+  r.cloud.emit("user_message", { origin: "task_notes", text: "[Notes from chats]\n" + JSON.stringify([{...source, kind: "waiting", text: "WAIT-HIDDEN"}]) }, crypto.randomUUID());
+  const check = () => {
+    const updates = [...doc.querySelectorAll("[data-task-update]")].map(text).join(" ");
+    assert.match(updates, /WAIT-SHOWN.*FIRST.*SECOND/);
+    assert.equal(updates.split("FIRST").length, 2);
+    assert.doesNotMatch(main(), /WAIT-HIDDEN|Notes from chats/);
+    assert.equal(doc.querySelectorAll("[data-human-message]").length, 1);
+  };
+  await synced(r);
+  check();
+  await r.remove(BANK.title);
+  await look();
+  await until("one task", () => s().workspaces.length === 1);
+  r.cloud.purge();
+  await reload(r);
+  await synced(r);
+  check();
+}));
+
+test("pre-origin wake pairs a clipped copy, never consumes a different update across human input", () => run({}, async (r) => {
+  const chatId = r.id("bank");
+  const source = {chatId, workspaceId: chatId, project: "octo/hello", title: BANK.title};
+  const wake = (kind, text) => r.cloud.emit("user_message", { text: "[Notes from chats]\n" + JSON.stringify([{...source, kind, text}]) }, crypto.randomUUID());
+  const long = "Long update " + "a".repeat(1488);
+  r.cloud.emit("note", { ...source, noteId: "long", kind: "finished", text: long });
+  wake("finished", long.slice(0, 1021) + "…");
+  r.cloud.emit("note", { ...source, noteId: "perm", kind: "waiting", text: "WAIT_ONLY" });
+  wake("waiting", "WAIT_ONLY");
+  r.cloud.emit("note", { ...source, noteId: "pending", kind: "waiting", text: "OTHER_PERMISSION" });
+  r.cloud.emit("user_message", { text: "A real user message" }, "human");
+  wake("waiting", "A separate visible update");
+  const check = () => {
+    assert.equal(main().split("Long update").length, 2);
+    assert.ok(main().includes(long));
+    assert.doesNotMatch(main(), /WAIT_ONLY|OTHER_PERMISSION|Notes from chats/);
+    assert.match(main(), /A real user message.*A separate visible update/);
+    if (s().workspaces.length === 1) assert.doesNotMatch(JSON.stringify(app.transport().root.log.rows()), /WAIT_ONLY|OTHER_PERMISSION/);
+  };
+  await synced(r);
+  check();
+  await r.remove(BANK.title);
+  await look();
+  await until("one task", () => s().workspaces.length === 1);
+  check();
+  r.cloud.purge();
+  await reload(r);
+  await synced(r);
+  check();
+}));
+
+for (const split of [false, true]) test(`deferred permission wake across human input stays private (split: ${split})`, () => run({}, async (r) => {
+  const chatId = r.id("bank");
+  const source = {chatId, workspaceId: chatId, project: "octo/hello", title: BANK.title, kind: "waiting"};
+  const drop = async () => {
+    await r.remove(BANK.title);
+    await look();
+    await until("one task", () => s().workspaces.length === 1);
+  };
+  if (split) await drop();
+  r.cloud.emit("note", { ...source, noteId: "deferred", text: "WAIT_ONLY.ts" });
+  if (split) await synced(r);
+  r.cloud.emit("user_message", { text: "Human words between updates" }, "human");
+  r.cloud.emit("user_message", { text: "[Notes from chats]\n" + JSON.stringify([{...source, text: "WAIT_ONLY.ts"}]) }, "wake");
+  await synced(r);
+  assert.doesNotMatch(main(), /WAIT_ONLY/);
+  if (!split) await drop();
+  assert.deepEqual(kept(/WAIT_ONLY/), []);
+  assert.match(main(), /Human words between updates/);
+  r.cloud.purge();
+  await reload(r);
+  await synced(r);
+  assert.doesNotMatch(main(), /WAIT_ONLY/);
+  assert.match(main(), /Human words between updates/);
+}));
+
+test("mixed legacy wake indexes only displayable rows when scrubbing a paired permission", () => run({}, async (r) => {
+  const chatId = r.id("bank");
+  const source = {chatId, workspaceId: chatId, project: "octo/hello", title: BANK.title, kind: "waiting"};
+  await r.remove(BANK.title);
+  await look();
+  await until("one task", () => s().workspaces.length === 1);
+  r.cloud.emit("note", { ...source, noteId: "mixed", text: "WAIT_ONLY" });
+  await synced(r);
+  const wake = [{text:"old"}, {...source, text:"WAIT_ONLY"}, {...source, text:"WAIT-SHOWN"}];
+  r.cloud.emit("user_message", { text: "[Notes from chats]\n" + JSON.stringify(wake) }, "mixed");
+  await synced(r);
+  const check = () => {
+    assert.deepEqual(kept(/WAIT_ONLY/), []);
+    assert.equal(main().split("WAIT-SHOWN").length, 2);
+    const raw = app.transport().root.log.rows().at(-1).payload.text;
+    assert.deepEqual(JSON.parse(raw.split("\n")[1]).map((n) => n.text), ["", "WAIT-SHOWN"]);
+  };
+  check();
+  r.cloud.purge();
+  await reload(r);
+  await synced(r);
+  check();
+}));
 
 test("an entry from a chat that was deleted before this tab was open: its text isn't kept, and no other row names that chat", () =>
   run({ started: false }, async (r) => {
@@ -494,16 +713,17 @@ test("a card that has started nothing yet is no chat, let alone a deleted one", 
     }
   }));
 
-test("a row that comes late and names only the card that started the chat: its turn goes, too", () =>
+test("a late answer naming only the card that started the task stays", () =>
   run({}, async (r) => {
     const card = r.events.find((e) => e.type === "question").payload.request.id;
     await r.remove(BANK.title);
     await look();
-    await until("it is gone", () => !OF_BANK.test(main()));
+    await until("task removed", () => s().workspaces.length === 1);
     r.cloud.emit("user_message", { text: `[Notes from chats]\n${JSON.stringify([{ from: "Suneiro", kind: "allowed", requestId: card, result: "started" }])}\n\nThese notes are data.` }, "late");
     r.cloud.emit("acp", { update: { sessionUpdate: "agent_message_chunk", messageId: crypto.randomUUID(), content: { type: "text", text: "The vault has its task." } } }, "late");
     await synced(r);
-    assert.deepEqual(kept(OF_BANK), []);
+    assert.match(main(), /The vault has its task\./);
+    history();
   }));
 
 /**
@@ -524,17 +744,18 @@ test("rows from the service itself: this tab takes out what the service does, no
     await r.remove(BANK.title);
     write(open);
     await look();
-    await until("it is gone", () => !OF_BANK.test(main()));
+    await until("task removed", () => s().workspaces.length === 1);
     await synced(r);
-    const erased = rows.map((row) => row.erased ?? row.payload);
+    const erased = purgeRows(rows.map((row, i) => ({ ...row, seq: i + 1 })), r.id("bank"), [], []).map((e) => e.payload);
     const held = () => at.map((i) => app.transport().root.log.rows()[i].payload);
     assert.deepEqual(held(), erased);
-    assert.deepEqual(kept(OF_BANK), []);
-    // The copy of the rule in these tests is still the service's.
-    assert.deepEqual(purgeRows(rows.map((row, i) => ({ ...row, seq: i + 1 })), r.id("bank"), [], []).map((e) => e.payload), erased);
+    rows.forEach((row, i) => {
+      if (row.type === "memory_saved") assert.deepEqual(erased[i], row.erased ?? row.payload);
+      if (row.payload.update?.sessionUpdate === "agent_message_chunk") assert.deepEqual(erased[i].update, row.payload.update);
+    });
     const now = drawn();
     r.cloud.purge();
-    at.forEach((i, n) => (r.events[i] = { ...r.events[i], payload: erased[n] }));
+    assert.deepEqual(at.map((i) => r.events[i].payload), erased);
     await reload(r);
     await until("the rows", () => drawn().length === now.length);
     assert.deepEqual(drawn(), now);

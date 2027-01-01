@@ -1,10 +1,10 @@
 import type { RemoteEvent } from "../phantomEvents";
 import { FROM_CHATS, REMOVED } from "../root";
+import { displayPayload } from "./rootDisplay";
 
 /**
- * What a deleted chat takes out of Root's rows. The rule is the server's (steebchen/phantom, `apps/api/src/root/forget.ts`; its copy for
- * the tests is dev/rootForget.ts) and needs nothing but the rows: each one with text of a chat, or another one of its turn, names that chat. The server applies it once
- * the chat is erased, seconds or minutes after the deletion, and no event says so. The app applies it as soon as it knows of the deletion.
+ * Identify rows that may hold private tool results, including delayed and multi-source turns.
+ * Their presentation survives. The older removal form is only for replay compatibility.
  */
 export type Scope = { chats: ReadonlySet<string>; cards: Set<string>; turns: Set<string> };
 
@@ -46,7 +46,7 @@ export const losesText = (scope: Scope, row: RemoteEvent, isOpen: (card: string)
   isAbout(scope, row) && !(row.type === "question" && !scope.cards.has(row.payload.request?.id) && isOpen(row.payload.request?.id));
 
 /** The row as the server leaves it: its place, its IDs, and what the user typed. */
-export function withoutText(row: RemoteEvent): RemoteEvent {
+export function legacyWithoutText(row: RemoteEvent): RemoteEvent {
   const { payload } = row;
   const { update } = payload;
   if (row.type === "user_message") return String(payload.text ?? "").startsWith(FROM_CHATS) ? { ...row, payload: { text: `${FROM_CHATS}\n[]` } } : row;
@@ -82,4 +82,10 @@ export function chatsIn(rows: readonly RemoteEvent[]): Set<string> {
   }
   for (const { type, payload } of rows) if (type === "question") ids.delete(payload.request?.id);
   return new Set([...ids].filter(isUuid));
+}
+
+/** Keep what Root showed, never the source task's hidden tool data. */
+export function displayEvent(row: RemoteEvent, paired?: number[]): RemoteEvent {
+  const payload = displayPayload(row.type, row.payload, paired);
+  return payload === row.payload ? row : { ...row, payload };
 }

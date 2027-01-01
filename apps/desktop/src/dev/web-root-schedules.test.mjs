@@ -240,7 +240,8 @@ test("what a run wrote for the user names its schedule, as plain text without a 
   await draw(createElement(NoteRow, { note }), async (el) => {
     assert.equal(text(el.querySelector("p")), "From the schedule Failing CI");
     assert.equal(el.querySelector("a"), null);
-    assert.ok(el.querySelector("button[title^='Open this task']"));
+    assert.equal(el.querySelector("button[title^='Open this task']"), null);
+    assert.match(text(el), /Task unavailable/);
   });
   for (const odd of [null, "s1", {}, { id: "s1" }, { id: 1, name: "x" }, { id: "s1", name: " " }]) assert.equal(rootEvents("note", { ...NOTE, schedule: odd })[0].note.schedule, undefined);
 });
@@ -254,7 +255,14 @@ test("a schedule that paused itself says why, with the cloud's numbers, also for
     await draw(createElement(SchedulePausedRow, { schedule: event.schedule }), async (el) => (said = text(el)));
     return said;
   };
-  assert.equal(await paused("failing", "t1"), "The schedule Failing CI paused after 4 failed runs. Look at the last one. Open the task");
+  assert.equal(await paused("failing", "t1"), "The schedule Failing CI paused after 4 failed runs. Look at the last one.");
+  await run({ tasks: { "Run one": CI } }, async ({ ids }) => {
+    const chatId = ids["Run one"];
+    assert.match(await paused("failing", chatId), /Open the task$/);
+    await draw(createElement(NoteRow, { note: { ...NOTE, chatId, schedule: CI } }), async (el) => {
+      assert.ok(el.querySelector("button[title^='Open this task']"));
+    });
+  });
   assert.equal(await paused("owner_away"), "The schedule Failing CI paused because you haven't opened Suneiro for 21 days.");
   assert.equal(await paused("failing", null, null), "The schedule Failing CI paused after failed runs. Look at the last one.");
   for (const code of ["plan_ended", "repository_unavailable", "model_unavailable", "task_gone", "storage_full"]) assert.match(await paused(code), /paused because .+\.$/, code);

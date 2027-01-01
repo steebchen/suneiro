@@ -9,8 +9,8 @@ import { ROOT_ID, noteWords, type RootNote, type RootNoteRow, type RootRequest, 
 import { type CardSchedule, cardParts, pausedWhy } from "../lib/schedule";
 import { Chat } from "./Chat";
 import { ChatMenu } from "./DeleteChat";
-import { Markdown } from "./Markdown";
 import { RootInbox } from "./RootInbox";
+import { transport } from "../lib/transport";
 
 export const ROOT_TAGLINE = "One chat above all your projects.";
 
@@ -157,6 +157,7 @@ export function RootEmpty() {
 }
 
 function OpenChat({ workspaceId, sessionId, title, project }: { workspaceId: string; sessionId: string; title: string; project: string }) {
+  if (!useTaskLink(sessionId)) return <span className="flex min-w-0 gap-1 px-1 font-medium text-muted"><span className="truncate">{title}</span><span>{project}</span></span>;
   return (
     <button
       onClick={() => actions.openChat(workspaceId, sessionId)}
@@ -178,48 +179,29 @@ const KIND: Record<RootNote["kind"], { label: string; icon: typeof Check; tone: 
 
 /** Notes that woke Root, each linked to its chat. */
 export function NoteCards({ notes }: { notes: RootNote[] }) {
-  if (!notes.length) return null; // Root woke to a result; its row is already there.
-  return (
-    <div className="space-y-1.5 pt-5 pb-1">
-      {notes.map((n, i) => {
-        const kind = KIND[n.kind] ?? KIND.question;
-        return (
-          <div key={i} className="rounded-lg border border-border bg-panel px-3 py-2">
-            <div className="flex min-w-0 items-center gap-1.5 text-xs">
-              <kind.icon size={13} className={clsx("shrink-0", kind.tone)} />
-              <OpenChat workspaceId={n.workspaceId} sessionId={n.chatId} title={n.title} project={n.project} />
-              <span className="shrink-0 text-muted">{kind.label}</span>
-            </div>
-            <div className="selectable mt-1 max-h-28 overflow-y-auto text-[12.5px] text-fg/85">
-              <Markdown text={n.text} />
-            </div>
-          </div>
-        );
-      })}
-    </div>
-  );
+    return <>{notes.map((n, i) => <NoteRow key={i} note={{ ...n, noteId: String(i) }} legacy />)}</>;
 }
 
 /** Web: what one task told Root. All of it comes from the task, so it is shown as text and never formatted. */
-export function NoteRow({ note }: { note: RootNoteRow }) {
-  const { chat, says, text } = noteWords(note);
-  const kind = KIND[note.kind];
+export function NoteRow({ note, legacy = false }: { note: RootNoteRow & { workspaceId?: string }; legacy?: boolean }) {
+  const { says, text: visible } = noteWords(note);
+  // Before standalone notes, waiting text was part of the visible wake card.
+  const text = legacy ? note.text : visible;
+  const available = useTaskLink(note.chatId);
+  const kind = KIND[note.kind] ?? KIND.question;
+  if (note.deleted) return <div data-root-note={note.kind} className="py-2 text-xs text-muted">A task that was deleted</div>;
+  const title = note.title?.trim() || "Untitled task";
+  const caption = <><span className="font-medium text-fg">From task · <bdi>{title}</bdi></span>{note.project && <span> · <bdi>{note.project}</bdi></span>}{note.chatId && <span className="ml-1 font-mono text-[10px]">#{note.chatId.slice(-8)}</span>}</>;
   return (
-    <div data-root-note={note.kind} className="my-1.5 rounded-lg border border-border bg-panel px-3 py-2">
-      <div className="flex items-start gap-1.5 text-xs leading-5">
-        {note.schedule ? <Clock size={13} aria-hidden className="mt-[3.5px] shrink-0 text-muted" /> : <kind.icon size={13} aria-hidden className={clsx("mt-[3.5px] shrink-0", note.deleted ? "text-faint" : kind.tone)} />}
-        <p className="min-w-0 wrap-anywhere text-muted">
-          {note.deleted ? (
-            chat
-          ) : (
-            <>
-              <button onClick={() => actions.openChat(note.chatId, note.chatId)} title={`Open this task in ${note.project}`} className="text-left font-medium text-accent underline-offset-2 hover:underline">
-                {note.schedule ? <>From the schedule <b className="font-semibold">{note.schedule.name}</b></> : chat}
-              </button>{" "}
-              {says}
-            </>
-          )}
-        </p>
+    <div data-task-update data-root-note={legacy ? undefined : note.kind} className="my-2 rounded-lg border border-border border-l-2 border-l-accent/70 bg-panel px-3 py-2.5">
+      <div className="flex items-start gap-2 text-xs leading-5 text-muted">
+        <kind.icon size={14} aria-hidden className={clsx("mt-0.5 shrink-0", kind.tone)} />
+        <div className="min-w-0 flex-1 wrap-anywhere">
+          {available && note.chatId ? (
+            <button onClick={() => actions.openChat(note.workspaceId || note.chatId, note.chatId)} title={`Open this task in ${note.project}`} className="text-left underline-offset-2 hover:underline">{caption}</button>
+          ) : <>{caption}<span> · Task unavailable</span></>}
+          <p>{note.schedule ? `From the schedule ${note.schedule.name}` : says || kind.label}</p>
+        </div>
       </div>
       {text && <NoteText text={text} />}
     </div>
@@ -230,13 +212,14 @@ export const schedulePausedText = ({ name, code }: RootSchedulePaused) => `The s
 
 /** Web: the service paused a schedule. The task is the one it was about, if there is one. */
 export function SchedulePausedRow({ schedule: { name, code, chatId } }: { schedule: RootSchedulePaused }) {
+  const available = useTaskLink(chatId);
   const why = useStore((s) => pausedWhy(code, s.scheduleLimits));
   return (
     <div data-schedule-paused={code} className="my-1.5 flex items-start gap-1.5 rounded-lg border border-border bg-panel px-3 py-2 text-xs leading-5">
       <CircleAlert size={13} aria-hidden className="mt-[3.5px] shrink-0 text-warn" />
       <p className="min-w-0 wrap-anywhere text-muted">
         The schedule <b className="font-semibold text-fg">{name}</b> paused{why}
-        {chatId && (
+        {chatId && available && (
           <>
             {" "}
             <button onClick={() => actions.openChat(chatId, chatId)} className="font-medium text-accent underline-offset-2 hover:underline">
@@ -459,5 +442,10 @@ export function RootCardButtons({ sending, failed, always = false, onDecide }: {
       )}
     </div>
   );
+}
+
+// Subscribe to account/list updates. Resolve durable IDs from the current transport only.
+function useTaskLink(id: string | null) {
+  return useStore(() => !IS_WEB || (!!id && transport().canOpenTask?.(id) === true));
 }
 

@@ -222,7 +222,7 @@ export function DeleteChatDialog({ target }: { target: DeleteTarget }) {
             <>
               <p>The task is deleted from Suneiro Cloud for good, with its messages, images and results. It can't be restored.</p>
               <p>Work that wasn't pushed is lost. Branches and pull requests on GitHub stay.</p>
-              {hasRoot && <p>Root forgets this task too. It may also forget other things you told it, even decisions about other tasks. What you asked it to remember stays if it saved that right away, in your exact words.</p>}
+              {hasRoot && <p>Messages, updates and requests already shown in Root stay there. Links to this task stop working. Saved memories from the task are removed; your own saved words stay.</p>}
             </>
           )}
         </div>
