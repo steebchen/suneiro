@@ -1,4 +1,4 @@
-import type { AgentDef, PublishCheck, PublishCommand, PublishOutcome, CloudAccount, CoreEvent, Repo, RootClaude, RootMemory, RootMemoryChange, RootModelChoice, RootModels, SavedChanges, Session, Settings, Workspace, Branch, OpenPr, PrivateRefs } from "../api";
+import type { AgentDef, McpServer, McpServerInput, PublishCheck, PublishCommand, PublishOutcome, CloudAccount, CoreEvent, Repo, RootClaude, RootMemory, RootMemoryChange, RootModelChoice, RootModels, SavedChanges, Session, Settings, Workspace, Branch, OpenPr, PrivateRefs } from "../api";
 import { asksOf, checkEnvelope, cloudState, cloudTask, EventLog, eventTime, isAsk, isClosed, modelName, normalizeEvent, savedDiffOf, snapshotEvents, type RemoteEvent, type TaskSnapshot } from "../phantomEvents";
 import { fromRoot, ROOT_ID, type RootDraft } from "../root";
 import { readSchedule, readScheduleLimits, scheduledPrompt } from "../schedule";
@@ -278,6 +278,10 @@ const isRootOff = (e: unknown) => e instanceof PhantomError && e.status === 404 
 const DRAFTS_TTL_MS = 3_600_000;
 type SavedDraft = Pick<Link, "workspace" | "session" | "repositoryId" | "revision" | "plan" | "parentTaskId" | "sourceSnapshotId" | "machineSize"> & { /** Its first prompt was sent under this key, without a clear answer. */ operation?: string; /** Until when that request was open. */ sentAt?: number };
 
+const savedMcpServers = (answer: { servers?: McpServer[] } | null | undefined): McpServer[] => {
+  if (!Array.isArray(answer?.servers)) throw cloudUnreachable();
+  return answer.servers;
+};
 export class PhantomError extends Error {
   constructor(readonly status: number, readonly code: string, message: string, readonly details: Record<string, unknown> = {}) {
     super(message);
@@ -461,6 +465,10 @@ export class PhantomWebTransport implements Transport {
     remove_root_memory: ({ id }: { id: string }) => this.removeMemory(id),
     // Never with a key from before: the cloud would only repeat that answer, and entries saved since would stay.
     clear_root_memory: async () => void (await this.memory("DELETE", "", { confirm: "all" })),
+    mcp_servers: async () => savedMcpServers(await this.read("/v1/mcp-servers")),
+    save_mcp_server: async ({ server: { id, ...server } }: { server: McpServerInput }) => savedMcpServers(await this.write(id ? "PUT" : "POST", `/v1/mcp-servers${id ? `/${encodeURIComponent(id)}` : ""}`, server)),
+    enable_mcp_server: async ({ id, enabled }: { id: string; enabled: boolean }) => savedMcpServers(await this.write("PATCH", `/v1/mcp-servers/${encodeURIComponent(id)}`, { enabled })),
+    remove_mcp_server: async ({ id }: { id: string }) => savedMcpServers(await this.write("DELETE", `/v1/mcp-servers/${encodeURIComponent(id)}`, undefined)),
     root_claude: () => this.readClaude(),
     connect_root_claude: ({ kind, secret }: { kind: RootClaude["kind"]; secret: string }) => this.connectClaude(kind, secret),
     disconnect_root_claude: () => this.disconnectClaude(),

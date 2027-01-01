@@ -4,8 +4,6 @@ Suneiro keeps its own list of MCP servers. Every task can use them, whatever age
 configuration stays as it is: Suneiro shows it and never changes it. There are two lists, one on the Mac and one in
 Suneiro Cloud. They are separate and nothing is copied between them.
 
-The Mac part is built. The cloud part follows this note in its own change.
-
 ## Where each list is
 
 | | Mac | Cloud |
@@ -34,14 +32,15 @@ whether it is on.
 - **Mac: remote (Streamable HTTP) and local command.** All three agents take both through ACP. SSE is left out: it is
   deprecated, and Codex doesn't take it. Remote needs HTTPS, except on this machine.
 - **Cloud: remote only.** A local command would run beside the agent with its secrets in reach, and needs programs the
-  machine may not have.
+  machine may not have. Only public addresses, which the relay checks when it connects.
+- **Cloud tasks that run on the account's own provider key** have no relay and so no MCP servers. None are offered today.
 - Sign-in with OAuth is not part of this: remote servers take a token in a header.
 
 ## How tasks get them
 
 `Agents::connect` adds the servers that are on to `mcpServers` of `session/new`, `session/resume` and `session/load`. Agents
-read them only at startup, so after a change the next message restarts an idle chat's agent and resumes its conversation with the same model.
-Model discovery, titles, restricted reviewers and Root don't get them. Names are unique, and `suneiro…` is reserved.
+read them only at startup, so on the Mac after a change the next message restarts an idle chat's agent and resumes its conversation with the same model. In the cloud the task's supervisor asks for the list when the agent starts and before every turn: a server that is off or removed is
+gone with the next turn, a new one comes with new tasks and after a pause. Model discovery, titles, restricted reviewers and Root don't get them. Names are unique, and `suneiro…` is reserved.
 Where an agent has a server of the same name itself, the agent decides which of the two it uses.
 
 ## The agents' own servers (Mac)

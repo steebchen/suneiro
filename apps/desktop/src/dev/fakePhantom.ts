@@ -14,7 +14,7 @@
  * (`publishing`). Without it the cloud pushes to the branch name it had before. Every workspace command leaves its two events
  * and the request as the cloud accepted it (`service.ts`, `packages/runtime/src/publish.ts`), with a GitHub of its own.
  */
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 
 type Event = { schemaVersion: 1; id: string; taskId: string; seq: number; turnId: string | null; ts: string; type: string; payload: Record<string, unknown> };
 type Task = Record<string, any> & { id: string; events: Event[] };
@@ -545,6 +545,7 @@ export function fakePhantom(options: { timeZone?: string; /** Archived chats are
     throw new TypeError("Failed to fetch");
   };
 
+  let mcpServers: { id: string; name: string; kind: string; target: string; values: string[]; enabled: boolean }[] = [];
   const answer = async (input: RequestInfo | URL, init: RequestInit = {}): Promise<Response> => {
     const url = new URL(String(input));
     const method = (init.method ?? "GET").toUpperCase();
@@ -564,6 +565,21 @@ export function fakePhantom(options: { timeZone?: string; /** Archived chats are
     if (url.pathname === "/v1/web-auth/refresh") return options.session ? json({ accessToken: FAKE_KEY, expiresAt: Date.now() + 3_600_000, ...options.session }) : error(401, "unauthorized", "No web session");
     if (url.pathname === "/v1/web-auth/signout") return json({});
     if (headers.authorization !== `Bearer ${FAKE_KEY}`) return error(401, "unauthorized", "Unauthorized");
+    if (url.pathname.startsWith("/v1/mcp-servers")) {
+      // docs/API.md there, "MCP servers": nobody gets an address or a header's value back.
+      const id = url.pathname.split("/")[3];
+      const old = mcpServers.find((x) => x.id === id);
+      if (id && !old && method !== "DELETE") return error(404, "mcp_server_not_found", "This MCP server was removed");
+      if (method === "POST" || method === "PUT") {
+        if (mcpServers.some((x) => x !== old && x.name === body.name)) return error(400, "invalid_mcp_server", `There is already an MCP server named ${body.name}`);
+        if (!old && !body.address) return error(400, "invalid_mcp_server", "Enter the server's URL");
+        const next = { id: old?.id ?? randomUUID(), name: body.name, kind: "http", target: body.address ? new URL(body.address).origin : old!.target, values: Object.keys(body.values), enabled: old?.enabled ?? true };
+        mcpServers = old ? mcpServers.map((x) => (x === old ? next : x)) : [...mcpServers, next];
+      }
+      if (method === "PATCH") mcpServers = mcpServers.map((x) => (x === old ? { ...x, enabled: body.enabled } : x));
+      if (method === "DELETE") mcpServers = mcpServers.filter((x) => x !== old);
+      return json({ servers: mcpServers });
+    }
     if (method === "POST" && ["/v1/billing/checkout", "/v1/billing/portal"].includes(url.pathname)) {
       // steebchen/phantom#35: strict bodies, the caller's own sign-in, only a hosted URL back.
       const checkout = url.pathname.endsWith("checkout");

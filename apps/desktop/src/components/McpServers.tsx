@@ -3,14 +3,13 @@ import { Loader2, Plus, X } from "lucide-react";
 import { api, type AgentMcpServers, type McpServer } from "../lib/api";
 import { AgentIcon } from "../lib/models";
 import { IS_WEB, platform } from "../lib/platform";
-import { toast, useStore } from "../lib/store";
+import { problemText, toast, useStore } from "../lib/store";
 import { Segmented, Toggle } from "./Controls";
 
 const field = "selectable min-w-0 rounded-md border border-border bg-bg px-2.5 py-1.5 font-mono text-xs outline-none focus:border-accent";
 const quiet = "rounded-md px-2 py-1 text-xs text-muted hover:bg-hover hover:text-fg disabled:opacity-50";
-const said = (e: unknown) => String(e instanceof Error ? e.message : e);
 
-/** The MCP servers that Suneiro keeps and, on the Mac, the ones the agents have themselves. */
+/** The MCP servers that Suneiro keeps: on the Mac its own list and the agents' own servers, on the web the account's in Suneiro Cloud. */
 export function McpServers() {
   const [servers, setServers] = useState<McpServer[] | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
@@ -20,7 +19,7 @@ export function McpServers() {
 
   const read = () => {
     setProblem(null);
-    api.mcpServers().then(setServers, (e) => setProblem(said(e)));
+    api.mcpServers().then(setServers, (e) => setProblem(problemText(e)));
   };
   useEffect(read, []);
 
@@ -29,7 +28,7 @@ export function McpServers() {
     try {
       setServers(await work());
     } catch (e) {
-      toast(said(e));
+      toast(problemText(e));
     }
     setBusy(false);
   };
@@ -112,13 +111,13 @@ function ServerForm({ server, onSaved, onClose }: { server?: McpServer; onSaved:
       const values = Object.fromEntries(used.map((r) => [r.name.trim(), r.value || null]));
       onSaved(await api.saveMcpServer({ id: server?.id ?? null, name: name.trim(), kind, address: address.trim() || null, values }));
     } catch (e) {
-      setProblem(said(e));
+      setProblem(problemText(e));
       setBusy(false);
     }
   };
 
   return (
-    <form onSubmit={submit} className="space-y-3 text-xs" autoComplete="off">
+    <form aria-label="MCP server" onSubmit={submit} className="space-y-3 text-xs" autoComplete="off">
       {!IS_WEB && !server && (
         <Segmented<McpServer["kind"]> value={kind} options={[["http", "Remote"], ["command", "Local command"]]} onChange={setKind} />
       )}
@@ -166,7 +165,7 @@ function ServerForm({ server, onSaved, onClose }: { server?: McpServer; onSaved:
       <div className="flex flex-wrap items-center gap-2">
         <button disabled={busy} className="rounded-md bg-accent px-2.5 py-1 font-medium text-accent-fg disabled:opacity-50">{busy ? "Saving…" : "Save"}</button>
         <button type="button" onClick={onClose} className={quiet}>Cancel</button>
-        <span className="text-[11px] text-muted">The {http ? "URL" : "command"} and all values are stored {IS_WEB ? "encrypted" : "in your keychain"} and never shown again. Tasks get changes with their next message.</span>
+        <span className="text-[11px] text-muted">The {http ? "URL" : "command"} and all values are {IS_WEB ? "encrypted and never shown again. New tasks use the server; one that is off or removed is gone with a task’s next message." : "stored in your keychain and never shown again. Tasks get changes with their next message."}</span>
       </div>
     </form>
   );
@@ -176,7 +175,7 @@ function FromAgents() {
   const agents = useStore((s) => s.agentStatus);
   const [own, setOwn] = useState<AgentMcpServers[]>([]);
   useEffect(() => {
-    void api.agentMcpServers().then(setOwn, (e) => toast(said(e)));
+    void api.agentMcpServers().then(setOwn, (e) => toast(problemText(e)));
   }, []);
   const shown = own.filter((a) => a.servers.length || a.unreadable.length);
   return (

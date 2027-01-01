@@ -74,6 +74,8 @@ export function errorText(error: unknown): string {
     const seconds = (error as { details?: { retryAfterSeconds?: unknown } }).details?.retryAfterSeconds;
     if (Number.isSafeInteger(seconds) && (seconds as number) > 0 && (seconds as number) <= 86_400) return `GitHub is limiting requests right now. Try again in ${taskTime(Math.ceil((seconds as number) / 60) * 60)}.`;
   }
+  // Written for the user, about what they entered.
+  if (error instanceof Error && ["invalid_mcp_server", "mcp_server_not_found", "mcp_server_unavailable"].includes(code as string)) return error.message;
   if (code === "project_budget_exhausted") return cloudFullText();
   if (code === "root_limit_reached") return rootLimitText(error);
   // As 503 it only says that the cloud can't answer.
