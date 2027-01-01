@@ -9,6 +9,7 @@ import type { CloudAccount, TaskLocation } from "./api";
 import { isCloudWorkspace, cloudCatalogs, mergeCloudHistory, cloudFeatures, CLOUD_IMAGE_REASON, cloudScopes, tasksClosed, byActivity, NO_REPOSITORY, ARCHIVED_NOTE, type ReadOnly } from "./cloud";
 import { noRepositoryPolicy, repositoryPolicy, RepositoryPolicy } from "./repositoryConsent";
 import { type CloudRepository, cloudRepositories, type CloudTask, MESSAGE_WAITS } from "./cloudPublish";
+import { forgetFileActions } from "./fileActions";
 import { forgetPublish, publishChat, publishing, waitsFor } from "./publishStore";
 import { leaveConnection } from "./repositoryConnect";
 import { acknowledgeRecoverySend, foldRecoveryMetadata, parseRecoveryMetadata, parseRecoveryPreview, recoveryBlocksSend, recoveryIdentityMatches, recoveryPausesQueue, recoveryResourcesMatch, RecoveryConfirmation, RecoveryIdentity, RecoveryMetadata } from "./cloudRecovery";
@@ -24,7 +25,7 @@ import { forgetCaches, onMoved, onSent } from "./forgetChat";
 import { cloudPause } from "./cloudPause";
 import { isModelRefusal, learnNames, modelGoneText, nameKey } from "./cloudModel";
 import { isMachineRefusal, MACHINE_REFUSED } from "./cloudMachine";
-import { alsoIn, maxRepositories, RELATED_UNSUPPORTED, type TaskRepository } from "./taskRepositories";
+import { alsoIn, maxRepositories, MISMATCH, RELATED_UNSUPPORTED, type TaskRepository } from "./taskRepositories";
 import { fromSchedule, type ScheduleLimits } from "./schedule";
 import { dropGoneMachine, forgetMachines, handleMachineEvents, machinesAsOf, machineStored, takeMachines, useMachines } from "./machineStore";
 import { modelOption } from "./models";
@@ -93,7 +94,7 @@ const firstListed = (workspaces: Workspace[]) => workspaces.find((w) => inMainLi
 /** Why this Cloud chat can only be read, or null. */
 export function readOnlyReason(s: Pick<State, "repos" | "workspaces">, workspaceId: string): ReadOnly | null {
   const workspace = s.workspaces.find((w) => w.id === workspaceId);
-  return !workspace || !(IS_WEB || isCloudWorkspace(workspace)) ? null : repositoryLost(s, workspace.repoId) ? "repository" : inList(workspace) ? null : "archived";
+  return !workspace || !(IS_WEB || isCloudWorkspace(workspace)) ? null : repositoryLost(s, workspace.repoId) ? "repository" : !inList(workspace) ? "archived" : workspace.mismatch ? "mismatch" : null;
 }
 
 /** Cloud titles are the cloud's: without its rename there is nothing to change (web). */
@@ -159,6 +160,8 @@ export type SessionView = {
   cloudTask: CloudTask | null;
   /** web: the repositories that the task gets after the first one, before it starts */
   draftRepositories?: TaskRepository[];
+  /** web: the added repositories that the cloud refused something for, because the account lost them */
+  lostRepositories?: TaskRepository[];
   cloudRecovery: RecoveryMetadata | null;
   cloudRecoveryHold: boolean;
   cloudRecoveryPending: "requesting" | "unconfirmed" | null;
@@ -559,6 +562,7 @@ function handleEvents(events: CoreEvent[]) {
         forgetMachines();
         useRepoAccess.getState().reset();
         forgetPublish();
+        forgetFileActions();
         leaveConnection();
         if (IS_WEB) {
           // Root belongs to the account too. What the user wrote there and didn't send went with the sign-out (`eraseUnsent`), if there was one.
@@ -706,6 +710,10 @@ function handleEvents(events: CoreEvent[]) {
     // The Mac's core says it with every read of the task; the next message ends it before that.
     if (e.type === "cloudTask") setAsks(workspaceOf(e.sessionId), e.asks ?? null);
     else if (!IS_WEB && e.type === "userMessage" && e.cloudSeq !== undefined) setAsks(workspaceOf(e.sessionId), null);
+    if (e.type === "workspaceMismatch") {
+      set({ workspaces: get().workspaces.map((w) => (w.id === e.workspaceId ? { ...w, mismatch: e.mismatch } : w)) });
+      continue;
+    }
     if (e.type === "workspaceSchedule") {
       set({ workspaces: get().workspaces.map((w) => (w.id === e.workspaceId ? { ...w, schedule: e.schedule } : w)) });
       continue;
@@ -834,6 +842,9 @@ function handleEvents(events: CoreEvent[]) {
           break;
         case "cloudDraftRepositories":
           v.draftRepositories = e.repositories;
+          break;
+        case "cloudRepositoryAccess":
+          v.lostRepositories = e.lost;
           break;
         case "cloudTask": {
           const { taskId, repositoryId, additional, publish, executionExpiresAt, ended, machineSize } = e;
@@ -965,6 +976,8 @@ function handleEvents(events: CoreEvent[]) {
 }
 
 /** What the cloud offers, with the names of its models. */
+/** The repositories that the next task gets besides this first one. */
+const alsoFor = (repoId: string) => get().newTaskAlso.filter((id) => id !== repoId);
 const offering = (catalogs: Record<string, Catalog>) => ({ cloudCatalogs: catalogs, cloudModelNames: learnNames(get().cloudModelNames, catalogs) });
 
 /** Cloud: a pull request is being made, and its steps are about the files as they are. The chat sends nothing until that has ended. */
@@ -1609,27 +1622,27 @@ export const actions = {
     if (IS_WEB && get().repos.find((r) => r.id === repoId)?.visibility === "private") { set({ newTaskRepo: repoId }); readPlanAgain(); return; }
     if (!location && IS_WEB) location = "cloud";
     if (!location) { set({ newTaskRepo: repoId }); return; }
-    const ws = await guard(location === "cloud" ? api.createCloudWorkspace(repoId) : api.createWorkspace(repoId));
+    const ws = await guard(location === "cloud" ? api.createCloudWorkspace(repoId, null, null, null, null, alsoFor(repoId)) : api.createWorkspace(repoId));
     if (ws) await actions.workspaceCreated(ws);
   },
 
   /** Workspace on an existing branch or a PR's branch. */
   async createWorkspaceFrom(repoId: string, branch: string | null, pr: number | null, location: TaskLocation = "local") {
-    const ws = await guard(location === "cloud" ? api.createCloudWorkspace(repoId, branch, pr) : api.createWorkspaceFrom(repoId, branch, pr));
+    const ws = await guard(location === "cloud" ? api.createCloudWorkspace(repoId, branch, pr, null, null, alsoFor(repoId)) : api.createWorkspaceFrom(repoId, branch, pr));
     if (ws) await actions.workspaceCreated(ws);
     return !!ws;
   },
 
   /** Web, private repository: a cloud task from a picked branch or PR, at exactly the head the picker showed. */
   async createCloudTaskFrom(repoId: string, branch: string | null, pr: number | null, expectedRevision: string) {
-    const ws = await guard(api.createCloudWorkspace(repoId, branch, pr, null, expectedRevision));
+    const ws = await guard(api.createCloudWorkspace(repoId, branch, pr, null, expectedRevision, alsoFor(repoId)));
     if (ws) await actions.workspaceCreated(ws);
     return !!ws;
   },
 
   /** Web, private repository: a cloud task from an explicit commit (the cloud verifies it). */
   async createCloudTaskAt(repoId: string, revision: string, baseBranch: string | null) {
-    const ws = await guard(api.createCloudWorkspace(repoId, baseBranch, null, revision));
+    const ws = await guard(api.createCloudWorkspace(repoId, baseBranch, null, revision, null, alsoFor(repoId)));
     if (ws) await actions.workspaceCreated(ws);
     return !!ws;
   },
@@ -1674,7 +1687,8 @@ export const actions = {
       return true;
     } catch (e) {
       const name = get().repos.find((r) => r.id === repoId)?.name ?? "A repository";
-      toast(`${name} wasn't added. ${problemText(e)}`);
+      // The chat says it too, but the dialog that asked for the start point is above that.
+      if (from.length) toast(`${name} wasn't added. ${problemText(e)}`);
       return false;
     }
   },
@@ -1687,15 +1701,15 @@ export const actions = {
       if (!list) return;
       const s = get();
       const views = { ...s.views };
-      for (const session of list) views[session.id] ??= newView(false);
-      set({ sessions: { ...s.sessions, [ws.id]: list }, views });
+      // They are being looked up since the chat was made: the composer waits from its first moment on.
+      const also = alsoFor(ws.repoId);
+      for (const session of list) views[session.id] ??= { ...newView(false), ...(also.length ? { draftRepositories: also.map((repositoryId) => ({ repositoryId, adding: true as const })) } : {}) };
+      set({ sessions: { ...s.sessions, [ws.id]: list }, views, newTaskAlso: [] });
       const draft = get().newTaskDraft;
       const sent = get().sentDrafts[NEW_TASK];
       const from = get().newTaskFrom;
       const failed = from ? get().views[from]?.outgoing : null;
       const moved = get().newTaskQueued;
-      const also = get().newTaskAlso;
-      if (also.length) set({ newTaskAlso: [] });
       if (draft !== null) set({ newTaskDraft: null, newTaskFrom: null, newTaskQueued: null });
       if (list[0] && draft !== null && moved) {
         const old = get().views[moved.sessionId];
@@ -1711,8 +1725,6 @@ export const actions = {
       if (list[0] && draft) actions.setDraft(list[0].id, draft);
       if (list[0]) { actions.selectSession(ws.id, list[0].id); void actions.reconnectCloud(list[0].id); }
       if (IS_WEB) readPlanAgain();
-      // One after the other: their order is the task's.
-      if (list[0]) for (const repoId of also) await actions.addTaskRepository(list[0].id, repoId);
       return;
     }
     await actions.newChat(ws.id);
@@ -1944,7 +1956,7 @@ export const actions = {
     const target = workspaceId ?? relative.workspaceId;
     if (isCloudWorkspace(s.workspaces.find((w) => w.id === target))) {
       const readOnly = readOnlyReason(s, target);
-      if (readOnly) { toast(readOnly === "repository" ? NO_REPOSITORY : ARCHIVED_NOTE, "info"); return; }
+      if (readOnly) { toast(readOnly === "repository" ? NO_REPOSITORY : readOnly === "mismatch" ? MISMATCH : ARCHIVED_NOTE, "info"); return; }
       if (!s.cloudFeatures.relatedTasks) { toast("Isolated related cloud tasks are not advertised by this service.", "info"); return; }
       if (alsoIn(s.views[sessionId]).length) { toast(RELATED_UNSUPPORTED, "info"); return; }
       const workspace = await guard(api.createRelatedCloudWorkspace(sessionId, kind));

@@ -52,9 +52,6 @@ pub(super) fn task_event(session_id: &str, task: &Value) -> Event {
                 if let Some(path) = source["path"].as_str() {
                     value["path"] = json!(path);
                 }
-                if source["publish"]["reason"] == "access_ended" {
-                    value["lost"] = json!(true);
-                }
                 Some(value)
             })
             .collect(),

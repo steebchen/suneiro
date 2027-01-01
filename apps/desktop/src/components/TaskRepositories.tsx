@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { createPortal } from "react-dom";
-import { Check, Loader2, Plus, X } from "lucide-react";
+import { Check, Loader2, Plus, RotateCw, X } from "lucide-react";
 import { api } from "../lib/api";
 import { IS_WEB } from "../lib/platform";
 import { connectRepository } from "../lib/repositoryConnect";
@@ -9,17 +9,19 @@ import { alsoIn } from "../lib/taskRepositories";
 import { PrivateTaskDialog } from "./PrivateTaskDialog";
 import { useMenu } from "./useMenu";
 
-/** The repositories of a cloud chat in the task's order, the first one included. `name` is null for one that the account doesn't have any more. */
+/** The repositories of a cloud chat in the task's order, the first one included. `unlisted`: not in the account's list now, which says nothing about access. */
 export function useTaskRepositories(sessionId: string | undefined, workspaceId: string) {
   const view = useStore((s) => (sessionId ? s.views[sessionId] : undefined));
   const firstId = useStore((s) => s.workspaces.find((w) => w.id === workspaceId)?.repoId);
   const repos = useStore((s) => s.repos);
   const known = useStore((s) => s.cloudRepositories);
   const also = alsoIn(view);
-  const nameOf = (id: string) => known.find((r) => r.id === id)?.label ?? repos.find((r) => r.id === id)?.name ?? null;
+  // Only a refusal says that access is gone. The list of repositories can be older or newer than the task.
+  const lost = view?.lostRepositories ?? [];
+  const nameOf = (id: string) => repos.find((r) => r.id === id)?.name ?? known.find((r) => r.id === id)?.label ?? null;
   return [
-    { id: firstId ?? "", name: repos.find((r) => r.id === firstId)?.name ?? "First repository", branch: undefined as string | undefined, path: undefined as string | undefined, lost: false },
-    ...also.map((r, i) => ({ id: r.repositoryId, name: nameOf(r.repositoryId) ?? `Repository ${i + 2}`, branch: r.branch, path: r.path, lost: !!r.lost || (known.length > 0 && !known.some((k) => k.id === r.repositoryId)) })),
+    { id: firstId ?? "", name: repos.find((r) => r.id === firstId)?.name ?? "First repository", branch: undefined as string | undefined, path: undefined as string | undefined, adding: false, problem: undefined as string | undefined, lost: false, unlisted: false },
+    ...also.map((r, i) => ({ id: r.repositoryId, name: nameOf(r.repositoryId) ?? r.name ?? lost.find((l) => l.repositoryId === r.repositoryId)?.name ?? `Repository ${i + 2}`, branch: r.branch, path: r.path, adding: !!r.adding, problem: r.problem, lost: lost.some((l) => l.repositoryId === r.repositoryId), unlisted: known.length > 0 && nameOf(r.repositoryId) === null })),
   ];
 }
 
@@ -30,17 +32,29 @@ export function TaskRepositoryList({ sessionId, workspaceId }: { sessionId: stri
   const all = useTaskRepositories(sessionId, workspaceId);
   const fixed = useStore((s) => !!s.views[sessionId]?.cloudTask || startFixed(s.views[sessionId]));
   const canConnect = useStore((s) => s.cloudRepositoryPolicy.connections);
+  const repos = useStore((s) => s.repos);
+  const [asks, setAsks] = useState<string | null>(null);
+  // A private one asks again where to start.
+  const again = (id: string) => (repos.find((r) => r.id === id)?.visibility === "private" ? setAsks(id) : void actions.addTaskRepository(sessionId, id));
   if (all.length < 2) return null;
   const lost = all.filter((r) => r.lost);
+  const failed = all.filter((r) => r.problem !== undefined);
   return (
     <div data-task-repositories className="mb-2 space-y-1.5 text-xs">
       <ol aria-label="Repositories of this task" className="flex flex-wrap gap-1.5">
         {all.map((r, i) => (
-          <li key={r.id} className={`${CHIP} ${r.lost ? "border-warn text-warn" : "border-border text-muted"}`}>
+          <li key={r.id} className={`${CHIP} ${r.lost || r.problem !== undefined ? "border-warn text-warn" : "border-border text-muted"}`}>
             <span aria-hidden="true" className="tabular-nums text-faint">{i + 1}</span>
             <span className="truncate text-fg">{r.name}</span>
             {r.branch && <span className="truncate">{r.branch}</span>}
-            {r.lost && <span>No access</span>}
+            {r.adding && <span role="status" className="flex items-center gap-1"><Loader2 size={11} className="animate-spin" /> Adding…</span>}
+            {r.problem !== undefined && <span>Not added</span>}
+            {r.lost ? <span>No access</span> : r.unlisted && r.problem === undefined && <span>Not in your list</span>}
+            {r.problem !== undefined && !fixed && (
+              <button type="button" aria-label={`Try ${r.name} again`} title={`Try ${r.name} again`} onClick={() => again(r.id)} className="flex items-center justify-center rounded p-0.5 hover:bg-hover hover:text-fg max-md:size-10">
+                <RotateCw size={12} />
+              </button>
+            )}
             {i > 0 && !fixed && (
               <button type="button" aria-label={`Remove ${r.name}`} title={`Remove ${r.name}`} onClick={() => void api.removeTaskRepository(sessionId, r.id).catch((e) => toast(problemText(e)))} className="-mr-1 flex items-center justify-center rounded p-0.5 hover:bg-hover hover:text-fg max-md:size-10">
                 <X size={12} />
@@ -49,12 +63,19 @@ export function TaskRepositoryList({ sessionId, workspaceId }: { sessionId: stri
           </li>
         ))}
       </ol>
+      {failed.length > 0 && !fixed && (
+        <div role="alert" className="space-y-1 text-warn">
+          {failed.map((r) => <p key={r.id}>{r.name} wasn't added. {r.problem}</p>)}
+          <p>Nothing can be sent until you try again or remove {failed.length === 1 ? "it" : "them"}.</p>
+        </div>
+      )}
       {lost.length > 0 && (
         <p role="alert" className="text-warn">
-          Suneiro Cloud can't reach {lost.map((r) => r.name).join(" and ")} any more, so this task takes no new messages. Connect it again, or start a new task without it.{" "}
+          Suneiro Cloud has no access to {lost.map((r) => r.name).join(" and ")} any more, so this task takes no new messages. Connect it again and send your message again, or start a new task without it.{" "}
           {canConnect && <button type="button" onClick={() => void connectRepository()} className="underline underline-offset-2 max-md:min-h-10">Connect on GitHub</button>}
         </p>
       )}
+      {asks && createPortal(<PrivateTaskDialog repoId={asks} addTo={sessionId} onClose={() => setAsks(null)} />, document.body)}
     </div>
   );
 }
@@ -67,7 +88,6 @@ export function AddTaskRepository({ sessionId, workspaceId }: { sessionId: strin
   const repos = useStore((s) => s.repos);
   const all = useTaskRepositories(sessionId, workspaceId);
   const { open, close, triggerProps, menuProps } = useMenu("above");
-  const [adding, setAdding] = useState(false);
   const [asks, setAsks] = useState<string | null>(null);
   const others = repos.filter((r) => !r.unavailable && r.id !== all[0].id);
   if (!IS_WEB || max < 2 || fixed || related || !others.length) return null;
@@ -76,14 +96,12 @@ export function AddTaskRepository({ sessionId, workspaceId }: { sessionId: strin
     close();
     // It asks for its start point, as it does for a task of its own.
     if (isPrivate) return setAsks(repoId);
-    setAdding(true);
     await actions.addTaskRepository(sessionId, repoId);
-    setAdding(false);
   };
   return (
     <div className="min-w-0 text-xs">
-      <button type="button" {...triggerProps} disabled={adding} aria-label="Add repository" title="Add a repository to this task" className="flex min-h-10 min-w-0 items-center gap-1 rounded px-1.5 py-2 font-medium text-muted hover:bg-hover hover:text-fg disabled:opacity-50 md:min-h-0 md:py-1">
-        {adding ? <Loader2 size={12} className="animate-spin" /> : <Plus size={12} />}
+      <button type="button" {...triggerProps} aria-label="Add repository" title="Add a repository to this task" className="flex min-h-10 min-w-0 items-center gap-1 rounded px-1.5 py-2 font-medium text-muted hover:bg-hover hover:text-fg md:min-h-0 md:py-1">
+        <Plus size={12} />
         <span className="truncate">Repository</span>
       </button>
       {open &&

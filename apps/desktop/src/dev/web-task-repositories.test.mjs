@@ -8,18 +8,41 @@ const app = await webApp({ width: 1280, height: 800 });
 const { s, act, api, actions, fake, load, settle, until, text, $, button, click, doc, win } = app;
 test.after(() => app.stop());
 const { additionalSources } = await load("/src/lib/taskRepositories.ts");
+const { publishState, publishOffer } = await load("/src/lib/cloudPublish.ts");
 const { FAKE_REPO, PRIVATE_REPO, FAKE_BRANCHES } = fake;
 const OTHER = { id: "github_90", url: "https://github.com/octo/other", label: "octo/other", visibility: "public" };
 
+/** On the way between the app and the cloud: `hold` lets matching requests wait, `change` rewrites the answers. */
+const wire = {};
+const over = (fetch) => async (input, init = {}) => {
+  const what = `${init.method ?? "GET"} ${input}`;
+  if (wire.hold?.on.test(what)) await wire.hold.until;
+  const answer = await fetch(input, init);
+  if (!wire.change || !/\/v1\/(tasks|operations)/.test(what) || !answer.headers.get("content-type")?.includes("json")) return answer;
+  return new Response(JSON.stringify(wire.change(await answer.json(), what)), { status: answer.status, headers: answer.headers });
+};
+const holdOn = (on) => {
+  let go;
+  wire.hold = { on, until: new Promise((r) => (go = r)) };
+  return () => act(async () => void (delete wire.hold, go()));
+};
+/** Every task in an answer with other repositories than it has. */
+const withSources = (change) => (body) => {
+  const other = (task) => (task?.additionalSources ? { ...task, additionalSources: change(task.additionalSources) } : task);
+  return { ...body, ...(body.task ? { task: other(body.task) } : {}), ...(body.tasks ? { tasks: body.tasks.map(other) } : {}), ...(body.result?.task ? { result: { ...body.result, task: other(body.result.task) } } : {}) };
+};
 let runs = 1700;
 const run = async (body, { on = true, ...options } = {}) => {
   app.clearStorage();
   const p = fake.fakePhantom({ ids: ++runs, session: { subject: "user_1" }, plan: fake.plan("active"), ...(on ? { features: { multiRepositoryTasks: true }, limits: { maxTaskRepositories: 3 } } : {}), ...options });
   p.repositories.push({ ...PRIVATE_REPO }, { ...OTHER });
   try {
+    p.fetch = over(p.fetch);
     await app.open(p.endpoint, p.fetch);
     await body(p);
   } finally {
+    delete wire.hold;
+    delete wire.change;
     await app.close();
   }
 };
@@ -163,7 +186,7 @@ test("changes, commits and saved diffs are of the repository that is shown", () 
     assert.equal((await api.cloudWorkspaceState(id)).revision, first.revision);
     assert.notEqual((await api.cloudWorkspaceState(id, PRIVATE_REPO.id)).revision, other.revision);
     await assert.rejects(api.cloudWorkspaceState(id, OTHER.id), /not in the task/);
-    await assert.rejects(api.cloudWorkspaceOperation(id, { operation: "push", repositoryId: PRIVATE_REPO.id, ...bound }), /first repository/);
+    await assert.rejects(api.cloudWorkspaceOperation(id, { operation: "push", repositoryId: PRIVATE_REPO.id, ...bound }), /can't be made from here/);
     assert.equal(commands(p).some((c) => c.operation === "push" || c.operation === "pr"), false);
     const task = [...p.tasks.values()][0];
     p.saveChanges(task, fake.FAKE_DIFF);
@@ -206,11 +229,22 @@ test("access that ends later: the chat stays, says which one, and every action s
     await started(p);
     p.repositories.splice(p.repositories.findIndex((r) => r.id === PRIVATE_REPO.id), 1);
     await send("More");
-    await until("the refusal", () => /can't reach octo\/secret any more/.test(text(doc.body)));
+    await until("the refusal", () => /No access/.test(text($("[data-task-repositories]"))) && /can't reach octo\/secret any more/.test(text(doc.body)));
     assert.doesNotMatch(text(doc.body), /task_repository_unavailable|internal repository/);
     await app.open(p.endpoint, p.fetch);
     await act(async () => actions.selectWorkspace(s().workspaces[0].id));
-    await until("the notice", () => /No access/.test(text($("[data-task-repositories]") ?? doc.body)));
+    // Nothing in the cloud's answers says that access is gone, so after a reload nobody claims it until the next refusal.
+    await until("the chat", () => shown().length === 2);
+    assert.doesNotMatch(text(doc.body), /No access/);
+    assert.match(text($("[data-task-repositories]")), /Not in your list/);
+    await send("Again");
+    await until("it again", () => /No access/.test(text($("[data-task-repositories]"))));
+    // Connected again, the next message goes through and takes it back.
+    p.repositories.push({ ...PRIVATE_REPO });
+    await click(button("Edit"));
+    await send("Now");
+    await until("the message", () => app.messages().includes("user: Now"));
+    await until("no warning", () => !/No access/.test(text($("[data-task-repositories]"))));
     assert.equal(shown().length, 2);
     assert.ok(app.messages().includes("user: Change both"));
   }));
@@ -230,6 +264,217 @@ test("a new task after this one has the same repositories in the same order; rel
     assert.deepEqual(shown(), ["octo/hello", "octo/other", "octo/secret"]);
     assert.deepEqual(s().newTaskAlso, []);
   }));
+
+test("while one is looked up nothing can be sent, by no way, and the order of choice stays", () =>
+  run(async (p) => {
+    await draft();
+    const go = holdOn(/\/refs\?/);
+    await act(async () => void actions.addTaskRepository(chat(), PRIVATE_REPO.id));
+    await add(OTHER.id);
+    assert.deepEqual(shown(), ["octo/hello", "octo/secret", "octo/other"]);
+    assert.match(text($("[data-task-repositories]")), /Adding…/);
+    await send("Change all");
+    await act(async () => void (await api.sendPrompt(chat(), "Change all").then(() => assert.fail("sent"), (e) => assert.match(e.message, /Not every repository/))));
+    assert.equal(starts(p).length, 0);
+    await go();
+    await until("all of them", () => !/Adding/.test(text($("[data-task-repositories]"))));
+    await send("Change all");
+    await started(p);
+    assert.deepEqual(starts(p)[0].body.additionalSources.map((x) => x.repositoryId), [PRIVATE_REPO.id, OTHER.id]);
+  }));
+
+test("one removed during its lookup stays removed", () =>
+  run(async () => {
+    await draft();
+    const go = holdOn(/\/refs\?/);
+    await act(async () => void actions.addTaskRepository(chat(), PRIVATE_REPO.id));
+    await click(button("Remove octo/secret"));
+    await go();
+    await settle(20);
+    assert.equal($("[data-task-repositories]"), null);
+  }));
+
+test("a follow-up waits for its repositories from its first moment, and a failed one has to be settled", () =>
+  run(async (p) => {
+    await draft();
+    await add(PRIVATE_REPO.id);
+    await add(OTHER.id);
+    await send("Change all");
+    await started(p);
+    // Another page, which has looked nothing up yet.
+    await app.open(p.endpoint, p.fetch);
+    await act(async () => actions.selectWorkspace(s().workspaces[0].id));
+    await until("the chat", () => shown().length === 3);
+    const go = holdOn(/\/refs\?/);
+    p.network.reads = { on: /\/refs\?/, status: 503 };
+    await act(async () => void (await actions.startOver(chat())));
+    await until("the next draft", () => s().workspaces.length === 2 && shown().length === 3);
+    await send("Change all");
+    assert.equal(starts(p).length, 1);
+    await go();
+    await until("the failure", () => /octo\/secret wasn't added/.test(text(doc.body)));
+    await send("Change all");
+    assert.equal(starts(p).length, 1);
+    assert.match(text($("[data-task-repositories]")), /Nothing can be sent until you try again or remove it/);
+    p.network.reads = undefined;
+    await click(button("Try octo/secret again"));
+    await until("its start point", () => $("[role=dialog] [data-branch-row][aria-pressed=true]"));
+    await click(button("Add repository", $("[role=dialog]")));
+    await until("all", () => !/Not added|Adding/.test(text($("[data-task-repositories]"))));
+    await send("Change all");
+    await started(p, 2);
+    assert.deepEqual(starts(p)[1].body.additionalSources.map((x) => x.repositoryId), [PRIVATE_REPO.id, OTHER.id]);
+  }));
+
+test("an answer to the creation with other repositories: the chat can only be read, and nothing is started again", () =>
+  run(async (p) => {
+    await draft();
+    await add(PRIVATE_REPO.id);
+    await add(OTHER.id);
+    wire.change = withSources((list) => [...list].reverse());
+    await send("Change all");
+    await until("the notice", () => /don't match the ones it should have/.test(text(doc.body)));
+    assert.equal(starts(p).length, 1);
+    assert.equal(composer(), null);
+    await assert.rejects(api.sendPrompt(chat(), "More"), /don't match/);
+    await assert.rejects(api.cloudWorkspaceState(s().selectedWorkspace), /don't match/);
+    await act(async () => api.cloudRefresh());
+    assert.equal(starts(p).length, 1);
+    assert.equal(s().workspaces.length, 1);
+    // The right answer ends it.
+    delete wire.change;
+    await act(async () => api.cloudRefresh());
+    await until("the composer", () => composer());
+  }));
+
+test("a lost answer to the creation is found by its key, and its repositories are checked, too", () =>
+  run(async (p) => {
+    await draft();
+    await add(PRIVATE_REPO.id);
+    wire.change = withSources((list) => list.map((x) => ({ ...x, revision: "9".repeat(40) })));
+    p.network.lose = "answer";
+    await send("Change both");
+    await until("the notice", () => /don't match the ones it should have/.test(text(doc.body)));
+    assert.equal(starts(p).length, 1);
+    assert.equal(p.tasks.size, 1);
+  }));
+
+test("a task whose repositories can't be read stays in the list, can be read, and heals", () =>
+  run(async (p) => {
+    await draft();
+    await add(PRIVATE_REPO.id);
+    await send("Change both");
+    await started(p);
+    wire.change = withSources((list) => list.map(({ repositoryId }) => ({ repositoryId })));
+    await app.open(p.endpoint, p.fetch);
+    assert.equal(s().workspaces.length, 1);
+    await act(async () => actions.selectWorkspace(s().workspaces[0].id));
+    await until("its history", () => app.messages().includes("user: Change both"));
+    assert.equal(composer(), null);
+    assert.match(text(doc.body), /You can read the task, but not continue it here/);
+    delete wire.change;
+    await act(async () => api.cloudRefresh());
+    await until("the composer", () => composer());
+    await send("More");
+    await until("the message", () => app.messages().includes("user: More"));
+  }));
+
+test("a repository that the list doesn't have yet is not called lost, and a passing failure isn't either", () =>
+  run(async (p) => {
+    await draft();
+    await add(PRIVATE_REPO.id);
+    await act(async () => app.useStore.setState({ cloudRepositories: s().cloudRepositories.filter((r) => r.id !== PRIVATE_REPO.id) }));
+    assert.doesNotMatch(text($("[data-task-repositories]")), /No access|Not in your list/);
+    await send("Change both");
+    await started(p);
+    p.network.refuse = { status: 503, code: "source_verification_unavailable" };
+    await send("More");
+    await until("the refusal", () => button("Try again"));
+    assert.doesNotMatch(text($("[data-task-repositories]")), /No access/);
+  }));
+
+const tab = (name) => [...doc.querySelectorAll('[role=group][aria-label="Repository"] button')].find((b) => text(b) === name);
+const openChanges = async (name) => {
+  if (!tab(name)) await click(button("Show changes and terminal"));
+  await until("the switch", () => tab(name));
+  await click(tab(name));
+};
+/** Commits what is shown. */
+const commit = async () => {
+  await until("the files", () => button("Commit changes") && !button("Commit changes").disabled);
+  await click(button("Commit changes"));
+  const dialog = () => $("[role=dialog]");
+  const field = dialog().querySelector("textarea, input:not([type=checkbox])");
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(win[field.tagName === "TEXTAREA" ? "HTMLTextAreaElement" : "HTMLInputElement"].prototype, "value").set.call(field, "Say hello");
+    field.dispatchEvent(new win.Event("input", { bubbles: true }));
+  });
+  for (const box of dialog().querySelectorAll("input[type=checkbox]")) if (!box.checked) await click(box);
+  await click([...dialog().querySelectorAll("button")].at(-1));
+};
+
+for (const fails of [false, true])
+  test(`an action whose repository isn't shown any more ${fails ? "ends unclear there and nowhere else" : "ends there"}`, () =>
+    run(async (p) => {
+      await draft();
+      await add(PRIVATE_REPO.id);
+      await send("Change both");
+      await started(p);
+      await openChanges("octo/secret");
+      p.publishing.next.commit = { silent: true };
+      await commit();
+      await until("the command", () => commands(p).some((c) => c.operation === "commit"));
+      assert.equal(commands(p).find((c) => c.operation === "commit").repositoryId, PRIVATE_REPO.id);
+      await click(tab("octo/hello"));
+      assert.ok(tab("octo/secret").querySelector('[aria-label="An action is on its way"]'));
+      const asked = commands(p).length;
+      await settle(20);
+      assert.equal(commands(p).length, asked, "nothing else is asked of the task meanwhile");
+      const [id] = [...p.commands].find(([, c]) => c.payload.operation === "commit");
+      await act(async () => p.finishStep(id, fails ? { fails: "after" } : {}));
+      await until("its end", () => !tab("octo/secret").querySelector(".animate-spin"));
+      assert.match(s().toast.text, fails ? /in octo\/secret wasn't confirmed/ : /completed in octo\/secret/);
+      await until("the first one's files", () => button("Commit changes") && !button("Commit changes").disabled);
+      assert.doesNotMatch(text(doc.body), /didn't confirm this/);
+      await click(tab("octo/secret"));
+      if (!fails) return;
+      assert.match(text(doc.body), /didn't confirm this/);
+      const before = commands(p).length;
+      await settle(20);
+      assert.equal(commands(p).length, before, "only the user looks again");
+      await click(button("Refresh cloud review"));
+      await until("the files again", () => button("Commit changes") && !button("Commit changes").disabled);
+      assert.doesNotMatch(text(doc.body), /didn't confirm this/);
+      assert.equal(commands(p).filter((c) => c.operation === "commit").length, 1);
+    }));
+
+test("a machine from before this shows the saved changes of the added one, never the first one's", () =>
+  run(async (p) => {
+    await draft();
+    await add(PRIVATE_REPO.id);
+    await send("Change both");
+    await started(p);
+    const task = [...p.tasks.values()][0];
+    task.oldMachine = true;
+    p.saveChanges(task, fake.FAKE_DIFF);
+    p.saveChanges(task, fake.ADDED_DIFF, PRIVATE_REPO.id);
+    await openChanges("octo/secret");
+    await until("what was saved", () => /1 changed file · saved diff/.test(text(doc.body)));
+    assert.equal(button("Commit changes"), undefined);
+  }));
+
+test("each repository has its own history of commits, and no pull request is offered", () => {
+  const event = (repositoryId, commandId, phase, revision) => ({ type: "workspaceCommand", sessionId: "s", ...(repositoryId ? { repositoryId } : {}), commandId, operation: "commit", phase, ...(revision ? { result: { revision, contentHash: "c".repeat(64) } } : {}) });
+  const [a, b] = ["a".repeat(40), "b".repeat(40)];
+  const state = publishState([event("one", "1", "queued"), event("one", "1", "done", a), event("two", "2", "queued"), event("two", "2", "done", b)]);
+  assert.equal(state.commit, undefined);
+  assert.deepEqual([state.repositories.one.commit.revision, state.repositories.two.commit.revision], [a, b]);
+  assert.equal(publishState([event(null, "1", "done", a)]).commit.revision, a);
+  const taskId = "10000000-0000-4000-8000-000000000001";
+  const offer = (additional) => publishOffer({ features: { gitPublish: true }, scopes: ["git:publish"], repositories: [{ id: "one", permissions: ["read", "publish"] }], canConnect: true }, { taskId, repositoryId: "one", publish: { branch: `suneiro/task-${taskId}`, available: true }, ...additional }, false);
+  assert.equal(offer({}).kind, "button");
+  assert.equal(offer({ additional: [{ repositoryId: "two" }] }), null);
+});
 
 test("an answer with wrong repositories is never shown as another task", () => {
   const rev = "a".repeat(40);

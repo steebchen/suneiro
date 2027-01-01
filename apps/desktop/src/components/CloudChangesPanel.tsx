@@ -16,6 +16,8 @@ import { filesInDiff } from "../lib/cloudReview";
 import { errorCode } from "../lib/cloudError";
 import { FILES_NOT_COMPARED } from "../lib/cloudPublish";
 import { customerText } from "../lib/plans";
+import { actsIn, beginFileAction, clearFileAction, fileActionKey, useFileActions } from "../lib/fileActions";
+import { MISMATCH_HINT } from "../lib/taskRepositories";
 import { publishChat, setPublish, usePublishStore } from "../lib/publishStore";
 import { CloudPullRequest, usePublishOffer } from "./CloudPullRequest";
 import { PatchButtons } from "./PatchButtons";
@@ -89,9 +91,18 @@ export function CloudChangesPanel({
   /** The files as they are now were asked for and can't be shown. */
   const [failed, setFailed] = useState(false);
   /** Neither could be read, or an action on the files wasn't confirmed. */
-  const [error, setError] = useState<"unread" | "unconfirmed" | "notCompared" | null>(null);
-  const [busy, setBusy] = useState(false);
-  const [blocked, setBlocked] = useState(false);
+  const [unread, setError] = useState<"unread" | null>(null);
+  const [reading, setBusy] = useState(false);
+  const [unreadable, setBlocked] = useState(false);
+  /** What became of the last action on these files, also if it ended while something else was shown. */
+  const actionKey = fileActionKey(workspaceId, repositoryId);
+  const problem = useFileActions((s) => s.actions[actionKey]?.problem);
+  const acting = useFileActions((s) => actsIn(s.actions, workspaceId));
+  /** It ended without a clear answer: that stays on screen until the user refreshes. */
+  const unclear = problem === "unconfirmed";
+  const error = problem ?? unread;
+  const busy = reading || acting;
+  const blocked = unreadable || unclear;
   const [large, setLarge] = useState(false);
   const offer = usePublishOffer(prChat);
   /** A pull request is being made, bound to the files as they are: nothing else touches them meanwhile. */
@@ -115,8 +126,6 @@ export function CloudChangesPanel({
   progressNow.current = progress;
   const [read, setRead] = useState(progress);
   const [retries, setRetries] = useState(0);
-  /** An action ended without a clear answer: that stays on screen until the user refreshes. */
-  const [unclear, setUnclear] = useState(false);
   const hash = useRef<string | null>(null);
   const running = useStore((s) => !!sessionId && s.views[sessionId]?.state === "running");
   const turnEnds = useStore((s) => (sessionId ? (s.views[sessionId]?.turnEnds ?? 0) : 0));
@@ -180,7 +189,7 @@ export function CloudChangesPanel({
       clearTimeout(patience.current);
       setError(null);
       setLarge(false);
-      setUnclear(false);
+      clearFileAction(actionKey);
       if (!startedNow.current) {
         setBusy(false);
         return;
@@ -267,11 +276,13 @@ export function CloudChangesPanel({
       else if (mayShow()) showLive(first.review);
       if (isCurrent()) setBusy(false);
     },
-    [workspaceId, sessionId, prChat, repositoryId, readOnly, putSaved],
+    [workspaceId, sessionId, prChat, repositoryId, actionKey, readOnly, putSaved],
   );
   useEffect(() => {
     // A step is under way: its files come from there, or are read when it has ended.
-    if (!(prChat && publishChat(prChat).run)) void refresh();
+    // So does an action of this task, and after one that wasn't confirmed only the user looks again.
+    const { actions: all } = useFileActions.getState();
+    if (!(prChat && publishChat(prChat).run) && !actsIn(all, workspaceId) && all[actionKey]?.problem !== "unconfirmed") void refresh();
     return () => {
       epoch.current++;
       clearTimeout(patience.current);
@@ -291,6 +302,12 @@ export function CloudChangesPanel({
     hash.current = reviewed.contentHash;
     actions.setDiffStats(workspaceId, reviewed.files);
   }, [reviewed, workspaceId]);
+  const acted = useRef(acting);
+  useEffect(() => {
+    const ended = acted.current && !acting;
+    acted.current = acting;
+    if (ended && !useFileActions.getState().actions[actionKey]?.problem) void refresh();
+  }, [acting, actionKey, refresh]);
   const published = useRef(publishes);
   useEffect(() => {
     if (published.current && !publishes && !shown.current) void refresh();
@@ -357,7 +374,7 @@ export function CloudChangesPanel({
     [saved],
   );
   /** Why nothing can be done here any more; null while the task lives, as far as this app knows. */
-  const over = readOnly === "repository" ? NO_REPOSITORY_HINT : readOnly ? ARCHIVED_HINT : paused ? "The task is paused" : ended ? "The task's sandbox has ended" : null;
+  const over = readOnly === "repository" ? NO_REPOSITORY_HINT : readOnly === "mismatch" ? MISMATCH_HINT : readOnly ? ARCHIVED_HINT : paused ? "The task is paused" : ended ? "The task's sandbox has ended" : null;
   const taskId = useStore((s) => (sessionId ? (s.views[sessionId]?.cloudTask?.taskId ?? s.views[sessionId]?.cloudConnection?.taskId) : undefined)) || workspaceId;
   /** What the chat says of changes that could not be saved: then later ones really are missing. */
   const unsaved = useStore((s) => (sessionId && s.views[sessionId] ? unsavedIn(s.views[sessionId].transcript.items) : undefined));
@@ -385,21 +402,18 @@ export function CloudChangesPanel({
   ) => {
     if (!review || !operation || busy || blocked) return;
     const request = reviewedCloudRequest(review, operation, input, confirmed);
-    setBusy(true);
     setError(null);
     setOperation(null);
+    // From here on nothing belongs to this panel: another repository or task can be shown when it ends.
+    const end = beginFileAction(actionKey);
+    const where = repository ? ` in ${repository.name}` : "";
     try {
       await api.cloudWorkspaceOperation(workspaceId, repositoryId ? { ...request, repositoryId } : request);
-      toast("Cloud action completed", "info");
-      await refresh();
+      if (end(null)) toast(`Cloud action completed${where}`, "info");
     } catch (e) {
-      if (errorCode(e) === FILES_NOT_COMPARED) return setError("notCompared");
       // Whatever it was: the server's words are for nobody, and only the files say what came of it.
-      setError("unconfirmed");
-      setBlocked(true);
-      setUnclear(true);
-    } finally {
-      setBusy(false);
+      const ended = end(errorCode(e) === FILES_NOT_COMPARED ? "notCompared" : "unconfirmed");
+      if (ended && repository) toast(`The action${where} wasn't confirmed. Look at its changes there.`);
     }
   };
   const operations: Operation[] = canWrite && saved === undefined && !readOnly && !ended

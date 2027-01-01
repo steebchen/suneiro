@@ -135,7 +135,7 @@ async fn saved() -> Result<Saved> {
 async fn each_repository_of_a_task_has_its_own_saved_diff() -> Result<()> {
     let s = saved().await?;
     s.task.lock()["additionalSources"] = json!([
-        {"repositoryId":"github_77","revision":"b".repeat(40),"path":"/workspace/repos/2","publish":{"reason":"access_ended"}}
+        {"repositoryId":"github_77","revision":"b".repeat(40),"path":"/workspace/repos/2"}
     ]);
     let first = artifact(SECOND, "2026-12-01T10:25:00.000Z", b"first");
     let mut added = artifact(SECOND, "2026-12-01T10:26:00.000Z", b"added");
@@ -153,7 +153,7 @@ async fn each_repository_of_a_task_has_its_own_saved_diff() -> Result<()> {
     let event = serde_json::to_value(publish::task_event("chat", &s.task.lock()))?;
     assert_eq!(
         event["additional"],
-        json!([{"repositoryId":"github_77","path":"/workspace/repos/2","lost":true}])
+        json!([{"repositoryId":"github_77","path":"/workspace/repos/2"}])
     );
     Ok(())
 }

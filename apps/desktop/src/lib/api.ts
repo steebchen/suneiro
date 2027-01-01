@@ -32,6 +32,8 @@ export type Workspace = {
   lastActivityAt?: number;
   /** Cloud: its last turn, by its ID, ended with a question to the user (`asksOf`). */
   asks?: string | null;
+  /** Web: an answer about the task has other repositories than it should, or none that can be read. It can only be read then. */
+  mismatch?: boolean;
   /** Web: a schedule made this task. */
   schedule?: TaskSchedule;
   /** Archived: when it will be deleted for good. A Cloud chat by Suneiro Cloud, as it says itself; a workspace of this Mac by Suneiro. Null: there is no date. */
@@ -262,13 +264,17 @@ export type CoreEvent = (| { type: "cloudRecoveryState"; sessionId: string; stat
   /** Desktop: the cloud task is paused, or its files are gone (`cloud/pause.rs`); null: it goes on. The store reads it as the web's `sessionState` (`fromPause`). `cause`: the event of its last turn's failure. */
   | { type: "cloudPause"; sessionId: string; taskId: string; pause: Pause | "files_gone" | null; reason: string | null; keptUntil: number | null; cause: { type: string; ts: string; payload: Record<string, unknown> } | null }
   /** Cloud: one of the commands that end in a pull request was taken, or has finished. A result can come with an error: then its work is done and only something after it failed. */
-  | { type: "workspaceCommand"; sessionId: string; commandId: string; operation: "commit" | "push" | "pr"; phase: "queued" | "done"; result?: { revision?: string; contentHash?: string; branch?: string; url?: string; number?: number }; error?: { code: string; url?: string; number?: number } }
+  | { type: "workspaceCommand"; sessionId: string; /** In a task with several repositories: the one it is about. */ repositoryId?: string; commandId: string; operation: "commit" | "push" | "pr"; phase: "queued" | "done"; result?: { revision?: string; contentHash?: string; branch?: string; url?: string; number?: number }; error?: { code: string; url?: string; number?: number } }
   /** Cloud: what the task says of its pull request, and until when its machine is there at the latest (ms). */
   | { type: "cloudTask"; sessionId: string; taskId: string; /** the last turn, if it ended with a question */ asks?: string; repositoryId: string; /** the repositories after that one, in the task's order */ additional?: TaskRepository[]; publish: { branch: string; available: boolean; reason?: string } | null; executionExpiresAt: number | null; /** Nothing runs in it any more. */ ended: boolean; /** The machine it runs on, by the ID in the capabilities. Not there: the cloud doesn't say. */ machineSize?: string }
   /** Cloud, a chat that hasn't started: the machine picked for its task; null: the account's default. */
   | { type: "cloudMachine"; sessionId: string; size: string | null }
   /** Web, a chat that hasn't started: the repositories its task gets after the first one, in their order. */
   | { type: "cloudDraftRepositories"; sessionId: string; repositories: TaskRepository[] }
+  /** Web: the added repositories of a task that Suneiro Cloud refused something for, because the account lost them. Nothing else says so. */
+  | { type: "cloudRepositoryAccess"; sessionId: string; lost: TaskRepository[] }
+  /** Web: `Workspace.mismatch`. */
+  | { type: "workspaceMismatch"; workspaceId: string; mismatch: boolean }
   | { type: "checkpoint"; sessionId: string; commit: string }
   | { type: "checkpointRestored"; sessionId: string; commit: string; undo: string | null; ts: number }
   /** `failure`: why a cloud task stopped (web only; the desktop core sends plain text). `unanswered`: web, what the agent had asked and got no answer to. `waiting`: web, the steps that waited for a permission. */
@@ -500,8 +506,8 @@ export const api = {
    * Web, private repositories only: `revision` is an explicit commit to start from;
    * `expectedRevision` is the head the picker showed for `branch`/`pr` (refused if it moved).
    */
-  createCloudWorkspace: (repoId: string, branch: string | null = null, pr: number | null = null, revision: string | null = null, expectedRevision: string | null = null) =>
-    invoke<Workspace>("create_cloud_workspace", { repoId, branch, pr, ...(revision ? { revision } : {}), ...(expectedRevision ? { expectedRevision } : {}) }),
+  createCloudWorkspace: (repoId: string, branch: string | null = null, pr: number | null = null, revision: string | null = null, expectedRevision: string | null = null, /** Web: the repositories its task gets after that one. */ also: string[] = []) =>
+    invoke<Workspace>("create_cloud_workspace", { repoId, branch, pr, ...(revision ? { revision } : {}), ...(expectedRevision ? { expectedRevision } : {}), ...(also.length ? { also } : {}) }),
   /** Web: a connected private repository's branches or open pull requests (names and SHAs only). */
   privateRepositoryRefs: (repoId: string, kind: "branches" | "pulls", pages?: number) => invoke<PrivateRefs>("private_repository_refs", { repoId, kind, ...(pages ? { pages } : {}) }),
   inbox: () => invoke<InboxItem[]>("supervision_inbox"),

@@ -1026,6 +1026,10 @@ fn workspace_command(session: &str, event: &RemoteEvent) -> Option<Value> {
         .as_str()
         .filter(|o| matches!(*o, "commit" | "push" | "pr"))?;
     let mut value = json!({"type":"workspaceCommand","sessionId":session,"commandId":command,"operation":operation,"phase":phase});
+    // In a task with several repositories: the one it is about. Each has its own history (`foldPublish`).
+    if let Some(id) = p["repositoryId"].as_str() {
+        value["repositoryId"] = json!(id);
+    }
     let known = |from: &Value, texts: &[&str]| {
         let mut out = serde_json::Map::new();
         for name in texts {

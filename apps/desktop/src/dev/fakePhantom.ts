@@ -246,18 +246,18 @@ export function fakePhantom(options: { timeZone?: string; /** Archived chats are
     }
   };
   // A turn never carries its prompt, and nothing says that the sandbox is gone.
-  /** Each has its own checkout, and one that the account lost says so. */
-  const sourcesOf = (task: Task) => (task.additionalSources ?? []).map((s: any, i: number) => ({ ...s, path: `/workspace/repos/${i + 2}`, ...(repositories.some((r) => r.id === s.repositoryId) ? {} : { publish: { branch: publishing.branch(task.id), available: false, reason: "access_ended" } }) }));
+  /** As tests/several-repositories.test.ts there says: exactly these three, and nothing about access. */
+  const sourcesOf = (task: Task) => (task.additionalSources ?? []).map(({ repositoryId, revision }: any, i: number) => ({ repositoryId, revision, path: `/workspace/repos/${i + 2}` }));
   /** What one repository of a task has: the task itself for the first one. */
   const checkoutOf = (task: Task, repositoryId?: string): Task => {
     const source = task.additionalSources?.find((s: any) => s.repositoryId === repositoryId);
     return source ? ((task.checkouts ??= {})[source.repositoryId] ??= { id: task.id, source, events: [], tree: { contentHash: CONTENT_HASH, uncommitted: true, commits: 0, diff: ADDED_DIFF, files: [{ path: "lib/greeting.ts", status: "M", additions: 1, deletions: 1 }] } }) : task;
   };
   const publicTask = (task: Task) => {
-    const { events: _events, sandboxDeleted: _gone, tree: _tree, checkouts: _checkouts, title, queue: _queue, archivedAt: _archived, ...rest } = task;
+    const { events: _events, sandboxDeleted: _gone, tree: _tree, checkouts: _checkouts, oldMachine: _old, title, queue: _queue, archivedAt: _archived, ...rest } = task;
     const kept = archive.days !== undefined && task.status === "archived" ? { archive: { archivedAt: new Date(task.archivedAt).toISOString(), deleteAt: archive.days === null ? null : new Date(deleteAt(task)!).toISOString() } } : {};
     const { offered, available, reason } = publishing;
-    return { ...rest, ...(task.additionalSources ? { additionalSources: sourcesOf(task) } : {}), ...kept, ...(offered ? { publish: { branch: publishing.branch(task.id), available, ...(reason ? { reason } : {}) } } : {}), turns: task.turns.map(({ prompt: _prompt, stopId: _stop, ...turn }: any) => turn), ...(legacy ? {} : { ...(title ? { title } : {}), lastActivityAt: lastActivityAt(task) }) };
+    return { ...rest, ...(task.additionalSources ? { additionalSources: sourcesOf(task) } : {}), ...kept, ...(offered && !task.additionalSources ? { publish: { branch: publishing.branch(task.id), available, ...(reason ? { reason } : {}) } } : {}), turns: task.turns.map(({ prompt: _prompt, stopId: _stop, ...turn }: any) => turn), ...(legacy ? {} : { ...(title ? { title } : {}), lastActivityAt: lastActivityAt(task) }) };
   };
   /** Only the look at one chat and the answers of the queue show what waits, and only when something does. */
   const withQueue = (task: Task) => ({ ...publicTask(task), ...(task.queue?.length ? { queue: task.queue.map(({ edit, ...item }: FakeQueued) => ({ ...item, ...(edit && edit.until > Date.now() ? { editingUntil: edit.until } : {}) })) } : {}) });
@@ -797,10 +797,12 @@ export function fakePhantom(options: { timeZone?: string; /** Archived chats are
     const deleting = method === "DELETE" && !action && !legacy && options.deleteNeedsRepository !== true;
     if (((method !== "GET" && !deleting) || ["changes", "files", "file"].includes(action)) && !listed(task.source.repositoryId)) return error(404, "not_found", "Task not found");
     const gone = task.additionalSources?.find((s: any) => !listed(s.repositoryId));
-    if (gone && ((method !== "GET" && ["messages", "workspace", "queue"].includes(action)) || ["changes", "files", "file"].includes(action))) return error(403, "task_repository_unavailable", "internal repository detail", { repositoryId: gone.repositoryId });
+    if (gone && ((method !== "GET" && ["messages", "steer", "questions", "permissions", "config", "attachments", "workspace", "queue"].includes(action)) || ["changes", "files", "file"].includes(action))) return error(403, "task_repository_unavailable", "internal repository detail", { repositoryId: gone.repositoryId });
     if (action === "workspace" && method === "POST" && task.additionalSources) {
       if (!body.repositoryId) return error(400, "repository_required", "internal repository detail");
       if (![task.source, ...task.additionalSources].some((s: any) => s.repositoryId === body.repositoryId)) return error(400, "repository_not_in_task", "internal repository detail");
+      if (["source_snapshot", "push", "pr"].includes(body.operation)) return error(409, "multi_repository_unsupported", "internal repository detail");
+      if (task.oldMachine && body.repositoryId !== task.source.repositoryId) return error(409, "workspace_repository_unsupported", "internal repository detail");
     }
     const snapshot = () => json({ task: withQueue(task), lastSeq: task.lastSeq, pendingRequests: task.pendingRequests });
     if (!action && method === "GET") return snapshot();

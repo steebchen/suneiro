@@ -291,9 +291,7 @@ export function normalizeEvent(session: string, event: RemoteEvent, ts: number, 
       break;
     case "workspace_queued":
     case "workspace_result":
-      // Pull requests are made from the first repository: a commit in another one is none of their steps.
-      value = (str(p.repositoryId) ?? context.repoId) === context.repoId ? workspaceCommand(session, event) : null;
-      value ??= { type: "cloudIgnored", sessionId: session };
+      value = workspaceCommand(session, event) ?? { type: "cloudIgnored", sessionId: session };
       break;
     // Only that there is a new one: the Changes panel reads it.
     case "artifact":
@@ -314,7 +312,7 @@ const PR_NUMBER = (value: unknown) => typeof value === "number" && Number.isSafe
 function workspaceCommand(sessionId: string, { type, payload: p }: RemoteEvent) {
   const commandId = str(p.commandId);
   if (!commandId || !PUBLISH_STEPS.includes(p.operation)) return null;
-  const base = { type: "workspaceCommand", sessionId, commandId, operation: p.operation };
+  const base = { type: "workspaceCommand", sessionId, ...(str(p.repositoryId) ? { repositoryId: p.repositoryId } : {}), commandId, operation: p.operation };
   if (type === "workspace_queued") return { ...base, phase: "queued" };
   const known = (from: any, texts: string[]) => {
     if (!from || typeof from !== "object" || Array.isArray(from)) return null;

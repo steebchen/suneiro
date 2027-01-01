@@ -9,6 +9,7 @@ import { PR_TAB } from "./PrView";
 import { prAppearance } from "../lib/pr";
 import { ARCHIVED_HINT, isCloudWorkspace, NO_REPOSITORY_HINT } from "../lib/cloud";
 import { onForgetChat } from "../lib/forgetChat";
+import { MISMATCH_HINT } from "../lib/taskRepositories";
 
 type Node = { session: Session; depth: number; children: string[]; descendants: string[] };
 const EMPTY: Record<string, Session[]> = {};
@@ -231,7 +232,7 @@ export const TabHierarchy = memo(function TabHierarchy({ workspaceId, activeId }
         <button
           aria-label="New chat"
           disabled={cloud && (!relatedCloudTasks || !active)}
-          title={cloud ? relatedCloudTasks ? "New isolated related cloud task" : readOnly ? (readOnly === "repository" ? NO_REPOSITORY_HINT : ARCHIVED_HINT) : "Isolated related cloud tasks are not advertised by this service" : "New chat (⌘T)"}
+          title={cloud ? relatedCloudTasks ? "New isolated related cloud task" : readOnly ? (readOnly === "repository" ? NO_REPOSITORY_HINT : readOnly === "mismatch" ? MISMATCH_HINT : ARCHIVED_HINT) : "Isolated related cloud tasks are not advertised by this service" : "New chat (⌘T)"}
           onClick={() => { if (cloud && active) void actions.newRelatedChat(active.id, "sibling"); else void actions.newChat(workspaceId); }}
           className={clsx("shrink-0 rounded p-1 text-muted", readOnly ? "opacity-40" : "hover:bg-hover hover:text-fg")}
         >

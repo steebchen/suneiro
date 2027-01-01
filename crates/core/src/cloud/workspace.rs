@@ -149,9 +149,8 @@ impl Cloud {
             "This repository is not in the task"
         );
         ensure!(
-            repository == link.repository_id
-                || !matches!(request.operation, Operation::Push | Operation::Pr),
-            "Pull requests from here are only for the task's first repository"
+            several.is_empty() || !matches!(request.operation, Operation::Push | Operation::Pr),
+            "Pull requests can't be made from here for a task with several repositories"
         );
         if !several.is_empty() {
             request.repository_id = Some(repository);

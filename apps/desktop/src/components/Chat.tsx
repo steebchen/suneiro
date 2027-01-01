@@ -19,6 +19,7 @@ import { ToolCallCard } from "./ToolCallCard";
 import { ChromeBar, ChromeButton } from "./ChromeUse";
 import { ModelPicker, cycleEffort, toggleFast } from "./ModelPicker";
 import { CloudModelNotice } from "./CloudModel";
+import { alsoIn, isReady } from "../lib/taskRepositories";
 import { AddTaskRepository, TaskRepositoryList } from "./TaskRepositories";
 import { CloudMachineNotice, CloudMachinePicker } from "./CloudMachine";
 import { modelGoneText } from "../lib/cloudModel";
@@ -836,7 +837,9 @@ function Composer({ sessionId, workspaceId }: { sessionId: string; workspaceId: 
   // Paused: only the person's own message goes on, also an empty one, and one at a time.
   const pause = useStore((s) => s.views[sessionId]?.pause || null);
   const onItsWay = useStore((s) => ["sending", "checking", "accepted"].includes(s.views[sessionId]?.outgoing?.state ?? ""));
-  const canSend = !publishes && !modelGone && !cloudGone && !ended && !planNeeded && !(closed && !started) && !recoveryBlocked && (!cloud || imageInput === true || images.length === 0) && !over.length && (pause ? pause === "paused" && !onItsWay && !images.length : !!draft.trim() || images.length > 0);
+  /** Every repository that was chosen has its start commit: a task is never started with only some of them. */
+  const allAdded = useStore((s) => started || alsoIn(s.views[sessionId]).every(isReady));
+  const canSend = !publishes && allAdded && !modelGone && !cloudGone && !ended && !planNeeded && !(closed && !started) && !recoveryBlocked && (!cloud || imageInput === true || images.length === 0) && !over.length && (pause ? pause === "paused" && !onItsWay && !images.length : !!draft.trim() || images.length > 0);
   /** `soon`: now, where that is offered, and otherwise after this turn like any other. */
   const send = (soon = false) => {
     const text = draft.trim();

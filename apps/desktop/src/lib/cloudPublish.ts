@@ -21,6 +21,8 @@ export type PublishState = {
   opened?: Opened;
   /** A turn has ended since the branch was sent. */
   update?: true;
+  /** In a task with several repositories every command says which one it is about, and each has its own state. */
+  repositories?: Record<string, PublishState>;
 };
 
 type Command = Extract<CoreEvent, { type: "workspaceCommand" }>;
@@ -43,9 +45,19 @@ const HASH = /^[0-9a-f]{64}$/;
 export function foldPublish(state: PublishState | undefined, e: CoreEvent): PublishState | undefined {
   if (e.type === "turnEnd") {
     if (!state) return state;
-    return { ...state, ...(state.last ? { last: { ...state.last, stale: true } } : {}), ...(state.pushed ? { update: true } : {}) };
+    const { repositories } = state;
+    return {
+      ...state,
+      ...(state.last ? { last: { ...state.last, stale: true } } : {}),
+      ...(state.pushed ? { update: true } : {}),
+      ...(repositories ? { repositories: Object.fromEntries(Object.entries(repositories).map(([id, own]) => [id, foldPublish(own, e)!])) } : {}),
+    };
   }
   if (e.type !== "workspaceCommand") return state;
+  if (e.repositoryId) {
+    const { repositoryId, ...command } = e;
+    return { ...state, repositories: { ...state?.repositories, [repositoryId]: foldPublish(state?.repositories?.[repositoryId], command)! } };
+  }
   const step = e.operation;
   if (e.phase === "queued") return { ...state, last: { id: e.commandId, step, state: "running" }, ...(step === "pr" ? { pr: e.commandId } : {}) };
   const { revision, contentHash } = e.result ?? {};
@@ -110,6 +122,8 @@ export function publishOffer(
 ): Offer {
   const { branch, available, reason } = task?.publish ?? {};
   if (s.features.gitPublish !== true || !s.scopes.includes("git:publish")) return null;
+  // The cloud takes neither push nor pull request for such a task: its agent makes them, in each repository.
+  if (task?.additional?.length) return null;
   if (!task || !UUID.test(task.taskId) || branch !== taskBranch(task.taskId)) return null;
   const repository = s.repositories.find((r) => r.id === task.repositoryId);
   const connect = (why: "none" | "later" | "gone"): Offer => (s.canConnect ? { kind: "connect", why } : null);

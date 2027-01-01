@@ -146,10 +146,15 @@ browser shows the same.
 - **Several repositories** (`lib/taskRepositories.ts`, `components/TaskRepositories.tsx`): where the cloud offers it
   (`features.multiRepositoryTasks`, `limits.maxTaskRepositories`), a chat that hasn't started can get more repositories.
   The first one stays `source`, and the task is listed under it; the others go out as `additionalSources` in the order they were chosen in.
-  That order is checked against every answer about the task. With one repository no request changes. Each has its own checkout,
-  so Changes shows one at a time and every command names it (`repositoryId`). Nothing acts on all of them at once, and the
-  pull request button is only for the first. When one is denied at the start, nothing starts; when access ends later, the task takes no new
-  messages. Both name the repository. Checkpoints, related tasks and schedules are for tasks with one. The Mac app shows such tasks but doesn't start them.
+  With one repository no request changes. While the start commit of a chosen one is looked up, and after that failed, nothing can be sent
+  until it is added or removed (also enforced in the transport). Every answer about the task, the one to its creation too, must have
+  exactly these repositories and commits in this order. Otherwise (`Workspace.mismatch`) the chat stays in the list and can only be read, and the
+  task is never created again. Each repository has its own checkout, so Changes shows one at a time and every command names it
+  (`repositoryId`). What became of an action is kept by task and repository (`lib/fileActions.ts`). Nothing acts on all of them at once.
+  The pull request button isn't there for such a task: its agent pushes in each repository itself. When one is denied at the start, nothing
+  starts and it is named. When access ends later, only a refused request (403 `task_repository_unavailable`) says so; a repository
+  that is missing in the account's list is not taken for lost. Checkpoints, related tasks and schedules are for tasks with one. The Mac app
+  shows such tasks but doesn't start them.
 - **Rename** is in the chat's menu (*Task options*, in the header and in Tasks) and in the sidebar's
   right-click menu. An archived chat can be renamed and deleted too, but not continued.
 - **A sent message that is back in the composer** (*Start a new task with this message*, ↑, or a
