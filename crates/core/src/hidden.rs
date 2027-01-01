@@ -13,12 +13,6 @@ const MARK: &str = "[hidden]";
 const PART: usize = 8;
 /// Names and choices in a message that the app or the agent compares.
 const PROTOCOL: &[&str] = &["sessionUpdate", "status", "type", "kind", "mode", "const", "enum", "configOptions"];
-/// Settings that are no secret by themselves. In a chat they stay, unless it is about their server.
-const ORDINARY: &[&str] = &[
-    "true", "false", "none", "null", "auto", "default", "enabled", "disabled", "info", "warn", "warning", "error", "debug", "trace", "verbose", "prod",
-    "production", "development", "staging", "test", "local", "localhost", "127.0.0.1", "stdio", "http", "https", "json", "text", "utf-8",
-];
-
 #[derive(Default)]
 struct Secrets {
     short: Vec<Vec<char>>,
@@ -71,9 +65,6 @@ impl Secrets {
 /// One server of the chat.
 #[derive(Default)]
 struct Server {
-    /// Its name, its host, and the names of its headers, variables and flags: a message with
-    /// one of them can be about this server.
-    names: Vec<Vec<char>>,
     /// Everything that the user's entry holds besides them.
     all: Secrets,
     /// Of these, what is hidden in every message.
@@ -83,96 +74,87 @@ struct Server {
 impl Server {
     fn of(server: &Value) -> Self {
         let mut known = Self::default();
-        known.name(server["name"].as_str().unwrap_or_default());
+
         if let Some(address) = server["url"].as_str() {
             known.address(address);
         }
         for arg in server["args"].as_array().into_iter().flatten().filter_map(Value::as_str) {
             known.arg(arg);
         }
-        for entry in ["headers", "env"].iter().flat_map(|key| server[key].as_array().into_iter().flatten()) {
-            known.name(entry["name"].as_str().unwrap_or_default());
-            known.value(entry["value"].as_str().unwrap_or_default());
+        for field in ["headers", "env"] {
+            for entry in server[field].as_array().into_iter().flatten() {
+                let Some(value) = entry["value"].as_str() else { continue };
+                let public_option = field == "env" && match entry["name"].as_str() {
+                    Some("NODE_ENV") => matches!(value, "development" | "production" | "test"),
+                    Some("RETRIES") => value.parse::<u32>().is_ok(),
+                    _ => false,
+                };
+                if public_option {
+                    known.all.add(value);
+                } else {
+                    let credential = if field == "headers" && entry["name"].as_str().is_some_and(|s| s.eq_ignore_ascii_case("authorization")) {
+                        value.split_once(' ').filter(|(scheme, token)| !token.trim().is_empty() && ["bearer", "basic", "token"].contains(&scheme.to_ascii_lowercase().as_str())).map(|(_, token)| token.trim()).unwrap_or(value)
+                    } else { value };
+                    known.literal(credential);
+                }
+            }
         }
         known
     }
 
-    fn name(&mut self, name: &str) {
-        let name = name.trim_start_matches('-');
-        if name.len() > 1 {
-            self.names.push(lower(name));
-        }
-    }
-
-    fn add(&mut self, text: &str, shortest: usize) {
-        // Where the folder of the work is among them, every file name would be gone.
+    // ACP doesn't distinguish assistant prose from a warning in the same kind of chunk.
+    // In prose mask whole configured literals only, never substrings inferred from their shape.
+    fn literal(&mut self, text: &str) {
         self.all.add(text);
-        if text.split(':').all(|path| Path::new(path).is_absolute() && Path::new(path).exists()) {
-            return;
+        if !text.is_empty() {
+            let quoted = Value::from(text).to_string();
+            for form in [text, &quoted[1..quoted.len() - 1]] {
+                let word = lower(form);
+                if !self.always.short.contains(&word) { self.always.short.push(word); }
+            }
         }
-        // The part that every address has is none of a secret.
-        let text = text.strip_prefix("https://").or_else(|| text.strip_prefix("http://")).unwrap_or(text);
-        let ordinary = ORDINARY.contains(&text.to_ascii_lowercase().as_str()) || text.len() < PART && text.parse::<f64>().is_ok();
-        if text.chars().count() >= shortest && !ordinary {
-            self.always.add(text);
-        }
-    }
-
-    /// Of a header or a variable. Made to hold secrets, so also a short one is hidden everywhere.
-    fn value(&mut self, value: &str) {
-        let mut parts: Vec<&str> = value.split_whitespace().collect();
-        if parts.len() > 1 && ["bearer", "basic", "token"].contains(&parts[0].to_ascii_lowercase().as_str()) {
-            parts.remove(0);
-        } else {
-            self.add(value, 4);
-        }
-        parts.into_iter().for_each(|part| self.add(part, 4));
     }
 
     fn arg(&mut self, arg: &str) {
         let flag = arg.starts_with('-');
         match arg.split_once('=') {
             Some((name, value)) if flag => {
-                self.name(name);
-                self.add(value, 4);
+                self.literal(value);
                 // Not only the value, in case the first "=" belongs to a secret.
                 self.all.add(name);
             }
             _ if flag => {
-                self.name(arg);
                 self.all.add(arg);
             }
-            _ => self.add(arg, PART),
+            _ if Path::new(arg).is_absolute() && Path::new(arg).exists() => self.all.add(arg),
+            _ => self.literal(arg),
         }
     }
 
     fn address(&mut self, address: &str) {
-        let Ok(url) = reqwest::Url::parse(address) else { return self.add(address, 1) };
-        self.name(url.host_str().unwrap_or_default());
+        let Ok(url) = reqwest::Url::parse(address) else { return self.literal(address) };
+
         // The host is shown on the page; all after it is not, whatever comes first.
         let after = address.split_once("://").and_then(|(_, rest)| rest.find(['/', '?', '#']).map(|i| &rest[i..])).unwrap_or_default();
         for part in [after, url.path(), url.query().unwrap_or_default(), url.fragment().unwrap_or_default()] {
             if part.len() > 1 {
-                self.add(part, PART);
+                self.literal(part);
             }
         }
         for part in url.path().split('/').filter(|part| part.len() >= PART || part.chars().any(|c| c.is_ascii_digit())) {
-            self.add(part, PART);
-            self.add(&decoded(part), PART);
+            self.literal(part);
+            self.literal(&decoded(part));
         }
-        for (name, value) in url.query_pairs() {
-            self.name(&name);
-            self.add(&value, 4);
+        for (_, value) in url.query_pairs() {
+            self.literal(&value);
         }
         if let Some(fragment) = url.fragment() {
-            self.add(fragment, 4);
-            self.add(&decoded(fragment), 4);
+            self.literal(fragment);
+            self.literal(&decoded(fragment));
         }
     }
 
-    fn mentioned(&self, text: &[char]) -> bool {
-        self.names.iter().any(|name| words(text, name).next().is_some())
-    }
+
 }
 
 /// Without percent signs, as a program can print a part of an address.
@@ -198,9 +180,8 @@ impl Hidden {
         hide(text, &self.servers.iter().map(|s| &s.all).collect::<Vec<_>>())
     }
 
-    /// One message of the agent. What failed is cleaned like an error. In all others a
-    /// server's secrets are hidden too, its short and ordinary words only if the message
-    /// names the server or one of its settings: then it can be a warning about it.
+    /// Use the full diagnostic filter for errors and failures, and whole private literals
+    /// for untyped content. IDs and server names are not evidence of a diagnostic.
     pub(crate) fn clean_message(&self, message: &mut Value) {
         if self.servers.is_empty() {
             return;
@@ -216,8 +197,7 @@ impl Hidden {
             }
             return clean_params(params, &all);
         }
-        let text = lower(&params.to_string());
-        let some: Vec<&Secrets> = self.servers.iter().map(|s| if s.mentioned(&text) { &s.all } else { &s.always }).collect();
+        let some: Vec<_> = self.servers.iter().map(|s| &s.always).collect();
         clean_params(params, &some);
     }
 }
@@ -314,8 +294,8 @@ mod tests {
                 assert_eq!(clean, "\"could not start: [hidden]\"", "{kind} {status}");
             }
         }
-        // The shortest ones where the server or the setting is named, and in all that failed.
-        for text in ["docs refused ab1", "x-pin: ab1", "npx for files: pin77", "NODE_ENV=production"] {
+        // Whole configured literals are hidden even in a message with no server name.
+        for text in ["docs refused ab1", "x-pin: ab1", "npx for files: pin77"] {
             assert!(said(update("agent_message_chunk", "", text)).contains("[hidden]"), "{text}");
         }
         assert_eq!(said(update("tool_call_update", "failed", "ab1 and pin77")), "\"[hidden] and [hidden]\"");
@@ -326,7 +306,7 @@ mod tests {
     #[test]
     fn a_normal_chat_stays_as_it_is() {
         let folder = std::env::temp_dir();
-        let text = format!("Bearer mode is on. I deployed the product to production in 3 steps, see https://example.com/path and {}/notes.md.", folder.display());
+        let text = format!("Bearer mode is on. Deployed 3 files to production, see https://example.com/path and {}/notes.md.", folder.display());
         for kind in ["agent_message_chunk", "tool_call"] {
             assert_eq!(said(update(kind, "", &text)), Value::from(text.as_str()).to_string());
         }

@@ -45,7 +45,7 @@ readline.createInterface({ input: process.stdin }).on("line", (line) => {
     case "session/prompt": {
       note({ prompted: model.currentValue });
       const update = (update) => send({ method: "session/update", params: { sessionId: params.sessionId, update } });
-      const says = (text) => update({ sessionUpdate: "agent_message_chunk", messageId: "late", content: { type: "text", text } });
+      const says = (text) => update({ sessionUpdate: "agent_message_chunk", messageId: "m-902", content: { type: "text", text } });
       const names = running.map((server) => server.name);
       if (names.includes("late")) {
         // A server that started slowly: the same warning, now that there is a prompt, and each value without its name.
@@ -54,7 +54,7 @@ readline.createInterface({ input: process.stdin }).on("line", (line) => {
         update({ sessionUpdate: "tool_call", toolCallId: "t", title: "start", status: "in_progress" });
         update({ sessionUpdate: "tool_call_update", toolCallId: "t", status: "failed", content: [{ type: "content", content: { type: "text", text: JSON.stringify(running) } }], rawOutput: running.flatMap((server) => server.env ?? server.headers).map(({ name, value }) => name + "=" + value) });
       }
-      if (names.includes("plain")) says(params.prompt[0].text);
+      if (names.includes("files")) says(params.prompt[0].text);
       return send({ id, result: { stopReason: "end_turn" } });
     }
     default:
