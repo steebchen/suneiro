@@ -56,6 +56,22 @@ pub struct Input {
     pub values: BTreeMap<String, Option<String>>,
 }
 
+/// The list as it is stored. The secrets of a server are in an entry of their own, and an
+/// edit makes a new one: until the list is written, the server keeps what it had.
+#[derive(Default, Serialize, Deserialize)]
+struct Saved {
+    servers: Vec<SavedServer>,
+    /// Entries of the credential store that no server uses, or doesn't yet. They are
+    /// written down before they exist and until they are gone, so none is ever lost.
+    unused: Vec<String>,
+}
+#[derive(Clone, Serialize, Deserialize)]
+struct SavedServer {
+    #[serde(flatten)]
+    server: Server,
+    entry: String,
+}
+
 #[derive(Serialize, Deserialize)]
 struct Secret {
     address: String,
@@ -110,38 +126,63 @@ impl Mcp {
         self.revision.load(Ordering::SeqCst)
     }
 
-    pub fn list(&self) -> Result<Vec<Server>> {
+    fn saved(&self) -> Result<Saved> {
         Ok(self.store.setting(KEY)?.map(|s| serde_json::from_str(&s)).transpose()?.unwrap_or_default())
     }
 
-    fn write(&self, list: &[Server]) -> Result<()> {
-        self.store.set_setting(KEY, &serde_json::to_string(list)?)?;
-        self.revision.fetch_add(1, Ordering::SeqCst);
-        Ok(())
+    fn write(&self, saved: &Saved) -> Result<()> {
+        self.store.set_setting(KEY, &serde_json::to_string(saved)?)
     }
 
-    fn secret(&self, server: &Server) -> Result<Secret> {
+    fn shown(saved: Saved) -> Vec<Server> {
+        saved.servers.into_iter().map(|s| s.server).collect()
+    }
+
+    pub fn list(&self) -> Result<Vec<Server>> {
+        Ok(Self::shown(self.saved()?))
+    }
+
+    /// The change is stored. What can't be deleted now is tried again with the next change.
+    fn changed(&self, mut saved: Saved) -> Vec<Server> {
+        self.revision.fetch_add(1, Ordering::SeqCst);
+        self.sweep(&mut saved);
+        Self::shown(saved)
+    }
+
+    fn sweep(&self, saved: &mut Saved) {
+        let before = saved.unused.len();
         let vault = self.vault.read().clone();
-        let saved = vault.load(&server.id)?.with_context(|| format!("the saved values of the MCP server {} are gone; enter them again in Settings", server.name))?;
+        saved.unused.retain(|entry| vault.remove(entry).inspect_err(|e| log::warn!("an unused MCP server entry stays for now: {e:#}")).is_err());
+        if saved.unused.len() < before {
+            if let Err(e) = self.write(saved) {
+                log::warn!("could not forget deleted MCP server entries: {e:#}");
+            }
+        }
+    }
+
+    fn secret(&self, SavedServer { server, entry }: &SavedServer) -> Result<Secret> {
+        let vault = self.vault.read().clone();
+        let saved = vault.load(entry)?.with_context(|| format!("the saved values of the MCP server {} are gone; enter them again in Settings", server.name))?;
         // Without the parser's message, which could quote the secret.
         serde_json::from_str(&saved).map_err(|_| anyhow::anyhow!("the saved values of the MCP server {} can't be read; enter them again in Settings", server.name))
     }
 
     pub fn save(&self, input: Input) -> Result<Vec<Server>> {
         let _gate = self.gate.lock();
-        let mut list = self.list()?;
-        let at = input.id.as_ref().map(|id| list.iter().position(|s| s.id == *id).context("this MCP server was removed")).transpose()?;
-        let old = at.map(|i| list[i].clone());
+        let mut stored = self.saved()?;
+        let at = input.id.as_ref().map(|id| stored.servers.iter().position(|s| s.server.id == *id).context("this MCP server was removed")).transpose()?;
+        let kept = at.map(|i| stored.servers[i].clone());
+        let old = kept.as_ref().map(|s| &s.server);
         let name = input.name.trim().to_string();
         check_name(&name)?;
-        ensure!(!list.iter().any(|s| s.name.eq_ignore_ascii_case(&name) && Some(&s.id) != input.id.as_ref()), "there is already an MCP server named {name}");
+        ensure!(!stored.servers.iter().any(|s| s.server.name.eq_ignore_ascii_case(&name) && Some(&s.server.id) != input.id.as_ref()), "there is already an MCP server named {name}");
 
         let given = input.address.map(|a| a.trim().to_string()).filter(|a| !a.is_empty());
         let keeps = given.is_none() || input.values.values().any(Option::is_none);
-        let saved = match &old {
-            Some(old) if keeps => {
-                ensure!(old.kind == input.kind, "enter the address and all values for another kind of server");
-                Some(self.secret(old)?)
+        let saved = match &kept {
+            Some(kept) if keeps => {
+                ensure!(kept.server.kind == input.kind, "enter the address and all values for another kind of server");
+                Some(self.secret(kept)?)
             }
             _ => None,
         };
@@ -154,7 +195,7 @@ impl Mcp {
             let value = match value {
                 Some(value) => value,
                 None => {
-                    ensure!(old.as_ref().is_some_and(|old| old.target == target), "the address changed: enter the value of {key} again");
+                    ensure!(old.is_some_and(|old| old.target == target), "the address changed: enter the value of {key} again");
                     saved.as_ref().and_then(|s| s.values.get(&key).cloned()).with_context(|| format!("enter a value for {key}"))?
                 }
             };
@@ -163,37 +204,52 @@ impl Mcp {
             values.insert(key, value);
         }
         let server = Server {
-            id: old.as_ref().map(|s| s.id.clone()).unwrap_or_else(|| uuid::Uuid::new_v4().to_string()),
+            id: old.map(|s| s.id.clone()).unwrap_or_else(|| uuid::Uuid::new_v4().to_string()),
             name,
             kind: input.kind,
             target,
             values: values.keys().cloned().collect(),
-            enabled: old.as_ref().is_none_or(|s| s.enabled),
+            enabled: old.is_none_or(|s| s.enabled),
         };
-        self.vault.read().save(&server.id, &serde_json::to_string(&Secret { address, values })?)?;
-        match at {
-            Some(i) => list[i] = server,
-            None => list.push(server),
+        let entry = uuid::Uuid::new_v4().to_string();
+        stored.unused.push(entry.clone());
+        self.write(&stored)?;
+        let secret = serde_json::to_string(&Secret { address, values })?;
+        let result = self.vault.read().save(&entry, &secret).and_then(|()| {
+            let mut next = Saved { servers: stored.servers.clone(), unused: stored.unused.iter().filter(|e| **e != entry).cloned().collect() };
+            let server = SavedServer { server, entry };
+            match at {
+                Some(i) => next.unused.push(std::mem::replace(&mut next.servers[i], server).entry),
+                None => next.servers.push(server),
+            }
+            self.write(&next).map(|()| next)
+        });
+        match result {
+            Ok(next) => Ok(self.changed(next)),
+            Err(e) => {
+                self.sweep(&mut stored);
+                Err(e)
+            }
         }
-        self.write(&list)?;
-        Ok(list)
     }
 
     pub fn set_enabled(&self, id: &str, enabled: bool) -> Result<Vec<Server>> {
         let _gate = self.gate.lock();
-        let mut list = self.list()?;
-        list.iter_mut().find(|s| s.id == id).context("this MCP server was removed")?.enabled = enabled;
-        self.write(&list)?;
-        Ok(list)
+        let mut saved = self.saved()?;
+        saved.servers.iter_mut().find(|s| s.server.id == id).context("this MCP server was removed")?.server.enabled = enabled;
+        self.write(&saved)?;
+        Ok(self.changed(saved))
     }
 
     pub fn remove(&self, id: &str) -> Result<Vec<Server>> {
         let _gate = self.gate.lock();
-        let mut list = self.list()?;
-        self.vault.read().remove(id)?;
-        list.retain(|s| s.id != id);
-        self.write(&list)?;
-        Ok(list)
+        let mut saved = self.saved()?;
+        if let Some(i) = saved.servers.iter().position(|s| s.server.id == id) {
+            let entry = saved.servers.remove(i).entry;
+            saved.unused.push(entry);
+            self.write(&saved)?;
+        }
+        Ok(self.changed(saved))
     }
 
     /// The servers that are on, as ACP takes them, and the revision they are from.
@@ -201,12 +257,13 @@ impl Mcp {
     pub(crate) fn for_agent(&self, http: bool) -> Result<(u64, Vec<Value>)> {
         let _gate = self.gate.lock();
         let mut servers = Vec::new();
-        for server in self.list()?.iter().filter(|s| s.enabled) {
+        for saved in self.saved()?.servers.iter().filter(|s| s.server.enabled) {
+            let server = &saved.server;
             if server.kind == Kind::Http && !http {
                 log::warn!("the agent takes no remote MCP servers; {} is left out", server.name);
                 continue;
             }
-            let secret = self.secret(server)?;
+            let secret = self.secret(saved)?;
             let values: Vec<Value> = secret.values.iter().map(|(name, value)| json!({"name": name, "value": value})).collect();
             servers.push(match server.kind {
                 Kind::Http => json!({"type": "http", "name": server.name, "url": secret.address, "headers": values}),
@@ -251,10 +308,20 @@ fn target(kind: Kind, address: &str) -> Result<String> {
         Kind::Command => {
             let words = shell_words::split(address).map_err(|_| anyhow::anyhow!("the command has an open quote"))?;
             let program = words.first().filter(|w| !w.is_empty()).context("enter a command")?;
-            ensure!(!program.contains('='), "start with the program; variables have their own fields");
+            ensure!(plain_program(program), "start with the program, then its arguments; variables have their own fields and a URL is for a remote server");
             Ok(program.clone())
         }
     }
+}
+
+/// Whether this is only a program, and so may be shown: no URL, no variable, and no
+/// arguments in the same text. A path with spaces has to exist.
+fn plain_program(program: &str) -> bool {
+    !program.is_empty()
+        && !program.starts_with('-')
+        && !program.contains("://")
+        && !program.contains(|c: char| c == '=' || c == '?' || c.is_control())
+        && (!program.contains(char::is_whitespace) || Path::new(program).is_absolute() && Path::new(program).is_file())
 }
 
 // ---- what the agents have themselves ----
@@ -269,13 +336,15 @@ struct Harness {
     /// In a repository.
     repo_files: &'static [&'static str],
     key: &'static str,
+    /// The command and its arguments are one list; else the command is a text of its own.
+    one_list: bool,
     /// Entries of the user's file per project path, each with `key` again.
     projects: Option<&'static str>,
 }
 
 const HARNESSES: &[Harness] = &[
-    Harness { agent: "claude", home_env: "CLAUDE_CONFIG_DIR", home: "", files: &[".claude.json"], repo_files: &[".mcp.json"], key: "mcpServers", projects: Some("projects") },
-    Harness { agent: "codex", home_env: "CODEX_HOME", home: ".codex", files: &["config.toml"], repo_files: &[".codex/config.toml"], key: "mcp_servers", projects: None },
+    Harness { agent: "claude", home_env: "CLAUDE_CONFIG_DIR", home: "", files: &[".claude.json"], repo_files: &[".mcp.json"], key: "mcpServers", one_list: false, projects: Some("projects") },
+    Harness { agent: "codex", home_env: "CODEX_HOME", home: ".codex", files: &["config.toml"], repo_files: &[".codex/config.toml"], key: "mcp_servers", one_list: false, projects: None },
     Harness {
         agent: "opencode",
         home_env: "OPENCODE_CONFIG_DIR",
@@ -283,6 +352,7 @@ const HARNESSES: &[Harness] = &[
         files: &["config.json", "opencode.json", "opencode.jsonc"],
         repo_files: &["opencode.json", "opencode.jsonc"],
         key: "mcp",
+        one_list: true,
         projects: None,
     },
 ];
@@ -316,15 +386,15 @@ pub fn agent_servers(home: &Path, env: &dyn Fn(&str) -> Option<String>, repos: &
             let mut found = AgentServers { agent: h.agent.into(), servers: vec![], unreadable: vec![] };
             for file in h.files {
                 let Some(config) = read(&dir.join(file), &mut found.unreadable) else { continue };
-                add(&mut found.servers, &config[h.key], None);
+                add(h, &mut found.servers, &config[h.key], None);
                 for (name, path) in repos.iter().filter(|_| h.projects.is_some()) {
-                    add(&mut found.servers, &config[h.projects.unwrap_or_default()][path.to_string_lossy().as_ref()][h.key], Some(name));
+                    add(h, &mut found.servers, &config[h.projects.unwrap_or_default()][path.to_string_lossy().as_ref()][h.key], Some(name));
                 }
             }
             for (name, path) in repos {
                 for file in h.repo_files {
                     if let Some(config) = read(&path.join(file), &mut found.unreadable) {
-                        add(&mut found.servers, &config[h.key], Some(name));
+                        add(h, &mut found.servers, &config[h.key], Some(name));
                     }
                 }
             }
@@ -358,16 +428,33 @@ fn read(path: &Path, unreadable: &mut Vec<String>) -> Option<Value> {
     config
 }
 
-fn add(servers: &mut Vec<OwnServer>, entries: &Value, repo: Option<&String>) {
+/// Only entries that the agent can use and that can be shown without a secret.
+fn add(h: &Harness, servers: &mut Vec<OwnServer>, entries: &Value, repo: Option<&String>) {
     for (name, entry) in entries.as_object().into_iter().flatten() {
-        let (kind, target) = match entry["url"].as_str() {
-            // Parts of it can be variables, so it may be no URL yet. The path can hold a key.
-            Some(url) => (Kind::Http, reqwest::Url::parse(url).ok().filter(|u| u.has_host()).map(|u| u.origin().ascii_serialization()).unwrap_or_default()),
-            None => (Kind::Command, entry["command"].as_str().or_else(|| entry["command"][0].as_str()).unwrap_or_default().to_string()),
-        };
+        let Some((kind, target)) = own_target(h, entry) else { continue };
         let enabled = entry["enabled"] != json!(false) && entry["disabled"] != json!(true);
         servers.push(OwnServer { name: name.clone(), kind, target, repo: repo.cloned(), enabled });
     }
+}
+
+fn own_target(h: &Harness, entry: &Value) -> Option<(Kind, String)> {
+    let program = match (entry.get("url"), entry.get("command")) {
+        (Some(url), None) => {
+            let url = url.as_str()?;
+            return match reqwest::Url::parse(url) {
+                // The agent fills in a variable; nobody else knows the host.
+                Ok(url) if url.host_str().is_some_and(|host| host.contains(['$', '{'])) => Some((Kind::Http, String::new())),
+                // Without the path, which can hold a key.
+                Ok(url) if matches!(url.scheme(), "http" | "https" | "ws" | "wss") && url.has_host() => Some((Kind::Http, format!("{}://{}", url.scheme(), url.host_str()?) + &url.port().map(|p| format!(":{p}")).unwrap_or_default())),
+                _ if url.contains("${") || url.contains("{env:") => Some((Kind::Http, String::new())),
+                _ => None,
+            };
+        }
+        (None, Some(Value::Array(words))) if h.one_list && words.iter().all(Value::is_string) => words.first()?.as_str()?,
+        (None, Some(Value::String(program))) if !h.one_list => program,
+        _ => return None,
+    };
+    plain_program(program).then(|| (Kind::Command, program.to_string()))
 }
 
 /// JSON with comments and trailing commas, without them.
@@ -452,6 +539,71 @@ mod tests {
         }
     }
 
+    /// The list can't be written while the new one contains `text`.
+    fn refuse_writes(dir: &Path, text: &str) -> rusqlite::Connection {
+        let db = rusqlite::Connection::open(dir.join("db")).unwrap();
+        for event in ["INSERT", "UPDATE"] {
+            db.execute_batch(&format!("CREATE TRIGGER no_{event} BEFORE {event} ON settings WHEN NEW.key = '{KEY}' AND NEW.value LIKE '%{text}%' BEGIN SELECT RAISE(ABORT, 'no space'); END")).unwrap();
+        }
+        db
+    }
+
+    #[test]
+    fn a_list_that_cannot_be_written_changes_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mcp, vault) = mcp(dir.path());
+        let id = mcp.save(input(None, "docs", Kind::Http, Some("https://a.example/mcp"), &[("X-Key", Some("one"))])).unwrap()[0].id.clone();
+        let before = (mcp.list().unwrap(), mcp.for_agent(true).unwrap());
+        let same = |mcp: &Mcp, vault: &Memory| {
+            assert_eq!((mcp.list().unwrap(), mcp.for_agent(true).unwrap()), before);
+            assert_eq!(vault.0.lock().len(), 1, "no entry is left over");
+        };
+
+        // The new entry is there already when the list with the new host fails.
+        let db = refuse_writes(dir.path(), "b.example");
+        assert!(mcp.save(input(Some(&id), "docs", Kind::Http, Some("https://b.example/mcp"), &[("X-Key", Some("two"))])).is_err());
+        assert!(mcp.save(input(None, "more", Kind::Http, Some("https://b.example/mcp"), &[])).is_err());
+        same(&mcp, &vault);
+        db.execute_batch("DROP TRIGGER no_INSERT; DROP TRIGGER no_UPDATE").unwrap();
+        refuse_writes(dir.path(), "");
+        assert!(mcp.save(input(Some(&id), "docs", Kind::Http, Some("https://c.example/mcp"), &[])).is_err());
+        assert!(mcp.remove(&id).is_err());
+        same(&mcp, &vault);
+    }
+
+    /// Keeps what it has: neither new entries nor deletions.
+    struct Locked(Arc<Memory>);
+    impl TokenVault for Locked {
+        fn load(&self, key: &str) -> Result<Option<String>> {
+            self.0.load(key)
+        }
+        fn save(&self, _: &str, _: &str) -> Result<()> {
+            bail!("locked")
+        }
+        fn remove(&self, _: &str) -> Result<()> {
+            bail!("locked")
+        }
+    }
+
+    #[test]
+    fn a_locked_credential_store_loses_and_leaves_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mcp, vault) = mcp(dir.path());
+        let id = mcp.save(input(None, "docs", Kind::Command, Some("x --key one"), &[])).unwrap()[0].id.clone();
+        let before = mcp.for_agent(true).unwrap();
+        mcp.set_vault(Arc::new(Locked(vault.clone())));
+        assert!(mcp.save(input(Some(&id), "docs", Kind::Command, Some("y --key two"), &[])).is_err());
+        assert_eq!(mcp.for_agent(true).unwrap(), before);
+        // Removed for every task at once; its entry goes as soon as it can.
+        assert!(mcp.remove(&id).unwrap().is_empty());
+        assert!(mcp.for_agent(true).unwrap().1.is_empty());
+        assert_eq!(vault.0.lock().len(), 1);
+        mcp.set_vault(vault.clone());
+        mcp.save(input(None, "other", Kind::Command, Some("x"), &[])).unwrap();
+        assert_eq!(vault.0.lock().len(), 1);
+        assert!(mcp.saved().unwrap().unused.is_empty());
+    }
+
     fn mcp(dir: &Path) -> (Mcp, Arc<Memory>) {
         let mcp = Mcp::new(Arc::new(Store::open(&dir.join("db")).unwrap()));
         let vault = Arc::new(Memory::default());
@@ -517,6 +669,8 @@ mod tests {
             input(None, "a", Kind::Http, Some("SECRET"), &[]),
             input(None, "a", Kind::Command, Some("x 'SECRET"), &[]),
             input(None, "a", Kind::Command, Some("KEY=SECRET x"), &[]),
+            input(None, "a", Kind::Command, Some("https://example.com/SECRET"), &[]),
+            input(None, "a", Kind::Command, Some("'npx --key SECRET'"), &[]),
             input(None, "a", Kind::Command, None, &[]),
             input(None, "a", Kind::Command, Some("x"), &[("KEY", None)]),
             input(None, "a", Kind::Http, Some("https://example.com"), &[("X", Some("SECRET\nY: 1"))]),
@@ -527,6 +681,29 @@ mod tests {
         }
         assert_eq!((mcp.list().unwrap().len(), vault.0.lock().len()), (1, 1));
         mcp.save(input(None, "here", Kind::Http, Some("http://localhost:3000/mcp"), &[])).unwrap();
+    }
+
+    #[test]
+    fn entries_that_no_agent_can_use_and_unsafe_ones_are_left_out() {
+        let bad = [
+            json!(null), json!("SECRET"), json!([]), json!({}), json!({"command": null}), json!({"command": ""}), json!({"command": 5}), json!({"command": []}),
+            json!({"command": "npx --key SECRET"}), json!({"command": ["npx --key SECRET"]}), json!({"command": "KEY=SECRET"}), json!({"command": ["bun", 5]}),
+            json!({"command": "https://x.example/SECRET"}), json!({"url": null}), json!({"url": "SECRET"}), json!({"url": "file:///SECRET"}), json!({"url": "https://x.example", "command": "x"}),
+        ];
+        let (list, text) = (json!({"command": ["bun", "SECRET"]}), json!({"command": "uvx", "args": ["SECRET"]}));
+        let good = [json!({"url": "https://u:SECRET@x.example:8443/SECRET"}), json!({"url": "https://${HOST}/SECRET"}), list, text];
+        let entries: serde_json::Map<String, Value> = bad.into_iter().enumerate().map(|(i, e)| (format!("bad{i}"), e)).chain(good.into_iter().enumerate().map(|(i, e)| (format!("good{i}"), e))).collect();
+        let targets = |agent: &str| {
+            let mut found = vec![];
+            add(HARNESSES.iter().find(|h| h.agent == agent).unwrap(), &mut found, &Value::Object(entries.clone()), None);
+            assert!(!serde_json::to_string(&found).unwrap().contains("SECRET"));
+            found.into_iter().map(|s| (s.name, s.target)).collect::<Vec<_>>()
+        };
+        let remote = [("good0", "https://x.example:8443"), ("good1", "")];
+        for (agent, local) in [("claude", ("good3", "uvx")), ("codex", ("good3", "uvx")), ("opencode", ("good2", "bun"))] {
+            let wanted: Vec<_> = remote.iter().chain([&local]).map(|(name, target)| (name.to_string(), target.to_string())).collect();
+            assert_eq!(targets(agent), wanted, "{agent}");
+        }
     }
 
     #[test]

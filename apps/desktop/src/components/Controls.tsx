@@ -6,6 +6,7 @@ export function Segmented<T extends string>({ value, options, onChange }: { valu
       {options.map(([v, label]) => (
         <button
           key={v}
+          type="button"
           onClick={() => onChange(v)}
           className={clsx("rounded px-3 py-1 text-xs", value === v ? "bg-hover font-medium" : "text-muted hover:text-fg")}
         >
@@ -19,6 +20,7 @@ export function Segmented<T extends string>({ value, options, onChange }: { valu
 export function Toggle({ checked, onChange, label }: { checked: boolean; onChange: (v: boolean) => void; label?: string }) {
   return (
     <button
+      type="button"
       aria-label={label}
       role="switch"
       aria-checked={checked}

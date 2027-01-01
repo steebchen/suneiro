@@ -11,7 +11,7 @@ The Mac part is built. The cloud part follows this note in its own change.
 | | Mac | Cloud |
 |---|---|---|
 | List | SQLite, `settings` key `mcp_servers` (`crates/core/src/mcp.rs`) | the account's state in the cloud API |
-| Address and values | OS keychain, service `com.suneiro.desktop.mcp`, one entry per server | the same state, encrypted with the key that seals provider keys |
+| Address and values | OS keychain, service `com.suneiro.desktop.mcp`, one entry per server; an edit makes a new one, and the old one goes once the list is stored | the same state, encrypted with the key that seals provider keys |
 | Used by | every new or resumed task on this Mac | every cloud task of the account |
 | Managed in | Settings of the Mac app | Settings of the cloud app |
 
@@ -25,6 +25,10 @@ whether it is on.
 - **Not sent elsewhere by an edit.** With a new host or program, saved values have to be entered again.
 - **Never logged** and never in an event, an error report or a chat. An agent's configuration file that can't be read is
   named without the parser's message, which can quote the file.
+- **Not in what an agent reports** (`crates/core/src/hidden.rs`). Its errors, its last output, everything it says before its
+  first prompt and a tool that failed before it ran can quote a server's entry. The address after the host, the arguments and
+  the values are replaced with `[hidden]` where the app reads them, so before they are shown, stored or given to the chat that
+  delegated the task. A tool that fails during a turn loses only what looks like a credential, not file names.
 - **Never given to the model.** On the Mac the agent's own process gets the values, as with its own servers, because it
   makes the connection. It runs as the user, so this is no barrier against a command that looks for them. In the cloud the
   agent doesn't get them at all: it connects to a relay in the task's supervisor, which adds the address and headers.
@@ -46,7 +50,8 @@ Where an agent has a server of the same name itself, the agent decides which of 
 
 ## The agents' own servers (Mac)
 
-Read from files for display. Nothing is started and no network is used. Only name, host or program, and on/off leave the core.
+Read from files for display. Nothing is started and no network is used. An entry
+that the agent couldn't use, or a command with its arguments in the same text, is left out. Only name, host or program, and on/off leave the core.
 
 | Agent | The user's | A repository's |
 |---|---|---|
