@@ -84,8 +84,6 @@ struct Transport {
     /// As the agent wrote it: only `fail` lets it out.
     stderr: Mutex<String>,
     hidden: Mutex<Hidden>,
-    /// The agent has a prompt.
-    prompted: AtomicBool,
     incoming: mpsc::UnboundedSender<Incoming>,
     closed: tokio::sync::watch::Sender<bool>,
     #[cfg(unix)]
@@ -197,7 +195,6 @@ impl AcpConnection {
             error: Mutex::new("agent connection closed".into()),
             stderr: Mutex::default(),
             hidden: Mutex::default(),
-            prompted: AtomicBool::new(false),
             incoming: tx,
             closed,
             #[cfg(unix)]
@@ -268,7 +265,7 @@ impl AcpConnection {
                             Ok(msg) => msg,
                             Err(e) => break format!("Invalid ACP JSON from agent stdout: {e}; stdout must contain only newline-delimited JSON-RPC"),
                         };
-                        transport.hidden.lock().clean_message(&mut msg, transport.prompted.load(Ordering::SeqCst));
+                        transport.hidden.lock().clean_message(&mut msg);
                         if let Err(e) = dispatch(msg, &transport.pending, &transport.incoming) {
                             break format!("Invalid ACP message: {e}");
                         }
@@ -381,9 +378,6 @@ impl AcpConnection {
     ) -> Result<Value> {
         if let Some(servers) = params.get("mcpServers") {
             *self.transport.hidden.lock() = Hidden::of(servers);
-        }
-        if method == "session/prompt" {
-            self.transport.prompted.store(true, Ordering::SeqCst);
         }
         let id = self.next_id.fetch_add(1, Ordering::SeqCst);
         let (tx, rx) = oneshot::channel();

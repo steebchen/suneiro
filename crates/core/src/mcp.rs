@@ -298,11 +298,12 @@ fn check_value_name(kind: Kind, key: &str) -> Result<()> {
 fn target(kind: Kind, address: &str) -> Result<String> {
     match kind {
         Kind::Http => {
-            let url = reqwest::Url::parse(address).map_err(|_| anyhow::anyhow!("enter a full URL, like https://example.com/mcp"))?;
+            let url = reqwest::Url::parse(address).ok().filter(|_| full_url(address)).context("enter a full URL, like https://example.com/mcp")?;
             let host = url.host_str().unwrap_or_default();
             let here = host == "localhost" || host.trim_matches(['[', ']']).parse::<std::net::IpAddr>().is_ok_and(|ip| ip.is_loopback());
             ensure!(url.scheme() == "https" || url.scheme() == "http" && here, "the URL must start with https:// (http:// only for this machine)");
             ensure!(url.username().is_empty() && url.password().is_none(), "put the login in a header, not in the URL");
+            ensure!(url.fragment().is_none(), "leave out the part from # on: it is never sent to a server");
             Ok(url.origin().ascii_serialization())
         }
         Kind::Command => {
@@ -314,14 +315,23 @@ fn target(kind: Kind, address: &str) -> Result<String> {
     }
 }
 
-/// Whether this is only a program, and so may be shown: no URL, no variable, and no
-/// arguments in the same text. A path with spaces has to exist.
+/// Whether it is written as an address with a host. The parser also takes `https:/a/b` and
+/// leaves out line breaks, so what it reads is not always what stands there.
+fn full_url(text: &str) -> bool {
+    let host = ["https://", "http://", "wss://", "ws://"].iter().find_map(|scheme| text.get(..scheme.len()).filter(|s| s.eq_ignore_ascii_case(scheme)).map(|_| &text[scheme.len()..]));
+    host.is_some_and(|host| !host.starts_with(['/', '\\'])) && !text.contains(|c: char| c.is_whitespace() || c.is_control())
+}
+
+/// Whether this is only a program, and so may be shown: a name, or a path that says so. No
+/// address, no variable, and no arguments in the same text.
 fn plain_program(program: &str) -> bool {
-    !program.is_empty()
-        && !program.starts_with('-')
-        && !program.contains("://")
-        && !program.contains(|c: char| c == '=' || c == '?' || c.is_control())
-        && (!program.contains(char::is_whitespace) || Path::new(program).is_absolute() && Path::new(program).is_file())
+    let name = |text: &str| !text.is_empty() && text.chars().all(|c| c.is_alphanumeric() || "._+-@".contains(c));
+    if !program.contains('/') {
+        return name(program) && !program.starts_with(['-', '@', '.']);
+    }
+    let Some(path) = ["/", "./", "../", "~/"].iter().find_map(|start| program.strip_prefix(start)) else { return false };
+    // Any other character, such as a space, only if that file is there.
+    path.split('/').all(name) || Path::new(program).is_absolute() && Path::new(program).is_file()
 }
 
 // ---- what the agents have themselves ----
@@ -338,13 +348,16 @@ struct Harness {
     key: &'static str,
     /// The command and its arguments are one list; else the command is a text of its own.
     one_list: bool,
+    /// What `type` is for a program and for a remote server; None: it can be missing.
+    local: &'static [Option<&'static str>],
+    remote: &'static [Option<&'static str>],
     /// Entries of the user's file per project path, each with `key` again.
     projects: Option<&'static str>,
 }
 
 const HARNESSES: &[Harness] = &[
-    Harness { agent: "claude", home_env: "CLAUDE_CONFIG_DIR", home: "", files: &[".claude.json"], repo_files: &[".mcp.json"], key: "mcpServers", one_list: false, projects: Some("projects") },
-    Harness { agent: "codex", home_env: "CODEX_HOME", home: ".codex", files: &["config.toml"], repo_files: &[".codex/config.toml"], key: "mcp_servers", one_list: false, projects: None },
+    Harness { agent: "claude", home_env: "CLAUDE_CONFIG_DIR", home: "", files: &[".claude.json"], repo_files: &[".mcp.json"], key: "mcpServers", one_list: false, local: &[None, Some("stdio")], remote: &[Some("http"), Some("streamable-http"), Some("sse"), Some("ws")], projects: Some("projects") },
+    Harness { agent: "codex", home_env: "CODEX_HOME", home: ".codex", files: &["config.toml"], repo_files: &[".codex/config.toml"], key: "mcp_servers", one_list: false, local: &[None, Some("stdio")], remote: &[None, Some("http"), Some("streamable_http")], projects: None },
     Harness {
         agent: "opencode",
         home_env: "OPENCODE_CONFIG_DIR",
@@ -353,6 +366,8 @@ const HARNESSES: &[Harness] = &[
         repo_files: &["opencode.json", "opencode.jsonc"],
         key: "mcp",
         one_list: true,
+        local: &[Some("local")],
+        remote: &[Some("remote")],
         projects: None,
     },
 ];
@@ -431,30 +446,51 @@ fn read(path: &Path, unreadable: &mut Vec<String>) -> Option<Value> {
 /// Only entries that the agent can use and that can be shown without a secret.
 fn add(h: &Harness, servers: &mut Vec<OwnServer>, entries: &Value, repo: Option<&String>) {
     for (name, entry) in entries.as_object().into_iter().flatten() {
-        let Some((kind, target)) = own_target(h, entry) else { continue };
-        let enabled = entry["enabled"] != json!(false) && entry["disabled"] != json!(true);
-        servers.push(OwnServer { name: name.clone(), kind, target, repo: repo.cloned(), enabled });
+        if let Some((kind, target, enabled)) = own_entry(h, entry) {
+            servers.push(OwnServer { name: name.clone(), kind, target, repo: repo.cloned(), enabled });
+        }
     }
 }
 
-fn own_target(h: &Harness, entry: &Value) -> Option<(Kind, String)> {
-    let program = match (entry.get("url"), entry.get("command")) {
-        (Some(url), None) => {
-            let url = url.as_str()?;
-            return match reqwest::Url::parse(url) {
-                // The agent fills in a variable; nobody else knows the host.
-                Ok(url) if url.host_str().is_some_and(|host| host.contains(['$', '{'])) => Some((Kind::Http, String::new())),
-                // Without the path, which can hold a key.
-                Ok(url) if matches!(url.scheme(), "http" | "https" | "ws" | "wss") && url.has_host() => Some((Kind::Http, format!("{}://{}", url.scheme(), url.host_str()?) + &url.port().map(|p| format!(":{p}")).unwrap_or_default())),
-                _ if url.contains("${") || url.contains("{env:") => Some((Kind::Http, String::new())),
-                _ => None,
+fn own_entry(h: &Harness, entry: &Value) -> Option<(Kind, String, bool)> {
+    let fields = entry.as_object()?;
+    let flag = |key: &str| fields.get(key).map_or(Some(None), |v| v.as_bool().map(Some));
+    let enabled = flag("enabled")? != Some(false) && flag("disabled")? != Some(true);
+    let texts = |key: &str| fields.get(key).is_none_or(|v| v.as_array().is_some_and(|list| list.iter().all(Value::is_string)));
+    let pairs = |key: &str| fields.get(key).is_none_or(|v| v.as_object().is_some_and(|map| map.values().all(Value::is_string)));
+    if !texts("args") || !["env", "environment", "headers", "http_headers", "env_http_headers"].iter().all(|key| pairs(key)) {
+        return None;
+    }
+    let kind = match fields.get("type") {
+        None => None,
+        Some(kind) => Some(kind.as_str()?),
+    };
+    let (kind, target) = match (fields.get("url"), fields.get("command")) {
+        (Some(url), None) if h.remote.contains(&kind) && !fields.contains_key("args") => (Kind::Http, own_host(url.as_str()?)?),
+        (None, Some(command)) if h.local.contains(&kind) => {
+            let program = match command {
+                Value::Array(words) if h.one_list && words.iter().all(Value::is_string) => words.first()?.as_str()?,
+                Value::String(program) if !h.one_list => program,
+                _ => return None,
             };
+            (Kind::Command, plain_program(program).then(|| program.to_string())?)
         }
-        (None, Some(Value::Array(words))) if h.one_list && words.iter().all(Value::is_string) => words.first()?.as_str()?,
-        (None, Some(Value::String(program))) if !h.one_list => program,
         _ => return None,
     };
-    plain_program(program).then(|| (Kind::Command, program.to_string()))
+    Some((kind, target, enabled))
+}
+
+/// Scheme and host, without the path, which can hold a key. Empty where the agent still
+/// fills in a variable: nobody else knows the host then.
+fn own_host(text: &str) -> Option<String> {
+    let variable = |text: &str| text.contains(['$', '{']);
+    let url = match reqwest::Url::parse(text) {
+        Ok(url) if full_url(text) => url,
+        _ => return variable(text).then(String::new),
+    };
+    let host = url.host_str()?;
+    let port = url.port().map(|port| format!(":{port}")).unwrap_or_default();
+    Some(if variable(host) { String::new() } else { format!("{}://{host}{port}", url.scheme()) })
 }
 
 /// JSON with comments and trailing commas, without them.
@@ -671,6 +707,14 @@ mod tests {
             input(None, "a", Kind::Command, Some("KEY=SECRET x"), &[]),
             input(None, "a", Kind::Command, Some("https://example.com/SECRET"), &[]),
             input(None, "a", Kind::Command, Some("'npx --key SECRET'"), &[]),
+            input(None, "a", Kind::Command, Some("https:/example.com/SECRET"), &[]),
+            input(None, "a", Kind::Command, Some("example.com/SECRET"), &[]),
+            input(None, "a", Kind::Command, Some("//example.com/SECRET"), &[]),
+            input(None, "a", Kind::Command, Some("npx#SECRET"), &[]),
+            input(None, "a", Kind::Http, Some("https://example.com#SECRET"), &[]),
+            input(None, "a", Kind::Http, Some("https://example.com/mcp#SECRET"), &[]),
+            input(None, "a", Kind::Http, Some("https:/SECRET"), &[]),
+            input(None, "a", Kind::Http, Some("https://example.com/SEC\nRET"), &[]),
             input(None, "a", Kind::Command, None, &[]),
             input(None, "a", Kind::Command, Some("x"), &[("KEY", None)]),
             input(None, "a", Kind::Http, Some("https://example.com"), &[("X", Some("SECRET\nY: 1"))]),
@@ -685,25 +729,42 @@ mod tests {
 
     #[test]
     fn entries_that_no_agent_can_use_and_unsafe_ones_are_left_out() {
+        let http = |url: &str| json!({"type": "http", "url": url});
         let bad = [
-            json!(null), json!("SECRET"), json!([]), json!({}), json!({"command": null}), json!({"command": ""}), json!({"command": 5}), json!({"command": []}),
-            json!({"command": "npx --key SECRET"}), json!({"command": ["npx --key SECRET"]}), json!({"command": "KEY=SECRET"}), json!({"command": ["bun", 5]}),
-            json!({"command": "https://x.example/SECRET"}), json!({"url": null}), json!({"url": "SECRET"}), json!({"url": "file:///SECRET"}), json!({"url": "https://x.example", "command": "x"}),
+            json!(null), json!("SECRET"), json!([]), json!({}), json!({"command": null}), json!({"command": ""}), json!({"command": 5}),
+            json!({"command": "npx --key SECRET"}), json!({"command": "KEY=SECRET"}), json!({"command": "https://x.example/SECRET"}), json!({"command": "https:/x.example/SECRET"}),
+            json!({"command": "x.example/SECRET"}), json!({"command": "//x.example/SECRET"}), json!({"command": "npx#SECRET"}), json!({"command": "uvx", "args": 5}), json!({"command": "uvx", "args": ["x", 5]}),
+            json!({"command": "uvx", "env": {"KEY": 5}}), json!({"command": "uvx", "enabled": "yes"}), json!({"command": "uvx", "disabled": 1}), json!({"command": "uvx", "type": 5}), json!({"command": "uvx", "type": "http"}),
+            http("SECRET"), http("file:///SECRET"), http("https:/SECRET"), json!({"type": "http", "url": null}), json!({"type": "http", "url": "https://x.example", "command": "x"}), json!({"type": "stdio", "url": "https://x.example"}),
+            json!({"type": "http", "url": "https://x.example", "headers": ["SECRET"]}),
         ];
-        let (list, text) = (json!({"command": ["bun", "SECRET"]}), json!({"command": "uvx", "args": ["SECRET"]}));
-        let good = [json!({"url": "https://u:SECRET@x.example:8443/SECRET"}), json!({"url": "https://${HOST}/SECRET"}), list, text];
-        let entries: serde_json::Map<String, Value> = bad.into_iter().enumerate().map(|(i, e)| (format!("bad{i}"), e)).chain(good.into_iter().enumerate().map(|(i, e)| (format!("good{i}"), e))).collect();
-        let targets = |agent: &str| {
+        let names = |agent: &str, entries: &[Value]| {
+            let entries: serde_json::Map<String, Value> = entries.iter().enumerate().map(|(i, e)| (format!("{i:02}"), e.clone())).collect();
             let mut found = vec![];
-            add(HARNESSES.iter().find(|h| h.agent == agent).unwrap(), &mut found, &Value::Object(entries.clone()), None);
+            add(HARNESSES.iter().find(|h| h.agent == agent).unwrap(), &mut found, &Value::Object(entries), None);
             assert!(!serde_json::to_string(&found).unwrap().contains("SECRET"));
-            found.into_iter().map(|s| (s.name, s.target)).collect::<Vec<_>>()
+            found.into_iter().map(|s| (s.target, s.enabled)).collect::<Vec<_>>()
         };
-        let remote = [("good0", "https://x.example:8443"), ("good1", "")];
-        for (agent, local) in [("claude", ("good3", "uvx")), ("codex", ("good3", "uvx")), ("opencode", ("good2", "bun"))] {
-            let wanted: Vec<_> = remote.iter().chain([&local]).map(|(name, target)| (name.to_string(), target.to_string())).collect();
-            assert_eq!(targets(agent), wanted, "{agent}");
+        let good = [
+            http("https://u:SECRET@x.example:8443/SECRET#SECRET"), http("https://${HOST}/SECRET"),
+            json!({"command": "uvx", "args": ["SECRET"], "env": {"KEY": "SECRET"}}), json!({"type": "stdio", "command": "/opt/node@20/bin/node", "enabled": false}),
+        ];
+        let shown = [("https://x.example:8443", true), ("", true), ("uvx", true), ("/opt/node@20/bin/node", false)].map(|(target, on)| (target.to_string(), on));
+        for agent in ["claude", "codex"] {
+            assert_eq!(names(agent, &bad), [], "{agent}");
+            assert_eq!(names(agent, &good), shown, "{agent}");
         }
+        assert_eq!(names("codex", &[json!({"url": "https://x.example/SECRET"})]).len(), 1);
+        assert_eq!(names("claude", &[json!({"url": "https://x.example/SECRET"})]), [], "without a type it is a program to Claude Code");
+
+        let bad = [
+            json!({"type": "remote", "command": ["bun"]}), json!({"type": "local", "url": "https://x.example"}), json!({"command": ["bun"]}), json!({"type": "local", "command": "bun"}), json!({"type": "local", "command": []}),
+            json!({"type": "local", "command": ["bun", 5]}), json!({"type": "local", "command": ["npx --key SECRET"]}), json!({"type": "local", "command": ["bun"], "enabled": "no"}),
+            json!({"type": "local", "command": ["bun"], "environment": {"KEY": 5}}), json!({"enabled": false}),
+        ];
+        assert_eq!(names("opencode", &bad), []);
+        let good = [json!({"type": "local", "command": ["bun", "SECRET"], "environment": {"KEY": "SECRET"}}), json!({"type": "remote", "url": "https://x.example/SECRET", "enabled": false})];
+        assert_eq!(names("opencode", &good), [("bun".to_string(), true), ("https://x.example".to_string(), false)]);
     }
 
     #[test]
