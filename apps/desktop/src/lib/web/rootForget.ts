@@ -85,7 +85,7 @@ export function chatsIn(rows: readonly RemoteEvent[]): Set<string> {
 }
 
 /** Keep what Root showed, never the source task's hidden tool data. */
-export function displayEvent(row: RemoteEvent): RemoteEvent {
-  const payload = displayPayload(row.type, row.payload);
+export function displayEvent(row: RemoteEvent, paired?: number[]): RemoteEvent {
+  const payload = displayPayload(row.type, row.payload, paired);
   return payload === row.payload ? row : { ...row, payload };
 }

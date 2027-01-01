@@ -24,6 +24,8 @@ import { noteRow, REMOVED, FROM_CHATS } from "./root";
 import type { Asked } from "./transcript";
 import { displayEvent, legacyWithoutText } from "./web/rootForget";
 import { afterFinish, allocationMessage, endedWell, endedByTimeLimit, eventCause, hasEnded, hasExpired, PAUSE_NEWS, pauseOf, settledStatus, snapshotFailure, TASK_ENDED, type TaskFailure, withTimeLimit } from "./taskFailure";
+import { pairedWaiting } from "./web/rootDisplay";
+
 export { allocationMessage, SOURCE_REVISION_UNAVAILABLE } from "./taskFailure";
 
 /** Envelope of `GET /v1/tasks/{id}/events` (schema version 1). */
@@ -515,6 +517,7 @@ export class EventLog {
   private raw = new Map<number, string>();
   // Old writers keep target IDs but discard display fields. Keep only the IDs for
   // exact replay comparison, never a second copy of the input or tool result.
+  private readonly waitingCopies = new Map<number, number[]>();
   private readonly legacyTargets = new Map<number, Record<string, unknown>>();
   /** The event of each turn's prompt. */
   readonly prompts = new Map<string, number>();
@@ -577,7 +580,8 @@ export class EventLog {
       return JSON.stringify(legacyWithoutText(event).payload.update?.rawInput) === JSON.stringify(targets)
         && JSON.stringify(displayEvent(event)) === was;
     }
-    return [displayEvent, legacyWithoutText].some((project) =>
+    const projectWake = (row: RemoteEvent) => displayEvent(row, this.waitingCopies.get(row.seq));
+    return [projectWake, legacyWithoutText].some((project) =>
       JSON.stringify(project(before)) === now || JSON.stringify(project(event)) === was,
     );
   }
@@ -585,7 +589,12 @@ export class EventLog {
   rows = () => [...this.raw.values()].map((raw) => JSON.parse(raw) as RemoteEvent);
   /** Drop hidden tool data and return only changed rows, normalized. */
   forget(events: RemoteEvent[]): CoreEvent[] {
-    const out = events.map(displayEvent).filter((event) => this.raw.get(event.seq) !== JSON.stringify(event));
+    const pairs = pairedWaiting(this.rows());
+    const out = events.map((row) => {
+      const indices = pairs.get(row.seq);
+      if (indices) this.waitingCopies.set(row.seq, indices);
+      return displayEvent(row, indices);
+    }).filter((event) => this.raw.get(event.seq) !== JSON.stringify(event));
     for (const event of out) {
       if (event.type === "acp" && event.payload.update?.sessionUpdate === "tool_call" && !this.legacyTargets.has(event.seq)) {
         const original = JSON.parse(this.raw.get(event.seq)!);

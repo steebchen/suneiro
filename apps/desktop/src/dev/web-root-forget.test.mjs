@@ -606,6 +606,37 @@ test("legacy waiting text and distinct updates from one task survive replay and 
   check();
 }));
 
+test("pre-origin wake pairs a clipped copy, never consumes a different update across human input", () => run({}, async (r) => {
+  const chatId = r.id("bank");
+  const source = {chatId, workspaceId: chatId, project: "octo/hello", title: BANK.title};
+  const wake = (kind, text) => r.cloud.emit("user_message", { text: "[Notes from chats]\n" + JSON.stringify([{...source, kind, text}]) }, crypto.randomUUID());
+  const long = "Long update " + "a".repeat(1488);
+  r.cloud.emit("note", { ...source, noteId: "long", kind: "finished", text: long });
+  wake("finished", long.slice(0, 1021) + "…");
+  r.cloud.emit("note", { ...source, noteId: "perm", kind: "waiting", text: "WAIT_ONLY" });
+  wake("waiting", "WAIT_ONLY");
+  r.cloud.emit("note", { ...source, noteId: "pending", kind: "waiting", text: "OTHER_PERMISSION" });
+  r.cloud.emit("user_message", { text: "A real user message" }, "human");
+  wake("waiting", "A separate visible update");
+  const check = () => {
+    assert.equal(main().split("Long update").length, 2);
+    assert.ok(main().includes(long));
+    assert.doesNotMatch(main(), /WAIT_ONLY|OTHER_PERMISSION|Notes from chats/);
+    assert.match(main(), /A real user message.*A separate visible update/);
+    if (s().workspaces.length === 1) assert.doesNotMatch(JSON.stringify(app.transport().root.log.rows()), /WAIT_ONLY|OTHER_PERMISSION/);
+  };
+  await synced(r);
+  check();
+  await r.remove(BANK.title);
+  await look();
+  await until("one task", () => s().workspaces.length === 1);
+  check();
+  r.cloud.purge();
+  await reload(r);
+  await synced(r);
+  check();
+}));
+
 test("an entry from a chat that was deleted before this tab was open: its text isn't kept, and no other row names that chat", () =>
   run({ started: false }, async (r) => {
     await app.newChat("Rotate the bank keys");

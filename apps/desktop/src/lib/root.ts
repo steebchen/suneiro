@@ -149,3 +149,11 @@ export function rootStep(call: ToolCall): RootStep | null {
       return step({ schedule_task: "Scheduling a task", change_schedule: "Changing a schedule", set_schedule: "Changing a schedule", remember: "Saving to memory", forget: "Removing from memory", start_chat: `Starting a ${ONE}`, message_chat: `Writing to a ${ONE}`, stop_chat: `Stopping a ${ONE}`, clear_chats: `Clearing ${ONE}s`, answer_question: "Answering a question" }[tool] ?? tool, "read");
   }
 }
+
+/** Old wakes carry at most 1024 UTF-8 bytes, including the ellipsis. Standalone rows carry 4096. */
+export function sameWakeText(full: string, short: string) {
+  if (full === short) return true;
+  if (!short.endsWith("…")) return false;
+  const bytes = new TextEncoder().encode(full);
+  return bytes.length > 1024 && new TextDecoder().decode(bytes.subarray(0, 1021), { stream: true }) === short.slice(0, -1);
+}

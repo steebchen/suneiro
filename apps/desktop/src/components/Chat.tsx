@@ -46,7 +46,7 @@ import { FirstTaskNotice, PlanGate } from "./WebBilling";
 import { customerText, isInviteRequired, isPlanLimitReached, isPlanRequired, planLimitReason, usePlanStore } from "../lib/plans";
 import { IS_WEB, platform } from "../lib/platform";
 import { AccountSwitch, ChatAccount } from "./ChatAccount";
-import { REMOVED, REMOVED_STEP, ROOT_ID, chatNotes, fromRoot, isAutomatic, noteWords, rootStep } from "../lib/root";
+import { REMOVED, REMOVED_STEP, ROOT_ID, chatNotes, fromRoot, isAutomatic, noteWords, rootStep, sameWakeText } from "../lib/root";
 import { FromRootMessage, FromScheduleMessage, NoteCards, NoteRow, RootEmpty, RootRequestCard, RootStepRow, SchedulePausedRow, schedulePausedText } from "./RootChat";
 import { scheduledPrompt } from "../lib/schedule";
 import { ROOT_SUMMARY, RootMemoryRow, rootMemoryText } from "./RootMemory";
@@ -73,10 +73,10 @@ export function Chat({ sessionId, workspaceId }: { sessionId: string; workspaceI
       if (item.kind === "rootNote") pending.push(item.note);
       if (item.kind !== "user") continue;
       const updates = chatNotes(item.text);
-      if (!updates) continue;
+      if (!updates) { pending.length = 0; continue; }
       byItem.set(item.key, updates.filter((n) => {
         const at = pending.findIndex((row) => row.chatId === n.chatId && row.kind === n.kind &&
-          (row.text === n.text || (n.kind === "waiting" && !row.text)));
+          sameWakeText(row.text, n.text));
         if (at < 0) return true;
         pending.splice(at, 1);
         return false;

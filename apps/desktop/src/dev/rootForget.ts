@@ -1,4 +1,4 @@
-import { displayPayload } from "../lib/web/rootDisplay";
+import { displayPayload, pairedWaiting } from "../lib/web/rootDisplay";
 
 /**
  * The server's copy of what a deleted chat takes out of Root's rows (steebchen/phantom, apps/api/src/root/forget.ts), without
@@ -17,7 +17,8 @@ export function purgeRows<E extends Event>(rows: E[], taskId: string, cards: str
   const scope: RowScope = { chats: { [taskId]: last }, cards: Object.fromEntries(cards.map((id) => [id, last])), turns: {}, keep };
   for (const row of rows) findCard(scope, row);
   for (const row of rows) findTurn(scope, row);
-  return rows.map((row) => (covers(scope, row) ? redactRootEvent(row) : row));
+  const pairs = pairedWaiting(rows);
+  return rows.map((row) => covers(scope, row) ? { ...row, payload: displayPayload(row.type, row.payload, pairs.get(row.seq)) } : row);
 }
 
 const reaches = (bounds: Record<string, number>, id: string, seq: number) => Object.hasOwn(bounds, id) && seq <= bounds[id];
@@ -60,8 +61,4 @@ const isList = (row: Event) => updateOf(row)?.title === "mcp__suneiro-root__list
 function cardOf(row: Event): string | undefined {
   const id = row.type === "question" ? row.payload.request?.id : updateOf(row)?.toolCallId;
   return isUuid(id) ? id : undefined;
-}
-
-function redactRootEvent<E extends Event>(event: E): E {
-    return { ...event, payload: displayPayload(event.type, event.payload) };
 }
