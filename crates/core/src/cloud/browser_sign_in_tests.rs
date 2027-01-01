@@ -478,6 +478,42 @@ async fn a_failed_exchange_is_asked_once_and_leaves_nothing() -> Result<()> {
     Ok(())
 }
 
+#[cfg(target_os = "macos")]
+#[tokio::test]
+#[ignore = "disposable GitHub-hosted macOS runner only"]
+async fn native_vault_reloads_browser_login() -> Result<()> {
+    assert!(std::env::var("GITHUB_ACTIONS").as_deref() == Ok("true"));
+    assert!(std::env::var("RUNNER_ENVIRONMENT").as_deref() == Ok("github-hosted"));
+    assert!(std::env::var("GITHUB_EVENT_NAME").as_deref() == Ok("workflow_dispatch"));
+    let credentials = login();
+    let expected = credentials["accessToken"].as_str().unwrap().to_owned();
+    let fixture = deployment(move |_| Reply::ok(credentials.clone())).await;
+    let (_dir, store, _, _, _) = setup(&fixture.endpoint);
+    let open = || {
+        let emitter = Emitter {
+            store: store.clone(),
+            sink: Arc::new(|_| {}),
+        };
+        Cloud::new(store.clone(), emitter, Admissions::default())
+    };
+    let cloud = open()?;
+    assert!(cloud.account().endpoint == fixture.endpoint && !cloud.account().connected);
+    let page = cloud.begin_sign_in(false).await?;
+    let waiting = finishing(&cloud, &page);
+    let reply = answer(&page.url, "code=fixture").await;
+    assert!(reply.starts_with("HTTP/1.1 200 OK"));
+    let account = waiting.await??;
+    assert!(account.connected && account.subject.as_deref() == Some("ada@example.com"));
+    drop(cloud);
+    let reopened = open()?;
+    let loaded = reopened.account();
+    assert!(loaded.endpoint == fixture.endpoint && loaded.connected);
+    assert!(loaded.subject == account.subject);
+    assert!(reopened.auth.token().await? == expected);
+    assert_eq!(asked(&fixture, TOKEN), 1);
+    Ok(())
+}
+
 struct Locked;
 impl TokenVault for Locked {
     fn load(&self, _: &str) -> Result<Option<String>> {
