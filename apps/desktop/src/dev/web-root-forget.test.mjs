@@ -637,6 +637,31 @@ test("pre-origin wake pairs a clipped copy, never consumes a different update ac
   check();
 }));
 
+for (const split of [false, true]) test(`deferred permission wake across human input stays private (split: ${split})`, () => run({}, async (r) => {
+  const chatId = r.id("bank");
+  const source = {chatId, workspaceId: chatId, project: "octo/hello", title: BANK.title, kind: "waiting"};
+  const drop = async () => {
+    await r.remove(BANK.title);
+    await look();
+    await until("one task", () => s().workspaces.length === 1);
+  };
+  if (split) await drop();
+  r.cloud.emit("note", { ...source, noteId: "deferred", text: "WAIT_ONLY.ts" });
+  if (split) await synced(r);
+  r.cloud.emit("user_message", { text: "Human words between updates" }, "human");
+  r.cloud.emit("user_message", { text: "[Notes from chats]\n" + JSON.stringify([{...source, text: "WAIT_ONLY.ts"}]) }, "wake");
+  await synced(r);
+  assert.doesNotMatch(main(), /WAIT_ONLY/);
+  if (!split) await drop();
+  assert.deepEqual(kept(/WAIT_ONLY/), []);
+  assert.match(main(), /Human words between updates/);
+  r.cloud.purge();
+  await reload(r);
+  await synced(r);
+  assert.doesNotMatch(main(), /WAIT_ONLY/);
+  assert.match(main(), /Human words between updates/);
+}));
+
 test("an entry from a chat that was deleted before this tab was open: its text isn't kept, and no other row names that chat", () =>
   run({ started: false }, async (r) => {
     await app.newChat("Rotate the bank keys");

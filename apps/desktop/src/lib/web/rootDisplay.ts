@@ -1,4 +1,4 @@
-import { chatNotes, sameWakeText } from "../root";
+import { chatNotes, wakeText } from "../root";
 
 // The public Root transcript, not the model's copy of its tool results.
 // This projection must be idempotent: a row may cross more than one purge.
@@ -21,24 +21,36 @@ export function noteMessage(text: string, paired: readonly number[] = []): strin
   return notes + "\n" + JSON.stringify(rows);
 }
 
-/** Compute before scrubbing standalone rows. A real prompt ends each pairing window. */
-export function pairedWaiting(rows: readonly { type: string; seq: number; payload: Fields }[]) {
-  const pending: { id: string; text: string }[] = [];
+/** Only an automatic wake drains the inbox. Human prompts may intervene. */
+export function pairedWaiting(rows: readonly { type: string; seq: number; payload: Fields }[], pending: string[] = []) {
   const pairs = new Map<number, number[]>();
   for (const { type, seq, payload } of rows) {
     const { chatId, kind, text } = payload;
-    if (type === "note" && kind === "waiting" && typeof chatId === "string" && typeof text === "string" && text) pending.push({id: chatId, text});
-    if (type !== "user_message") continue;
+    if (type === "note" && kind === "waiting" && typeof chatId === "string" && typeof text === "string" && text) {
+      pending.push(waitingKey(chatId, wakeText(text)));
+    }
+    if (type !== "user_message" || typeof text !== "string" || (!text.startsWith(notes) && payload.origin !== "task_notes")) continue;
     const indices: number[] = [];
-    if (pending.length && typeof text === "string" && !payload.origin) chatNotes(text)?.forEach((n, i) => {
+    if (pending.length && !payload.origin) chatNotes(text)?.forEach((n, i) => {
       if (n.kind !== "waiting") return;
-      const at = pending.findIndex((p) => p.id === n.chatId && sameWakeText(p.text, n.text));
+      const at = pending.indexOf(waitingKey(n.chatId, n.text));
       if (at >= 0) { pending.splice(at, 1); indices.push(i); }
     });
     if (indices.length) pairs.set(seq, indices);
     pending.length = 0;
   }
   return pairs;
+}
+
+// A synchronous, per-log duplicate key, never an authorization check. Keep no
+// permission description when the next page has not arrived at deletion time.
+function waitingKey(id: string, text: string) {
+  let a = 0x811c9dc5, b = 5381;
+  for (let i = 0; i < text.length; i++) {
+    a = Math.imul(a ^ text.charCodeAt(i), 16777619);
+    b = Math.imul(b, 33) ^ text.charCodeAt(i);
+  }
+  return JSON.stringify([id, text.length, a, b]);
 }
 
 function toolDisplay(update: Fields): Fields {

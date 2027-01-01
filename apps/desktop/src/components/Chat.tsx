@@ -73,7 +73,8 @@ export function Chat({ sessionId, workspaceId }: { sessionId: string; workspaceI
       if (item.kind === "rootNote") pending.push(item.note);
       if (item.kind !== "user") continue;
       const updates = chatNotes(item.text);
-      if (!updates) { pending.length = 0; continue; }
+      // A human turn may run before the service wakes Root for these notes.
+      if (!updates) continue;
       byItem.set(item.key, updates.filter((n) => {
         const at = pending.findIndex((row) => row.chatId === n.chatId && row.kind === n.kind &&
           sameWakeText(row.text, n.text));

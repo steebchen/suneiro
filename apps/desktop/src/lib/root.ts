@@ -151,9 +151,10 @@ export function rootStep(call: ToolCall): RootStep | null {
 }
 
 /** Old wakes carry at most 1024 UTF-8 bytes, including the ellipsis. Standalone rows carry 4096. */
-export function sameWakeText(full: string, short: string) {
-  if (full === short) return true;
-  if (!short.endsWith("…")) return false;
+export function wakeText(full: string) {
   const bytes = new TextEncoder().encode(full);
-  return bytes.length > 1024 && new TextDecoder().decode(bytes.subarray(0, 1021), { stream: true }) === short.slice(0, -1);
+  return bytes.length <= 1024 ? full : new TextDecoder().decode(bytes.subarray(0, 1021), { stream: true }) + "…";
+}
+export function sameWakeText(full: string, short: string) {
+  return full === short || wakeText(full) === short;
 }
