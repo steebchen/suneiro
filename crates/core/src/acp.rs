@@ -15,6 +15,7 @@ use tokio::process::ChildStdin;
 use tokio::sync::{mpsc, oneshot};
 
 use crate::env::tokio_command;
+use crate::hidden::Hidden;
 
 pub const PROTOCOL_VERSION: u64 = 1;
 
@@ -59,6 +60,13 @@ const CONTROL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
 const STARTUP_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
 const WRITE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 const MAX_FRAME_BYTES: usize = 16 * 1024 * 1024;
+const STDERR_SHOWN: usize = 4000;
+
+/// The end of a text, at most so many bytes.
+fn last(text: &str, bytes: usize) -> &str {
+    let from = text.len().saturating_sub(bytes);
+    &text[(from..=text.len()).find(|i| text.is_char_boundary(*i)).unwrap_or(from)..]
+}
 
 /// Ends the process group that `pid` leads. Without the `--`, procps on Linux takes `-123` for an option and ends group 1,
 /// which means every process it can reach.
@@ -73,7 +81,11 @@ struct Transport {
     pending: Pending,
     alive: AtomicBool,
     error: Mutex<String>,
+    /// As the agent wrote it: only `fail` lets it out.
     stderr: Mutex<String>,
+    hidden: Mutex<Hidden>,
+    /// The agent has a prompt.
+    prompted: AtomicBool,
     incoming: mpsc::UnboundedSender<Incoming>,
     closed: tokio::sync::watch::Sender<bool>,
     #[cfg(unix)]
@@ -86,8 +98,10 @@ impl Transport {
         if !self.alive.swap(false, Ordering::SeqCst) {
             return;
         }
-        let tail = self.stderr.lock().clone();
-        let reason = reason.into();
+        let hidden = self.hidden.lock();
+        let tail = last(&hidden.clean(&self.stderr.lock()), STDERR_SHOWN).to_string();
+        let reason = hidden.clean(&reason.into());
+        drop(hidden);
         let reason = if tail.is_empty() {
             reason
         } else {
@@ -182,6 +196,8 @@ impl AcpConnection {
             alive: AtomicBool::new(true),
             error: Mutex::new("agent connection closed".into()),
             stderr: Mutex::default(),
+            hidden: Mutex::default(),
+            prompted: AtomicBool::new(false),
             incoming: tx,
             closed,
             #[cfg(unix)]
@@ -204,12 +220,9 @@ impl AcpConnection {
                     }
                     let mut tail = transport.stderr.lock();
                     tail.push_str(&String::from_utf8_lossy(&buf[..n]));
-                    if tail.len() > 4000 {
-                        let cut = (tail.len() - 4000..tail.len())
-                            .find(|i| tail.is_char_boundary(*i))
-                            .unwrap_or(0);
-                        tail.drain(..cut);
-                    }
+                    // More than is shown: a secret that this cuts is never in the shown part.
+                    let cut = tail.len() - last(&tail, 2 * STDERR_SHOWN).len();
+                    tail.drain(..cut);
                 }
             })
         };
@@ -251,10 +264,11 @@ impl AcpConnection {
                         continue;
                     }
                     if !frame.iter().all(u8::is_ascii_whitespace) {
-                        let msg = match serde_json::from_slice::<Value>(&frame) {
+                        let mut msg = match serde_json::from_slice::<Value>(&frame) {
                             Ok(msg) => msg,
                             Err(e) => break format!("Invalid ACP JSON from agent stdout: {e}; stdout must contain only newline-delimited JSON-RPC"),
                         };
+                        transport.hidden.lock().clean_message(&mut msg, transport.prompted.load(Ordering::SeqCst));
                         if let Err(e) = dispatch(msg, &transport.pending, &transport.incoming) {
                             break format!("Invalid ACP message: {e}");
                         }
@@ -365,6 +379,12 @@ impl AcpConnection {
         timeout: Option<std::time::Duration>,
         written: impl FnOnce() + Send,
     ) -> Result<Value> {
+        if let Some(servers) = params.get("mcpServers") {
+            *self.transport.hidden.lock() = Hidden::of(servers);
+        }
+        if method == "session/prompt" {
+            self.transport.prompted.store(true, Ordering::SeqCst);
+        }
         let id = self.next_id.fetch_add(1, Ordering::SeqCst);
         let (tx, rx) = oneshot::channel();
         {

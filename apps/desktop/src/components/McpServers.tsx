@@ -90,10 +90,16 @@ type Row = { id: number; name: string; value: string; saved: boolean };
 function ServerForm({ server, onSaved, onClose }: { server?: McpServer; onSaved: (servers: McpServer[]) => void; onClose: () => void }) {
   const [name, setName] = useState(server?.name ?? "");
   const [kind, setKind] = useState<McpServer["kind"]>(server?.kind ?? "http");
-  const [address, setAddress] = useState("");
   const nextId = useRef(0);
   const row = (name: string, saved: boolean): Row => ({ id: nextId.current++, name, value: "", saved });
-  const [rows, setRows] = useState<Row[]>(() => (server?.values ?? []).map((name) => row(name, true)));
+  // Each kind has its own fields: nothing typed for one is ever sent as the other.
+  const [drafts, setDrafts] = useState<Record<McpServer["kind"], { address: string; rows: Row[] }>>(() => {
+    const draft = (of: McpServer["kind"]) => ({ address: "", rows: server?.kind === of ? server.values.map((name) => row(name, true)) : [] });
+    return { http: draft("http"), command: draft("command") };
+  });
+  const { address, rows } = drafts[kind];
+  const setAddress = (address: string) => setDrafts((all) => ({ ...all, [kind]: { ...all[kind], address } }));
+  const setRows = (next: (rows: Row[]) => Row[]) => setDrafts((all) => ({ ...all, [kind]: { ...all[kind], rows: next(all[kind].rows) } }));
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
   const http = kind === "http";
@@ -119,7 +125,7 @@ function ServerForm({ server, onSaved, onClose }: { server?: McpServer; onSaved:
   return (
     <form aria-label="MCP server" onSubmit={submit} className="space-y-3 text-xs" autoComplete="off">
       {!IS_WEB && !server && (
-        <Segmented<McpServer["kind"]> value={kind} options={[["http", "Remote"], ["command", "Local command"]]} onChange={setKind} />
+        <Segmented<McpServer["kind"]> value={kind} options={[["http", "Remote"], ["command", "Local command"]]} onChange={(next) => { setKind(next); setProblem(null); }} />
       )}
       <label className="block">
         <span className="mb-1 block font-medium">Name</span>
@@ -163,7 +169,7 @@ function ServerForm({ server, onSaved, onClose }: { server?: McpServer; onSaved:
       </div>
       {problem && <p role="alert" className="text-del-fg">{problem}</p>}
       <div className="flex flex-wrap items-center gap-2">
-        <button disabled={busy} className="rounded-md bg-accent px-2.5 py-1 font-medium text-accent-fg disabled:opacity-50">{busy ? "Saving…" : "Save"}</button>
+        <button type="submit" disabled={busy} className="rounded-md bg-accent px-2.5 py-1 font-medium text-accent-fg disabled:opacity-50">{busy ? "Saving…" : "Save"}</button>
         <button type="button" onClick={onClose} className={quiet}>Cancel</button>
         <span className="text-[11px] text-muted">The {http ? "URL" : "command"} and all values are {IS_WEB ? "encrypted and never shown again. New tasks use the server; one that is off or removed is gone with a task’s next message." : "stored in your keychain and never shown again. Tasks get changes with their next message."}</span>
       </div>

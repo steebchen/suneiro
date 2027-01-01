@@ -25,6 +25,7 @@ pub mod events;
 pub mod mcp;
 pub mod mobile;
 pub mod forge;
+mod hidden;
 pub mod git;
 pub mod pty;
 pub mod recent;
