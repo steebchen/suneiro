@@ -94,7 +94,7 @@ const firstListed = (workspaces: Workspace[]) => workspaces.find((w) => inMainLi
 /** Why this Cloud chat can only be read, or null. */
 export function readOnlyReason(s: Pick<State, "repos" | "workspaces">, workspaceId: string): ReadOnly | null {
   const workspace = s.workspaces.find((w) => w.id === workspaceId);
-  return !workspace || !(IS_WEB || isCloudWorkspace(workspace)) ? null : repositoryLost(s, workspace.repoId) ? "repository" : !inList(workspace) ? "archived" : workspace.mismatch ? "mismatch" : null;
+  return !workspace || !(IS_WEB || isCloudWorkspace(workspace)) ? null : !workspace.mismatch && repositoryLost(s, workspace.repoId) ? "repository" : !inList(workspace) ? "archived" : workspace.mismatch ? "mismatch" : null;
 }
 
 /** Cloud titles are the cloud's: without its rename there is nothing to change (web). */

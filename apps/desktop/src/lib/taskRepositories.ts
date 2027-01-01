@@ -6,14 +6,15 @@ export type TaskSource = { repositoryId: string; revision: string; branch?: stri
 export type ChosenSource = TaskSource & Pick<TaskRepository, "adding" | "problem">;
 export const isReady = (s: Pick<TaskRepository, "adding" | "problem">) => !s.adding && s.problem === undefined;
 
-const isSource = (s: any): s is TaskSource => typeof s?.repositoryId === "string" && !!s.repositoryId && typeof s.revision === "string" && /^[0-9a-f]{40}$/.test(s.revision);
+/** A repository and its whole start commit. The cloud never gives out an empty ID, so one names no repository. */
+export const isSource = (s: any): s is TaskSource => typeof s?.repositoryId === "string" && !!s.repositoryId && typeof s.revision === "string" && /^[0-9a-f]{40}$/.test(s.revision);
 
 /** The repositories after the first one, in the task's own order. One that can't be read makes the whole answer wrong: it is never left out in silence. */
 export function additionalSources(task: any): TaskSource[] {
   const list = task?.additionalSources;
   // Only a task without the field has one repository. Anything else in its place is an answer that can't be read.
   if (list === undefined) return [];
-  if (!Array.isArray(list) || !list.every(isSource) || new Set([task.source?.repositoryId, ...list.map((s) => s.repositoryId)]).size !== list.length + 1) throw new Error("Cloud task has invalid repositories");
+  if (!Array.isArray(list) || !list.length || !list.every(isSource) || new Set([task.source?.repositoryId, ...list.map((s) => s.repositoryId)]).size !== list.length + 1) throw new Error("Cloud task has invalid repositories");
   return list.map(({ repositoryId, revision, path }) => ({ repositoryId, revision, ...(typeof path === "string" ? { path } : {}) }));
 }
 

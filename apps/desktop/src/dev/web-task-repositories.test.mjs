@@ -442,14 +442,14 @@ for (const [what, additional] of [["another repository", [{ repositoryId: OTHER.
 /** What the cloud's answers say of the first repository, and the added ones as they are. */
 const withFirst = (source) => everyTask((task) => ({ ...task, source: { ...task.source, ...source } }));
 for (const several of [true, false])
-  for (const revision of [undefined, "main"])
-    test(`a task listed ${revision ? "with a wrong" : "without a"} start commit of its ${several ? "first" : "only"} repository can be read, and the first whole answer ends that`, () =>
+  for (const [what, source] of [["without a start commit", { revision: undefined }], ["with a wrong start commit", { revision: "main" }], ["with an empty ID", { repositoryId: "" }]])
+    test(`a task listed ${what} of its ${several ? "first" : "only"} repository can be read, and the first whole answer ends that`, () =>
       run(async (p) => {
         await draft();
         if (several) await add(PRIVATE_REPO.id);
         await send("Change it");
         await started(p);
-        wire.change = withFirst({ revision });
+        wire.change = withFirst(source);
         await app.open(p.endpoint, p.fetch);
         assert.equal(s().workspaces[0].mismatch, true);
         await act(async () => actions.selectWorkspace(s().workspaces[0].id));
@@ -464,6 +464,63 @@ for (const several of [true, false])
         await until("the message", () => app.messages().includes("user: More"));
         assert.equal(starts(p).length, 1);
       }));
+
+test("one repository: an empty list of added ones beside a right first one blocks the chat and doesn't unblock it", () =>
+  run(async (p) => {
+    await draft();
+    await send("Fix it");
+    await started(p);
+    const answer = async (additionalSources) => {
+      if (additionalSources) wire.change = everyTask((task) => ({ ...task, additionalSources }));
+      else delete wire.change;
+      await act(async () => api.cloudRefresh());
+    };
+    await answer([]);
+    await until("the notice", () => /don't match the ones it should have/.test(text(doc.body)));
+    await answer([{}]);
+    await answer([]);
+    assert.equal(s().workspaces[0].mismatch, true);
+    await assert.rejects(api.sendPrompt(chat(), "More"), /don't match/);
+    await answer();
+    await until("the composer", () => composer());
+    assert.equal(starts(p).length, 1);
+  }));
+
+test("a cold start on an older service, which names no repository of the task: only its history, until the whole answer is back", () =>
+  run(async (p) => {
+    await draft();
+    await add(PRIVATE_REPO.id);
+    await send("Change both");
+    await started(p);
+    // As agreed for steebchen/phantom#234: the real first commit, and no ID.
+    const older = everyTask(({ additionalSources: _, ...task }) => ({ ...task, source: { repositoryId: "", revision: task.source.revision } }));
+    wire.change = older;
+    await app.open(p.endpoint, p.fetch);
+    assert.equal(s().workspaces.length, 1);
+    await act(async () => actions.selectWorkspace(s().workspaces[0].id));
+    await until("its history", () => app.messages().includes("user: Change both"));
+    await until("the notice", () => /don't match the ones it should have/.test(text(doc.body)));
+    const writes = () => p.requests.filter((r) => r.method !== "GET").length;
+    const before = writes();
+    const id = s().selectedWorkspace;
+    for (const call of [() => api.sendPrompt(chat(), "More"), () => api.cloudWorkspaceState(id)]) await assert.rejects(call(), /don't match/);
+    await assert.rejects(api.cloudWorkspaceState(id, PRIVATE_REPO.id), /not in the task/);
+    await act(async () => api.cloudRefresh());
+    assert.deepEqual([composer(), writes()], [null, before]);
+    delete wire.change;
+    await act(async () => api.cloudRefresh());
+    await until("the composer", () => composer());
+    await isInOrder(p);
+    // The same while the chat is open: what it had counts again afterwards.
+    wire.change = older;
+    await act(async () => api.cloudRefresh());
+    await until("the notice again", () => !composer());
+    assert.equal(s().workspaces[0].repoId, FAKE_REPO.id);
+    delete wire.change;
+    await act(async () => api.cloudRefresh());
+    await until("the composer again", () => composer());
+    await isInOrder(p);
+  }));
 
 for (const additionalSources of [null, {}, "none", [{ repositoryId: OTHER.id }]])
   test(`one repository, already open: an answer without its source and with ${JSON.stringify(additionalSources)} as more of them stops every write`, () =>

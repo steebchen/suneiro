@@ -6,7 +6,7 @@ import { UnsupportedCommand, type Transport } from "../transport";
 import { type Archived, archiveDays, NOT_IN_ARCHIVE, readArchive } from "../archive";
 import { byActivity, isSafeCloudBrowserUrl, NO_REPOSITORY, NOT_RESTORABLE, TASKS_CLOSED, tasksClosed, withRealBranch } from "../cloud";
 import { KEEPS_MODEL, MODEL_NOT_OFFERED, modelGoneText } from "../cloudModel";
-import { additionalSources, type ChosenSource, isReady, maxRepositories, MISMATCH, NOT_ALL_ADDED, RELATED_UNSUPPORTED, repositoryRefusal, sameSources, type TaskSource } from "../taskRepositories";
+import { additionalSources, type ChosenSource, isReady, isSource, maxRepositories, MISMATCH, NOT_ALL_ADDED, RELATED_UNSUPPORTED, repositoryRefusal, sameSources, type TaskSource } from "../taskRepositories";
 import { MACHINE_REFUSED, MACHINE_UNAVAILABLE, machineById, machineSizes } from "../cloudMachine";
 import { cloudPause } from "../cloudPause";
 import { forgetSent, moveUnsent } from "../forgetChat";
@@ -880,7 +880,7 @@ export class PhantomWebTransport implements Transport {
     } catch {}
     const first = task.source;
     // Nobody knows yet what an unread one should have: the first whole answer says it.
-    const same = !!sources && typeof first?.repositoryId === "string" && validSha(first.revision) && (link.unread || (first.repositoryId === link.repositoryId && first.revision === link.revision && sameSources(sources, link.additional)));
+    const same = !!sources && isSource(first) && (link.unread || (first.repositoryId === link.repositoryId && first.revision === link.revision && sameSources(sources, link.additional)));
     if (same) {
       const { defaultBranch } = this.knownRepo(first.repositoryId);
       const moved = link.workspace.repoId !== first.repositoryId;
@@ -1325,7 +1325,7 @@ export class PhantomWebTransport implements Transport {
       // It stays in the list, and can be read.
       unread = true;
     }
-    if (!validSha(task.source.revision)) unread = true;
+    if (!isSource(task.source)) unread = true;
     const repo = this.knownRepo(repositoryId);
     const archived = task.status === ARCHIVED;
     const archive = readArchive(task);
