@@ -191,19 +191,23 @@ async function request(message, generation) {
   throw fatal('Unsupported driver method');
 }
 async function start(tabId) {
-  await restored;
   stop('Shared again');
+  // Taken before the first await: Stop at any later moment ends this start.
+  const generation = epoch;
+  const current = () => { if (generation !== epoch) throw fatal('Sharing stopped before it started; share the tab again'); };
+  await restored;
+  current();
   notice = null;
   const tab = Number.isInteger(tabId) ? await browser.tabs.get(tabId) : (await browser.tabs.query({ active: true, currentWindow: true }))[0];
+  current();
   // activeTab access exists only for the tab whose toolbar button the user just clicked.
   if (!tab?.id || !tab.active) throw new Error('Open the extension on the tab you want to share');
   grant = { tabId: tab.id, origin: webOrigin(tab.url), scope: crypto.randomUUID(), documentId: null };
-  const generation = epoch;
   try { await documentCall('ping', {}, generation); } catch (error) { if (generation === epoch) stop(error.message); throw error; }
   check(generation);
   const connection = browser.runtime.connectNative(HOST);
   port = connection;
-  connection.postMessage({ hello: { origin: grant.origin } });
+  connection.postMessage({ hello: { origin: grant.origin, version: browser.runtime.getManifest().version } });
   remember({ origin: grant.origin, tabId: tab.id });
   connection.onMessage.addListener(message => {
     if (generation !== epoch) return;

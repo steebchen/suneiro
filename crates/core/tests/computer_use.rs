@@ -21,6 +21,8 @@ use tokio::{
 
 const WAIT: Duration = Duration::from_secs(20);
 const PAGE: &str = "http://localhost:3000";
+const STORE_ORIGIN: &str = "chrome-extension://klejncpipagdmepgngpeklbmhmkjkbfg/";
+const DEVELOPMENT_ORIGIN: &str = "chrome-extension://bajeknnlhpehkmpggbbmeekidgpechjd/";
 const ACT: &str = r#"{"name":"suneiro_computer_act","arguments":{"action":"click","snapshot":"s","element":"1"}}"#;
 const OBSERVE: &str = r#"{"name":"suneiro_computer_observe","arguments":{}}"#;
 
@@ -31,6 +33,11 @@ struct App {
     executable: PathBuf,
     runtime: PathBuf,
     dir: tempfile::TempDir,
+}
+/// What the extension in this repository says first.
+fn hello() -> Value {
+    let manifest: Value = serde_json::from_str(include_str!("../../../extensions/chrome/manifest.json")).unwrap();
+    json!({"hello":{"origin":PAGE,"version":manifest["version"]}})
 }
 /// The extension's end of a real host process.
 struct Tab {
@@ -110,12 +117,18 @@ impl App {
         command.envs(env.iter().copied()).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).kill_on_drop(true).spawn().unwrap()
     }
     fn host(&self) -> Tab {
-        let mut child = self.run(&["chrome-extension://test/"], &[]);
+        self.host_for(STORE_ORIGIN)
+    }
+    fn host_for(&self, origin: &str) -> Tab {
+        let mut child = self.run(&[origin], &[]);
         Tab { input: child.stdin.take().unwrap(), output: child.stdout.take().unwrap(), child }
     }
     async fn share(&self) -> Tab {
-        let mut tab = self.host();
-        tab.write(json!({"hello":{"origin":PAGE}})).await;
+        self.share_from(STORE_ORIGIN).await
+    }
+    async fn share_from(&self, origin: &str) -> Tab {
+        let mut tab = self.host_for(origin);
+        tab.write(hello()).await;
         assert_eq!(tab.read().await.unwrap()["event"], "ready");
         self.phase(Phase::Shared).await;
         tab
@@ -319,9 +332,9 @@ async fn a_program_posing_as_the_app_gets_no_page() {
     std::fs::set_permissions(socket.parent().unwrap(), std::fs::Permissions::from_mode(0o700)).unwrap();
     let listener = tokio::net::UnixListener::bind(&socket).unwrap();
     std::fs::set_permissions(&socket, std::fs::Permissions::from_mode(0o600)).unwrap();
-    let mut child = app.run(&["chrome-extension://test/"], &[("SUNEIRO_COMPUTER_PEER", "/bin/sh")]);
+    let mut child = app.run(&[STORE_ORIGIN], &[("SUNEIRO_COMPUTER_PEER", "/bin/sh")]);
     let mut tab = Tab { input: child.stdin.take().unwrap(), output: child.stdout.take().unwrap(), child };
-    tab.write(json!({"hello":{"origin":PAGE}})).await;
+    tab.write(hello()).await;
     let (stream, _) = tokio::time::timeout(WAIT, listener.accept()).await.unwrap().unwrap();
     assert_eq!(tab.read().await.unwrap()["event"], "refused");
     assert_eq!(read_line(&mut BufReader::new(stream)).await.unwrap(), None);
@@ -364,7 +377,127 @@ async fn turning_on_registers_our_extension_with_chrome_and_nothing_else() {
     assert_eq!(manifest["path"], app.executable.to_str().unwrap());
     let key = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../extensions/chrome/manifest.json")).unwrap();
     let key = serde_json::from_str::<Value>(&key).unwrap()["key"].as_str().unwrap().to_owned();
-    assert_eq!(manifest["allowed_origins"], json!([format!("chrome-extension://{}/", extension_id(&key))]));
+    assert_eq!(DEVELOPMENT_ORIGIN, format!("chrome-extension://{}/", extension_id(&key)));
+    let mut origins = vec![STORE_ORIGIN];
+    // The development id is for debug builds only.
+    if cfg!(debug_assertions) {
+        origins.push(DEVELOPMENT_ORIGIN);
+    }
+    assert_eq!(manifest["allowed_origins"], json!(origins));
+}
+
+#[tokio::test]
+async fn the_host_refuses_other_extensions_before_it_does_anything() {
+    let app = App::new();
+    let refused = [
+        "chrome-extension://test/".to_owned(),
+        "chrome-extension://".to_owned(),
+        STORE_ORIGIN.trim_end_matches('/').to_owned(),
+        format!("{STORE_ORIGIN}popup.html"),
+        STORE_ORIGIN.replace("fg/", "fh/"),
+        STORE_ORIGIN.to_uppercase().replace("CHROME-EXTENSION", "chrome-extension"),
+    ];
+    let development = (!cfg!(debug_assertions)).then(|| DEVELOPMENT_ORIGIN.to_owned());
+    for origin in refused.into_iter().chain(development) {
+        // A host that got as far as looking for the app would answer "refused" here.
+        let mut tab = app.host_for(&origin);
+        assert_eq!(tab.read().await, None, "{origin}");
+        let status = tokio::time::timeout(WAIT, tab.child.wait()).await.expect("the host ends").unwrap();
+        assert_eq!(status.code(), Some(1), "{origin}");
+    }
+    let accepted = cfg!(debug_assertions).then_some(DEVELOPMENT_ORIGIN);
+    for origin in [STORE_ORIGIN].into_iter().chain(accepted) {
+        assert_eq!(app.host_for(origin).read().await.unwrap()["event"], "refused", "{origin} looks for the app");
+    }
+}
+
+#[tokio::test]
+async fn an_extension_without_the_stop_fix_shares_nothing_and_says_how_to_update() {
+    let app = App::new();
+    let chat = app.chat().await;
+    app.core.set_chrome(&chat, true).unwrap();
+    // Version 1.0.0 names only the page.
+    let old = [json!({"origin":PAGE}), json!({"origin":PAGE,"version":"1.0.0"}), json!({"origin":PAGE,"version":"newest"}), json!({"origin":PAGE,"version":2})];
+    let refuse = |hello: Value| {
+        let mut tab = app.host();
+        async move {
+            tab.write(json!({"hello":hello})).await;
+            let answer = tab.read().await.unwrap();
+            assert_eq!(answer["event"], "refused", "{hello}");
+            let reason = answer["reason"].as_str().unwrap();
+            assert!(reason.contains("Update the Suneiro extension to 1.0.1") && reason.contains("chrome://extensions"), "{reason}");
+            assert!(reason.chars().count() <= 200, "the extension cuts the rest");
+            tab.ended().await;
+        }
+    };
+    for hello in &old {
+        refuse(hello.clone()).await;
+        let status = app.core.chrome.status().unwrap();
+        assert_eq!((status.phase, status.origin), (Phase::Waiting, None), "{hello}");
+    }
+    assert!(!app.log.lock().iter().any(|e| matches!(e, Event::Chrome { status: Some(s) } if s.origin.is_some())), "never shown as shared");
+    assert!(app.ask(&chat, OBSERVE).await.contains("No Chrome tab is shared"));
+
+    // A share that works survives an old extension's attempt.
+    let mut tab = app.share().await;
+    refuse(old[0].clone()).await;
+    app.send(&chat, OBSERVE);
+    assert_eq!(tab.read().await.unwrap()["method"], "observe");
+    tab.write(json!({"result":{"snapshot":"s","elements":[]}})).await;
+    assert!(app.reply().await.contains(r#""snapshot":"s""#));
+
+    // A later version is welcome too.
+    let mut later = app.host();
+    later.write(json!({"hello":{"origin":PAGE,"version":"1.2"}})).await;
+    assert_eq!(later.read().await.unwrap()["event"], "ready");
+}
+
+/// What `pnpm dev` and `scripts/computer-smoke` load: this repository's folder, by its own id.
+#[cfg(debug_assertions)]
+#[tokio::test]
+async fn the_development_extension_can_share_with_a_debug_build() {
+    let app = App::new();
+    let chat = app.chat().await;
+    app.core.set_chrome(&chat, true).unwrap();
+    let _tab = app.share_from(DEVELOPMENT_ORIGIN).await;
+}
+
+#[tokio::test]
+async fn the_scripted_agent_and_its_child_end_with_the_app() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut agent = Command::new("node")
+        .arg(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/chrome_agent.mjs"))
+        .current_dir(dir.path())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    let mut input = agent.stdin.take().unwrap();
+    let mut output = BufReader::new(agent.stdout.take().unwrap());
+    // Answers `initialize` with its own request, then runs on without reading its stdin,
+    // so only being stopped ends it in time.
+    let script = r#"echo $$ > child.pid; read -r line; printf '%s\n' "$line"; exec sleep 60"#;
+    let server = json!({"name":"suneiro-computer","command":"/bin/sh","args":["-c", script],"env":[]});
+    write_line(&mut input, &json!({"jsonrpc":"2.0","id":1,"method":"session/new","params":{"mcpServers":[server]}})).await.unwrap();
+    let started = tokio::time::timeout(WAIT, read_line(&mut output)).await.unwrap().unwrap().unwrap();
+    assert!(started["result"]["sessionId"].is_string(), "{started}");
+    let child: i32 = std::fs::read_to_string(dir.path().join("child.pid")).unwrap().trim().parse().unwrap();
+    let runs = || unsafe { libc::kill(child, 0) == 0 };
+    assert!(runs());
+
+    drop(input);
+    let ended = tokio::time::timeout(Duration::from_secs(5), async {
+        agent.wait().await.unwrap();
+        while runs() {
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await;
+    if ended.is_err() && runs() {
+        unsafe { libc::kill(child, libc::SIGKILL) };
+    }
+    assert!(ended.is_ok(), "the agent or its child still runs 5 seconds after its stdin closed");
 }
 /// Chrome's rule: the first 16 bytes of the key's SHA-256, written with a–p.
 fn extension_id(key: &str) -> String {

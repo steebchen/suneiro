@@ -37,6 +37,14 @@ test("while it's on, the chat shows the state and always offers Stop", () => {
   assert.equal(bar({ status: status() }, "other"), "", "other chats don't show it");
 });
 
+test("the extension is offered before and after the switch, only when there is a store page", () => {
+  const extensionUrl = "https://chromewebstore.google.com/detail/klejncpipagdmepgngpeklbmhmkjkbfg";
+  for (const state of [{ asking: "s" }, { status: status() }]) {
+    assert.match(bar({ ...state, extensionUrl }), />Get the extension</);
+    assert.doesNotMatch(bar({ ...state, extensionUrl: null }), /Get the extension/);
+  }
+});
+
 test("the tools read as words with every agent's naming, and other tools are left alone", () => {
   assert.equal(chromeCallLabel("mcp__suneiro-computer__suneiro_computer_observe", {}), "Read the shared tab");
   assert.equal(chromeCallLabel("suneiro-computer_suneiro_computer_act", { action: "fill", text: "Buy milk" }), "Enter “Buy milk” in the shared tab");

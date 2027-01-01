@@ -2,7 +2,7 @@
 
 A chat can read one Chrome tab the user shares and act in it, with the user approving every action. It works the same with Claude Code, Codex and OpenCode, on the Mac, in Google Chrome.
 
-Status: built and proven locally. Release builds don't offer it until the extension is in the Chrome Web Store (`EXTENSION_URL` in `computer_use/bridge.rs`); debug builds do.
+Status: built and proven locally. Release builds offer it with [the extension from the Chrome Web Store](https://chromewebstore.google.com/detail/klejncpipagdmepgngpeklbmhmkjkbfg) (`EXTENSION_URL` in `computer_use/bridge.rs`); debug builds also accept the id of the one in this repository. Store version 1.0.0 has a gap: the shortcut can miss a share that is just starting. Version 1.0.1 fixes that, and the app refuses older ones (`MIN_EXTENSION_VERSION`), so 1.0.1 has to be in the store before an app with this check is released.
 
 ## What it does and doesn't do
 
@@ -49,7 +49,8 @@ flowchart LR
 - An action runs within 2 seconds of Allow, and within 50 seconds of the request, or not at all. The page checks that itself, because Chrome keeps a script for a busy page and runs it later. It checks again before every step: if the page opens a dialog in between, the action stops there.
 - Enter on a link or button is a click on it, under the same rules. Enter in a field presses the first submit button that belongs to its form.
 - If the page points a link or form elsewhere during the action, it isn't followed.
-- Turning the switch on writes `com.suneiro.computer_use.json` into Chrome's `NativeMessagingHosts` folder, for our extension id only.
+- Turning the switch on writes `com.suneiro.computer_use.json` into Chrome's `NativeMessagingHosts` folder, for the ids in `EXTENSION_IDS` only. The host checks the origin Chrome passes against the same list before it does anything else.
+- The extension names its version with the page. If it is missing, malformed or older than `MIN_EXTENSION_VERSION`, the app refuses before anything is shared, and the extension shows how to update. That is about compatibility: any program can claim a version.
 
 ## Security
 
@@ -64,7 +65,8 @@ Limits to know:
 - An allowed click can do whatever the page does with it, including with the user's login there. Stop can't undo it. An action already sent to the page can't be recalled either: if the page is busy, it can still run up to 2 seconds after Allow, also after Stop.
 - What the page shows goes to the model's provider. Protected fields are recognised by their names and types, which is not a guarantee.
 - **It doesn't protect against other programs of the same user.** Such a program can replace `com.suneiro.computer_use.json` in Chrome's folder with its own. The extension then talks to that program instead of Suneiro: it reads the next page the user shares, under any chat name it likes. Suneiro isn't involved, so its check of the other process can't help. Every action still needs Allow in Chrome.
-- Such a program can also start the app's executable as Chrome would and offer the agent a made-up page, and the chat then shows that site as shared.
+- **An id is not proof of where the extension came from.** The store's public key is public too, so someone who can load an unpacked extension in Chrome can give it the store's id. The list keeps out extensions with other ids and keeps the development id out of release builds, nothing more.
+- Such a program can also start the app's executable as Chrome would, with an id from the list, and offer the agent a made-up page, and the chat then shows that site as shared.
 - Links marked as downloads are refused, but a site can still answer an ordinary link or form with a file.
 
 ## Development
@@ -80,7 +82,7 @@ node --test scripts/computer-smoke/check.mjs                        # no model, 
 node scripts/computer-smoke/run.mjs codex gpt-6-luna --out /tmp/cu  # a real agent on its own login; pick a cheap model
 ```
 
-To use it by hand: `pnpm dev`, then load `extensions/chrome` in `chrome://extensions` (Developer mode, Load unpacked). The `key` in its manifest fixes the id that `EXTENSION_IDS` allows.
+To use it by hand: `pnpm dev`, then load `extensions/chrome` in `chrome://extensions` (Developer mode, Load unpacked). The `key` in its manifest fixes its id. `EXTENSION_IDS` allows that id only in debug builds; release builds allow only the store's id. A copy without the `key`, such as the unzipped store package, gets another id when loaded unpacked, and the host refuses it, also in `scripts/computer-smoke`. The smoke scripts load this folder, so they send its version; an older copy in `EXTENSION` is refused.
 
 Real agents, 23 December 2026, through the app core, on a small task app with a seeded counter bug (4 approvals). The task text told them to use only these tools:
 

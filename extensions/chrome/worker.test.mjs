@@ -1,9 +1,11 @@
 import { test, mock } from 'node:test';
 import assert from 'node:assert/strict';
 import { webcrypto } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 
 // Node 18 lacks a global crypto; on 19+ it is a read-only getter that already works.
 if (!globalThis.crypto) Object.defineProperty(globalThis, 'crypto', { value: webcrypto, configurable: true });
+const MANIFEST = JSON.parse(readFileSync(new URL('./manifest.json', import.meta.url), 'utf8'));
 const ORIGIN = 'https://example.com';
 const POPUP = { id: 'test-extension', url: 'chrome-extension://test-extension/popup.html' };
 let loads = 0;
@@ -35,7 +37,7 @@ function fakeTimers(t) {
     for (const [id, timer] of [...due].sort((a, b) => a[1].at - b[1].at)) if (timer.at <= now && due.delete(id)) timer.fn();
   };
 }
-async function fixture(t, { saved } = {}) {
+async function fixture(t, { saved, restoring } = {}) {
   const tick = fakeTimers(t);
   const posted = [];
   const waiters = [];
@@ -66,11 +68,11 @@ async function fixture(t, { saved } = {}) {
   const chrome = {
     action: { setBadgeText() {} },
     storage: { session: {
-      get: async key => (session.has(key) ? { [key]: session.get(key) } : {}),
+      get: async key => (await restoring, session.has(key) ? { [key]: session.get(key) } : {}),
       set: async values => { for (const [key, value] of Object.entries(values)) session.set(key, value); },
       remove: async key => { session.delete(key); },
     } },
-    runtime: { id: 'test-extension', getURL: path => 'chrome-extension://test-extension/' + path, connectNative: () => { connects++; return native; }, onMessage: popupEvent },
+    runtime: { id: 'test-extension', getManifest: () => MANIFEST, getURL: path => 'chrome-extension://test-extension/' + path, connectNative: () => { connects++; return native; }, onMessage: popupEvent },
     commands: { onCommand: event() },
     tabs: { query: async () => [tab], get: async id => { if (id !== tab.id) throw new Error('No tab'); return tab; }, onRemoved: event(), onUpdated: event(), onReplaced: event() },
     scripting: { executeScript: async ({ target, args }) => {
@@ -172,10 +174,10 @@ test('the approval opens by itself under the toolbar button', async t => {
   f.tick(1200);
   await settle();
 });
-test('the app hears which site is shared, and can refuse it', async t => {
+test('the app hears which site is shared and by which version, and can refuse it', async t => {
   const f = await fixture(t);
   await f.popup('start', { tabId: 1 });
-  assert.deepEqual(f.posted, [{ hello: { origin: ORIGIN } }]);
+  assert.deepEqual(f.posted, [{ hello: { origin: ORIGIN, version: MANIFEST.version } }]);
   f.native.onMessage.fire({ event: 'refused', reason: 'Open Suneiro and turn on Chrome in a chat first.' });
   const status = await f.status();
   assert.deepEqual([status.origin, status.notice], [undefined, 'Open Suneiro and turn on Chrome in a chat first.']);
@@ -382,6 +384,67 @@ test('sharing requires the active tab and a verified document before starting th
   f.page.ping = { error: 'Origin changed; share this tab again', recoverable: false };
   assert.match((await f.popup('start', { tabId: 1 })).error, /Origin changed/);
   assert.equal(f.connects(), 0);
+});
+// Holds one Chrome call open, so that Stop arrives while startup waits for it.
+function hold(object, name) {
+  const real = object[name];
+  let release;
+  const gate = new Promise(resolve => { release = resolve; });
+  object[name] = async (...args) => { object[name] = real; const value = await real(...args); await gate; return value; };
+  return { release, reached: () => object[name] === real };
+}
+for (const [name, extra, arrange] of [
+  ['the lookup of the given tab', { tabId: 1 }, chrome => hold(chrome.tabs, 'get')],
+  ['the lookup of the active tab', {}, chrome => hold(chrome.tabs, 'query')],
+  ['the origin check', {}, chrome => hold(chrome.tabs, 'get')],
+  ['the page check', { tabId: 1 }, chrome => hold(chrome.scripting, 'executeScript')],
+]) {
+  test(`Stop during ${name} cancels the share`, async t => {
+    const f = await fixture(t);
+    const held = arrange(f.chrome);
+    const start = f.popup('start', extra);
+    await settle();
+    assert.equal(held.reached(), true);
+    f.chrome.commands.onCommand.fire('stop-computer-use');
+    held.release();
+    assert.match((await start).error, /share the tab again/);
+    await settle();
+    assert.equal(f.connects(), 0);
+    assert.equal((await f.status()).origin, undefined);
+    assert.equal(f.session.has('share'), false);
+    // Stop ends that start only.
+    assert.equal((await f.popup('start', { tabId: 1 })).result.origin, ORIGIN);
+    assert.equal(f.connects(), 1);
+  });
+}
+test('Stop while the worker still restores cancels the share', async t => {
+  let release;
+  const f = await fixture(t, { restoring: new Promise(resolve => { release = resolve; }) });
+  const start = f.popup('start', { tabId: 1 });
+  await settle();
+  f.chrome.commands.onCommand.fire('stop-computer-use');
+  release();
+  assert.match((await start).error, /share the tab again/);
+  assert.deepEqual([f.connects(), f.calls, (await f.status()).origin], [0, [], undefined]);
+});
+test('Stop before the app answers closes the connection for good', async t => {
+  const f = await fixture(t);
+  await f.popup('start', { tabId: 1 });
+  f.chrome.commands.onCommand.fire('stop-computer-use');
+  assert.equal(f.disconnected(), true);
+  f.native.onMessage.fire({ event: 'ready', chat: 'Late' });
+  const status = await f.status();
+  assert.deepEqual([status.origin, status.chat, status.agent], [undefined, null, null]);
+});
+test('a start that was overtaken by another leaves the newer share alone', async t => {
+  const f = await fixture(t);
+  const held = hold(f.chrome.tabs, 'get');
+  const first = f.popup('start', { tabId: 1 });
+  await settle();
+  assert.equal((await f.popup('start', { tabId: 1 })).result.origin, ORIGIN);
+  held.release();
+  assert.match((await first).error, /share the tab again/);
+  assert.deepEqual([f.connects(), f.disconnected(), (await f.status()).origin], [1, false, ORIGIN]);
 });
 test('a worker restart fails closed with a clear status and never resumes', async t => {
   const f = await fixture(t, { saved: { origin: ORIGIN, tabId: 1 } });
