@@ -78,24 +78,21 @@ impl Server {
         if let Some(address) = server["url"].as_str() {
             known.address(address);
         }
-        for arg in server["args"].as_array().into_iter().flatten().filter_map(Value::as_str) {
+        let mut args = server["args"].as_array().into_iter().flatten().filter_map(Value::as_str).peekable();
+        while let Some(arg) = args.next() {
+            if arg.starts_with("--") && !arg.contains('=') {
+                if let Some(value) = args.next_if(|next| !next.starts_with('-')) {
+                    known.all.add(arg);
+                    known.setting(arg, value);
+                    continue;
+                }
+            }
             known.arg(arg);
         }
         for field in ["headers", "env"] {
             for entry in server[field].as_array().into_iter().flatten() {
-                let Some(value) = entry["value"].as_str() else { continue };
-                let public_option = field == "env" && match entry["name"].as_str() {
-                    Some("NODE_ENV") => matches!(value, "development" | "production" | "test"),
-                    Some("RETRIES") => value.parse::<u32>().is_ok(),
-                    _ => false,
-                };
-                if public_option {
-                    known.all.add(value);
-                } else {
-                    let credential = if field == "headers" && entry["name"].as_str().is_some_and(|s| s.eq_ignore_ascii_case("authorization")) {
-                        value.split_once(' ').filter(|(scheme, token)| !token.trim().is_empty() && ["bearer", "basic", "token"].contains(&scheme.to_ascii_lowercase().as_str())).map(|(_, token)| token.trim()).unwrap_or(value)
-                    } else { value };
-                    known.literal(credential);
+                if let Some(value) = entry["value"].as_str() {
+                    known.setting(entry["name"].as_str().unwrap_or_default(), value);
                 }
             }
         }
@@ -115,11 +112,29 @@ impl Server {
         }
     }
 
+    fn setting(&mut self, name: &str, value: &str) {
+        let key = name.trim_start_matches('-').replace('_', "-").to_ascii_lowercase();
+        let ordinary = match key.strip_prefix("x-").unwrap_or(&key) {
+            "node-env" => matches!(value, "development" | "production" | "test"),
+            "retries" | "retry-count" => value.parse::<u32>().is_ok(),
+            _ => false,
+        };
+        if ordinary {
+            self.all.add(value);
+        } else {
+            // Some adapters print only the credential, without its authentication scheme.
+            let secret = value.trim().split_once(char::is_whitespace).filter(|(scheme, token)| {
+                !token.trim().is_empty() && ["bearer", "basic", "token"].iter().any(|s| scheme.eq_ignore_ascii_case(s))
+            }).map_or(value, |(_, token)| token.trim());
+            self.literal(secret);
+        }
+    }
+
     fn arg(&mut self, arg: &str) {
         let flag = arg.starts_with('-');
         match arg.split_once('=') {
             Some((name, value)) if flag => {
-                self.literal(value);
+                self.setting(name, value);
                 // Not only the value, in case the first "=" belongs to a secret.
                 self.all.add(name);
             }
@@ -301,6 +316,16 @@ mod tests {
         assert_eq!(said(update("tool_call_update", "failed", "ab1 and pin77")), "\"[hidden] and [hidden]\"");
         let error = said(json!({"id": 1, "error": {"message": "https://notes.example.com#private-token", "data": {"examplekey": 1}}}));
         assert!(!error.contains("private") && !error.contains("examplekey"), "{error}");
+    }
+
+    #[test]
+    fn settings_share_one_policy_and_proxy_warnings_need_no_scheme() {
+        let hidden = Hidden::of(&json!([{"name":"files", "args":["--retries=3", "--retry-count", "4"], "headers":[{"name":"X-Retries","value":"5"},{"name":"Proxy-Authorization","value":"Bearer abcdef"}], "env":[{"name":"NODE_ENV","value":"production"}]}]));
+        for (text, expected) in [("rejected abcdef", "rejected [hidden]"), ("Deployed 3 files to production in 4 of 5 attempts", "Deployed 3 files to production in 4 of 5 attempts")] {
+            let mut msg = update("agent_message_chunk", "", text);
+            hidden.clean_message(&mut msg);
+            assert_eq!(msg.pointer("/params/update/content/0/text").unwrap(), expected);
+        }
     }
 
     #[test]
