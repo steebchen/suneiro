@@ -870,7 +870,7 @@ export class PhantomWebTransport implements Transport {
 
   /**
    * Whether an answer about the task has exactly the repositories and start commits it was started with, in that order. If not, the chat can
-   * only be read: nothing is asked of the task, and above all it isn't started again. Tasks with one repository are left alone.
+   * only be read: nothing is asked of the task, and above all it isn't started again. The next answer that has them ends that.
    */
   private checkSources(link: Link, task: any) {
     if (link.root || !task) return;
@@ -878,15 +878,47 @@ export class PhantomWebTransport implements Transport {
     try {
       sources = additionalSources(task);
     } catch {}
-    if (sources && !sources.length && !link.additional.length && !link.unread) return;
-    const same = !!sources && task.source?.repositoryId === link.repositoryId && task.source?.revision === link.revision && (link.unread || sameSources(sources, link.additional));
+    const first = task.source;
+    // An answer without any source says nothing about a task with one repository.
+    if (!first && !sources?.length && !link.additional.length && !link.unread && !link.workspace.mismatch) return;
+    // Nobody knows yet what an unread one should have: the first whole answer says it.
+    const same = !!sources && typeof first?.repositoryId === "string" && validSha(first.revision) && (link.unread || (first.repositoryId === link.repositoryId && first.revision === link.revision && sameSources(sources, link.additional)));
     if (same) {
-      link.additional = sources!;
-      link.unread = false;
+      const { defaultBranch } = this.knownRepo(first.repositoryId);
+      this.setSources(link, { repositoryId: first.repositoryId, revision: first.revision, additional: sources!, branch: validBranch(first.branch) ? first.branch : defaultBranch, baseBranch: defaultBranch });
     }
     if (!!link.workspace.mismatch === !same) return;
     link.workspace = { ...link.workspace, mismatch: !same };
     this.emit({ type: "workspaceMismatch", workspaceId: link.workspace.id, mismatch: !same });
+  }
+
+  /** What a task has, in every place at once: what its commands are about, where its chat is listed, and what the chat and its changes show. */
+  private setSources(link: Link, { repositoryId, revision, additional, branch, baseBranch }: Pick<Link, "repositoryId" | "revision" | "additional"> & Pick<Workspace, "branch" | "baseBranch">) {
+    const moved = link.workspace.repoId !== repositoryId;
+    const changed = moved || link.repositoryId !== repositoryId || link.revision !== revision || !sameSources(additional, link.additional);
+    Object.assign(link, { repositoryId, revision, additional, unread: false });
+    if (!changed) return;
+    // They were read as another repository's.
+    link.results.clear();
+    if (moved) {
+      link.workspace = { ...link.workspace, repoId: repositoryId, branch, baseBranch };
+      this.announceRepos();
+      this.emit({ type: "workspaceRepository", workspaceId: link.workspace.id, repoId: repositoryId, branch, baseBranch });
+    }
+    if (link.snapshot?.task) this.emit(this.taskEvent(link, link.snapshot.task));
+  }
+
+  /** Its repositories are those that were checked, never what an answer says that doesn't match. */
+  private taskEvent(link: Link, task: Record<string, any>): CoreEvent {
+    const { additional: _, ...event } = cloudTask(link.session.id, task, hasEnded(task, link.log?.failure ?? null)) as Extract<CoreEvent, { type: "cloudTask" }>;
+    return { ...event, repositoryId: link.repositoryId, ...(link.additional.length ? { additional: link.additional.map(({ repositoryId, path }) => ({ repositoryId, ...(path ? { path } : {}) })) } : {}) };
+  }
+
+  /** The account may have lost it: the chat is still the user's, and its name is not known any more. */
+  private knownRepo(id: string): CloudRepo {
+    const repo = this.repos.get(id) ?? { id, name: NO_REPOSITORY_NAME, path: "", defaultBranch: "", url: "", permissions: [] };
+    this.repos.set(id, repo);
+    return repo;
   }
 
   /** A write to what the lists say about a chat: no answer asked for before it is done counts. */
@@ -1292,9 +1324,7 @@ export class PhantomWebTransport implements Transport {
       // It stays in the list, and can be read.
       unread = true;
     }
-    // The account lost this repository: the chat is still the user's, and its name is not known any more.
-    const repo = this.repos.get(repositoryId) ?? { id: repositoryId, name: NO_REPOSITORY_NAME, path: "", defaultBranch: "", url: "", permissions: [] };
-    this.repos.set(repo.id, repo);
+    const repo = this.knownRepo(repositoryId);
     const archived = task.status === ARCHIVED;
     const archive = readArchive(task);
     const created = Date.parse(task.createdAt) || Date.now();
@@ -2161,7 +2191,7 @@ export class PhantomWebTransport implements Transport {
     // Root's chat has no turns there: it says it itself.
     if (link.root) this.setAsks(link, (snapshot.task as { asks?: unknown } | undefined)?.asks === true ? "root" : null);
     if (!link.root) {
-      events.push(cloudTask(link.session.id, snapshot.task!, hasEnded(snapshot.task!, link.log?.failure ?? null)));
+      events.push(this.taskEvent(link, snapshot.task!));
       link.queue = caps.features?.messageQueue === true;
       const { maxQueuedMessages } = caps.limits ?? {};
       const items = readQueue(snapshot.task?.queue);
@@ -2616,7 +2646,8 @@ export class PhantomWebTransport implements Transport {
     const listed = this.byTask(task.id);
     if (listed) {
       // What was asked for counts, not what the list said of it.
-      if (link.additional.length || listed.additional.length || listed.unread) Object.assign(listed, { repositoryId: link.repositoryId, revision: link.revision, additional: link.additional, unread: false });
+      const { repositoryId, revision, additional, workspace } = link;
+      this.setSources(listed, { repositoryId, revision, additional, branch: workspace.branch, baseBranch: workspace.baseBranch });
       this.checkSources(listed, task);
       moveUnsent({ workspaceId: link.workspace.id, sessionId: link.session.id }, task.id);
       this.drop(link, false);

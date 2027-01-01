@@ -31,6 +31,13 @@ const withSources = (change) => (body) => {
   const other = (task) => (task?.additionalSources ? { ...task, additionalSources: change(task.additionalSources) } : task);
   return { ...body, ...(body.task ? { task: other(body.task) } : {}), ...(body.tasks ? { tasks: body.tasks.map(other) } : {}), ...(body.result?.task ? { result: { ...body.result, task: other(body.result.task) } } : {}) };
 };
+/** Every task in an answer as `change` makes it. */
+const everyTask = (change) => (body) => ({ ...body, ...(body.task ? { task: change(body.task) } : {}), ...(body.tasks ? { tasks: body.tasks.map(change) } : {}), ...(body.result?.task ? { result: { ...body.result, task: change(body.result.task) } } : {}) });
+/** The second repository as the first one. */
+const swapped = everyTask((task) => {
+  const [second, ...rest] = task.additionalSources;
+  return { ...task, source: { repositoryId: second.repositoryId, revision: second.revision }, additionalSources: [{ ...task.source, path: second.path }, ...rest] };
+});
 let runs = 1700;
 const run = async (body, { on = true, ...options } = {}) => {
   app.clearStorage();
@@ -357,6 +364,113 @@ test("a lost answer to the creation is found by its key, and its repositories ar
     await until("the notice", () => /don't match the ones it should have/.test(text(doc.body)));
     assert.equal(starts(p).length, 1);
     assert.equal(p.tasks.size, 1);
+  }));
+
+/** One chat, listed under the first repository, which its first tab is about, and the added one as the second. */
+const isInOrder = async (p) => {
+  const [ws, ...more] = s().workspaces;
+  assert.deepEqual([ws.repoId, more.length], [FAKE_REPO.id, 0]);
+  assert.deepEqual(shown(), ["octo/hello", "octo/secret"]);
+  await openChanges("octo/hello");
+  await until("its files", () => /2 changed files/.test(text(doc.body)));
+  assert.equal(commands(p).at(-1).repositoryId, FAKE_REPO.id);
+  await click(tab("octo/secret"));
+  await until("the other files", () => /1 changed file ·/.test(text(doc.body)));
+  assert.equal(commands(p).at(-1).repositoryId, PRIVATE_REPO.id);
+  assert.equal(starts(p).length, 1);
+  assert.equal(p.tasks.size, 1);
+};
+for (const late of [false, true])
+  test(`a lost answer to the creation, and a list that had the task under its second repository: ${late ? "only a later answer is right" : "the answer is right"}`, () =>
+    run(async (p) => {
+      await draft();
+      await add(PRIVATE_REPO.id);
+      const own = chat();
+      p.network.lose = "answer";
+      p.network.noLookup = true;
+      await send("Change both");
+      await until("no clear answer", () => s().views[own].outgoing?.state === "unsure");
+      // The list comes first, with the wrong order, and the user opens that chat.
+      wire.change = swapped;
+      await act(async () => api.cloudRefresh());
+      const [{ id }] = [...p.tasks.values()];
+      await until("it in the list", () => s().workspaces.some((w) => w.id === id));
+      await act(async () => actions.selectWorkspace(id));
+      await until("the listed chat", () => s().views[id]?.cloudTask?.additional?.[0].repositoryId === FAKE_REPO.id);
+      assert.equal(s().workspaces.find((w) => w.id === id).repoId, PRIVATE_REPO.id);
+      if (!late) delete wire.change;
+      p.network.noLookup = false;
+      await act(async () => void (await actions.sendAgain(own)));
+      await until("one chat", () => s().workspaces.length === 1);
+      assert.equal(s().workspaces[0].repoId, FAKE_REPO.id);
+      if (late) {
+        // What was asked for is shown, and nothing can be done until an answer has it.
+        await until("the notice", () => /don't match the ones it should have/.test(text(doc.body)));
+        await settle(20);
+        assert.deepEqual(s().views[id].cloudTask.additional.map((r) => r.repositoryId), [PRIVATE_REPO.id]);
+        const before = commands(p).length;
+        await assert.rejects(api.cloudWorkspaceState(id), /don't match/);
+        await assert.rejects(api.cloudWorkspaceState(id, PRIVATE_REPO.id), /don't match/);
+        assert.equal(commands(p).length, before);
+        delete wire.change;
+        await act(async () => api.cloudRefresh());
+      }
+      await until("the composer", () => composer());
+      await isInOrder(p);
+    }));
+
+for (const [what, additional] of [["another repository", [{ repositoryId: OTHER.id, revision: main, path: "/workspace/repos/2" }]], ["something unreadable", [{}]]])
+  test(`one repository: an answer with ${what} blocks the chat, and the right one ends that`, () =>
+    run(async (p) => {
+      await draft();
+      wire.change = everyTask((task) => ({ ...task, additionalSources: additional }));
+      await send("Fix it");
+      await until("the notice", () => /don't match the ones it should have/.test(text(doc.body)));
+      assert.equal(composer(), null);
+      delete wire.change;
+      await act(async () => api.cloudRefresh());
+      await until("the composer", () => composer());
+      assert.equal(s().workspaces[0].mismatch, false);
+      assert.equal($("[data-task-repositories]"), null);
+      await send("More");
+      await until("the message", () => app.messages().includes("user: More"));
+      await api.cloudWorkspaceState(s().selectedWorkspace);
+      assert.equal("repositoryId" in commands(p).at(-1), false);
+      assert.equal(starts(p).length, 1);
+    }));
+
+test("one repository: a right answer about the repository but not its commit doesn't end it", () =>
+  run(async (p) => {
+    await draft();
+    wire.change = everyTask((task) => ({ ...task, additionalSources: [{}] }));
+    await send("Fix it");
+    await until("the notice", () => /don't match the ones it should have/.test(text(doc.body)));
+    wire.change = everyTask((task) => ({ ...task, source: { ...task.source, revision: "9".repeat(40) } }));
+    await act(async () => api.cloudRefresh());
+    await settle(20);
+    assert.equal(composer(), null);
+    await assert.rejects(api.sendPrompt(chat(), "More"), /don't match/);
+    delete wire.change;
+    await act(async () => api.cloudRefresh());
+    await until("the composer", () => composer());
+    assert.equal(starts(p).length, 1);
+  }));
+
+test("a task that couldn't be read is listed where its first whole answer says", () =>
+  run(async (p) => {
+    await draft();
+    await add(PRIVATE_REPO.id);
+    await send("Change both");
+    await started(p);
+    wire.change = everyTask((task) => ({ ...swapped({ task }).task, additionalSources: [{}] }));
+    await app.open(p.endpoint, p.fetch);
+    assert.deepEqual([s().workspaces[0].repoId, s().workspaces[0].mismatch], [PRIVATE_REPO.id, true]);
+    await act(async () => actions.selectWorkspace(s().workspaces[0].id));
+    await until("its history", () => app.messages().includes("user: Change both"));
+    delete wire.change;
+    await act(async () => api.cloudRefresh());
+    await until("the composer", () => composer());
+    await isInOrder(p);
   }));
 
 test("a task whose repositories can't be read stays in the list, can be read, and heals", () =>

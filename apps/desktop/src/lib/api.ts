@@ -275,6 +275,8 @@ export type CoreEvent = (| { type: "cloudRecoveryState"; sessionId: string; stat
   | { type: "cloudRepositoryAccess"; sessionId: string; lost: TaskRepository[] }
   /** Web: `Workspace.mismatch`. */
   | { type: "workspaceMismatch"; workspaceId: string; mismatch: boolean }
+  /** Web: the task's first repository is another one than its chat was listed under. */
+  | { type: "workspaceRepository"; workspaceId: string; repoId: string; branch: string; baseBranch: string }
   | { type: "checkpoint"; sessionId: string; commit: string }
   | { type: "checkpointRestored"; sessionId: string; commit: string; undo: string | null; ts: number }
   /** `failure`: why a cloud task stopped (web only; the desktop core sends plain text). `unanswered`: web, what the agent had asked and got no answer to. `waiting`: web, the steps that waited for a permission. */

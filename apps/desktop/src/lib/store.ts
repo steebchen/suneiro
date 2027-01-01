@@ -710,6 +710,11 @@ function handleEvents(events: CoreEvent[]) {
     // The Mac's core says it with every read of the task; the next message ends it before that.
     if (e.type === "cloudTask") setAsks(workspaceOf(e.sessionId), e.asks ?? null);
     else if (!IS_WEB && e.type === "userMessage" && e.cloudSeq !== undefined) setAsks(workspaceOf(e.sessionId), null);
+    if (e.type === "workspaceRepository") {
+      const { workspaceId, repoId, branch, baseBranch } = e;
+      set({ workspaces: get().workspaces.map((w) => (w.id === workspaceId ? { ...w, repoId, branch, baseBranch } : w)) });
+      continue;
+    }
     if (e.type === "workspaceMismatch") {
       set({ workspaces: get().workspaces.map((w) => (w.id === e.workspaceId ? { ...w, mismatch: e.mismatch } : w)) });
       continue;
