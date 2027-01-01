@@ -60,7 +60,7 @@ export function Settings() {
                 </div>
               </Section>
               {subject && (
-                <Section title="MCP servers" description="Tools for every cloud task, whatever agent it runs on.">
+                <Section title="MCP servers" description="Remote tools for managed Codex and OpenCode tasks with HTTP MCP support. Tasks using your own provider key do not use these servers.">
                   <McpServers key={subject} />
                 </Section>
               )}

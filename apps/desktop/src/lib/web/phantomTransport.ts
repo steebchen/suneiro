@@ -465,10 +465,10 @@ export class PhantomWebTransport implements Transport {
     remove_root_memory: ({ id }: { id: string }) => this.removeMemory(id),
     // Never with a key from before: the cloud would only repeat that answer, and entries saved since would stay.
     clear_root_memory: async () => void (await this.memory("DELETE", "", { confirm: "all" })),
-    mcp_servers: async () => savedMcpServers(await this.read("/v1/mcp-servers")),
-    save_mcp_server: async ({ server: { id, ...server } }: { server: McpServerInput }) => savedMcpServers(await this.write(id ? "PUT" : "POST", `/v1/mcp-servers${id ? `/${encodeURIComponent(id)}` : ""}`, server)),
-    enable_mcp_server: async ({ id, enabled }: { id: string; enabled: boolean }) => savedMcpServers(await this.write("PATCH", `/v1/mcp-servers/${encodeURIComponent(id)}`, { enabled })),
-    remove_mcp_server: async ({ id }: { id: string }) => savedMcpServers(await this.write("DELETE", `/v1/mcp-servers/${encodeURIComponent(id)}`, undefined)),
+    mcp_servers: () => this.mcp("GET"),
+    save_mcp_server: ({ server: { id, ...body } }: { server: McpServerInput }) => this.mcp(id ? "PUT" : "POST", id, body),
+    enable_mcp_server: ({ id, enabled }: { id: string; enabled: boolean }) => this.mcp("PATCH", id, { enabled }),
+    remove_mcp_server: ({ id }: { id: string }) => this.mcp("DELETE", id),
     root_claude: () => this.readClaude(),
     connect_root_claude: ({ kind, secret }: { kind: RootClaude["kind"]; secret: string }) => this.connectClaude(kind, secret),
     disconnect_root_claude: () => this.disconnectClaude(),
@@ -751,14 +751,42 @@ export class PhantomWebTransport implements Transport {
     this.branchLookups.clear();
   }
 
+  // Serialize full-list replies across settings remounts as well as within a single form.
+  private mcpTails = new Map<string, Promise<void>>();
+  private mcp(method: string, id?: string | null, body?: unknown) {
+    const subject = this.options.auth.account().subject;
+    if (!subject) return Promise.reject(new PhantomError(401, "signed_out", "Sign in again."));
+    const previous = this.mcpTails.get(subject) ?? Promise.resolve();
+    const result = previous.then(async () => {
+      const guard = () => { if (this.options.auth.account().subject !== subject) throw new Error("Account changed"); };
+      guard();
+      try {
+        const path = "/v1/mcp-servers" + (id ? "/" + encodeURIComponent(id) : "");
+        const response = await this.request(method, path, body, undefined, undefined, guard);
+        const list = savedMcpServers(await response.json());
+        guard();
+        return list;
+      } catch (e) {
+        const code = e instanceof PhantomError && ["invalid_mcp_server", "mcp_server_not_found"].includes(e.code) ? e.code : "mcp_request_failed";
+        throw new PhantomError(e instanceof PhantomError ? e.status : 0, code, "MCP request failed.");
+      }
+    });
+    const tail = result.then(() => {}, () => {});
+    this.mcpTails.set(subject, tail);
+    void tail.then(() => { if (this.mcpTails.get(subject) === tail) this.mcpTails.delete(subject); });
+    return result;
+  }
+
   // ---- HTTP ----
 
-  private async request(method: string, path: string, body?: unknown, idempotencyKey?: string, limit?: AbortSignal): Promise<Response> {
+  private async request(method: string, path: string, body?: unknown, idempotencyKey?: string, limit?: AbortSignal, guard?: () => void): Promise<Response> {
     let token = "";
     // After the start a session refresh is never cut off: without its reply the session can be lost.
     const authLimit = this.started ? undefined : limit;
     const send = async () => {
+      guard?.();
       token = await this.options.auth.token(authLimit);
+      guard?.();
       return this.fetch(`${this.endpoint}${path}`, {
         method,
         credentials: "omit",
@@ -773,6 +801,7 @@ export class PhantomWebTransport implements Transport {
       });
     };
     let response = await send();
+    guard?.();
     // A 401 means the token was rejected before any work: one refresh, same idempotency key.
     if (response.status === 401 && (await this.options.auth.unauthorized(authLimit, token))) response = await send();
     if (!response.ok) {
@@ -782,10 +811,15 @@ export class PhantomWebTransport implements Transport {
       try {
         const value = await response.json();
         code = value?.error?.code ?? code;
+        if (guard) {
+          // MCP service messages and details can quote credentials. Never carry them out of this boundary.
+          code = ["invalid_mcp_server", "mcp_server_not_found"].includes(code) ? code : "mcp_request_failed";
+        } else {
         if (value?.error?.details && typeof value.error.details === "object") details = value.error.details;
         // Same shape as the core's errors, so shared UI (e.g. the plan_required paywall) recognizes them.
         const said = code === "cloud_invite_required" ? CLOUD_NOT_OPEN.slice(0, -1) : (accountLimitText(code, details) ?? value?.error?.message);
         if (typeof said === "string") message = `${said} (Suneiro Cloud ${code}, HTTP ${response.status})`;
+        }
       } catch {}
       noteCloudError(code);
       throw new PhantomError(response.status, code, message, details);
