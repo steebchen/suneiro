@@ -196,7 +196,7 @@ export function RootMemoryPage() {
         <button type="button" onClick={backToRoot} className={webButton}>
           <ArrowLeft size={12} /> Back to Root
         </button>
-        <p className="text-muted">Root keeps what you tell it here. Its memory of a long chat is a short summary and can miss details.</p>
+        <p className="text-muted">Root keeps what you tell it here. Put the key point first. Root sees a preview of long entries and can look up the details when needed. Its memory of a long chat is a short summary and can miss details.</p>
       </div>
       <div data-page="root-memory" className="space-y-8">
         {!shown && reading ? (

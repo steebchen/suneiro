@@ -1066,6 +1066,83 @@ test("Always allow: an unconfirmed switch-off stops a waiting prompt and hides t
   });
 });
 
+const board = () => $('[aria-label="Task board"]');
+const changeField = (field, value) => act(async () => {
+  const proto = field.tagName === "INPUT" ? win.HTMLInputElement.prototype : win.HTMLSelectElement.prototype;
+  Object.getOwnPropertyDescriptor(proto, "value").set.call(field, value);
+  field.dispatchEvent(new win.Event(field.tagName === "INPUT" ? "input" : "change", { bubbles: true }));
+});
+
+test("Home keeps a project task's status and chat link on reload without starting another task", () =>
+  withTask({}, async (r) => {
+    await act(async () => actions.openHome());
+    await until("task board", board);
+    await click(button("Add task", board()));
+    await changeField($('[aria-label="Task title"]'), "Review contrast");
+    await changeField($('[aria-label="Project"]'), s().workspaces[0].repoId);
+    const chat = $('[aria-label="Linked chat"]');
+    await changeField(chat, chat.options[1].value);
+    await click(button("Save task", board()));
+    const status = () => $('[aria-label="Status of Review contrast"]');
+    assert.equal(status().value, "Draft");
+    for (const stage of ["Open", "In progress", "Done"]) await changeField(status(), stage);
+    await reload(r);
+    await act(async () => actions.openHome());
+    await until("saved status", () => status()?.value === "Done");
+    const linked = [...board().querySelectorAll("button")].find((b) => text(b).includes("Add a dark theme"));
+    await click(linked);
+    assert.equal(s().selectedWorkspace, [...r.p.tasks.keys()][0]);
+    assert.equal(r.p.tasks.size, 1);
+  }));
+
+test("Home hides another account's plan and never links across repositories", async () => {
+  const { boardKey, visibleTasks, laneFor } = await app.load("/src/lib/web/taskBoard.ts");
+  const account = { connected: true, subject: "a", endpoint: "https://example.test" };
+  assert.notEqual(boardKey(account), boardKey({ ...account, subject: "b" }));
+  assert.notEqual(boardKey(account), boardKey({ ...account, endpoint: "https://other.test" }));
+  assert.equal(boardKey({ ...account, connected: false }), null);
+  const row = { project: "p", lane: "t" };
+  assert.equal(visibleTasks([row], [{ id: "p", unavailable: true }]).length, 0);
+  assert.equal(laneFor(row, [{ id: "t", repoId: "other" }], (id) => id), undefined);
+});
+
+test("Root routes a double click to one exact task question, never a permission", () => {
+  const sent = [];
+  return withTask({ before(r) {
+    const { fetch } = r;
+    r.fetch = async (url, init) => {
+      if (String(url).endsWith("/answer")) sent.push([new URL(String(url)).pathname, JSON.parse(init.body)]);
+      return fetch(url, init);
+    };
+  } }, async (r, _, workspaceId) => {
+    const id = [...r.p.tasks.keys()][0];
+    const sessionId = app.sessionOf(workspaceId);
+    const requestId = crypto.randomUUID();
+    r.p.ask(id, "question", requestId);
+    const request = r.p.tasks.get(id).pendingRequests[0];
+    request.schema.properties.choice.enum = ["Amber", "Blue"];
+    await act(async () => app.transport().emit({ type: "question", sessionId, requestId, schema: request.schema, message: "Choose a color", toolCallId: "tc", autoResolveMs: null }));
+    const inbox = () => $('[aria-label="Task questions"]');
+    await until("question in Root", () => text(inbox())?.includes("Needs your answer"));
+    assert.match(text(inbox()), /Add a dark theme/);
+    await click(inbox().querySelector("button"));
+    await click([...inbox().querySelectorAll("button")].find((b) => text(b).includes("Amber")));
+    const submit = button("Submit", inbox());
+    await act(async () => { submit.click(); submit.click(); });
+    await until("answered", () => !inbox());
+    assert.equal(sent.length, 1);
+    assert.equal(sent[0][0], "/v1/tasks/" + id + "/questions/" + requestId + "/answer");
+    assert.equal(sent[0][1].expectedVersion, 3);
+    assert.equal(sent[0][1].response.content.choice, "Amber");
+    assert.equal(s().page, "root");
+    await act(async () => app.transport().emit({ type: "permissionRequest", sessionId, requestId: crypto.randomUUID(), options: [], toolCall: { title: "Run tests" } }));
+    await until("permission stays in task", () => text(inbox())?.includes("Review in task"));
+    assert.ok(!button("Allow", inbox()));
+    assert.equal(sent.length, 1);
+  });
+});
+
+
 test("Always allow on a message card persists but never approves a new task", () =>
   withTask({ before: allowSetting }, async (r) => {
     const chatId = [...r.p.tasks.keys()][0];

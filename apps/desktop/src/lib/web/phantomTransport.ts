@@ -2655,15 +2655,23 @@ export class PhantomWebTransport implements Transport {
 
   /** Ends after `startLimit`, because the question is locked meanwhile. Nothing is sent after that, and what was sent counts once. */
   private answer(...asked: [sessionId: string, requestId: string, kind: "question" | "permission", response: Record<string, unknown>]) {
+    // Root and the task can show the same question. One answer wins while the server checks its version.
+    const key = JSON.stringify([this.accounts, asked[0], asked[1], asked[2]]);
+    const active = this.answering.get(key);
+    if (active) return active;
     const limit = startLimit();
     const late = new Promise<never>((_, reject) => limit.addEventListener("abort", () => reject(answerUnconfirmed())));
-    return Promise.race([late, this.sendAnswer(limit, ...asked)]);
+    const result = Promise.race([late, this.sendAnswer(limit, ...asked)]).finally(() => this.answering.delete(key));
+    this.answering.set(key, result);
+    return result;
   }
 
   private async sendAnswer(limit: AbortSignal, sessionId: string, requestId: string, kind: "question" | "permission", response: Record<string, unknown>) {
+    const { accounts } = this;
     const link = this.bySession(sessionId);
     if (!link.taskId) throw new Error("Cloud task not started");
     const snapshot = await this.json("GET", linkPath(link), undefined, undefined, limit).catch((e) => (link.root ? this.explainRefusal(link, e) : Promise.reject(e)));
+    if (accounts !== this.accounts || this.bySession(sessionId) !== link || snapshot?.task?.id !== link.taskId) throw new Error("This question is no longer available.");
     const pending = (snapshot?.pendingRequests ?? []).find((r: any) => r.id === requestId && r.kind === kind && !isClosed(r));
     if (!pending) {
       this.emit({ type: kind === "permission" ? "permissionResolved" : "questionResolved", sessionId: link.session.id, requestId });
@@ -3197,6 +3205,8 @@ export class PhantomWebTransport implements Transport {
         if (!repo) throw new Error("Add the GitHub repository first.");
         return repo.visibility === "private" ? repo : null;
       }
+
+    private readonly answering = new Map<string, Promise<void>>();
 }
 
 function sleep(ms: number, signal?: AbortSignal) {
