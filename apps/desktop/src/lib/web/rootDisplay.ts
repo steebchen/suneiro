@@ -1,4 +1,4 @@
-import { chatNotes, wakeText } from "../root";
+import { wakeText } from "../root";
 
 // The public Root transcript, not the model's copy of its tool results.
 // This projection must be idempotent: a row may cross more than one purge.
@@ -11,14 +11,23 @@ const notes = "[Notes from chats]";
 // Automatic prompts also contain internal action receipts. Only shared notes are shown.
 export function noteMessage(text: string, paired: readonly number[] = []): string {
   if (!text.startsWith(notes)) return text;
-  let items: unknown;
-  try { items = JSON.parse(text.slice(notes.length).trimStart().split("\n")[0]); } catch { items = []; }
-  const rows = Array.isArray(items) ? items.map(object).filter((row) => typeof row.chatId === "string" && typeof row.text === "string" && row.from !== "Suneiro").map((row, i) => {
+  const rows = projectedNotes(text).map((row, i) => {
     const visible = strings(row, ["chatId", "workspaceId", "project", "title", "kind", "text"]);
     if (row.kind === "waiting" && paired.includes(i)) visible.text = "";
     return visible;
-  }) : [];
+  });
   return notes + "\n" + JSON.stringify(rows);
+}
+
+// Pair and scrub in the same index space. The UI parser also accepts untitled
+// legacy rows without a source ID, which aren't in the service projection.
+function projectedNotes(text: string): (Fields & {chatId: string; text: string})[] {
+  let items: unknown;
+  try { items = JSON.parse(text.slice(notes.length).trimStart().split("\n")[0]); } catch { return []; }
+  if (!Array.isArray(items)) return [];
+  return items.map(object).filter((row): row is Fields & {chatId: string; text: string} =>
+    typeof row.chatId === "string" && typeof row.text === "string" && row.from !== "Suneiro",
+  );
 }
 
 /** Only an automatic wake drains the inbox. Human prompts may intervene. */
@@ -31,7 +40,7 @@ export function pairedWaiting(rows: readonly { type: string; seq: number; payloa
     }
     if (type !== "user_message" || typeof text !== "string" || (!text.startsWith(notes) && payload.origin !== "task_notes")) continue;
     const indices: number[] = [];
-    if (pending.length && !payload.origin) chatNotes(text)?.forEach((n, i) => {
+    if (pending.length && payload.origin !== "task_notes") projectedNotes(text).forEach((n, i) => {
       if (n.kind !== "waiting") return;
       const at = pending.indexOf(waitingKey(n.chatId, n.text));
       if (at >= 0) { pending.splice(at, 1); indices.push(i); }

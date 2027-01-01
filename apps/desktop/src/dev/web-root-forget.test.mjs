@@ -662,6 +662,30 @@ for (const split of [false, true]) test(`deferred permission wake across human i
   assert.match(main(), /Human words between updates/);
 }));
 
+test("mixed legacy wake indexes only displayable rows when scrubbing a paired permission", () => run({}, async (r) => {
+  const chatId = r.id("bank");
+  const source = {chatId, workspaceId: chatId, project: "octo/hello", title: BANK.title, kind: "waiting"};
+  await r.remove(BANK.title);
+  await look();
+  await until("one task", () => s().workspaces.length === 1);
+  r.cloud.emit("note", { ...source, noteId: "mixed", text: "WAIT_ONLY" });
+  await synced(r);
+  const wake = [{text:"old"}, {...source, text:"WAIT_ONLY"}, {...source, text:"WAIT-SHOWN"}];
+  r.cloud.emit("user_message", { text: "[Notes from chats]\n" + JSON.stringify(wake) }, "mixed");
+  await synced(r);
+  const check = () => {
+    assert.deepEqual(kept(/WAIT_ONLY/), []);
+    assert.equal(main().split("WAIT-SHOWN").length, 2);
+    const raw = app.transport().root.log.rows().at(-1).payload.text;
+    assert.deepEqual(JSON.parse(raw.split("\n")[1]).map((n) => n.text), ["", "WAIT-SHOWN"]);
+  };
+  check();
+  r.cloud.purge();
+  await reload(r);
+  await synced(r);
+  check();
+}));
+
 test("an entry from a chat that was deleted before this tab was open: its text isn't kept, and no other row names that chat", () =>
   run({ started: false }, async (r) => {
     await app.newChat("Rotate the bank keys");
