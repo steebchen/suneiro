@@ -342,7 +342,7 @@ test("a note comes once: live, after a reload, and in another tab", async () => 
   }
 });
 
-test("a deleted chat's note keeps its place without name and words, and the open tab stays connected", async () => {
+test("a deleted task retains its note without access and the open tab stays connected", async () => {
   const { env, task, ws } = await noted();
   try {
     env.limit(true);
@@ -352,8 +352,9 @@ test("a deleted chat's note keeps its place without name and words, and the open
     const other = await env.open();
     await other.t.invoke("root_chat");
     const [note] = await env.rows(other.t);
-    assert.deepEqual([note.deleted, note.title, note.text, note.kind, note.chatId], [true, "", "", "finished", task.id]);
-    assert.ok(!JSON.stringify(await env.history(other.t)).includes("bank keys"));
+    assert.deepEqual([note.deleted, note.title, note.text, note.kind, note.chatId], [undefined, "Add a dark theme", "The bank keys are rotated", "finished", task.id]);
+    assert.ok(JSON.stringify(await env.history(other.t)).includes("bank keys"));
+    assert.equal(other.t.canOpenTask(task.id), false);
     other.t.close();
     // The changed event is the last one, which every new stream begins with.
     await new Promise((r) => setTimeout(r, 50));

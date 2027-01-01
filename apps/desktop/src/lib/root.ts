@@ -22,7 +22,13 @@ export function chatNotes(text: string): RootNote[] | null {
   if (!text.startsWith(FROM_CHATS)) return null;
   try {
     const notes = JSON.parse(text.slice(FROM_CHATS.length).trimStart().split("\n")[0]);
-    return Array.isArray(notes) ? notes.filter((n) => typeof n?.chatId === "string" && typeof n.text === "string") : [];
+    return Array.isArray(notes) ? notes.flatMap((n) => {
+      if (typeof n?.text !== "string" || n.from === "Suneiro") return [];
+      const chatId = typeof n.chatId === "string" ? n.chatId : "";
+      return [{ chatId, workspaceId: typeof n.workspaceId === "string" ? n.workspaceId : chatId,
+        project: typeof n.project === "string" ? n.project : "", title: typeof n.title === "string" ? n.title : "",
+        kind: NOTE_KINDS.includes(n.kind) ? n.kind : "finished", text: n.text }];
+    }) : [];
   } catch {
     return [];
   }
@@ -142,4 +148,13 @@ export function rootStep(call: ToolCall): RootStep | null {
     default:
       return step({ schedule_task: "Scheduling a task", change_schedule: "Changing a schedule", set_schedule: "Changing a schedule", remember: "Saving to memory", forget: "Removing from memory", start_chat: `Starting a ${ONE}`, message_chat: `Writing to a ${ONE}`, stop_chat: `Stopping a ${ONE}`, clear_chats: `Clearing ${ONE}s`, answer_question: "Answering a question" }[tool] ?? tool, "read");
   }
+}
+
+/** Old wakes carry at most 1024 UTF-8 bytes, including the ellipsis. Standalone rows carry 4096. */
+export function wakeText(full: string) {
+  const bytes = new TextEncoder().encode(full);
+  return bytes.length <= 1024 ? full : new TextDecoder().decode(bytes.subarray(0, 1021), { stream: true }) + "…";
+}
+export function sameWakeText(full: string, short: string) {
+  return full === short || wakeText(full) === short;
 }

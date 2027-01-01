@@ -201,6 +201,8 @@ test("a chat is deleted elsewhere: what was saved from it is gone from its row, 
     await app.newChat("Rotate the bank keys");
     await act(async () => actions.openRoot());
     const [taskId] = [...r.p.tasks.keys()];
+    const reply = "The vault is open again.";
+    r.cloud.emit("acp", { update: { sessionUpdate: "agent_message_chunk", messageId: crypto.randomUUID(), content: { type: "text", text: reply } }, chats: [taskId] });
     const { id } = r.cloud.save("The vault is number seven", { source: "task", chats: [taskId] });
     r.cloud.save("Use tabs");
     await r.other("PATCH", `root/memories/${id}`, { text: "The vault is number eight" });
@@ -208,10 +210,16 @@ test("a chat is deleted elsewhere: what was saved from it is gone from its row, 
     await r.other("DELETE", `tasks/${taskId}`, { confirm: taskId });
     await until("gone", () => text(rows()[0]) === GONE);
     assert.equal(text(rows()[1]), "Remembered: Use tabs Undo");
+    assert.ok(main().includes(reply));
+    assert.deepEqual(r.cloud.saved.map((entry) => entry.text), ["Use tabs"]);
     r.cloud.purge();
+    const saves = r.events.filter((e) => e.type === "memory_saved" && e.payload.id === id);
+    assert.deepEqual(saves.map((e) => e.payload), [{ id, text: REMOVED }, { id, text: REMOVED }]);
     await reload(r);
     await until("the rows", () => rows().length === 2);
     assert.deepEqual(rows().map(text), [GONE, "Remembered: Use tabs Undo"]);
+    assert.ok(main().includes(reply));
+    assert.doesNotMatch(main(), /number seven|number eight/);
   }));
 
 test("an older row without its text doesn't take the newer words of the entry", async () => {
