@@ -16,6 +16,7 @@ import { ARCHIVE_RULE, ARCHIVE_RULE_HERE, byDeletion, deletionLabel, diskSpace, 
 import { ChatMenu } from "./DeleteChat";
 import { RenameInput } from "./RenameInput";
 import { SCHEDULED_CLOCK, scheduledLine } from "./Sidebar";
+import { TaskBoard } from "./TaskBoard";
 
 /** Every workspace, including archived ones, with archive / restore. */
 export function Home() {
@@ -140,6 +141,7 @@ export function Home() {
       <div className="min-h-0 flex-1 overflow-y-auto">
         <div className="mx-auto max-w-4xl px-6 py-6">
           <ConductorHint className="mb-6" />
+          {IS_WEB && !q && filter === "active" && <TaskBoard />}
           {all === null ? (
             <div className="flex items-center gap-2 text-muted">
               <Loader2 size={13} className="animate-spin" /> Loading…
@@ -200,6 +202,7 @@ export function Home() {
 }
 
 function Row({ ws, now, repo, kept, busy, onRun }: { ws: Workspace; now: number; /** archived, of this Mac */ kept?: KeptInArchive; /** where the list has no heading for it */ repo?: string; busy: boolean; onRun: (fn: () => Promise<unknown>) => void }) {
+  const needsAnswer = useStore((s) => IS_WEB && workspaceActivity(s, ws.id) === "needs-input");
   const archived = ws.status === "archived";
   const sessionTitle = useStore((s) => (s.sessions[ws.id] ?? []).find((x) => x.title)?.title ?? "");
   const pr = useStore((s) => (archived ? undefined : s.prs[ws.id]));
@@ -238,6 +241,7 @@ function Row({ ws, now, repo, kept, busy, onRun }: { ws: Workspace; now: number;
           <div className={clsx("flex items-center gap-1.5", archived ? "text-muted" : "font-medium")}>
             {ws.schedule && !ws.schedule.kept && <Clock size={12} role="img" aria-label={SCHEDULED_CLOCK} className="shrink-0 text-muted" />}
             <span className="truncate">{title}</span>
+              {needsAnswer && !archived && <span className="shrink-0 rounded-full border border-orange-500/60 bg-orange-500/10 px-2 py-1 text-[11px] font-medium">Needs your answer</span>}
           </div>
         )}
         <div className="mt-0.5 flex items-center gap-1.5 text-[11px] text-muted">

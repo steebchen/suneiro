@@ -1066,6 +1066,152 @@ test("Always allow: an unconfirmed switch-off stops a waiting prompt and hides t
   });
 });
 
+const board = () => $('[aria-label="Plan items"]');
+const changeField = (field, value) => act(async () => {
+  const proto = field.tagName === "INPUT" ? win.HTMLInputElement.prototype : win.HTMLSelectElement.prototype;
+  Object.getOwnPropertyDescriptor(proto, "value").set.call(field, value);
+  field.dispatchEvent(new win.Event(field.tagName === "INPUT" ? "input" : "change", { bubbles: true }));
+});
+
+test("Home keeps a plan item’s status and task link on reload without starting another task", () =>
+  withTask({}, async (r) => {
+    await act(async () => actions.openHome());
+    await until("task board", board);
+    await click(button("Add plan item", board()));
+    await changeField($('[aria-label="Plan item title"]'), "Review contrast");
+    await changeField($('[aria-label="Project"]'), s().workspaces[0].repoId);
+    const chat = $('[aria-label="Linked task"]');
+    await changeField(chat, chat.options[1].value);
+    await click(button("Save plan item", board()));
+    const status = () => $('[aria-label="Status of Review contrast"]');
+    assert.equal(status().value, "Draft");
+    for (const stage of ["Open", "In progress", "Done"]) await changeField(status(), stage);
+    await reload(r);
+    await act(async () => actions.openHome());
+    await until("saved status", () => status()?.value === "Done");
+    const linked = [...board().querySelectorAll("button")].find((b) => text(b).includes("Add a dark theme"));
+    await click(linked);
+    assert.equal(s().selectedWorkspace, [...r.p.tasks.keys()][0]);
+    assert.equal(r.p.tasks.size, 1);
+  }));
+
+test("Home hides another account's plan and never links across repositories", async () => {
+  const { boardKey, visibleTasks, laneFor } = await app.load("/src/lib/web/taskBoard.ts");
+  const account = { connected: true, subject: "a", endpoint: "https://example.test" };
+  assert.notEqual(boardKey(account), boardKey({ ...account, subject: "b" }));
+  assert.notEqual(boardKey(account), boardKey({ ...account, endpoint: "https://other.test" }));
+  assert.equal(boardKey({ ...account, connected: false }), null);
+  const row = { project: "p", lane: "t" };
+  assert.equal(visibleTasks([row], [{ id: "p", unavailable: true }]).length, 0);
+  assert.equal(laneFor(row, [{ id: "t", repoId: "other" }], (id) => id), undefined);
+});
+
+test("Root routes a double click to one exact task question, never a permission", () => {
+  const sent = [];
+  return withTask({ before(r) {
+    const { fetch } = r;
+    r.fetch = async (url, init) => {
+      if (String(url).endsWith("/answer")) sent.push([new URL(String(url)).pathname, JSON.parse(init.body)]);
+      return fetch(url, init);
+    };
+  } }, async (r, _, workspaceId) => {
+    const id = [...r.p.tasks.keys()][0];
+    const sessionId = app.sessionOf(workspaceId);
+    const requestId = crypto.randomUUID();
+    r.p.ask(id, "question", requestId);
+    const request = r.p.tasks.get(id).pendingRequests[0];
+    request.schema.properties.choice.enum = ["Amber", "Blue"];
+    await act(async () => app.transport().emit({ type: "question", sessionId, requestId, schema: request.schema, message: "Choose a color", toolCallId: "tc", autoResolveMs: null }));
+    const inbox = () => $('[aria-label="Task questions"]');
+    await until("question in Root", () => text(inbox())?.includes("Needs your answer"));
+    assert.match(text(inbox()), /Add a dark theme/);
+    await click(inbox().querySelector("button"));
+    await click([...inbox().querySelectorAll("button")].find((b) => text(b).includes("Amber")));
+    const submit = button("Submit", inbox());
+    await act(async () => { submit.click(); submit.click(); });
+    await until("answered", () => !inbox());
+    assert.equal(sent.length, 1);
+    assert.equal(sent[0][0], "/v1/tasks/" + id + "/questions/" + requestId + "/answer");
+    assert.equal(sent[0][1].expectedVersion, 3);
+    assert.equal(sent[0][1].response.content.choice, "Amber");
+    assert.equal(s().page, "root");
+    await act(async () => app.transport().emit({ type: "permissionRequest", sessionId, requestId: crypto.randomUUID(), options: [], toolCall: { title: "Run tests" } }));
+    await until("permission stays in task", () => text(inbox())?.includes("Review in task"));
+    assert.ok(!button("Allow", inbox()));
+    assert.equal(sent.length, 1);
+  });
+});
+
+const openBoard = async () => {
+  await act(async () => actions.openHome());
+  await until("plan items", board);
+};
+const planItem = async (title, linked = false) => {
+  await click(button("Add plan item", board()));
+  await changeField($('[aria-label="Plan item title"]'), title);
+  if (linked) {
+    await changeField($('[aria-label="Project"]'), s().workspaces[0].repoId);
+    const task = $('[aria-label="Linked task"]');
+    await changeField(task, task.options[1].value);
+  }
+  await click(button("Save plan item", board()));
+};
+
+test("a plan item linked before the first message follows the durable task ID", () =>
+  run({}, async (r) => {
+    await until("repository", () => s().repos.some((repo) => !repo.unavailable));
+    const draft = await app.newChat();
+    await openBoard();
+    await planItem("Check the draft", true);
+    await act(async () => actions.selectWorkspace(draft));
+    await app.send("Audit the navigation");
+    const [id] = r.p.tasks.keys();
+    assert.notEqual(id, draft);
+    await reload(r);
+    await openBoard();
+    const link = [...board().querySelectorAll("button")].find((b) => text(b).includes("Audit the navigation"));
+    await click(link);
+    assert.equal(s().selectedWorkspace, id);
+  }));
+
+test("removing a plan item persists without removing the linked task", () =>
+  withTask({}, async (r) => {
+    await openBoard();
+    await planItem("Review today", true);
+    await click(button("Review today", board()));
+    await click(button("Remove plan item", board()));
+    assert.ok(!button("Review today", board()));
+    await reload(r);
+    await openBoard();
+    assert.ok(!button("Review today", board()));
+    assert.equal(r.p.tasks.size, 1);
+  }));
+
+test("concurrent answers share identical submissions but reject a different answer", () => {
+  const writes = [];
+  return withTask({ before(r) {
+    const { fetch } = r;
+    r.fetch = async (url, init) => {
+      if (String(url).endsWith("/answer")) writes.push(JSON.parse(init.body));
+      return fetch(url, init);
+    };
+  } }, async (r, _, workspaceId) => {
+    const [id] = r.p.tasks.keys();
+    const requestId = crypto.randomUUID();
+    r.p.ask(id, "question", requestId);
+    const answer = (choice) => app.api.answerQuestion(app.sessionOf(workspaceId), requestId, { action: "accept", content: { choice } });
+    await act(async () => {
+      const first = answer("Amber");
+      const same = answer("Amber");
+      await assert.rejects(answer("Blue"), (error) => error.code === "answer_conflict");
+      await Promise.all([first, same]);
+    });
+    assert.deepEqual(writes.map((w) => w.response.content.choice), ["Amber"]);
+  });
+});
+
+
+
 test("Always allow on a message card persists but never approves a new task", () =>
   withTask({ before: allowSetting }, async (r) => {
     const chatId = [...r.p.tasks.keys()][0];

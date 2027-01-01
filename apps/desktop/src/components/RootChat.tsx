@@ -10,6 +10,7 @@ import { type CardSchedule, cardParts, pausedWhy } from "../lib/schedule";
 import { Chat } from "./Chat";
 import { ChatMenu } from "./DeleteChat";
 import { Markdown } from "./Markdown";
+import { RootInbox } from "./RootInbox";
 
 export const ROOT_TAGLINE = "One chat above all your projects.";
 
@@ -104,6 +105,7 @@ export function RootView() {
           <button onClick={blocked.run} className="rounded-md bg-accent px-2.5 py-1 font-medium text-accent-fg">{blocked.action}</button>
         </div>
       )}
+      {IS_WEB && session && <RootInbox />}
       {held > 0 && (
         <div className="border-b border-border bg-panel px-4 py-2 text-xs text-muted">
           {held} note{held === 1 ? "" : "s"} from {IS_WEB ? "tasks" : "chats"} {held === 1 ? "is" : "are"} waiting. Root pauses after a few notes without you; write to it to continue.

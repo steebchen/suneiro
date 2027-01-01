@@ -196,7 +196,7 @@ export function RootMemoryPage() {
         <button type="button" onClick={backToRoot} className={webButton}>
           <ArrowLeft size={12} /> Back to Root
         </button>
-        <p className="text-muted">Root keeps what you tell it here. Its memory of a long chat is a short summary and can miss details.</p>
+        <p className="text-muted">Root keeps what you tell it here. Root can look up saved entries when needed. Its summary of a long conversation can miss details.</p>
       </div>
       <div data-page="root-memory" className="space-y-8">
         {!shown && reading ? (

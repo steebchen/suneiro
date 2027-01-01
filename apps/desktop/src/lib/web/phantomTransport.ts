@@ -32,6 +32,7 @@ import { forgetUnsent } from "./consentReturn";
 import { CLOUD_NOT_OPEN } from "./errorText";
 import { noteCloudError } from "./support";
 import { cloudUnreachable, startLimit, type WebAuth } from "./webAuth";
+import { boardKey, movePlanLinks } from "./taskBoard";
 
 /**
  * The web app's backend: the cloud subset of the desktop commands, served
@@ -2455,6 +2456,10 @@ export class PhantomWebTransport implements Transport {
 
   /** The draft is this task now. If the list was first and the task has its chat already, the draft goes into that one. Returns the task's chat. */
   private async begin(link: Link, task: any): Promise<Link> {
+    const key = boardKey(this.options.auth.account());
+    if (key && this.options.storage && this.links.get(link.workspace.id) === link && !this.closed) {
+      movePlanLinks(this.options.storage, key, link.workspace, task.id);
+    }
     const listed = this.byTask(task.id);
     if (listed) {
       moveUnsent({ workspaceId: link.workspace.id, sessionId: link.session.id }, task.id);
@@ -2655,15 +2660,27 @@ export class PhantomWebTransport implements Transport {
 
   /** Ends after `startLimit`, because the question is locked meanwhile. Nothing is sent after that, and what was sent counts once. */
   private answer(...asked: [sessionId: string, requestId: string, kind: "question" | "permission", response: Record<string, unknown>]) {
+    // Root and the task can show the same question. One answer wins while the server checks its version.
+    const key = JSON.stringify([this.accounts, asked[0], asked[1], asked[2]]);
+    const active = this.answering.get(key);
+    const response = JSON.stringify(asked[3]);
+    if (active) {
+      if (active.response === response) return active.result;
+      return Promise.reject(new PhantomError(409, "answer_conflict", "This question was already answered."));
+    }
     const limit = startLimit();
     const late = new Promise<never>((_, reject) => limit.addEventListener("abort", () => reject(answerUnconfirmed())));
-    return Promise.race([late, this.sendAnswer(limit, ...asked)]);
+    const result = Promise.race([late, this.sendAnswer(limit, ...asked)]).finally(() => this.answering.delete(key));
+    this.answering.set(key, { response, result });
+    return result;
   }
 
   private async sendAnswer(limit: AbortSignal, sessionId: string, requestId: string, kind: "question" | "permission", response: Record<string, unknown>) {
+    const { accounts } = this;
     const link = this.bySession(sessionId);
     if (!link.taskId) throw new Error("Cloud task not started");
     const snapshot = await this.json("GET", linkPath(link), undefined, undefined, limit).catch((e) => (link.root ? this.explainRefusal(link, e) : Promise.reject(e)));
+    if (accounts !== this.accounts || this.bySession(sessionId) !== link || snapshot?.task?.id !== link.taskId) throw new Error("This question is no longer available.");
     const pending = (snapshot?.pendingRequests ?? []).find((r: any) => r.id === requestId && r.kind === kind && !isClosed(r));
     if (!pending) {
       this.emit({ type: kind === "permission" ? "permissionResolved" : "questionResolved", sessionId: link.session.id, requestId });
@@ -3197,6 +3214,8 @@ export class PhantomWebTransport implements Transport {
         if (!repo) throw new Error("Add the GitHub repository first.");
         return repo.visibility === "private" ? repo : null;
       }
+
+  private readonly answering = new Map<string, { response: string; result: Promise<void> }>();
 }
 
 function sleep(ms: number, signal?: AbortSignal) {
