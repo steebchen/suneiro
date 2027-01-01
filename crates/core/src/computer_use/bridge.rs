@@ -27,10 +27,20 @@ use tokio::{
 };
 
 pub const HOST: &str = "com.suneiro.computer_use";
-/// Ids of our extension: loaded from `extensions/chrome` (its manifest `key`).
-pub const EXTENSION_IDS: &[&str] = &["bajeknnlhpehkmpggbbmeekidgpechjd"];
+/// Extension ids that may start the host: the Chrome Web Store's, and in debug builds
+/// also that of `extensions/chrome` (from the `key` in its manifest). An id doesn't
+/// prove where an extension was installed from: both public keys are public, so an
+/// unpacked extension can have either id. Leaving the development id out of release
+/// builds separates the builds; it doesn't authenticate the extension.
+#[cfg(not(debug_assertions))]
+pub const EXTENSION_IDS: &[&str] = &["klejncpipagdmepgngpeklbmhmkjkbfg"];
+#[cfg(debug_assertions)]
+pub const EXTENSION_IDS: &[&str] = &["klejncpipagdmepgngpeklbmhmkjkbfg", "bajeknnlhpehkmpggbbmeekidgpechjd"];
 /// Where users get the extension. Release builds don't offer Chrome without it.
-pub const EXTENSION_URL: Option<&str> = None;
+pub const EXTENSION_URL: Option<&str> = Some("https://chromewebstore.google.com/detail/klejncpipagdmepgngpeklbmhmkjkbfg");
+/// The first extension version whose Stop also ends a share that is still starting.
+/// Raise it only for a version that is already in the store.
+pub(super) const MIN_EXTENSION_VERSION: &str = "1.0.1";
 const HELLO_TIMEOUT: Duration = Duration::from_secs(5);
 const NO_TAB: &str = "No Chrome tab is shared with this chat. Ask the user to open the page in Chrome, click the Suneiro extension and share the tab, and to tell you when that's done.";
 const ENDED: &str = "Sharing ended before an answer arrived. Nothing is repeated. Tell the user; they can share the tab again, then observe before you assume anything happened.";
@@ -238,6 +248,12 @@ impl Chrome {
                 write_line(&mut write, &error).await
             }
             _ => {
+                // First of all, so that an old extension can't end a share that works.
+                if !compatible(&hello["hello"]["version"]) {
+                    // The extension shows this and stops; versions before 1.0.1 do too.
+                    let reason = format!("Update the Suneiro extension to {MIN_EXTENSION_VERSION} or later: open chrome://extensions, turn on Developer mode and click Update. Then share the tab again.");
+                    return write_line(&mut write, &json!({"event":"refused","reason":reason})).await;
+                }
                 let origin = hello["hello"]["origin"].as_str().filter(|o| o.len() <= 300 && (o.starts_with("http://") || o.starts_with("https://")));
                 let origin = origin.context("the extension named no page")?.to_owned();
                 let (active_id, title) = {
@@ -296,15 +312,37 @@ impl Chrome {
     }
 }
 
-/// Writes our host into Chrome's own folder, so Chrome can start it for our
-/// extension only. Touches no Chrome profile.
+/// A version as Chrome allows it in a manifest: one to four numbers up to 65535,
+/// without leading zeros. Missing ones count as 0.
+fn parse_version(text: &str) -> Option<[u16; 4]> {
+    let mut version = [0; 4];
+    for (index, part) in text.split('.').enumerate() {
+        let plain = part.bytes().all(|b| b.is_ascii_digit()) && (part == "0" || !part.starts_with('0'));
+        *version.get_mut(index)? = part.parse().ok().filter(|_| plain)?;
+    }
+    Some(version)
+}
+/// Whether the extension says it is new enough. This is about compatibility only: it
+/// proves nothing about who made the extension. Versions before 1.0.1 don't say theirs.
+pub(super) fn compatible(version: &Value) -> bool {
+    version.as_str().and_then(parse_version).is_some_and(|version| Some(version) >= parse_version(MIN_EXTENSION_VERSION))
+}
+
+/// The origins of [`EXTENSION_IDS`], as Chrome writes them in its host manifest and
+/// passes them to the host.
+pub(super) fn extension_origins() -> Vec<String> {
+    EXTENSION_IDS.iter().map(|id| format!("chrome-extension://{id}/")).collect()
+}
+
+/// Writes our host into Chrome's own folder, so Chrome starts it only for the ids in
+/// [`EXTENSION_IDS`]. Touches no Chrome profile.
 fn register_host(app: &App) -> Result<()> {
     let Some(folder) = &app.hosts else { return Ok(()) };
     ensure!(
         folder.parent().is_some_and(Path::is_dir),
         "Google Chrome isn't set up on this Mac. Install it, open it once, then try again."
     );
-    let origins: Vec<String> = EXTENSION_IDS.iter().map(|id| format!("chrome-extension://{id}/")).collect();
+    let origins = extension_origins();
     let manifest = json!({"name":HOST,"description":"Suneiro: use one shared Chrome tab in a chat","path":app.executable,"type":"stdio","allowed_origins":origins});
     let text = serde_json::to_string_pretty(&manifest)?;
     let path = folder.join(format!("{HOST}.json"));

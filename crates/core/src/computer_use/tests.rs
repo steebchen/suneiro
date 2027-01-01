@@ -13,6 +13,31 @@ fn cli_args_recognize_desktop_flag_and_chrome_launch() {
     assert_eq!(cli_args(&args(&["--other"])), None);
     assert_eq!(cli_args(&[]), None);
 }
+#[cfg(unix)]
+#[test]
+fn only_a_debug_build_lists_the_development_extension() {
+    let store = "chrome-extension://klejncpipagdmepgngpeklbmhmkjkbfg/";
+    let development = "chrome-extension://bajeknnlhpehkmpggbbmeekidgpechjd/";
+    let expected = if cfg!(debug_assertions) { vec![store, development] } else { vec![store] };
+    assert_eq!(bridge::extension_origins(), expected);
+}
+#[cfg(unix)]
+#[test]
+fn only_extension_versions_with_the_stop_fix_are_compatible() {
+    let ok = |version: Value| bridge::compatible(&version);
+    for version in ["1.0.1", "1.0.1.0", "1.0.1.1", "1.0.2", "1.0.10", "1.1", "2", "10.0.0", "65535.65535.65535.65535"] {
+        assert!(ok(json!(version)), "{version}");
+    }
+    for version in ["0", "0.9.9", "1", "1.0", "1.0.0", "1.0.0.65535"] {
+        assert!(!ok(json!(version)), "{version} is too old");
+    }
+    for version in ["", ".", "1.0.1.", ".1.0.1", "1..1", "v1.0.1", "1.0.1-beta", "1.0.1 ", " 1.0.1", "+2", "-2", "1.0.01", "02", "2.0.0.0.0", "65536", "2,0", "٢"] {
+        assert!(!ok(json!(version)), "{version:?} is malformed");
+    }
+    for version in [Value::Null, json!(2), json!(1.1), json!(true), json!(["1.0.1"]), json!({"version":"1.0.1"})] {
+        assert!(!ok(version.clone()), "{version} is no text");
+    }
+}
 #[test]
 fn actions_cannot_smuggle_scripts_or_extra_properties() {
     for value in [
