@@ -6,7 +6,7 @@ import { useCloudReadiness } from "../lib/cloudReadiness";
 import { BrandMark } from "./BrandMark";
 import { AddRepoMenu } from "./AddRepoMenu";
 import { AgentSetup } from "./Settings";
-import { CloudInviteHint, CloudSignInForm } from "./CloudSettings";
+import { CloudInviteHint, CloudSignIn } from "./CloudSettings";
 import { ConductorHint } from "./ConductorImport";
 import { PlanRequiredHint, PlanStatus } from "./Paywall";
 
@@ -47,7 +47,7 @@ export function Welcome({ clients = CLOUD_CLIENTS }: { clients?: CloudClients } 
           {!account?.configured ? (
             <p className="text-xs text-muted">Suneiro Cloud is not available in this build. Work on your Mac instead.</p>
           ) : !connected ? (
-            <CloudSignInForm initialMode="signUp" />
+            <CloudSignIn newcomer />
           ) : (
             <div className="space-y-3 text-xs">
               <div role="status" className="flex items-center gap-1.5 text-fg">

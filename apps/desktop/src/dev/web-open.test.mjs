@@ -78,7 +78,7 @@ test("accounts: create account and reset password open the hosted pages and lead
   const newTab = () => new WebAuth({ endpoint: phantom.endpoint, redirectUri: "https://app.test/", fetch: fetcher, storage: storage(), linkStorage: shared, navigate: (u) => (navigated = u), now: () => now });
   const t = new PhantomWebTransport({ endpoint: phantom.endpoint, auth: newTab(), fetch: fetcher });
 
-  await t.invoke("cloud_sign_up", { email: "", password: "" });
+  await t.invoke("cloud_sign_up");
   const signUp = new URL(navigated);
   // Through the authorize request, so that Suneiro Cloud knows this browser started it; it leads on to Ploy Auth's page.
   assert.equal(signUp.origin + signUp.pathname, "https://phantom.test/v1/web-auth/authorize");

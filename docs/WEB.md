@@ -20,7 +20,7 @@ VITE_SUNEIRO_CLOUD_ENDPOINT=https://phantom.example pnpm --filter desktop build 
 | Backend calls (`lib/api.ts`) | `tauriTransport`: Tauri commands into the Rust core | `PhantomWebTransport` (`lib/web/phantomTransport.ts`): the same command names, served from Phantom's HTTP API |
 | Native features (`lib/platform.ts`) | `platformDesktop.ts`: Tauri opener, dialogs, notifications, dock badge, menu/update events, file drops, error reports | `web/platformWeb.ts`: `window.open`, `confirm`, file input, Web Notifications (Suneiro not in front), Badging API; menus, updater and drops are no-ops |
 | Phantom events -> UI events | `crates/core/src/cloud/cache.rs` (`normalize`, `project`) and `cloud.rs` (`emit_snapshot`) | `lib/phantomEvents.ts`, a port of the same mapping (keep both in sync) |
-| Sign-in | Ploy Auth email/password, tokens in the OS credential store | Redirect + PKCE through Phantom's web client; access token in memory, refresh token in an HttpOnly cookie (below) |
+| Sign-in | In the system browser, back to a port on the Mac with PKCE; tokens in the OS credential store ([CLOUD.md](CLOUD.md#signing-in-through-the-browser)) | Redirect + PKCE through Phantom's web client; access token in memory, refresh token in an HttpOnly cookie (below) |
 | Mode switch | default | `vite build --mode web` sets `import.meta.env.MODE === "web"` (`IS_WEB`) |
 
 No component imports `@tauri-apps/*` any more; they use `platform` and `api`.

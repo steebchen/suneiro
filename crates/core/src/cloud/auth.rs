@@ -1,6 +1,10 @@
-//! Suneiro Cloud accounts: email and password through the deployment's own
-//! Ploy Auth (`/_ploy/auth`). Secrets never enter the database or frontend.
-use super::{CloudAccount, CloudConfig};
+//! Suneiro Cloud accounts: the login that the browser sign-in brings (`browser_sign_in.rs`),
+//! refreshed and revoked at the deployment's own Ploy Auth (`/_ploy/auth`). Secrets never
+//! enter the database or frontend.
+use super::{
+    browser_sign_in::{CLIENT_ID, TOKEN_PATH},
+    CloudAccount, CloudConfig,
+};
 use anyhow::{bail, Context, Result};
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use parking_lot::Mutex;
@@ -52,16 +56,6 @@ struct Credential {
     email: Option<String>,
 }
 
-/// What a sign-up needs next.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub enum SignUp {
-    /// Ploy Auth sent a verification email; sign in after following its link.
-    VerifyEmail,
-    /// The account is ready and signed in.
-    SignedIn,
-}
-
 pub struct Auth {
     client: Client,
     config: Mutex<CloudConfig>,
@@ -106,7 +100,7 @@ fn seconds() -> u64 {
         .unwrap_or_default()
         .as_secs()
 }
-/// The deployment's Ploy Auth URL for `path`, e.g. `/signin`.
+/// The deployment's Ploy Auth URL for `path`, e.g. `/token`.
 pub fn auth_url(config: &CloudConfig, path: &str) -> Result<String> {
     validate_url(&config.endpoint)?;
     Ok(format!(
@@ -125,47 +119,8 @@ fn token_expiry(token: &str) -> Option<u64> {
     let claims: Value = serde_json::from_slice(&URL_SAFE_NO_PAD.decode(payload).ok()?).ok()?;
     claims["exp"].as_u64().filter(|exp| *exp > seconds())
 }
-fn validate_email(email: &str) -> Result<String> {
-    let email = email.trim();
-    if email.len() < 3
-        || email.len() > 320
-        || !email.contains('@')
-        || email.contains(char::is_whitespace)
-    {
-        bail!("Enter a valid email address");
-    }
-    Ok(email.to_owned())
-}
-fn validate_password(password: &str) -> Result<()> {
-    if password.is_empty() || password.len() > 1024 {
-        bail!("Enter your password");
-    }
-    Ok(())
-}
-/// A user-facing message for a refused Ploy Auth request.
-async fn refusal(response: reqwest::Response) -> anyhow::Error {
-    let status = response.status().as_u16();
-    let body = super::http::read_json(response)
-        .await
-        .unwrap_or(Value::Null);
-    let code = body["code"].as_str().unwrap_or("");
-    let message = match code {
-        "invalid_credentials" => "Wrong email or password.".to_owned(),
-        "email_not_verified" => {
-            "Verify your email address first: open the link in the email we sent you, then sign in."
-                .to_owned()
-        }
-        "user_exists" => "An account with this email already exists. Sign in instead.".to_owned(),
-        "signups_disabled" => "Sign-ups are closed right now.".to_owned(),
-        "rate_limited" => "Too many attempts. Wait a minute and try again.".to_owned(),
-        _ => body["message"]
-            .as_str()
-            .filter(|m| !m.is_empty() && m.len() <= 300)
-            .map(str::to_owned)
-            .unwrap_or_else(|| format!("Suneiro Cloud refused the request (HTTP {status})")),
-    };
-    anyhow::anyhow!(message)
-}
+/// The exchange has no certain result, so it is never sent again.
+const UNFINISHED: &str = "Sign-in didn't finish. Click Sign in to try again.";
 
 impl Auth {
     #[cfg(test)]
@@ -240,10 +195,19 @@ impl Auth {
         Ok(digest(&format!("{}\n{}", key(&self.config()), subject)))
     }
     pub fn change_config(&self, config: CloudConfig) {
+        let mut current = self.credential.lock();
         self.generation.fetch_add(1, Ordering::SeqCst);
         *self.config.lock() = config;
-        *self.credential.lock() = None;
+        *current = None;
         *self.error.lock() = None;
+    }
+    /// Whatever was signing in or refreshing until now can't store a login any more.
+    pub(super) fn next_generation(&self) -> u64 {
+        let _current = self.credential.lock();
+        self.generation.fetch_add(1, Ordering::SeqCst) + 1
+    }
+    pub(super) fn is_current(&self, generation: u64) -> bool {
+        self.generation.load(Ordering::SeqCst) == generation
     }
     fn commit(&self, credential: Credential, generation: u64, config: &CloudConfig) -> Result<()> {
         // Serialize commits against sign-out/config changes as well as refresh callers.
@@ -312,7 +276,7 @@ impl Auth {
         }
         let config = self.config();
         validate_url(&config.endpoint)?;
-        let generation = self.generation.load(Ordering::SeqCst);
+        let generation = self.next_generation();
         let response = self
             .client
             .get(format!("{}/v1/capabilities", config.endpoint))
@@ -348,98 +312,90 @@ impl Auth {
         )
     }
     pub fn sign_out(&self) -> Result<()> {
-        let credential = {
+        let (credential, config) = {
             let mut current = self.credential.lock();
             self.generation.fetch_add(1, Ordering::SeqCst);
+            let config = self.config();
             let removed = current.take();
-            self.vault.remove(&key(&self.config()))?;
-            removed
+            self.vault.remove(&key(&config))?;
+            (removed, config)
         };
         *self.error.lock() = None;
-        if let (Some(credential), Ok(runtime)) = (credential, tokio::runtime::Handle::try_current())
-        {
-            if let (Some(refresh), Ok(url)) = (
-                credential.refresh,
-                auth_url(&self.config(), "/token/revoke"),
-            ) {
-                let client = self.client.clone();
-                runtime.spawn(async move {
-                    let _ = client
-                        .post(url)
-                        .json(&json!({"token": refresh}))
-                        .send()
-                        .await;
-                });
-            }
+        if let Some(refresh) = credential.and_then(|credential| credential.refresh) {
+            self.revoke(&config, refresh);
         }
         Ok(())
     }
-    /// Signs in with email and password and keeps the rotating token pair.
-    pub async fn sign_in(&self, email: &str, password: &str) -> Result<()> {
-        let email = validate_email(email)?;
-        validate_password(password)?;
-        let config = self.config();
-        let url = auth_url(&config, "/signin")?;
+    /// Ends a login at the deployment, without waiting for it.
+    fn revoke(&self, config: &CloudConfig, refresh: String) {
+        if let (Ok(runtime), Ok(url)) = (
+            tokio::runtime::Handle::try_current(),
+            auth_url(config, "/token/revoke"),
+        ) {
+            let client = self.client.clone();
+            runtime.spawn(async move {
+                let _ = client
+                    .post(url)
+                    .json(&json!({"token": refresh}))
+                    .send()
+                    .await;
+            });
+        }
+    }
+    /// Trades the browser's code for a login and keeps it. Asked once: a code works once.
+    pub(super) async fn exchange(
+        &self,
+        code: &str,
+        verifier: &str,
+        redirect: &str,
+        config: &CloudConfig,
+        generation: u64,
+    ) -> Result<()> {
         let _guard = self.gate.lock().await;
-        let generation = self.generation.fetch_add(1, Ordering::SeqCst) + 1;
+        if !self.is_current(generation) || self.config() != *config {
+            bail!("Sign-in was cancelled.");
+        }
         let response = self
             .client
-            .post(url)
-            .json(&json!({"email": email, "password": password, "transport": "token"}))
+            .post(format!(
+                "{}{TOKEN_PATH}",
+                config.endpoint.trim_end_matches('/')
+            ))
+            .json(&json!({
+                "grant_type": "authorization_code",
+                "client_id": CLIENT_ID,
+                "redirect_uri": redirect,
+                "code": code,
+                "code_verifier": verifier,
+            }))
             .send()
             .await
-            .context("Could not reach Suneiro Cloud")?;
-        if !response.status().is_success() {
-            return Err(refusal(response).await);
+            .map_err(|_| anyhow::anyhow!(UNFINISHED))?;
+        if response.status().as_u16() == 503 {
+            bail!("Suneiro Cloud is temporarily unavailable. Try again in a moment.");
         }
-        let data = super::http::read_json(response).await?;
-        let user = &data["user"];
-        let subject = user["id"]
+        if !response.status().is_success() {
+            bail!(UNFINISHED);
+        }
+        let data = super::http::read_json(response)
+            .await
+            .map_err(|_| anyhow::anyhow!(UNFINISHED))?;
+        let kept = data["subject"]
             .as_str()
             .filter(|id| !id.is_empty() && id.len() <= 512)
-            .context("Sign-in response omitted the account")?
-            .to_owned();
-        let email = user["email"].as_str().map(str::to_owned);
-        let credential = session(&data["session"], subject, email)?;
-        self.commit(credential, generation, &config)
-    }
-    /// Creates an account. Ploy Auth emails a verification link when the
-    /// deployment requires one; otherwise the new account signs in directly.
-    pub async fn sign_up(&self, email: &str, password: &str) -> Result<SignUp> {
-        let address = validate_email(email)?;
-        validate_password(password)?;
-        let response = self
-            .client
-            .post(auth_url(&self.config(), "/signup")?)
-            .json(&json!({"email": address, "password": password}))
-            .send()
-            .await
-            .context("Could not reach Suneiro Cloud")?;
-        if !response.status().is_success() {
-            return Err(refusal(response).await);
+            .context(UNFINISHED)
+            .and_then(|subject| {
+                let email = data["email"].as_str().map(str::to_owned);
+                session(&data, subject.to_owned(), email).map_err(|_| anyhow::anyhow!(UNFINISHED))
+            })
+            .and_then(|credential| self.commit(credential, generation, config));
+        if kept.is_err() {
+            // Nobody uses this login: it must not stay open at the deployment.
+            if let Some(refresh) = data["refreshToken"].as_str().filter(|s| !s.is_empty()) {
+                self.revoke(config, refresh.to_owned());
+            }
         }
-        let data = super::http::read_json(response).await?;
-        if data["emailVerificationRequired"] == true {
-            return Ok(SignUp::VerifyEmail);
-        }
-        self.sign_in(&address, password).await?;
-        Ok(SignUp::SignedIn)
-    }
-    /// Sends the verification email again. Always succeeds for unknown
-    /// addresses, so the response does not reveal which emails have accounts.
-    pub async fn resend_verification(&self, email: &str) -> Result<()> {
-        let email = validate_email(email)?;
-        let response = self
-            .client
-            .post(auth_url(&self.config(), "/email/verify/request")?)
-            .json(&json!({"email": email}))
-            .send()
-            .await
-            .context("Could not reach Suneiro Cloud")?;
-        if !response.status().is_success() {
-            return Err(refusal(response).await);
-        }
-        Ok(())
+        kept
     }
 }
 
@@ -503,18 +459,5 @@ mod tests {
             token_expiry(&format!("{}.extra", token(json!({"exp": future})))),
             None
         );
-    }
-    #[test]
-    fn email_and_password_checks() {
-        assert!(validate_email("ada@example.com").is_ok());
-        assert_eq!(
-            validate_email("  ada@example.com ").unwrap(),
-            "ada@example.com"
-        );
-        for bad in ["", "ada", "a b@example.com"] {
-            assert!(validate_email(bad).is_err(), "{bad}");
-        }
-        assert!(validate_password("").is_err());
-        assert!(validate_password("correct horse").is_ok());
     }
 }

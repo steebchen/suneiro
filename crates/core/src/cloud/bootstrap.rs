@@ -4,8 +4,12 @@ use anyhow::{ensure, Context, Result};
 use serde_json::Value;
 impl Cloud {
     /// Checks that the configured deployment offers Suneiro accounts
-    /// (Ploy Auth on its own origin) before the app asks for a password.
+    /// (Ploy Auth on its own origin) before the app uses it.
     pub async fn bootstrap(&self) -> Result<CloudConfig> {
+        Ok(self.discover().await?.0)
+    }
+    /// The configured deployment and what it says about itself.
+    pub(super) async fn discover(&self) -> Result<(CloudConfig, Value)> {
         let config = self.config();
         auth::validate_url(&config.endpoint)?;
         let response = self
@@ -26,7 +30,7 @@ impl Cloud {
         let value: Value = serde_json::from_slice(&bytes)
             .context("Cloud deployment metadata is not valid JSON")?;
         discovery(&value)?;
-        Ok(config)
+        Ok((config, value))
     }
 }
 fn discovery(value: &Value) -> Result<()> {

@@ -152,22 +152,14 @@ test("an action that the cloud refuses, in the message at the edge of the window
     }
   }));
 
-test("the cloud settings: the key form, the provider's consent, and both errors", () =>
-  run({ account: { error: "Phantom rejected this tenant key (HTTP 403)" }, refuse: { cloud_connect_key: "Phantom rejected this tenant key (HTTP 401)" } }, async () => {
+test("cloud settings keep provider consent and stored account errors, not a manual sign-in", () =>
+  run({ account: { error: "Phantom rejected this tenant key (HTTP 403)" } }, async () => {
     await act(async () => actions.openSettings(true));
     await until("the settings", () => /I authorize/.test(said()));
     assert.match(text(doc.body), /I authorize Suneiro Cloud to store this provider API key encrypted and use it for my cloud tasks\./);
-    assert.match(text(doc.body), /Use a tenant-scoped Suneiro Cloud service key\. Credentials are kept in the system keyring, never browser storage\./);
+    assert.doesNotMatch(text(doc.body), /Manual connection|Connect key/);
     assert.match(text(doc.body), /Suneiro Cloud rejected this key \(HTTP 403\)/);
     unnamed("the settings");
-    const input = [...doc.querySelectorAll('input[type="password"]')].find((el) => /key/i.test(`${el.placeholder} ${el.getAttribute("aria-label")}`) && /Manual connection/.test(el.closest("details")?.textContent ?? ""));
-    await act(async () => {
-      Object.getOwnPropertyDescriptor(win.HTMLInputElement.prototype, "value").set.call(input, "wrong");
-      input.dispatchEvent(new win.Event("input", { bubbles: true }));
-    });
-    await act(async () => void input.form.dispatchEvent(new win.Event("submit", { bubbles: true, cancelable: true })));
-    await until("told", () => /Suneiro Cloud rejected this key \(HTTP 401\)/.test(said()));
-    unnamed("a key that isn't taken");
   }));
 
 test("a refused change of the files, and a lost connection", () =>

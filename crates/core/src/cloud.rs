@@ -4,6 +4,7 @@ mod archive;
 pub(crate) use archive::forget_chats;
 mod auth;
 mod bootstrap;
+mod browser_sign_in;
 mod cache;
 mod consent;
 mod draft;
@@ -37,7 +38,8 @@ use crate::{
     Emitter, Event, Session, Store, Workspace,
 };
 use anyhow::{bail, ensure, Context, Result};
-pub use auth::{NativeVault, SignUp, TokenVault};
+pub use auth::{NativeVault, TokenVault};
+pub use browser_sign_in::SignInPage;
 use cache::{Link, RemoteEvent};
 pub use endpoint::STAGING_CLOUD_ENDPOINT;
 use parking_lot::Mutex;
@@ -96,6 +98,8 @@ pub struct Cloud {
     emitter: Emitter,
     client: reqwest::Client,
     auth: Arc<auth::Auth>,
+    /// The sign-in that waits for the browser.
+    browser_sign_in: Mutex<Option<browser_sign_in::Waiting>>,
     watchers: Mutex<HashMap<String, tokio::task::AbortHandle>>,
     reader_epoch: AtomicU64,
     connections: Mutex<HashMap<String, bool>>,
@@ -161,6 +165,7 @@ impl Cloud {
             emitter,
             client,
             auth,
+            browser_sign_in: Mutex::new(None),
             watchers: Mutex::new(HashMap::new()),
             reader_epoch: AtomicU64::new(0),
             connections: Mutex::new(HashMap::new()),
@@ -198,6 +203,7 @@ impl Cloud {
         self.store.set_setting("cloud_endpoint", &config.endpoint)?;
         self.detach();
         self.auth.change_config(config);
+        self.drop_browser_sign_in();
         self.emit_account();
         self.emit_listed(&listed)
     }
@@ -210,44 +216,12 @@ impl Cloud {
         self.store
             .set_setting("cloud_auth_namespace", &auth::namespace(&self.config()))?;
         self.detach();
+        self.drop_browser_sign_in();
         self.auth.connect_key(key).await?;
         self.remember_account()?;
         self.emit_account();
         self.import_tasks().await?;
         Ok(self.account())
-    }
-    pub async fn sign_in(self: &Arc<Self>, email: &str, password: &str) -> Result<CloudAccount> {
-        self.bootstrap().await?;
-        self.store
-            .set_setting("cloud_auth_namespace", &auth::namespace(&self.config()))?;
-        self.detach();
-        let result = self.auth.sign_in(email, password).await;
-        self.emit_account();
-        result?;
-        self.remember_account()?;
-        self.signed_in();
-        Ok(self.account())
-    }
-    /// Creates a Suneiro account on this deployment.
-    pub async fn sign_up(self: &Arc<Self>, email: &str, password: &str) -> Result<auth::SignUp> {
-        self.bootstrap().await?;
-        self.store
-            .set_setting("cloud_auth_namespace", &auth::namespace(&self.config()))?;
-        self.detach();
-        let result = self.auth.sign_up(email, password).await;
-        self.emit_account();
-        if result.as_ref().is_ok_and(|r| *r == auth::SignUp::SignedIn) {
-            self.remember_account()?;
-            self.signed_in();
-        }
-        result
-    }
-    pub async fn resend_verification(&self, email: &str) -> Result<()> {
-        self.auth.resend_verification(email).await
-    }
-    /// The hosted Ploy Auth page for `path`, opened in the browser.
-    pub fn account_page(&self, path: &str) -> Result<String> {
-        auth::auth_url(&self.config(), path)
     }
     fn signed_in(self: &Arc<Self>) {
         let cloud = self.clone();
@@ -260,6 +234,7 @@ impl Cloud {
     pub fn sign_out(&self) -> Result<()> {
         self.detach();
         let result = self.auth.sign_out();
+        self.drop_browser_sign_in();
         if result.is_ok() {
             self.store.set_setting("cloud_auth_namespace", "")?;
         }

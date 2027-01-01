@@ -466,9 +466,13 @@ export const api = {
   /** Web: asks for the session again if Suneiro Cloud couldn't say at the start whether there is one. */
   cloudResume: () => invoke<void>("cloud_resume"),
   cloudConnectKey: (apiKey: string) => invoke<CloudAccount>("cloud_connect_key", { apiKey }),
-  cloudSignIn: (email: string, password: string) => invoke<CloudAccount>("cloud_sign_in", { email, password }),
-  cloudSignUp: (email: string, password: string) => invoke<CloudSignUp>("cloud_sign_up", { email, password }),
-  cloudResendVerification: (email: string) => invoke<void>("cloud_resend_verification", { email }),
+  /** Mac: the page to open in the browser; `cloudFinishSignIn` waits for its answer. */
+  cloudBeginSignIn: (create: boolean) => invoke<{ id: string; url: string }>("cloud_begin_sign_in", { create }),
+  cloudFinishSignIn: (id: string) => invoke<CloudAccount>("cloud_finish_sign_in", { id }),
+  cloudCancelSignIn: (id: string) => invoke<void>("cloud_cancel_sign_in", { id }),
+  /** Web: these leave for the deployment's hosted pages. */
+  cloudSignIn: () => invoke<CloudAccount>("cloud_sign_in"),
+  cloudSignUp: () => invoke<void>("cloud_sign_up"),
   cloudForgotPasswordUrl: () => invoke<string>("cloud_forgot_password_url"),
   cloudSignOut: () => invoke<void>("cloud_sign_out"),
   /** `fresh` (web): ask Suneiro Cloud again instead of answering from what this tab already read. */
@@ -673,7 +677,6 @@ export type SessionCapabilities = { steering: boolean; images: boolean; resume: 
 export type DelegationRequest = { requestKey: string; base: "caller_head" | "repo_default"; relation: "child" | "sibling"; isolation: "isolated" | "same_workspace"; agentId: string; model: string | null; effort: string | null; brief: string; acceptanceCriteria: string; selectedContext: string };
 export type DelegatedTask = { id: string; callerSessionId: string; sessionId: string | null; workspaceId: string | null; state: string; request: DelegationRequest; report: string | null };
 export type CloudConfig = { endpoint: string };
-export type CloudSignUp = "verifyEmail" | "signedIn";
 /** `email`: only when the sign-in answer carries it (web). */
 export type CloudAccount = { configured: boolean; connected: boolean; endpoint: string; subject: string | null; error: string | null; email?: string; notice?: string | null };
 export type TaskLocation = "local" | "cloud";

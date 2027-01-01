@@ -357,7 +357,7 @@ test("bootstrap binding is explicit Core-only discovery with no frontend credent
   assert.ok(body.includes("app.core.cloud_bootstrap().await.map_err(err)"));
   for (const forbidden of [
     "vault",
-    "cloud_sign_in",
+    "sign_in",
     "cloud_connect_key",
     "agents",
   ])
@@ -367,7 +367,7 @@ test("bootstrap binding is explicit Core-only discovery with no frontend credent
     "utf8",
   );
   assert.ok(ui.includes("const configured = !!config?.endpoint"));
-  assert.ok(ui.includes("api.cloudSignIn(email, password)"));
+  assert.ok(ui.includes("api.cloudBeginSignIn(create)"));
   assert.ok(!ui.includes("localStorage"));
 });
 
