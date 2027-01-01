@@ -22,7 +22,13 @@ export function chatNotes(text: string): RootNote[] | null {
   if (!text.startsWith(FROM_CHATS)) return null;
   try {
     const notes = JSON.parse(text.slice(FROM_CHATS.length).trimStart().split("\n")[0]);
-    return Array.isArray(notes) ? notes.filter((n) => typeof n?.chatId === "string" && typeof n.text === "string") : [];
+    return Array.isArray(notes) ? notes.flatMap((n) => {
+      if (typeof n?.text !== "string" || n.from === "Suneiro") return [];
+      const chatId = typeof n.chatId === "string" ? n.chatId : "";
+      return [{ chatId, workspaceId: typeof n.workspaceId === "string" ? n.workspaceId : chatId,
+        project: typeof n.project === "string" ? n.project : "", title: typeof n.title === "string" ? n.title : "",
+        kind: NOTE_KINDS.includes(n.kind) ? n.kind : "finished", text: n.text }];
+    }) : [];
   } catch {
     return [];
   }

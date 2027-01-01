@@ -1,18 +1,17 @@
+import { displayPayload } from "../lib/web/rootDisplay";
+
 /**
  * The server's copy of what a deleted chat takes out of Root's rows (steebchen/phantom, apps/api/src/root/forget.ts), without
  * its files. It must stay as it is there: the app's own rule (lib/web/rootForget.ts) is checked against it.
  */
-import { FROM_CHATS } from "../lib/root";
+
 
 type Event = { seq: number; type: string; turnId: string | null; payload: Record<string, any> };
 type RowScope = { chats: Record<string, number>; cards: Record<string, number>; turns: Record<string, number>; keep: string[] };
-
-const REMOVED = "[Removed: this chat was deleted]";
 const UUID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
-const PROJECT = /^[\w.:-]{1,128}$/;
 const isUuid = (value: unknown): value is string => typeof value === "string" && UUID.test(value);
 
-/** `purgeChat`: Root's rows without what the chat said. `cards`: those that acted on it; `keep`: those that still wait. */
+/** `purgeChat`: keep Root's history, not private tool results. `cards`: those that acted on it; `keep`: those that still wait. */
 export function purgeRows<E extends Event>(rows: E[], taskId: string, cards: string[], keep: string[]): E[] {
   const last = rows.at(-1)?.seq ?? 0;
   const scope: RowScope = { chats: { [taskId]: last }, cards: Object.fromEntries(cards.map((id) => [id, last])), turns: {}, keep };
@@ -62,31 +61,7 @@ function cardOf(row: Event): string | undefined {
   const id = row.type === "question" ? row.payload.request?.id : updateOf(row)?.toolCallId;
   return isUuid(id) ? id : undefined;
 }
-/** The row without what a chat said. Keeps the envelope and what the user typed. */
+
 function redactRootEvent<E extends Event>(event: E): E {
-  const { payload } = event;
-  const replaced = (next: Record<string, unknown>): E => ({ ...event, payload: next });
-  if (event.type === "user_message") return String(payload.text ?? "").startsWith(FROM_CHATS) ? replaced({ text: `${FROM_CHATS}\n[]` }) : event;
-  if (event.type === "note") return replaced({ ...payload, title: REMOVED, text: REMOVED });
-  if (event.type === "memory_saved") return replaced({ id: payload.id, text: REMOVED });
-  if (event.type === "question") {
-    const { id, kind, version, deadline } = payload.request ?? {};
-    return replaced({ request: { id, kind, version, message: REMOVED, schema: {}, acpRequest: null, deadline } });
-  }
-  const update = event.type === "acp" ? updateOf(event) : undefined;
-  if (!update) return event;
-  const text = { type: "text", text: REMOVED };
-  if (update.sessionUpdate !== "tool_call") return replaced({ update: { ...update, content: text } });
-  const { projectId, chatId, chatIds } = update.rawInput ?? {};
-  return replaced({
-    update: {
-      ...update,
-      rawInput: {
-        ...(typeof projectId === "string" && PROJECT.test(projectId) ? { projectId } : {}),
-        ...(isUuid(chatId) ? { chatId } : {}),
-        ...(Array.isArray(chatIds) ? { chatIds: chatIds.filter(isUuid) } : {}),
-      },
-      content: [{ type: "content", content: text }],
-    },
-  });
+    return { ...event, payload: displayPayload(event.type, event.payload) };
 }

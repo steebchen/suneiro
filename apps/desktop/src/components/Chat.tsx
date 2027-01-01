@@ -63,8 +63,19 @@ export function Chat({ sessionId, workspaceId }: { sessionId: string; workspaceI
   const draft = useStore((s) => s.views[sessionId]?.draft?.text.trim() || null);
   const live = useStore(() => isLive(sessionId));
   const cloud = useStore(() => isCloudSession(sessionId));
-  // The cloud wrote a row for each note: the message that woke Root has nothing to add.
-  const noted = useMemo(() => sessionId === ROOT_ID && items.some((it) => it.kind === "rootNote"), [items, sessionId]);
+  // Older histories may mix standalone updates with wake messages. Match by source, not a global flag.
+  const noted = useMemo(() => {
+    const byItem = new Map<string, NonNullable<ReturnType<typeof chatNotes>>>();
+    if (sessionId !== ROOT_ID) return byItem;
+    const seen = new Set<string>();
+    for (const item of items) {
+      if (item.kind === "rootNote") seen.add(item.note.chatId);
+      if (item.kind !== "user") continue;
+      const updates = chatNotes(item.text);
+      if (updates) byItem.set(item.key, updates.filter((n) => !seen.has(n.chatId)));
+    }
+    return byItem;
+  }, [items, sessionId]);
   const asks = permissions.map((p) => <PermissionPrompt key={p.requestId} sessionId={sessionId} permission={p} />);
   const scrollRef = useRef<HTMLDivElement>(null);
   const stick = useRef(true);
@@ -129,7 +140,7 @@ export function Chat({ sessionId, workspaceId }: { sessionId: string; workspaceI
   const matches = useMemo(() => {
     const q = search?.trim().toLowerCase();
     if (!q) return [];
-    return items.flatMap((it, i) => ((noted && isNoteList(it) ? "" : itemText(it, rootModels)).toLowerCase().includes(q) ? [i] : []));
+    return items.flatMap((it, i) => ((noted.get(it.key)?.map((n) => [n.title,n.project,n.text].join(" ")).join(" ") ?? itemText(it, rootModels)).toLowerCase().includes(q) ? [i] : []));
   }, [items, search, noted, rootModels]);
   const current = matches.length ? matches[Math.min(matchIndex, matches.length - 1)] : null;
   useEffect(() => setMatchIndex(Math.max(0, matches.length - 1)), [search]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -204,7 +215,7 @@ export function Chat({ sessionId, workspaceId }: { sessionId: string; workspaceI
               className={clsx("absolute top-0 left-0 w-full px-5", row.index === current && "search-current")}
               style={{ transform: `translateY(${row.start}px)` }}
             >
-              <Row item={items[row.index]} sessionId={sessionId} noted={noted} />
+              <Row item={items[row.index]} sessionId={sessionId} noted={noted.get(items[row.index].key)} />
             </div>
           ))}
         </div>
@@ -274,9 +285,6 @@ const EMPTY: Item[] = [];
 /** Rows in Root's chat that nobody said: with only these it has no conversation yet. */
 const BESIDE: Item["kind"][] = ["rootModel", "rootAlwaysAllow", "rootMemory", "rootSummary"];
 
-/** Root's automatic message with the notes of tasks. */
-const isNoteList = (it: Item) => it.kind === "user" && chatNotes(it.text) !== null;
-
 /** Searchable text of a transcript item. */
 function itemText(it: Item, rootModels: RootModels | null): string {
   switch (it.kind) {
@@ -300,6 +308,8 @@ function itemText(it: Item, rootModels: RootModels | null): string {
       return rootMemoryText(it);
     case "rootSummary":
       return ROOT_SUMMARY[it.change];
+    case "rootCard":
+      return it.text;
     case "rootNote":
       return Object.values(noteWords(it.note)).join(" ");
     case "rootSchedulePaused":
@@ -362,19 +372,18 @@ const UNANSWERED: Record<Asked, string> = {
   question: "The agent asked a question and got no answer.",
 };
 
-const Row = memo(function Row({ item: told, sessionId, noted }: { item: Item; sessionId: string; noted: boolean }) {
+const Row = memo(function Row({ item: told, sessionId, noted }: { item: Item; sessionId: string; noted?: NonNullable<ReturnType<typeof chatNotes>> }) {
   // Lost changes are read anew: their time gets a date once it isn't from today.
   const item = told.kind === "error" && told.unsaved ? { ...told, text: changesMissing(told.unsaved) } : told;
   switch (item.kind) {
     case "user": {
-      const notes = sessionId === ROOT_ID ? chatNotes(item.text) : null;
-      if (notes) return noted ? null : <NoteCards notes={notes} />;
-      const root = fromRoot(item.text);
+      if (noted) return noted.length ? <NoteCards notes={noted} /> : null;
+      const root = sessionId === ROOT_ID ? null : fromRoot(item.text);
       if (root !== null) return <FromRootMessage text={root} />;
-      const scheduled = scheduledPrompt(item.text);
+      const scheduled = sessionId === ROOT_ID ? null : scheduledPrompt(item.text);
       if (scheduled !== null) return <FromScheduleMessage sessionId={sessionId} text={scheduled} />;
       return (
-        <div className="group flex items-start justify-end gap-1.5 pt-5 pb-1">
+        <div data-human-message className="group flex items-start justify-end gap-1.5 pt-5 pb-1">
           {item.checkpoint && <RestoreButton sessionId={sessionId} commit={item.checkpoint} />}
           <UserMessage text={item.text} images={item.images} />
         </div>
@@ -464,6 +473,8 @@ const Row = memo(function Row({ item: told, sessionId, noted }: { item: Item; se
       return <RootMemoryRow item={item} />;
     case "rootSummary":
       return <RootLine>{ROOT_SUMMARY[item.change]}</RootLine>;
+    case "rootCard":
+      return <PastRootCard id={item.requestId} text={item.text} />;
     case "rootNote":
       return <NoteRow note={item.note} />;
     case "rootSchedulePaused":
@@ -1291,4 +1302,13 @@ function SessionError({ sessionId, text }: { sessionId: string; text: string }) 
   if (cloud && isPlanLimitReached(text)) return IS_WEB ? <AgentError text={planLimitReason(text)} agentId={agentId} cloud onOpenSettings={() => {}} /> : <PlanLimitNotice text={text} />;
   if (cloud && isInviteRequired(text)) return <CloudAccessPendingNotice />;
   return <AgentError text={cloud ? customerText(text) : text} agentId={agentId} cloud={cloud} onOpenSettings={() => actions.openSettings(true)} />;
+}
+
+function PastRootCard({ id, text }: { id: string; text: string }) {
+  const pending = useStore((s) => s.views[ROOT_ID]?.questions.some((q) => q.requestId === id));
+  if (pending) return null;
+  return <div data-root-history-card className="my-2 rounded-lg border border-border px-3 py-2 text-xs text-muted">
+    <div className="mb-1 font-medium">Past request</div>
+    <div className="selectable whitespace-pre-wrap wrap-anywhere">{text}</div>
+  </div>;
 }

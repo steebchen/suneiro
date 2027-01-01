@@ -1,0 +1,55 @@
+// The public Root transcript, not the model's copy of its tool results.
+// This projection must be idempotent: a row may cross more than one purge.
+type Fields = Record<string, unknown>;
+const object = (value: unknown): Fields => value && typeof value === "object" && !Array.isArray(value) ? value as Fields : {};
+const strings = (from: Fields, keys: string[]) => Object.fromEntries(keys.flatMap((key) => typeof from[key] === "string" ? [[key, from[key]]] : []));
+const removed = "[Removed: this chat was deleted]";
+const notes = "[Notes from chats]";
+
+// Automatic prompts also contain internal action receipts. Only shared notes are shown.
+export function noteMessage(text: string): string {
+  if (!text.startsWith(notes)) return text;
+  let items: unknown;
+  try { items = JSON.parse(text.slice(notes.length).trimStart().split("\n")[0]); } catch { items = []; }
+  const rows = Array.isArray(items) ? items.map(object).filter((row) => typeof row.chatId === "string" && typeof row.text === "string").map((row) => strings(row, ["chatId", "workspaceId", "project", "title", "kind", "text"])) : [];
+  return `${notes}\n${JSON.stringify(rows)}`;
+}
+
+function toolDisplay(update: Fields): Fields {
+  const tool = String(update.title).split("__").at(-1);
+  const input = object(update.rawInput);
+  const rawInput: Fields = {};
+  const first = Array.isArray(update.content) ? object(update.content[0]) : {};
+  const raw = object(first.content).text;
+  const text = typeof raw === "string" ? raw : "";
+  let output: Fields = {};
+  if (update.status !== "failed" && text !== removed) {
+    try { output = object(JSON.parse(text)); } catch { /* No unstructured result is a task snapshot. */ }
+  }
+  const visible: Fields = strings(output, ["chatId", "workspaceId", "project", "title", "done", "status", "executed", "why", "problem", "afterwards", "name"]);
+  if (output.executed === false) visible.executed = false;
+  if (typeof output.total === "number") visible.total = output.total;
+  for (const key of ["entries", "projects", "chats"]) {
+    const list = output[key];
+    const length = Array.isArray(list) ? list.length : object(list).length;
+    if (typeof length === "number") visible[key] = { length };
+  }
+  if ((tool === "search_chats" || tool === "web_search") && typeof input.query === "string") rawInput.query = input.query;
+  if (tool === "message_chat" && input.auto === true) rawInput.auto = true;
+  if ((output.done || rawInput.auto) && ["message_chat", "start_chat", "answer_question"].includes(tool ?? "")) {
+    const sent = input.prompt ?? input.text;
+    if (typeof sent === "string") rawInput.text = sent;
+  }
+  const shown = text === removed || update.status === "failed" ? text : JSON.stringify(visible);
+  return { ...strings(update, ["sessionUpdate", "toolCallId", "title", "status", "kind"]), rawInput, content: [{ type: "content", content: { type: "text", text: shown } }] };
+}
+
+export function displayPayload(type: string, payload: Fields): Fields {
+  if (type === "user_message" && typeof payload.text === "string" && payload.text.startsWith(notes)) return payload.origin === "task_notes" ? { text: notes + "\n[]", origin: "task_notes" } : { text: noteMessage(payload.text) };
+  if (type === "memory_saved") return { id: payload.id, text: removed };
+  if (type === "note" && payload.kind === "waiting" && payload.text !== removed) return {...payload, text: ""};
+  if (type !== "acp") return payload;
+  const update = object(payload.update);
+  if (update.sessionUpdate === "tool_call") return {update: toolDisplay(update)};
+  return payload;
+}

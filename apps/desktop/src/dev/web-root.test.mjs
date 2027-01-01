@@ -429,13 +429,13 @@ test("each note says which task it is and what happened, and opens the task", ()
     await tell("waiting", "It wants to run a command");
     await tell("question", "Blue or green?");
     assert.deepEqual(rows().map((row) => text(row.querySelector("p"))), [
-      "octo/hello · Add a dark theme finished",
-      "octo/hello · Add a dark theme failed",
-      "octo/hello · Add a dark theme is waiting for you",
-      "octo/hello · Add a dark theme asks:",
+      "finished",
+      "failed",
+      "is waiting for you",
+      "asks:",
     ]);
     assert.deepEqual(rows().map((row) => text(row.querySelector("[data-note-text]"))), ["The theme is there.", "The build is broken.", null, "Blue or green?"]);
-    assert.ok(rows().every((row) => text(link(row)) === "octo/hello · Add a dark theme"));
+    assert.ok(rows().every((row) => text(link(row)).startsWith("From task · Add a dark theme · octo/hello")));
     await click(link(rows()[0]), "the task's link");
     await until("the task", () => s().page === "workspace" && s().selectedWorkspace === id);
   }));
@@ -472,7 +472,7 @@ test("what a task writes is text, never Markdown or HTML", () =>
     assert.equal(body.children.length, 0);
     r.cloud.emit("note", { noteId: "html", chatId: "t", project: "<i>p</i>", title: "**t**", kind: "failed", text: "" });
     await until("the other one", () => rows().length === 2);
-    assert.equal(text(rows()[1].querySelector("p")), "<i>p</i> · **t** failed");
+    assert.match(text(rows()[1]), /From task · \*\*t\*\* · <i>p<\/i>/);
     assert.ok(!rows()[1].querySelector("i, strong, [data-note-text]"));
   }));
 
@@ -495,21 +495,21 @@ test("a long text shows three lines, and the rest when the user asks", () =>
     assert.ok(button("Show more", long));
   }));
 
-test("a deleted chat's note has no name, no words and no link", () =>
+test("a deleted task retains its historical note without a link", () =>
   withTask({}, async (r, tell, id) => {
     limit(r);
     await tell("question", "Which bank key?");
     const gone = () => {
-      assert.equal(text(rows()[0]), "A task that was deleted");
+      assert.match(text(rows()[0]), /From task · Add a dark theme.*Task unavailable.*Which bank key/);
       assert.ok(!rows()[0].querySelector("button"));
-      assert.doesNotMatch(main(), /Removed|dark theme|bank key/);
+      assert.doesNotMatch(main(), /Removed because/);
       assert.equal(rows().length, 1);
     };
     await act(() => app.api.deleteCloudChat(id));
     await until("the open chat knows", () => !link(rows()[0]));
     gone();
     // What the page has read before is read again without a request.
-    assert.doesNotMatch(JSON.stringify(await app.api.sessionEvents("root")), /bank key/);
+    assert.match(JSON.stringify(await app.api.sessionEvents("root")), /bank key/);
     await reload(r);
     await until("the row", () => rows().length === 1);
     gone();
@@ -541,7 +541,7 @@ test("an older cloud without the rows: the notes stand in the automatic message,
     await tell("finished", "The **theme** is there.");
     await until("answered", () => /Hello\./.test(main()));
     assert.equal(rows().length, 0);
-    assert.match(main(), /Add a dark theme\s?octo\/hello\s?finished\s?The theme is there\./);
+    assert.match(main(), /From task · Add a dark theme.*finished.*The \*\*theme\*\* is there\./);
   }));
 
 // ---- Deleting the chat ----
@@ -1366,7 +1366,7 @@ test("the card of a task to start has its model, branch and short commit, and th
 
 // ---- Deleting another chat: what Root forgets with it ----
 
-const FORGETS = "Root forgets this task too. It may also forget other things you told it, even decisions about other tasks. What you asked it to remember stays if it saved that right away, in your exact words.";
+const FORGETS = "Messages, updates and requests already shown in Root stay there. Links to this task stop working. Saved memories from the task are removed; your own saved words stay.";
 /** The question before the open chat is deleted. */
 const askInChat = async () => {
   await click($("main header [aria-haspopup=menu]"), "the chat's menu");

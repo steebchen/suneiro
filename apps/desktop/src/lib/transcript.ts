@@ -41,6 +41,7 @@ export type Item =
   /** Web, Root's chat: "Always allow" for messages to tasks was switched on or off. */
   | { kind: "rootAlwaysAllow"; key: string; on: boolean; by: "user" | "root" }
   /** Web, Root's chat: what a task told Root, also when Root didn't answer. */
+  | { kind: "rootCard"; key: string; requestId: string; text: string }
   | { kind: "rootNote"; key: string; note: RootNoteRow }
   /** Web, Root's chat: the service paused a schedule. */
   | { kind: "rootSchedulePaused"; key: string; schedule: RootSchedulePaused }
@@ -73,7 +74,7 @@ export type Transcript = {
 export const emptyTranscript = (): Transcript => ({ items: [], toolIndex: {}, planIndex: null, usage: null, seq: 0 });
 
 /** What can come in the middle of a turn and is no part of it: Root's model can change then, a task can tell Root something, and so on. */
-const isAside = (item: Item | undefined) => isUnsaved(item) || (!!item && ["rootModel", "rootAlwaysAllow", "rootNote", "rootSchedulePaused", "rootMemory", "rootSummary"].includes(item.kind));
+const isAside = (item: Item | undefined) => isUnsaved(item) || (!!item && ["rootModel", "rootAlwaysAllow", "rootCard", "rootNote", "rootSchedulePaused", "rootMemory", "rootSummary"].includes(item.kind));
 const isUnsaved = (item: Item | undefined) => item?.kind === "error" && !!item.unsaved;
 
 /** The last turn never ran, and the task has ended with it. */
@@ -235,6 +236,17 @@ export function applyEvents(t: Transcript, events: CoreEvent[], agent?: string):
       case "rootSchedulePaused":
         items.push({ kind: "rootSchedulePaused", key: key(), schedule: e.schedule });
         break;
+      case "question":
+      case "rootCard": {
+        if (e.sessionId !== "root" || e.cloudSeq === undefined) break;
+        const card = (e.schema as Record<string, any> | null)?.["x-suneiro-root"];
+        if (typeof card?.verb !== "string" || items.some((it) => it.kind === "rootCard" && it.requestId === e.requestId)) break;
+        // Static text only. Pending requests, never history, supply actionable controls.
+        const fields = [card.verb, card.project, card.chat, card.branch, card.revision, card.model, card.reason, card.question, card.text];
+        const text = fields.filter((field) => typeof field === "string" && field).join("\n");
+        items.push({ kind: "rootCard", key: key(), requestId: e.requestId, text });
+        break;
+      }
       case "rootNote": {
         const at = items.findIndex((it) => it.kind === "rootNote" && it.note.noteId === e.note.noteId);
         if (at < 0) items.push({ kind: "rootNote", key: key(), note: e.note });

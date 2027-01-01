@@ -20,9 +20,9 @@ import { phaseOf, type Phase } from "./cloudStatus";
 import { editPermission } from "./editPermission";
 import { commandPermission } from "./permission";
 import type { Retention } from "./retention";
-import { noteRow, REMOVED } from "./root";
+import { noteRow, REMOVED, FROM_CHATS } from "./root";
 import type { Asked } from "./transcript";
-import { withoutText } from "./web/rootForget";
+import { displayEvent, legacyWithoutText } from "./web/rootForget";
 import { afterFinish, allocationMessage, endedWell, endedByTimeLimit, eventCause, hasEnded, hasExpired, PAUSE_NEWS, pauseOf, settledStatus, snapshotFailure, TASK_ENDED, type TaskFailure, withTimeLimit } from "./taskFailure";
 export { allocationMessage, SOURCE_REVISION_UNAVAILABLE } from "./taskFailure";
 
@@ -139,7 +139,8 @@ export function normalizeEvent(session: string, event: RemoteEvent, ts: number, 
       value = {
         type: "userMessage",
         sessionId: session,
-        text: str(p.prompt) ?? str(p.text) ?? "",
+        // The wake is an internal copy. The task rows themselves have already arrived.
+        text: context.root && p.origin === "task_notes" ? FROM_CHATS + "\n[]" : str(p.prompt) ?? str(p.text) ?? "",
         ts,
         // It waited in the cloud's list until now (web only: the desktop core has no part in that).
         ...(str(p.queuedId) ? { queuedId: str(p.queuedId) } : {}),
@@ -557,19 +558,25 @@ export class EventLog {
     return out;
   }
 
-  /** Root's rows, and only they, lose their text once a chat is deleted: here at once, in the cloud later. So one of the two has none. */
+  /** Accept only an exact deletion projection (including older permanent redactions). */
   private lostText(event: RemoteEvent) {
-    const [now, was] = [JSON.stringify(event), this.raw.get(event.seq)!];
-    const bare = JSON.stringify(withoutText(event));
-    return !!this.context()?.root && bare === JSON.stringify(withoutText(JSON.parse(was))) && (now === bare || was === bare);
+      if (!this.context()?.root) return false;
+      const was = this.raw.get(event.seq)!;
+      const now = JSON.stringify(event);
+      return [displayEvent, legacyWithoutText].some((project) =>
+        JSON.stringify(project(JSON.parse(was))) === now || JSON.stringify(project(event)) === was,
+      );
   }
   /** Every event so far, as the cloud sent it. */
   rows = () => [...this.raw.values()].map((raw) => JSON.parse(raw) as RemoteEvent);
-  /** Takes the text out of these events. Returns those that had any, normalized. */
+  /** Drop hidden tool data and return only changed rows, normalized. */
   forget(events: RemoteEvent[]): CoreEvent[] {
-    const out = events.map(withoutText).filter((event) => this.raw.get(event.seq) !== JSON.stringify(event));
+    const out = events.map(displayEvent).filter((event) => this.raw.get(event.seq) !== JSON.stringify(event));
     for (const event of out) {
       this.raw.set(event.seq, JSON.stringify(event));
+    }
+    // Closing a card is independent of whether its display text changed.
+    for (const event of events) {
       if (event.type !== "question") continue;
       this.close(event.payload.request.id);
       this.asked.delete(event.payload.request.id);

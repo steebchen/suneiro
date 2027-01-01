@@ -113,7 +113,7 @@ export function fakeRoot(phantom: ReturnType<typeof fakePhantom>, model: RootMod
     },
     /** Any event, also one this app doesn't know. `turn`: another than the last one. */
     emit: (type: string, payload: Json, turn?: string | null) => push(type, payload, turn as string),
-    /** The deleted tasks are erased, and Root's rows about them lose their text. No event says so. */
+    /** A task purge projects affected tool rows to display fields. No event says so. */
     purge() {
       const waits = [...cards.keys()];
       for (const [taskId, about] of deleted) events.splice(0, Infinity, ...purgeRows(events as any[], taskId, about, waits));
@@ -213,7 +213,7 @@ export function fakeRoot(phantom: ReturnType<typeof fakePhantom>, model: RootMod
   const saveEntry = (draft: Pick<Entry, "text" | "kind" | "projectId">, source: Entry["source"], from: string[], turn: string | null = null): Entry => {
     const entry: Entry = { id: crypto.randomUUID(), ...draft, source, createdAt: now(), updatedAt: now(), chats: from };
     saved.push(entry);
-    push("memory_saved", { id: entry.id, text: entry.text }, turn as string);
+    push("memory_saved", { id: entry.id, text: entry.text, ...(from.length && !turn ? { chats: from } : {}) }, turn as string);
     return entry;
   };
   const removeEntries = (which: (entry: Entry) => boolean) => {
