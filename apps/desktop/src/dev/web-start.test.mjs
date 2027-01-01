@@ -65,6 +65,21 @@ test("out of reach at the start: the page says so, and Try again goes on where t
     assert.ok(!screen().includes(UNREACHABLE));
   }));
 
+test("signed in with a tenant API key: the tasks are there at once, without looking at the page again", () =>
+  run({ session: undefined }, async (p) => {
+    await p.start("Fix the login");
+    await app.open(p.endpoint, p.fetch, signIn);
+    await click(button("Use a tenant API key"));
+    const field = $("input[type=password]");
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(app.win.HTMLInputElement.prototype, "value").set.call(field, fake.FAKE_KEY);
+      field.dispatchEvent(new app.win.Event("input", { bubbles: true }));
+    });
+    await click(button("Use key"));
+    await until("the list", () => app.titles().includes("Fix the login"));
+    assert.match(text($("aside [data-repo-id]")), /Fix the login/);
+  }));
+
 test("an account Suneiro Cloud isn't open for: it says so, and Sign out leads to the sign-in page", () =>
   run({}, async (p, net) => {
     net.answer = (path) => (path === "/v1/capabilities" ? refused(403, "cloud_invite_required", "Suneiro Cloud is invite-only. Ask for an invitation.") : undefined);

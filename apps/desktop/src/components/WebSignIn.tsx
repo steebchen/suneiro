@@ -82,6 +82,8 @@ export function WebSignIn() {
                     await api.cloudConnectKey(key);
                     setKey("");
                     await actions.refreshCloudAccount();
+                    // The page started without an account, so nothing has told the app its tasks yet.
+                    await api.cloudRefresh();
                   });
                 }}
               >
