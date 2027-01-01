@@ -27,10 +27,9 @@ whether it is on.
   for example in a warning about a slow start. So the app replaces these with `[hidden]` where it reads the agent's output,
   before it is shown, stored or given to the chat that delegated the task:
   - in errors, the agent's last output and every tool that failed: the address after the host, all arguments and all values;
-  - in everything else: header and variable values from 4 characters, and parts of the address and arguments from 8. What is
-    shorter, or an ordinary setting like `production`, only if the message names the server or one of its settings.
+  - in untyped text, including assistant replies, mask whole configured private literals. Headers and unknown environment settings are private regardless of length. Recognized NODE_ENV modes and numeric RETRIES remain readable in ordinary text. Neither server names nor message IDs choose the filter. ACP can carry a warning and an ordinary reply in identical frames; only the matching literal is masked, never the whole reply.
 
-  A folder or file that exists is no secret, and so file names stay readable. A model that read a value itself and writes it
+  A model that read a value itself and writes it
   in small pieces is not covered.
 - **Never given to the model.** On the Mac the agent's own process gets the values, as with its own servers, because it
   makes the connection. It runs as the user, so this is no barrier against a command that looks for them. In the cloud the

@@ -455,7 +455,8 @@ fn add(h: &Harness, servers: &mut Vec<OwnServer>, entries: &Value, repo: Option<
 fn own_entry(h: &Harness, entry: &Value) -> Option<(Kind, String, bool)> {
     let fields = entry.as_object()?;
     let flag = |key: &str| fields.get(key).map_or(Some(None), |v| v.as_bool().map(Some));
-    let enabled = flag("enabled")? != Some(false) && flag("disabled")? != Some(true);
+    let (on, off) = (flag("enabled")?, flag("disabled")?);
+    let enabled = on != Some(false) && off != Some(true);
     let texts = |key: &str| fields.get(key).is_none_or(|v| v.as_array().is_some_and(|list| list.iter().all(Value::is_string)));
     let pairs = |key: &str| fields.get(key).is_none_or(|v| v.as_object().is_some_and(|map| map.values().all(Value::is_string)));
     if !texts("args") || !["env", "environment", "headers", "http_headers", "env_http_headers"].iter().all(|key| pairs(key)) {
@@ -469,7 +470,7 @@ fn own_entry(h: &Harness, entry: &Value) -> Option<(Kind, String, bool)> {
         (Some(url), None) if h.remote.contains(&kind) && !fields.contains_key("args") => (Kind::Http, own_host(url.as_str()?)?),
         (None, Some(command)) if h.local.contains(&kind) => {
             let program = match command {
-                Value::Array(words) if h.one_list && words.iter().all(Value::is_string) => words.first()?.as_str()?,
+                Value::Array(words) if h.one_list && !fields.contains_key("args") && words.iter().all(Value::is_string) => words.first()?.as_str()?,
                 Value::String(program) if !h.one_list => program,
                 _ => return None,
             };
@@ -734,7 +735,7 @@ mod tests {
             json!(null), json!("SECRET"), json!([]), json!({}), json!({"command": null}), json!({"command": ""}), json!({"command": 5}),
             json!({"command": "npx --key SECRET"}), json!({"command": "KEY=SECRET"}), json!({"command": "https://x.example/SECRET"}), json!({"command": "https:/x.example/SECRET"}),
             json!({"command": "x.example/SECRET"}), json!({"command": "//x.example/SECRET"}), json!({"command": "npx#SECRET"}), json!({"command": "uvx", "args": 5}), json!({"command": "uvx", "args": ["x", 5]}),
-            json!({"command": "uvx", "env": {"KEY": 5}}), json!({"command": "uvx", "enabled": "yes"}), json!({"command": "uvx", "disabled": 1}), json!({"command": "uvx", "type": 5}), json!({"command": "uvx", "type": "http"}),
+            json!({"command": "uvx", "env": {"KEY": 5}}), json!({"command": "uvx", "enabled": "yes"}), json!({"command": "uvx", "enabled": false, "disabled": 1}), json!({"command": "uvx", "type": 5}), json!({"command": "uvx", "type": "http"}),
             http("SECRET"), http("file:///SECRET"), http("https:/SECRET"), json!({"type": "http", "url": null}), json!({"type": "http", "url": "https://x.example", "command": "x"}), json!({"type": "stdio", "url": "https://x.example"}),
             json!({"type": "http", "url": "https://x.example", "headers": ["SECRET"]}),
         ];
@@ -758,7 +759,7 @@ mod tests {
         assert_eq!(names("claude", &[json!({"url": "https://x.example/SECRET"})]), [], "without a type it is a program to Claude Code");
 
         let bad = [
-            json!({"type": "remote", "command": ["bun"]}), json!({"type": "local", "url": "https://x.example"}), json!({"command": ["bun"]}), json!({"type": "local", "command": "bun"}), json!({"type": "local", "command": []}),
+            json!({"type": "remote", "command": ["bun"]}), json!({"type": "local", "command": ["bun"], "args": []}), json!({"type": "local", "url": "https://x.example"}), json!({"command": ["bun"]}), json!({"type": "local", "command": "bun"}), json!({"type": "local", "command": []}),
             json!({"type": "local", "command": ["bun", 5]}), json!({"type": "local", "command": ["npx --key SECRET"]}), json!({"type": "local", "command": ["bun"], "enabled": "no"}),
             json!({"type": "local", "command": ["bun"], "environment": {"KEY": 5}}), json!({"enabled": false}),
         ];
