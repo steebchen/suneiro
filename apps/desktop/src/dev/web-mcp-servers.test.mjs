@@ -39,9 +39,12 @@ test("a pending save cannot close a different draft and full-list writes cannot 
     await act(async () => actions.openSettings(true));
     await until("servers", () => label("Edit first"));
     hold = true;
-    await press(label("Edit first")); await submit(); await entered.promise;
+    await press(label("Edit first")); await type(doc.querySelector(FORM + " input"), "renamed"); await submit(); await entered.promise;
     await press(label("Edit second"));
     await type(doc.querySelector(FORM + " input"), "keep-this-draft");
+    assert.ok(label("Edit first").disabled);
+    await press(label("Edit first"));
+    assert.equal(doc.querySelector(FORM + " input").value,"keep-this-draft");
     assert.ok(button("Save").disabled);
     assert.ok(label("Use first").disabled);
     const secondWrite = app.api.enableMcpServer(a.id,false);
@@ -49,6 +52,9 @@ test("a pending save cannot close a different draft and full-list writes cannot 
     release.resolve(); await secondWrite; await app.settle();
     assert.deepEqual(methods,["POST","POST","PUT","PATCH"]);
     assert.equal(doc.querySelector(FORM + " input").value,"keep-this-draft");
+    await press(label("Edit renamed"));
+    assert.equal(doc.querySelector(FORM + " input").value,"renamed");
+    assert.doesNotMatch(text(doc.querySelector(FORM)),/New tasks use the server/);
     assert.equal((await app.api.mcpServers()).find(s=>s.id===a.id).enabled,false);
   } finally { release.resolve(); await app.close(); }
 });

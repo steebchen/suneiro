@@ -17,12 +17,13 @@ export function McpServers() {
   const [open, setOpen] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
+  const saving = useRef<string | null>(null);
   const locked = useRef(false);
   const mounted = useRef(false);
   const draft = useRef(0);
   const subject = useStore(s => s.cloudAccount?.subject);
   const current = () => mounted.current && (!IS_WEB || useStore.getState().cloudAccount?.subject === subject);
-  const edit = (id: string | null) => { draft.current++; setOpen(id); };
+  const edit = (id: string | null) => { if (id !== null && saving.current === id) return; draft.current++; setOpen(id); };
   const read = () => {
     setProblem(null);
     api.mcpServers().then(list => { if (current()) setServers(list); }, e => { if (current()) setProblem(problemText(e)); });
@@ -36,6 +37,7 @@ export function McpServers() {
   const mutate = async (work: () => Promise<McpServer[]>, submitting?: number) => {
     if (!current() || locked.current) return;
     locked.current = true;
+    if (submitting !== undefined) saving.current = open;
     setBusy(true);
     try {
       const list = await work();
@@ -47,6 +49,7 @@ export function McpServers() {
       if (submitting !== undefined) { if (draft.current === submitting) throw e; }
       else toast(problemText(e));
     } finally {
+      saving.current = null;
       locked.current = false;
       if (current()) setBusy(false);
     }
@@ -78,7 +81,7 @@ export function McpServers() {
                   <div className="truncate font-medium">{server.name}</div>
                   <div className="truncate text-xs text-muted">{[server.target, ...server.values].join(" · ")}</div>
                 </div>
-                <button onClick={() => edit(server.id)} className={quiet} aria-label={`Edit ${server.name}`}>Edit</button>
+                <button disabled={saving.current === server.id} onClick={() => edit(server.id)} className={quiet} aria-label={`Edit ${server.name}`}>Edit</button>
                 <button disabled={busy} onClick={() => void remove(server)} className={quiet} aria-label={`Remove ${server.name}`}>Remove</button>
                 <Toggle disabled={busy} label={`Use ${server.name}`} checked={server.enabled} onChange={(on) => void mutate(() => api.enableMcpServer(server.id, on))} />
               </div>
@@ -90,7 +93,7 @@ export function McpServers() {
             <ServerForm save={save} listBusy={busy} onClose={() => edit(null)} />
           </div>
         ) : (
-          <button onClick={() => edit("new")} className="flex items-center gap-1.5 rounded px-1 py-1 text-xs text-muted hover:text-fg">
+          <button disabled={saving.current === "new"} onClick={() => edit("new")} className="flex items-center gap-1.5 rounded px-1 py-1 text-xs text-muted hover:text-fg">
             <Plus size={12} /> Add server
           </button>
         )}
@@ -188,7 +191,7 @@ function ServerForm({ server, save, listBusy, onClose }: { server?: McpServer; l
       <div className="flex flex-wrap items-center gap-2">
         <button type="submit" disabled={listBusy || busy} className="rounded-md bg-accent px-2.5 py-1 font-medium text-accent-fg disabled:opacity-50">{busy ? "Saving…" : "Save"}</button>
         <button type="button" onClick={onClose} className={quiet}>Cancel</button>
-        <span className="text-[11px] text-muted">The {http ? "URL" : "command"} and all values are {IS_WEB ? "encrypted and never shown again. New tasks use the server; one that is off or removed is gone with a task’s next message." : "stored in your keychain and never shown again. Tasks get changes with their next message."}</span>
+        <span className="text-[11px] text-muted">The {http ? "URL" : "command"} and all values are {IS_WEB ? "encrypted and never shown again." : "stored in your keychain and never shown again. Tasks get changes with their next message."}</span>
       </div>
       </fieldset>
     </form>
