@@ -683,6 +683,9 @@ impl Store {
             }
             if event.kind == "workspace_result"
                 && event.payload["error"].is_null()
+                && event.payload["repositoryId"]
+                    .as_str()
+                    .is_none_or(|id| id == link.repository_id)
                 && matches!(cache_operation(&event.payload["result"]), Ok(Some(_)))
             {
                 cache_workspace_in(&tx, &link.workspace_id, &event.payload["result"])?;
@@ -990,7 +993,13 @@ fn normalize(session: &str, event: &RemoteEvent, ts: i64) -> Value {
             json!({"type":"sessionState","sessionId":session,"state":"error","error":"Cloud execution reported an error; reconnect to reconcile server state"})
         }
         // Only that there is a new one: `Cloud::saved_changes` reads it.
-        "artifact" if super::saved::saved_diff_of(&p["artifact"]).is_some() => {
+        "artifact"
+            if super::saved::saved_diff_of(
+                &p["artifact"],
+                p["artifact"]["repositoryId"].as_str(),
+            )
+            .is_some() =>
+        {
             json!({"type":"changesStored","sessionId":session})
         }
         _ => workspace_command(session, event)

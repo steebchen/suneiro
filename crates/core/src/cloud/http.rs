@@ -414,6 +414,8 @@ pub async fn response(
                         | "resume_unavailable"
                         | "revision_unavailable"
                         | "repository_forbidden"
+                        | "task_repository_unavailable"
+                        | "multi_repository_unsupported"
                         | "workspace_busy"
                         | "stop_unconfirmed"
                         | "retention_expired"
@@ -452,6 +454,8 @@ pub async fn response(
             format!(
                 "Suneiro Cloud refused this ({code}, HTTP {status}); {message} It was not retried."
             )
+        } else if code == "task_repository_unavailable" {
+            format!("Suneiro Cloud can't reach one of this task's repositories any more, so it takes no new messages. Connect it again, or start a new task without it. (Suneiro Cloud {code}, HTTP {status})")
         } else {
             format!("Suneiro Cloud refused this ({code}, HTTP {status}); it was not retried.")
         };

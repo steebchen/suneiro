@@ -24,6 +24,7 @@ import { forgetCaches, onMoved, onSent } from "./forgetChat";
 import { cloudPause } from "./cloudPause";
 import { isModelRefusal, learnNames, modelGoneText, nameKey } from "./cloudModel";
 import { isMachineRefusal, MACHINE_REFUSED } from "./cloudMachine";
+import { alsoIn, maxRepositories, RELATED_UNSUPPORTED, type TaskRepository } from "./taskRepositories";
 import { fromSchedule, type ScheduleLimits } from "./schedule";
 import { dropGoneMachine, forgetMachines, handleMachineEvents, machinesAsOf, machineStored, takeMachines, useMachines } from "./machineStore";
 import { modelOption } from "./models";
@@ -156,6 +157,8 @@ export type SessionView = {
   cloudConnection: { connected: boolean; error: string | null; taskId?: string; /** web: the task runs on the model the plan includes, so what it costs is no extra charge */ planPays?: boolean } | null;
   /** Cloud: what the task says of its pull request, and when its machine ends. */
   cloudTask: CloudTask | null;
+  /** web: the repositories that the task gets after the first one, before it starts */
+  draftRepositories?: TaskRepository[];
   cloudRecovery: RecoveryMetadata | null;
   cloudRecoveryHold: boolean;
   cloudRecoveryPending: "requesting" | "unconfirmed" | null;
@@ -301,6 +304,10 @@ type State = {
   cloudRepositoryPolicy: RepositoryPolicy;
   /** Cloud: the account's repositories, with what may be done there. */
   cloudRepositories: CloudRepository[];
+  /** Cloud: how many repositories one new task can have. */
+  cloudMaxRepositories: number;
+  /** Web: the repositories that the next task gets after its first one, as the task it follows had them. */
+  newTaskAlso: string[];
   newTaskRepo: string | null;
   /** Web: a failed task's message, put into the composer of the next task the user starts (never sent). */
   newTaskDraft: string | null;
@@ -386,6 +393,8 @@ export const useStore = create<State>(() => ({
   cloudScopes: [],
   cloudRepositoryPolicy: { ...noRepositoryPolicy },
   cloudRepositories: [],
+  cloudMaxRepositories: 1,
+  newTaskAlso: [],
   newTaskRepo: null,
   newTaskDraft: null,
   newTaskFrom: null,
@@ -823,9 +832,12 @@ function handleEvents(events: CoreEvent[]) {
           // A chat never becomes another task's, whether or not the event names it. Who pays stays, too, until the task says otherwise.
           v.cloudConnection = { ...v.cloudConnection, connected: e.connected, error: e.error, ...(e.taskId ? { taskId: e.taskId } : {}), ...(e.planPays === undefined ? {} : { planPays: e.planPays }) };
           break;
+        case "cloudDraftRepositories":
+          v.draftRepositories = e.repositories;
+          break;
         case "cloudTask": {
-          const { taskId, repositoryId, publish, executionExpiresAt, ended, machineSize } = e;
-          const cloudTask = { taskId, repositoryId, publish, executionExpiresAt, ended, ...(machineSize ? { machineSize } : {}) };
+          const { taskId, repositoryId, additional, publish, executionExpiresAt, ended, machineSize } = e;
+          const cloudTask = { taskId, repositoryId, ...(additional ? { additional } : {}), publish, executionExpiresAt, ended, ...(machineSize ? { machineSize } : {}) };
           // It comes with every read of the task: the same one renders nothing again.
           if (JSON.stringify(v.cloudTask) !== JSON.stringify(cloudTask)) v.cloudTask = cloudTask;
           break;
@@ -1148,12 +1160,12 @@ export const actions = {
     cloudQueue.forgetAll();
     continuing.clear();
     const views = Object.fromEntries(Object.entries(get().views).map(([id, v]) => [id, v.queued.length || v.outgoing || v.cloudQueue || v.cloudHeld ? { ...v, queued: [], outgoing: null, cloudQueue: null, cloudHeld: null } : v]));
-    set({ views, modelChoices: {}, drafts: {}, sentDrafts: {}, attachments: {}, newTaskDraft: null, newTaskFrom: null, newTaskQueued: null, newTaskRepo: null });
+    set({ views, modelChoices: {}, drafts: {}, sentDrafts: {}, attachments: {}, newTaskDraft: null, newTaskFrom: null, newTaskQueued: null, newTaskRepo: null, newTaskAlso: [] });
   },
 
   /** The start of a new task was left without one. */
   closeNewTask() {
-    set({ newTaskRepo: null, newTaskDraft: null, newTaskFrom: null, newTaskQueued: null });
+    set({ newTaskRepo: null, newTaskDraft: null, newTaskFrom: null, newTaskQueued: null, newTaskAlso: [] });
     markSent(NEW_TASK, undefined);
   },
 
@@ -1270,7 +1282,7 @@ export const actions = {
     if (capabilities) {
       cloudFailures = 0;
       takeMachines(capabilities, asOf);
-      set({ cloudTasksClosed: IS_WEB && tasksClosed(capabilities), ...offering(cloudCatalogs(capabilities)), cloudFeatures: cloudFeatures(capabilities), cloudRetention: chatRetention(capabilities), archiveDays: archiveDays(capabilities), cloudScopes: cloudScopes(capabilities), cloudRepositoryPolicy: repositoryPolicy(capabilities), cloudRepositories: cloudRepositories(capabilities) });
+      set({ cloudTasksClosed: IS_WEB && tasksClosed(capabilities), ...offering(cloudCatalogs(capabilities)), cloudFeatures: cloudFeatures(capabilities), cloudRetention: chatRetention(capabilities), archiveDays: archiveDays(capabilities), cloudScopes: cloudScopes(capabilities), cloudRepositoryPolicy: repositoryPolicy(capabilities), cloudRepositories: cloudRepositories(capabilities), cloudMaxRepositories: maxRepositories(cloudFeatures(capabilities), (capabilities as { limits?: { maxTaskRepositories?: unknown } }).limits) });
       // The plan is shown in the sidebar and picks the default task location, so read it with the rest.
       usePlanStore.getState().setFromCapabilities(capabilities, epoch);
       // On the web the repository list is the cloud's: newly connected private repositories appear here.
@@ -1487,7 +1499,7 @@ export const actions = {
   openNewFrom(repoId: string | null) {
     set({ newFromRepo: repoId });
     // Closed without a new task: the message stays where it was.
-    if (!repoId && get().newTaskDraft !== null) actions.closeNewTask();
+    if (!repoId && (get().newTaskDraft !== null || get().newTaskAlso.length)) actions.closeNewTask();
   },
 
   openInsights() {
@@ -1635,7 +1647,7 @@ export const actions = {
     const failed = out && (out.state === "refused" || out.state === "unsure") ? out : null;
     const last = withMessage && !failed ? [...(s.views[sessionId]?.transcript.items ?? [])].reverse().find((it) => it.kind === "user") : undefined;
     const text = last?.kind === "user" ? last.text : withMessage ? (failed?.text ?? "") : unsentText(s, sessionId);
-    set({ newTaskDraft: text || null, newTaskFrom: failed && sessionId, newTaskQueued: null });
+    set({ newTaskDraft: text || null, newTaskFrom: failed && sessionId, newTaskQueued: null, newTaskAlso: IS_WEB ? alsoIn(s.views[sessionId]).map((r) => r.repositoryId) : [] });
     markSent(NEW_TASK, last?.kind === "user" && text.trim() ? { ...sentRef(sessionId, last.seq), text, state: "draft" } : failed?.sent && { ...failed.sent, state: "draft", pending: undefined });
     if (choose && !repositoryLost(s, ws.repoId) && s.repos.find((r) => r.id === ws.repoId)?.visibility !== "private") return actions.openNewFrom(ws.repoId);
     await actions.createWorkspace(ws.repoId);
@@ -1648,11 +1660,23 @@ export const actions = {
     const s = get();
     const ws = s.workspaces.find((w) => s.sessions[w.id]?.some((x) => x.id === sessionId));
     if (!ws) return;
-    set({ newTaskDraft: joined(...texts) || null, newTaskFrom: null, newTaskQueued: items.length ? { sessionId, items } : null });
+    set({ newTaskDraft: joined(...texts) || null, newTaskFrom: null, newTaskQueued: items.length ? { sessionId, items } : null, newTaskAlso: IS_WEB ? alsoIn(s.views[sessionId]).map((r) => r.repositoryId) : [] });
     markSent(NEW_TASK, undefined);
     if (!isCloudWorkspace(ws)) return actions.openNewFrom(ws.repoId);
     await actions.createWorkspace(ws.repoId);
     if (!get().newTaskRepo) actions.closeNewTask();
+  },
+
+  /** Web: one more repository for a task that hasn't started. Without a branch, pull request or commit it starts from the default branch. */
+  async addTaskRepository(sessionId: string, repoId: string, ...from: [branch?: string | null, pr?: number | null, revision?: string | null, expectedRevision?: string | null]) {
+    try {
+      await api.addTaskRepository(sessionId, repoId, ...from);
+      return true;
+    } catch (e) {
+      const name = get().repos.find((r) => r.id === repoId)?.name ?? "A repository";
+      toast(`${name} wasn't added. ${problemText(e)}`);
+      return false;
+    }
   },
 
   /** Show a new workspace and open its first chat. */
@@ -1670,6 +1694,8 @@ export const actions = {
       const from = get().newTaskFrom;
       const failed = from ? get().views[from]?.outgoing : null;
       const moved = get().newTaskQueued;
+      const also = get().newTaskAlso;
+      if (also.length) set({ newTaskAlso: [] });
       if (draft !== null) set({ newTaskDraft: null, newTaskFrom: null, newTaskQueued: null });
       if (list[0] && draft !== null && moved) {
         const old = get().views[moved.sessionId];
@@ -1685,6 +1711,8 @@ export const actions = {
       if (list[0] && draft) actions.setDraft(list[0].id, draft);
       if (list[0]) { actions.selectSession(ws.id, list[0].id); void actions.reconnectCloud(list[0].id); }
       if (IS_WEB) readPlanAgain();
+      // One after the other: their order is the task's.
+      if (list[0]) for (const repoId of also) await actions.addTaskRepository(list[0].id, repoId);
       return;
     }
     await actions.newChat(ws.id);
@@ -1918,6 +1946,7 @@ export const actions = {
       const readOnly = readOnlyReason(s, target);
       if (readOnly) { toast(readOnly === "repository" ? NO_REPOSITORY : ARCHIVED_NOTE, "info"); return; }
       if (!s.cloudFeatures.relatedTasks) { toast("Isolated related cloud tasks are not advertised by this service.", "info"); return; }
+      if (alsoIn(s.views[sessionId]).length) { toast(RELATED_UNSUPPORTED, "info"); return; }
       const workspace = await guard(api.createRelatedCloudWorkspace(sessionId, kind));
       if (workspace) await actions.workspaceCreated(workspace);
       return;

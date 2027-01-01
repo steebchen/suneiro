@@ -57,6 +57,8 @@
  * the waiting messages in the cloud (`features.messageQueue`). `do=stopSlowly` makes a stop take until `do=stopped`, `do=noPlace` leaves the next message without a place
  * (`limit=dailyTurns`: refused for the day) until `do=place`, `do=holdRanOut` ends every editor's hold, `do=queueOff` switches the queue off as an operator does (`do=queueOn`: on again), and `do=ask` asks a question. All are about the newest task, or `task=<id>`.
  *
+ * Several repositories: FAKE_REPOSITORIES=1 lets one task have up to four, and starts with the private repository connected. `POST /__forget?repo=github_77` takes that one away.
+ *
  * What a turn used: `POST /__usage?usd=0.42&tokens=12000` reports it in the newest task (or `task=<id>`); without `usd` only the
  * tokens, and `context=28500` fills the context window, too. FAKE_PAYER=api_key makes new tasks run on the user's own key
  * (default: `ploy_ai`, the included model); any other word is a payer the app doesn't know, `none` leaves it out.
@@ -93,6 +95,7 @@ const agents = { 1: [named("codex", LUNA)], 2: [named("codex", LUNA, ASTRA)], 3:
 const runs = !!(process.env.FAKE_RUNS || process.env.FAKE_QUEUE);
 const features = process.env.FAKE_QUEUE ? { messageQueue: true } : undefined;
 const publish = !!process.env.FAKE_PUBLISH;
+const several = !!process.env.FAKE_REPOSITORIES;
 const phantom = fakePhantom({
   publish,
   ...(agents ? { agents } : {}),
@@ -106,6 +109,7 @@ const phantom = fakePhantom({
   ...(runs ? { repliesRun: true } : {}),
   ...(publish ? { features: { ...features, privateRepositories: false } } : {}),
   ...(process.env.FAKE_QUEUE ? { features: Object.assign(features, publish ? { privateRepositories: false } : {}), limits: { maxQueuedMessages: 5 } } : {}),
+  ...(several ? { features: { ...features, multiRepositoryTasks: true }, limits: { maxTaskRepositories: 4, ...(process.env.FAKE_QUEUE ? { maxQueuedMessages: 5 } : {}) } } : {}),
   plan: process.env.FAKE_PLAN === "off" ? undefined : plan(process.env.FAKE_PLAN ?? "active"),
   billing: !!process.env.FAKE_BILLING,
   ...(process.env.FAKE_MACHINES ? { machineSizes: { selected: "small", options: [{ id: "small", cpus: 2, memoryGb: 4, goodFor: "Small changes, docs and light scripts" }, { id: "medium", cpus: 4, memoryGb: 8, goodFor: "Most projects: installs, tests and normal builds" }, { id: "large", cpus: 8, memoryGb: 16, goodFor: "Big builds, large monorepos and several services at once" }] } } : {}),
@@ -121,7 +125,7 @@ let liveView = null;
 /** How long each step takes (`slow`). */
 let slow = 0;
 // FAKE_PRIVATE_CONNECTED=1 starts with the private repository already connected (skips the consent step).
-if (process.env.FAKE_PRIVATE_CONNECTED) phantom.repositories.push({ ...PRIVATE_REPO });
+if (process.env.FAKE_PRIVATE_CONNECTED || several) phantom.repositories.push({ ...PRIVATE_REPO });
 
 const LONG = `Two of your tasks need you, and one is done.
 

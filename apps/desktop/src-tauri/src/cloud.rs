@@ -199,9 +199,13 @@ pub async fn cloud_pick_machine(
 }
 
 #[tauri::command]
-pub async fn cloud_workspace_state(app: State<'_, App>, workspace_id: String) -> Res<Value> {
+pub async fn cloud_workspace_state(
+    app: State<'_, App>,
+    workspace_id: String,
+    repository_id: Option<String>,
+) -> Res<Value> {
     app.core
-        .cloud_workspace_state(&workspace_id)
+        .cloud_workspace_state(&workspace_id, repository_id.as_deref())
         .await
         .map_err(err)
 }
@@ -209,9 +213,10 @@ pub async fn cloud_workspace_state(app: State<'_, App>, workspace_id: String) ->
 pub async fn cloud_saved_changes(
     app: State<'_, App>,
     workspace_id: String,
+    repository_id: Option<String>,
 ) -> Res<Option<suneiro_core::cloud::SavedChanges>> {
     app.core
-        .cloud_saved_changes(&workspace_id)
+        .cloud_saved_changes(&workspace_id, repository_id.as_deref())
         .await
         .map_err(err)
 }

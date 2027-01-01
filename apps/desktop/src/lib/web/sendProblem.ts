@@ -92,6 +92,8 @@ export function sendProblem(error: unknown): SendProblem {
   const { code, name, details, places } = (error ?? {}) as { code?: unknown; name?: unknown; details?: Record<string, unknown>; places?: OwnPlace[] };
   // The app's own sentence, for a message that never left it.
   if (name !== "PhantomError" || typeof code !== "string") return { reason: errorText(error) };
+  // It names the repository (lib/taskRepositories.ts).
+  if (details?.taskRepository === true) return { reason: String((error as Error).message), ...(code === "task_repository_unavailable" ? { action: "new-task" as const } : {}) };
   if (code === "project_budget_exhausted") return { reason: cloudFullText(details, places) };
   if (code === "root_limit_reached") return { reason: rootLimitText(error) };
   if (isMachineRefusal(error)) return { reason: MACHINE_REFUSED };

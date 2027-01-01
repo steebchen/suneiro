@@ -1233,7 +1233,7 @@ async fn workspace_restore_is_manifest_bound_cas_guarded_and_observed_without_re
     let (_dir, store, cloud, _, _) = setup(&fixture.endpoint);
     cloud.connect_key("tenant-secret").await?;
     let (workspace, _) = attach(&store, &cloud, Some(&task));
-    let reviewed = cloud.workspace_state(&workspace.id).await?;
+    let reviewed = cloud.workspace_state(&workspace.id, None).await?;
     assert_eq!(
         cloud
             .restore_checkpoint_at(
@@ -2575,6 +2575,59 @@ async fn prompt_wire_limits_are_utf8_bytes_and_one_mib_images_not_artifact_budge
     cloud.detach();
     Ok(())
 }
+/// A task in two repositories: every command names one, and only the first one's review is kept for the lists.
+#[tokio::test]
+async fn workspace_commands_name_their_repository() -> Result<()> {
+    let task = uuid::Uuid::new_v4().to_string();
+    let remote = task.clone();
+    let commands = Arc::new(Mutex::new(HashMap::<String, Value>::new()));
+    let admitted = commands.clone();
+    let fixture = server(move |r| {
+        let mut shown = fixture_task(&remote, "idle", 0);
+        shown["additionalSources"] = json!([{"repositoryId":"github_77","revision":"b".repeat(40),"path":"/workspace/repos/2"}]);
+        if r.path == "/v1/capabilities" {
+            let mut caps = capabilities();
+            caps["features"] = json!({"workspaceCommands":true,"workspaceReview":true});
+            return Reply::ok(caps);
+        }
+        if r.path == "/v1/tasks?limit=100" {
+            return Reply::ok(json!({"tasks":[]}));
+        }
+        if r.method == "POST" && r.path.ends_with("/workspace") {
+            let id = uuid::Uuid::new_v4().to_string();
+            let file = if r.body["repositoryId"] == "github_77" { "added.rs" } else { "first.rs" };
+            admitted.lock().insert(id.clone(), json!({"id":id,"taskId":remote,"kind":"workspace","status":"completed","payload":r.body,"result":{"result":{"operation":"review","revision":"e".repeat(40),"contentHash":"c".repeat(64),"diff":"","files":[{"path":file,"status":"M"}]}}}));
+            return Reply::ok(json!({"task":shown,"commandId":id}));
+        }
+        if let Some(id) = r.path.strip_prefix(&format!("/v1/tasks/{remote}/commands/")) {
+            return Reply::ok(json!({"command":admitted.lock()[id]}));
+        }
+        if r.path.contains("/events?after=") {
+            return Reply::ok(json!({"events":[],"lastSeq":0,"hasMore":false}));
+        }
+        if r.path == format!("/v1/tasks/{remote}") {
+            return Reply::ok(snapshot(shown));
+        }
+        Reply::error(404)
+    })
+    .await;
+    let (_dir, store, cloud, _, _) = setup(&fixture.endpoint);
+    cloud.connect_key("tenant-key").await?;
+    let (workspace, session) = attach(&store, &cloud, Some(&task));
+    cloud.connect(&session.id).await?;
+    let first = store.cloud_link(&workspace.id)?.repository_id;
+    let file = |review: Value| review["files"][0]["path"].as_str().unwrap().to_owned();
+    assert_eq!(file(cloud.workspace_state(&workspace.id, None).await?), "first.rs");
+    assert_eq!(file(cloud.workspace_state(&workspace.id, Some("github_77")).await?), "added.rs");
+    let mut asked: Vec<_> = commands.lock().values().map(|c| c["payload"]["repositoryId"].clone()).collect();
+    asked.sort_by_key(|id| id == "github_77");
+    assert_eq!(asked, vec![json!(first), json!("github_77")]);
+    assert_eq!(cloud.changes(&workspace.id).await?[0].path, "first.rs");
+    assert!(cloud.workspace_state(&workspace.id, Some("github_1")).await.is_err());
+    assert_eq!(commands.lock().len(), 2);
+    cloud.detach();
+    Ok(())
+}
 #[tokio::test]
 async fn managed_workspace_reads_use_durable_commands_never_sdk_or_local_fallback() -> Result<()> {
     let task = uuid::Uuid::new_v4().to_string();
@@ -2606,7 +2659,7 @@ async fn managed_workspace_reads_use_durable_commands_never_sdk_or_local_fallbac
         .is_err());
     assert!(cloud.list_files(&workspace.id).await.is_err());
     assert!(commands.lock().is_empty());
-    cloud.workspace_state(&workspace.id).await?;
+    cloud.workspace_state(&workspace.id, None).await?;
     cloud
         .workspace_operation(&workspace.id, json!({"operation":"list"}))
         .await?;
@@ -2767,7 +2820,7 @@ async fn workspace_inline_budget_counts_entire_utf8_json_and_never_caches_partia
     let (_dir, store, cloud, _, _) = setup(&fixture.endpoint);
     cloud.connect_key("tenant-key").await?;
     let (workspace, _) = attach(&store, &cloud, Some(&task));
-    let result = cloud.workspace_state(&workspace.id).await;
+    let result = cloud.workspace_state(&workspace.id, None).await;
     assert!(
         result.is_err(),
         "inline budget includes the whole serialized UTF-8 result, not just diff bytes"

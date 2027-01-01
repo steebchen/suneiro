@@ -1,3 +1,4 @@
+import type { TaskRepository } from "./taskRepositories";
 import type { RecoveryMetadata, RecoveryPreview, RecoveryNativeConfirmation } from "./cloudRecovery";
 import { transport } from "./transport";
 import type { Pause, TaskFailure, Unsaved } from "./taskFailure";
@@ -263,9 +264,11 @@ export type CoreEvent = (| { type: "cloudRecoveryState"; sessionId: string; stat
   /** Cloud: one of the commands that end in a pull request was taken, or has finished. A result can come with an error: then its work is done and only something after it failed. */
   | { type: "workspaceCommand"; sessionId: string; commandId: string; operation: "commit" | "push" | "pr"; phase: "queued" | "done"; result?: { revision?: string; contentHash?: string; branch?: string; url?: string; number?: number }; error?: { code: string; url?: string; number?: number } }
   /** Cloud: what the task says of its pull request, and until when its machine is there at the latest (ms). */
-  | { type: "cloudTask"; sessionId: string; taskId: string; /** the last turn, if it ended with a question */ asks?: string; repositoryId: string; publish: { branch: string; available: boolean; reason?: string } | null; executionExpiresAt: number | null; /** Nothing runs in it any more. */ ended: boolean; /** The machine it runs on, by the ID in the capabilities. Not there: the cloud doesn't say. */ machineSize?: string }
+  | { type: "cloudTask"; sessionId: string; taskId: string; /** the last turn, if it ended with a question */ asks?: string; repositoryId: string; /** the repositories after that one, in the task's order */ additional?: TaskRepository[]; publish: { branch: string; available: boolean; reason?: string } | null; executionExpiresAt: number | null; /** Nothing runs in it any more. */ ended: boolean; /** The machine it runs on, by the ID in the capabilities. Not there: the cloud doesn't say. */ machineSize?: string }
   /** Cloud, a chat that hasn't started: the machine picked for its task; null: the account's default. */
   | { type: "cloudMachine"; sessionId: string; size: string | null }
+  /** Web, a chat that hasn't started: the repositories its task gets after the first one, in their order. */
+  | { type: "cloudDraftRepositories"; sessionId: string; repositories: TaskRepository[] }
   | { type: "checkpoint"; sessionId: string; commit: string }
   | { type: "checkpointRestored"; sessionId: string; commit: string; undo: string | null; ts: number }
   /** `failure`: why a cloud task stopped (web only; the desktop core sends plain text). `unanswered`: web, what the agent had asked and got no answer to. `waiting`: web, the steps that waited for a permission. */
@@ -433,9 +436,9 @@ export const api = {
    */
   cloudGiveUp: (sessionId: string, operation: string) => invoke<string[] | null>("cloud_give_up", { sessionId, operation }),
   cloudCommand: (workspaceId: string, commandId: string) => invoke<unknown>("cloud_command", { workspaceId, commandId }),
-  cloudWorkspaceState: (workspaceId: string) => invoke<unknown>("cloud_workspace_state", { workspaceId }),
+  cloudWorkspaceState: (workspaceId: string, repositoryId?: string) => invoke<unknown>("cloud_workspace_state", { workspaceId, ...(repositoryId ? { repositoryId } : {}) }),
   /** Web: null when Suneiro Cloud has none (or doesn't save any). */
-  cloudSavedChanges: (workspaceId: string) => invoke<SavedChanges | null>("cloud_saved_changes", { workspaceId }),
+  cloudSavedChanges: (workspaceId: string, repositoryId?: string) => invoke<SavedChanges | null>("cloud_saved_changes", { workspaceId, ...(repositoryId ? { repositoryId } : {}) }),
   cloudWorkspaceOperation: (workspaceId: string, request: CloudWorkspaceRequest) => invoke<unknown>("cloud_workspace_operation", { workspaceId, request }),
   /** One step of a pull request, sent once under the app's own key (`operation`) and then watched until it ends. Only an answer that nobody can use throws. */
   cloudPublishStep: (workspaceId: string, request: CloudWorkspaceRequest, operation: string) => invoke<PublishOutcome>("cloud_publish_step", { workspaceId, request, operation }),
@@ -447,6 +450,9 @@ export const api = {
   configureCloudSession: (sessionId: string, agentId: string, model: string | null = null, effort: string | null = null) => invoke<Session>("configure_cloud_session", { sessionId, agentId, model, effort }),
   /** The machine new cloud tasks get; the answer has `machineSizes` as the capabilities do. */
   cloudSetMachineSize: (size: string) => invoke<unknown>("cloud_set_machine_size", { size }),
+  /** Web: another repository for this chat's task, before it starts. Without a branch, pull request or commit it is the default branch. */
+  addTaskRepository: (sessionId: string, repoId: string, branch: string | null = null, pr: number | null = null, revision: string | null = null, expectedRevision: string | null = null) => invoke<void>("add_task_repository", { sessionId, repoId, branch, pr, revision, expectedRevision }),
+  removeTaskRepository: (sessionId: string, repoId: string) => invoke<void>("remove_task_repository", { sessionId, repoId }),
   /** The machine for this chat's task only, before it starts; null: the default. The cloud isn't asked. */
   cloudPickMachine: (sessionId: string, size: string | null) => invoke<void>("cloud_pick_machine", { sessionId, size }),
   cloudBootstrap: () => invoke<CloudConfig>("cloud_bootstrap"),
@@ -685,7 +691,7 @@ export type CloudFamily = "claude" | "codex" | "opencode";
 export type CloudProviderConnection = { id: string; family: CloudFamily; provider: "anthropic" | "openai"; version: number; status: "active" | "revoking"; createdAt: number };
 export type CloudConnections = { connections: CloudProviderConnection[]; agents: unknown[] };
 export type CloudWorkspaceOperation = "checkpoint" | "restore_checkpoint" | "revert_file" | "commit" | "push" | "pr";
-export type CloudWorkspaceRequest = { operation: CloudWorkspaceOperation; expectedRevision: string; expectedContentHash: string; confirm: true; path?: string; message?: string; checkpoint?: string; base?: string; title?: string; body?: string };
+export type CloudWorkspaceRequest = { operation: CloudWorkspaceOperation; /** One of the task's added repositories; without it, its first one. */ repositoryId?: string; expectedRevision: string; expectedContentHash: string; confirm: true; path?: string; message?: string; checkpoint?: string; base?: string; title?: string; body?: string };
 /**
  * What became of a step. `refused`: the cloud didn't take it. `failed`: it ran, and ended with this. `missing`: it never arrived, and can't any
  * more. `interrupted`: its runner is gone, so nobody knows what it did. `lost`: the task is over, or can't be read any more.

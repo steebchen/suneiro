@@ -65,14 +65,20 @@ export function CloudChangesPanel({
   workspaceId,
   sessionId,
   readOnly = null,
+  repository,
 }: {
   workspaceId: string;
   sessionId?: string;
   /** Web: why the workspace can't be read; what the cloud saved of its changes still can. */
   readOnly?: ReadOnly | null;
+  /** One of several repositories of the task; without an ID, its first one. */
+  repository?: { id?: string; name: string };
 }) {
+  const repositoryId = repository?.id;
+  /** Pull requests and the task's numbers in the lists are about its first repository. */
+  const prChat = repositoryId ? undefined : sessionId;
   const canWrite = useStore((s) => s.cloudScopes.includes("workspace:write"));
-  const checkpoints = useStore((s) => s.cloudFeatures.checkpoints === true);
+  const checkpoints = useStore((s) => s.cloudFeatures.checkpoints === true) && !repository;
   const restore = useStore((s) => s.cloudFeatures.checkpointRestore === true);
   const canPush = useStore((s) => s.cloudFeatures.gitPublish === true);
   const [review, setReview] = useState<CloudReview | null>(null);
@@ -87,11 +93,11 @@ export function CloudChangesPanel({
   const [busy, setBusy] = useState(false);
   const [blocked, setBlocked] = useState(false);
   const [large, setLarge] = useState(false);
-  const offer = usePublishOffer(sessionId);
+  const offer = usePublishOffer(prChat);
   /** A pull request is being made, bound to the files as they are: nothing else touches them meanwhile. */
-  const publishes = usePublishStore((s) => !!(sessionId && s.chats[sessionId]?.run));
+  const publishes = usePublishStore((s) => !!(prChat && s.chats[prChat]?.run));
   /** The files as its steps read or left them. */
-  const reviewed = usePublishStore((s) => (sessionId ? (s.chats[sessionId]?.review ?? null) : null));
+  const reviewed = usePublishStore((s) => (prChat ? (s.chats[prChat]?.review ?? null) : null));
   const [operation, setOperation] = useState<Operation | null>(
     null,
   );
@@ -154,11 +160,11 @@ export function CloudChangesPanel({
       if (scroll.current && savedDiff.current !== (changes?.diff ?? null)) scroll.current.scrollTop = 0;
       savedDiff.current = changes?.diff ?? null;
       // The files of a pull request's last step are no longer what is shown.
-      if (sessionId && !publishChat(sessionId).run && publishChat(sessionId).review) setPublish(sessionId, { review: null });
+      if (prChat && !publishChat(prChat).run && publishChat(prChat).review) setPublish(prChat, { review: null });
       // That nothing is saved says nothing about the files of a task that goes on.
-      if (changes || readOnly || viewOf(sessionId)?.ended || viewOf(sessionId)?.pause) actions.setDiffStats(workspaceId, changes ? filesInDiff(changes.diff) : []);
+      if (!repositoryId && (changes || readOnly || viewOf(sessionId)?.ended || viewOf(sessionId)?.pause)) actions.setDiffStats(workspaceId, changes ? filesInDiff(changes.diff) : []);
     },
-    [workspaceId, sessionId, readOnly],
+    [workspaceId, sessionId, prChat, repositoryId, readOnly],
   );
   /**
    * Shows the files as they are now, or what the cloud saved last: at once while the agent works, when the machine refuses or fails for
@@ -188,11 +194,11 @@ export function CloudChangesPanel({
         savedDiff.current = null;
         setFailed(false);
         setError(null);
-        if (sessionId) {
-          const { open, run } = publishChat(sessionId);
+        if (prChat) {
+          const { open, run } = publishChat(prChat);
           // Somebody writes about what is shown, and that is something else now.
-          if (open && !run && lookedAt.current !== null && lookedAt.current !== snapshot.diff) setPublish(sessionId, { note: { kind: "changed", at: Date.now() } });
-          setPublish(sessionId, { review: null });
+          if (open && !run && lookedAt.current !== null && lookedAt.current !== snapshot.diff) setPublish(prChat, { note: { kind: "changed", at: Date.now() } });
+          setPublish(prChat, { review: null });
         }
         setReview(snapshot);
         setBlocked(false);
@@ -200,7 +206,7 @@ export function CloudChangesPanel({
         setComment("");
         setRead(upTo);
         setRetries(0);
-        actions.setDiffStats(workspaceId, snapshot.files);
+        if (!repositoryId) actions.setDiffStats(workspaceId, snapshot.files);
         // Nobody asked for this read: the same changes stay where they are.
         if (scroll.current && !(byItself && hash.current === snapshot.contentHash)) scroll.current.scrollTop = 0;
         hash.current = snapshot.contentHash;
@@ -212,7 +218,7 @@ export function CloudChangesPanel({
         let gone = false;
         try {
           if (!readOnly && !readsSaved()) throw new Error("This cloud saves no changes");
-          changes = await api.cloudSavedChanges(workspaceId);
+          changes = await api.cloudSavedChanges(workspaceId, repositoryId);
         } catch (e) {
           gone = errorCode(e) === "artifact_expired";
           if (!gone) {
@@ -227,7 +233,7 @@ export function CloudChangesPanel({
         }
         if (live || !mayShow()) return;
         // A pull request is being made from the files on the screen: they stay. After a reload there are none.
-        if (shown.current && sessionId && publishChat(sessionId).run) return;
+        if (shown.current && prChat && publishChat(prChat).run) return;
         setFailed(liveFailed);
         setRead(upTo);
         setRetries(0);
@@ -238,7 +244,7 @@ export function CloudChangesPanel({
         if (sessionId && (reconnect || (!readOnly && viewOf(sessionId)?.state === "disconnected"))) await actions.reconnectCloud(sessionId);
         // While the agent works, the cloud refuses to look at its files. A paused task has no machine to ask.
         if (readOnly || viewOf(sessionId)?.pause || (readsSaved() && momentOf(sessionId).running)) return null;
-        return parseCloudReview(await api.cloudWorkspaceState(workspaceId));
+        return parseCloudReview(await api.cloudWorkspaceState(workspaceId, repositoryId));
       };
       const answer = ask();
       const first = await new Promise<{ review: CloudReview | null } | { error: unknown } | "late">((done) => {
@@ -261,11 +267,11 @@ export function CloudChangesPanel({
       else if (mayShow()) showLive(first.review);
       if (isCurrent()) setBusy(false);
     },
-    [workspaceId, sessionId, readOnly, putSaved],
+    [workspaceId, sessionId, prChat, repositoryId, readOnly, putSaved],
   );
   useEffect(() => {
     // A step is under way: its files come from there, or are read when it has ended.
-    if (!(sessionId && publishChat(sessionId).run)) void refresh();
+    if (!(prChat && publishChat(prChat).run)) void refresh();
     return () => {
       epoch.current++;
       clearTimeout(patience.current);
@@ -314,7 +320,7 @@ export function CloudChangesPanel({
       const asked = momentOf(sessionId);
       setStoring(true);
       void api
-        .cloudSavedChanges(workspaceId)
+        .cloudSavedChanges(workspaceId, repositoryId)
         .then((changes) => { if (current === epoch.current && files === filesShown.current) putSaved(changes, asked); }, () => {})
         .then(() => {
           setSavesRead(saves);
@@ -322,7 +328,7 @@ export function CloudChangesPanel({
         });
     }, timing.savesMs);
     return () => clearTimeout(timer);
-  }, [savesRead, saves, storing, busy, noFiles, workspaceId, sessionId, putSaved]);
+  }, [savesRead, saves, storing, busy, noFiles, workspaceId, sessionId, repositoryId, putSaved]);
   // The save after a turn comes up to 40 seconds later, and without an event if only its time is new: one more look finds it.
   const endSeen = useRef(0);
   useEffect(() => {
@@ -383,7 +389,7 @@ export function CloudChangesPanel({
     setError(null);
     setOperation(null);
     try {
-      await api.cloudWorkspaceOperation(workspaceId, request);
+      await api.cloudWorkspaceOperation(workspaceId, repositoryId ? { ...request, repositoryId } : request);
       toast("Cloud action completed", "info");
       await refresh();
     } catch (e) {
@@ -539,7 +545,7 @@ export function CloudChangesPanel({
             if (!comment.trim()) return;
             actions.appendDraft(
               sessionId,
-              "Please address this review comment on snapshot " +
+              "Please address this review comment" + (repository ? " in " + repository.name : "") + " on snapshot " +
                 review.revision +
                 " (content " +
                 review.contentHash +

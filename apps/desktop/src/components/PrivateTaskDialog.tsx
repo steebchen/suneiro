@@ -19,8 +19,9 @@ const EMPTY: PrivateRefs = { defaultBranch: null, branches: [], pulls: [], pages
  * the browser never holds a GitHub token). The task starts from exactly the head shown
  * here; if it moved meanwhile, the start is refused and the list reloads. A fork's pull
  * request is listed but can't be picked. Pasting a commit SHA stays an advanced option.
+ * `addTo`: the chat of a task that hasn't started, which gets this repository too.
  */
-export function PrivateTaskDialog({ repoId, onClose }: { repoId: string; onClose: () => void }) {
+export function PrivateTaskDialog({ repoId, onClose, addTo }: { repoId: string; onClose: () => void; addTo?: string }) {
   const repo = useStore((s) => s.repos.find((r) => r.id === repoId));
   const [tab, setTab] = useState<Tab>("branch");
   const [branches, setBranches] = useState<PrivateRefs | null>(null);
@@ -77,8 +78,9 @@ export function PrivateTaskDialog({ repoId, onClose }: { repoId: string; onClose
   const start = async () => {
     if (!valid || busy || closed) return;
     setBusy(true);
-    const ok =
-      tab === "commit"
+    const ok = addTo !== undefined
+      ? await actions.addTaskRepository(addTo, repoId, tab === "commit" ? base.trim() : tab === "branch" ? branch!.name : null, tab === "pr" ? pr!.number : null, tab === "commit" ? sha : null, tab === "commit" ? null : tab === "branch" ? branch!.sha : pr!.sha)
+      : tab === "commit"
         ? await actions.createCloudTaskAt(repoId, sha, base.trim())
         : tab === "branch"
           ? await actions.createCloudTaskFrom(repoId, branch!.name, null, branch!.sha)
@@ -101,7 +103,7 @@ export function PrivateTaskDialog({ repoId, onClose }: { repoId: string; onClose
       <form
         role="dialog"
         aria-modal="true"
-        aria-label="New private repository task"
+        aria-label={addTo ? "Add private repository" : "New private repository task"}
         className="flex max-h-[75vh] w-full max-w-[540px] flex-col overflow-hidden rounded-xl border border-border bg-elevated text-xs shadow-xl"
         onMouseDown={(e) => e.stopPropagation()}
         onSubmit={(e) => {
@@ -111,7 +113,7 @@ export function PrivateTaskDialog({ repoId, onClose }: { repoId: string; onClose
       >
         <div className="flex flex-wrap items-center gap-2 border-b border-border px-4 pt-3 pb-2">
           <Lock size={13} />
-          <span className="text-sm font-medium">New task</span>
+          <span className="text-sm font-medium">{addTo ? "Add repository" : "New task"}</span>
           <span className="truncate text-muted">{repo?.name}</span>
           <div className="flex-1" />
           <div role="tablist" className="inline-flex rounded-md border border-border p-0.5">
@@ -224,7 +226,7 @@ export function PrivateTaskDialog({ repoId, onClose }: { repoId: string; onClose
             Cancel
           </button>
           <button disabled={!valid || busy || closed} className="flex items-center gap-1.5 rounded bg-accent px-3 py-1.5 text-accent-fg disabled:opacity-50">
-            {busy && <Loader2 size={12} className="animate-spin" />} Start task
+            {busy && <Loader2 size={12} className="animate-spin" />} {addTo ? "Add repository" : "Start task"}
           </button>
         </div>
       </form>

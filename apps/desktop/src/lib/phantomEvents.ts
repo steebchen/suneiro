@@ -19,6 +19,7 @@ import type { CoreEvent, Usage } from "./api";
 import { phaseOf, type Phase } from "./cloudStatus";
 import { editPermission } from "./editPermission";
 import { commandPermission } from "./permission";
+import { taskRepositories } from "./taskRepositories";
 import type { Retention } from "./retention";
 import { noteRow, REMOVED, FROM_CHATS } from "./root";
 import type { Asked } from "./transcript";
@@ -113,10 +114,11 @@ const CHANGES_SAVED = "changes_saved";
 
 /**
  * The turn's command in the name of a whole task's diff (`<commandId>.changes.diff`), or null: the runner's own `<commandId>.diff`
- * has no new files and isn't one. `saved_diff_of` in `cloud/saved.rs`.
+ * has no new files and isn't one. `repositoryId`: of an added repository; without it, the task's first one. `saved_diff_of` in `cloud/saved.rs`.
  */
-export function savedDiffOf(artifact: any): string | null {
-  const command = artifact?.kind === "diff" && typeof artifact.name === "string" ? /^(.{36})\.changes\.diff$/.exec(artifact.name)?.[1] : undefined;
+export function savedDiffOf(artifact: any, repositoryId?: string): string | null {
+  const command = artifact?.kind === "diff" && typeof artifact.name === "string" ? (repositoryId === undefined ? /^(.{36})\.changes\.diff$/ : /^(.{36})\.changes\..+\.diff$/).exec(artifact.name)?.[1] : undefined;
+  if (artifact?.repositoryId !== repositoryId) return null;
   return command && UUID.test(command) ? command : null;
 }
 
@@ -289,11 +291,13 @@ export function normalizeEvent(session: string, event: RemoteEvent, ts: number, 
       break;
     case "workspace_queued":
     case "workspace_result":
-      value = workspaceCommand(session, event) ?? { type: "cloudIgnored", sessionId: session };
+      // Pull requests are made from the first repository: a commit in another one is none of their steps.
+      value = (str(p.repositoryId) ?? context.repoId) === context.repoId ? workspaceCommand(session, event) : null;
+      value ??= { type: "cloudIgnored", sessionId: session };
       break;
     // Only that there is a new one: the Changes panel reads it.
     case "artifact":
-      value = { type: savedDiffOf(p.artifact) ? "changesStored" : "cloudIgnored", sessionId: session };
+      value = { type: savedDiffOf(p.artifact, str(p.artifact?.repositoryId) ?? undefined) ? "changesStored" : "cloudIgnored", sessionId: session };
       break;
     // Phantom adds types; one this app doesn't know only counts.
     default:
@@ -332,6 +336,7 @@ export function cloudTask(sessionId: string, task: Record<string, any>, ended: b
     sessionId,
     taskId: str(task.id) ?? "",
     repositoryId: str(task.source?.repositoryId) ?? "",
+    ...(taskRepositories(task).length ? { additional: taskRepositories(task) } : {}),
     publish: str(publish?.branch) !== null && typeof publish.available === "boolean" ? { branch: publish.branch, available: publish.available, ...(str(publish.reason) ? { reason: publish.reason } : {}) } : null,
     executionExpiresAt: Number.isSafeInteger(end) && end > 0 ? end : null,
     ended,

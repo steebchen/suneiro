@@ -26,6 +26,9 @@ pub(super) enum Operation {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Request {
     operation: Operation,
+    /// In a task with several repositories: the one it is about.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    repository_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     checkpoint: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -48,6 +51,15 @@ struct Request {
     title: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     body: Option<String>,
+}
+/// The repositories of a task after its first one, as the cloud last said.
+fn added_repositories(link: &Link) -> Vec<&str> {
+    link.projection["task"]["additionalSources"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|source| source["repositoryId"].as_str())
+        .collect()
 }
 /// A workspace command that may be sent: checked against what the cloud allows and offers.
 pub(super) struct Prepared {
@@ -123,9 +135,27 @@ impl Cloud {
         workspace_id: &str,
         input: Value,
     ) -> Result<Prepared> {
-        let request: Request =
+        let mut request: Request =
             serde_json::from_value(input).context("Invalid cloud task operation")?;
         let link = self.owned_workspace(workspace_id)?;
+        // The cloud takes no command for a task with several repositories that doesn't say which one.
+        let several = added_repositories(&link);
+        let repository = request
+            .repository_id
+            .take()
+            .unwrap_or_else(|| link.repository_id.clone());
+        ensure!(
+            repository == link.repository_id || several.contains(&repository.as_str()),
+            "This repository is not in the task"
+        );
+        ensure!(
+            repository == link.repository_id
+                || !matches!(request.operation, Operation::Push | Operation::Pr),
+            "Pull requests from here are only for the task's first repository"
+        );
+        if !several.is_empty() {
+            request.repository_id = Some(repository);
+        }
         let mutation = !matches!(
             request.operation,
             Operation::FileDiff | Operation::List | Operation::Read | Operation::Review
@@ -395,8 +425,16 @@ impl Cloud {
             );
         }
         let result = Value::Object(result.clone());
-        self.store
-            .cache_cloud_workspace_result(&link.workspace_id, &result)?;
+        let asked = &prepared.body["repositoryId"];
+        ensure!(
+            asked.is_null() || command["payload"]["repositoryId"] == *asked,
+            "Cloud task result is about another repository"
+        );
+        // What is kept is the first repository's.
+        if asked.is_null() || *asked == link.repository_id {
+            self.store
+                .cache_cloud_workspace_result(&link.workspace_id, &result)?;
+        }
         Ok(result)
     }
     pub async fn checkpoint(self: &Arc<Self>, workspace_id: &str) -> Result<Value> {
@@ -423,10 +461,17 @@ impl Cloud {
         )
         .await
     }
-    pub async fn workspace_state(self: &Arc<Self>, workspace_id: &str) -> Result<Value> {
-        let result = self
-            .workspace_operation(workspace_id, json!({"operation":"review"}))
-            .await?;
+    /// `repository_id`: one of the task's added repositories; without it, its first one.
+    pub async fn workspace_state(
+        self: &Arc<Self>,
+        workspace_id: &str,
+        repository_id: Option<&str>,
+    ) -> Result<Value> {
+        let mut request = json!({"operation":"review"});
+        if let Some(id) = repository_id {
+            request["repositoryId"] = json!(id);
+        }
+        let result = self.workspace_operation(workspace_id, request).await?;
         ensure!(
             result["revision"].as_str().is_some_and(valid_sha)
                 && result["contentHash"].as_str().is_some_and(valid_hash)

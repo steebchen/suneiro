@@ -155,7 +155,7 @@ async fn saved_changes_are_only_read_for_a_cloud_workspace() {
     let (_dir, core, ws) = fixture();
     let local = Workspace { id: "local-workspace".into(), path: "/nonexistent/local".into(), ..ws };
     core.store.add_workspace(&local).unwrap();
-    let error = core.cloud_saved_changes(&local.id).await.unwrap_err();
+    let error = core.cloud_saved_changes(&local.id, None).await.unwrap_err();
     assert!(error.to_string().contains("not a cloud task"));
     core.shutdown();
 }

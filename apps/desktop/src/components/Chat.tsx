@@ -19,6 +19,7 @@ import { ToolCallCard } from "./ToolCallCard";
 import { ChromeBar, ChromeButton } from "./ChromeUse";
 import { ModelPicker, cycleEffort, toggleFast } from "./ModelPicker";
 import { CloudModelNotice } from "./CloudModel";
+import { AddTaskRepository, TaskRepositoryList } from "./TaskRepositories";
 import { CloudMachineNotice, CloudMachinePicker } from "./CloudMachine";
 import { modelGoneText } from "../lib/cloudModel";
 import { effortOption, fastOption, modelOption } from "../lib/models";
@@ -986,6 +987,7 @@ function Composer({ sessionId, workspaceId }: { sessionId: string; workspaceId: 
     {IS_WEB && <SentDraftNote sessionId={sessionId} />}
     {IS_WEB && root && <RootModelGone />}
     {cloud && !ended && <CloudModelNotice sessionId={sessionId} workspaceId={workspaceId} />}
+    {cloud && !root && <TaskRepositoryList sessionId={sessionId} workspaceId={workspaceId} />}
     {cloud && !root && <CloudMachineNotice sessionId={sessionId} />}
     {IS_WEB && cloud && <PlanGate where={ended ? "ended" : started ? "task" : "draft"} className="mb-2" />}
     {cloud && !started && !ended && <FirstTaskNotice />}
@@ -1110,6 +1112,7 @@ function Composer({ sessionId, workspaceId }: { sessionId: string; workspaceId: 
         {!root && (planOffered || mode) && <span className="mx-0.5 h-3.5 w-px bg-border" />}
         {/* Suneiro Cloud has its own models for Root, and it reads no images. */}
         {root && IS_WEB ? <RootModelPicker /> : <ModelPicker sessionId={sessionId} workspaceId={workspaceId} agentId={agentId} config={config} />}
+        {cloud && !root && <AddTaskRepository sessionId={sessionId} workspaceId={workspaceId} />}
         {cloud && !root && <CloudMachinePicker sessionId={sessionId} />}
         {!root && visibleConfig.map((c) => (
           <ConfigControl key={c.id} sessionId={sessionId} option={c} />

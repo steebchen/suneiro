@@ -143,6 +143,13 @@ browser shows the same.
   `resume_unavailable` counts too, and the chat then says so. The repository must be connected, as
   for renaming, but not for deleting. On the Mac an archived Cloud chat opens the same way; an
   archived workspace of the Mac itself has to be restored first.
+- **Several repositories** (`lib/taskRepositories.ts`, `components/TaskRepositories.tsx`): where the cloud offers it
+  (`features.multiRepositoryTasks`, `limits.maxTaskRepositories`), a chat that hasn't started can get more repositories.
+  The first one stays `source`, and the task is listed under it; the others go out as `additionalSources` in the order they were chosen in.
+  That order is checked against every answer about the task. With one repository no request changes. Each has its own checkout,
+  so Changes shows one at a time and every command names it (`repositoryId`). Nothing acts on all of them at once, and the
+  pull request button is only for the first. When one is denied at the start, nothing starts; when access ends later, the task takes no new
+  messages. Both name the repository. Checkpoints, related tasks and schedules are for tasks with one. The Mac app shows such tasks but doesn't start them.
 - **Rename** is in the chat's menu (*Task options*, in the header and in Tasks) and in the sidebar's
   right-click menu. An archived chat can be renamed and deleted too, but not continued.
 - **A sent message that is back in the composer** (*Start a new task with this message*, ↑, or a
