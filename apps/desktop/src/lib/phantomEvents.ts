@@ -562,21 +562,25 @@ export class EventLog {
   }
 
   /** Accept only an exact deletion projection (including older permanent redactions). */
-        private lostText(event: RemoteEvent) {
-        if (!this.context()?.root) return false;
-        const was = this.raw.get(event.seq)!;
-        const before: RemoteEvent = JSON.parse(was);
-        const now = JSON.stringify(event);
-        const targets = this.legacyTargets.get(event.seq);
-        if (targets) {
-          const legacy = legacyWithoutText(before);
-          legacy.payload.update.rawInput = targets;
-          if (JSON.stringify(legacy) === now) return true;
-        }
-        return [displayEvent, legacyWithoutText].some((project) =>
-          JSON.stringify(project(before)) === now || JSON.stringify(project(event)) === was,
-        );
-      }
+  private lostText(event: RemoteEvent) {
+    if (!this.context()?.root) return false;
+    const was = this.raw.get(event.seq)!;
+    const before: RemoteEvent = JSON.parse(was);
+    const now = JSON.stringify(event);
+    const targets = this.legacyTargets.get(event.seq);
+    if (targets) {
+      // Only a byte-identical display row can omit the original IDs (handled by append).
+      // Both the old tombstone and a replay of the original must name the same targets.
+      const legacy = legacyWithoutText(before);
+      legacy.payload.update.rawInput = targets;
+      if (JSON.stringify(legacy) === now) return true;
+      return JSON.stringify(legacyWithoutText(event).payload.update?.rawInput) === JSON.stringify(targets)
+        && JSON.stringify(displayEvent(event)) === was;
+    }
+    return [displayEvent, legacyWithoutText].some((project) =>
+      JSON.stringify(project(before)) === now || JSON.stringify(project(event)) === was,
+    );
+  }
   /** Every event so far, as the cloud sent it. */
   rows = () => [...this.raw.values()].map((raw) => JSON.parse(raw) as RemoteEvent);
   /** Drop hidden tool data and return only changed rows, normalized. */

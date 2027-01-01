@@ -567,6 +567,13 @@ test("legacy purge replay after local projection preserves the caption, never ra
   const changed = structuredClone(legacy);
   changed.payload.update.rawInput.chatId = crypto.randomUUID();
   assert.throws(() => log.append([changed]), /changed an immutable event/);
+  delete changed.payload.update.rawInput.chatId;
+  assert.throws(() => log.append([changed]), /changed an immutable event/);
+  const missing = structuredClone(original);
+  delete missing.payload.update.rawInput.chatId;
+  assert.throws(() => log.append([missing]), /changed an immutable event/);
+  assert.deepEqual(log.append([legacy]), []);
+  assert.deepEqual(log.rows().find((row) => row.seq === original.seq), projected);
   assert.equal(links(OF_BANK).length, 0);
   assert.equal(s().views.root.questions.length, 0);
 }));
