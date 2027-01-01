@@ -22,6 +22,7 @@ pub mod delegation_bridge;
 
 pub mod env;
 pub mod events;
+pub mod mcp;
 pub mod mobile;
 pub mod forge;
 pub mod git;
@@ -153,6 +154,7 @@ pub struct Core {
     pub terminals: pty::Terminals,
     pub cloud: Arc<cloud::Cloud>,
     pub accounts: Arc<accounts::Accounts>,
+    pub mcp: Arc<mcp::Mcp>,
     emitter: Emitter,
     /// Last PR info sent per workspace, to only emit changes.
     prs: parking_lot::Mutex<std::collections::HashMap<String, Value>>,
@@ -191,6 +193,7 @@ impl Core {
         let core = Arc::new(Self {
             #[cfg(unix)]
             chrome: computer_use::bridge::Chrome::new(emitter.clone()),
+            mcp: Arc::new(mcp::Mcp::new(store.clone())),
             store,
             data_dir: data_dir.to_path_buf(),
             agents,

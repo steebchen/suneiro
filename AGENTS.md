@@ -31,6 +31,8 @@ crates/core/              Rust core, UI-agnostic (no Tauri dependency)
   src/storage.rs          Data-dir resolution; reuses legacy Runner data in place
   src/setup.rs            Agent detection (installed / signed in) + Settings
   src/title.rs            Quick heuristic titles + Haiku summaries via `claude -p`
+  src/mcp.rs              The user's MCP servers for every local task, and a read-only look at
+                          the agents' own (docs/MCP.md)
   src/catalog.rs          Per-agent model/effort catalog, discovered from ACP
                           configOptions (short discovery session or live sessions)
   src/opencode.rs         Native OpenCode readiness and advertised-control validation;
