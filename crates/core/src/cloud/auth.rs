@@ -25,21 +25,26 @@ pub trait TokenVault: Send + Sync {
 }
 
 pub struct NativeVault;
+impl NativeVault {
+    fn entry(key: &str) -> Result<keyring::Entry> {
+        Ok(keyring::Entry::new(&crate::storage::keychain_service("cloud"), key)?)
+    }
+}
 impl TokenVault for NativeVault {
     fn load(&self, key: &str) -> Result<Option<String>> {
-        match keyring::Entry::new("com.suneiro.desktop.cloud", key)?.get_password() {
+        match Self::entry(key)?.get_password() {
             Ok(value) => Ok(Some(value)),
             Err(keyring::Error::NoEntry) => Ok(None),
             Err(_) => bail!("OS credential store unavailable; unlock it before connecting cloud"),
         }
     }
     fn save(&self, key: &str, secret: &str) -> Result<()> {
-        keyring::Entry::new("com.suneiro.desktop.cloud", key)?
+        Self::entry(key)?
             .set_password(secret)
             .map_err(|_| anyhow::anyhow!("Could not save cloud credentials in OS credential store"))
     }
     fn remove(&self, key: &str) -> Result<()> {
-        match keyring::Entry::new("com.suneiro.desktop.cloud", key)?.delete_credential() {
+        match Self::entry(key)?.delete_credential() {
             Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
             Err(_) => bail!("Could not remove cloud credentials from OS credential store"),
         }

@@ -185,7 +185,7 @@ SUNEIRO_E2E_GH_REPO=steebchen/runner-e2e-test cargo test -p suneiro-core --test 
 ## Brand and compatibility
 
 - Product name: **Suneiro**. Rust packages: `suneiro-core` / `suneiro-desktop`; bundle identifier: `com.suneiro.desktop`.
-- `storage.rs` reuses legacy Runner databases and attachment directories in place. Preserve old absolute paths, checkpoint refs (`refs/runner/`), archive keys and localStorage keys; these are compatibility identifiers, not visible branding. Only the release build with the identifier `com.suneiro.desktop` opens them: a debug build uses `com.suneiro.desktop.dev`, one with another identifier its own folder, unless `SUNEIRO_DATA_DIR` names another (`storage::app_data_dir`).
+- `storage.rs` reuses legacy Runner databases and attachment directories in place. Preserve old absolute paths, checkpoint refs (`refs/runner/`), archive keys and localStorage keys; these are compatibility identifiers, not visible branding. Only the released app opens them, which is what `release.yml` builds with `SUNEIRO_RELEASE_BUILD` (`storage::RELEASE`): every other build, also `pnpm build`, uses `com.suneiro.desktop.dev`, or its own folder if it has another identifier, unless `SUNEIRO_DATA_DIR` names another. Such a build also has keychain entries of its own, deletes no archived workspace outside its data folder and doesn't update itself.
 - Config precedence: `suneiro.json`, `runner.json`, `conductor.json`. Scripts receive `SUNEIRO_*` plus `RUNNER_*` / `CONDUCTOR_*` aliases. Existing saved workspace roots and branch prefixes are preserved.
 - Source logo: `apps/desktop/public/suneiro-mark.svg`; `pnpm icons` regenerates desktop icons. Brand palette and usage: `apps/desktop/DESIGN.md`.
 

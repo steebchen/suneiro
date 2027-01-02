@@ -59,6 +59,8 @@ jobs:
       - uses: tauri-apps/tauri-action@v0
         id: tauri
         env:
+          # Only this build opens the users' data (crates/core/src/storage.rs).
+          SUNEIRO_RELEASE_BUILD: "1"
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           # Updater signature (minisign), checked by installed apps.
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}

@@ -81,7 +81,7 @@ struct Secret {
 struct Keychain;
 impl Keychain {
     fn entry(key: &str) -> Result<keyring::Entry> {
-        Ok(keyring::Entry::new("com.suneiro.desktop.mcp", key)?)
+        Ok(keyring::Entry::new(&crate::storage::keychain_service("mcp"), key)?)
     }
 }
 impl TokenVault for Keychain {
