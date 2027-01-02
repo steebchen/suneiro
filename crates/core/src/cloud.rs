@@ -19,13 +19,18 @@ mod queue;
 mod recovery;
 mod related;
 mod repositories;
+mod root;
 mod saved;
 mod send;
-pub use cache::Phase;
+pub use cache::{Phase, RemoteEvent};
 pub use queue::{QueueChange, QueueProblem};
 pub use recovery::{
     CloudRecoveryBackup, CloudRecoveryConfirmation, CloudRecoveryPreview, CloudRecoveryRequest,
     CloudRecoveryState, CloudRecoveryStatus,
+};
+pub use root::{
+    CloudRoot, CloudRootMessage, CloudRootModel, CloudRootModels, CloudRootRead, CloudRootSent,
+    CloudRootState,
 };
 pub use saved::SavedChanges;
 pub use send::{Lookup, Unsent};
@@ -40,7 +45,7 @@ use crate::{
 use anyhow::{bail, ensure, Context, Result};
 pub use auth::{NativeVault, TokenVault};
 pub use browser_sign_in::SignInPage;
-use cache::{Link, RemoteEvent};
+use cache::Link;
 pub use endpoint::STAGING_CLOUD_ENDPOINT;
 use parking_lot::Mutex;
 use reqwest::Method;

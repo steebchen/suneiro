@@ -206,6 +206,10 @@ impl Auth {
         let _current = self.credential.lock();
         self.generation.fetch_add(1, Ordering::SeqCst) + 1
     }
+    /// The sign-in that is there now: a renewed token is the same one.
+    pub(super) fn generation(&self) -> u64 {
+        self.generation.load(Ordering::SeqCst)
+    }
     pub(super) fn is_current(&self, generation: u64) -> bool {
         self.generation.load(Ordering::SeqCst) == generation
     }
