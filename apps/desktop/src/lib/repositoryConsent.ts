@@ -482,10 +482,17 @@ export function createRepositoryConsent(
     opened: (done: boolean) =>
       update({ ...state, unopened: !done && "again", error: null }),
     changedMeanwhile,
-    /** Nobody can be done with this link any more. */
-    expire: () => {
+    /** Nobody can be done with this link any more. `unknown`: the cloud couldn't be asked how it ended. */
+    expire: (unknown = false) => {
       stop();
-      update({ ...state, status: "revoked", busy: false, error: null });
+      update({
+        ...state,
+        status: unknown ? "unconfirmed" : "revoked",
+        busy: false,
+        error: unknown
+          ? "Suneiro Cloud didn't say whether the repository is connected. Look at your repository list before you start again."
+          : null,
+      });
     },
     cancel: () => {
       stop();

@@ -533,6 +533,12 @@ export class PhantomWebTransport implements Transport {
     cloud_sent_message: ({ taskId, seq }: { taskId: string; seq: number }) => this.sentMessage(taskId, seq),
     cloud_message_sent: ({ sessionId, operation, text, at }: { sessionId: string; operation: string; text?: string; at?: number }) => this.messageSent(sessionId, operation, text, at),
     cloud_keep_drafts: ({ keep }: { keep: boolean }) => (keep ? this.saveDrafts(true) : this.options.draftStorage?.removeItem(DRAFTS_KEY)),
+    // An answer that is still on its way finds its attempt gone, and keeps nothing. A reload or a hosted page needs the drafts, too.
+    cloud_end_connection: ({ release }: { release: boolean }) => {
+      this.consent = null;
+      const storage = this.options.draftStorage;
+      if (release && !storage?.getItem(LEAVE_KEY)) storage?.removeItem(DRAFTS_KEY);
+    },
     // `recent`: only the first page, where whatever changed is on top.
     cloud_refresh: async ({ recent, unfollowed }: { recent?: boolean; unfollowed?: boolean } = {}) => {
       if (!unfollowed || [...this.links.values()].some((link) => !link.stream && WORKING.has(String(link.status)))) await this.refresh(recent === true);

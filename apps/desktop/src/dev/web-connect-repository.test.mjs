@@ -77,7 +77,7 @@ test("done after 7 and after 29 minutes, also with a reload while waiting", { ti
   }
 });
 
-test("the link ended, waiting was stopped, and 31 minutes after the link's end nobody looks any more", { timeout: 60_000 }, async () => {
+test("the link ended, waiting was stopped, and 35 minutes after the link's end nobody looks any more", { timeout: 60_000 }, async () => {
   let phantom = await start();
   let id = await connect(phantom);
   phantom.revoke(id, "link_expired");
@@ -97,7 +97,7 @@ test("the link ended, waiting was stopped, and 31 minutes after the link's end n
 
   phantom = await start();
   await connect(phantom);
-  await app.pass(35 * MINUTE);
+  await app.pass(41 * MINUTE);
   await app.look();
   assert.ok(reads(phantom) > 0);
   await app.pass(3 * MINUTE);
@@ -384,6 +384,124 @@ if (!mac) test("a look that hangs holds up no later connection, and its late ans
     await until("nothing is kept any more", () => !/suneiro\.web\.(drafts|consentReturn)=/.test(app.stored()));
     assert.equal(asks(phantom).length, 2);
   }
+});
+
+if (!mac) test("given up without another try: a late answer keeps nothing, and a reload brings no draft back from it", { timeout: 120_000 }, async () => {
+  const MODULE = "/src/lib/repositoryConnect.ts";
+  const ways = {
+    "cancelled before the answer": { late: true, go: () => click(of("Cancel")) },
+    "no answer in time": { late: true, go: () => app.minute() },
+    "stopped while waiting": { go: () => click(of("Stop waiting")) },
+    "what can be connected changed": { late: true, changed: true, go: () => act(() => actions.loadCloudCatalogs(true)) },
+    "nobody was done in time": { go: () => app.pass(41 * MINUTE) },
+  };
+  for (const [name, { late, changed, go }] of Object.entries(ways)) {
+    app.clearStorage();
+    const phantom = fake.fakePhantom({ session: { subject: "user_1" }, plan: fake.plan("active"), publish: true, features: { privateRepositories: false } });
+    phantom.repositories[0] = { ...fake.FAKE_REPO };
+    let other = false;
+    const fetch = async (input, init) => {
+      const answer = await phantom.fetch(input, init);
+      if (!other || new URL(String(input)).pathname !== "/v1/capabilities") return answer;
+      const caps = await answer.json();
+      caps.repositoryAccess.connect.origin = "https://other-broker.test";
+      return Response.json(caps);
+    };
+    await open({ endpoint: phantom.endpoint, fetch });
+    await act(() => actions.createWorkspace(fake.FAKE_REPO.id, "cloud"));
+    const draft = s().selectedWorkspace;
+    await act(async () => actions.setDraft(app.sessionOf(draft), "Words of mine"));
+    await act(async () => actions.openSettings());
+    const [answer, arrives] = promise();
+    if (late) {
+      phantom.connecting.answer = answer;
+      await click(of("Connect on GitHub"));
+    } else await connect(phantom);
+    const opened = app.opened.length;
+    other = !!changed;
+    await go();
+    await arrives();
+    await settle(50);
+    assert.equal(app.opened.length, opened, name);
+    assert.doesNotMatch(shown(), /Opening GitHub|Continue in your browser/, name);
+    assert.doesNotMatch(app.stored(), /suneiro\.web\.(drafts|consentReturn)=/, name);
+    // What the person wrote is still here.
+    assert.equal(s().drafts[app.sessionOf(draft)], "Words of mine", name);
+    assert.ok(s().workspaces.some((w) => w.id === draft), name);
+    await app.open(phantom.endpoint, fetch);
+    await act(async () => void (await app.load("/src/lib/web/consentReturn.ts")).resumeConsentReturn());
+    assert.deepEqual(s().workspaces.map((w) => w.id), [], name);
+    assert.equal((await app.load(MODULE)).useConnection.getState().state.status, "idle", name);
+    assert.equal(asks(phantom).length, 1, name);
+  }
+});
+
+if (!mac) test("given up while the page keeps drafts for a reload or a hosted page: those stay", { timeout: 60_000 }, async () => {
+  const phantom = await start();
+  await act(() => actions.createWorkspace(fake.FAKE_REPO.id, "cloud"));
+  const draft = s().selectedWorkspace;
+  await act(async () => actions.openSettings());
+  await connect(phantom);
+  // As billing.ts keeps them.
+  await app.api.cloudKeepDrafts(true);
+  sessionStorage.setItem("suneiro.web.leave", JSON.stringify({ subject: "user_1", at: Date.now(), page: "portal", drafts: {} }));
+  await click(of("Stop waiting"));
+  assert.match(app.stored(), /suneiro\.web\.drafts=/);
+  assert.doesNotMatch(app.stored(), /consentReturn=/);
+  await open(phantom);
+  assert.ok(s().workspaces.some((w) => w.id === draft));
+});
+
+test("the whole time in which the cloud can still find out: it waits that long, and a page that slept looks once more", { timeout: 120_000 }, async () => {
+  // The link lives 5 minutes. Opened at its end, it leaves 30 in the browser, and a lost answer takes 3 more.
+  for (const [minutes, done] of [[37.9, true], [39.5, true], [90, true], [37.9, false]]) {
+    const phantom = await start();
+    const id = await connect(phantom);
+    await app.pass(36 * MINUTE);
+    assert.ok(shown().includes(T21), "36 minutes: still waiting");
+    if (done) phantom.approve(id, PUBLIC);
+    else phantom.revoke(id, "disconnected");
+    await app.pass((minutes - 36) * MINUTE);
+    if (done) await until(`after ${minutes} minutes`, () => /Can open pull requests/.test(shown()));
+    else await until("it ended", () => /The repository is not connected\. The link has expired, or the connection was ended\./.test(shown()));
+    assert.doesNotMatch(shown(), /Continue in your browser/);
+    assert.equal(asks(phantom).length, 1, "no other link was asked for");
+  }
+});
+
+if (!mac) test("the last look gets no answer: it doesn't say that it failed", { timeout: 60_000 }, async () => {
+  app.clearStorage();
+  const phantom = fake.fakePhantom({ session: { subject: "user_1" }, plan: fake.plan("active"), publish: true, features: { privateRepositories: false } });
+  phantom.repositories[0] = { ...fake.FAKE_REPO };
+  let down = false;
+  await open({ endpoint: phantom.endpoint, fetch: async (input, init) => (down && /\/connect\/./.test(String(input)) ? Response.json({ error: { code: "internal_error" } }, { status: 503 }) : phantom.fetch(input, init)) });
+  await connect(phantom);
+  down = true;
+  await app.pass(38 * MINUTE);
+  assert.ok(shown().includes(T21), "an error is no end");
+  await app.pass(3 * MINUTE);
+  await until("the words", () => /Suneiro Cloud didn't say whether the repository is connected\. Look at your repository list before you start again\./.test(shown()));
+  assert.doesNotMatch(shown(), /is not connected|Continue in your browser/);
+  assert.ok(of("Connect on GitHub"));
+  assert.doesNotMatch(app.stored(), /suneiro\.web\.(drafts|consentReturn)=/);
+});
+
+test("disconnected before this page looked: it says so, the list is read again, and nobody looks any more", { timeout: 60_000 }, async () => {
+  const phantom = await start();
+  let id = await connect(phantom);
+  phantom.approve(id, PUBLIC);
+  await app.look();
+  await until("connected", () => /Can open pull requests/.test(shown()));
+  id = await connect(phantom, "Connect another");
+  phantom.repositories[0] = { ...fake.FAKE_REPO };
+  phantom.revoke(id, "disconnected");
+  await act(async () => (await app.load("/src/lib/repositoryConnect.ts")).checkConnection());
+  await until("the words", () => /The repository is not connected\. The link has expired, or the connection was ended\./.test(shown()));
+  await until("the list", () => !/Can open pull requests/.test(shown()));
+  assert.ok(of("Connect on GitHub"));
+  const before = reads(phantom);
+  await app.look();
+  assert.equal(reads(phantom), before);
 });
 
 if (!mac) test("a look without an answer ends, and the next one asks again", { timeout: 60_000 }, async () => {

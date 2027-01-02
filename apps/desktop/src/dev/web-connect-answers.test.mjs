@@ -28,6 +28,10 @@ function recorded() {
       const { repository, repositories = [repository] } = now.selection;
       connected = all.filter((r) => connected.includes(r) || repositories.some((x) => x.id === r.id));
     },
+    async disconnect() {
+      connected = connected.filter((r) => !said.several.selection.repositories.some((x) => x.id === r.id));
+      now = said.disconnected;
+    },
     expire: () => void (now = said.expired),
   };
 }
@@ -92,11 +96,25 @@ test("one and several repositories come back: the list is fresh, also after a re
   await load();
   await check();
 
+  // Connected and disconnected on the hosted page before this one looked.
+  await act(() => actions.createWorkspace(fake.FAKE_REPO.id, "cloud"));
+  const later = s().selectedWorkspace;
+  await act(async () => actions.setDraft(app.sessionOf(later), WORDS));
+  id = await connect();
+  await server.approve(id, "several");
+  await server.disconnect(id);
+  await app.look();
+  await until("the words", () => /The link has expired, or the connection was ended\./.test(text(section())));
+  await until("the list without them", () => listed().length === 1);
+  assert.deepEqual(listed(), ["beta/fourth"]);
+  assert.equal(s().drafts[app.sessionOf(later)], WORDS);
+  assert.equal(s().workspaces.find((w) => w.id === later).repoId, fake.FAKE_REPO.id);
+
   // A link nobody opened in time.
   id = await connect();
   await server.expire(id);
   await app.look();
   await until("the words", () => /The link has expired, or the connection was ended\./.test(text(section())));
-  assert.equal(listed().length, 4);
+  assert.equal(listed().length, 1);
   await settle(20);
 });

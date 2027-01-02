@@ -63,6 +63,8 @@ test("the web cloud subset uses the desktop command names and argument shapes", 
   for (const command of ["queue_message", "queue_change", "queue_editing", "queue_lookup", "queue_refresh"]) webOnly.add(command);
   // The desktop knows its sign-in without asking the cloud.
   webOnly.add("cloud_resume");
+  // The Mac's core keeps no drafts for the way back from GitHub.
+  webOnly.add("cloud_end_connection");
   // The web app leaves for the hosted pages; the Mac app waits for the browser's answer (`cloud_begin_sign_in`).
   for (const command of ["cloud_sign_in", "cloud_sign_up", "cloud_forgot_password_url", "cloud_connect_key"]) {
     assert.ok(!desktop.has(command), command);

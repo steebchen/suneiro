@@ -1,5 +1,5 @@
 {
- "source": "steebchen/phantom 57ea59cb938ebf4b8f3df59ba2c94643aec13baa, its own fixtures (made-up accounts and repositories)",
+ "source": "steebchen/phantom 92f13a52121579ab30ab97cd8eb8583864a20aea, its own fixtures (made-up accounts and repositories)",
  "pending": {
   "status": "pending"
  },
@@ -15,7 +15,7 @@
      "read",
      "publish"
     ],
-    "connectedUntil": 1801441632738
+    "connectedUntil": 1801442852161
    }
   }
  },
@@ -31,7 +31,7 @@
      "read",
      "publish"
     ],
-    "connectedUntil": 1801441632749
+    "connectedUntil": 1801442852172
    },
    "repositories": [
     {
@@ -43,7 +43,7 @@
       "read",
       "publish"
      ],
-     "connectedUntil": 1801441632749
+     "connectedUntil": 1801442852172
     },
     {
      "id": "github_7001",
@@ -54,7 +54,7 @@
       "read",
       "publish"
      ],
-     "connectedUntil": 1801441632749
+     "connectedUntil": 1801442852172
     },
     {
      "id": "github_7003",
@@ -65,10 +65,14 @@
       "read",
       "publish"
      ],
-     "connectedUntil": 1801441632749
+     "connectedUntil": 1801442852172
     }
    ]
   }
+ },
+ "disconnected": {
+  "status": "revoked",
+  "reason": "disconnected"
  },
  "expired": {
   "status": "revoked",
@@ -116,7 +120,7 @@
      "read",
      "publish"
     ],
-    "connectedUntil": 1801441632749
+    "connectedUntil": 1801442852172
    },
    {
     "id": "github_7001",
@@ -127,7 +131,7 @@
      "read",
      "publish"
     ],
-    "connectedUntil": 1801441632749
+    "connectedUntil": 1801442852172
    },
    {
     "id": "github_7004",
@@ -138,7 +142,7 @@
      "read",
      "publish"
     ],
-    "connectedUntil": 1801441632738
+    "connectedUntil": 1801442852161
    },
    {
     "id": "github_7003",
@@ -149,7 +153,7 @@
      "read",
      "publish"
     ],
-    "connectedUntil": 1801441632749
+    "connectedUntil": 1801442852172
    }
   ]
  }

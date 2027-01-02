@@ -11,8 +11,11 @@ import { IS_WEB, type PendingTab, platform } from "./platform";
 import { actions, toast, useStore } from "./store";
 
 const POLL_MS = 5_000;
-/** How long after the link's end the person can still be done. */
-export const AFTER_LINK_MS = 31 * 60_000;
+/**
+ * How long after the link's end the cloud can still say how it ended: 30 minutes in the browser that opened it at the last moment, and
+ * 3 to find out about an approval whose own answer was lost. The rest is for clocks. It only waits: no link or right lives longer.
+ */
+export const AFTER_LINK_MS = 35 * 60_000;
 
 /** Web: how long the cloud has for the address. The Mac's core has its own limit. */
 const BEGIN_MS = 45_000;
@@ -53,6 +56,13 @@ function stillTrusted(url: string) {
   if (!isSafeCloudBrowserUrl(url)) return false;
   return owner !== null && account() === owner && now.connections && new URL(url).origin === now.brokerOrigin && (now.publish || !permissions.includes("publish"));
 }
+/** Web: no answer of the attempt so far counts any more. `release`: nor is anything kept for the way back to it. */
+const invalidate = (release: boolean) => void (IS_WEB && api.cloudEndConnection(release).catch(() => {}));
+/** How the connection that was waited for ended; null: without an answer. */
+function end(answer: Answer | null) {
+  invalidate(true);
+  for (const hear of hears) hear(answer);
+}
 /** The link was asked for with something that no longer holds. */
 function drop() {
   const { consentId } = controller.getState();
@@ -60,7 +70,7 @@ function drop() {
   // Where connecting isn't offered any more, no screen is left to say it.
   if (!useStore.getState().cloudRepositoryPolicy.connections) toast("Connecting repositories isn't available right now, so GitHub was not opened.");
   unwatch();
-  for (const hear of hears) hear(null);
+  end(null);
 }
 
 async function open(url: string) {
@@ -147,7 +157,11 @@ export async function connectRepository() {
     opened?.close();
     if (tab === opened) tab = null;
   }
-  if (mine === controller && mine.getState().status === "pending") watch();
+  if (mine !== controller) return;
+  const { status: now } = mine.getState();
+  if (now === "pending") watch();
+  // No clear answer, and the one before is forgotten, too: a late one keeps nothing.
+  else if (now === "unconfirmed") end(null);
 }
 
 /**
@@ -195,6 +209,7 @@ function reset() {
   unwatch();
   closeTab();
   checking = null;
+  invalidate(false);
   controller.stop();
   controller = newController();
   useConnection.setState({ state: controller.getState() });
@@ -208,7 +223,7 @@ export function stopConnecting() {
   const { consentId } = controller.getState();
   if (consentId) stopped.add(consentId);
   reset();
-  for (const hear of hears) hear(null);
+  end(null);
 }
 
 /** The screen was closed: how it ended isn't said again next time. A wait goes on. */
@@ -233,21 +248,23 @@ async function check() {
   const { consentId, ticketExpiresAt } = mine.getState();
   // Another link is on its way.
   if (!consentId) return;
-  if (Date.now() > (ticketExpiresAt ?? 0) + AFTER_LINK_MS) {
-    unwatch();
-    mine.expire();
-    for (const hear of hears) hear(null);
-    return;
-  }
+  const over = Date.now() > (ticketExpiresAt ?? 0) + AFTER_LINK_MS;
   const answer = await mine.refresh();
-  // Unreachable, or not done yet: it looks again later.
-  if (mine !== controller || !answer || answer.status === "pending") return;
+  if (mine !== controller || mine.getState().consentId !== consentId) return;
+  if (!answer || answer.status === "pending") {
+    // Unreachable, or not done yet: it looks again later. This was the last look, which a page that slept needs, too.
+    if (!over) return;
+    unwatch();
+    mine.expire(!answer);
+    return end(null);
+  }
   unwatch();
   address = null;
-  if (answer.status === "active") await actions.loadCloudCatalogs(!IS_WEB);
+  // Ended again before this page looked: the list may have lost some.
+  if (answer.status === "active" || answer.reason === "disconnected") await actions.loadCloudCatalogs(!IS_WEB || answer.status !== "active");
   // Meanwhile the person may have begun the next one.
   if (mine !== controller || mine.getState().consentId !== consentId) return;
-  for (const hear of hears) hear(answer);
+  end(answer);
 }
 
 /** The cloud's own page, where repositories are seen and disconnected. */
