@@ -12,6 +12,35 @@ pub(super) fn chosen(task: &Value) -> &Value {
     if next.is_object() { next } else { &task["agent"] }
 }
 
+/// Who can pay for an agent's models, as the cloud lists it, and who pays for a task's.
+fn payers(agent: &Value) -> Vec<&str> {
+    let modes = match agent["credentialModes"].as_array() {
+        Some(modes) => modes.iter().filter_map(Value::as_str).collect(),
+        None => agent["credentialMode"].as_str().into_iter().collect::<Vec<_>>(),
+    };
+    modes.into_iter().filter(|mode| is_payer(mode)).collect()
+}
+fn is_payer(mode: &str) -> bool {
+    matches!(mode, "ploy_ai" | "api_key")
+}
+pub(super) fn payer(agent: &Value) -> Option<&str> {
+    agent["credentialSource"].as_str().filter(|mode| is_payer(mode))
+}
+
+/// What changes with the next turn, for the app to say before the message goes out. As `switchingOf` in
+/// apps/desktop/src/lib/cloudModel.ts.
+pub(super) fn switching(task: &Value) -> Option<Value> {
+    let (now, next) = (&task["agent"], &task["nextAgent"]);
+    let (from, to) = (now["family"].as_str()?, next["family"].as_str()?);
+    let images = task["attachments"].as_array().is_some_and(|images| !images.is_empty());
+    Some(json!({
+        "from": from,
+        "planOff": now["plan"] == true && next["plan"] != true && !can_plan(to),
+        "payer": payer(next).filter(|other| payer(now) != Some(other)),
+        "images": from != to && images,
+    }))
+}
+
 impl Cloud {
     /// With the chat's lock held.
     pub(super) async fn switch_task_model(
@@ -34,10 +63,47 @@ impl Cloud {
                 .is_some_and(|models| models.iter().any(|m| m.as_str() == Some(model))),
             "Selected model is not advertised for this cloud agent; no fallback was substituted"
         );
+        let (present, next) = (&link.projection["task"]["agent"], &link.projection["task"]["nextAgent"]);
+        let same = present["family"] == family;
         let mut choice = json!({"model":model,"family":family});
-        if let Some(effort) = effort {
+        // Always named, so that it never changes unseen: as before where that is possible, else the other agent's usual one.
+        let (offered, before) = (payers(agent), payer(present));
+        let stays = before.filter(|payer| same || offered.contains(payer));
+        if let Some(payer) = stays.or(offered.first().copied()).or(before) {
+            choice["credentialSource"] = json!(payer);
+        }
+        // Back to what the task has, with the effort it has: then nothing waits any more.
+        let back = same && present["model"] == model;
+        if let Some(effort) = effort.or(present["effort"].as_str().filter(|_| back)) {
             choice["effort"] = json!(effort);
         }
+        // Plan that was switched for a waiting choice is still wanted with another one. Left out, the cloud takes the task's.
+        if next["family"].as_str().is_some_and(can_plan) && can_plan(family) {
+            choice["plan"] = json!(next["plan"] == true);
+        }
+        self.choose(link, session_id, choice).await?;
+        self.store.session(session_id)
+    }
+
+    /// Plan for the next turn, as part of the choice that waits for it: the settings of the agent that runs can't change
+    /// during a turn. `false`: none waits.
+    pub(super) async fn plan_with_choice(&self, link: &Link, session_id: &str, plan: bool) -> Result<bool> {
+        let next = &link.projection["task"]["nextAgent"];
+        if !next.is_object() {
+            return Ok(false);
+        }
+        let mut choice = json!({"plan":plan});
+        for field in ["model", "family", "credentialSource", "effort"] {
+            if next[field].is_string() {
+                choice[field] = next[field].clone();
+            }
+        }
+        self.choose(link, session_id, choice).await?;
+        Ok(true)
+    }
+
+    /// Accepted during a turn, too, which isn't touched.
+    async fn choose(&self, link: &Link, session_id: &str, choice: Value) -> Result<()> {
         let snapshot = self
             .mutate(link, "model", "model", Method::PUT, choice)
             .await?;
@@ -48,7 +114,7 @@ impl Cloud {
         if self.store.cloud_snapshot(&link.workspace_id, &snapshot)? {
             self.emit_snapshot(session_id, &snapshot, &link.projection, true)?;
         }
-        self.store.session(session_id)
+        Ok(())
     }
 
     /// The chat shows what the next message runs on, also when another device chose it.
@@ -94,27 +160,24 @@ pub(super) fn switched(session: &str, event: &RemoteEvent, ts: i64) -> Option<Va
         Some(json!({"agent":agent["family"].as_str()?,"model":model,"name":model}))
     };
     let (from, to) = (model(&event.payload["from"])?, model(&event.payload["to"])?);
-    Some(json!({"type":"modelSwitched","sessionId":session,"from":from,"to":to,"ts":ts}))
+    let mut line = json!({"type":"modelSwitched","sessionId":session,"from":from,"to":to,"ts":ts});
+    if event.payload["from"]["plan"] == true && event.payload["to"]["plan"] == false {
+        line["planOff"] = json!(true);
+    }
+    Some(line)
 }
 
 /// What the event says of the task's model.
 pub(super) fn project(task: &mut Value, event: &RemoteEvent) {
     let p = &event.payload;
-    // Plan stays with an agent that has it.
-    let with = |agent: &Value| {
-        let mut agent = agent.clone();
-        let plans = task["agent"]["plan"] == true && agent["family"].as_str().is_some_and(can_plan);
-        agent["plan"] = json!(plans);
-        agent
-    };
     match event.kind.as_str() {
-        "model_selected" if p["pending"] == true && p["agent"].is_object() => task["nextAgent"] = with(&p["agent"]),
+        "model_selected" if p["pending"] == true && p["agent"].is_object() => task["nextAgent"] = p["agent"].clone(),
         "model_selected" => {
             task.as_object_mut().map(|task| task.remove("nextAgent"));
         }
         "model_changed" if p["to"]["family"].is_string() => {
             let other = p["to"]["family"] != task["agent"]["family"];
-            task["agent"] = with(&p["to"]);
+            task["agent"] = p["to"].clone();
             let Some(task) = task.as_object_mut() else { return };
             task.remove("nextAgent");
             // Those of the agent before.

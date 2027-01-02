@@ -182,6 +182,7 @@ fn inbox_requests_resolve_and_failures_are_deduplicated_per_turn() {
             text: "retry".into(),
             ts: 1,
             images: vec![],
+            steered: false,
         })
         .unwrap();
     assert_eq!(store.observe_supervision(&fail).unwrap().len(), 1);
@@ -235,6 +236,7 @@ fn request_ids_can_repeat_after_reconnect_but_steering_keeps_the_generation() {
             text: "steer the active turn".into(),
             ts: 1,
             images: vec![],
+            steered: false,
         })
         .unwrap();
     store.observe_supervision(&resolve).unwrap();

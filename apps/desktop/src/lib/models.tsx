@@ -20,7 +20,7 @@ export function modelName(agent: string, choice: Pick<Choice, "name" | "value"> 
 }
 
 /** The line in a chat whose model was switched. */
-export const modelSwitchText = ({ to, later }: { to: ModelRef; later?: boolean }) => `Switched to ${modelName(to.agent, { name: to.name, value: to.model }, to.model) || (AGENT_NAMES[to.agent] ?? to.agent)}${later ? ", from the next message on" : ""}`;
+export const modelSwitchText = ({ to, later, planOff }: { to: ModelRef; later?: boolean; planOff?: boolean }) => `Switched to ${modelName(to.agent, { name: to.name, value: to.model }, to.model) || (AGENT_NAMES[to.agent] ?? to.agent)}${later ? ", from the next message on" : ""}${planOff ? ". Plan is off" : ""}`;
 
 const SHORT = 14;
 const SPELLING: Record<string, string> = { gpt: "GPT", glm: "GLM", deepseek: "DeepSeek" };

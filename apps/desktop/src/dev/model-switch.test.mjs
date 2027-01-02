@@ -27,9 +27,27 @@ test("between two turns, and back: the line names the model, and everything befo
   assert.deepEqual(both(events, "claude"), ["user: one", "assistant: a", "end", "Switched to GPT-6 Astra", "user: two", "assistant: b", "end", "Switched to Opus 5.5", "user: three"]);
 });
 
-test("while a turn runs: its text stays one, and the line says from when the other model answers", () => {
-  const events = [user("one"), says("a"), to(OPUS, SONNET), says("b"), end, user("two")];
-  assert.deepEqual(both(events, "claude"), ["user: one", "assistant: ab", "Switched to Sonnet 5, from the next message on", "end", "user: two"]);
+const live = (events, agent = "claude") => shown(applyEvents(emptyTranscript(), events, agent));
+
+test("while a turn runs: its text stays one, and the line stands where the other model begins", () => {
+  const running = [user("one"), says("a"), to(OPUS, SONNET), says("b")];
+  assert.deepEqual(live(running), ["user: one", "assistant: ab", "Switched to Sonnet 5, from the next message on"]);
+  assert.deepEqual(both([...running, end, user("two")], "claude"), ["user: one", "assistant: ab", "end", "Switched to Sonnet 5", "user: two"]);
+});
+
+test("a message sent into the running turn stays above the line, with its answer: the model before answers it", () => {
+  const steered = { ...user("now"), steered: true };
+  const running = [user("one"), says("a"), to(CODEX, OPUS), steered, says("text"), thinks("thought")];
+  // Codex's late thought goes above its text: it is still Codex that speaks.
+  const above = ["user: one", "assistant: a", "user: now", "thought: thought", "assistant: text"];
+  assert.deepEqual(live(running, "codex"), [...above, "Switched to Opus 5.5, from the next message on"]);
+  assert.deepEqual(both([...running, end, user("two"), says("b")], "claude"), [...above, "end", "Switched to Opus 5.5", "user: two", "assistant: b"]);
+});
+
+test("a turn that ended without a word, as the app was closed: the next message is the other model's", () => {
+  assert.deepEqual(both([user("one"), says("a"), to(OPUS, SONNET), user("two")], "claude"), ["user: one", "assistant: a", "Switched to Sonnet 5", "user: two"]);
+  const failed = { type: "sessionState", sessionId: "s", state: "error", error: "broken" };
+  assert.deepEqual(both([user("one"), to(OPUS, SONNET), failed, user("two")], "claude"), ["user: one", "error: broken", "Switched to Sonnet 5", "user: two"]);
 });
 
 test("several choices in a row are one line, and back to the first model is none", () => {

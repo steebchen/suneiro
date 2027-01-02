@@ -1,4 +1,5 @@
-import type { Catalog } from "./api";
+import type { Catalog, Payer, Switching } from "./api";
+import { AGENT_NAMES } from "./models";
 
 /** The models that Suneiro Cloud's available agents offer, in the server's order. */
 export const offeredModels = (catalogs: Record<string, Catalog>) =>
@@ -9,6 +10,35 @@ export function learnNames(known: Record<string, string>, catalogs: Record<strin
   return { ...known, ...Object.fromEntries(offeredModels(catalogs).map(({ family, model, name }) => [nameKey(family, model), name])) };
 }
 export const nameKey = (family: string, model: string) => `${family}:${model}`;
+
+const isPayer = (value: unknown): value is Payer => value === "ploy_ai" || value === "api_key";
+/** Who can pay for the models of an agent, as the cloud lists it. */
+export const payersOf = (agent: any): Payer[] => (Array.isArray(agent?.credentialModes) ? agent.credentialModes : [agent?.credentialMode]).filter(isPayer);
+export const taskPayer = (agent: any): Payer | undefined => (isPayer(agent?.credentialSource) ? agent.credentialSource : undefined);
+/** Who pays after a switch: as before where that is possible, else the other agent's usual payer. Always sent, so it never changes unseen. */
+export const payerAfter = (payers: Payer[], present: Payer | undefined, same: boolean): Payer | undefined => (same || (present && payers.includes(present)) ? present : (payers[0] ?? present));
+export const PAYER_TEXT: Record<Payer, string> = { ploy_ai: "included in your plan", api_key: "your own API key" };
+
+/** What the next turn changes, read from a task whose choice waits. As `switching` in crates/core/src/cloud/model.rs. */
+export function switchingOf(task: Record<string, any>, canPlan: (family: string) => boolean): Switching | undefined {
+  const { agent, nextAgent: next } = task;
+  if (typeof agent?.family !== "string" || typeof next?.family !== "string") return undefined;
+  const payer = taskPayer(next);
+  return {
+    from: agent.family,
+    planOff: agent.plan === true && next.plan !== true && !canPlan(next.family),
+    payer: payer && payer !== taskPayer(agent) ? payer : null,
+    images: agent.family !== next.family && Array.isArray(task.attachments) && task.attachments.length > 0,
+  };
+}
+export const noPlanText = (family: string) => `${AGENT_NAMES[family] ?? "This agent"} has no Plan in Suneiro Cloud, so it may change files without asking.`;
+/** Said before the message that makes it so. */
+export const switchNotice = (name: string | null, family: string, { planOff, payer, images }: Switching): string[] => [
+  `${name ?? "The other model"} answers from your next message on. Programs the agent left running, such as a dev server, stop then. Your files stay.`,
+  ...(planOff ? [noPlanText(family)] : []),
+  ...(images ? ["It gets only the names of earlier images. Attach an image again if it needs it."] : []),
+  ...(payer === "api_key" ? ["It runs on your own API key, not on your plan."] : payer === "ploy_ai" ? ["It is included in your plan, and doesn't use your own API key."] : []),
+];
 
 export const CHOOSE_MODEL = "Choose the model for this task";
 export const KEEPS_MODEL = "A task keeps its model. Start a new task to use another one.";

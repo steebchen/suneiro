@@ -59,10 +59,8 @@ pub(super) fn task_event(session_id: &str, task: &Value) -> Event {
             .as_str()
             .filter(|size| !size.is_empty())
             .map(str::to_owned),
-        agent: task["nextAgent"]
-            .is_object()
-            .then(|| task["agent"]["family"].as_str().map(str::to_owned))
-            .flatten(),
+        payer: super::model::payer(&task["agent"]).map(str::to_owned),
+        switching: super::model::switching(task),
         asks: task["turns"]
             .as_array()
             .and_then(|turns| turns.last())

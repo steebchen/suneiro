@@ -5,7 +5,7 @@ import { readSchedule, readScheduleLimits, scheduledPrompt } from "../schedule";
 import { UnsupportedCommand, type Transport } from "../transport";
 import { type Archived, archiveDays, NOT_IN_ARCHIVE, readArchive } from "../archive";
 import { byActivity, isSafeCloudBrowserUrl, NO_REPOSITORY, NOT_RESTORABLE, TASKS_CLOSED, tasksClosed, withRealBranch } from "../cloud";
-import { KEEPS_MODEL, MODEL_NOT_OFFERED, modelGoneText } from "../cloudModel";
+import { KEEPS_MODEL, MODEL_NOT_OFFERED, modelGoneText, payerAfter, payersOf, taskPayer } from "../cloudModel";
 import { MACHINE_REFUSED, MACHINE_UNAVAILABLE, machineById, machineSizes } from "../cloudMachine";
 import { cloudPause } from "../cloudPause";
 import { forgetSent, moveUnsent } from "../forgetChat";
@@ -600,12 +600,7 @@ export class PhantomWebTransport implements Transport {
     answer_question: ({ sessionId, requestId, response }: { sessionId: string; requestId: string; response: Record<string, unknown> }) => this.answer(sessionId, requestId, "question", response),
     respond_permission: ({ sessionId, requestId, optionId }: { sessionId: string; requestId: string; optionId: string | null }) =>
       this.answer(sessionId, requestId, "permission", { outcome: optionId ? { outcome: "selected", optionId } : { outcome: "cancelled" } }),
-    set_plan_mode: async ({ sessionId, plan }: { sessionId: string; plan: boolean }) => {
-      const link = this.bySession(sessionId);
-      if (link.taskId) await this.mutate(link, "PATCH", "config", { plan });
-      link.plan = plan;
-      this.emit({ type: "sessionMode", sessionId, plan });
-    },
+    set_plan_mode: ({ sessionId, plan }: { sessionId: string; plan: boolean }) => this.setPlan(this.bySession(sessionId), plan),
     set_config: async ({ sessionId, configId, value }: { sessionId: string; configId: string; value: unknown }) => {
       const link = this.bySession(sessionId);
       const field = configId === "model" ? "model" : configId === "effort" || configId === "reasoning_effort" ? "effort" : null;
@@ -1756,16 +1751,41 @@ export class PhantomWebTransport implements Transport {
     const agent = caps.agents?.find((a: any) => a.family === family);
     if (agent?.available !== true) throw agentUnavailable(caps, family);
     if (!agent.models?.includes(model)) throw Object.assign(new Error(MODEL_UNAVAILABLE), { code: MODEL_NOT_OFFERED });
+    const present = link.snapshot?.task?.agent;
+    const same = present?.family === family;
+    const payer = payerAfter(payersOf(agent), taskPayer(present), same);
+    // Back to what the task has, with the effort it has: then nothing waits any more.
+    const wanted = effort ?? (same && present?.model === model ? present.effort : null);
+    // Plan that was switched for a waiting choice is still wanted with another one. Left out, the cloud takes the task's.
+    const next = link.snapshot?.task?.nextAgent;
+    const plan = next && canPlan(next.family) && canPlan(family) ? { plan: next.plan === true } : {};
     let lost: unknown;
-    const answer = await this.holding(link, () => this.mutate(link, "PUT", "model", { model, family, ...(effort ? { effort } : {}) })).catch((e) => {
+    await this.choose(link, { model, family, ...(payer ? { credentialSource: payer } : {}), ...(wanted ? { effort: wanted } : {}), ...plan }).catch((e) => {
       if (e instanceof PhantomError && e.definite) throw e;
       lost = e;
     });
-    if (answer?.task?.id === link.taskId) this.takeModel(link, answer.task);
     // The task says the rest, and without an answer also whether it has the model.
     await this.syncAgain(link).catch(() => {});
     if (lost && (link.session.agentId !== family || link.session.model !== model)) throw lost;
     return { ...link.session };
+  }
+
+  /** What the next turn runs on. Accepted during a turn, too, which isn't touched. */
+  private async choose(link: Link, choice: Record<string, unknown>) {
+    const answer = await this.holding(link, () => this.mutate(link, "PUT", "model", choice));
+    if (answer?.task?.id === link.taskId) this.takeModel(link, answer.task);
+  }
+
+  private async setPlan(link: Link, plan: boolean) {
+    const next = link.snapshot?.task?.nextAgent;
+    // While a choice waits Plan is part of it. The settings of the agent that runs can't change during a turn.
+    if (link.taskId && next) {
+      const { model, family, credentialSource, effort } = next;
+      await this.choose(link, { model, family, ...(credentialSource ? { credentialSource } : {}), ...(effort ? { effort } : {}), plan });
+      await this.syncAgain(link).catch(() => {});
+    } else if (link.taskId) await this.mutate(link, "PATCH", "config", { plan });
+    link.plan = plan;
+    this.emit({ type: "sessionMode", sessionId: link.session.id, plan });
   }
 
   private setMachine(link: Link, size: string | null) {

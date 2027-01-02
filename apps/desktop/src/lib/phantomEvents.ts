@@ -16,6 +16,7 @@
  * its model can change, and it has a row for every note of a task, for what Root remembers, and for each summary of the chat.
  */
 import type { CoreEvent, Usage } from "./api";
+import { switchingOf, taskPayer } from "./cloudModel";
 import { canPlan } from "./web/agentMode";
 import { phaseOf, type Phase } from "./cloudStatus";
 import { editPermission } from "./editPermission";
@@ -251,7 +252,7 @@ export function normalizeEvent(session: string, event: RemoteEvent, ts: number, 
       // A task's own names the agent, too. Root has only one.
       if (str(p.from?.family) && str(p.to?.family)) {
         const named = ({ family, model }: any) => ({ agent: family, model: str(model) ?? "", name: str(model) ?? "" });
-        value = { type: "modelSwitched", sessionId: session, from: named(p.from), to: named(p.to), ts };
+        value = { type: "modelSwitched", sessionId: session, from: named(p.from), to: named(p.to), ts, ...(p.from.plan === true && p.to.plan === false ? { planOff: true } : {}) };
         break;
       }
       value = str(p.to?.id) ? { type: "rootModel", sessionId: session, change: "changed", model: { id: p.to.id, name: modelName(p.to) } } : { type: "cloudIgnored", sessionId: session };
@@ -334,6 +335,7 @@ function workspaceCommand(sessionId: string, { type, payload: p }: RemoteEvent) 
 /** What the task says of its pull request; the app checks it (`publishOffer`). `cloud_task` in `cloud.rs`. */
 export function cloudTask(sessionId: string, task: Record<string, any>, ended: boolean): CoreEvent {
   const { publish, executionExpiresAt: end } = task;
+  const switching = switchingOf(task, canPlan);
   return {
     type: "cloudTask",
     sessionId,
@@ -344,7 +346,8 @@ export function cloudTask(sessionId: string, task: Record<string, any>, ended: b
     ended,
     ...(str(task.machineSize) ? { machineSize: task.machineSize } : {}),
     ...(asksOf(task) ? { asks: asksOf(task)! } : {}),
-    ...(task.nextAgent && str(task.agent?.family) ? { agent: task.agent.family } : {}),
+    ...(taskPayer(task.agent) ? { payer: taskPayer(task.agent) } : {}),
+    ...(switching ? { switching } : {}),
   };
 }
 
@@ -416,7 +419,7 @@ export function projectEvent(snapshot: TaskSnapshot, event: RemoteEvent): TaskSn
       }
       break;
     case "model_selected":
-      if (p.pending === true && p.agent) task.nextAgent = { ...p.agent, plan: task.agent?.plan === true && canPlan(p.agent.family) };
+      if (p.pending === true && p.agent) task.nextAgent = { ...p.agent };
       else delete task.nextAgent;
       break;
     case "model_changed":
@@ -426,8 +429,7 @@ export function projectEvent(snapshot: TaskSnapshot, event: RemoteEvent): TaskSn
         task.configOptions = [];
         delete task.runtimeCapabilities;
       }
-      // Plan stays with an agent that has it.
-      task.agent = { ...p.to, plan: task.agent?.plan === true && canPlan(p.to.family) };
+      task.agent = { ...p.to };
       delete task.nextAgent;
       break;
     case "config":

@@ -91,7 +91,7 @@ mod tests {
     #[test]
     fn tool_name_in_plain_text_or_user_prompt_cannot_pass() {
         let events = vec![
-            Event::UserMessage { session_id: "session".into(), text: "suneiro_reports BRIDGE_REPORTS_OK".into(), ts: 0, images: vec![] },
+            Event::UserMessage { session_id: "session".into(), text: "suneiro_reports BRIDGE_REPORTS_OK".into(), ts: 0, images: vec![], steered: false },
             update(json!({"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"suneiro_reports BRIDGE_REPORTS_OK"}})),
         ];
         assert_eq!(reports_evidence(&events, "session"), (false, false));

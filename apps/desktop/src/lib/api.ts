@@ -97,7 +97,12 @@ export type CheckRun = {
 export type RepoConfig = { scripts: { setup?: string | null; run?: string | null; archive?: string | null }; copy: string[] };
 
 export type Choice = { value: string; name: string; description?: string | null };
-export type Catalog = { models: Choice[]; efforts: Choice[]; hasFast: boolean; updatedAt: number };
+/** The model included in Suneiro Cloud, or the user's own key. */
+export type Payer = "ploy_ai" | "api_key";
+/** What changes with the next turn: `from` is the agent that runs until then, `payer` the other one if it changes, `images`: earlier ones don't go along. */
+export type Switching = { from: string; planOff: boolean; payer: Payer | null; images: boolean };
+/** `payers`: cloud only, who can pay for this agent's models, the usual one first. */
+export type Catalog = { payers?: Payer[]; models: Choice[]; efforts: Choice[]; hasFast: boolean; updatedAt: number };
 export type LoadoutEntry = { agent: string; model: string; effort?: string | null };
 
 export type Usage = {
@@ -275,12 +280,14 @@ export type CoreEvent = (| { type: "cloudRecoveryState"; sessionId: string; stat
   | { type: "accounts"; provider: string; accounts: Account[] }
   | { type: "sessionAccount"; sessionId: string; accountId: string }
   | { type: "accountSwitched"; sessionId: string; from: string | null; to: string; limit: string | null; resetsAt: number | null; modelFrom: string | null; modelTo: string | null; ts: number }
-  | { type: "modelSwitched"; sessionId: string; from: ModelRef; to: ModelRef; ts: number }
+  | { type: "modelSwitched"; sessionId: string; from: ModelRef; to: ModelRef; /** Plan was on, and the other agent has none. */ planOff?: true; ts: number }
+  /** What the user answered to the agent. Only for an agent that takes over the chat (`handoff.rs`). */
+  | { type: "answered"; sessionId: string; about: string; answer: string }
   | { type: "workspaceAdded"; workspace: Workspace }
   | { type: "delegationChanged"; sessionId: string; task: DelegatedTask }
   | { type: "sessionUpdate"; sessionId: string; update: AcpUpdate }
   /** `queuedId`: the entry of the cloud's list (`cloudQueue`) that became this message. */
-  | { type: "userMessage"; sessionId: string; text: string; ts: number; images?: string[]; queuedId?: string }
+  | { type: "userMessage"; sessionId: string; text: string; ts: number; images?: string[]; queuedId?: string; /** local chats: it went into the running turn */ steered?: true }
   /** The messages that wait in Suneiro Cloud, and how many it takes; `items` null where it keeps none itself. */
   | { type: "cloudQueue"; sessionId: string; items: QueueItem[] | null; /** The cloud's queue is switched off: what is still in it (`items` is null then). */ held?: QueueItem[]; limit: number | null }
   /** Desktop: the cloud task is paused, or its files are gone (`cloud/pause.rs`); null: it goes on. The store reads it as the web's `sessionState` (`fromPause`). `cause`: the event of its last turn's failure. */
@@ -288,7 +295,7 @@ export type CoreEvent = (| { type: "cloudRecoveryState"; sessionId: string; stat
   /** Cloud: one of the commands that end in a pull request was taken, or has finished. A result can come with an error: then its work is done and only something after it failed. */
   | { type: "workspaceCommand"; sessionId: string; commandId: string; operation: "commit" | "push" | "pr"; phase: "queued" | "done"; result?: { revision?: string; contentHash?: string; branch?: string; url?: string; number?: number }; error?: { code: string; url?: string; number?: number } }
   /** Cloud: what the task says of its pull request, and until when its machine is there at the latest (ms). */
-  | { type: "cloudTask"; sessionId: string; taskId: string; /** the last turn, if it ended with a question */ asks?: string; repositoryId: string; publish: { branch: string; available: boolean; reason?: string } | null; executionExpiresAt: number | null; /** Nothing runs in it any more. */ ended: boolean; /** The machine it runs on, by the ID in the capabilities. Not there: the cloud doesn't say. */ machineSize?: string; /** The agent that runs, while the user's choice of another one waits for the next turn. */ agent?: string }
+  | { type: "cloudTask"; sessionId: string; taskId: string; /** the last turn, if it ended with a question */ asks?: string; repositoryId: string; publish: { branch: string; available: boolean; reason?: string } | null; executionExpiresAt: number | null; /** Nothing runs in it any more. */ ended: boolean; /** The machine it runs on, by the ID in the capabilities. Not there: the cloud doesn't say. */ machineSize?: string; /** Who pays for its model. */ payer?: Payer; /** The user's choice of another model waits for the next turn. */ switching?: Switching }
   /** Cloud, a chat that hasn't started: the machine picked for its task; null: the account's default. */
   | { type: "cloudMachine"; sessionId: string; size: string | null }
   | { type: "checkpoint"; sessionId: string; commit: string }

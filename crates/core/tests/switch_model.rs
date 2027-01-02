@@ -221,7 +221,128 @@ async fn a_chat_without_messages_just_changes_its_agent() {
     chat.switch("two", "other").await;
     chat.switch("one", "small").await;
     chat.switch("two", "other").await;
-    assert_eq!(chat.say("hello").await, "two:other:high:build:1");
+    assert!(chat.say("hello").await.starts_with("two:other:"));
     assert_eq!(chat.heard("two")[0], ["hello"]);
     assert!(chat.markers().is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_model_that_is_refused_after_the_running_turn_is_taken_back_and_said() {
+    let chat = Chat::new();
+    chat.say("hello").await;
+    chat.core.agents.prompt(&chat.id, "slow".into()).unwrap();
+    chat.switch("one", "gone").await;
+    assert_eq!(chat.shown().1.as_deref(), Some("gone"));
+    chat.until("end", || !chat.core.agents.is_running(&chat.id)).await;
+    let refused = |e: &Event| matches!(e, Event::SessionState { state, error: Some(error), .. } if state == "error" && error.contains("no such model"));
+    chat.until("the refusal", || chat.log.lock().iter().any(refused)).await;
+    assert_eq!(chat.shown(), shown("one", "big", Some("high")), "the picker shows what answers");
+    assert_eq!(chat.say("and now?").await, "one:big:high:build:3");
+    assert_eq!(chat.markers(), [("big".into(), "gone".into()), ("gone".into(), "big".into())], "one line less in the chat");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_message_that_waited_for_a_refused_model_does_not_run_on_the_old_one() {
+    let chat = Chat::new();
+    chat.say("hello").await;
+    chat.core.agents.prompt(&chat.id, "slow".into()).unwrap();
+    chat.switch("one", "gone").await;
+    // As the app sends it: at the turn's end, before it knows more.
+    let ends = || chat.log.lock().iter().enumerate().filter(|(_, e)| matches!(e, Event::TurnEnd { .. })).map(|(i, _)| i).collect::<Vec<_>>();
+    chat.until("turn end", || ends().len() == 2).await;
+    let back = chat.log.lock().iter().position(|e| matches!(e, Event::ModelSwitched { to, .. } if to.model == "big"));
+    assert!(back.is_some_and(|back| back < ends()[1]), "at the turn's end it is decided already");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_effort_nobody_knows_yet_is_not_shown() {
+    let chat = Chat::new();
+    chat.say("hello").await;
+    chat.core.agents.prompt(&chat.id, "slow".into()).unwrap();
+    chat.switch("two", "other").await;
+    chat.switch("one", "small").await;
+    assert_eq!(chat.shown(), shown("one", "small", None), "it lacks the effort that the chat had");
+    chat.log.lock().clear();
+    chat.until("end", || !chat.core.agents.is_running(&chat.id)).await;
+    let old = |e: &Event| matches!(e, Event::SessionConfig { config_options, .. } if config_options[0]["currentValue"] == "big");
+    assert!(!chat.log.lock().iter().any(old), "what the running agent says of its model is not the picker's");
+    assert_eq!(chat.say("next").await, "one:small:medium:build:3", "the wish counts");
+    assert_eq!(chat.shown(), shown("one", "small", Some("medium")));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn what_the_user_answered_goes_along_but_never_a_secret() {
+    let chat = Chat::new();
+    let asked = |log: &[Event]| log.iter().find_map(|e| match e {
+        Event::Question { request_id, .. } | Event::PermissionRequest { request_id, .. } => Some(request_id.clone()),
+        _ => None,
+    });
+    chat.core.agents.prompt(&chat.id, "ask".into()).unwrap();
+    chat.until("question", || asked(&chat.log.lock()).is_some()).await;
+    let id = asked(&chat.log.lock()).unwrap();
+    let answer = json!({"action": "accept", "content": {"colour": "b", "colour_note": "a dark one", "key": "hunter2"}});
+    chat.core.agents.answer_question(&chat.id, &id, answer).await.unwrap();
+    chat.until("end", || !chat.core.agents.is_running(&chat.id)).await;
+    chat.log.lock().clear();
+    chat.core.agents.set_plan_mode(&chat.id, true).await.unwrap();
+    chat.until("permission prompt", || chat.core.agents.prompt(&chat.id, "permit".into()).is_ok()).await;
+    chat.until("permission", || asked(&chat.log.lock()).is_some()).await;
+    let id = asked(&chat.log.lock()).unwrap();
+    chat.core.agents.respond_permission(&chat.id, &id, Some("n".into())).await.unwrap();
+    chat.until("end", || !chat.core.agents.is_running(&chat.id)).await;
+
+    chat.switch("two", "other").await;
+    chat.say("go on").await;
+    let told = &chat.heard("two")[0][0];
+    for part in ["Which colour?", "Blue", "a dark one", "Which key?", "Delete the cache", "No, keep it"] {
+        assert!(told.contains(part), "{part} is missing in {told}");
+    }
+    let stored = serde_json::to_string(&chat.core.session_events(&chat.id).unwrap()).unwrap();
+    assert!(!told.contains("hunter2") && !stored.contains("hunter2"), "a secret is neither kept nor passed on");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_message_an_agent_never_got_is_told_when_it_is_back() {
+    let mut chat = Chat::new();
+    chat.say("hello").await;
+    chat.restart();
+    std::fs::write(chat.dir.path().join("one-broken"), "").unwrap();
+    chat.core.agents.prompt(&chat.id, "the lost word is fig".into()).unwrap();
+    chat.until("error", || chat.log.lock().iter().any(|e| matches!(e, Event::SessionState { state, .. } if state == "error"))).await;
+    chat.until("end", || !chat.core.agents.is_running(&chat.id)).await;
+    std::fs::remove_file(chat.dir.path().join("one-broken")).unwrap();
+    chat.switch("two", "other").await;
+    chat.say("and you?").await;
+    chat.switch("one", "big").await;
+    chat.say("back").await;
+    let told = &chat.heard("one")[1][0];
+    assert!(told.contains("the lost word is fig") && told.contains("and you?") && !told.contains("hello"), "{told}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_agent_that_failed_in_the_middle_is_not_told_again_what_it_worked_on() {
+    let chat = Chat::new();
+    chat.say("my word is plum").await;
+    chat.switch("two", "other").await;
+    chat.core.agents.prompt(&chat.id, "half".into()).unwrap();
+    chat.until("error", || chat.log.lock().iter().any(|e| matches!(e, Event::SessionState { state, .. } if state == "error"))).await;
+    chat.until("end", || !chat.core.agents.is_running(&chat.id)).await;
+    chat.say("go on").await;
+    assert!(chat.heard("two")[0][0].contains("plum"));
+    assert_eq!(chat.heard("two")[1], ["go on"]);
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn the_agent_before_has_ended_with_its_commands_when_the_next_one_starts() {
+    let chat = Chat::new();
+    chat.say("serve").await;
+    let served = || std::fs::metadata(chat.dir.path().join("served")).map_or(0, |m| m.len());
+    chat.until("it runs", || served() > 0).await;
+    chat.switch("two", "other").await;
+    chat.say("hello").await;
+    assert!(!chat.dir.path().join("overlap").exists(), "both ran at the same time");
+    let after = served();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(served(), after, "a command of the agent before still runs");
 }

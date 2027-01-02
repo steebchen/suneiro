@@ -530,6 +530,21 @@ test("a local chat has no message without a clear answer", async () => {
   assert.doesNotMatch(screen(), /Fix the login|Not confirmed|Try again/);
 });
 
+test("the model chosen during a turn is shown without the effort of the one before, whatever that one still says", async () => {
+  await open("/Users/dev/oslo");
+  const option = (id, category, currentValue, ...values) => ({ id, category, type: "select", currentValue, options: values.map((value) => ({ value, name: value })) });
+  const config = [option("model", "model", "opus", "opus", "haiku"), option("effort", "thought_level", "high", "low", "high"), option("fast", "model_config", "off", "on", "off")];
+  await events({ type: "userMessage", text: "Fix it", ts: 1 }, { type: "sessionState", state: "running", error: null }, { type: "sessionConfig", configOptions: config });
+  core.switchTo = async () => {};
+  await actions.switchModel("ws", "chat", { agent: "claude", model: "haiku" });
+  const session = () => useStore.getState().sessions.ws[0];
+  assert.deepEqual([session().model, session().effort], ["haiku", null]);
+  assert.deepEqual(view().config.map((c) => c.id), ["model"], "controls of the model that answers now aren't the chosen one's");
+  assert.doesNotMatch(screen(), /high/);
+  await actions.switchModel("ws", "chat", { agent: "claude", model: "opus", effort: "low" });
+  assert.equal(session().effort, "low", "one that the user picked is shown");
+});
+
 test("a local chat goes on with another agent's model: shown at once, and put back if it can't", async () => {
   await open("/Users/dev/oslo");
   const config = [{ id: "model", category: "model", type: "select", currentValue: "opus", options: [{ value: "opus", name: "Opus" }] }];

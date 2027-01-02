@@ -463,7 +463,7 @@ fn supervision_event(event: &Event) -> Option<Event> {
         "permissionResolved" => Event::PermissionResolved { session_id: session_id.clone(), request_id: text("requestId")? },
         "sessionState" => Event::SessionState { session_id: session_id.clone(), state: text("state")?, error: text("error"), phase: None },
         "turnEnd" => Event::TurnEnd { session_id: session_id.clone(), stop_reason: text("stopReason").unwrap_or_else(|| "end_turn".into()), ts: value["ts"].as_i64().unwrap_or(0), for_message: false },
-        "userMessage" => Event::UserMessage { session_id: session_id.clone(), text: text("text").unwrap_or_default(), ts: value["ts"].as_i64().unwrap_or(0), images: vec![] },
+        "userMessage" => Event::UserMessage { session_id: session_id.clone(), text: text("text").unwrap_or_default(), ts: value["ts"].as_i64().unwrap_or(0), images: vec![], steered: false },
         "usage" => {
             let usage: crate::usage::PricedUsage = serde_json::from_value(value["usage"].clone()).ok()?;
             if usage.record.session_id != *session_id { return None; }

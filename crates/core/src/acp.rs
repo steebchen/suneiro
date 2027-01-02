@@ -77,6 +77,62 @@ fn kill_group(pid: u32) -> std::process::Command {
     kill
 }
 
+/// A process with its group, which tells it from a later one with the same number.
+#[cfg(unix)]
+type Process = (u32, u32);
+
+/// The processes that are left of these, or all that `root` started and itself. Agents start their commands in groups of
+/// their own, which the end of the agent's group doesn't reach. One that was detached for good has no parent here any more, and
+/// goes on, as the user may want it to.
+#[cfg(unix)]
+fn processes(root: Option<u32>, known: &[Process]) -> Vec<Process> {
+    let listed = crate::env::std_command("ps").args(["-axo", "pid=,ppid=,pgid=,stat="]).stderr(Stdio::null()).output();
+    let listed = listed.map(|out| String::from_utf8_lossy(&out.stdout).into_owned()).unwrap_or_default();
+    let all: Vec<(u32, u32, u32)> = listed
+        .lines()
+        .filter_map(|line| {
+            let mut words = line.split_whitespace();
+            let mut number = || words.next()?.parse().ok();
+            let (pid, parent, group) = (number()?, number()?, number()?);
+            // Ended, and only not collected yet.
+            (!words.next()?.starts_with('Z')).then_some((pid, parent, group))
+        })
+        .collect();
+    let Some(root) = root else { return all.iter().map(|p| (p.0, p.2)).filter(|p| known.contains(p)).collect() };
+    let mut found: Vec<Process> = all.iter().filter(|p| p.0 == root).map(|p| (p.0, p.2)).collect();
+    let mut next = 0;
+    while let Some((parent, _)) = found.get(next).copied() {
+        next += 1;
+        found.extend(all.iter().filter(|p| p.1 == parent && p.0 != parent).map(|p| (p.0, p.2)));
+    }
+    found
+}
+
+#[cfg(unix)]
+fn signal(name: &str, processes: &[Process]) {
+    if !processes.is_empty() {
+        let pids = processes.iter().map(|p| p.0.to_string());
+        let _ = crate::env::std_command("kill").arg(name).arg("--").args(pids).stdout(Stdio::null()).stderr(Stdio::null()).status();
+    }
+}
+
+/// Ends an agent with its commands, and returns once they are gone: first it may save what it has.
+#[cfg(unix)]
+fn end_all(root: u32) {
+    let mut left = processes(Some(root), &[]);
+    for (name, looks) in [("-TERM", 60), ("-KILL", 40)] {
+        signal(name, &left);
+        for _ in 0..looks {
+            left = processes(None, &left);
+            if left.is_empty() {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(25));
+        }
+    }
+    log::warn!("{} processes of an agent didn't end", left.len());
+}
+
 struct Transport {
     pending: Pending,
     alive: AtomicBool,
@@ -446,6 +502,16 @@ impl AcpConnection {
     /// The app ended the agent, which didn't exit by itself.
     pub fn was_killed(&self) -> bool {
         self.killed.load(Ordering::SeqCst)
+    }
+
+    /// For another agent that takes its place: returns once nothing of it works in the folder any more.
+    pub async fn end(&self) {
+        #[cfg(unix)]
+        if let Some(pid) = self.transport.pid.filter(|_| self.is_alive()) {
+            self.killed.store(true, Ordering::SeqCst);
+            let _ = tokio::task::spawn_blocking(move || end_all(pid)).await;
+        }
+        self.kill();
     }
 
     pub fn kill(&self) {

@@ -846,7 +846,7 @@ impl Cloud {
         let _guard = lock.lock().await;
         let link = self.session_link(session_id)?;
         self.ensure_recovery_writes_allowed(&link)?;
-        if link.task_id.is_some() {
+        if link.task_id.is_some() && !self.plan_with_choice(&link, session_id, plan).await? {
             self.mutate(
                 &link,
                 "config",

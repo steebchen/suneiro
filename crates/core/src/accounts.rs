@@ -190,6 +190,9 @@ struct Refusal {
 /// turn: that message is already part of the conversation.
 pub(crate) const CONTINUE: &str = "The account used until now reached its usage limit, so this conversation continues on another account. Nothing was lost. Continue exactly where you stopped.";
 
+/// The same for an agent that didn't find its conversation on the next account: it gets the whole chat before this.
+pub(crate) const CONTINUE_CHAT: &str = "The last message of the user in this conversation is not done yet. Do it now, and go on exactly where the assistant stopped.";
+
 /// Account for one-off CLI calls (titles, commit messages) that have no chat.
 static ONE_OFF: RwLock<Option<AccountEnv>> = RwLock::new(None);
 

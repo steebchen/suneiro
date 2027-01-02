@@ -448,7 +448,7 @@ test("a started chat changes its model twice, in its agent and across agents: on
       await enter();
       await answered("And the tests");
       await until("the line", () => lines().length === 2);
-      assert.deepEqual(choicesOf(p), [{ model: ASTRA.id, family: "codex" }, { model: HAIKU.id, family: "claude" }]);
+      assert.deepEqual(choicesOf(p), [{ model: ASTRA.id, family: "codex", credentialSource: "ploy_ai" }, { model: HAIKU.id, family: "claude", credentialSource: "ploy_ai" }]);
       assert.equal(p.tasks.size, 1, "the same task");
       const whole = () => {
         assert.deepEqual(lines(), [ASTRA.id, HAIKU.id]);
@@ -507,6 +507,140 @@ test("Plan stays with an agent that has it, and goes with one that doesn't", () 
       await pick("Claude Haiku 5");
       await until("taken back", () => shown() === "Claude Haiku 5" && plan());
       assert.equal(p.tasks.size, 1);
+    },
+    SWITCHES,
+  ));
+
+const SONNET = { id: "claude-sonnet-6", name: "Claude Sonnet 6" };
+const costs = () => text($("main [data-switch-notice]"));
+const stops = /Programs the agent left running, such as a dev server, stop then/;
+
+test("what the change costs is said at the text box before the next message, and is gone after it", () =>
+  run(
+    [agent("claude", [HAIKU, SONNET]), agent("codex", [LUNA], { credentialMode: "api_key" })],
+    async (p) => {
+      await app.newChat();
+      await attach();
+      await type("Fix it");
+      await enter();
+      await answered("Fix it");
+      await act(async () => actions.togglePlan(sessionId()));
+      const [task] = p.tasks.values();
+      await until("plan", () => task.agent.plan === true);
+      assert.ok(!$("main [data-switch-notice]"));
+      // Inside the agent only the programs stop.
+      await pick("Claude Sonnet 6");
+      await until("the notice", () => costs().includes("Claude Sonnet 6"));
+      assert.match(costs(), stops);
+      assert.doesNotMatch(costs(), /Plan|image|key/);
+      // The other agent: no Plan, no images, another payer. The menu says who pays before the choice, too.
+      await click(picker());
+      const row = choices().find((c) => text(c).startsWith("GPT-6 Luna"));
+      assert.match(text(row), /your own API key/);
+      await click(row);
+      await until("the notice", () => costs().includes("GPT-6 Luna"));
+      assert.match(costs(), stops);
+      assert.match(costs(), /has no Plan in Suneiro Cloud.*may change files/);
+      assert.match(costs(), /only the names of earlier images/);
+      assert.match(costs(), /runs on your own API key/);
+      assert.equal(choicesOf(p).at(-1).credentialSource, "api_key");
+      assert.equal(messages(p).length, 0);
+      await type("And the docs");
+      await enter();
+      await answered("And the docs");
+      await until("no notice", () => !$("main [data-switch-notice]"));
+      assert.equal(task.agent.credentialSource, "api_key");
+    },
+    SWITCHES,
+  ));
+
+test("the payer stays where the other agent has it, and a choice is taken back with everything it changed", () =>
+  run(
+    [agent("codex", [LUNA]), agent("claude", [HAIKU], { credentialMode: "api_key", credentialModes: ["api_key", "ploy_ai"] })],
+    async (p) => {
+      await app.newChat("Fix it");
+      const [task] = p.tasks.values();
+      task.agent.effort = "high";
+      await app.look();
+      await pick("Claude Haiku 5");
+      await until("the choice", () => task.nextAgent?.model === HAIKU.id);
+      assert.equal(task.nextAgent.credentialSource, "ploy_ai");
+      assert.doesNotMatch(costs(), /key|plan/i);
+      await pick("GPT-6 Luna");
+      await until("taken back", () => shown() === "GPT-6 Luna" && !$("main [data-switch-notice]"));
+      assert.equal(task.nextAgent, undefined);
+    },
+    SWITCHES,
+  ));
+
+for (const order of ["after", "before"])
+  test(`Plan switched on ${order} the choice counts for the next message, also while a turn runs`, () =>
+    run(
+      [agent("claude", [HAIKU, SONNET])],
+      async (p) => {
+        await app.newChat("Fix it");
+        const [task] = p.tasks.values();
+        const plan = () => s().views[sessionId()].plan;
+        if (order === "before") {
+          await act(async () => actions.togglePlan(sessionId()));
+          await until("plan", () => task.agent.plan === true);
+        }
+        await type("And the docs");
+        await enter();
+        await until("the turn", () => s().views[sessionId()]?.state === "running");
+        await pick("Claude Sonnet 6");
+        await until("the choice", () => task.nextAgent?.model === SONNET.id);
+        const configs = () => p.requests.filter((r) => r.method === "PATCH" && r.path.endsWith("/config")).length;
+        const before = configs();
+        if (order === "after") await act(async () => actions.togglePlan(sessionId()));
+        await until("Plan waits with the choice", () => task.nextAgent?.plan === true);
+        await app.look();
+        assert.ok(plan(), "and is shown");
+        assert.equal(configs(), before, "the settings of the running turn are not touched");
+        assert.deepEqual([task.nextAgent.model, task.nextAgent.credentialSource], [SONNET.id, "ploy_ai"]);
+        // Off and on again.
+        await act(async () => actions.togglePlan(sessionId()));
+        await until("off", () => task.nextAgent.plan === false && !plan());
+        await act(async () => actions.togglePlan(sessionId()));
+        await until("on", () => task.nextAgent.plan === true && plan());
+        // Another choice meanwhile keeps it.
+        await pick("Claude Haiku 5");
+        await until("the other choice", () => shown() === "Claude Haiku 5" && !(task.nextAgent?.model === SONNET.id));
+        assert.ok((task.nextAgent ?? task.agent).plan && plan());
+        await pick("Claude Sonnet 6");
+        await until("the choice", () => task.nextAgent?.model === SONNET.id && task.nextAgent.plan === true);
+        await act(async () => p.finish(task.id));
+        await until("the end", () => s().views[sessionId()]?.state === "idle");
+        await type("And the tests");
+        await enter();
+        await until("the turn", () => task.agent.model === SONNET.id);
+        assert.equal(task.agent.plan, true);
+        assert.ok(plan());
+      },
+      { ...SWITCHES, repliesRun: true },
+    ));
+
+test("a refused change: a sentence of its own for each reason, and the chat keeps its model", () =>
+  run(
+    [agent("codex", [LUNA, ASTRA])],
+    async (p) => {
+      await app.newChat("Fix it");
+      for (const [status, code, said] of [
+        [409, "model_switch_unavailable", "This task can't change its model. Start a new task to use another one."],
+        [409, "connection_required", "This model runs on your own API key, and none is connected for it. Connect one, or choose another model."],
+        [409, "task_unavailable", "This task is archived or deleted. Restore it first, if it is in the archive."],
+        [410, "files_gone", "The files of this task are gone, so it can't go on. Start a new task."],
+        [403, "execution_not_enabled", "Suneiro Cloud isn't open for your account yet."],
+        [409, "provider_unavailable", "This agent isn't available in Suneiro Cloud right now. Choose another model."],
+        [409, "payer_change_unconfirmed", "Another payer would pay for this model, so nothing was changed. Choose it again to see who."],
+        [409, "plan_unavailable", "This agent has no Plan in Suneiro Cloud."],
+      ]) {
+        p.controls.refuseModel = { status, code };
+        await pick("GPT-6 Astra");
+        await until(code, () => s().toast?.text === said);
+        assert.equal(shown(), "GPT-6 Luna", code);
+        await act(async () => app.useStore.setState({ toast: null }));
+      }
     },
     SWITCHES,
   ));

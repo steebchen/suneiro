@@ -366,6 +366,30 @@ async fn root_keeps_only_its_own_tools_on_another_account() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_chat_that_moves_without_its_conversation_gets_the_whole_chat() {
+    let f = Fixture::new();
+    f.core.refresh_accounts("claude").await.unwrap();
+    let second = f.add("second@example.test").await;
+    f.core.agents.register(AgentDef {
+        id: "one".into(),
+        name: "one".into(),
+        command: "node".into(),
+        args: vec![concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/switch_acp.mjs").into(), "one".into()],
+    });
+    f.core.switch_model("s", "one", "small", None).await.unwrap();
+    f.say("my word is plum").await;
+    // The next account doesn't find the conversation that Claude began on the first one.
+    let projects = f.home(&second).join("projects");
+    std::fs::remove_file(&projects).unwrap();
+    std::fs::create_dir(&projects).unwrap();
+    f.refuse(OWN, now() + HOUR);
+    f.core.switch_model("s", "claude", "sonnet", None).await.unwrap();
+    let answer = f.say("and what is it?").await;
+    assert!(answer.contains("second@example.test heard"), "{answer}");
+    assert!(answer.contains("my word is plum") && answer.contains("and what is it?"), "it knows nothing of the chat: {answer}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_chat_that_started_to_use_paid_credits_moves_on_with_the_next_message() {
     let f = Fixture::new();
     f.core.refresh_accounts("claude").await.unwrap();

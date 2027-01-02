@@ -248,6 +248,9 @@ impl Store {
             Ok(forgotten.sessions)
         })();
         let _ = conn.execute_batch("PRAGMA secure_delete=FAST; PRAGMA wal_checkpoint(TRUNCATE);");
+        for chat in result.iter().flatten() {
+            let _ = std::fs::remove_dir_all(self.handoff_dir(chat));
+        }
         result
     }
 }

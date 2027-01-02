@@ -26,7 +26,7 @@ import { isModelRefusal, learnNames, modelGoneText, nameKey } from "./cloudModel
 import { isMachineRefusal, MACHINE_REFUSED } from "./cloudMachine";
 import { fromSchedule, type ScheduleLimits } from "./schedule";
 import { dropGoneMachine, forgetMachines, handleMachineEvents, machinesAsOf, machineStored, takeMachines, useMachines } from "./machineStore";
-import { effortOption, modelOption } from "./models";
+import { effortOption, fastOption, modelOption } from "./models";
 import { afterEdit, inComposer, NEW_TASK, withoutSent, type Outgoing, type SentDraft, type SentRef, type StoredMessage, type StoredSentDraft } from "./sentDraft";
 import { chatStatus, lastTurn, type Phase, shortStatus } from "./cloudStatus";
 import { attachable } from "./cloudImages";
@@ -833,8 +833,8 @@ function handleEvents(events: CoreEvent[]) {
           v.cloudConnection = { ...v.cloudConnection, connected: e.connected, error: e.error, ...(e.taskId ? { taskId: e.taskId } : {}), ...(e.planPays === undefined ? {} : { planPays: e.planPays }) };
           break;
         case "cloudTask": {
-          const { taskId, repositoryId, publish, executionExpiresAt, ended, machineSize } = e;
-          const cloudTask = { taskId, repositoryId, publish, executionExpiresAt, ended, ...(machineSize ? { machineSize } : {}) };
+          const { taskId, repositoryId, publish, executionExpiresAt, ended, machineSize, payer, switching } = e;
+          const cloudTask = { taskId, repositoryId, publish, executionExpiresAt, ended, ...(machineSize ? { machineSize } : {}), ...(payer ? { payer } : {}), ...(switching ? { switching } : {}) };
           // It comes with every read of the task: the same one renders nothing again.
           if (JSON.stringify(v.cloudTask) !== JSON.stringify(cloudTask)) v.cloudTask = cloudTask;
           break;
@@ -909,7 +909,7 @@ function handleEvents(events: CoreEvent[]) {
       }
     }
     // Transcript events, including the ones handled above that also render.
-    v.transcript = applyEvents(v.transcript, list, v.cloudTask?.agent ?? agentOf(sessions, sessionId));
+    v.transcript = applyEvents(v.transcript, list, v.cloudTask?.switching?.from ?? agentOf(sessions, sessionId));
     const finished = list.find((e) => e.type === "turnEnd");
     if (finished) v.turnEnds++;
     if (list.some((e) => e.type === "changesStored")) v.changesStored++;
@@ -1980,7 +1980,7 @@ export const actions = {
       const merged = mergeCloudHistory(events, pending);
       // Why the task ended, or that it is only paused, can be known only from the task itself, whose answer may have come first.
       const ended = pending.filter((e) => e.type === "sessionState" && e.cloudSeq === undefined && (!!e.failure || !!e.pause)).slice(-1);
-      const transcript = applyEvents(emptyTranscript(), [...merged, ...ended], get().views[sessionId]?.cloudTask?.agent ?? agentOf(get().sessions, sessionId));
+      const transcript = applyEvents(emptyTranscript(), [...merged, ...ended], get().views[sessionId]?.cloudTask?.switching?.from ?? agentOf(get().sessions, sessionId));
       const highwater = merged.reduce((max, event) => Math.max(max, event.cloudSeq ?? -1), cloudHighwater.get(sessionId) ?? -1);
       if (highwater >= 0) cloudHighwater.set(sessionId, highwater);
       historyLive.delete(sessionId);
@@ -2328,9 +2328,9 @@ export const actions = {
     set({ views: { ...s.views, [sessionId]: { ...v, plan } } });
     await guard(
       api.setPlanMode(sessionId, plan).catch((e) => {
-        // Web: the agent goes on as before, and the button must not say otherwise.
+        // Cloud: the agent goes on as before, and the button must not say otherwise.
         const current = get().views[sessionId];
-        if (IS_WEB && current?.plan === plan) set({ views: { ...get().views, [sessionId]: { ...current, plan: !plan } } });
+        if ((IS_WEB || isCloudSession(sessionId)) && current?.plan === plan) set({ views: { ...get().views, [sessionId]: { ...current, plan: !plan } } });
         throw e;
       }),
     );
@@ -2346,7 +2346,7 @@ export const actions = {
       const view = views[sessionId];
       if (before && view) set({ sessions: upsertSession(sessions, now), views: { ...views, [sessionId]: { ...view, config: configFor(view.config, before, now) } } });
     };
-    show({ ...session, agentId: to.agent, model: to.model, effort: to.effort ?? session.effort });
+    show({ ...session, agentId: to.agent, model: to.model, effort: to.effort ?? null });
     try {
       await api.switchModel(sessionId, to.agent, to.model, to.effort ?? null);
     } catch (e) {
@@ -2929,7 +2929,9 @@ function configFor(config: ConfigOption[], before: Session, after: Pick<Session,
   if (before.agentId !== after.agentId) return [];
   const model = modelOption(config);
   const effort = effortOption(config);
-  return config.map((c) => (c === model && after.model ? { ...c, currentValue: after.model } : c === effort && after.effort ? { ...c, currentValue: after.effort } : c));
+  if (!model || !after.model || model.currentValue === after.model) return config.map((c) => (c === effort && after.effort ? { ...c, currentValue: after.effort } : c));
+  // Effort and Fast are those of the model before, until the agent says what the other one has.
+  return config.filter((c) => c !== effort && c !== fastOption(config)).map((c) => (c === model ? { ...c, currentValue: after.model! } : c));
 }
 
 function upsertSession(sessions: Record<string, Session[]>, session: Session): Record<string, Session[]> {

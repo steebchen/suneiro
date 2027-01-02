@@ -31,8 +31,8 @@ export type Item =
   | { kind: "user"; key: string; text: string; ts: number; images?: string[]; checkpoint?: string; /** its event in the cloud task */ seq?: number }
   | { kind: "restored"; key: string; commit: string; undo: string | null; ts: number }
   | { kind: "account"; key: string; from: string | null; to: string; limit: string | null; resetsAt: number | null; modelFrom: string | null; modelTo: string | null; ts: number }
-  /** The chat has another model. `later`: a turn was running, which still ended with the one before. */
-  | { kind: "model"; key: string; from: ModelRef; to: ModelRef; later?: true }
+  /** The chat has another model. `later`: a turn still runs with the one before. Until it has ended the line stays the last one, so it stands where the other model begins. */
+  | { kind: "model"; key: string; from: ModelRef; to: ModelRef; later?: true; planOff?: true }
   | { kind: "assistant"; key: string; messageId?: string; text: string }
   | { kind: "thought"; key: string; messageId?: string; text: string; /** It came after the message it stands above (`applyEvents`). */ late?: true }
   | { kind: "tool"; key: string; call: ToolCall; /** It still ran when its turn ended. */ cut?: boolean }
@@ -182,15 +182,28 @@ export function applyEvents(t: Transcript, events: CoreEvent[], agent?: string):
     const end = items[items.length - 1];
     const note = end?.kind === "error" && end.failure?.finished && e.cloudSeq !== undefined && e.type !== "sessionState" ? end : null;
     if (note) items.pop();
+    let waits = end?.kind === "model" && end.later && e.type !== "modelSwitched" ? end : null;
+    if (waits) items.pop();
+    const begins = () => {
+      if (!waits) return;
+      const { later: _, ...line } = waits;
+      items.push(line);
+      waits = null;
+    };
     if (e.type === "userMessage" && e.cloudSeq !== undefined) forgetEnds();
     publish = foldPublish(publish, e);
     if (codex && endsReply(e)) replyOver = true;
     switch (e.type) {
       case "userMessage":
-        if (agents && agents.now !== agents.next) {
-          agents = { ...agents, now: agents.next };
-          codex = agents.now === "codex";
-          replyOver = undefined;
+        // One that was sent into the running turn is still for the model before.
+        if (!e.steered) {
+          begins();
+          if (agents && agents.now !== agents.next) {
+            agents = { ...agents, now: agents.next };
+            codex = agents.now === "codex";
+            replyOver = undefined;
+            usage = null;
+          }
         }
         items.push({ kind: "user", key: key(), text: e.text, ts: e.ts, images: e.images?.length ? e.images : undefined, ...(e.cloudSeq === undefined ? {} : { seq: e.cloudSeq }) });
         planIndex = null;
@@ -220,7 +233,7 @@ export function applyEvents(t: Transcript, events: CoreEvent[], agent?: string):
         const before = end?.kind === "model" ? end : null;
         if (before) items.pop();
         const from = before?.from ?? e.from;
-        if (from.agent !== e.to.agent || from.model !== e.to.model) items.push({ kind: "model", key: before?.key ?? key(), from, to: e.to, ...(running ? { later: true as const } : {}) });
+        if (from.agent !== e.to.agent || from.model !== e.to.model) items.push({ kind: "model", key: before?.key ?? key(), from, to: e.to, ...(running ? { later: true as const } : {}), ...(e.planOff ? { planOff: true as const } : {}) });
         agents = { now: running ? (agents?.now ?? e.from.agent) : e.to.agent, next: e.to.agent };
         if (!running) codex = agents.now === "codex";
         // How full the other agent's context is, only it can say.
@@ -421,6 +434,8 @@ export function applyEvents(t: Transcript, events: CoreEvent[], agent?: string):
         break;
       }
     }
+    if (e.type === "turnEnd" || (e.type === "sessionState" && e.state === "error")) begins();
+    else if (waits) items.push(waits);
     // A turn's end can bring a better reason.
     if (note && e.type === "turnEnd" && e.failure) fail(note.failure!);
     else if (note && e.type !== "userMessage") items.push(note);

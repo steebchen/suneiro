@@ -254,7 +254,7 @@ impl Store {
         tx.execute("DELETE FROM repos WHERE id = ?1", [id])?;
         tx.commit()?;
         for chat in &chats {
-            let _ = std::fs::remove_file(self.handoff_file(chat));
+            let _ = std::fs::remove_dir_all(self.handoff_dir(chat));
         }
         Ok(())
     }
@@ -450,7 +450,7 @@ impl Store {
         tx.execute("DELETE FROM session_agents WHERE session_id = ?1", [id])?;
         tx.execute("DELETE FROM sessions WHERE id = ?1", [id])?;
         tx.commit()?;
-        let _ = std::fs::remove_file(self.handoff_file(id));
+        let _ = std::fs::remove_dir_all(self.handoff_dir(id));
         Ok(children)
     }
 
@@ -592,6 +592,7 @@ fn migrate(conn: &Connection) -> Result<()> {
     };
     conn.execute_batch(crate::archive::SCHEMA)?;
     conn.execute_batch(crate::handoff::SCHEMA)?;
+    add_column("session_agents", "here", "INTEGER NOT NULL DEFAULT 0")?;
     add_column("workspaces", "title", "TEXT NOT NULL DEFAULT ''")?;
     add_column("workspaces", "archived_at", "INTEGER")?;
     add_column("workspaces", "delete_at", "INTEGER")?;

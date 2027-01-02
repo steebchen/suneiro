@@ -55,9 +55,9 @@ struct LiveSession {
     mcp_revision: Mutex<Option<u64>>,
     acp_session_id: Mutex<Option<String>>,
     /// Our request id -> JSON-RPC id of the agent's pending permission request.
-    permissions: Mutex<HashMap<String, Value>>,
+    permissions: Mutex<HashMap<String, Asked>>,
     /// Our request id -> JSON-RPC id of a pending question (elicitation).
-    questions: Mutex<HashMap<String, Value>>,
+    questions: Mutex<HashMap<String, Asked>>,
     running: AtomicBool,
     replaying: AtomicBool,
     titled: AtomicBool,
@@ -82,6 +82,10 @@ struct LiveSession {
     next: Mutex<Option<Next>>,
     /// One choice of a model after the other.
     choosing: tokio::sync::Mutex<()>,
+    /// The model that was waiting for the end of the turn was refused, which a message that took the turn's place has to know.
+    refused: Mutex<Option<String>>,
+    /// The agent did something in this turn, so its conversation has the turn's message.
+    worked: AtomicBool,
     /// The agent's conversation began with this process, so what it cost began at zero.
     began: AtomicBool,
     /// Context for the agent that goes along with the next prompt (e.g. that
@@ -120,11 +124,21 @@ enum Source {
     Before,
 }
 
+/// What the agent waits for the user to answer: its JSON-RPC id, and the request.
+struct Asked {
+    id: Value,
+    about: Value,
+}
+
 struct Next {
     /// Only when it is another one.
     agent: Option<AgentDef>,
     model: String,
     effort: Option<String>,
+    /// What waited to come back on another account (`accounts::picked`).
+    kept: Option<String>,
+    /// The chat has its line already.
+    told: bool,
 }
 
 impl LiveSession {
@@ -349,6 +363,8 @@ impl Agents {
             initial: Mutex::new(None),
             next: Mutex::default(),
             choosing: Default::default(),
+            refused: Mutex::default(),
+            worked: AtomicBool::new(false),
             began: AtomicBool::new(false),
             notes: Mutex::default(),
             transport: Mutex::new(None),
@@ -484,7 +500,7 @@ impl Agents {
         }
         let existing = s.acp_session_id.lock().clone();
         // An agent that is told the conversation anyway doesn't need its own old one.
-        let told = self.store.seen(&s.id, &agent.id)?.is_some();
+        let told = self.store.is_told(&s.id, &agent.id)?;
         let mut resumed = None;
         if let Some(id) = &existing {
             let mut params = json!({"sessionId": id, "cwd": cwd, "mcpServers": mcp_servers});
@@ -650,7 +666,7 @@ impl Agents {
                     }
                     "session/request_permission" => {
                         let request_id = uuid::Uuid::new_v4().to_string();
-                        s.permissions.lock().insert(request_id.clone(), id);
+                        s.permissions.lock().insert(request_id.clone(), Asked { id, about: params.clone() });
                         self.emitter.emit(Event::PermissionRequest {
                             session_id: s.id.clone(),
                             request_id,
@@ -660,7 +676,7 @@ impl Agents {
                     }
                     "elicitation/create" if params["mode"] == "form" || params["mode"].is_null() => {
                         let request_id = uuid::Uuid::new_v4().to_string();
-                        s.questions.lock().insert(request_id.clone(), id);
+                        s.questions.lock().insert(request_id.clone(), Asked { id, about: params.clone() });
                         self.emitter.emit(Event::Question {
                             session_id: s.id.clone(),
                             request_id,
@@ -702,6 +718,9 @@ impl Agents {
 
     fn on_update(self: &Arc<Self>, s: &Arc<LiveSession>, update: Value) {
         let kind = update.get("sessionUpdate").and_then(|k| k.as_str()).unwrap_or("");
+        if matches!(kind, "agent_message_chunk" | "agent_thought_chunk" | "tool_call" | "plan") && s.handed_over.load(Ordering::SeqCst) {
+            s.worked.store(true, Ordering::SeqCst);
+        }
         match kind {
             "config_option_update" => {
                 if let Some(opts) = update.get("configOptions") {
@@ -758,6 +777,9 @@ impl Agents {
         if held {
             let config = s.config.lock().clone();
             self.set_config_options(s, config);
+            if let Ok(session) = self.store.session(&s.id) {
+                self.emitter.emit(Event::SessionChanged { session });
+            }
         }
     }
 
@@ -961,16 +983,21 @@ impl Agents {
         let before = self.store.session(session_id)?;
         let stays = before.agent_id == agent_id;
         anyhow::ensure!(stays || !is_root(session_id), "Root keeps its agent; only its model can change");
-        let effort = effort.or_else(|| before.effort.clone().filter(|_| !model.ends_with(']')));
+        // One that was only kept from the model before is shown once the agent says what the new one has.
+        let shown = effort.clone();
+        let starting = s.initial.lock().as_ref().and_then(|initial| initial.effort.clone());
+        let wished = s.next.lock().as_ref().map_or(starting, |next| next.effort.clone());
+        let effort = effort.or_else(|| wished.or(before.effort.clone()).filter(|_| !model.ends_with(']')));
         let used = self.store.has_user_message(session_id)?;
-        let kept = crate::accounts::picked(&self.store, session_id)?;
+        let waiting = s.next.lock().as_ref().and_then(|next| next.kept.clone());
+        let kept = crate::accounts::picked(&self.store, session_id)?.or(waiting);
         let busy = {
             let _ending = s.ending.lock();
-            self.store.choose_model(session_id, agent_id, Some(model), effort.as_deref())?;
+            self.store.choose_model(session_id, agent_id, Some(model), shown.as_deref())?;
             let agent = (s.agent().id != agent_id).then_some(def);
             let other = agent.is_some();
-            *s.next.lock() = Some(Next { agent, model: model.into(), effort });
             let busy = s.running.load(Ordering::SeqCst);
+            *s.next.lock() = Some(Next { agent, model: model.into(), effort, kept: kept.clone(), told: busy });
             // Nobody needs the one that is just being started any more.
             if other && !busy && s.starting.load(Ordering::SeqCst) {
                 if let Some(conn) = s.transport.lock().as_ref() {
@@ -1010,37 +1037,63 @@ impl Agents {
         Ok(())
     }
 
-    /// Between two turns: the model chosen meanwhile takes its place. `starting`: by the turn that is about to start.
+    /// Between two turns: the model chosen meanwhile takes its place. `starting`: by the turn that is about to start, or ends.
     async fn take_over(&self, s: &LiveSession, starting: bool) -> Result<()> {
         let mut conn = s.conn.lock().await;
-        {
+        let (kept, told, before) = {
             let _ending = s.ending.lock();
             if !starting && s.running.load(Ordering::SeqCst) {
                 return Ok(());
             }
-            let Some(Next { agent, model, effort }) = s.next.lock().take() else { return Ok(()) };
+            let Some(Next { agent, model, effort, kept, told }) = s.next.lock().take() else { return Ok(()) };
             *s.initial.lock() = Some(Initial { model: Some(model), effort, from: Source::Chosen });
-            if let Some(agent) = agent {
+            let before = agent.map(|agent| {
                 s.transport.lock().take();
-                if let Some(conn) = conn.take() {
-                    conn.kill();
-                }
-                self.resolve_requests(s);
-                crate::accounts::left(&self.core, &s.id);
-                *s.acp_session_id.lock() = self.store.session(&s.id)?.acp_session_id;
                 *s.agent.lock() = Arc::new(agent);
                 *s.config.lock() = json!([]);
                 *s.mcp_revision.lock() = None;
                 *s.turn_cost.lock() = None;
                 s.steering.store(false, Ordering::SeqCst);
                 s.images.store(true, Ordering::SeqCst);
-                return Ok(());
+                conn.take()
+            });
+            (kept, told, before)
+        };
+        if let Some(before) = before {
+            self.resolve_requests(s);
+            crate::accounts::left(&self.core, &s.id);
+            *s.acp_session_id.lock() = self.store.session(&s.id)?.acp_session_id;
+            // Two agents never work in one folder at the same time.
+            if let Some(before) = before {
+                before.end().await;
             }
+            return Ok(());
         }
-        match conn.as_ref().filter(|conn| conn.is_alive()) {
-            Some(conn) => self.apply_initial(s, conn).await,
-            None => Ok(()), // applied on connect
+        let Some(conn) = conn.as_ref().filter(|conn| conn.is_alive()) else { return Ok(()) }; // applied on connect
+        let Err(error) = self.apply_initial(s, conn).await else { return Ok(()) };
+        self.keep_model(s, kept, told)?;
+        Err(error.context(format!("{} didn't take this model, so the chat keeps the one it had", s.agent().name)))
+    }
+
+    /// The agent refused the chosen model and runs with the one it had: that is what the chat shows, too.
+    fn keep_model(&self, s: &LiveSession, kept: Option<String>, told: bool) -> Result<()> {
+        s.initial.lock().take();
+        // Another choice has been made since.
+        if s.next.lock().is_some() {
+            return Ok(());
         }
+        let chosen = self.store.session(&s.id)?;
+        let (model, effort) = s.runs_with();
+        self.store.choose_model(&s.id, &chosen.agent_id, model.as_deref(), effort.as_deref())?;
+        crate::accounts::unpicked(&self.store, &s.id, kept)?;
+        let session = self.store.session(&s.id)?;
+        if told && session.model != chosen.model {
+            self.emitter.emit(self.store.switched(session.clone(), &chosen));
+        }
+        let config = s.config.lock().clone();
+        self.set_config_options(s, config);
+        self.emitter.emit(Event::SessionChanged { session });
+        Ok(())
     }
 
     pub async fn set_plan_mode(self: &Arc<Self>, session_id: &str, plan: bool) -> Result<()> {
@@ -1053,9 +1106,9 @@ impl Agents {
         if !plan {
             let conn = s.conn.lock().await.clone();
             if let Some(conn) = &conn {
-                let pending: Vec<(String, Value)> = s.permissions.lock().drain().collect();
-                for (request_id, id) in pending {
-                    let _ = conn.respond(id, json!({"outcome": {"outcome": "cancelled"}})).await;
+                let pending: Vec<(String, Asked)> = s.permissions.lock().drain().collect();
+                for (request_id, asked) in pending {
+                    let _ = conn.respond(asked.id, json!({"outcome": {"outcome": "cancelled"}})).await;
                     self.emitter.emit(Event::PermissionResolved { session_id: s.id.clone(), request_id });
                 }
             }
@@ -1178,7 +1231,7 @@ impl Agents {
         if !s.titled.load(Ordering::SeqCst) && !text.trim().is_empty() {
             self.auto_title(s, text);
         }
-        self.emitter.emit(Event::UserMessage { session_id: s.id.clone(), text: text.into(), ts: now(), images });
+        self.emitter.emit(Event::UserMessage { session_id: s.id.clone(), text: text.into(), ts: now(), images, steered: false });
     }
 
     /// The one place where it is decided whether the agent gets a turn's message or a Stop came first. After `Some` a Stop stops the turn;
@@ -1213,6 +1266,8 @@ impl Agents {
             }
             s.turn.fetch_add(1, Ordering::SeqCst);
             s.cancelled.store(false, Ordering::SeqCst);
+            s.worked.store(false, Ordering::SeqCst);
+            s.refused.lock().take();
             so_far
         };
         if replacement.is_none() {
@@ -1291,7 +1346,16 @@ impl Agents {
                         bail!("canceled while the chat moved to another account");
                     }
                     let acp_id = s.acp_session_id.lock().clone().unwrap_or_default();
-                    let prompt = json!([{"type": "text", "text": crate::accounts::CONTINUE}]);
+                    let mut prompt = json!([{"type": "text", "text": crate::accounts::CONTINUE}]);
+                    // It began again there, and knows nothing of this chat.
+                    if s.began.load(Ordering::SeqCst) {
+                        let until = this.store.said_so_far(&s.id)?.unwrap_or(i64::MAX);
+                        let whole = this.store.missed(&s.id, &s.agent().id, until)?.ok_or_else(|| anyhow!("the chat could not be read for the next account"))?;
+                        prompt = json!([{"type": "text", "text": whole}, {"type": "text", "text": crate::accounts::CONTINUE_CHAT}]);
+                        if let Some(list) = prompt.as_array_mut() {
+                            list.extend(image_blocks(&images, s.images.load(Ordering::SeqCst)));
+                        }
+                    }
                     let r = conn.request("session/prompt", json!({"sessionId": acp_id, "prompt": prompt})).await?;
                     conn.drain().await.map(|()| r)
                 }.await;
@@ -1304,9 +1368,24 @@ impl Agents {
                 && s.cancelled.load(Ordering::SeqCst)
                 && !s.closed.load(Ordering::SeqCst)
                 && s.transport.lock().as_ref().is_some_and(|conn| conn.is_alive());
-            if result.is_ok() && (so_far.is_some() || s.next.lock().is_some()) {
-                if let Err(e) = this.store.caught_up(&s.id, &s.agent().id) {
-                    log::warn!("the agent will be told again what it knows: {e:#}");
+            let id = s.agent().id.clone();
+            let noted = match &result {
+                Ok(_) if so_far.is_some() || s.next.lock().is_some() => this.store.caught_up(&s.id, &id),
+                Err(_) if s.worked.load(Ordering::SeqCst) => this.store.worked(&s.id, &id),
+                Err(_) if !s.handed_over.load(Ordering::SeqCst) && !taken_back && expand_context && !is_root(&s.id) => this.store.never_got(&s.id, &id),
+                _ => Ok(()),
+            };
+            if let Err(e) = noted {
+                log::warn!("the agent may be told again what it knows: {e:#}");
+            }
+            // Before the turn's end is told, with which the next message goes out.
+            let chosen = s.next.lock().as_ref().is_some_and(|next| next.agent.is_none());
+            if chosen && !s.closed.load(Ordering::SeqCst) {
+                if let Err(e) = this.take_over(&s, true).await {
+                    let error = format!("{e:#}");
+                    *s.refused.lock() = Some(error.clone());
+                    // Not `state`: the turn didn't fail.
+                    this.emitter.emit(Event::SessionState { session_id: s.id.clone(), state: "error".into(), error: Some(error), phase: None });
                 }
             }
             s.handed_over.store(false, Ordering::SeqCst);
@@ -1436,7 +1515,7 @@ impl Agents {
                 .await?;
             return match r["outcome"].as_str().unwrap_or("") {
                 "injected" | "startedNewTurn" => {
-                    self.emitter.emit(Event::UserMessage { session_id: s.id.clone(), text, ts: now(), images });
+                    self.emitter.emit(Event::UserMessage { session_id: s.id.clone(), text, ts: now(), images, steered: true });
                     Ok("injected")
                 }
                 "promptRequired" => {
@@ -1479,6 +1558,10 @@ impl Agents {
         }
         if !ended() {
             bail!("the agent didn't stop in time; the message is still queued");
+        }
+        // The message was for the model that the user had chosen.
+        if let Some(refused) = s.refused.lock().take() {
+            bail!("{refused}");
         }
         let (handed_over, done) = tokio::sync::oneshot::channel();
         {
@@ -1526,21 +1609,21 @@ impl Agents {
     async fn stop_turn(&self, s: &LiveSession, turn: u64) -> Result<()> {
         let conn = s.transport.lock().clone();
         let Some(conn) = conn else { return Ok(()) };
-        let permissions: Vec<(String, Value)> = s.permissions.lock().drain().collect();
+        let permissions: Vec<(String, Asked)> = s.permissions.lock().drain().collect();
         for (request_id, _) in &permissions {
             self.emitter.emit(Event::PermissionResolved { session_id: s.id.clone(), request_id: request_id.clone() });
         }
-        let questions: Vec<(String, Value)> = s.questions.lock().drain().collect();
+        let questions: Vec<(String, Asked)> = s.questions.lock().drain().collect();
         for (request_id, _) in &questions {
             self.emitter.emit(Event::QuestionResolved { session_id: s.id.clone(), request_id: request_id.clone() });
         }
         let runs = || s.running.load(Ordering::SeqCst) && s.turn.load(Ordering::SeqCst) == turn;
         let cancel = async {
-            for (_, id) in permissions {
-                conn.respond(id, json!({"outcome": {"outcome": "cancelled"}})).await?;
+            for (_, asked) in permissions {
+                conn.respond(asked.id, json!({"outcome": {"outcome": "cancelled"}})).await?;
             }
-            for (_, id) in questions {
-                conn.respond(id, json!({"action": "cancel"})).await?;
+            for (_, asked) in questions {
+                conn.respond(asked.id, json!({"action": "cancel"})).await?;
             }
             // Overtaking the prompt it would be ignored, and the agent would work on.
             while runs() && !s.handed_over.load(Ordering::SeqCst) {
@@ -1585,14 +1668,18 @@ impl Agents {
 
     pub async fn respond_permission(&self, session_id: &str, request_id: &str, option_id: Option<String>) -> Result<()> {
         let s = self.get(session_id)?;
-        let id =
+        let Asked { id, about } =
             s.permissions.lock().remove(request_id).ok_or_else(|| anyhow!("permission request already resolved"))?;
         let conn = s.conn.lock().await.clone().ok_or_else(|| anyhow!("agent not connected"))?;
+        let chosen = about["options"].as_array().into_iter().flatten().find(|o| o["optionId"].as_str() == option_id.as_deref());
+        let answer = chosen.and_then(|o| o["name"].as_str()).unwrap_or("No answer").to_string();
         let outcome = match option_id {
             Some(option_id) => json!({"outcome": "selected", "optionId": option_id}),
             None => json!({"outcome": "cancelled"}),
         };
         conn.respond(id, json!({"outcome": outcome})).await?;
+        let about = format!("Permission for: {}", about["toolCall"]["title"].as_str().unwrap_or("a step"));
+        self.emitter.emit(Event::Answered { session_id: s.id.clone(), about, answer });
         self.emitter.emit(Event::PermissionResolved { session_id: s.id.clone(), request_id: request_id.into() });
         Ok(())
     }
@@ -1601,9 +1688,11 @@ impl Agents {
     /// `{"action": "decline"}` (skip) or `{"action": "cancel"}`.
     pub async fn answer_question(&self, session_id: &str, request_id: &str, response: Value) -> Result<()> {
         let s = self.get(session_id)?;
-        let id = s.questions.lock().remove(request_id).ok_or_else(|| anyhow!("question already answered"))?;
+        let asked = s.questions.lock().remove(request_id).ok_or_else(|| anyhow!("question already answered"))?;
         let conn = s.conn.lock().await.clone().ok_or_else(|| anyhow!("agent not connected"))?;
-        conn.respond(id, response).await?;
+        let (about, answer) = crate::handoff::answer_to(asked.about["message"].as_str().unwrap_or(""), &asked.about["requestedSchema"], &response);
+        conn.respond(asked.id, response).await?;
+        self.emitter.emit(Event::Answered { session_id: s.id.clone(), about, answer });
         self.emitter.emit(Event::QuestionResolved { session_id: s.id.clone(), request_id: request_id.into() });
         Ok(())
     }

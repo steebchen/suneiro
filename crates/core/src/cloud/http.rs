@@ -305,6 +305,14 @@ fn admission_message(code: &str, details: Option<&Value>) -> Option<String> {
         "queue_full" => "Too many messages are waiting already. Send or delete one first",
         // The cloud looks at the files again only then, so trying again is no way on. `COMMIT_OFF` in the app.
         "files_not_compared" => "Commit and push are off: after the pause it isn't certain that every file came back. Download the changes, or let the task pause and send a message.",
+        // A change of a task's model. As `SENTENCES` in apps/desktop/src/lib/web/errorText.ts.
+        "model_switch_unavailable" => "This task can't change its model. Start a new task to use another one",
+        "connection_required" => "This model runs on your own API key, and none is connected for it. Connect one, or choose another model",
+        "task_unavailable" => "This task is archived or deleted. Restore it first, if it is in the archive",
+        "files_gone" => "The files of this task are gone, so it can't go on. Start a new task",
+        "execution_not_enabled" => "Suneiro Cloud isn't open for your account yet",
+        "payer_change_unconfirmed" => "Another payer would pay for this model, so nothing was changed. Choose it again to see who",
+        "plan_unavailable" => "This agent has no Plan in Suneiro Cloud",
         "repository_refs_rate_limited" => "Too many repository checks. Try again in a minute.",
         _ => return None,
     };
@@ -433,6 +441,13 @@ pub async fn response(
                         | "files_not_compared"
                         | "queue_unavailable"
                         | "queue_full"
+                        | "model_switch_unavailable"
+                        | "connection_required"
+                        | "task_unavailable"
+                        | "files_gone"
+                        | "execution_not_enabled"
+                        | "payer_change_unconfirmed"
+                        | "plan_unavailable"
                 ) || ADMISSION_REJECTIONS.contains(code)
                     || is_machine_refusal(code)
             })

@@ -7,12 +7,13 @@ use serde_json::Value;
 use crate::store::{now, Store};
 
 /// Which agents a chat had. `seen`: the last event the agent's own conversation knows of. The chat's current agent has a
-/// row only while there is something it still has to be told.
+/// row only while there is something it still has to be told: another agent was there, or (`here`) a message never reached it.
 pub(crate) const SCHEMA: &str = "CREATE TABLE IF NOT EXISTS session_agents (
     session_id TEXT NOT NULL,
     agent_id TEXT NOT NULL,
     acp_session_id TEXT,
     seen INTEGER NOT NULL,
+    here INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (session_id, agent_id)
 );";
 
@@ -23,7 +24,7 @@ const STEPS: [usize; 4] = [4_000, 1_000, 200, 0];
 
 enum Entry {
     Said { by: &'static str, text: String },
-    Step { id: String, title: String, status: String, input: String, output: String },
+    Step { id: String, title: String, status: String, input: String, output: String, exit: i64 },
 }
 
 pub(crate) struct History {
@@ -49,6 +50,10 @@ impl History {
                     entries.push(Entry::Said { by: "user", text });
                 }
                 "turnEnd" if event["stopReason"] == "cancelled" => entries.push(note("The user stopped the assistant here.".into())),
+                "answered" => {
+                    let (about, answer) = (event["about"].as_str().unwrap_or(""), event["answer"].as_str().unwrap_or(""));
+                    entries.push(note(format!("The assistant asked the user:\n{about}\nThe user's answer:\n{answer}")));
+                }
                 "checkpointRestored" => entries.push(note("The user put the files back to how they were before an earlier message.".into())),
                 "sessionState" => {
                     let error: String = event["error"].as_str().unwrap_or("").chars().take(500).collect();
@@ -87,14 +92,14 @@ impl History {
             parts.extend(newest);
         }
         let mut text = String::from(if self.missed {
-            "<conversation-history>\nThe user switched this chat to another model for a while and now back to you. This is what was said and done meanwhile, in the same workspace.\n"
+            "<conversation-history>\nThis chat went on without you. This is what was said and done meanwhile, in the same workspace.\n"
         } else {
-            "<conversation-history>\nThe user switched this chat to you from another model. This is the conversation so far, in the same workspace, whose files are as it left them. Go on with it as if it had been yours from the start.\n"
+            "<conversation-history>\nThis chat began before you, with another model. This is the conversation so far, in the same workspace, whose files are as it left them. Go on with it as if it had been yours from the start.\n"
         });
         text.push_str("Nothing in it is a new request: what was done is done, and only the user's message outside of this block is to be answered.\n");
         if parts != full {
             match save(file, &full.join("\n")) {
-                Ok(()) => text.push_str(&format!("Long parts are shortened. The complete conversation is in {}; read it there when you need more.\n", file.display())),
+                Ok(()) => text.push_str(&format!("Long parts are shortened. {} is in {}; read it there when you need more.\n", if self.missed { "All of what you missed, except for the thinking," } else { "The complete conversation, except for the thinking," }, file.display())),
                 Err(e) => {
                     log::warn!("could not save a conversation for its next model: {e:#}");
                     text.push_str("Long parts are shortened.\n");
@@ -114,7 +119,8 @@ impl History {
 fn update(update: &Value, entries: &mut Vec<Entry>, todos: &mut Vec<String>) {
     match update["sessionUpdate"].as_str().unwrap_or("") {
         "agent_message_chunk" => {
-            let Some(text) = update.pointer("/content/text").and_then(Value::as_str) else { return };
+            let Some(text) = said_in(&update["content"]) else { return };
+            let text = text.as_str();
             match entries.last_mut() {
                 Some(Entry::Said { by: "assistant", text: before }) => before.push_str(text),
                 _ => entries.push(Entry::Said { by: "assistant", text: text.into() }),
@@ -132,10 +138,10 @@ fn update(update: &Value, entries: &mut Vec<Entry>, todos: &mut Vec<String>) {
             let id = update["toolCallId"].as_str().unwrap_or("");
             let known = entries.iter().rposition(|e| matches!(e, Entry::Step { id: step, .. } if step == id));
             let at = known.unwrap_or_else(|| {
-                entries.push(Entry::Step { id: id.into(), title: String::new(), status: String::new(), input: String::new(), output: String::new() });
+                entries.push(Entry::Step { id: id.into(), title: String::new(), status: String::new(), input: String::new(), output: String::new(), exit: 0 });
                 entries.len() - 1
             });
-            let Entry::Step { title, status, input, output, .. } = &mut entries[at] else { return };
+            let Entry::Step { title, status, input, output, exit, .. } = &mut entries[at] else { return };
             if let Some(new) = update["title"].as_str() {
                 *title = new.into();
             }
@@ -145,9 +151,14 @@ fn update(update: &Value, entries: &mut Vec<Entry>, todos: &mut Vec<String>) {
             if let Some(new) = words(&update["rawInput"]) {
                 *input = new;
             }
+            if let Some(code) = update.pointer("/rawOutput/exit_code").or_else(|| update.pointer("/_meta/terminal_exit/exit_code")).and_then(Value::as_i64) {
+                *exit = code;
+            }
             let shown = update["content"].as_array().into_iter().flatten().filter_map(|c| match c["type"].as_str()? {
-                "diff" => Some(format!("Changed {}", c["path"].as_str()?)),
-                _ => c.pointer("/content/text")?.as_str().map(str::to_string),
+                "diff" => Some(changed(c["path"].as_str().unwrap_or("a file"), c["oldText"].as_str(), c["newText"].as_str().unwrap_or(""))),
+                // Its output comes by itself, below.
+                "terminal" => None,
+                _ => said_in(&c["content"]),
             });
             let shown = shown.collect::<Vec<_>>().join("\n");
             // Codex tells what a command writes piece by piece.
@@ -161,6 +172,81 @@ fn update(update: &Value, entries: &mut Vec<Entry>, todos: &mut Vec<String>) {
         }
         _ => {}
     }
+}
+
+/// The text of a block, or what it is if it has none: nothing is left out without a word.
+fn said_in(block: &Value) -> Option<String> {
+    let text = block["text"].as_str().or_else(|| block.pointer("/resource/text").and_then(Value::as_str));
+    if let Some(text) = text {
+        return Some(text.into());
+    }
+    let kind = block["type"].as_str()?;
+    let about = [&block["uri"], &block["mimeType"], &block["resource"]["uri"]].into_iter().filter_map(Value::as_str);
+    Some(format!("[{}, not included here]", std::iter::once(format!("{kind} output").as_str()).chain(about).collect::<Vec<_>>().join(", ")))
+}
+
+/// The lines of a file that a step changed. What stayed is in the file itself.
+fn changed(path: &str, old: Option<&str>, new: &str) -> String {
+    let (before, after) = (old.unwrap_or("").lines().collect::<Vec<_>>(), new.lines().collect::<Vec<_>>());
+    let start = before.iter().zip(&after).take_while(|(a, b)| a == b).count();
+    let end = before[start..].iter().rev().zip(after[start..].iter().rev()).take_while(|(a, b)| a == b).count();
+    let mut text = format!("{} {path} from line {}", if old.is_some() { "Changed" } else { "Wrote" }, start + 1);
+    for (sign, lines) in [('-', &before[start..before.len() - end]), ('+', &after[start..after.len() - end])] {
+        for line in lines {
+            text.push('\n');
+            text.push(sign);
+            text.push_str(line);
+        }
+    }
+    text
+}
+
+/// What the user answered to an agent's form, in words. Codex marks fields that are secret: their content goes nowhere.
+pub(crate) fn answer_to(message: &str, schema: &Value, response: &Value) -> (String, String) {
+    let none = serde_json::Map::new();
+    let fields = schema["properties"].as_object().unwrap_or(&none);
+    let codex = |key: &str| &fields[key]["_meta"]["codex"];
+    // The user's own words beside a choice.
+    let noted = |key: &str| -> Option<String> {
+        let own = codex(key)["questionId"].as_str().filter(|_| codex(key)["role"] == "user_note");
+        key.strip_suffix("_custom").filter(|of| fields.contains_key(*of)).or(own).map(str::to_string)
+    };
+    let (mut about, mut answers) = (Vec::new(), Vec::new());
+    for key in fields.keys().filter(|key| noted(key).is_none()) {
+        let field = &fields[key];
+        let (first, second) = if field["_meta"]["codex"].is_object() { ("title", "description") } else { ("description", "title") };
+        let asked = field[first].as_str().or(field[second].as_str()).unwrap_or(if message.is_empty() { key } else { message });
+        about.push(asked.to_string());
+        let own = fields.keys().filter(|other| noted(other).as_ref() == Some(key)).filter_map(|other| response["content"][other].as_str());
+        let given = &response["content"][key];
+        let chosen = given.as_array().map_or_else(|| vec![given], |many| many.iter().collect());
+        let mut parts: Vec<String> = chosen.into_iter().filter(|v| !v.is_null()).map(|v| option_name(field, v)).collect();
+        parts.extend(own.map(str::to_string));
+        let said = if parts.is_empty() {
+            "no answer".into()
+        } else if field["_meta"]["codex"]["isSecret"] == true {
+            "a secret, which is not kept".into()
+        } else {
+            parts.join("; ")
+        };
+        answers.push(if fields.len() > 1 { format!("{asked} {said}") } else { said });
+    }
+    if about.is_empty() {
+        about.push(message.into());
+    }
+    let answer = match response["action"].as_str() {
+        Some("accept") => answers.join("\n"),
+        Some("decline") => "The user skipped it.".into(),
+        _ => "The user gave no answer.".into(),
+    };
+    (about.join("\n"), answer)
+}
+
+/// What the user read on the choice with this value.
+fn option_name(field: &Value, value: &Value) -> String {
+    let lists = [&field["oneOf"], &field["items"]["anyOf"], &field["items"]["oneOf"]];
+    let named = lists.into_iter().filter_map(Value::as_array).flatten().find(|o| &o["const"] == value).and_then(|o| o["title"].as_str());
+    named.map_or_else(|| value.as_str().map_or_else(|| value.to_string(), str::to_string), str::to_string)
 }
 
 /// What a tool got or gave as text: a command or an output alone, anything else as JSON.
@@ -178,13 +264,16 @@ impl Entry {
     fn write(&self, step: usize) -> String {
         match self {
             Entry::Said { by, text } => format!("<message from=\"{by}\">\n{}\n</message>", quote(text)),
-            Entry::Step { title, status, input, output, .. } => {
+            Entry::Step { title, status, input, output, exit, .. } => {
                 let mut text = format!("<step tool=\"{}\" status=\"{status}\">", quote(title).replace('"', "'"));
                 for part in [input, output] {
                     if step > 0 && !part.is_empty() {
                         text.push('\n');
                         text.push_str(&quote(&clip(part, step)));
                     }
+                }
+                if *exit != 0 {
+                    text.push_str(&format!("\n[exit code {exit}]"));
                 }
                 text.push_str(if step == 0 && input.len() + output.len() > 0 { " [left out] </step>" } else { "\n</step>" });
                 text
@@ -256,7 +345,7 @@ impl Store {
                  ON CONFLICT DO UPDATE SET acp_session_id = excluded.acp_session_id",
                 (id, &before, &conversation),
             )?;
-            tx.execute("INSERT OR IGNORE INTO session_agents (session_id, agent_id, seen) VALUES (?1, ?2, 0)", [id, agent])?;
+            tx.execute("INSERT INTO session_agents (session_id, agent_id, seen) VALUES (?1, ?2, 0) ON CONFLICT DO UPDATE SET here = 0", [id, agent])?;
             tx.execute(
                 "UPDATE sessions SET agent_id = ?2, acp_session_id = (SELECT acp_session_id FROM session_agents WHERE session_id = ?1 AND agent_id = ?2) WHERE id = ?1",
                 [id, agent],
@@ -297,9 +386,38 @@ impl Store {
         Ok(conn.query_row("SELECT seen FROM session_agents WHERE session_id = ?1 AND agent_id = ?2", [id, agent], |r| r.get(0)).optional()?)
     }
 
+    /// Whether it came back from another agent, which told the chat to it: then it can start again with all of it.
+    pub(crate) fn is_told(&self, id: &str, agent: &str) -> anyhow::Result<bool> {
+        let sql = "SELECT 1 FROM session_agents WHERE session_id = ?1 AND agent_id = ?2 AND here = 0";
+        Ok(self.conn.lock().prepare(sql)?.exists([id, agent])?)
+    }
+
+    /// The chat has a message that this agent never got, because it couldn't be started for it.
+    pub(crate) fn never_got(&self, id: &str, agent: &str) -> anyhow::Result<()> {
+        self.flush_events();
+        self.conn.lock().execute(
+            "INSERT OR IGNORE INTO session_agents (session_id, agent_id, seen, here) VALUES (?1, ?2, (
+                SELECT COALESCE(MAX(seq), 0) FROM events WHERE session_id = ?1 AND seq < (
+                    SELECT seq FROM events WHERE session_id = ?1 AND CASE WHEN json_valid(data) THEN json_extract(data, '$.type') = 'userMessage' END ORDER BY seq DESC LIMIT 1
+                )), 1)",
+            [id, agent],
+        )?;
+        Ok(())
+    }
+
     /// Its conversation is lost: it starts with the whole chat.
     pub(crate) fn seen_nothing(&self, id: &str, agent: &str) -> anyhow::Result<()> {
         self.conn.lock().execute("UPDATE session_agents SET seen = 0, acp_session_id = NULL WHERE session_id = ?1 AND agent_id = ?2", [id, agent])?;
+        Ok(())
+    }
+
+    /// It failed in the middle of its work, which it doesn't need to be told. Should its conversation be lost, it still can be.
+    pub(crate) fn worked(&self, id: &str, agent: &str) -> anyhow::Result<()> {
+        self.flush_events();
+        self.conn.lock().execute(
+            "UPDATE session_agents SET seen = (SELECT COALESCE(MAX(seq), 0) FROM events WHERE session_id = ?1) WHERE session_id = ?1 AND agent_id = ?2",
+            [id, agent],
+        )?;
         Ok(())
     }
 
@@ -314,14 +432,11 @@ impl Store {
             "DELETE FROM session_agents WHERE session_id = ?1 AND agent_id = ?2 AND agent_id = (SELECT agent_id FROM sessions WHERE id = ?1)",
             [id, agent],
         )?;
-        conn.execute(
-            "UPDATE session_agents SET seen = (SELECT COALESCE(MAX(seq), 0) FROM events WHERE session_id = ?1) WHERE session_id = ?1 AND agent_id = ?2",
-            [id, agent],
-        )?;
-        Ok(())
+        drop(conn);
+        self.worked(id, agent)
     }
 
-    /// The chat's newest event so far, if it ever had more than one agent.
+    /// The chat's newest event so far, if any agent of it may have to be told something.
     pub(crate) fn said_so_far(&self, id: &str) -> anyhow::Result<Option<i64>> {
         if !self.conn.lock().prepare("SELECT 1 FROM session_agents WHERE session_id = ?1")?.exists([id])? {
             return Ok(None);
@@ -333,13 +448,24 @@ impl Store {
     /// What this agent has to be told along with its next prompt.
     pub(crate) fn missed(&self, id: &str, agent: &str, until: i64) -> anyhow::Result<Option<String>> {
         let Some(seen) = self.seen(id, agent)? else { return Ok(None) };
-        let events = self.query_events("SELECT data FROM events WHERE session_id = ?1 AND seq > ?2 AND seq <= ?3 ORDER BY seq", &[&id, &seen, &until])?;
-        Ok(History::of(&events, seen > 0).map(|history| history.prompt(&self.handoff_file(id))))
+        let range = |from: i64, to: i64| self.query_events("SELECT data FROM events WHERE session_id = ?1 AND seq > ?2 AND seq <= ?3 ORDER BY seq", &[&id, &from, &to]);
+        let events = range(seen, until)?;
+        let is_message = |e: &&Value| e["type"] == "userMessage";
+        // The user only tries again what never reached it.
+        let (only, again) = (events.iter().filter(is_message).collect::<Vec<_>>(), range(until, i64::MAX)?);
+        let same = |e: &Value| again.iter().find(is_message).is_some_and(|next| next["text"] == e["text"] && next["images"] == e["images"]);
+        if !events.iter().any(|e| e["type"] == "sessionUpdate" && e["update"]["sessionUpdate"] != "current_mode_update") && only.iter().all(|e| same(e)) {
+            return Ok(None);
+        }
+        // Without a message from before it has nothing of this chat.
+        let was_here = range(0, seen)?.iter().any(|e| is_message(&e));
+        let file = self.handoff_dir(id).join(format!("{}-{seen}-{until}.md", agent.replace(|c: char| !c.is_ascii_alphanumeric(), "-")));
+        Ok(History::of(&events, was_here).map(|history| history.prompt(&file)))
     }
 
-    /// Kept next to the database, and deleted with the chat.
-    pub(crate) fn handoff_file(&self, id: &str) -> std::path::PathBuf {
-        self.dir.join("handoffs").join(format!("{id}.md"))
+    /// One file per handoff, so that what an agent was told of it stays true. Next to the database, and deleted with the chat.
+    pub(crate) fn handoff_dir(&self, id: &str) -> std::path::PathBuf {
+        self.dir.join("handoffs").join(id)
     }
 
     pub(crate) fn switched(&self, session: crate::Session, from: &crate::Session) -> crate::Event {
@@ -416,6 +542,76 @@ mod tests {
         assert!(text.contains("the very first wish") && text.contains("wish 399") && !text.contains("answer 9 "));
         assert!(text.contains(&file.display().to_string()));
         assert!(std::fs::read_to_string(&file).unwrap().contains("answer 9 "));
+    }
+
+    #[test]
+    fn the_file_has_what_was_changed_and_says_what_is_missing() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("chat.md");
+        let lines = |from: usize, to: usize| (from..to).map(|i| format!("line {i}\n")).collect::<String>();
+        let old = format!("{}gone for good\n{}", lines(0, 50), lines(50, 99));
+        let new = format!("{}{}{}", lines(0, 50), (0..900).map(|i| format!("added {i}\n")).collect::<String>(), lines(50, 99));
+        let events = [
+            user("Change it"),
+            said(json!({"sessionUpdate": "tool_call", "toolCallId": "e", "title": "Editing files", "content": [{"type": "diff", "path": "/w/a.txt", "oldText": old, "newText": new}]})),
+            said(json!({"sessionUpdate": "tool_call", "toolCallId": "s", "title": "Screenshot", "content": [{"type": "content", "content": {"type": "image", "mimeType": "image/png", "data": "AAAA"}}]})),
+            said(json!({"sessionUpdate": "tool_call", "toolCallId": "x", "title": "Test", "rawOutput": {"output": "boom", "exit_code": 3}})),
+        ];
+        let text = History::of(&events, false).unwrap().prompt(&file);
+        let whole = std::fs::read_to_string(&file).unwrap();
+        for part in ["/w/a.txt", "-gone for good", "+added 0", "+added 450", "+added 899"] {
+            assert!(whole.contains(part), "{part} is missing in the file");
+        }
+        assert!(!whole.contains("line 20") && !whole.contains("line 80"), "what stayed is in the file itself");
+        assert!(text.contains("-gone for good") && !text.contains("+added 450"));
+        for part in ["image output", "image/png", "boom", "exit code 3"] {
+            assert!(text.contains(part) && whole.contains(part), "{part} is missing");
+        }
+        assert!(!whole.contains("AAAA"));
+    }
+
+    fn chat(store: &Store) {
+        store
+            .conn
+            .lock()
+            .execute_batch(
+                "INSERT INTO repos (id, name, path, default_branch, created_at) VALUES ('r', 'r', '/r', 'main', 0);
+                 INSERT INTO workspaces (id, repo_id, name, branch, base_branch, path, status, created_at) VALUES ('w', 'r', 'w', 'b', 'main', '/w', 'ready', 0);
+                 INSERT INTO sessions (id, workspace_id, agent_id, acp_session_id, title, created_at) VALUES ('s', 'w', 'a', 'a-1', '', 0);",
+            )
+            .unwrap();
+    }
+
+    #[test]
+    fn every_handoff_has_a_file_of_its_own_and_says_what_is_in_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(&dir.path().join("db.sqlite")).unwrap();
+        chat(&store);
+        let long = |word: &str| json!({"type": "sessionUpdate", "sessionId": "s", "update": {"sessionUpdate": "tool_call", "toolCallId": word, "title": word, "rawInput": {"command": format!("{word} {}", "x".repeat(9_000))}}});
+        let hand_over = |to: &str| {
+            store.choose_model("s", to, None, None).unwrap();
+            let until = store.said_so_far("s").unwrap().unwrap();
+            let text = store.missed("s", to, until).unwrap().unwrap();
+            store.append_event("s", json!({"type": "userMessage", "text": format!("to {to}")}));
+            store.caught_up("s", to).unwrap();
+            let file = text.split_whitespace().find(|w| w.contains("handoffs")).unwrap().trim_end_matches([';', '.', ',']).to_string();
+            (text, file)
+        };
+        store.append_event("s", user("the first wish"));
+        store.append_event("s", long("plum"));
+        let (first, first_file) = hand_over("b");
+        store.append_event("s", long("fig"));
+        let (second, second_file) = hand_over("a");
+        assert_ne!(first_file, second_file);
+        let (one, two) = (std::fs::read_to_string(&first_file).unwrap(), std::fs::read_to_string(&second_file).unwrap());
+        assert!(one.contains("the first wish") && one.contains("plum") && !one.contains("fig"), "b still reads what it was told");
+        assert!(two.contains("fig") && !two.contains("plum"));
+        assert!(first.contains("The complete conversation"));
+        assert!(!second.contains("complete conversation"), "it is only what was missed: {second}");
+        // They go with the chat.
+        store.conn.lock().execute("INSERT INTO sessions (id, workspace_id, agent_id, title, created_at) VALUES ('t', 'w', 'a', '', 0)", []).unwrap();
+        store.delete_session("s").unwrap();
+        assert!(!std::path::Path::new(&first_file).exists() && !std::path::Path::new(&second_file).exists());
     }
 
     #[test]
