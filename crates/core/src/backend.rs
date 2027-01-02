@@ -57,6 +57,40 @@ impl Core {
         self.cloud.capabilities().await
     }
 
+    /// Root in Suneiro Cloud, never the Root of this Mac (`root_chat`). Opening and reading change nothing there.
+    pub async fn cloud_root_open(&self) -> Result<Option<crate::cloud::CloudRootView>> {
+        self.cloud.open_root_view().await
+    }
+    pub async fn cloud_root_read(&self, view: &str) -> Result<crate::cloud::CloudRootPage> {
+        self.cloud.read_root_view(view).await
+    }
+    pub async fn cloud_root_send(
+        &self,
+        view: &str,
+        text: &str,
+        seen: &crate::cloud::CloudRootConsent,
+        operation: &str,
+        again: bool,
+    ) -> Result<()> {
+        let sent = self.cloud.send_root_view(view, text, seen, operation, again);
+        Ok(sent.await?)
+    }
+    pub async fn cloud_root_lookup(
+        &self,
+        view: &str,
+        operation: &str,
+    ) -> Result<crate::cloud::CloudRootLookup> {
+        self.cloud.lookup_root_view(view, operation).await
+    }
+    pub async fn cloud_root_model(
+        &self,
+        view: &str,
+        model: &str,
+        payer: Option<&str>,
+    ) -> Result<()> {
+        self.cloud.choose_root_view_model(view, model, payer).await
+    }
+
     /// Explicitly reconcile saved/new cloud tasks after signing in or restarting.
     /// Merely inspecting local state must not start network activity.
     pub async fn cloud_refresh(&self) -> Result<()> {

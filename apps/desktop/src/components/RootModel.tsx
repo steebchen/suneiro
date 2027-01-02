@@ -21,8 +21,10 @@ const Payer = ({ model, className }: { model: RootModelChoice; className?: strin
 /** Takes the room that is left in the row, and the text wraps in it: on a phone Send stays beside it. */
 const PLACE = "min-w-0 grow-999 basis-40";
 
-export function RootModelPicker() {
-  const state = useStore((s) => s.rootModels);
+/** `source`: the Mac's view of Root in Suneiro Cloud, which isn't in the app's store. */
+export function RootModelPicker({ source }: { source?: { state: (RootModels & { choosing?: string | null }) | null; choose: (model: RootModelChoice) => void; disabled: boolean } } = {}) {
+  const stored = useStore((s) => s.rootModels);
+  const state = source ? source.state : stored;
   const { open, close, triggerProps, menuProps } = useMenu("above");
   if (!state) return null;
   const { models, model, offered, choosing } = state;
@@ -51,6 +53,7 @@ export function RootModelPicker() {
         {...triggerProps}
         aria-label={`Model: ${name}${paid ? ` · ${payerText(paid)}` : ""}`}
         aria-busy={!!choosing}
+        disabled={source?.disabled}
         title="Choose Root's model"
         className="flex w-fit max-w-full min-w-0 items-center gap-1 rounded px-1.5 py-2 text-xs font-medium text-muted hover:bg-hover hover:text-fg md:py-1"
       >
@@ -77,7 +80,7 @@ export function RootModelPicker() {
                 tabIndex={-1}
                 onClick={() => {
                   close();
-                  choose(m);
+                  (source?.choose ?? choose)(m);
                 }}
                 className="flex w-full items-start gap-2 rounded px-2 py-2.5 text-left text-[13px] outline-none hover:bg-hover focus:bg-hover md:py-1.5"
               >

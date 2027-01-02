@@ -17,6 +17,7 @@ import { Settings } from "./components/Settings";
 import { Welcome } from "./components/Welcome";
 import { Home } from "./components/Home";
 import { RootView } from "./components/RootChat";
+import { CloudRootView } from "./components/CloudRoot";
 import { RootMemoryPage } from "./components/RootMemory";
 import { SchedulesPage } from "./components/Schedules";
 import { Insights } from "./components/Insights";
@@ -249,6 +250,8 @@ export function App() {
           <RootMemoryPage />
         ) : page === "root" ? (
           <RootView />
+        ) : !IS_WEB && page === "cloudRoot" ? (
+          <CloudRootView />
         ) : page === "insights" ? (
           <Insights />
         ) : selected ? (

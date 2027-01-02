@@ -4,13 +4,13 @@ use reqwest::Url;
 use std::net::SocketAddr;
 use tokio::net::{TcpListener, TcpStream};
 
-const TOKEN: &str = "/v1/desktop-auth/token";
+pub(super) const TOKEN: &str = "/v1/desktop-auth/token";
 const REVOKE: &str = "/_ploy/auth/token/revoke";
 
-fn metadata(desktop: Value) -> Value {
+pub(super) fn metadata(desktop: Value) -> Value {
     json!({"schemaVersion":1,"authentication":{"mode":"bearer","ployAuth":{"path":"/_ploy/auth","signup":true},"desktop":desktop}})
 }
-fn desktop() -> Value {
+pub(super) fn desktop() -> Value {
     json!({"clientId":"suneiro-desktop","authorizePath":"/v1/desktop-auth/authorize","tokenPath":TOKEN})
 }
 fn login() -> Value {
@@ -142,7 +142,7 @@ async fn a_reused_port_cannot_answer_for_the_cancelled_sign_in() -> Result<()> {
 }
 
 /// What the browser brings back.
-async fn answer(url: &str, with: &str) -> String {
+pub(super) async fn answer(url: &str, with: &str) -> String {
     let (host, state) = (host(url), query(url)["state"].clone());
     knock(
         &host,

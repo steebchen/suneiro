@@ -4,6 +4,8 @@ The Root chat of a Cloud account: one per user, above all their Cloud tasks. The
 
 **The contract is Phantom's**: `docs/ROOT-CLOUD.md` and `docs/openapi.json` in `steebchen/phantom` (routes, events, limits, and the rules that the server enforces). This page only says what the client does with it.
 
+**On the Mac** the same chat is *Root · Cloud*, a second entry below the Mac's own Root, for an account with `features.root`. It has its own core client (`crates/core/src/cloud/root.rs`, `root_view.rs`), store (`lib/cloudRoot.ts`) and page (`components/CloudRoot.tsx`), and nothing of it is a session of the app or kept on the disk. It reads, sends text and changes the model. Before each message the core asks the cloud once more, and sends only while the model, who pays and *Always allow* are known and as the user saw them. Cards are shown, not answered; *Always allow*, memory and deleting are on the web. Tests: `cloud/root_tests.rs`, `src/dev/desktop-cloud-root.test.mjs`; in a browser: `?cloud-root` of the desktop preview. Everything below is the web app.
+
 **Switch.** Nothing shows until capabilities report `features.root` for the account. A 404 `not_found` from `/v1/root` later means that Root was switched off: the entry goes without a message, and whoever had it open is on Home.
 
 ## What the client does

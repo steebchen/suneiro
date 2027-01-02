@@ -206,6 +206,15 @@ impl Auth {
         let _current = self.credential.lock();
         self.generation.fetch_add(1, Ordering::SeqCst) + 1
     }
+    /// The account that is signed in, by its fingerprint, with the generation. Waits for a login that is being renewed or exchanged, when
+    /// there is none for a moment. Neither is enough alone: the generation already changes when a sign-in begins, not when its account comes.
+    pub(super) async fn owner(&self) -> Option<(String, u64)> {
+        let _guard = self.gate.lock().await;
+        let credential = self.credential.lock();
+        let subject = &credential.as_ref()?.subject;
+        let fingerprint = digest(&format!("{}\n{}", key(&self.config()), subject));
+        Some((fingerprint, self.generation.load(Ordering::SeqCst)))
+    }
     pub(super) fn is_current(&self, generation: u64) -> bool {
         self.generation.load(Ordering::SeqCst) == generation
     }

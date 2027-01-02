@@ -111,6 +111,16 @@ pub struct RemoteEvent {
     pub kind: String,
     pub payload: Value,
 }
+impl RemoteEvent {
+    /// A whole event of this chat.
+    pub(super) fn is_of(&self, task: &str) -> bool {
+        self.schema_version == 1
+            && self.task_id == task
+            && self.seq != 0
+            && self.seq <= i64::MAX as u64
+            && !self.id.is_empty()
+    }
+}
 
 impl Store {
     pub(crate) fn cloud_schema(&self) -> Result<()> {
@@ -627,12 +637,7 @@ impl Store {
         let mut projection: Value = serde_json::from_str(&projection)?;
         let mut emitted = Vec::new();
         for event in events {
-            if event.schema_version != 1
-                || event.task_id != task
-                || event.seq == 0
-                || event.seq > i64::MAX as u64
-                || event.id.is_empty()
-            {
+            if !event.is_of(task) {
                 bail!("Invalid Suneiro Cloud event envelope");
             }
             let raw = serde_json::to_string(event)?;

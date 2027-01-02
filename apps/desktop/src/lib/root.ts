@@ -1,7 +1,7 @@
 import { customerText } from "./plans";
 import { IS_WEB } from "./platform";
 import { type CardSchedule, scheduledPrompt } from "./schedule";
-import type { ToolCall } from "./transcript";
+import type { Item, ToolCall } from "./transcript";
 
 /** Root's session and workspace id (core `root.rs`). */
 export const ROOT_ID = "root";
@@ -94,13 +94,15 @@ export type RootStep = {
 const ONE = IS_WEB ? "task" : "chat";
 
 const DONE: Record<string, string> = { started: "Started", "message sent": "Wrote to", stopped: "Stopped", "stop requested": "Asked to stop", answered: "Answered", cleared: "Cleared", following: "Following", "not following": "No longer following", remembered: "Remembered", forgotten: "Removed from memory", scheduled: "Scheduled", "schedule changed": "Changed the schedule", "schedule paused": "Paused the schedule", "schedule resumed": "Resumed the schedule", "run requested": "Started a run", "schedule deleted": "Deleted the schedule" };
-const FAILED: Record<string, string> = { start_chat: `Didn't start a ${ONE}`, message_chat: "Didn't send the message", stop_chat: `Didn't stop the ${ONE}`, clear_chats: "Didn't clear anything", answer_question: "Didn't answer the question", remember: "Didn't save it to memory", forget: "Didn't remove it from memory", recall: "Couldn't look in Root's memory", schedule_task: "Didn't schedule it", change_schedule: "Didn't change the schedule", set_schedule: "Didn't change the schedule", list_schedules: "Couldn't look at your schedules", web_search: "Couldn't search the web" };
+const failedWords = (one: string): Record<string, string> => ({ start_chat: `Didn't start a ${one}`, message_chat: "Didn't send the message", stop_chat: `Didn't stop the ${one}`, clear_chats: "Didn't clear anything", answer_question: "Didn't answer the question", remember: "Didn't save it to memory", forget: "Didn't remove it from memory", recall: "Couldn't look in Root's memory", schedule_task: "Didn't schedule it", change_schedule: "Didn't change the schedule", set_schedule: "Didn't change the schedule", list_schedules: "Couldn't look at your schedules", web_search: "Couldn't search the web" });
 const SCHEDULES = ["schedule_task", "change_schedule", "set_schedule"];
 
 /** One of Root's tool calls in words, or null for any other tool. */
 const NOT_SENT = "Not sent: Root was stopped or Always allow was switched off before it went out.";
 
-export function rootStep(call: ToolCall): RootStep | null {
+/** `one`: what this Root oversees. On the Mac the one in Suneiro Cloud has tasks, too. */
+export function rootStep(call: ToolCall, one: "task" | "chat" = ONE): RootStep | null {
+  const FAILED = failedWords(one);
   const tool = /suneiro-root(?:__|[ ./:]+)(\w+)/.exec(call.title ?? "")?.[1];
   if (!tool) return null;
   const raw = call.content?.map((c) => (c.type === "content" ? (c.content.text ?? "") : "")).join("") ?? "";
@@ -110,7 +112,7 @@ export function rootStep(call: ToolCall): RootStep | null {
     out = JSON.parse(raw.replace(/^\s*```\w*\n|\n```\s*$/g, ""));
   } catch {}
   const input = call.rawInput ?? {};
-  const chat = typeof out?.chatId === "string" && typeof out.workspaceId === "string" ? { sessionId: out.chatId, workspaceId: out.workspaceId, title: String(out.title ?? ONE), project: String(out.project ?? "") } : null;
+  const chat = typeof out?.chatId === "string" && typeof out.workspaceId === "string" ? { sessionId: out.chatId, workspaceId: out.workspaceId, title: String(out.title ?? one), project: String(out.project ?? "") } : null;
   const sent = input.prompt ?? input.text ?? null;
   const step = (label: string, tone: RootStep["tone"], detail: string | null = null): RootStep => ({ tool, label, chat, detail: tone === "failed" && detail ? customerText(detail) : detail, tone });
   if (raw === REMOVED) return call.status === "failed" ? step(FAILED[tool] ?? "That didn't work", "failed", REMOVED_STEP.label) : { ...REMOVED_STEP, tool };
@@ -122,8 +124,8 @@ export function rootStep(call: ToolCall): RootStep | null {
   const afterwards = tool === "clear_chats" && typeof out?.afterwards === "string" ? out.afterwards : null;
   if (tool === "clear_chats" && (out?.executed === "partial" || out?.executed === "unknown")) return step("Not everything was cleared", "failed", [out.problem, afterwards].filter(Boolean).join(" ") || null);
   if (tool === "clear_chats" && out?.done && !chat) return step(`Cleared ${out.title}`, "done", afterwards);
-  if (out?.executed === "partial") return step(`${IS_WEB ? "Task" : "Chat"} created, but it didn't get its message`, "failed", out.problem ?? null);
-  if (out?.executed === "unknown") return step(`Not confirmed, check the ${ONE}`, "failed", out.problem ?? null);
+  if (out?.executed === "partial") return step(`${one === "task" ? "Task" : "Chat"} created, but it didn't get its message`, "failed", out.problem ?? null);
+  if (out?.executed === "unknown") return step(`Not confirmed, check the ${one}`, "failed", out.problem ?? null);
   if (tool === "remember" && out?.done && out.executed === false) return step("Already in Root's memory", "read");
   // Sent because "Always allow" is on: no card was shown for it, so the row says so.
   if (out?.done && input.auto === true && tool === "message_chat") return step("Sent without asking (Always allow is on)", "done", typeof sent === "string" ? sent : null);
@@ -134,11 +136,11 @@ export function rootStep(call: ToolCall): RootStep | null {
     case "list_projects":
       return step(`Looked at your projects${count(out?.projects?.length, "project")}`, "read");
     case "list_chats":
-      return step(`Looked across your ${ONE}s${count(out?.total, ONE)}`, "read");
+      return step(`Looked across your ${one}s${count(out?.total, one)}`, "read");
     case "read_chat":
       return step("Read", "read");
     case "search_chats":
-      return step(`Searched ${ONE}s for “${input.query ?? ""}”${count(out?.chats?.length, "match").replace("matchs", "matches")}`, "read");
+      return step(`Searched ${one}s for “${input.query ?? ""}”${count(out?.chats?.length, "match").replace("matchs", "matches")}`, "read");
     case "web_search":
       return step(input.query ? `Searched the web for “${input.query}”` : "Searched the web", "read");
     case "recall":
@@ -146,8 +148,29 @@ export function rootStep(call: ToolCall): RootStep | null {
     case "list_schedules":
       return step(`Looked at your schedules${typeof out?.total === "number" ? ` (${out.total})` : ""}`, "read");
     default:
-      return step({ schedule_task: "Scheduling a task", change_schedule: "Changing a schedule", set_schedule: "Changing a schedule", remember: "Saving to memory", forget: "Removing from memory", start_chat: `Starting a ${ONE}`, message_chat: `Writing to a ${ONE}`, stop_chat: `Stopping a ${ONE}`, clear_chats: `Clearing ${ONE}s`, answer_question: "Answering a question" }[tool] ?? tool, "read");
+      return step({ schedule_task: "Scheduling a task", change_schedule: "Changing a schedule", set_schedule: "Changing a schedule", remember: "Saving to memory", forget: "Removing from memory", start_chat: `Starting a ${one}`, message_chat: `Writing to a ${one}`, stop_chat: `Stopping a ${one}`, clear_chats: `Clearing ${one}s`, answer_question: "Answering a question" }[tool] ?? tool, "read");
   }
+}
+
+/** The notes that each wake of Root still has to show, by its item. A standalone row takes the place of its copy in the wake after it. */
+export function wakeNotes(items: readonly Item[]): Map<string, RootNote[]> {
+  const byItem = new Map<string, RootNote[]>();
+  const pending: { chatId: string; kind: string; text: string }[] = [];
+  for (const item of items) {
+    if (item.kind === "rootNote") pending.push(item.note);
+    if (item.kind !== "user") continue;
+    const updates = chatNotes(item.text);
+    // A human turn may run before the service wakes Root for these notes.
+    if (!updates) continue;
+    byItem.set(item.key, updates.filter((n) => {
+      const at = pending.findIndex((row) => row.chatId === n.chatId && row.kind === n.kind && sameWakeText(row.text, n.text));
+      if (at < 0) return true;
+      pending.splice(at, 1);
+      return false;
+    }));
+    pending.length = 0;
+  }
+  return byItem;
 }
 
 /** Old wakes carry at most 1024 UTF-8 bytes, including the ellipsis. Standalone rows carry 4096. */

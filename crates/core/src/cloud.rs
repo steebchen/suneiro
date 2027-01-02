@@ -19,13 +19,22 @@ mod queue;
 mod recovery;
 mod related;
 mod repositories;
+mod root;
+mod root_view;
 mod saved;
 mod send;
-pub use cache::Phase;
+pub use cache::{Phase, RemoteEvent};
 pub use queue::{QueueChange, QueueProblem};
 pub use recovery::{
     CloudRecoveryBackup, CloudRecoveryConfirmation, CloudRecoveryPreview, CloudRecoveryRequest,
     CloudRecoveryState, CloudRecoveryStatus,
+};
+pub use root::{
+    CloudRoot, CloudRootConsent, CloudRootMessage, CloudRootModel, CloudRootModels, CloudRootRead,
+    CloudRootSent, CloudRootState,
+};
+pub use root_view::{
+    CloudRootLookup, CloudRootPage, CloudRootSettled, CloudRootStatus, CloudRootUnclear, CloudRootView,
 };
 pub use saved::SavedChanges;
 pub use send::{Lookup, Unsent};
@@ -40,7 +49,7 @@ use crate::{
 use anyhow::{bail, ensure, Context, Result};
 pub use auth::{NativeVault, TokenVault};
 pub use browser_sign_in::SignInPage;
-use cache::{Link, RemoteEvent};
+use cache::Link;
 pub use endpoint::STAGING_CLOUD_ENDPOINT;
 use parking_lot::Mutex;
 use reqwest::Method;
@@ -118,6 +127,8 @@ pub struct Cloud {
     queues: Mutex<HashMap<String, queue::Shown>>,
     /// The sessions whose task the UI knows as paused.
     paused: Mutex<std::collections::HashSet<String>>,
+    /// The account's Root in the cloud, as the window has it open.
+    root_window: root_view::RootWindow,
     /// How often the user pressed Stop, by session.
     stops: Mutex<HashMap<String, u64>>,
     /// When the cloud was last asked whether a chat it can't find still exists, by workspace.
@@ -180,6 +191,7 @@ impl Cloud {
             queue_limit: Mutex::new(None),
             queues: Mutex::new(HashMap::new()),
             paused: Mutex::default(),
+            root_window: Default::default(),
             stops: Mutex::new(HashMap::new()),
             missing_since: Mutex::new(HashMap::new()),
         }))
@@ -247,6 +259,7 @@ impl Cloud {
         for (_, watcher) in self.watchers.lock().drain() {
             watcher.abort();
         }
+        self.drop_root_view();
         self.permits.lock().clear();
         self.recovery_emitted.lock().clear();
         self.queues.lock().clear();
