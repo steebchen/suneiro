@@ -4,7 +4,7 @@ import clsx from "clsx";
 import { Check, ChevronDown, Loader2 } from "lucide-react";
 import { useShallow } from "zustand/react/shallow";
 import type { ConfigOption } from "../lib/api";
-import { CHOOSE_MODEL, KEEPS_MODEL, modelGoneText, modelUnchangedText, noPlanText, offeredModels, PAYER_TEXT, payerAfter, switchNotice } from "../lib/cloudModel";
+import { CHOOSE_MODEL, KEEPS_MODEL, modelGoneText, modelUnchangedText, noPlanText, offeredModels, PAYER_TEXT, payerAfter, PROGRAMS_STOP, switchNotice } from "../lib/cloudModel";
 import { AGENT_NAMES, AgentIcon, effortOption, flatOptions, modelOption } from "../lib/models";
 import { IS_WEB } from "../lib/platform";
 import { actions, cloudModel, taskStarted, useStore } from "../lib/store";
@@ -61,6 +61,7 @@ function ModelMenu({ sessionId, workspaceId, label }: Chat & { label: string }) 
   const { open, close, triggerProps, menuProps } = useMenu("above");
   const present = useStore((s) => s.views[sessionId]?.cloudTask?.payer);
   const running = useStore((s) => s.views[sessionId]?.cloudTask?.switching?.from) ?? current.family;
+  const plan = useStore((s) => !!s.views[sessionId]?.plan || !!s.views[sessionId]?.cloudTask?.switching?.planOff);
   const groups = Object.entries(catalogs).filter(([, { models }]) => models.length > 0);
 
   const choose = (family: string, model: string) => {
@@ -102,7 +103,8 @@ function ModelMenu({ sessionId, workspaceId, label }: Chat & { label: string }) 
             className="fixed z-50 max-h-[min(60vh,420px)] w-64 max-w-[calc(100vw-16px)] overflow-y-auto rounded-md border border-border bg-elevated p-1 text-fg shadow-xl"
           >
             {groups.map(([family, { models, payers = [] }]) => {
-              // Who pays is said before the choice, if it would be somebody else.
+              // Said before the choice, as a message can go out with it at once: that Plan goes off, and who pays if it would be somebody else.
+              const planOff = plan && !canPlan(family);
               const payer = present && payerAfter(payers, present, family === running);
               const pays = payer && payer !== present ? PAYER_TEXT[payer] : null;
               const rows = models.map((m) => {
@@ -120,6 +122,7 @@ function ModelMenu({ sessionId, workspaceId, label }: Chat & { label: string }) 
                     <Check size={13} className={clsx("mt-0.5 shrink-0 text-accent", !chosen && "invisible")} />
                     <span className="min-w-0 wrap-anywhere">
                       {m.name}
+                      {planOff && <span className="text-muted"> · Plan goes off</span>}
                       {pays && <span className="text-muted"> · {pays}</span>}
                     </span>
                   </button>
@@ -151,6 +154,19 @@ export function CloudSwitchNotice({ sessionId, workspaceId }: Chat) {
   // A new task, whose Plan goes with the choice of its agent.
   const unplanned = useStore((s) => !!s.views[sessionId]?.plan && !taskStarted(s.views[sessionId]) && !canPlan(family));
   const lines = switching && !kept ? switchNotice(name, family, switching) : unplanned ? [noPlanText(family)] : [];
+  return <SwitchLines lines={lines} />;
+}
+
+/** In a chat on this Mac, from the choice of another agent until the next message. */
+export function LocalSwitchNotice({ sessionId }: { sessionId: string }) {
+  const switched = useStore((s) => {
+    const last = s.views[sessionId]?.transcript.items.at(-1);
+    return last?.kind === "model" && last.from.agent !== last.to.agent;
+  });
+  return <SwitchLines lines={switched ? [PROGRAMS_STOP] : []} />;
+}
+
+function SwitchLines({ lines }: { lines: string[] }) {
   if (!lines.length) return null;
   return (
     <div role="status" data-switch-notice className="mb-2 space-y-1 rounded-xl border border-border bg-elevated px-3.5 py-2.5 text-[13px] text-muted wrap-anywhere">

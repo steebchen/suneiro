@@ -32,9 +32,11 @@ export function switchingOf(task: Record<string, any>, canPlan: (family: string)
   };
 }
 export const noPlanText = (family: string) => `${AGENT_NAMES[family] ?? "This agent"} has no Plan in Suneiro Cloud, so it may change files without asking.`;
+/** Also said in a chat on this Mac, where the agent ends as soon as another one is chosen. */
+export const PROGRAMS_STOP = "Programs the agent left running, such as a dev server, stop with the switch. Your files stay.";
 /** Said before the message that makes it so. */
 export const switchNotice = (name: string | null, family: string, { planOff, payer, images }: Switching): string[] => [
-  `${name ?? "The other model"} answers from your next message on. Programs the agent left running, such as a dev server, stop then. Your files stay.`,
+  `${name ?? "The other model"} answers from your next message on. ${PROGRAMS_STOP}`,
   ...(planOff ? [noPlanText(family)] : []),
   ...(images ? ["It gets only the names of earlier images. Attach an image again if it needs it."] : []),
   ...(payer === "api_key" ? ["It runs on your own API key, not on your plan."] : payer === "ploy_ai" ? ["It is included in your plan, and doesn't use your own API key."] : []),

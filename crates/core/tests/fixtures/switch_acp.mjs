@@ -28,6 +28,7 @@ readline.createInterface({ input: process.stdin }).on("line", async (line) => {
   const reply = (result) => send({ id, result });
   const fail = (message) => send({ id, error: { code: -32000, message } });
   const say = (text) => send({ method: "session/update", params: { sessionId: params.sessionId, update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text } } } });
+  if (method === "initialize" && fs.existsSync("slow-" + name)) await new Promise((done) => setTimeout(done, 600));
   if (method === "initialize") return fs.existsSync(name + "-broken") ? process.exit(1) : reply({ protocolVersion: 1, agentCapabilities: { sessionCapabilities: { resume: {} } } });
   if (method === "session/new") return reply({ sessionId: name + Date.now(), ...config() });
   if (method === "session/resume") return fs.existsSync(file(params.sessionId)) ? reply(config()) : fail("no such conversation");
@@ -64,7 +65,7 @@ readline.createInterface({ input: process.stdin }).on("line", async (line) => {
       setTimeout(() => send({ method: "session/update", params: { sessionId: params.sessionId, update: { sessionUpdate: "config_option_update", ...config() } } }), 350);
       const reason = await new Promise((done) => { stop = done; setTimeout(() => done("end_turn"), 700); });
       say([name, now.model, now.effort, now.mode, known.length + 1].join(":"));
-      return reply({ stopReason: reason });
+      return reply({ stopReason: reason, usage: { inputTokens: 5, outputTokens: 5 } });
     }
     send({ method: "session/update", params: { sessionId: params.sessionId, update: { sessionUpdate: "usage_update", used: 1, size: 10, cost: { amount: known.length + 1, currency: "USD" } } } });
     say(ran);

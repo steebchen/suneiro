@@ -561,6 +561,13 @@ test("a local chat goes on with another agent's model: shown at once, and put ba
   await switching;
   assert.deepEqual(view().transcript.items.map((it) => it.kind), ["user", "turnEnd", "model"]);
   assert.match(screen(), /gpt-6/);
+  const stops = /Programs the agent left running, such as a dev server, stop with the switch\. Your files stay\./;
+  assert.match(screen(), stops);
+  await events({ type: "userMessage", text: "Go on", ts: 4 });
+  assert.doesNotMatch(screen(), stops, "until the next message");
+  // Inside one agent its programs go on.
+  await events({ type: "turnEnd", stopReason: "end_turn", ts: 5 }, { type: "modelSwitched", from: { agent: "codex", model: "gpt-6", name: "6" }, to: { agent: "codex", model: "gpt-6-mini", name: "6 mini" }, ts: 6 });
+  assert.doesNotMatch(screen(), stops);
   assert.equal(useStore.getState().sessions.ws.length, 1, "no other chat");
   const back = actions.switchModel("ws", "chat", { agent: "claude", model: "gone" });
   answer.reject("no such model");

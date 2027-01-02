@@ -61,7 +61,7 @@ const shown = () => text($("main [data-cloud-model]"));
 const notice = () => text($("main [data-model-notice]"));
 const pick = async (name) => {
   await click(picker());
-  await click(choices().find((c) => text(c) === name));
+  await click(choices().find((c) => text(c).split(" · ")[0] === name));
 };
 const sessionId = () => app.sessionOf(s().selectedWorkspace);
 const starts = (p) => p.requests.filter((r) => r.method === "POST" && r.path === "/v1/tasks");
@@ -513,7 +513,7 @@ test("Plan stays with an agent that has it, and goes with one that doesn't", () 
 
 const SONNET = { id: "claude-sonnet-6", name: "Claude Sonnet 6" };
 const costs = () => text($("main [data-switch-notice]"));
-const stops = /Programs the agent left running, such as a dev server, stop then/;
+const stops = /Programs the agent left running, such as a dev server, stop with the switch/;
 
 test("what the change costs is said at the text box before the next message, and is gone after it", () =>
   run(
@@ -536,7 +536,8 @@ test("what the change costs is said at the text box before the next message, and
       // The other agent: no Plan, no images, another payer. The menu says who pays before the choice, too.
       await click(picker());
       const row = choices().find((c) => text(c).startsWith("GPT-6 Luna"));
-      assert.match(text(row), /your own API key/);
+      assert.match(text(row), /Plan goes off.*your own API key/);
+      assert.equal(choices().filter((c) => /Plan/.test(text(c))).length, 1, "the agent's own models keep it");
       await click(row);
       await until("the notice", () => costs().includes("GPT-6 Luna"));
       assert.match(costs(), stops);

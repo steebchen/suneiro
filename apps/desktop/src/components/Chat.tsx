@@ -18,7 +18,7 @@ import { Markdown } from "./Markdown";
 import { ToolCallCard } from "./ToolCallCard";
 import { ChromeBar, ChromeButton } from "./ChromeUse";
 import { ModelPicker, cycleEffort, toggleFast } from "./ModelPicker";
-import { CloudModelNotice, CloudSwitchNotice } from "./CloudModel";
+import { CloudModelNotice, CloudSwitchNotice, LocalSwitchNotice } from "./CloudModel";
 import { CloudMachineNotice, CloudMachinePicker } from "./CloudMachine";
 import { modelGoneText, nameKey } from "../lib/cloudModel";
 import { AgentIcon, effortOption, fastOption, modelOption, modelSwitchText } from "../lib/models";
@@ -982,6 +982,7 @@ function Composer({ sessionId, workspaceId }: { sessionId: string; workspaceId: 
     <>
     {IS_WEB && <SentDraftNote sessionId={sessionId} />}
     {IS_WEB && root && <RootModelGone />}
+    {!cloud && <LocalSwitchNotice sessionId={sessionId} />}
     {cloud && !ended && <CloudSwitchNotice sessionId={sessionId} workspaceId={workspaceId} />}
     {cloud && !ended && <CloudModelNotice sessionId={sessionId} workspaceId={workspaceId} />}
     {cloud && !root && <CloudMachineNotice sessionId={sessionId} />}

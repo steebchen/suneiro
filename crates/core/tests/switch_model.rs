@@ -75,6 +75,23 @@ impl Chat {
         self.answers().pop().unwrap()
     }
 
+    /// A turn that the agent works on for a while.
+    async fn work(&self) {
+        let words = || self.log.lock().iter().filter(|e| matches!(e, Event::SessionUpdate { update, .. } if update["content"]["text"] == "working ")).count();
+        let before = words();
+        self.core.agents.prompt(&self.id, "slow".into()).unwrap();
+        self.until("output", || words() > before).await;
+    }
+
+    /// A message for which the agent can't be started.
+    async fn lose(&self, text: &str) {
+        std::fs::write(self.dir.path().join("one-broken"), "").unwrap();
+        self.core.agents.prompt(&self.id, text.into()).unwrap();
+        self.until("error", || self.log.lock().iter().any(|e| matches!(e, Event::SessionState { state, .. } if state == "error"))).await;
+        self.until("end", || !self.core.agents.is_running(&self.id)).await;
+        std::fs::remove_file(self.dir.path().join("one-broken")).unwrap();
+    }
+
     async fn switch(&self, agent: &str, model: &str) {
         self.core.switch_model(&self.id, agent, model, None).await.unwrap();
     }
@@ -156,21 +173,23 @@ async fn a_running_turn_ends_as_it_began() {
     for (agent, model, next) in [("one", "small", "one:small:medium:build:3"), ("two", "other", "two:other:low:build:1")] {
         let ran = chat.shown();
         let before = chat.answers().len();
-        chat.core.agents.prompt(&chat.id, "slow".into()).unwrap();
-        chat.until("output", || chat.log.lock().iter().any(|e| matches!(e, Event::SessionUpdate { update, .. } if update["content"]["text"] == "working "))).await;
+        chat.work().await;
         chat.switch(agent, model).await;
         assert_eq!(chat.shown().1.as_deref(), Some(model), "the picker shows it at once");
         assert!(chat.core.agents.is_running(&chat.id));
         chat.until("end", || !chat.core.agents.is_running(&chat.id)).await;
         let answer = chat.answers()[before].clone();
-        assert!(answer.starts_with(&format!("one:{}:{}", ran.1.unwrap(), ran.2.unwrap())), "{answer}");
+        assert!(answer.starts_with(&format!("one:{}:{}", ran.1.clone().unwrap(), ran.2.unwrap())), "{answer}");
+        let usage = chat.core.store.usage_for_session(&chat.id).unwrap();
+        let last = usage.iter().rfind(|u| u.input_tokens == 5).unwrap();
+        assert_eq!((last.agent.as_str(), Some(&last.model)), ("one", ran.1.as_ref()), "it is booked to the model that answered");
         assert_eq!(chat.say("next").await, next);
         chat.log.lock().clear();
     }
     assert!(chat.heard("two")[0][0].contains("slow"));
 
     // Closed in the middle of a turn: the choice is not forgotten.
-    chat.core.agents.prompt(&chat.id, "slow".into()).unwrap();
+    chat.work().await;
     chat.switch("one", "big").await;
     chat.restart();
     assert!(chat.say("again").await.starts_with("one:big:"));
@@ -230,7 +249,7 @@ async fn a_chat_without_messages_just_changes_its_agent() {
 async fn a_model_that_is_refused_after_the_running_turn_is_taken_back_and_said() {
     let chat = Chat::new();
     chat.say("hello").await;
-    chat.core.agents.prompt(&chat.id, "slow".into()).unwrap();
+    chat.work().await;
     chat.switch("one", "gone").await;
     assert_eq!(chat.shown().1.as_deref(), Some("gone"));
     chat.until("end", || !chat.core.agents.is_running(&chat.id)).await;
@@ -245,7 +264,7 @@ async fn a_model_that_is_refused_after_the_running_turn_is_taken_back_and_said()
 async fn a_message_that_waited_for_a_refused_model_does_not_run_on_the_old_one() {
     let chat = Chat::new();
     chat.say("hello").await;
-    chat.core.agents.prompt(&chat.id, "slow".into()).unwrap();
+    chat.work().await;
     chat.switch("one", "gone").await;
     // As the app sends it: at the turn's end, before it knows more.
     let ends = || chat.log.lock().iter().enumerate().filter(|(_, e)| matches!(e, Event::TurnEnd { .. })).map(|(i, _)| i).collect::<Vec<_>>();
@@ -258,7 +277,7 @@ async fn a_message_that_waited_for_a_refused_model_does_not_run_on_the_old_one()
 async fn an_effort_nobody_knows_yet_is_not_shown() {
     let chat = Chat::new();
     chat.say("hello").await;
-    chat.core.agents.prompt(&chat.id, "slow".into()).unwrap();
+    chat.work().await;
     chat.switch("two", "other").await;
     chat.switch("one", "small").await;
     assert_eq!(chat.shown(), shown("one", "small", None), "it lacks the effort that the chat had");
@@ -302,15 +321,56 @@ async fn what_the_user_answered_goes_along_but_never_a_secret() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_choice_while_an_agent_starts_is_for_the_message_after() {
+    // A chat that had one agent so far, and then one whose agent has just joined.
+    for joined in [false, true] {
+        let mut chat = Chat::new();
+        chat.say("my word is plum").await;
+        chat.restart();
+        std::fs::write(chat.dir.path().join(if joined { "slow-two" } else { "slow-one" }), "").unwrap();
+        if joined {
+            chat.switch("two", "other").await;
+        }
+        let (now, next) = if joined { (("two", "other"), ("one", "small")) } else { (("one", "big"), ("two", "other")) };
+        chat.core.agents.prompt(&chat.id, "second".into()).unwrap();
+        chat.switch(next.0, next.1).await;
+        assert!(chat.core.agents.is_running(&chat.id) && chat.answers().is_empty(), "the agent still starts");
+        chat.until("end", || !chat.core.agents.is_running(&chat.id)).await;
+        let answers = chat.answers();
+        assert!(answers.len() == 1 && answers[0].starts_with(&format!("{}:{}:high:", now.0, now.1)), "{answers:?}");
+        assert!(!joined || chat.heard("two")[0][0].contains("plum"), "it has the history");
+        assert!(chat.say("third").await.starts_with(&format!("{}:{}:", next.0, next.1)));
+        let told = chat.heard(next.0).pop().unwrap().remove(0);
+        assert!(told.contains("second") && told.contains("plum") != joined, "{told}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn messages_that_did_not_reach_the_only_agent_are_told_as_that() {
+    for first in [true, false] {
+        let mut chat = Chat::new();
+        if !first {
+            chat.say("hello").await;
+        }
+        chat.restart();
+        chat.lose("the lost word is fig").await;
+        chat.say("and now?").await;
+        let told = chat.heard("one").pop().unwrap().remove(0);
+        assert!(told.contains("the lost word is fig") && told.contains("These messages did not reach you"), "{told}");
+        for untrue in ["another model", "without you", "what was done"] {
+            assert!(!told.contains(untrue), "{untrue}: {told}");
+        }
+        chat.say("once more").await;
+        assert_eq!(chat.heard("one").last().unwrap(), &["once more"], "it is told only once");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_message_an_agent_never_got_is_told_when_it_is_back() {
     let mut chat = Chat::new();
     chat.say("hello").await;
     chat.restart();
-    std::fs::write(chat.dir.path().join("one-broken"), "").unwrap();
-    chat.core.agents.prompt(&chat.id, "the lost word is fig".into()).unwrap();
-    chat.until("error", || chat.log.lock().iter().any(|e| matches!(e, Event::SessionState { state, .. } if state == "error"))).await;
-    chat.until("end", || !chat.core.agents.is_running(&chat.id)).await;
-    std::fs::remove_file(chat.dir.path().join("one-broken")).unwrap();
+    chat.lose("the lost word is fig").await;
     chat.switch("two", "other").await;
     chat.say("and you?").await;
     chat.switch("one", "big").await;

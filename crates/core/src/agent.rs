@@ -80,6 +80,8 @@ struct LiveSession {
     initial: Mutex<Option<Initial>>,
     /// The user's choice for the turns after the running one.
     next: Mutex<Option<Next>>,
+    /// The choice there was when the running turn began, until the turn takes it. A later one waits in `next` for the turn's end.
+    begins_with: Mutex<Option<Next>>,
     /// One choice of a model after the other.
     choosing: tokio::sync::Mutex<()>,
     /// The model that was waiting for the end of the turn was refused, which a message that took the turn's place has to know.
@@ -131,10 +133,11 @@ struct Asked {
 }
 
 struct Next {
-    /// Only when it is another one.
-    agent: Option<AgentDef>,
+    agent: AgentDef,
     model: String,
     effort: Option<String>,
+    /// Model and effort of the agent that goes on until then, as the chat had them before the choice.
+    ran: (Option<String>, Option<String>),
     /// What waited to come back on another account (`accounts::picked`).
     kept: Option<String>,
     /// The chat has its line already.
@@ -147,7 +150,16 @@ impl LiveSession {
     }
     /// The chat's model is chosen, but the agent runs, or says that it does, with another one.
     fn awaits_choice(&self) -> bool {
-        self.next.lock().is_some() || self.initial.lock().as_ref().is_some_and(|i| i.from != Source::Preset)
+        self.is_chosen() || self.initial.lock().as_ref().is_some_and(|i| i.from != Source::Preset)
+    }
+    /// Another model takes its place at the start of this turn, or after it.
+    fn is_chosen(&self) -> bool {
+        self.next.lock().is_some() || self.begins_with.lock().is_some()
+    }
+    /// What the agent goes on with that is being started while another choice waits. `ran`: what it said before it ended.
+    fn goes_on_with(&self, ran: &(Option<String>, Option<String>)) -> Option<(Option<String>, Option<String>)> {
+        let before = [&self.next, &self.begins_with].into_iter().find_map(|next| next.lock().as_ref().map(|next| next.ran.clone()))?;
+        Some(if ran.0.is_some() { ran.clone() } else { before })
     }
     /// Model and effort that the agent says it runs with.
     fn runs_with(&self) -> (Option<String>, Option<String>) {
@@ -362,6 +374,7 @@ impl Agents {
             turn_cost: Mutex::new(None),
             initial: Mutex::new(None),
             next: Mutex::default(),
+            begins_with: Mutex::default(),
             choosing: Default::default(),
             refused: Mutex::default(),
             worked: AtomicBool::new(false),
@@ -408,7 +421,7 @@ impl Agents {
             let agent = s.agent();
             if let Err(e) = this.connect(&s).await {
                 // Ended for another one that takes over.
-                if s.next.lock().is_none() && Arc::ptr_eq(&agent, &s.agent()) {
+                if !s.is_chosen() && Arc::ptr_eq(&agent, &s.agent()) {
                     this.state(&s, "error", Some(format!("{e:#}")));
                 }
             }
@@ -493,7 +506,10 @@ impl Agents {
         let mcp_servers = self.mcp_servers(s, &caps).await?;
         if s.initial.lock().is_none() {
             // Agents don't all go on with the model their conversation had.
-            let (model, effort) = if s.next.lock().is_some() { ran.clone() } else { self.store.session(&s.id).map(|s| (s.model, s.effort))? };
+            let (model, effort) = match s.goes_on_with(&ran) {
+                Some(before) => before,
+                None => self.store.session(&s.id).map(|s| (s.model, s.effort))?,
+            };
             if model.is_some() {
                 *s.initial.lock() = Some(Initial { model, effort, from: Source::Before });
             }
@@ -563,7 +579,7 @@ impl Agents {
         }
 
         if let Some(moving) = &moving {
-            let (model, effort) = if s.next.lock().is_some() { ran.clone() } else { moving.wanted() };
+            let (model, effort) = s.goes_on_with(&ran).unwrap_or_else(|| moving.wanted());
             let mut initial = s.initial.lock();
             if initial.as_ref().is_none_or(|i| i.from != Source::Chosen) {
                 *initial = Some(Initial { model, effort, from: Source::Preset });
@@ -986,18 +1002,17 @@ impl Agents {
         // One that was only kept from the model before is shown once the agent says what the new one has.
         let shown = effort.clone();
         let starting = s.initial.lock().as_ref().and_then(|initial| initial.effort.clone());
-        let wished = s.next.lock().as_ref().map_or(starting, |next| next.effort.clone());
+        let waiting = [&s.next, &s.begins_with].into_iter().find_map(|next| next.lock().as_ref().map(|n| (n.effort.clone(), n.kept.clone(), n.ran.clone())));
+        let (wished, kept, ran) = waiting.unwrap_or_else(|| (starting, None, (before.model.clone(), before.effort.clone())));
         let effort = effort.or_else(|| wished.or(before.effort.clone()).filter(|_| !model.ends_with(']')));
         let used = self.store.has_user_message(session_id)?;
-        let waiting = s.next.lock().as_ref().and_then(|next| next.kept.clone());
-        let kept = crate::accounts::picked(&self.store, session_id)?.or(waiting);
+        let kept = crate::accounts::picked(&self.store, session_id)?.or(kept);
         let busy = {
             let _ending = s.ending.lock();
             self.store.choose_model(session_id, agent_id, Some(model), shown.as_deref())?;
-            let agent = (s.agent().id != agent_id).then_some(def);
-            let other = agent.is_some();
+            let other = s.agent().id != agent_id;
             let busy = s.running.load(Ordering::SeqCst);
-            *s.next.lock() = Some(Next { agent, model: model.into(), effort, kept: kept.clone(), told: busy });
+            *s.next.lock() = Some(Next { agent: def, model: model.into(), effort, ran, kept: kept.clone(), told: busy });
             // Nobody needs the one that is just being started any more.
             if other && !busy && s.starting.load(Ordering::SeqCst) {
                 if let Some(conn) = s.transport.lock().as_ref() {
@@ -1008,7 +1023,7 @@ impl Agents {
         };
         if stays && !busy {
             let done = async {
-                self.take_over(&s, false).await?;
+                self.take_over(&s, &s.next, false).await?;
                 self.connect(&s).await
             };
             if let Err(e) = done.await {
@@ -1031,23 +1046,23 @@ impl Agents {
         // It is there after a restart, also right after this.
         self.store.flush_events();
         if !stays && !busy {
-            self.take_over(&s, false).await?;
+            self.take_over(&s, &s.next, false).await?;
             self.warm_up(session_id);
         }
         Ok(())
     }
 
     /// Between two turns: the model chosen meanwhile takes its place. `starting`: by the turn that is about to start, or ends.
-    async fn take_over(&self, s: &LiveSession, starting: bool) -> Result<()> {
+    async fn take_over(&self, s: &LiveSession, chosen: &Mutex<Option<Next>>, starting: bool) -> Result<()> {
         let mut conn = s.conn.lock().await;
         let (kept, told, before) = {
             let _ending = s.ending.lock();
             if !starting && s.running.load(Ordering::SeqCst) {
                 return Ok(());
             }
-            let Some(Next { agent, model, effort, kept, told }) = s.next.lock().take() else { return Ok(()) };
+            let Some(Next { agent, model, effort, kept, told, .. }) = chosen.lock().take() else { return Ok(()) };
             *s.initial.lock() = Some(Initial { model: Some(model), effort, from: Source::Chosen });
-            let before = agent.map(|agent| {
+            let before = (agent.id != s.agent().id).then(|| {
                 s.transport.lock().take();
                 *s.agent.lock() = Arc::new(agent);
                 *s.config.lock() = json!([]);
@@ -1268,6 +1283,7 @@ impl Agents {
             s.cancelled.store(false, Ordering::SeqCst);
             s.worked.store(false, Ordering::SeqCst);
             s.refused.lock().take();
+            *s.begins_with.lock() = s.next.lock().take();
             so_far
         };
         if replacement.is_none() {
@@ -1285,12 +1301,9 @@ impl Agents {
                 if let Some(unused) = restart {
                     this.restart_for_tools(&s, unused).await?;
                 }
-                this.take_over(&s, true).await?;
+                this.take_over(&s, &s.begins_with, true).await?;
                 let conn = this.connect(&s).await?;
-                let missed = match so_far {
-                    Some(so_far) => this.store.missed(&s.id, &s.agent().id, so_far)?,
-                    None => None,
-                };
+                let missed = this.store.missed(&s.id, &s.agent().id, so_far)?;
                 let checkpoint = this.checkpoint(&s).await;
                 let acp_id = s.acp_session_id.lock().clone().unwrap_or_default();
                 let literal = !expand_context || this.is_reviewer(&s.id) || this.store.setting(&format!("literal_context:{}", s.id))?.is_some();
@@ -1349,7 +1362,7 @@ impl Agents {
                     let mut prompt = json!([{"type": "text", "text": crate::accounts::CONTINUE}]);
                     // It began again there, and knows nothing of this chat.
                     if s.began.load(Ordering::SeqCst) {
-                        let until = this.store.said_so_far(&s.id)?.unwrap_or(i64::MAX);
+                        let until = this.store.said_so_far(&s.id)?;
                         let whole = this.store.missed(&s.id, &s.agent().id, until)?.ok_or_else(|| anyhow!("the chat could not be read for the next account"))?;
                         prompt = json!([{"type": "text", "text": whole}, {"type": "text", "text": crate::accounts::CONTINUE_CHAT}]);
                         if let Some(list) = prompt.as_array_mut() {
@@ -1370,18 +1383,28 @@ impl Agents {
                 && s.transport.lock().as_ref().is_some_and(|conn| conn.is_alive());
             let id = s.agent().id.clone();
             let noted = match &result {
-                Ok(_) if so_far.is_some() || s.next.lock().is_some() => this.store.caught_up(&s.id, &id),
+                Ok(_) => this.store.caught_up(&s.id, &id),
                 Err(_) if s.worked.load(Ordering::SeqCst) => this.store.worked(&s.id, &id),
-                Err(_) if !s.handed_over.load(Ordering::SeqCst) && !taken_back && expand_context && !is_root(&s.id) => this.store.never_got(&s.id, &id),
+                // What the user stopped in time it isn't told later, either.
+                Err(_) if !s.handed_over.load(Ordering::SeqCst) && !s.cancelled.load(Ordering::SeqCst) && expand_context && !is_root(&s.id) => this.store.never_got(&s.id, &id),
                 _ => Ok(()),
             };
             if let Err(e) = noted {
                 log::warn!("the agent may be told again what it knows: {e:#}");
             }
+            // Before another model takes over, which the turn didn't run on.
+            if let Ok(r) = &result {
+                this.record_usage(&s, r);
+            }
+            // The turn failed before it took the choice it had.
+            let unused = s.begins_with.lock().take();
+            if let Some(unused) = unused {
+                s.next.lock().get_or_insert(unused);
+            }
             // Before the turn's end is told, with which the next message goes out.
-            let chosen = s.next.lock().as_ref().is_some_and(|next| next.agent.is_none());
+            let chosen = s.next.lock().as_ref().is_some_and(|next| next.agent.id == s.agent().id);
             if chosen && !s.closed.load(Ordering::SeqCst) {
-                if let Err(e) = this.take_over(&s, true).await {
+                if let Err(e) = this.take_over(&s, &s.next, true).await {
                     let error = format!("{e:#}");
                     *s.refused.lock() = Some(error.clone());
                     // Not `state`: the turn didn't fail.
@@ -1390,9 +1413,6 @@ impl Agents {
             }
             s.handed_over.store(false, Ordering::SeqCst);
             s.running.store(false, Ordering::SeqCst);
-            if let Ok(r) = &result {
-                this.record_usage(&s, r);
-            }
             let for_message = std::mem::take(&mut s.ending.lock().for_message);
             match result {
                 _ if taken_back => this.state(&s, "idle", None),
@@ -1422,7 +1442,7 @@ impl Agents {
             drop(permit);
             // Ready for the next message. A turn that started already does this itself.
             if s.next.lock().is_some() && !s.closed.load(Ordering::SeqCst) {
-                if let Err(e) = this.take_over(&s, false).await {
+                if let Err(e) = this.take_over(&s, &s.next, false).await {
                     this.state(&s, "error", Some(format!("{e:#}")));
                 } else {
                     this.warm_up(&s.id);
@@ -1708,7 +1728,8 @@ impl Agents {
         }
         // For the model that answers from the next message on, not for the one that answers now.
         if crate::catalog::effort_option(&s.config.lock()).is_some_and(|o| o["id"] == config_id) {
-            if let (Some(next), Some(effort)) = (s.next.lock().as_mut(), value.as_str()) {
+            let (mut next, mut begins_with) = (s.next.lock(), s.begins_with.lock());
+            if let (Some(next), Some(effort)) = (next.as_mut().or(begins_with.as_mut()), value.as_str()) {
                 next.effort = Some(effort.into());
                 let session = self.store.session(session_id)?;
                 self.store.choose_model(session_id, &session.agent_id, session.model.as_deref(), Some(effort))?;
