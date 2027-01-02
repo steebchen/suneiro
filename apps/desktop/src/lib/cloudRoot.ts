@@ -16,12 +16,15 @@ export const CLOUD_ROOT_ID = "cloud-root";
 const MAX_BYTES = 32_768;
 const POLL = { running: 2_000, idle: 15_000 };
 
-export type CloudRootOutgoing = { text: string; state: "sending" | "unclear" | "checking"; note?: string };
+/** `operation`: its key. An answer counts only for the message that has it. `lost`: the core can't ask for it any more, and only the user can look. */
+export type CloudRootOutgoing = { operation: string; text: string; state: "sending" | "unclear" | "checking" | "lost"; note?: string };
 type State = {
   /** Whose it is. What belongs to another account is never shown (`useCloudRoot`). */
   account: string | null;
   phase: "closed" | "opening" | "ready" | "missing" | "ended" | "failed";
   view: string | null;
+  /** Root's model can be read and chosen (`features.rootModels`), as the app last read it. */
+  choice: boolean;
   status: CloudRootStatus | null;
   transcript: Transcript;
   /** Every event was read, and the state after them. */
@@ -35,8 +38,8 @@ type State = {
   review: boolean;
   problem: string | null;
 };
-const closed = (): Omit<State, "account" | "text"> => ({ phase: "closed", view: null, status: null, transcript: emptyTranscript(), complete: false, stale: false, outgoing: null, choosing: null, review: false, problem: null });
-export const useCloudRoot = create<State>(() => ({ account: null, text: "", ...closed() }));
+const closed = (): Omit<State, "account" | "text" | "choice"> => ({ phase: "closed", view: null, status: null, transcript: emptyTranscript(), complete: false, stale: false, outgoing: null, choosing: null, review: false, problem: null });
+export const useCloudRoot = create<State>(() => ({ account: null, text: "", choice: false, ...closed() }));
 const get = useCloudRoot.getState;
 const set = useCloudRoot.setState;
 
@@ -53,7 +56,7 @@ let timer: ReturnType<typeof setTimeout> | undefined;
 let reopened = false;
 /** What the user has seen a message go out under. */
 let seen: string | null = null;
-/** A model that the user chose, until the chat says it. */
+/** A model that the user chose and the cloud took, until the chat says it. Only in the view it was chosen in. */
 let chosen: { model: string; payer?: string } | null = null;
 
 /** What is under way belongs to the view before. Nothing of the next one waits for it. */
@@ -61,6 +64,7 @@ function nextEpoch() {
   clearTimeout(timer);
   log = null;
   tail = Promise.resolve();
+  chosen = null;
   return ++epoch;
 }
 
@@ -73,11 +77,21 @@ const readable = (error: unknown) =>
     .replace(/; the command was not accepted\.?$/, ".");
 
 /** Another account, or none: nothing of the one before stays, also not what was typed. */
-const follow = (s: App) => {
+const follow = (s: App, before?: App) => {
+  if (before && s.cloudAccount === before.cloudAccount && s.cloudFeatures === before.cloudFeatures) return;
   const account = cloudRootAccount(s);
-  if (get().account === account) return;
+  const choice = s.cloudFeatures.rootModels === true;
+  if (get().choice !== choice) set({ choice });
+  if (get().account === account) {
+    // Root is gone for this account: so is the open chat. What the user wrote stays.
+    if (!hasCloudRoot(s) && !["closed", "missing"].includes(get().phase)) {
+      nextEpoch();
+      set({ ...closed(), phase: "missing", outgoing: get().outgoing });
+    }
+    return;
+  }
   nextEpoch();
-  seen = chosen = null;
+  seen = null;
   reopened = false;
   set({ account, text: "", ...closed() });
   if (!account && s.page === "cloudRoot") useStore.setState({ page: "home" });
@@ -96,12 +110,21 @@ function learn(status: CloudRootStatus) {
   set({ status, review: key ? key !== seen : get().review });
 }
 
+/** The message with this key, if it is still the one on the screen: another one is none of an old answer's business. */
+function settle(operation: string, now: CloudRootOutgoing | null, more: Partial<State> = {}) {
+  if (get().outgoing?.operation === operation) set({ outgoing: now, ...more });
+}
+/** It was not sent: the text is the user's again, before what they have typed since. */
+function giveBack({ operation, text }: CloudRootOutgoing, why: string) {
+  settle(operation, null, { text: joined(text, get().text), problem: why });
+}
+
 export async function openCloudRoot() {
   const account = cloudRootAccount(useStore.getState());
   if (!account || get().account !== account) return;
+  if (!hasCloudRoot(useStore.getState())) return set({ ...closed(), phase: "missing", outgoing: get().outgoing });
   const mine = nextEpoch();
-  const before = get().outgoing;
-  set({ ...closed(), outgoing: before, phase: "opening" });
+  set({ ...closed(), outgoing: get().outgoing, phase: "opening" });
   let opened: Awaited<ReturnType<typeof api.cloudRootOpen>>;
   try {
     opened = await api.cloudRootOpen();
@@ -110,14 +133,27 @@ export async function openCloudRoot() {
     return;
   }
   if (mine !== epoch) return;
-  if (!opened) return set({ ...closed(), phase: "missing" });
+  if (!opened) return set({ ...closed(), phase: "missing", outgoing: get().outgoing });
   log = new EventLog(opened.status.chatId, CLOUD_ROOT_ID, () => ({ root: true, agent: "codex" }));
-  set({ phase: "ready", view: opened.id, outgoing: opened.unclear === null ? null : { text: opened.unclear, state: "unclear" } });
-  // The core lost its key with the sign-in it was sent in. Nobody can ask for it any more.
-  if (before && before.state !== "sending" && opened.unclear === null)
-    set({ text: joined(before.text, get().text), problem: "Your last message wasn't confirmed, and it can't be checked any more. Look for it in the chat before you send it again." });
+  set({ phase: "ready", view: opened.id });
+  reconcile(opened.unclear, opened.settled);
   learn(opened.status);
   await readCloudRoot();
+}
+
+/** What the core knows of the message on the screen. Only its own word ends one: a key that it doesn't have says nothing. */
+function reconcile(unclear: { operation: string; text: string } | null, settled: { operation: string; refused: string | null } | null) {
+  const { outgoing } = get();
+  if (unclear) {
+    // Also after a reload of the window, which knows nothing of it.
+    if (outgoing?.operation !== unclear.operation) set({ outgoing: { ...unclear, state: "unclear" } });
+    else if (outgoing.state !== "unclear") set({ outgoing: { ...outgoing, state: "unclear" } });
+    return;
+  }
+  if (!outgoing) return;
+  if (settled?.operation === outgoing.operation) return settled.refused === null ? settle(outgoing.operation, null) : giveBack(outgoing, readable(settled.refused));
+  // One that is being sent gets its answer yet. The key of any other went with the sign-in it was sent in.
+  if (outgoing.state !== "sending") set({ outgoing: { ...outgoing, state: "lost", note: undefined } });
 }
 
 /** The page is closed. What the user typed stays, and a message under way goes on. */
@@ -179,7 +215,7 @@ export function cloudRootBlocked(s: State): string | null {
   if (s.stale) return "Suneiro can't tell what this chat would answer with right now. Read it again before you send.";
   if (s.choosing) return "Changing the model…";
   if (status.modelUnclear) return "Suneiro Cloud didn't confirm Root's model. Read the chat again before you send.";
-  if (!status.models) return "Suneiro Cloud doesn't say which model Root has, or who pays for it. Nothing can be sent from here.";
+  if (!s.choice || !status.models) return "Suneiro Cloud doesn't say which model Root has, or who pays for it. Nothing can be sent from here.";
   if (!status.models.offered) return "Root can't answer with this model. Choose another one.";
   if (status.alwaysAllow === null) return "Suneiro Cloud doesn't say whether Always allow is on. Nothing can be sent from here.";
   if (!status.consent) return "Suneiro doesn't know who pays for this model. Choose another one.";
@@ -200,23 +236,20 @@ export function seenCloudRoot() {
 /** One click, one request. `again`: the message without a clear answer, which has its first key. */
 export async function sendCloudRoot(again = false) {
   const s = get();
-  const text = again ? s.outgoing?.text : s.text;
-  if (!text || cloudRootBlocked(s) || (again ? s.outgoing?.state !== "unclear" : !cloudRootCanSend(s))) return;
-  const { account, view, status } = s;
-  const here = () => get().account === account;
+  if (cloudRootBlocked(s) || (again ? s.outgoing?.state !== "unclear" : !cloudRootCanSend(s))) return;
+  const message: CloudRootOutgoing = { operation: again ? s.outgoing!.operation : crypto.randomUUID(), text: again ? s.outgoing!.text : s.text, state: "sending" };
+  const { operation, text } = message;
   const mine = epoch;
-  set({ outgoing: { text, state: "sending" }, problem: null, ...(again ? {} : { text: "" }) });
+  set({ outgoing: message, problem: null, ...(again ? {} : { text: "" }) });
   try {
-    await api.cloudRootSend(view!, text, status!.consent!, again);
-    if (!here()) return;
-    await readCloudRoot();
-    if (here() && get().outgoing?.state === "sending") set({ outgoing: null });
+    await api.cloudRootSend(s.view!, text, s.status!.consent!, operation, again);
+    // It stands there until the chat has it.
+    if (mine === epoch) await readCloudRoot();
+    settle(operation, null);
   } catch (e) {
-    if (!here()) return;
-    const { outcome } = (e ?? {}) as { outcome?: unknown };
-    if (outcome === "refused") set({ outgoing: null, text: joined(text, get().text), problem: readable(e) });
-    // Anything else may have arrived. The core keeps its key while this view is open.
-    else set({ outgoing: { text, state: "unclear", note: readable(e) } });
+    if ((e as { outcome?: unknown } | null)?.outcome === "refused") giveBack(message, readable(e));
+    // Anything else may have arrived. The core keeps its key for this sign-in.
+    else settle(operation, { ...message, state: "unclear", note: readable(e) });
     if (mine === epoch) await readCloudRoot();
   }
 }
@@ -225,26 +258,42 @@ export async function sendCloudRoot(again = false) {
 export async function checkCloudRoot() {
   const { outgoing, view } = get();
   if (outgoing?.state !== "unclear" || !view) return;
+  const { operation } = outgoing;
   const mine = epoch;
   set({ outgoing: { ...outgoing, state: "checking" } });
-  const now = await api.cloudRootLookup(view).then(
-    (found) => (found ? null : { ...outgoing, note: "Suneiro Cloud doesn't have this message yet. It can still arrive." }),
-    (e) => ({ ...outgoing, note: readable(e) }),
-  );
-  if (mine !== epoch) return;
-  set({ outgoing: now });
-  await readCloudRoot();
+  let note: string;
+  try {
+    const found = await api.cloudRootLookup(view, operation);
+    // These are true whatever was opened meanwhile.
+    if (found.state === "sent") {
+      if (mine === epoch) await readCloudRoot();
+      return settle(operation, null);
+    }
+    if (found.state === "refused") return giveBack(outgoing, readable(found));
+    if (found.state === "lost") return settle(operation, { ...outgoing, state: "lost", note: undefined });
+    note = "Suneiro Cloud doesn't have this message yet. It can still arrive.";
+  } catch (e) {
+    note = readable(e);
+  }
+  // A view that was opened meanwhile has said more.
+  if (get().outgoing?.state === "checking") settle(operation, { ...outgoing, note });
+}
+
+/** The user has looked for a message that nobody can ask for any more. */
+export function dismissCloudRoot() {
+  if (get().outgoing?.state === "lost") set({ outgoing: null });
 }
 
 export async function chooseCloudRootModel({ id, payer, connect }: RootModelChoice) {
   const s = get();
-  if (s.choosing || s.outgoing || connect || !s.view) return;
+  if (s.phase !== "ready" || !s.choice || s.choosing || s.outgoing || connect || !s.view) return;
   const mine = epoch;
   set({ choosing: id, problem: null });
-  chosen = { model: id, payer };
   let problem: string | null = null;
   try {
     await api.cloudRootModel(s.view, id, payer ?? null);
+    // Only now, and only here: a change that failed, or that this view never heard of, is for the user to look at.
+    if (mine === epoch) chosen = { model: id, payer };
   } catch (e) {
     problem = readable(e);
   }
@@ -256,8 +305,8 @@ export async function chooseCloudRootModel({ id, payer, connect }: RootModelChoi
 }
 
 /** As the picker of the web's Root has it. A model that needs a connection is set up on the web. */
-export function cloudRootModels(s: Pick<State, "status" | "choosing">): (RootModels & { choosing: string | null }) | null {
-  const models = s.status?.models;
+export function cloudRootModels(s: Pick<State, "status" | "choosing" | "choice">): (RootModels & { choosing: string | null }) | null {
+  const models = s.choice ? s.status?.models : null;
   if (!models) return null;
   return { models: models.models.filter((m) => !m.connect), model: { id: models.selected, name: models.models.find((m) => m.id === models.selected)?.name ?? null }, offered: models.offered, choosing: s.choosing };
 }

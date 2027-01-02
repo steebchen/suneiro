@@ -31,24 +31,45 @@ export function cloudRootMock({ page = 1000, answers = true }: { page?: number; 
     a.pending.push(request);
     return a;
   };
-  let open: { id: string; subject: string; chatId: string; cursor: number; message: { text: string; done: boolean } | null } | null = null;
+  // As `Window` in root_view.rs: the view, the message without a clear answer, and how the last one ended.
+  let view: { id: string; subject: string; chatId: string; cursor: number } | null = null;
+  let message: { operation: string; text: string; done: boolean } | null = null;
+  let settled: { operation: string; refused: string | null } | null = null;
+  let opens = 0;
+  let subject: string | null = null;
+  const detach = () => {
+    opens++;
+    view = message = settled = null;
+  };
   const world = {
-    /** Who is signed in; null: nobody. */
-    subject: null as string | null,
+    /** Who is signed in; null: nobody. Another one ends everything, as `detach` in the core does. */
+    get subject() {
+      return subject;
+    },
+    set subject(who: string | null) {
+      subject = who;
+      detach();
+    },
     on: true,
     accounts,
     of: (subject: string) => accounts.get(subject) ?? accounts.set(subject, withHistory(subject.split("@")[0])).get(subject)!,
     calls: [] as { command: string; args: any }[],
+    /** Before the core begins with a command: one that waits for its turn. */
+    enter: null as ((command: string) => Promise<void> | void) | null,
+    /** While the cloud's answer to an open is on its way: it is installed after this, in whatever order. */
+    network: null as (() => Promise<void> | void) | null,
     /** Before an answer goes back: a late one. */
     before: null as ((command: string) => Promise<void> | void) | null,
     /** What happens to the next message: refused with these words, or done and its answer lost. */
     next: null as null | { refuse: string; code?: string } | "lost" | "never",
+    /** The next send stops at the check right before it, with these words. */
+    preflight: null as string | null,
     /** The next read fails. */
     down: false,
     push,
     blank,
     /** A sign-in began and was cancelled: the view ends, and the key of its message is gone. */
-    signInAgain: () => void (open = null),
+    signInAgain: detach,
   };
   const consentOf = (a: Account): CloudRootConsent | null => {
     const m = a.models?.find((x) => x.id === a.model);
@@ -56,10 +77,10 @@ export function cloudRootMock({ page = 1000, answers = true }: { page?: number; 
   };
   const status = (a: Account): CloudRootStatus => structuredClone({ chatId: a.chatId, running: a.running, models: a.models && { models: a.models, selected: a.model, offered: a.offered }, alwaysAllow: a.alwaysAllow, pendingRequests: a.pending, consent: consentOf(a), modelUnclear: a.modelUnclear });
   /** The chat of this view, or null when it has ended. */
-  const chat = (view: string) => {
-    if (!open || open.id !== view || open.subject !== world.subject || !world.on) return null;
-    const a = world.of(open.subject);
-    return a.chatId === open.chatId ? a : null;
+  const chat = (id: string) => {
+    if (!view || view.id !== id || view.subject !== world.subject || !world.on) return null;
+    const a = world.of(view.subject);
+    return a.chatId === view.chatId ? a : null;
   };
   const refused = (message: string, code?: string) => ({ outcome: "refused", message, ...(code ? { code } : {}) });
   const accept = (a: Account, text: string) => {
@@ -74,42 +95,66 @@ export function cloudRootMock({ page = 1000, answers = true }: { page?: number; 
     }, 1200);
   };
   const commands = {
-    cloud_root_open() {
-      if (!world.subject || !world.on) return (open = null);
-      const a = world.of(world.subject);
-      const message = open?.subject === world.subject ? open.message : null;
-      open = { id: uuid(++ids), subject: world.subject, chatId: a.chatId, cursor: 0, message };
-      return { id: open.id, status: status(a), unclear: message?.text ?? null };
+    async cloud_root_open() {
+      const mine = ++opens;
+      const who = world.subject;
+      const a = who && world.on ? world.of(who) : null;
+      const found = a && status(a);
+      await world.network?.();
+      if (mine !== opens) throw "Root · Cloud was opened again meanwhile";
+      if (!who || !a || !found) return (view = null);
+      view = { id: uuid(++ids), subject: who, chatId: a.chatId, cursor: 0 };
+      return { id: view.id, status: found, unclear: message && { operation: message.operation, text: message.text }, settled };
     },
-    cloud_root_read({ view }: { view: string }): CloudRootPage {
-      const a = chat(view);
+    cloud_root_read({ view: id }: { view: string }): CloudRootPage {
+      const a = chat(id);
       if (!a) return { kind: "ended" };
       if (world.down) throw "Cloud request failed; reconnect to retry reading server state";
       a.modelUnclear = false;
-      const events = structuredClone(a.events.slice(open!.cursor, open!.cursor + page));
-      open!.cursor += events.length;
-      return { kind: "events", events, more: open!.cursor < a.events.length, status: status(a) };
+      const events = structuredClone(a.events.slice(view!.cursor, view!.cursor + page));
+      view!.cursor += events.length;
+      return { kind: "events", events, more: view!.cursor < a.events.length, status: status(a) };
     },
-    cloud_root_send({ view, text, seen, again }: { view: string; text: string; seen: CloudRootConsent; again: boolean }) {
-      const a = chat(view);
-      if (!a || !!open!.message !== again) throw refused("This view of Root · Cloud has ended. Open it again.");
-      if (JSON.stringify(consentOf(a)) !== JSON.stringify(seen)) throw refused("Root's model, who pays for it or Always allow isn't what you saw. Nothing was sent. Check it, then send again.", "root_consent_changed");
-      const { next } = world;
+    cloud_root_send({ view: id, text, seen, operation, again }: { view: string; text: string; seen: CloudRootConsent; operation: string; again: boolean }) {
+      if (settled?.operation === operation) {
+        if (settled.refused === null) return;
+        throw refused(settled.refused);
+      }
+      const unclear = (why: string) => ({ outcome: "unclear", message: why, operation, missing: false });
+      const no = (why: string, code?: string) => {
+        if (message?.operation === operation) return unclear(why);
+        settled = { operation, refused: why };
+        return refused(why, code);
+      };
+      if (again && message?.operation !== operation) throw unclear("This message can't be checked any more.");
+      const a = chat(id);
+      if (!a) throw no("This view of Root · Cloud has ended. Open it again.");
+      if (!!message !== again) throw no("Suneiro Cloud didn't confirm your last message. Check it or send that one again first.");
+      const { next, preflight } = world;
+      world.preflight = null;
+      if (preflight) throw no(preflight);
+      if (JSON.stringify(consentOf(a)) !== JSON.stringify(seen)) throw no("Root's model, who pays for it or Always allow isn't what you saw. Nothing was sent. Check it, then send again.", "root_consent_changed");
       world.next = null;
-      if (next && typeof next === "object") throw refused(next.refuse, next.code);
-      const before = open!.message;
+      // The cloud's own no ends the message, also one that is sent again.
+      const before = message;
+      message = null;
+      if (next && typeof next === "object") throw no(next.refuse, next.code);
       if (next !== "never" && !before?.done) accept(a, text);
-      open!.message = next ? { text, done: next === "lost" || !!before?.done } : null;
-      if (next) throw { outcome: "unclear", message: "Cloud request acknowledgement uncertain.", operation: "key", missing: false };
+      if (!next) return void (settled = { operation, refused: null });
+      message = { operation, text, done: next === "lost" || !!before?.done };
+      throw unclear("Cloud request acknowledgement uncertain.");
     },
-    cloud_root_lookup({ view }: { view: string }) {
-      if (!chat(view) || !open!.message) throw "No message is waiting";
-      const { done } = open!.message;
-      if (done) open!.message = null;
-      return done;
+    cloud_root_lookup({ view: id, operation }: { view: string; operation: string }) {
+      if (settled?.operation === operation) return settled.refused === null ? { state: "sent" } : { state: "refused", message: settled.refused };
+      if (!chat(id)) throw "This view of Root · Cloud has ended. Open it again.";
+      if (message?.operation !== operation) return { state: "lost" };
+      if (!message.done) return { state: "missing" };
+      message = null;
+      settled = { operation, refused: null };
+      return { state: "sent" };
     },
-    cloud_root_model({ view, model, payer }: { view: string; model: string; payer: string | null }) {
-      const a = chat(view);
+    cloud_root_model({ view: id, model, payer }: { view: string; model: string; payer: string | null }) {
+      const a = chat(id);
       const known = a?.models?.find((m) => m.id === model);
       if (!a || !known || (known.payer ?? null) !== payer) throw "Who pays for this model has changed. Check it before you choose it or send a message.";
       const name = (id: string) => a.models!.find((m) => m.id === id)?.name;
@@ -124,8 +169,9 @@ export function cloudRootMock({ page = 1000, answers = true }: { page?: number; 
       world.calls.push({ command, args: structuredClone(args ?? {}) });
       let answer: unknown;
       let failed = false;
+      await world.enter?.(command);
       try {
-        answer = run(args);
+        answer = await run(args);
       } catch (e) {
         failed = true;
         answer = e;

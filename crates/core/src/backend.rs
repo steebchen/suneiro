@@ -69,12 +69,18 @@ impl Core {
         view: &str,
         text: &str,
         seen: &crate::cloud::CloudRootConsent,
+        operation: &str,
         again: bool,
     ) -> Result<()> {
-        Ok(self.cloud.send_root_view(view, text, seen, again).await?)
+        let sent = self.cloud.send_root_view(view, text, seen, operation, again);
+        Ok(sent.await?)
     }
-    pub async fn cloud_root_lookup(&self, view: &str) -> Result<bool> {
-        self.cloud.lookup_root_view(view).await
+    pub async fn cloud_root_lookup(
+        &self,
+        view: &str,
+        operation: &str,
+    ) -> Result<crate::cloud::CloudRootLookup> {
+        self.cloud.lookup_root_view(view, operation).await
     }
     pub async fn cloud_root_model(
         &self,

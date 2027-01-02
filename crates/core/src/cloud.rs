@@ -33,7 +33,9 @@ pub use root::{
     CloudRoot, CloudRootConsent, CloudRootMessage, CloudRootModel, CloudRootModels, CloudRootRead,
     CloudRootSent, CloudRootState,
 };
-pub use root_view::{CloudRootPage, CloudRootStatus, CloudRootView};
+pub use root_view::{
+    CloudRootLookup, CloudRootPage, CloudRootSettled, CloudRootStatus, CloudRootUnclear, CloudRootView,
+};
 pub use saved::SavedChanges;
 pub use send::{Lookup, Unsent};
 #[cfg(test)]
@@ -126,7 +128,7 @@ pub struct Cloud {
     /// The sessions whose task the UI knows as paused.
     paused: Mutex<std::collections::HashSet<String>>,
     /// The account's Root in the cloud, as the window has it open.
-    root_view: tokio::sync::Mutex<Option<root_view::Opened>>,
+    root_window: root_view::RootWindow,
     /// How often the user pressed Stop, by session.
     stops: Mutex<HashMap<String, u64>>,
     /// When the cloud was last asked whether a chat it can't find still exists, by workspace.
@@ -189,7 +191,7 @@ impl Cloud {
             queue_limit: Mutex::new(None),
             queues: Mutex::new(HashMap::new()),
             paused: Mutex::default(),
-            root_view: tokio::sync::Mutex::new(None),
+            root_window: Default::default(),
             stops: Mutex::new(HashMap::new()),
             missing_since: Mutex::new(HashMap::new()),
         }))

@@ -66,13 +66,18 @@ pub async fn cloud_root_send(
     view: String,
     text: String,
     seen: suneiro_core::cloud::CloudRootConsent,
+    operation: String,
     again: bool,
 ) -> Result<(), Value> {
-    app.core.cloud_root_send(&view, &text, &seen, again).await.map_err(unsent)
+    app.core.cloud_root_send(&view, &text, &seen, &operation, again).await.map_err(unsent)
 }
 #[tauri::command]
-pub async fn cloud_root_lookup(app: State<'_, App>, view: String) -> Res<bool> {
-    app.core.cloud_root_lookup(&view).await.map_err(err)
+pub async fn cloud_root_lookup(
+    app: State<'_, App>,
+    view: String,
+    operation: String,
+) -> Res<suneiro_core::cloud::CloudRootLookup> {
+    app.core.cloud_root_lookup(&view, &operation).await.map_err(err)
 }
 #[tauri::command]
 pub async fn cloud_root_model(

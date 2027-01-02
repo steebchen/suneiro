@@ -166,6 +166,9 @@ impl CloudRootMessage {
     pub(super) fn text(&self) -> &str {
         &self.text
     }
+    pub(super) fn operation(&self) -> &str {
+        &self.operation
+    }
 }
 impl CloudRoot {
     pub fn state(&self) -> &CloudRootState {
@@ -297,6 +300,19 @@ impl CloudRoot {
         }
         self.state = state;
     }
+    /// Right before a write: what was there when this chat was opened may be gone since, also where the routes still answer.
+    async fn still_offered(&mut self) -> Result<()> {
+        let capabilities = self.get("/v1/capabilities").await?;
+        if capabilities["features"]["root"] != true {
+            self.ended = true;
+            bail!(REOPEN);
+        }
+        self.choice = capabilities["features"]["rootModels"] == true;
+        if !self.choice {
+            self.state.models = None;
+        }
+        Ok(())
+    }
     fn end(&mut self) -> CloudRootRead {
         self.ended = true;
         CloudRootRead::Ended
@@ -304,7 +320,13 @@ impl CloudRoot {
 
     /// The user's words, checked. Nothing is sent.
     pub async fn message(&self, text: &str) -> Result<CloudRootMessage> {
+        self.message_as(text, &uuid::Uuid::new_v4().to_string())
+            .await
+    }
+    /// With a key that the window made, so that it can tell the message's answers from those of any other one.
+    pub(super) async fn message_as(&self, text: &str, operation: &str) -> Result<CloudRootMessage> {
         self.live().await?;
+        ensure!(is_uuid(operation), "Invalid message key; nothing was sent");
         ensure!(!text.trim().is_empty(), "Write a message first");
         ensure!(
             text.len() <= MAX_PROMPT_BYTES,
@@ -316,7 +338,7 @@ impl CloudRoot {
         );
         Ok(CloudRootMessage {
             owner: self.owner.clone(),
-            operation: uuid::Uuid::new_v4().to_string(),
+            operation: operation.into(),
             text: text.into(),
         })
     }
@@ -344,6 +366,7 @@ impl CloudRoot {
         // What fails until here never left the app. The login can be renewed meanwhile, or end.
         self.auth.token().await.map_err(no)?;
         self.live().await.map_err(no)?;
+        self.still_offered().await.map_err(no)?;
         let now = match self.get(PATH).await {
             Ok(answer) => read_state(&answer, self.choice).map_err(no)?,
             Err(error) => {
@@ -449,6 +472,11 @@ impl CloudRoot {
         ensure!(payer == seen, PAYER_CHANGED);
         self.auth.token().await?;
         self.live().await?;
+        self.still_offered().await?;
+        ensure!(
+            self.choice,
+            "Suneiro Cloud doesn't offer a choice of Root's model any more. Nothing was changed."
+        );
         // An earlier change without a clear answer: a no to this one says nothing about it.
         let held = std::mem::replace(&mut self.model_unclear, true);
         let answer = self

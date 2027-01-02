@@ -1,7 +1,7 @@
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import clsx from "clsx";
 import { ArrowUp, Cloud, ExternalLink, Loader2, Network, RotateCw, ShieldQuestion, TriangleAlert } from "lucide-react";
-import { checkCloudRoot, chooseCloudRootModel, closeCloudRoot, cloudRootAccount, cloudRootBlocked, cloudRootCanSend, cloudRootModels, cloudRootTooLong, hasCloudRoot, openCloudRoot, readCloudRoot, seenCloudRoot, sendCloudRoot, useCloudRoot } from "../lib/cloudRoot";
+import { checkCloudRoot, chooseCloudRootModel, closeCloudRoot, cloudRootAccount, cloudRootBlocked, cloudRootCanSend, cloudRootModels, cloudRootTooLong, dismissCloudRoot, hasCloudRoot, openCloudRoot, readCloudRoot, seenCloudRoot, sendCloudRoot, useCloudRoot } from "../lib/cloudRoot";
 import type { RootModels } from "../lib/api";
 import { platform } from "../lib/platform";
 import { REMOVED, REMOVED_STEP, type RootNote, rootStep, wakeNotes } from "../lib/root";
@@ -79,6 +79,12 @@ export function CloudRootView() {
   );
 }
 
+/** The user's click. Where the app has read that there is no Root, it reads that again first. */
+async function openAgain() {
+  if (!hasCloudRoot(useStore.getState())) await actions.loadCloudCatalogs();
+  await openCloudRoot();
+}
+
 /** No chat to show: why, and how to go on. */
 function Empty() {
   const { phase, problem } = useCloudRoot();
@@ -97,7 +103,7 @@ function Empty() {
             ? "This chat was replaced, or your sign-in changed. Open it again to see what is there now."
             : problem}
       </p>
-      <button type="button" autoFocus onClick={() => void openCloudRoot()} className={button}>Open again</button>
+      <button type="button" autoFocus onClick={() => void openAgain()} className={button}>Open again</button>
     </div>
   );
 }
@@ -107,7 +113,7 @@ const PAGE = 200;
 function Conversation() {
   const s = useCloudRoot();
   const { items } = s.transcript;
-  const models = useMemo(() => cloudRootModels(s), [s.status, s.choosing]);
+  const models = useMemo(() => cloudRootModels(s), [s.status, s.choosing, s.choice]);
   const noted = useMemo(() => wakeNotes(items), [items]);
   const pending = s.status?.pendingRequests ?? [];
   const [shown, setShown] = useState(PAGE);
@@ -212,6 +218,13 @@ function Outgoing() {
       <Said text={text} />
       {state === "sending" ? (
         <p role="status" className="text-xs text-muted">Sending…</p>
+      ) : state === "lost" ? (
+        <div role="alert" className="max-w-[85%] rounded-lg border border-warn/50 bg-elevated px-3 py-2 text-xs">
+          <p><b className="font-medium">Not confirmed.</b> Your sign-in changed, so this message can't be checked any more. Look for it in the chat above: it may be there.</p>
+          <div className="mt-2">
+            <button type="button" onClick={dismissCloudRoot} className={button}>I've looked, remove it here</button>
+          </div>
+        </div>
       ) : (
         <div role="alert" className="max-w-[85%] rounded-lg border border-warn/50 bg-elevated px-3 py-2 text-xs">
           <p><b className="font-medium">Not confirmed.</b> Suneiro Cloud may have this message. It wasn't sent again.</p>

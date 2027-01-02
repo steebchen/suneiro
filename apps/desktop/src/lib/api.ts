@@ -544,11 +544,12 @@ export const api = {
   listAgents: () => invoke<AgentDef[]>("list_agents"),
   /** The user's one Root chat (created on first call) and how many notes wait for the user to write to it. */
   rootChat: () => invoke<{ session: Session; held: number } | null>("root_chat"),
-  /** Mac: Root in Suneiro Cloud, never the one of `rootChat`. null: this account has none. `unclear`: a message without a clear answer. */
-  cloudRootOpen: () => invoke<{ id: string; status: CloudRootStatus; unclear: string | null } | null>("cloud_root_open"),
+  /** Mac: Root in Suneiro Cloud, never the one of `rootChat`. null: this account has none. `unclear`: a message without a clear answer; `settled`: how the last one ended that has one. */
+  cloudRootOpen: () => invoke<{ id: string; status: CloudRootStatus; unclear: { operation: string; text: string } | null; settled: { operation: string; /** null: the cloud has it */ refused: string | null } | null } | null>("cloud_root_open"),
   cloudRootRead: (view: string) => invoke<CloudRootPage>("cloud_root_read", { view }),
-  cloudRootSend: (view: string, text: string, seen: CloudRootConsent, again: boolean) => invoke<void>("cloud_root_send", { view, text, seen, again }),
-  cloudRootLookup: (view: string) => invoke<boolean>("cloud_root_lookup", { view }),
+  /** `operation`: the message's key. `again`: it has no clear answer yet. */
+  cloudRootSend: (view: string, text: string, seen: CloudRootConsent, operation: string, again: boolean) => invoke<void>("cloud_root_send", { view, text, seen, operation, again }),
+  cloudRootLookup: (view: string, operation: string) => invoke<{ state: "sent" | "missing" | "lost" } | { state: "refused"; message: string }>("cloud_root_lookup", { view, operation }),
   cloudRootModel: (view: string, model: string, payer: string | null) => invoke<void>("cloud_root_model", { view, model, payer }),
   /** Web: the model Root answers with from the next message on. */
   setRootModel: (model: string) => invoke<void>("set_root_model", { model }),

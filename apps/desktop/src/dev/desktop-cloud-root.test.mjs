@@ -52,7 +52,7 @@ const { act, createElement } = await import("react");
 const { createRoot } = await import("react-dom/client");
 const { App } = await load("/src/App.tsx");
 const { useStore } = await load("/src/lib/store.ts");
-const { useCloudRoot, readCloudRoot } = await load("/src/lib/cloudRoot.ts");
+const { useCloudRoot, readCloudRoot, openCloudRoot, sendCloudRoot, chooseCloudRootModel } = await load("/src/lib/cloudRoot.ts");
 
 const settle = (ms = 0) => act(() => new Promise((r) => setTimeout(r, ms)));
 async function until(what, done) {
@@ -78,6 +78,22 @@ const signIn = (subject) =>
     mock.world.subject = subject;
     emit([{ type: "cloudAccount", account: account() }]);
   });
+/** Stops the next call of this kind at one point of the core, and says when it is there. */
+function hold(point, command) {
+  let go;
+  const here = new Promise((arrived) => {
+    mock.world[point] = (c) => {
+      if (command && c !== command) return;
+      mock.world[point] = null;
+      arrived();
+      return new Promise((r) => (go = r));
+    };
+  });
+  return { here: () => act(() => here), go: () => act(async () => go()) };
+}
+const refresh = () => click(named("Read the chat again", view()));
+const ready = () => until("the chat is read", () => useCloudRoot.getState().phase === "ready" && useCloudRoot.getState().complete);
+const unconfirmed = () => until("it says so", () => /Not confirmed\./.test(shown()));
 const read = () => act(() => readCloudRoot());
 
 /** The app with Ada signed in, and the page open unless `page` says otherwise. */
@@ -133,7 +149,8 @@ test("both Roots stand apart, and neither has anything of the other", async (t) 
   await type("What is new?");
   await press(box(), "Enter");
   await until("the chat has it", () => shown().includes("What is new?") && !useCloudRoot.getState().outgoing);
-  assert.deepEqual(sends().map((c) => c.args), [{ view: useCloudRoot.getState().view, text: "What is new?", seen: { model: "flash", payer: null, alwaysAllow: false }, again: false }]);
+  assert.deepEqual(sends().map((c) => c.args), [{ view: useCloudRoot.getState().view, text: "What is new?", seen: { model: "flash", payer: null, alwaysAllow: false }, operation: sends()[0].args.operation, again: false }]);
+  assert.match(sends()[0].args.operation, /^[0-9a-f-]{36}$/);
   assert.equal(ada.events.filter((e) => e.payload.text === "What is new?").length, 1);
 
   // Every command since is the cloud Root's own, and nothing of the Mac's went into one.
@@ -154,7 +171,7 @@ test("no entry without the capability, an account, or on a cloud that took Root 
   await app(t, { page: false });
   await act(async () => useStore.setState({ cloudFeatures: { root: false } }));
   assert.ok(!entry() && local());
-  await act(async () => useStore.setState({ cloudFeatures: { root: true } }));
+  await act(async () => useStore.setState({ cloudFeatures: { root: true, rootModels: true } }));
   mock.world.on = false;
   await click(entry());
   await until("it says so", () => /no Root for this account/.test(shown()));
@@ -253,6 +270,7 @@ test("a message without a clear answer waits for the user", async (t) => {
   await click(named("Send it again", view()));
   await until("sent", () => !useCloudRoot.getState().outgoing);
   assert.deepEqual(sends().map((c) => [c.args.text, c.args.again]), [["once", false], ["once", true]]);
+  assert.equal(sends()[0].args.operation, sends()[1].args.operation, "under its first key");
   assert.equal(ada.events.filter((e) => e.payload.text === "once").length, 1);
   assert.equal(box().value, "another");
 
@@ -272,7 +290,183 @@ test("a message without a clear answer waits for the user", async (t) => {
   assert.ok(!/HTTP|root_busy/.test(shown()));
 });
 
-test("a message whose key is gone goes back to the text box, and the app says what to look for", async (t) => {
+test("a retry that is stopped first keeps the message, its key and its buttons", async (t) => {
+  const ada = await app(t);
+  mock.world.next = "never";
+  await type("once");
+  await press(box(), "Enter");
+  await unconfirmed();
+  await type("draft");
+  for (const [stop, says] of [
+    [() => (mock.world.preflight = "Cloud request failed; reconnect to retry reading server state"), /Cloud request failed/],
+    [() => (ada.alwaysAllow = true), /isn't what you saw/],
+  ]) {
+    stop();
+    await click(named("Send it again", view()));
+    await until("it has its answer", () => useCloudRoot.getState().outgoing?.state === "unclear");
+    assert.match(view().querySelector("[data-outgoing]").textContent, says);
+    assert.ok(named("Check", view()) && named("Send it again", view()));
+    assert.equal(box().value, "draft", "it is no draft");
+    assert.equal(named("Send", view()).disabled, true);
+  }
+  await click(named("OK, go on", view()));
+  await click(named("Send it again", view()));
+  await until("sent", () => !useCloudRoot.getState().outgoing);
+  assert.equal(new Set(sends().map((c) => c.args.operation)).size, 1);
+  assert.equal(ada.events.filter((e) => e.payload.text === "once").length, 1);
+  assert.equal(box().value, "draft");
+});
+
+test("a message that a check finds while the chat is opened again is no draft, in either order", async (t) => {
+  for (const openFirst of [true, false]) {
+    await t.test(openFirst ? "the open answers first" : "the check answers first", async (t) => {
+      const ada = await app(t);
+      mock.world.next = "lost";
+      await type("once");
+      await press(box(), "Enter");
+      await unconfirmed();
+      const check = hold("before", "cloud_root_lookup");
+      await click(named("Check", view()));
+      await check.here();
+      const open = hold("network");
+      await refresh();
+      await open.here();
+      assert.equal(useCloudRoot.getState().outgoing.state, "checking");
+      if (!openFirst) await check.go();
+      await open.go();
+      await ready();
+      assert.equal(useCloudRoot.getState().outgoing, null);
+      if (openFirst) await check.go();
+      await settle(20);
+      assert.equal(useCloudRoot.getState().outgoing, null);
+      assert.equal(box().value, "");
+      assert.ok(!/Not confirmed|can't be checked/.test(shown()));
+      assert.equal(sends().length, 1);
+      assert.equal(ada.events.filter((e) => e.payload.text === "once").length, 1);
+    });
+  }
+});
+
+test("an old answer to a message leaves everything newer alone", async (t) => {
+  const REFUSED = { refuse: "Root is still working on something. Try again in a moment." };
+  for (const leave of ["refresh", "another chat", "Bob and back"])
+    for (const next of [null, REFUSED]) {
+      await t.test(`${leave}, ${next ? "refused" : "sent"}`, async (t) => {
+        await app(t);
+        mock.world.next = next;
+        await type("first");
+        const late = hold("before", "cloud_root_send");
+        await press(box(), "Enter");
+        await late.here();
+        if (leave === "Bob and back") {
+          await signIn("bob@example.com");
+          await ready();
+          await signIn("ada@example.com");
+        } else {
+          if (leave === "another chat") mock.world.accounts.set("ada@example.com", mock.world.blank());
+          await refresh();
+        }
+        await ready();
+        // The core has said how the first one ended, unless another account came between.
+        const back = next && leave !== "Bob and back" ? "first" : "";
+        assert.equal(box().value, back);
+        assert.equal(useCloudRoot.getState().outgoing, null);
+
+        mock.world.next = "never";
+        await type("second");
+        await press(box(), "Enter");
+        await unconfirmed();
+        await type("a new draft");
+        const before = useCloudRoot.getState().outgoing;
+        await late.go();
+        await settle(20);
+        assert.equal(useCloudRoot.getState().outgoing, before);
+        assert.equal(before.text, "second");
+        assert.equal(box().value, "a new draft");
+      });
+    }
+});
+
+test("an older open that answers last changes nothing", async (t) => {
+  await app(t);
+  await type("hello");
+  const older = hold("network");
+  await refresh();
+  await older.here();
+  await act(async () => void openCloudRoot());
+  await ready();
+  const { view: id } = useCloudRoot.getState();
+  // By then it would find none.
+  await older.go();
+  await settle(20);
+  assert.equal(useCloudRoot.getState().view, id);
+  await press(box(), "Enter");
+  await until("sent", () => !useCloudRoot.getState().outgoing && shown().includes("hello"));
+  assert.equal(sends()[0].args.view, id);
+});
+
+test("an open page closes with the capability, and a choice of models goes with its own", async (t) => {
+  await app(t);
+  await type("draft");
+  const features = (cloudFeatures) => act(async () => useStore.setState({ cloudFeatures }));
+  await features({ root: true, rootModels: false });
+  assert.match(shown(), /doesn't say which model Root has/);
+  assert.equal(named("Send", view()).disabled, true);
+  assert.ok(!view().querySelector("[aria-haspopup=menu]"));
+  await act(() => chooseCloudRootModel({ id: "luna", name: "Luna" }));
+  await press(box(), "Enter");
+  await features({ root: true, rootModels: true });
+  assert.equal(named("Send", view()).disabled, false);
+
+  // With a read under way: what it brings is for nobody.
+  const late = hold("before", "cloud_root_read");
+  await act(async () => void readCloudRoot());
+  await late.here();
+  await features({ root: false, rootModels: false });
+  assert.match(shown(), /no Root for this account/);
+  assert.ok(!box() && !shown().includes("Nothing is blocked"));
+  await late.go();
+  await settle(20);
+  const asked = mock.world.calls.length;
+  await act(() => openCloudRoot());
+  await act(() => sendCloudRoot());
+  assert.equal(useCloudRoot.getState().phase, "missing");
+  assert.equal(mock.world.calls.length, asked);
+  assert.ok(!mock.world.calls.some((c) => ["cloud_root_send", "cloud_root_model"].includes(c.command)));
+  // It is back: the user's click reads that, and the draft is still there.
+  await click(named("Open again", view()));
+  await ready();
+  assert.equal(box().value, "draft");
+});
+
+test("a choice that was interrupted or failed acknowledges nothing later", async (t) => {
+  for (const interrupted of [true, false]) {
+    await t.test(interrupted ? "interrupted" : "failed", async (t) => {
+      const ada = await app(t);
+      await type("hello");
+      if (!interrupted) ada.models = ada.models.map((m) => (m.id === "opus" ? { ...m, payer: "anthropic_key" } : m));
+      const choice = hold("enter", "cloud_root_model");
+      await act(async () => void chooseCloudRootModel({ id: "opus", name: "Claude Opus", payer: "claude_plan" }));
+      await choice.here();
+      if (interrupted) {
+        await refresh();
+        await ready();
+      }
+      await choice.go();
+      await until("it is over", () => !useCloudRoot.getState().choosing);
+      assert.equal(ada.model, "flash", "nothing was changed");
+      // The same model and payer, switched on somewhere else.
+      ada.models = ada.models.map((m) => (m.id === "opus" ? { ...m, payer: "claude_plan" } : m));
+      ada.model = "opus";
+      await read();
+      assert.match(shown(), /changed since you last looked/);
+      await press(box(), "Enter");
+      assert.equal(sends().length, 0);
+    });
+  }
+});
+
+test("a message whose key is gone stays apart until the user has looked", async (t) => {
   await app(t);
   mock.world.next = "lost";
   await type("once");
@@ -282,8 +476,12 @@ test("a message whose key is gone goes back to the text box, and the app says wh
   mock.world.signInAgain();
   await read();
   await until("it is open again", () => useCloudRoot.getState().complete && /can't be checked any more/.test(shown()));
-  assert.equal(box().value, "once\n\ndraft");
+  assert.equal(box().value, "draft", "it may have arrived, so it is no draft");
+  assert.ok(!named("Send it again", view()) && named("Send", view()).disabled);
+  await press(box(), "Enter");
   assert.equal(sends().length, 1);
+  await click(named("I've looked, remove it here", view()));
+  assert.equal(named("Send", view()).disabled, false);
 });
 
 test("a card is shown whole, without buttons that would do nothing", async (t) => {

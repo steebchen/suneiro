@@ -4,6 +4,9 @@ use crate::root::ROOT_ID;
 use std::sync::OnceLock;
 
 const CHAT: &str = "6b0e6a4e-9d1e-4a55-8a41-000000000001";
+const KEY: &str = "00000000-0000-4000-8000-000000000011";
+const OTHER: &str = "00000000-0000-4000-8000-000000000012";
+const THIRD: &str = "00000000-0000-4000-8000-000000000013";
 const NEXT: &str = "6b0e6a4e-9d1e-4a55-8a41-000000000002";
 type Hook = Box<dyn Fn(&Request) + Send + Sync>;
 type Change = fn(&mut World);
@@ -11,6 +14,8 @@ type Change = fn(&mut World);
 /// The account's Root in the cloud.
 struct World {
     on: bool,
+    /// `features.root` is gone, and the routes still answer.
+    unannounced: bool,
     /// `features.rootModels`.
     choice: bool,
     chat: &'static str,
@@ -68,6 +73,7 @@ fn answer(w: &World) -> Value {
 async fn fake() -> Fake {
     let world = Arc::new(Mutex::new(World {
         on: true,
+        unannounced: false,
         choice: true,
         chat: CHAT,
         events: 0,
@@ -101,7 +107,7 @@ async fn fake() -> Fake {
         };
         if r.path == "/v1/capabilities" {
             let mut caps = capabilities();
-            caps["features"]["root"] = json!(w.on);
+            caps["features"]["root"] = json!(w.on && !w.unannounced);
             if w.choice {
                 caps["features"]["rootModels"] = json!(true);
             }
@@ -297,7 +303,8 @@ async fn without_root_in_the_cloud_there_is_none() -> Result<()> {
     let mut root = f.cloud.open_root().await?.unwrap();
     let hello = root.message("hello").await?;
     f.world.lock().on = false;
-    assert_eq!(code(send(&mut root, &hello).await), "not_found");
+    assert_eq!(code(send(&mut root, &hello).await), "own");
+    assert!(f.sent("POST").is_empty());
     assert!(root.read().await.is_err(), "it has ended");
     f.cloud.sign_out()?;
     let asked = f.count();
@@ -523,6 +530,37 @@ async fn nothing_goes_on_after_signing_out_or_under_another_account_or_endpoint(
     Ok(())
 }
 
+/// Holds Ada's next request of this kind at the cloud, before it does anything: says when it is there, and waits for the word to go on.
+/// Needs a runtime with several threads.
+fn hold(
+    f: &Fake,
+    method: &'static str,
+    path: &'static str,
+) -> (
+    tokio::sync::oneshot::Receiver<()>,
+    std::sync::mpsc::Sender<()>,
+) {
+    let (arrived, here) = tokio::sync::oneshot::channel();
+    let (go, wait) = std::sync::mpsc::channel::<()>();
+    let held = Mutex::new(Some((arrived, wait)));
+    let hook: Hook = Box::new(move |r| {
+        let here = r.path == path || path.ends_with('/') && r.path.starts_with(path);
+        let ada = r
+            .headers
+            .get("authorization")
+            .is_some_and(|who| who == "Bearer ada-access");
+        if !(here && ada && r.method == method) {
+            return;
+        }
+        let first = held.lock().take();
+        if let Some((arrived, wait)) = first {
+            arrived.send(()).unwrap();
+            tokio::task::block_in_place(|| wait.recv_timeout(Duration::from_secs(20))).unwrap();
+        }
+    });
+    assert!(f.meanwhile.set(hook).is_ok());
+    (here, go)
+}
 /// A late answer: which call asks, for what, and what the cloud does before it answers.
 struct Late {
     call: &'static str,
@@ -551,34 +589,15 @@ async fn late_answer(late: &Late, another_login: bool) -> Result<()> {
         f.world.lock().write = Some((0, ""));
         assert!(is_unclear(send(root, hello).await));
     }
-    if (late.call, late.method) == ("choose", "GET") {
+    if (late.call, late.method, late.path) == ("choose", "GET", "/v1/root") {
         f.world.lock().write = Some((500, "internal_error"));
     }
     let before = root.as_ref().map(|root| root.state().clone());
     let ada = f.cloud.auth.owner().await.unwrap();
 
     // The request is at the cloud, and its answer waits until Ada has left.
-    let (arrived, here) = tokio::sync::oneshot::channel();
-    let (go, wait) = std::sync::mpsc::channel::<()>();
-    let held = Mutex::new(Some((arrived, wait)));
-    let (method, path) = (late.method, late.path);
-    let hook: Hook = Box::new(move |r| {
-        let here = r.path == path || path.ends_with('/') && r.path.starts_with(path);
-        let ada = r
-            .headers
-            .get("authorization")
-            .is_some_and(|who| who == "Bearer ada-access");
-        if !(here && ada && r.method == method) {
-            return;
-        }
-        let first = held.lock().take();
-        if let Some((arrived, wait)) = first {
-            arrived.send(()).unwrap();
-            tokio::task::block_in_place(|| wait.recv_timeout(Duration::from_secs(20))).unwrap();
-        }
-    });
-    assert!(f.meanwhile.set(hook).is_ok());
-    let (cloud, call) = (f.cloud.clone(), late.call);
+    let (here, go) = hold(&f, late.method, late.path);
+    let (cloud, call, method) = (f.cloud.clone(), late.call, late.method);
     let asking = tokio::spawn(async move {
         let dropped = match (call, root.as_mut(), &hello) {
             ("read", Some(root), _) => root.read().await.is_err(),
@@ -656,6 +675,10 @@ async fn a_late_answer_or_refusal_for_an_account_that_left_is_dropped() -> Resul
         late("read", "GET", events, off),
         late("read", "GET", "/v1/root", fine),
         late("read", "GET", "/v1/root", off),
+        late("send", "GET", "/v1/capabilities", fine),
+        late("send", "GET", "/v1/capabilities", off),
+        late("choose", "GET", "/v1/capabilities", fine),
+        late("choose", "GET", "/v1/capabilities", off),
         late("send", "GET", "/v1/root", fine),
         late("send", "GET", "/v1/root", off),
         late("send", "POST", messages, fine),
@@ -737,6 +760,239 @@ async fn a_message_goes_out_only_under_what_the_user_has_seen() -> Result<()> {
     Ok(())
 }
 
+/// The window's chat, with a message that got no clear answer.
+async fn unconfirmed(f: &Fake) -> Result<(CloudRootView, CloudRootConsent)> {
+    let view = f.cloud.open_root_view().await?.unwrap();
+    let seen = view.status.consent.clone().unwrap();
+    f.world.lock().write = Some((0, ""));
+    let sent = f
+        .cloud
+        .send_root_view(&view.id, "hello", &seen, KEY, false)
+        .await;
+    assert!(is_unclear(sent));
+    Ok((view, seen))
+}
+async fn is_there(f: &Fake, view: &str) -> Result<bool> {
+    let page = f.cloud.read_root_view(view).await?;
+    Ok(matches!(page, CloudRootPage::Events { .. }))
+}
+
+#[tokio::test]
+async fn a_retry_that_was_stopped_first_keeps_the_message_and_its_key() -> Result<()> {
+    // Always allow is another one; the cloud can't be read; no capability; the chat was replaced.
+    let stops: [Change; 5] = [
+        |w| w.always = json!({"messages":true}),
+        |w| w.down = true,
+        |w| w.choice = false,
+        |w| w.unannounced = true,
+        |w| w.chat = NEXT,
+    ];
+    for stop in stops {
+        let f = fake().await;
+        let (view, seen) = unconfirmed(&f).await?;
+        stop(&mut f.world.lock());
+        let sent = f
+            .cloud
+            .send_root_view(&view.id, "hello", &seen, KEY, true)
+            .await;
+        let Err(Unsent::Unclear {
+            operation, message, ..
+        }) = sent
+        else {
+            panic!("it has no clear answer yet");
+        };
+        assert_eq!(operation, KEY);
+        assert!(!message.is_empty());
+        assert_eq!(f.sent("POST").len(), 1, "stopped before it went out");
+        // Still the same one for the next view, and nothing new passes it.
+        {
+            let mut w = f.world.lock();
+            (w.down, w.choice, w.unannounced) = (false, true, false);
+        }
+        let view = f.cloud.open_root_view().await?.unwrap();
+        assert_eq!(view.unclear.as_ref().unwrap().operation, KEY);
+        let seen = view.status.consent.clone().unwrap();
+        let other = f
+            .cloud
+            .send_root_view(&view.id, "other", &seen, OTHER, false)
+            .await;
+        assert_eq!(code(other), "own");
+        assert_eq!(f.sent("POST").len(), 1);
+        f.cloud
+            .send_root_view(&view.id, "hello", &seen, KEY, true)
+            .await
+            .unwrap();
+        let posts = f.sent("POST");
+        assert_eq!(posts.len(), 2);
+        assert!(posts.iter().all(|r| r.headers["idempotency-key"] == KEY));
+        assert_eq!(f.world.lock().events, 1, "the cloud has it once");
+        // Known now: the same call again asks and sends nothing.
+        let asked = f.count();
+        f.cloud
+            .send_root_view(&view.id, "hello", &seen, KEY, true)
+            .await
+            .unwrap();
+        let known = f.cloud.lookup_root_view(&view.id, KEY).await?;
+        assert_eq!(known, CloudRootLookup::Sent);
+        assert_eq!(f.count(), asked);
+    }
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn a_view_opened_during_a_check_or_a_send_knows_how_it_ended() -> Result<()> {
+    // A check that finds it, while the window opens the chat again.
+    let f = fake().await;
+    let (view, _) = unconfirmed(&f).await?;
+    let (here, go) = hold(&f, "GET", "/v1/operations/");
+    let cloud = f.cloud.clone();
+    let asking = tokio::spawn(async move { cloud.lookup_root_view(&view.id, KEY).await });
+    here.await?;
+    let cloud = f.cloud.clone();
+    let opening = tokio::spawn(async move { cloud.open_root_view().await });
+    go.send(())?;
+    assert_eq!(asking.await??, CloudRootLookup::Sent);
+    let view = opening.await??.unwrap();
+    assert!(view.unclear.is_none());
+    let sent = CloudRootSettled {
+        operation: KEY.into(),
+        refused: None,
+    };
+    assert_eq!(view.settled, Some(sent), "confirmed, not lost");
+
+    // The same with a message on its way, taken or refused.
+    for refusal in [None, Some((409, "root_busy"))] {
+        let f = fake().await;
+        let view = f.cloud.open_root_view().await?.unwrap();
+        let seen = view.status.consent.clone().unwrap();
+        let (here, go) = hold(&f, "POST", "/v1/root/messages");
+        let cloud = f.cloud.clone();
+        let sending = tokio::spawn(async move {
+            let id = view.id.as_str();
+            cloud.send_root_view(id, "hello", &seen, KEY, false).await
+        });
+        here.await?;
+        f.world.lock().write = refusal;
+        let cloud = f.cloud.clone();
+        let opening = tokio::spawn(async move { cloud.open_root_view().await });
+        go.send(())?;
+        assert_eq!(sending.await?.is_ok(), refusal.is_none());
+        let settled = opening.await??.unwrap().settled.unwrap();
+        assert_eq!(settled.operation, KEY);
+        assert_eq!(settled.refused.is_none(), refusal.is_none());
+    }
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn an_older_open_neither_replaces_nor_clears_a_newer_view() -> Result<()> {
+    // The older answer comes last: with a chat, and with none.
+    for gone in [false, true] {
+        let f = fake().await;
+        let (_, seen) = unconfirmed(&f).await?;
+        let (here, go) = hold(&f, "GET", "/v1/root");
+        let cloud = f.cloud.clone();
+        let older = tokio::spawn(async move { cloud.open_root_view().await });
+        here.await?;
+        let newer = f.cloud.open_root_view().await?.unwrap();
+        f.world.lock().on = !gone;
+        go.send(())?;
+        assert!(older.await?.is_err(), "{gone}");
+        f.world.lock().on = true;
+        assert!(is_there(&f, &newer.id).await?);
+        assert_eq!(newer.unclear.as_ref().unwrap().operation, KEY);
+        f.cloud
+            .send_root_view(&newer.id, "hello", &seen, KEY, true)
+            .await
+            .unwrap();
+        assert_eq!(f.world.lock().events, 1);
+    }
+    // The newer one found none: an older chat doesn't come back.
+    let f = fake().await;
+    let (here, go) = hold(&f, "GET", "/v1/capabilities");
+    let cloud = f.cloud.clone();
+    let older = tokio::spawn(async move { cloud.open_root_view().await });
+    here.await?;
+    f.world.lock().on = false;
+    assert!(f.cloud.open_root_view().await?.is_none());
+    f.world.lock().on = true;
+    go.send(())?;
+    assert!(older.await?.is_err());
+    assert!(f.cloud.root_window.is_empty().await);
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn a_view_that_waited_for_its_turn_is_not_installed_for_an_account_that_left() -> Result<()> {
+    let f = fake().await;
+    let (view, _) = unconfirmed(&f).await?;
+    // The check has the window; the open has its answers and waits for it.
+    let (here, go) = hold(&f, "GET", "/v1/operations/");
+    let cloud = f.cloud.clone();
+    let asking = tokio::spawn(async move { cloud.lookup_root_view(&view.id, KEY).await });
+    here.await?;
+    let asked = f.count();
+    let cloud = f.cloud.clone();
+    let opening = tokio::spawn(async move { cloud.open_root_view().await });
+    while f.count() < asked + 2 {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    f.cloud.sign_out()?;
+    go.send(())?;
+    assert!(asking.await?.is_err() && opening.await?.is_err());
+    // The same account again: the key of the message is gone for good, and nobody guesses.
+    credential(&f.vault, &f.server.endpoint, "ada");
+    f.store
+        .set_setting("cloud_auth_namespace", &auth::namespace(&f.cloud.config()))?;
+    let (again, _) = open(&f.store, &f.vault)?;
+    let view = again.open_root_view().await?.unwrap();
+    assert!(view.unclear.is_none() && view.settled.is_none());
+    let seen = view.status.consent.clone().unwrap();
+    assert_eq!(
+        again.lookup_root_view(&view.id, KEY).await?,
+        CloudRootLookup::Lost
+    );
+    let sent = again
+        .send_root_view(&view.id, "hello", &seen, KEY, true)
+        .await;
+    assert!(is_unclear(sent));
+    assert_eq!(f.sent("POST").len(), 1);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_capability_that_went_stops_every_write_of_an_open_view() -> Result<()> {
+    let changes: [Change; 2] = [|w| w.unannounced = true, |w| w.choice = false];
+    for change in changes {
+        let f = fake().await;
+        let view = f.cloud.open_root_view().await?.unwrap();
+        let seen = view.status.consent.clone().unwrap();
+        change(&mut f.world.lock());
+        let sent = f
+            .cloud
+            .send_root_view(&view.id, "hello", &seen, KEY, false)
+            .await;
+        assert!(matches!(sent, Err(Unsent::Refused { .. })));
+        let chosen = f.cloud.choose_root_view_model(&view.id, "two", None).await;
+        assert!(chosen.is_err());
+        assert!(f.sent("POST").is_empty() && f.sent("PATCH").is_empty());
+
+        // The model alone: the choice comes first here.
+        let f = fake().await;
+        let view = f.cloud.open_root_view().await?.unwrap();
+        change(&mut f.world.lock());
+        let chosen = f.cloud.choose_root_view_model(&view.id, "two", None).await;
+        assert!(chosen.is_err());
+        assert!(f.sent("PATCH").is_empty());
+        // What is read after that offers neither.
+        if let CloudRootPage::Events { status, .. } = f.cloud.read_root_view(&view.id).await? {
+            assert!(status.consent.is_none() && status.state.models.is_none());
+        }
+    }
+    Ok(())
+}
+
 #[tokio::test]
 async fn the_window_acts_only_on_the_view_it_has() -> Result<()> {
     let f = fake().await;
@@ -774,11 +1030,16 @@ async fn the_window_acts_only_on_the_view_it_has() -> Result<()> {
     f.world.lock().write = Some((0, ""));
     let sent = f
         .cloud
-        .send_root_view(&first.id, "hello", &seen, false)
+        .send_root_view(&first.id, "hello", &seen, KEY, false)
         .await;
     assert!(is_unclear(sent));
     let second = f.cloud.open_root_view().await?.unwrap();
-    assert_eq!(second.unclear.as_deref(), Some("hello"));
+    let waits = second.unclear.as_ref().unwrap();
+    assert_eq!(
+        (waits.operation.as_str(), waits.text.as_str()),
+        (KEY, "hello")
+    );
+    assert_eq!(second.settled, None);
     assert_eq!(f.sent("POST").len(), 1);
 
     let asked = f.count();
@@ -786,25 +1047,32 @@ async fn the_window_acts_only_on_the_view_it_has() -> Result<()> {
         f.cloud.read_root_view(&first.id).await?,
         CloudRootPage::Ended
     ));
-    assert!(f.cloud.lookup_root_view(&first.id).await.is_err());
+    assert!(f.cloud.lookup_root_view(&first.id, KEY).await.is_err());
     assert!(f
         .cloud
         .choose_root_view_model(&first.id, "two", None)
         .await
         .is_err());
-    for (view, text, again) in [
-        (&first.id, "hello", true),
-        (&second.id, "hello", false),
-        (&second.id, "other", true),
-        (&second.id, "other", false),
+    for (view, text, key, again) in [
+        (&first.id, "hello", KEY, true),
+        (&second.id, "hello", KEY, false),
+        (&second.id, "other", KEY, true),
+        (&second.id, "hello", OTHER, true),
     ] {
-        let sent = f.cloud.send_root_view(view, text, &seen, again).await;
+        let sent = f.cloud.send_root_view(view, text, &seen, key, again).await;
+        assert!(is_unclear(sent), "it still has no answer");
+    }
+    for (view, key) in [(&second.id, OTHER), (&first.id, OTHER), (&second.id, "key")] {
+        let sent = f
+            .cloud
+            .send_root_view(view, "other", &seen, key, false)
+            .await;
         assert_eq!(code(sent), "own");
     }
     assert_eq!(f.count(), asked, "nothing went out");
 
     f.cloud
-        .send_root_view(&second.id, "hello", &seen, true)
+        .send_root_view(&second.id, "hello", &seen, KEY, true)
         .await
         .unwrap();
     let posts = f.sent("POST");
@@ -819,11 +1087,10 @@ async fn the_window_acts_only_on_the_view_it_has() -> Result<()> {
     f.world.lock().write = Some((0, ""));
     let sent = f
         .cloud
-        .send_root_view(&second.id, "more", &seen, false)
+        .send_root_view(&second.id, "more", &seen, THIRD, false)
         .await;
     assert!(is_unclear(sent));
     f.cloud.sign_out()?;
-    assert!(f.cloud.root_view.lock().await.is_none());
     assert!(matches!(
         f.cloud.read_root_view(&second.id).await?,
         CloudRootPage::Ended
