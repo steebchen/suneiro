@@ -816,7 +816,17 @@ components (`CloudPullRequest.tsx`), words and rules (`lib/cloudPublish.ts`), an
 ### Connecting a repository
 
 `ConnectRepository.tsx` and `lib/repositoryConnect.ts`, web and Mac. It asks for `read` and `publish`, or
-only `read` where publishing isn't offered. The one-time address is opened once and never stored. Private
+only `read` where publishing isn't offered. The one-time address is opened once and never stored.
+
+On the web the tab opens in the click itself (`lib/web/loadingTab.ts`) with a page of ours, and goes on once the cloud has
+answered: an address that comes after a request would be blocked as a popup. The tab has no opener and an emptied copy of
+`sessionStorage`. The request goes out with the capabilities that are known. The tab closes when the address is refused, takes over 45
+seconds, or the user cancels, reloads or changes the account; a late answer opens nothing. Where the browser opened no tab, or the user
+closed it, the address waits in memory for *Open GitHub*. Whether the tab is still open says nothing later: GitHub's side cuts the two
+apart, so only the status of the connection counts.
+
+One approval can connect several: `selection.repositories` then lists them all (`selection.repository` is one of them, and the only one
+from an older cloud). They come into the repository list; a task keeps the repository it has. Private
 repositories count as available only with `connect.available` **and** `features.privateRepositories`; a
 private one that comes back without it isn't offered. *Manage or disconnect* opens
 `<connect origin>/github/repositories`: there is no API for disconnecting. A task that started before its

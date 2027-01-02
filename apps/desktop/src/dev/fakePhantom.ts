@@ -179,7 +179,8 @@ export function fakePhantom(options: { timeZone?: string; /** Archived chats are
     next: Partial<Record<string, FakeStep>>; /** False: after a pause nobody knows whether every file came back (`files_not_compared`), until the task was continued once more. */ compared: boolean; pushed: Map<string, string>; bases: Set<string>; pulls: FakePull[];
   } = { offered: options.publish === true, available: true, branch: (id) => `${options.publishes ?? (options.publish ? "suneiro" : "phantom")}/task-${id}`, uncommitted: options.publish === true, codes: options.publish === true, next: {}, compared: true, pushed: new Map(), bases: new Set(["main", "develop", "release"]), pulls: [] };
   /** `refuse` answers the next requests to connect a repository. */
-  const connecting: { refuse?: { status: number; code: string } } = {};
+  /** `answer`: the cloud takes its time with the address. */
+  const connecting: { refuse?: { status: number; code: string }; answer?: Promise<unknown> } = {};
   /** What GitHub says about every repository, publicly and to the cloud's own lookup. `down`: the repositories it answers an error for. */
   const github: { defaultBranch: string; down: string[]; asked: string[] } = { defaultBranch: "main", down: [], asked: [] };
   /** A change of the agent's controls is refused at once, or accepted and then rejected by the agent. */
@@ -199,7 +200,7 @@ export function fakePhantom(options: { timeZone?: string; /** Archived chats are
   const requests: Recorded[] = [];
   const tasks = new Map<string, Task>();
   const commands = new Map<string, Record<string, any>>();
-  const consents = new Map<string, { status: "pending" | "active" | "revoked"; permissions: string[]; reason?: string; repository?: Record<string, unknown> }>();
+  const consents = new Map<string, { status: "pending" | "active" | "revoked"; permissions: string[]; reason?: string; repository?: Record<string, unknown>; repositories?: Record<string, unknown>[] }>();
   const repositories: Record<string, unknown>[] = [FAKE_REPO];
   const scopes = options.scopes ?? ["tasks:read", "tasks:create", "tasks:write", "repositories:write", "artifacts:read", "workspace:write", "git:publish", "tasks:delete"];
   let ids = 0;
@@ -629,6 +630,7 @@ export function fakePhantom(options: { timeZone?: string; /** Archived chats are
     if (resource === "repositories" && ["connect", "public"].includes(id) && method === "POST" && changes.refuse)
       return error(429, "account_changes_rate_limited", "Too many account changes; internal detail", changes.refuse);
     if (resource === "repositories" && id === "connect") {
+      if (method === "POST" && connecting.answer) await connecting.answer;
       if (method === "POST" && connecting.refuse) return error(connecting.refuse.status, connecting.refuse.code, "internal connection detail");
       if (method === "POST") {
         const consentId = uuid();
@@ -637,7 +639,7 @@ export function fakePhantom(options: { timeZone?: string; /** Archived chats are
       }
       const consent = consents.get(action);
       if (!consent) return error(404, "not_found", "Consent not found");
-      return json({ status: consent.status, ...(consent.reason ? { reason: consent.reason } : {}), ...(consent.status === "active" ? { selection: { repository: { ...(consent.repository ?? PRIVATE_REPO), permissions: consent.permissions } } } : {}) });
+      return json({ status: consent.status, ...(consent.reason ? { reason: consent.reason } : {}), ...(consent.status === "active" ? { selection: { repository: { ...(consent.repository ?? PRIVATE_REPO), permissions: consent.permissions }, ...(consent.repositories ? { repositories: consent.repositories.map((r) => ({ ...r, permissions: consent.permissions })) } : {}) } } : {}) });
     }
     if (resource === "repositories" && id === "public" && method === "POST") {
       if (changes.full) return error(429, "public_repository_limit", changes.full);
@@ -1041,6 +1043,11 @@ export function fakePhantom(options: { timeZone?: string; /** Archived chats are
     if (at < 0) repositories.push(connected);
     else repositories[at] = connected;
   };
+  /** Several at once, as a cloud that can do it says it: all of them, and the first by name in the old place. */
+  const approveAll = (consentId: string, chosen: Record<string, unknown>[]) => {
+    for (const repository of chosen) approve(consentId, repository);
+    Object.assign(consents.get(consentId)!, { repository: chosen[0], ...(chosen.length > 1 ? { repositories: chosen } : {}) });
+  };
   /** The link ran out, or the connection was ended. */
   const revoke = (consentId: string, reason?: string) => void Object.assign(consents.get(consentId)!, { status: "revoked", reason });
 
@@ -1205,7 +1212,7 @@ export function fakePhantom(options: { timeZone?: string; /** Archived chats are
     push(task, kind, { request }, task.turns.at(-1).id);
   };
 
-  return { endpoint, machines, publishing, connecting, change, finishStep, commands, revoke, changes, controls, answers, github, saved, say, emit, configure, network, capacity, archive, endSandbox, reachLimit, requestsUsedUp, endsEarly, pauseDone, continueFails, saveChanges, missSave, filesAfterPause, startFails, deletion, stops, places, editors, stopped, finish, pass, placeFree, holdRanOut, fetch: fetch as typeof globalThis.fetch, accounts, requests, tasks, ask, expire, repositories, approve, consents, branches, pulls };
+  return { endpoint, machines, publishing, connecting, change, finishStep, commands, approveAll, revoke, changes, controls, answers, github, saved, say, emit, configure, network, capacity, archive, endSandbox, reachLimit, requestsUsedUp, endsEarly, pauseDone, continueFails, saveChanges, missSave, filesAfterPause, startFails, deletion, stops, places, editors, stopped, finish, pass, placeFree, holdRanOut, fetch: fetch as typeof globalThis.fetch, accounts, requests, tasks, ask, expire, repositories, approve, consents, branches, pulls };
 }
 
 /** GitHub stand-in: every ref resolves to `REVISION`. */

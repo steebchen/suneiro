@@ -39,6 +39,10 @@ export type ConsentState = {
   requestedGrantTtlSeconds: number | null;
   permissions: CloudRepositoryPermission[];
   repository: RepositorySelection | null;
+  /** All that this one approval connected, `repository` among them. */
+  repositories: RepositorySelection[];
+  /** The address is there, but no tab has it: the person opens it with a click. */
+  unopened?: boolean;
   /** Why it isn't connected, by the cloud's code. */
   reason?: string;
   error: string | null;
@@ -64,6 +68,7 @@ const initial = (): ConsentState => ({
   requestedGrantTtlSeconds: null,
   permissions: [],
   repository: null,
+  repositories: [],
   error: null,
 });
 
@@ -222,32 +227,14 @@ export function parseConsentStart(
       requestedGrantTtlSeconds: grantTtl(ttl),
       permissions: selected,
       repository: null,
+      repositories: [],
     },
   };
 }
 
-export function parseConsentStatus(value: unknown): {
-  status: "pending" | "active" | "revoked";
-  repository: RepositorySelection | null;
-  reason?: string;
-} {
-  const result = object(value);
+function repositorySelection(value: unknown): RepositorySelection {
+  const entry = object(value);
   if (
-    result.status !== "pending" &&
-    result.status !== "active" &&
-    result.status !== "revoked"
-  )
-    throw new Error("Repository consent status could not be verified.");
-  const selection = object(result.selection),
-    entry = object(selection.repository);
-  if (!Object.keys(entry).length)
-    return {
-      status: result.status,
-      repository: null,
-      ...(typeof result.reason === "string" ? { reason: result.reason } : {}),
-    };
-  if (
-    result.status !== "active" ||
     typeof entry.id !== "string" ||
     !entry.id ||
     entry.id.length > 100 ||
@@ -262,25 +249,58 @@ export function parseConsentStatus(value: unknown): {
     entry.visibility !== "private"
   )
     throw new Error("Repository selection visibility could not be verified.");
-  const granted =
-    Array.isArray(entry.permissions) && entry.permissions.length
-      ? permissions(entry.permissions)
-      : [];
+  return {
+    id: entry.id,
+    url: canonicalPublicRepository(entry.url),
+    label:
+      typeof entry.label === "string" && entry.label.length <= 300
+        ? entry.label
+        : entry.id,
+    visibility:
+      entry.visibility === "public" || entry.visibility === "private"
+        ? entry.visibility
+        : null,
+    permissions:
+      Array.isArray(entry.permissions) && entry.permissions.length
+        ? permissions(entry.permissions)
+        : [],
+  };
+}
+
+/** `selection.repositories` is only there where the cloud connects several at once; `selection.repository` always was. */
+export function parseConsentStatus(value: unknown): {
+  status: "pending" | "active" | "revoked";
+  repository: RepositorySelection | null;
+  repositories: RepositorySelection[];
+  reason?: string;
+} {
+  const result = object(value);
+  if (
+    result.status !== "pending" &&
+    result.status !== "active" &&
+    result.status !== "revoked"
+  )
+    throw new Error("Repository consent status could not be verified.");
+  const selection = object(result.selection);
+  const several = selection.repositories ?? [];
+  if (!Array.isArray(several))
+    throw new Error("Repository selection could not be verified.");
+  const found = new Map<string, RepositorySelection>();
+  for (const entry of [selection.repository, ...several]) {
+    if (!Object.keys(object(entry)).length) continue;
+    const repository = repositorySelection(entry);
+    if (!found.has(repository.id)) found.set(repository.id, repository);
+  }
+  const repositories = [...found.values()];
+  if (repositories.length && result.status !== "active")
+    throw new Error("Repository selection could not be verified.");
   return {
     status: result.status,
-    repository: {
-      id: entry.id,
-      url: canonicalPublicRepository(entry.url),
-      label:
-        typeof entry.label === "string" && entry.label.length <= 300
-          ? entry.label
-          : entry.id,
-      visibility:
-        entry.visibility === "public" || entry.visibility === "private"
-          ? entry.visibility
-          : null,
-      permissions: granted,
-    },
+    repository: repositories[0] ?? null,
+    repositories,
+    ...(!repositories.length && typeof result.reason === "string"
+      ? { reason: result.reason }
+      : {}),
   };
 }
 
@@ -304,7 +324,8 @@ type ConsentTransport = {
     ttlSeconds: number | null,
   ) => Promise<unknown>;
   status: (consentId: string) => Promise<unknown>;
-  open: (url: string) => Promise<void>;
+  /** false: no tab could be opened, and the address waits for a click. */
+  open: (url: string) => Promise<boolean | void>;
 };
 export function createRepositoryConsent(
   policy: RepositoryPolicy,
@@ -313,20 +334,23 @@ export function createRepositoryConsent(
   now: () => number = Date.now,
 ) {
   let state = initial(),
-    generation = 0;
+    generation = 0,
+    starting = false;
   const update = (next: ConsentState) => {
     state = next;
     changed(next);
   };
   const stop = () => {
     generation++;
+    starting = false;
     state = { ...state, busy: false };
   };
   async function begin(
     requested: CloudRepositoryPermission[],
     ttl: number | null,
   ) {
-    if (state.busy) return;
+    // A look at the consent before doesn't hold this up: its answer is no longer wanted.
+    if (starting) return;
     const selected = permissions(requested),
       lifetime = grantTtl(ttl);
     if (
@@ -338,6 +362,7 @@ export function createRepositoryConsent(
       );
     const current = ++generation;
     const before = state;
+    starting = true;
     update({
       ...initial(),
       status: "pending",
@@ -358,8 +383,9 @@ export function createRepositoryConsent(
       );
       acknowledged = true;
       update({ ...verified.metadata, busy: true, error: null });
-      await transport.open(verified.browserUrl);
-      if (current === generation) update({ ...state, busy: false });
+      const opened = await transport.open(verified.browserUrl);
+      if (current === generation)
+        update({ ...state, busy: false, unopened: opened === false });
     } catch (e) {
       if (current !== generation) return;
       const limit = acknowledged ? null : connectRefusal(e);
@@ -376,6 +402,8 @@ export function createRepositoryConsent(
           ? "The browser could not be opened. Start again."
           : "Suneiro Cloud didn't answer, so nothing was opened. Try again.",
       });
+    } finally {
+      if (current === generation) starting = false;
     }
   }
   async function refresh() {
@@ -437,6 +465,8 @@ export function createRepositoryConsent(
     restore,
     stop,
     getState: () => state,
+    /** The person opened the address that had no tab. */
+    opened: () => update({ ...state, unopened: false, error: null }),
     /** Nobody can be done with this link any more. */
     expire: () => {
       stop();

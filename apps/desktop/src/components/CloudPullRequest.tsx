@@ -324,18 +324,23 @@ const PullRequestForm = memo(function PullRequestForm({ sessionId, review, chat,
 
 function ConnectButton() {
   const possible = useStore((s) => s.cloudRepositoryPolicy.publish);
-  const { status, busy } = useConnection((s) => s.state);
-  if (status === "pending") return <ConnectionProgress />;
-  return possible ? <button disabled={busy} onClick={() => void connectRepository()} className={BUTTON}>Connect on GitHub</button> : null;
+  const status = useConnection((s) => s.state.status);
+  if (!possible && status !== "pending") return null;
+  return (
+    <div className="space-y-2">
+      {status !== "pending" && <button onClick={() => void connectRepository()} className={BUTTON}>Connect on GitHub</button>}
+      <ConnectionProgress />
+    </div>
+  );
 }
 
 /** In place of the button, for a repository that it can't be used with. */
 function ConnectRow({ why }: { why: keyof typeof CONNECT_WHY }) {
-  const { status, busy } = useConnection((s) => s.state);
+  const status = useConnection((s) => s.state.status);
   return (
     <>
       <p>{CONNECT_WHY[why]}</p>
-      {status !== "pending" && <button disabled={busy} onClick={() => void connectRepository()} className={PRIMARY}>Connect on GitHub</button>}
+      {status !== "pending" && <button onClick={() => void connectRepository()} className={PRIMARY}>Connect on GitHub</button>}
       <ConnectionProgress />
     </>
   );

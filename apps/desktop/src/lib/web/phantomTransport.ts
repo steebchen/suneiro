@@ -3055,8 +3055,8 @@ export class PhantomWebTransport implements Transport {
         if (ttlSeconds !== null && !(Number.isSafeInteger(ttlSeconds) && ttlSeconds >= 60 && ttlSeconds <= 2_592_000))
           throw new Error("Repository grant lifetime must be 60 seconds through 30 days; browser ticket lifetime is separate");
         const subject = this.options.auth.account().subject;
-        this.caps = null;
-        const caps = await this.connectedCaps();
+        // What the cloud last said: the person waits for the address, and the cloud decides about the request anyway.
+        const caps = await this.knownCaps();
         const scopes: unknown[] = caps?.auth?.capabilities ?? [];
         if (caps?.auth?.nativeOwner !== true) throw new Error("Private repository consent requires signing in as the account owner; tenant keys cannot expand repository access");
         if (caps.features?.repositoryConnections !== true || caps.repositoryAccess?.connect?.available !== true || !scopes.includes("repositories:write"))
@@ -3093,14 +3093,17 @@ export class PhantomWebTransport implements Transport {
         const status = response?.status;
         if (status !== "pending" && status !== "active" && status !== "revoked") throw new Error("Invalid repository consent status");
     const output: Record<string, unknown> = { status, ...(typeof response.reason === "string" ? { reason: response.reason } : {}) };
-        const repository = response.selection?.repository;
-        if (repository) {
-          if (status !== "active") throw new Error("Inactive repository consent cannot return an active selection");
-          if (typeof repository.id !== "string" || !repository.id || repository.id.length > 100 || /[\u0000-\u001f]/.test(repository.id) || !parseGitHubRepo(String(repository.url ?? "")))
+        const selected = (repository: any) => {
+          if (typeof repository?.id !== "string" || !repository.id || repository.id.length > 100 || /[\u0000-\u001f]/.test(repository.id) || !parseGitHubRepo(String(repository.url ?? "")))
             throw new Error("Repository selection omitted its verified identity");
           if (repository.visibility != null && repository.visibility !== "public" && repository.visibility !== "private") throw new Error("Repository selection returned invalid visibility");
           const permissions = Array.isArray(repository.permissions) && repository.permissions.length ? consentPermissions(repository.permissions) : [];
-          output.selection = { repository: { id: repository.id, url: repository.url, label: typeof repository.label === "string" && repository.label.length <= 300 ? repository.label : repository.id, visibility: repository.visibility ?? null, permissions } };
+          return { id: repository.id, url: repository.url, label: typeof repository.label === "string" && repository.label.length <= 300 ? repository.label : repository.id, visibility: repository.visibility ?? null, permissions };
+        };
+        const { repository, repositories } = response.selection ?? {};
+        if (repository || repositories?.length) {
+          if (status !== "active") throw new Error("Inactive repository consent cannot return an active selection");
+          output.selection = { ...(repository ? { repository: selected(repository) } : {}), ...(Array.isArray(repositories) ? { repositories: repositories.map(selected) } : {}) };
         }
         if (this.consent?.consentId === consentId) this.consent = { ...this.consent, status };
         if (status !== "pending") this.options.draftStorage?.removeItem(DRAFTS_KEY);

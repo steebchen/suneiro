@@ -159,6 +159,117 @@ test("a cloud that can't connect repositories shows nothing of it", { timeout: 6
   assert.doesNotMatch(text(doc.body), /Connect on GitHub|Manage or disconnect|Continue in your browser/);
 });
 
+const promise = () => {
+  let go;
+  return [new Promise((r) => (go = r)), () => act(async () => go())];
+};
+
+if (!mac) test("the click opens the tab at once, and only one; the cloud's answer sends it on", { timeout: 60_000 }, async () => {
+  const phantom = await start();
+  const [answer, go] = promise();
+  phantom.connecting.answer = answer;
+  const [tabs, opened, asked] = [app.tabs.length, app.opened.length, phantom.requests.length];
+  of("Connect on GitHub").click();
+  // Nothing was waited for.
+  assert.equal(app.tabs.length, tabs + 1);
+  const tab = app.tabs.at(-1);
+  assert.match(text(tab.document.body), /Opening GitHub…/);
+  assert.equal(tab.opener, null);
+  assert.ok(tab.cleared, "the tab has no copy of the sign-in or the drafts");
+  await settle();
+  assert.match(shown(), /^Opening GitHub…\s*Cancel$/);
+  assert.ok(section().contains(doc.activeElement), "the focus is where the wait is shown");
+  assert.deepEqual(phantom.requests.slice(asked).filter((r) => r.path !== "/v1/repositories/connect").map((r) => r.path), [], "nothing is asked for before the address");
+  // Coming back meanwhile doesn't end it, and another call opens nothing.
+  await app.look();
+  await act(async () => void (await app.load("/src/lib/repositoryConnect.ts")).connectRepository());
+  assert.match(shown(), /^Opening GitHub…/);
+  assert.equal(asks(phantom).length, 1);
+  assert.equal(app.tabs.length, tabs + 1);
+  await go();
+  await until("the tab went on", () => tab.url);
+  assert.match(tab.url, new RegExp(`^${fake.BROKER_ORIGIN}/repository-broker/consent/`));
+  assert.equal(app.opened.length, opened + 1);
+  assert.equal(tab.closed, false);
+  await until("the wait", () => shown().includes(T21));
+  await click(of("Stop waiting"));
+  assert.equal(tab.closed, false, "GitHub's tab is the person's");
+  assert.equal(doc.activeElement, of("Connect on GitHub"));
+});
+
+if (!mac) test("no tab stays behind: refused, cancelled, no answer, another account, reloaded", { timeout: 60_000 }, async () => {
+  let phantom = await start();
+  phantom.connecting.refuse = { status: 409, code: "repository_broker_unavailable" };
+  await click(of("Connect on GitHub"));
+  await until("the words", () => $("[data-connect] [role=alert]"));
+  assert.ok(app.tabs.at(-1).closed);
+
+  for (const end of ["cancel", "late", "account", "reload"]) {
+    phantom = await start();
+    const opened = app.opened.length;
+    const [answer, go] = promise();
+    phantom.connecting.answer = answer;
+    await click(of("Connect on GitHub"));
+    const tab = app.tabs.at(-1);
+    assert.equal(tab.closed, false, end);
+    if (end === "cancel") await click(of("Cancel"));
+    if (end === "late") await app.minute();
+    if (end === "account") await act(async () => (await app.load("/src/lib/repositoryConnect.ts")).leaveConnection());
+    if (end === "reload") app.win.dispatchEvent(new app.win.Event("pagehide"));
+    await settle(10);
+    assert.ok(tab.closed, end);
+    if (end === "cancel") assert.ok(shown().includes(T20));
+    if (end === "late") assert.match(shown(), /Suneiro Cloud didn't answer, so nothing was opened\. Try again\./);
+    await go();
+    await settle(50);
+    assert.equal(app.opened.length, opened, `${end}: the late address goes nowhere`);
+    assert.equal(asks(phantom).length, 1, `${end}: and nothing is asked again`);
+    if (end === "reload") continue;
+    assert.doesNotMatch(shown(), /Continue in your browser/);
+    phantom.connecting.answer = undefined;
+    await connect(phantom);
+    assert.equal(app.opened.length, opened + 1, "trying again works");
+  }
+});
+
+if (!mac) test("without a tab, blocked or closed, the same address opens with a click", { timeout: 60_000 }, async () => {
+  for (const blocked of [true, false]) {
+    const phantom = await start();
+    const [answer, go] = promise();
+    phantom.connecting.answer = answer;
+    app.noTabs = blocked;
+    const opened = app.opened.length;
+    await click(of("Connect on GitHub"));
+    app.noTabs = false;
+    if (!blocked) app.tabs.at(-1).closed = true;
+    await go();
+    await until("the button", () => of("Open GitHub"));
+    assert.equal(app.opened.length, opened);
+    assert.doesNotMatch(app.stored(), /ticket=/);
+    await click(of("Open GitHub"));
+    assert.equal(app.opened.length, opened + 1);
+    assert.match(app.opened.at(-1), /\?ticket=/);
+    assert.ok(shown().includes(T21));
+    assert.equal(asks(phantom).length, 1);
+  }
+});
+
+test("several repositories in one go: all are listed, also after a reload", { timeout: 60_000 }, async () => {
+  const phantom = await start();
+  const id = await connect(phantom);
+  phantom.approveAll(id, [PUBLIC, ...[1, 2].map((i) => ({ ...PUBLIC, id: `github_90${i}`, label: `octo/more-${i}`, url: `https://github.com/octo/more-${i}` }))]);
+  await app.look();
+  await until("connected", () => /3 repositories connected\. New tasks in them can open pull requests\./.test(shown()));
+  const all = () => [...doc.querySelectorAll('[aria-label="Connected repositories"] li span')].map(text);
+  assert.deepEqual(all(), ["octo/hello", "octo/more-1", "octo/more-2"]);
+  if (!mac) {
+    assert.match(s().toast.text, /^Connected\. 3 repositories are now in your repository list\.$/);
+    assert.ok([1, 2].every((i) => s().repos.some((r) => r.id === `github_90${i}`)));
+  }
+  await open(phantom);
+  await until("the list", () => all().length === 3);
+});
+
 // The Mac's account is the core's.
 if (!mac) test("another account doesn't hear of it", { timeout: 60_000 }, async () => {
   const phantom = await start();

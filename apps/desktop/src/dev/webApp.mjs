@@ -31,6 +31,15 @@ export async function webApp({ width = 1280, height = 800, mac = false, core = f
     ["/src/lib/transport.ts", "/src/lib/api.ts", "/src/lib/web/phantomTransport.ts", "/src/lib/web/webAuth.ts", "/src/lib/store.ts", "/src/lib/web/chatSync.ts", "/src/App.tsx", "/src/lib/platform.ts", "/src/lib/web/platformWeb.ts", "/src/dev/fakePhantom.ts"].map(load),
   );
   const opened = [];
+  /** Every tab the web app opened in a click, before its address was known. */
+  const tabs = [];
+  win.open = (_url, _target, features = "") => {
+    if (app.noTabs || /noopener/.test(features)) return null;
+    const { document } = new Window({ url: "about:blank" });
+    const tab = { document, opener: win, closed: false, cleared: false, url: null, sessionStorage: { clear: () => void (tab.cleared = true) }, close: () => void (tab.closed = true), location: { replace: (url) => (opened.push(url), (tab.url = url)) } };
+    tabs.push(tab);
+    return tab;
+  };
   const notified = [];
   setPlatform(mac ? { ...webPlatform, kind: "desktop", openUrl: async (url) => void opened.push(url), notify: async (...said) => void notified.push(said), hasBadge: () => false, setBadgeCount: async () => {}, onMenu: () => () => {}, onUpdate: () => () => {}, onFileDrop: () => () => {} } : { ...webPlatform, openUrl: async (url) => (opened.push(url), webPlatform.openUrl(url)) });
   chatSync.atMostEveryMs = 0;
@@ -75,6 +84,9 @@ export async function webApp({ width = 1280, height = 800, mac = false, core = f
   const app = {
     /** Every address that was opened outside the app. */
     opened,
+    tabs,
+    /** The browser blocks new tabs. */
+    noTabs: false,
     /** `mac`: every notification, as [title, text]. */
     notified,
     win, doc, s, act, api, actions, fake, load, settle, until, text, useStore,
