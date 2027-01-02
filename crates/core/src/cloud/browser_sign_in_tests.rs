@@ -1,7 +1,8 @@
 //! The browser sign-in. A plain request to the port plays the browser.
 use super::*;
 use reqwest::Url;
-use tokio::net::TcpStream;
+use std::net::SocketAddr;
+use tokio::net::{TcpListener, TcpStream};
 
 const TOKEN: &str = "/v1/desktop-auth/token";
 const REVOKE: &str = "/_ploy/auth/token/revoke";
@@ -94,18 +95,49 @@ impl LateBrowser {
     }
 }
 
+/// Accepts until the connection from `wanted`, and says who came before it: a
+/// random port can still get a late visitor of the test that had it earlier.
+async fn accept_from(
+    listener: &TcpListener,
+    wanted: SocketAddr,
+) -> Result<(TcpStream, Vec<SocketAddr>)> {
+    let mut before = Vec::new();
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let (stream, from) = listener.accept().await?;
+            if from == wanted {
+                return Ok((stream, before));
+            }
+            before.push(from);
+        }
+    })
+    .await
+    .context("the connection never arrived")?
+}
+
 #[tokio::test]
 async fn a_reused_port_cannot_answer_for_the_cancelled_sign_in() -> Result<()> {
-    let bind = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
-    let address = bind.local_addr()?;
+    let old = TcpListener::bind("127.0.0.1:0").await?;
+    let address = old.local_addr()?;
     let url = format!("http://{address}/?redirect_uri=http://{address}/callback&state=test");
     let late = LateBrowser::connect(&url).await?;
-    drop(bind);
-    // Force the old probe's race: the address is listening again, but the
-    // original connection must still be closed. No code goes to the new owner.
-    let other = tokio::net::TcpListener::bind(address).await?;
+    let browser = late.0.local_addr()?;
+    let (callback, _) = accept_from(&old, browser).await?;
+    // The next owner takes over the listening socket itself. Closing it and
+    // binding the address again would leave a moment in which others get it.
+    let old = old.into_std()?;
+    let next = TcpListener::from_std(old.try_clone()?)?;
+    drop(old);
+    drop(callback);
+    // The address is listening, but the original connection must still be
+    // closed. No code goes to the new owner.
     late.assert_closed().await?;
-    drop(other);
+    let fresh = TcpStream::connect(address).await?;
+    let (_, before) = accept_from(&next, fresh.local_addr()?).await?;
+    assert!(
+        !before.contains(&browser),
+        "the next owner got the late callback"
+    );
     Ok(())
 }
 
