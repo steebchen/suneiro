@@ -311,6 +311,7 @@ fn admission_message(code: &str, details: Option<&Value>) -> Option<String> {
         "task_unavailable" => "This task is archived or deleted. Restore it first, if it is in the archive",
         "files_gone" => "The files of this task are gone, so it can't go on. Start a new task",
         "execution_not_enabled" => "Suneiro Cloud isn't open for your account yet",
+        "provider_unavailable" => "This agent isn't available in Suneiro Cloud right now. Choose another model",
         "payer_change_unconfirmed" => "Another payer would pay for this model, so nothing was changed. Choose it again to see who",
         "plan_unavailable" => "This agent has no Plan in Suneiro Cloud",
         "repository_refs_rate_limited" => "Too many repository checks. Try again in a minute.",
