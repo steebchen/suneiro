@@ -229,3 +229,7 @@ src/lib/site.ts               Name, URL, title/description, downloadUrl
 - Add or update tests for core logic (see `crates/core/tests/agent_session.rs` and the unit tests in each module).
 - Keep `dev/mock.ts` in sync when adding commands or events, so the UI stays runnable in a browser.
 - Update this file when you change architecture, commands or conventions.
+
+## No documentation files
+
+Do not write documentation `.md` files: no design notes, plans, runbooks, architecture write-ups, feature READMEs or `docs/*.md`. They go out of date and nobody maintains them. Put what a reader must know in the code as a short comment, in a test, or in the pull request description. This file, skills and the product's published docs site are not meant.
