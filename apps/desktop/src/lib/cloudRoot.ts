@@ -105,7 +105,9 @@ function learn(status: CloudRootStatus) {
   if (key) {
     const { model, payer, alwaysAllow } = status.consent!;
     const before = seen ? (JSON.parse(seen) as unknown[]) : null;
-    if (!before || (chosen && model === chosen.model && (payer ?? undefined) === chosen.payer && before[2] === alwaysAllow)) seen = key;
+    // Nothing counts as seen while the model and who pays aren't shown.
+    const first = !before && !get().review;
+    if (get().choice && (first || (before && chosen && model === chosen.model && (payer ?? undefined) === chosen.payer && before[2] === alwaysAllow))) seen = key;
   }
   set({ status, review: key ? key !== seen : get().review });
 }
@@ -225,11 +227,14 @@ export function cloudRootBlocked(s: State): string | null {
 export const cloudRootTooLong = (text: string) => new TextEncoder().encode(text).length > MAX_BYTES;
 export const cloudRootCanSend = (s: State) => cloudRootBlocked(s) === null && !s.outgoing && !!s.text.trim() && !cloudRootTooLong(s.text);
 
-/** The user has looked at what changed. */
-export function seenCloudRoot() {
-  const { status } = get();
-  if (!status?.consent) return;
-  seen = keyOf(status.consent);
+/** A change that the user can look at: all of it is known, is as new as the last read, and stands on the screen. */
+export const cloudRootCanReview = (s: State) => s.review && s.phase === "ready" && s.complete && !s.stale && !s.choosing && s.choice && !!s.status?.models?.offered && !s.status.modelUnclear && !!s.status.consent;
+
+/** The user has looked at what changed. `shown`: what stood there. */
+export function seenCloudRoot(shown: CloudRootConsent) {
+  const s = get();
+  if (!cloudRootCanReview(s) || keyOf(shown) !== keyOf(s.status!.consent!)) return;
+  seen = keyOf(shown);
   set({ review: false });
 }
 

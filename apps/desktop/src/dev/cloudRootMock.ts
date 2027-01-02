@@ -121,15 +121,18 @@ export function cloudRootMock({ page = 1000, answers = true }: { page?: number; 
         throw refused(settled.refused);
       }
       const unclear = (why: string) => ({ outcome: "unclear", message: why, operation, missing: false });
+      // Only a message that the view took on leaves a word: a command that comes too late changes nothing.
+      let taken = false;
       const no = (why: string, code?: string) => {
         if (message?.operation === operation) return unclear(why);
-        settled = { operation, refused: why };
+        if (taken) settled = { operation, refused: why };
         return refused(why, code);
       };
       if (again && message?.operation !== operation) throw unclear("This message can't be checked any more.");
       const a = chat(id);
       if (!a) throw no("This view of Root · Cloud has ended. Open it again.");
       if (!!message !== again) throw no("Suneiro Cloud didn't confirm your last message. Check it or send that one again first.");
+      taken = true;
       const { next, preflight } = world;
       world.preflight = null;
       if (preflight) throw no(preflight);

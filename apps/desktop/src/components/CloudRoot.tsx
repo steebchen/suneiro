@@ -1,7 +1,7 @@
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import clsx from "clsx";
 import { ArrowUp, Cloud, ExternalLink, Loader2, Network, RotateCw, ShieldQuestion, TriangleAlert } from "lucide-react";
-import { checkCloudRoot, chooseCloudRootModel, closeCloudRoot, cloudRootAccount, cloudRootBlocked, cloudRootCanSend, cloudRootModels, cloudRootTooLong, dismissCloudRoot, hasCloudRoot, openCloudRoot, readCloudRoot, seenCloudRoot, sendCloudRoot, useCloudRoot } from "../lib/cloudRoot";
+import { checkCloudRoot, chooseCloudRootModel, closeCloudRoot, cloudRootAccount, cloudRootBlocked, cloudRootCanReview, cloudRootCanSend, cloudRootModels, cloudRootTooLong, dismissCloudRoot, hasCloudRoot, openCloudRoot, readCloudRoot, seenCloudRoot, sendCloudRoot, useCloudRoot } from "../lib/cloudRoot";
 import type { RootModels } from "../lib/api";
 import { platform } from "../lib/platform";
 import { REMOVED, REMOVED_STEP, type RootNote, rootStep, wakeNotes } from "../lib/root";
@@ -328,7 +328,7 @@ function Composer({ models }: { models: ReturnType<typeof cloudRootModels> }) {
         <p id="cloud-root-blocked" role="status" className="flex flex-wrap items-center gap-x-2 gap-y-1 px-3.5 pt-1 text-xs text-warn">
           <TriangleAlert size={12} aria-hidden className="shrink-0" />
           <span className="min-w-0 flex-1">{blocked ?? "This message is too long. Shorten it, then send it."}</span>
-          {s.review && !s.stale && s.status?.consent && <button type="button" onClick={seenCloudRoot} className={button}>OK, go on</button>}
+          {cloudRootCanReview(s) && <button type="button" onClick={() => seenCloudRoot(s.status!.consent!)} className={button}>OK, go on</button>}
           {(s.stale || s.status?.modelUnclear) && <button type="button" onClick={() => void readCloudRoot()} className={button}>Read again</button>}
         </p>
       )}

@@ -189,25 +189,9 @@ impl Cloud {
             .as_ref()
             .is_some_and(|m| m.operation() == operation);
         match sent {
-            Ok(()) => {
-                now.settle(operation, None);
-                Ok(())
-            }
             // It may have arrived the first time: no answer of this try says otherwise.
             Err(Unsent::Refused { message, .. }) if waits => Err(unclear(message, operation)),
-            Err(Unsent::Refused {
-                message,
-                code,
-                details,
-            }) => {
-                now.settle(operation, Some(message.clone()));
-                Err(Unsent::Refused {
-                    message,
-                    code,
-                    details,
-                })
-            }
-            Err(error) => Err(error),
+            sent => sent,
         }
     }
     /// What became of this message. Sends nothing.
@@ -280,8 +264,16 @@ impl Window {
             return Err(no(anyhow::anyhow!(GONE)));
         };
         let sent = opened.root.send(outgoing, Some(seen)).await;
+        // Only a message that this view took on leaves a word here. A command that comes too late, for a view that is gone, has its answer and
+        // changes nothing: what is known of a newer message stays.
         if !opened.root.waits_for(outgoing) {
-            *message = None;
+            let why = match &sent {
+                Ok(_) => None,
+                Err(Unsent::Refused { message, .. } | Unsent::Unclear { message, .. }) => {
+                    Some(message.clone())
+                }
+            };
+            self.settle(operation, why);
         }
         sent.map(|_| ())
     }

@@ -884,6 +884,71 @@ async fn a_view_opened_during_a_check_or_a_send_knows_how_it_ended() -> Result<(
     Ok(())
 }
 
+#[tokio::test]
+async fn a_send_that_comes_too_late_leaves_what_is_known_of_a_newer_one() -> Result<()> {
+    // The window gave the command, and the core begins with it only after all of this.
+    for another_login in [false, true] {
+        let f = fake().await;
+        let old = f.cloud.open_root_view().await?.unwrap();
+        let seen = old.status.consent.clone().unwrap();
+        if another_login {
+            let page = f.cloud.begin_sign_in(false).await?;
+            let (cloud, id) = (f.cloud.clone(), page.id.clone());
+            let signing = tokio::spawn(async move { cloud.finish_sign_in(&id).await });
+            browser_sign_in_tests::answer(&page.url, "code=bobs").await;
+            assert_eq!(signing.await??.subject.as_deref(), Some("bob"));
+        }
+        let late = |again| {
+            f.cloud
+                .send_root_view(&old.id, "first", &seen, OTHER, again)
+        };
+        let confirmed = || CloudRootSettled {
+            operation: KEY.into(),
+            refused: None,
+        };
+
+        // While the newer one waits for an answer.
+        let (view, _) = unconfirmed(&f).await?;
+        assert_eq!(code(late(false).await), "own");
+        assert!(is_unclear(late(true).await));
+        let known = f.cloud.open_root_view().await?.unwrap();
+        assert_eq!(known.unclear.as_ref().unwrap().operation, KEY);
+        assert!(f.cloud.lookup_root_view(&view.id, KEY).await.is_err());
+
+        // And once it has one that the window hasn't heard yet.
+        let found = f.cloud.lookup_root_view(&known.id, KEY).await?;
+        assert_eq!(found, CloudRootLookup::Sent);
+        assert_eq!(code(late(false).await), "own");
+        assert!(is_unclear(late(true).await));
+        assert!(is_there(&f, &known.id).await?, "the view stays, too");
+        let known = f.cloud.open_root_view().await?.unwrap();
+        assert!(known.unclear.is_none());
+        assert_eq!(known.settled, Some(confirmed()));
+        let found = f.cloud.lookup_root_view(&known.id, KEY).await?;
+        assert_eq!(found, CloudRootLookup::Sent);
+
+        // Nor does one of this view that could never go out.
+        let sent = f.cloud.send_root_view(&known.id, " ", &seen, OTHER, false);
+        assert_eq!(code(sent.await), "own");
+        let known = f.cloud.open_root_view().await?.unwrap();
+        assert_eq!(known.settled, Some(confirmed()));
+        let posts = f.sent("POST");
+        let messages = posts.iter().filter(|r| r.path == "/v1/root/messages");
+        assert_eq!(messages.count(), 1, "only the newer one went out");
+
+        // The next message of the view that is there ends as it should.
+        f.world.lock().write = Some((409, "root_busy"));
+        let sent = f
+            .cloud
+            .send_root_view(&known.id, "next", &seen, THIRD, false);
+        assert_eq!(code(sent.await), "root_busy");
+        let settled = f.cloud.open_root_view().await?.unwrap().settled.unwrap();
+        assert!(settled.operation == THIRD && settled.refused.is_some());
+        f.cloud.detach();
+    }
+    Ok(())
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 3)]
 async fn an_older_open_neither_replaces_nor_clears_a_newer_view() -> Result<()> {
     // The older answer comes last: with a chat, and with none.

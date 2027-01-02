@@ -52,7 +52,7 @@ const { act, createElement } = await import("react");
 const { createRoot } = await import("react-dom/client");
 const { App } = await load("/src/App.tsx");
 const { useStore } = await load("/src/lib/store.ts");
-const { useCloudRoot, readCloudRoot, openCloudRoot, sendCloudRoot, chooseCloudRootModel } = await load("/src/lib/cloudRoot.ts");
+const { useCloudRoot, readCloudRoot, openCloudRoot, sendCloudRoot, chooseCloudRootModel, seenCloudRoot } = await load("/src/lib/cloudRoot.ts");
 
 const settle = (ms = 0) => act(() => new Promise((r) => setTimeout(r, ms)));
 async function until(what, done) {
@@ -385,6 +385,105 @@ test("an old answer to a message leaves everything newer alone", async (t) => {
         assert.equal(box().value, "a new draft");
       });
     }
+});
+
+test("a send that the core begins too late costs a newer message nothing", async (t) => {
+  for (const back of [false, true]) {
+    await t.test(back ? "Ada, Bob, Ada" : "Ada, Bob", async (t) => {
+      const ada = await app(t);
+      await type("first");
+      const late = hold("enter", "cloud_root_send");
+      await press(box(), "Enter");
+      await late.here();
+      await signIn("bob@example.com");
+      await ready();
+      if (back) {
+        await signIn("ada@example.com");
+        await ready();
+      }
+      mock.world.next = "lost";
+      await type("second");
+      await press(box(), "Enter");
+      await unconfirmed();
+      const { operation } = useCloudRoot.getState().outgoing;
+      const check = hold("before", "cloud_root_lookup");
+      await click(named("Check", view()));
+      await check.here();
+      // The core has found the second one, and the window doesn't know yet. Now the first one begins.
+      await late.go();
+      await settle(20);
+      assert.equal(useCloudRoot.getState().outgoing.operation, operation);
+      assert.equal(box().value, "");
+      await refresh();
+      await ready();
+      assert.equal(useCloudRoot.getState().outgoing, null, "confirmed, not lost");
+      assert.ok(!/Not confirmed|can't be checked|I've looked/.test(shown()));
+      await type("a new draft");
+      await check.go();
+      await settle(20);
+      assert.equal(useCloudRoot.getState().outgoing, null);
+      assert.equal(box().value, "a new draft");
+      const events = [...ada.events, ...mock.world.of("bob@example.com").events].map((e) => e.payload.text);
+      assert.ok(!events.includes("first"));
+      assert.equal(events.filter((text) => text === "second").length, 1);
+    });
+  }
+});
+
+test("a model that isn't shown can't be acknowledged", async (t) => {
+  const ada = await app(t);
+  await type("hello");
+  const features = (rootModels) => act(async () => useStore.setState({ cloudFeatures: { root: true, rootModels } }));
+  const ok = () => named("OK, go on", view());
+  const stays = async () => {
+    assert.ok(!ok(), "no button for it");
+    await act(async () => seenCloudRoot(useCloudRoot.getState().status.consent ?? { model: "opus", payer: "claude_plan", alwaysAllow: false }));
+    assert.equal(useCloudRoot.getState().review, true);
+    await press(box(), "Enter");
+    await act(() => sendCloudRoot());
+  };
+  await features(false);
+  // The core can still read it: somebody chose another model, and who pays, somewhere else.
+  ada.model = "opus";
+  await read();
+  assert.ok(useCloudRoot.getState().status.consent && !shown().includes("Claude Opus ·"));
+  await stays();
+  await act(() => chooseCloudRootModel({ id: "luna", name: "Luna" }));
+  // A click on what stood there before is none for what stands there now.
+  await features(true);
+  assert.match(shown(), /Claude Opus · your Claude plan/);
+  assert.match(shown(), /changed since you last looked/);
+  await read();
+  await act(async () => seenCloudRoot({ model: "flash", payer: null, alwaysAllow: false }));
+  assert.equal(named("Send", view()).disabled, true);
+  await press(box(), "Enter");
+  // Nor while the last read failed.
+  mock.world.down = true;
+  await read();
+  await stays();
+  mock.world.down = false;
+  await read();
+  assert.ok(!mock.world.calls.some((c) => ["cloud_root_send", "cloud_root_model"].includes(c.command)), "nothing was written");
+  await click(ok());
+  assert.equal(named("Send", view()).disabled, false);
+  await press(box(), "Enter");
+  await until("sent", () => !useCloudRoot.getState().outgoing);
+  assert.deepEqual(sends().map((c) => c.args.seen), [{ model: "opus", payer: "claude_plan", alwaysAllow: false }]);
+});
+
+test("a chat that opens without a shown model has to be looked at once there is one", async (t) => {
+  await app(t, { page: false });
+  const features = (rootModels) => act(async () => useStore.setState({ cloudFeatures: { root: true, rootModels } }));
+  await features(false);
+  await click(entry());
+  await ready();
+  await type("hello");
+  await features(true);
+  await read();
+  assert.equal(named("Send", view()).disabled, true);
+  await click(named("OK, go on", view()));
+  assert.equal(named("Send", view()).disabled, false);
+  assert.equal(sends().length, 0);
 });
 
 test("an older open that answers last changes nothing", async (t) => {
