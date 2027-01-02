@@ -26,7 +26,7 @@ import { isModelRefusal, learnNames, modelGoneText, nameKey } from "./cloudModel
 import { isMachineRefusal, MACHINE_REFUSED } from "./cloudMachine";
 import { fromSchedule, type ScheduleLimits } from "./schedule";
 import { dropGoneMachine, forgetMachines, handleMachineEvents, machinesAsOf, machineStored, takeMachines, useMachines } from "./machineStore";
-import { modelOption } from "./models";
+import { effortOption, modelOption } from "./models";
 import { afterEdit, inComposer, NEW_TASK, withoutSent, type Outgoing, type SentDraft, type SentRef, type StoredMessage, type StoredSentDraft } from "./sentDraft";
 import { chatStatus, lastTurn, type Phase, shortStatus } from "./cloudStatus";
 import { attachable } from "./cloudImages";
@@ -191,7 +191,7 @@ export type SessionView = {
 /** Web: Root's model is no longer offered, and it takes no message until the user chose another one. With none to choose from, the cloud's refusal says why: the account may not run anything at all. */
 export const rootNeedsModel = (s: Pick<State, "rootModels">) => !!s.rootModels?.models.length && !s.rootModels.offered;
 
-/** Cloud: the task exists, so its agent and its model stay as they are. */
+/** Cloud: the task exists. */
 export const taskStarted = (view: SessionView | undefined) => !!view?.cloudConnection?.taskId || (view?.transcript.items.length ?? 0) > 0;
 
 /** The message that waits for a choice of the model: what was in the composer, or (`operation`) the refused one in the chat. */
@@ -212,7 +212,7 @@ export const heldInComposer = (s: Pick<State, "modelChoices">, sessionId: string
 export const startFixed = (view: SessionView | undefined) => taskStarted(view) || !view?.loaded || (!!view.outgoing && view.outgoing.state !== "refused");
 
 /** Cloud: the model of a chat as the app shows it, and what the user can do about it. `gone`: the cloud's agents don't offer it any more. */
-export function cloudModel(s: Pick<State, "sessions" | "views" | "cloudCatalogs" | "cloudModelNames" | "modelChoices">, workspaceId: string, sessionId: string) {
+export function cloudModel(s: Pick<State, "sessions" | "views" | "cloudCatalogs" | "cloudFeatures" | "cloudModelNames" | "modelChoices">, workspaceId: string, sessionId: string) {
   const session = s.sessions[workspaceId]?.find((x) => x.id === sessionId);
   const view = s.views[sessionId];
   const choice = s.modelChoices[sessionId];
@@ -222,12 +222,15 @@ export function cloudModel(s: Pick<State, "sessions" | "views" | "cloudCatalogs"
   const live = String(modelOption(view?.config ?? [])?.currentValue ?? "");
   const model = saving ? choice.model : (session?.model ?? (models?.some((m) => m.value === live) ? live : null));
   const offered = models?.find((m) => m.value === model);
+  const started = taskStarted(view);
+  // It goes on with another one, from its next turn on.
+  const kept = started && (s.cloudFeatures.taskModels !== true || !!view?.ended || (IS_WEB && !view?.cloudConnection?.taskId));
   return {
     family,
     model,
     name: model && (offered?.name ?? s.cloudModelNames[nameKey(family, model)] ?? model),
-    started: taskStarted(view),
-    fixed: startFixed(view),
+    kept,
+    fixed: started ? kept : startFixed(view),
     saving,
     // Without any agent nobody can say, and the cloud's refusal has the reason.
     gone: !!model && !offered && Object.keys(s.cloudCatalogs).length > 0,
@@ -464,8 +467,8 @@ function reportUnsent(e: unknown, sessionId: string) {
   if (e === null) return;
   // Desktop: the cloud refused the model and still lists it, so the text box doesn't say it.
   if (!IS_WEB && isCloudSession(sessionId) && isModelRefusal(e)) {
-    const { name, started } = modelOf(sessionId);
-    return toast(modelGoneText(name, started));
+    const { name, kept } = modelOf(sessionId);
+    return toast(modelGoneText(name, kept));
   }
   if (!IS_WEB && isMachineRefusal(e)) return toast(MACHINE_REFUSED);
   if (isCloudFull(e)) return toast(cloudFullText());
@@ -594,7 +597,13 @@ function handleEvents(events: CoreEvent[]) {
       continue;
     }
     if (e.type === "sessionChanged") {
+      const before = sessions[e.session.workspaceId]?.find((x) => x.id === e.session.id);
+      const view = views[e.session.id];
       sessions = upsertSession(sessions, e.session);
+      if (view && before && !isCloudWorkspace(get().workspaces.find((w) => w.id === e.session.workspaceId))) {
+        views[e.session.id] = { ...view, config: configFor(view.config, before, e.session) };
+        viewsChanged = true;
+      }
       continue;
     }
     if (e.type === "sessionAdded") {
@@ -900,7 +909,7 @@ function handleEvents(events: CoreEvent[]) {
       }
     }
     // Transcript events, including the ones handled above that also render.
-    v.transcript = applyEvents(v.transcript, list, agentOf(sessions, sessionId));
+    v.transcript = applyEvents(v.transcript, list, v.cloudTask?.agent ?? agentOf(sessions, sessionId));
     const finished = list.find((e) => e.type === "turnEnd");
     if (finished) v.turnEnds++;
     if (list.some((e) => e.type === "changesStored")) v.changesStored++;
@@ -1971,7 +1980,7 @@ export const actions = {
       const merged = mergeCloudHistory(events, pending);
       // Why the task ended, or that it is only paused, can be known only from the task itself, whose answer may have come first.
       const ended = pending.filter((e) => e.type === "sessionState" && e.cloudSeq === undefined && (!!e.failure || !!e.pause)).slice(-1);
-      const transcript = applyEvents(emptyTranscript(), [...merged, ...ended], agentOf(get().sessions, sessionId));
+      const transcript = applyEvents(emptyTranscript(), [...merged, ...ended], get().views[sessionId]?.cloudTask?.agent ?? agentOf(get().sessions, sessionId));
       const highwater = merged.reduce((max, event) => Math.max(max, event.cloudSeq ?? -1), cloudHighwater.get(sessionId) ?? -1);
       if (highwater >= 0) cloudHighwater.set(sessionId, highwater);
       historyLive.delete(sessionId);
@@ -2327,6 +2336,25 @@ export const actions = {
     );
   },
 
+  /** This chat goes on with another model, of its agent or of another one. What was said stays, and the new one knows it. */
+  async switchModel(workspaceId: string, sessionId: string, to: LoadoutEntry) {
+    const session = get().sessions[workspaceId]?.find((x) => x.id === sessionId);
+    if (!session) return;
+    const show = (now: Session) => {
+      const { sessions, views } = get();
+      const before = sessions[workspaceId]?.find((x) => x.id === sessionId);
+      const view = views[sessionId];
+      if (before && view) set({ sessions: upsertSession(sessions, now), views: { ...views, [sessionId]: { ...view, config: configFor(view.config, before, now) } } });
+    };
+    show({ ...session, agentId: to.agent, model: to.model, effort: to.effort ?? session.effort });
+    try {
+      await api.switchModel(sessionId, to.agent, to.model, to.effort ?? null);
+    } catch (e) {
+      show(session);
+      toast(problemText(e));
+    }
+  },
+
   async setConfig(sessionId: string, configId: string, value: string | boolean) {
     const s = get();
     const v = s.views[sessionId];
@@ -2594,7 +2622,8 @@ async function post(sessionId: string, { text, images, sent, edits, lost, operat
         return "refused";
       }
       if (IS_WEB && taskStarted(get().views[chat])) {
-        showOutgoing(chat, { ...out, state: "refused", reason: modelGoneText(modelOf(chat).name, true), action: "new-task" });
+        const { name, kept } = modelOf(chat);
+        showOutgoing(chat, { ...out, state: "refused", reason: modelGoneText(name, kept), action: kept ? "new-task" : undefined });
         return "refused";
       }
     }
@@ -2891,6 +2920,14 @@ function historyFailed(sessionId: string, e: unknown) {
     if (!archive) retry.errors++;
     void actions.loadHistory(sessionId, true);
   }, historyRetryMs[Math.min(retry.tries, historyRetryMs.length - 1)]);
+}
+
+/** What a chat's options show once it has another model: another agent's own ones come when it is ready. */
+function configFor(config: ConfigOption[], before: Session, after: Pick<Session, "agentId" | "model" | "effort">): ConfigOption[] {
+  if (before.agentId !== after.agentId) return [];
+  const model = modelOption(config);
+  const effort = effortOption(config);
+  return config.map((c) => (c === model && after.model ? { ...c, currentValue: after.model } : c === effort && after.effort ? { ...c, currentValue: after.effort } : c));
 }
 
 function upsertSession(sessions: Record<string, Session[]>, session: Session): Record<string, Session[]> {

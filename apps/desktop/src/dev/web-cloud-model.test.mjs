@@ -423,6 +423,96 @@ for (const launch of ["waits", "keeps-running", "turn-fails"])
       { launch: () => launch },
     ));
 
+// ---- A started task goes on with another model ----
+
+const SWITCHES = { features: { taskModels: true } };
+const choicesOf = (p) => p.requests.filter((r) => r.method === "PUT" && r.path.endsWith("/model")).map((r) => r.body);
+const lines = () => s().views[sessionId()].transcript.items.filter((it) => it.kind === "model").map((it) => it.to.model);
+
+test("a started chat changes its model twice, in its agent and across agents: one chat with everything, also after a reload", () =>
+  run(
+    [agent("codex", [LUNA, ASTRA]), agent("claude", [HAIKU])],
+    async (p) => {
+      await app.newChat("Fix it");
+      await pick("GPT-6 Astra");
+      await until("the choice", () => shown() === "GPT-6 Astra");
+      assert.deepEqual(lines(), [], "nothing has changed yet");
+      assert.equal(messages(p).length, 0, "a choice sends nothing");
+      await type("And the docs");
+      await enter();
+      await answered("And the docs");
+      await until("the line", () => lines().length === 1);
+      await pick("Claude Haiku 5");
+      await until("the choice", () => shown() === "Claude Haiku 5");
+      await type("And the tests");
+      await enter();
+      await answered("And the tests");
+      await until("the line", () => lines().length === 2);
+      assert.deepEqual(choicesOf(p), [{ model: ASTRA.id, family: "codex" }, { model: HAIKU.id, family: "claude" }]);
+      assert.equal(p.tasks.size, 1, "the same task");
+      const whole = () => {
+        assert.deepEqual(lines(), [ASTRA.id, HAIKU.id]);
+        assert.deepEqual(app.messages().filter((m) => m.startsWith("user: ")), ["user: Fix it", "user: And the docs", "user: And the tests"]);
+        assert.equal(shown(), "Claude Haiku 5");
+      };
+      whole();
+      await app.open(p.endpoint, p.fetch);
+      await app.openChat("Fix it");
+      await until("the chat", () => lines().length === 2);
+      whole();
+      assert.doesNotMatch(text($("main")), /phantom/i);
+    },
+    SWITCHES,
+  ));
+
+test("chosen while a turn runs: the turn goes on as it is, and the next message has the new model", () =>
+  run(
+    [agent("codex", [LUNA, ASTRA]), agent("claude", [HAIKU])],
+    async (p) => {
+      await app.newChat("Fix it");
+      await type("And the docs");
+      await enter();
+      const [task] = p.tasks.values();
+      await until("the turn", () => s().views[sessionId()]?.state === "running");
+      await pick("Claude Haiku 5");
+      await until("the choice", () => shown() === "Claude Haiku 5");
+      assert.equal(task.agent.model, LUNA.id);
+      assert.equal(s().views[sessionId()].state, "running");
+      assert.deepEqual(lines(), []);
+      // Taken back, and chosen again.
+      await pick("GPT-6 Luna");
+      await until("taken back", () => shown() === "GPT-6 Luna" && !task.nextAgent);
+      await pick("Claude Haiku 5");
+      await until("the choice", () => task.nextAgent?.model === HAIKU.id);
+      await act(async () => p.finish(task.id));
+      await until("the end", () => s().views[sessionId()]?.state === "idle");
+      await type("And the tests");
+      await enter();
+      await until("the line", () => lines().length === 1);
+      assert.equal(task.agent.model, HAIKU.id);
+    },
+    { ...SWITCHES, repliesRun: true },
+  ));
+
+test("the model of a started chat is gone: the user chooses another one and the message goes out in the same chat", () =>
+  run(
+    [agent("codex", [LUNA, ASTRA])],
+    async (p, agents) => {
+      await app.newChat("Fix it");
+      await type("And the docs");
+      withdraw(agents, LUNA);
+      await app.look();
+      await until("the notice", () => notice() === chooseAnother("GPT-6 Luna"));
+      await pick("GPT-6 Astra");
+      await until("no notice", () => !notice());
+      assert.equal(composer().value, "And the docs");
+      await enter();
+      await answered("And the docs");
+      assert.equal(p.tasks.size, 1);
+    },
+    SWITCHES,
+  ));
+
 // ---- A model that is gone ----
 
 const withdraw = (agents, model) => {

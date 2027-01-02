@@ -160,6 +160,8 @@ pub struct Store {
     pub(crate) conn: Mutex<Connection>,
     writer: mpsc::Sender<Write>,
     pub(crate) root: crate::root::State,
+    /// The folder of the database.
+    pub(crate) dir: std::path::PathBuf,
 }
 
 impl Store {
@@ -176,7 +178,8 @@ impl Store {
         conn.execute_batch(crate::root::SCHEMA)?;
         migrate(&conn)?;
         let writer = spawn_event_writer(Connection::open(path)?);
-        let store = Self { conn: Mutex::new(conn), writer, root: Default::default() };
+        let dir = std::path::absolute(path)?.parent().map(Path::to_path_buf).unwrap_or_default();
+        let store = Self { conn: Mutex::new(conn), writer, root: Default::default(), dir };
         store.cloud_schema()?;
         Ok(store)
     }
@@ -234,6 +237,14 @@ impl Store {
             "DELETE FROM events WHERE session_id IN (SELECT s.id FROM sessions s JOIN workspaces w ON s.workspace_id = w.id WHERE w.repo_id = ?1)",
             [id],
         )?;
+        let chats = {
+            let mut stmt = tx.prepare("SELECT s.id FROM sessions s JOIN workspaces w ON s.workspace_id = w.id WHERE w.repo_id = ?1")?;
+            let rows = stmt.query_map([id], |r| r.get::<_, String>(0))?;
+            rows.collect::<Result<Vec<_>, _>>()?
+        };
+        for chat in &chats {
+            tx.execute("DELETE FROM session_agents WHERE session_id = ?1", [chat])?;
+        }
         tx.execute("DELETE FROM sessions WHERE workspace_id IN (SELECT id FROM workspaces WHERE repo_id = ?1)", [id])?;
         for table in ["workspace_made", "workspace_archive"] {
             tx.execute(&format!("DELETE FROM {table} WHERE workspace_id IN (SELECT id FROM workspaces WHERE repo_id = ?1)"), [id])?;
@@ -242,6 +253,9 @@ impl Store {
         tx.execute("DELETE FROM workspaces WHERE repo_id = ?1", [id])?;
         tx.execute("DELETE FROM repos WHERE id = ?1", [id])?;
         tx.commit()?;
+        for chat in &chats {
+            let _ = std::fs::remove_file(self.handoff_file(chat));
+        }
         Ok(())
     }
 
@@ -433,8 +447,10 @@ impl Store {
         };
         tx.execute("UPDATE sessions SET parent_session_id = NULL WHERE parent_session_id = ?1", [id])?;
         tx.execute("DELETE FROM events WHERE session_id = ?1", [id])?;
+        tx.execute("DELETE FROM session_agents WHERE session_id = ?1", [id])?;
         tx.execute("DELETE FROM sessions WHERE id = ?1", [id])?;
         tx.commit()?;
+        let _ = std::fs::remove_file(self.handoff_file(id));
         Ok(children)
     }
 
@@ -551,7 +567,7 @@ impl Store {
         )
     }
 
-    fn query_events(&self, sql: &str, params: &[&dyn rusqlite::ToSql]) -> Result<Vec<Value>> {
+    pub(crate) fn query_events(&self, sql: &str, params: &[&dyn rusqlite::ToSql]) -> Result<Vec<Value>> {
         let conn = self.conn.lock();
         let mut stmt = conn.prepare(sql)?;
         let rows = stmt.query_map(params, |r| r.get::<_, String>(0))?;
@@ -575,6 +591,7 @@ fn migrate(conn: &Connection) -> Result<()> {
         Ok(())
     };
     conn.execute_batch(crate::archive::SCHEMA)?;
+    conn.execute_batch(crate::handoff::SCHEMA)?;
     add_column("workspaces", "title", "TEXT NOT NULL DEFAULT ''")?;
     add_column("workspaces", "archived_at", "INTEGER")?;
     add_column("workspaces", "delete_at", "INTEGER")?;

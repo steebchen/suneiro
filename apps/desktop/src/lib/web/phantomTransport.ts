@@ -1,5 +1,5 @@
 import type { AgentDef, PublishCheck, PublishCommand, PublishOutcome, CloudAccount, CoreEvent, Repo, RootClaude, RootMemory, RootMemoryChange, RootModelChoice, RootModels, SavedChanges, Session, Settings, Workspace, Branch, OpenPr, PrivateRefs } from "../api";
-import { asksOf, checkEnvelope, cloudState, cloudTask, EventLog, eventTime, isAsk, isClosed, modelName, normalizeEvent, savedDiffOf, snapshotEvents, type RemoteEvent, type TaskSnapshot } from "../phantomEvents";
+import { asksOf, checkEnvelope, chosenAgent, cloudState, cloudTask, EventLog, eventTime, isAsk, isClosed, modelName, normalizeEvent, savedDiffOf, snapshotEvents, takesImages, type RemoteEvent, type TaskSnapshot } from "../phantomEvents";
 import { fromRoot, ROOT_ID, type RootDraft } from "../root";
 import { readSchedule, readScheduleLimits, scheduledPrompt } from "../schedule";
 import { UnsupportedCommand, type Transport } from "../transport";
@@ -612,7 +612,6 @@ export class PhantomWebTransport implements Transport {
       if (!field) throw new Error("Cloud config option is not supported by this protocol");
       if (typeof value !== "string" || !value) throw new Error("Cloud config option requires a string value");
       if (field === "model") {
-        if (link.taskId) throw new Error(KEEPS_MODEL);
         return void (await this.configureDraft({ sessionId, agentId: link.session.agentId, model: value, effort: null }));
       }
       if (link.taskId) await this.mutate(link, "PATCH", "config", { [field]: value });
@@ -1175,6 +1174,7 @@ export class PhantomWebTransport implements Transport {
     link.archive = readArchive(task);
     link.restorableUntil = restorableUntil(task);
     link.times = { createdAt: task?.createdAt, executionExpiresAt: task?.executionExpiresAt, availabilityReason: task?.availabilityReason, pause: pauseOf(task) };
+    this.takeModel(link, task);
     const title = serverTitle(task);
     if (title) this.setTitle(link, title);
     if (Array.isArray(task?.turns)) this.setAsks(link, asksOf(task));
@@ -1189,6 +1189,17 @@ export class PhantomWebTransport implements Transport {
       this.emit({ type: "workspaceActivity", workspaceId: link.workspace.id, at });
     }
     return true;
+  }
+
+  /** The chat shows what the next message runs on, also when another device chose it. */
+  private takeModel(link: Link, task: any) {
+    const agent = chosenAgent(task);
+    if (link.root || typeof agent?.model !== "string") return;
+    const { session } = link;
+    const now = { agentId: agent.family ?? session.agentId, model: agent.model, effort: agent.effort ?? null };
+    if (session.agentId === now.agentId && session.model === now.model && session.effort === now.effort) return;
+    link.session = { ...session, ...now };
+    this.emit({ type: "sessionChanged", session: { ...link.session } });
   }
 
   private setAsks(link: Link, asks: string | null) {
@@ -1249,7 +1260,8 @@ export class PhantomWebTransport implements Transport {
       ...(schedule ? { schedule } : {}),
       ...(asksOf(task) ? { asks: asksOf(task) } : {}),
     };
-    const session: Session = { id: task.id, workspaceId: task.id, agentId: task.agent?.family ?? "claude", acpSessionId: null, title: "", createdAt: created, model: task.agent?.model ?? null, effort: task.agent?.effort ?? null, parentSessionId: null };
+    const agent = chosenAgent(task);
+    const session: Session = { id: task.id, workspaceId: task.id, agentId: agent?.family ?? "claude", acpSessionId: null, title: "", createdAt: created, model: agent?.model ?? null, effort: agent?.effort ?? null, parentSessionId: null };
     const parentTaskId = typeof task.parentTaskId === "string" ? task.parentTaskId : null;
     const link = this.newLink(workspace, session, task.id, repositoryId, task.source.revision, task.agent?.plan === true, { parentTaskId });
     link.asOf = askedAt;
@@ -1720,6 +1732,7 @@ export class PhantomWebTransport implements Transport {
 
   private async configureDraft({ sessionId, agentId, model, effort }: { sessionId: string; agentId: string; model: string | null; effort: string | null }) {
     const link = this.bySession(sessionId);
+    if (link.taskId) return this.switchModel(link, agentId, model, effort);
     notStarted(link);
     const caps = await this.capabilities();
     // Meanwhile the user may have sent the message, deleted the chat or signed out. From here on nothing waits: it is stored, or it has failed.
@@ -1732,6 +1745,25 @@ export class PhantomWebTransport implements Transport {
     this.saveDrafts(false);
     this.emit({ type: "sessionChanged", session: { ...link.session } });
     this.draftState(link, caps);
+    return { ...link.session };
+  }
+
+  /** A started task goes on with another model from its next turn on. What runs now isn't touched, and nothing is sent. */
+  private async switchModel(link: Link, family: string, model: string | null, effort: string | null) {
+    const caps = await this.capabilities();
+    if (caps.features?.taskModels !== true || !model) throw new Error(KEEPS_MODEL);
+    const agent = caps.agents?.find((a: any) => a.family === family);
+    if (agent?.available !== true) throw agentUnavailable(caps, family);
+    if (!agent.models?.includes(model)) throw Object.assign(new Error(MODEL_UNAVAILABLE), { code: MODEL_NOT_OFFERED });
+    let lost: unknown;
+    const answer = await this.holding(link, () => this.mutate(link, "PUT", "model", { model, family, ...(effort ? { effort } : {}) })).catch((e) => {
+      if (e instanceof PhantomError && e.definite) throw e;
+      lost = e;
+    });
+    if (answer?.task?.id === link.taskId) this.takeModel(link, answer.task);
+    // The task says the rest, and without an answer also whether it has the model.
+    await this.syncAgain(link).catch(() => {});
+    if (lost && (link.session.agentId !== family || link.session.model !== model)) throw lost;
     return { ...link.session };
   }
 
@@ -1858,7 +1890,7 @@ export class PhantomWebTransport implements Transport {
   }
 
   private ensureLog(link: Link) {
-    link.log ??= new EventLog(link.taskId!, link.session.id, () => ({ root: link.root, agent: link.session.agentId, model: link.session.model, workspaceId: link.workspace.id, repoId: link.repositoryId, retention: this.retention, timeLimit: timeLimit(link.times, this.maxSeconds), maxDiffBytes: this.known?.caps?.limits?.maxArtifactBytes, availabilityReason: link.times?.availabilityReason, executionExpiresAt: link.times?.executionExpiresAt }));
+    link.log ??= new EventLog(link.taskId!, link.session.id, () => ({ root: link.root, agent: link.snapshot?.task?.agent?.family ?? link.session.agentId, model: link.snapshot?.task?.agent?.model ?? link.session.model, workspaceId: link.workspace.id, repoId: link.repositoryId, retention: this.retention, timeLimit: timeLimit(link.times, this.maxSeconds), maxDiffBytes: this.known?.caps?.limits?.maxArtifactBytes, availabilityReason: link.times?.availabilityReason, executionExpiresAt: link.times?.executionExpiresAt }));
     return link.log;
   }
 
@@ -2018,6 +2050,7 @@ export class PhantomWebTransport implements Transport {
     link.snapshot = snapshot;
     const status = snapshot.task?.status === ARCHIVED ? ARCHIVED : "ready";
     const events = snapshotEvents(link.session.id, snapshot, previous, caps.features ?? {}, link.log?.failure ?? null, this.retention, timeLimit(snapshot.task, this.maxSeconds), link.log?.start(snapshot.lastSeq ?? 0));
+    for (const e of events) if (e.type === "sessionCapabilities" && snapshot.task?.nextAgent) e.capabilities = { ...e.capabilities, images: caps.features?.imageUploads === true && takesImages(snapshot.task, caps) };
     if (!link.root && this.adopt(link, snapshot.task, askedAt) && link.workspace.status !== status) {
       link.workspace = { ...link.workspace, status, archivedAt: status === ARCHIVED ? Date.now() : null, deleteAt: null };
       events.unshift({ type: "workspaceStatus", workspaceId: link.workspace.id, status });
@@ -2034,7 +2067,7 @@ export class PhantomWebTransport implements Transport {
     // Read after this copy of the task, and withheld until now.
     events.push(...link.log!.open().filter((e) => !snapshot.pendingRequests?.some((r) => r.id === e.requestId)));
     for (const e of events) if (e.type === "question" || e.type === "permissionRequest") e.askedAt = link.log?.asked.get(e.requestId)?.at;
-    if (typeof snapshot.task?.agent?.model === "string") link.session = { ...link.session, model: snapshot.task.agent.model, effort: snapshot.task.agent.effort ?? null };
+    if (link.root && typeof snapshot.task?.agent?.model === "string") link.session = { ...link.session, model: snapshot.task.agent.model, effort: snapshot.task.agent.effort ?? null };
     // Only the task says who pays for its model; any other word than this one, also none, is not the plan.
     const planPays = snapshot.task?.agent?.credentialSource === "ploy_ai";
     this.emit(...events, ...link.log!.closings(), { type: "cloudConnection", sessionId: link.session.id, connected: true, error: null, taskId: link.taskId!, planPays });
@@ -2106,7 +2139,7 @@ export class PhantomWebTransport implements Transport {
             // The time can be up with the turn, and then only the task says so. Of its end the event may only say that the workspace is gone.
             // And whether it is paused then, stopping, or goes on: from another window, too.
             if (link.times?.pause || (event.type === "status" && PAUSE_NEWS.has(event.payload.reason)) || fresh.some((e) => e.type === "turnEnd" || (e.type === "sessionState" && e.ended))) await this.syncOnce(link);
-            if (event.type === "queue_changed") void this.syncAgain(link);
+            if (event.type === "queue_changed" || event.type === "model_selected" || (event.type === "model_changed" && !link.root)) void this.syncAgain(link);
             const model = fresh.find((e) => e.type === "rootModel");
             if (model) void this.checkModels(link, model).catch(() => {});
             // Only the task says how long a question waits.
@@ -2177,7 +2210,7 @@ export class PhantomWebTransport implements Transport {
     const caps = await this.capabilities();
     const agent = await this.agent(link.session.agentId);
     if (caps.features?.imageUploads !== true || agent?.images !== true) throw new Error("Images are not supported by this cloud task.");
-    if (link.snapshot && link.snapshot.task?.runtimeCapabilities?.images !== true) throw new Error("Images are not supported by this cloud task.");
+    if (link.snapshot && !takesImages(link.snapshot.task, caps)) throw new Error("Images are not supported by this cloud task.");
     // Before the first upload: nothing goes up for a message that the cloud will refuse.
     const { reason } = imagesOver(images);
     if (reason) throw new PhantomError(0, reason === NO_ROOM ? "images_too_large" : "images_too_many", reason);

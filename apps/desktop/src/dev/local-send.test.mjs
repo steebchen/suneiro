@@ -46,6 +46,7 @@ setTransport({
       core.givenUp.push([args.sessionId, args.operation]);
       return core.giveUp();
     }
+    if (command === "switch_model") return core.switchTo(args);
     if (command !== "send_prompt") throw new Error(`unscripted command ${command}`);
     core.sent.push([args.text, args.images]);
     core.keys.push(args.operation);
@@ -527,4 +528,28 @@ test("a local chat has no message without a clear answer", async () => {
   await events({ type: "messageLookup", operation: "0b6f5c1e-6d0f-4f5a-9b57-0a4f3f0f3c11", state: "unsure", seen: 0, text: "Fix the login", images: [] });
   assert.equal(view().outgoing, null);
   assert.doesNotMatch(screen(), /Fix the login|Not confirmed|Try again/);
+});
+
+test("a local chat goes on with another agent's model: shown at once, and put back if it can't", async () => {
+  await open("/Users/dev/oslo");
+  const config = [{ id: "model", category: "model", type: "select", currentValue: "opus", options: [{ value: "opus", name: "Opus" }] }];
+  await events({ type: "userMessage", text: "Fix it", ts: 1 }, { type: "turnEnd", stopReason: "end_turn", ts: 2 }, { type: "sessionConfig", configOptions: config });
+  const session = () => useStore.getState().sessions.ws[0];
+  const asked = [];
+  let answer;
+  core.switchTo = (args) => (asked.push(args), new Promise((resolve, reject) => (answer = { resolve, reject })));
+  const switching = actions.switchModel("ws", "chat", { agent: "codex", model: "gpt-6" });
+  assert.deepEqual([session().agentId, session().model, view().config], ["codex", "gpt-6", []]);
+  assert.deepEqual(asked, [{ sessionId: "chat", agentId: "codex", model: "gpt-6", effort: null }]);
+  await events({ type: "modelSwitched", from: { agent: "claude", model: "opus", name: "Opus" }, to: { agent: "codex", model: "gpt-6", name: "6" }, ts: 3 });
+  answer.resolve();
+  await switching;
+  assert.deepEqual(view().transcript.items.map((it) => it.kind), ["user", "turnEnd", "model"]);
+  assert.match(screen(), /gpt-6/);
+  assert.equal(useStore.getState().sessions.ws.length, 1, "no other chat");
+  const back = actions.switchModel("ws", "chat", { agent: "claude", model: "gone" });
+  answer.reject("no such model");
+  await back;
+  assert.deepEqual([session().agentId, session().model], ["codex", "gpt-6"]);
+  assert.match(useStore.getState().toast.text, /no such model/);
 });

@@ -116,7 +116,7 @@ impl Cloud {
                 .await?;
             ensure!(
                 snapshot["task"]["id"] == task
-                    && snapshot["task"]["runtimeCapabilities"]["images"] == true,
+                    && self.takes_images(&snapshot["task"]),
                 "This cloud session did not advertise actual image input; no attachments were sent"
             );
         } else {

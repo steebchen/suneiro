@@ -262,6 +262,9 @@ export type CloudRootPage = { kind: "events"; events: RemoteEvent[]; more: boole
 export type RootAlwaysAllow = { messages: boolean; since?: string };
 
 // Raw ACP session/update payload; the transcript reducer interprets it.
+/** A model as a chat names it, with its agent. */
+export type ModelRef = { agent: string; model: string; name: string };
+
 export type AcpUpdate = { sessionUpdate: string; [key: string]: any };
 
 export type CoreEvent = (| { type: "cloudRecoveryState"; sessionId: string; state: RecoveryMetadata }
@@ -272,6 +275,7 @@ export type CoreEvent = (| { type: "cloudRecoveryState"; sessionId: string; stat
   | { type: "accounts"; provider: string; accounts: Account[] }
   | { type: "sessionAccount"; sessionId: string; accountId: string }
   | { type: "accountSwitched"; sessionId: string; from: string | null; to: string; limit: string | null; resetsAt: number | null; modelFrom: string | null; modelTo: string | null; ts: number }
+  | { type: "modelSwitched"; sessionId: string; from: ModelRef; to: ModelRef; ts: number }
   | { type: "workspaceAdded"; workspace: Workspace }
   | { type: "delegationChanged"; sessionId: string; task: DelegatedTask }
   | { type: "sessionUpdate"; sessionId: string; update: AcpUpdate }
@@ -284,7 +288,7 @@ export type CoreEvent = (| { type: "cloudRecoveryState"; sessionId: string; stat
   /** Cloud: one of the commands that end in a pull request was taken, or has finished. A result can come with an error: then its work is done and only something after it failed. */
   | { type: "workspaceCommand"; sessionId: string; commandId: string; operation: "commit" | "push" | "pr"; phase: "queued" | "done"; result?: { revision?: string; contentHash?: string; branch?: string; url?: string; number?: number }; error?: { code: string; url?: string; number?: number } }
   /** Cloud: what the task says of its pull request, and until when its machine is there at the latest (ms). */
-  | { type: "cloudTask"; sessionId: string; taskId: string; /** the last turn, if it ended with a question */ asks?: string; repositoryId: string; publish: { branch: string; available: boolean; reason?: string } | null; executionExpiresAt: number | null; /** Nothing runs in it any more. */ ended: boolean; /** The machine it runs on, by the ID in the capabilities. Not there: the cloud doesn't say. */ machineSize?: string }
+  | { type: "cloudTask"; sessionId: string; taskId: string; /** the last turn, if it ended with a question */ asks?: string; repositoryId: string; publish: { branch: string; available: boolean; reason?: string } | null; executionExpiresAt: number | null; /** Nothing runs in it any more. */ ended: boolean; /** The machine it runs on, by the ID in the capabilities. Not there: the cloud doesn't say. */ machineSize?: string; /** The agent that runs, while the user's choice of another one waits for the next turn. */ agent?: string }
   /** Cloud, a chat that hasn't started: the machine picked for its task; null: the account's default. */
   | { type: "cloudMachine"; sessionId: string; size: string | null }
   | { type: "checkpoint"; sessionId: string; commit: string }
@@ -646,6 +650,7 @@ export const api = {
   cancelPrompt: (sessionId: string) => invoke<void>("cancel_prompt", { sessionId }),
   respondPermission: (sessionId: string, requestId: string, optionId: string | null) =>
     invoke<void>("respond_permission", { sessionId, requestId, optionId }),
+  switchModel: (sessionId: string, agentId: string, model: string, effort: string | null) => invoke<void>("switch_model", { sessionId, agentId, model, effort }),
   setConfig: (sessionId: string, configId: string, value: string | boolean) =>
     invoke<void>("set_config", { sessionId, configId, value }),
   answerQuestion: (sessionId: string, requestId: string, response: { action: "accept"; content: Record<string, unknown> } | { action: "decline" | "cancel" }) =>

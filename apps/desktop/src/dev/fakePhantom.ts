@@ -336,6 +336,14 @@ export function fakePhantom(options: { timeZone?: string; /** Archived chats are
     }
     const commandId = startTurn(task, text);
     const turn = task.turns.at(-1).id;
+    if (task.nextAgent) {
+      const { plan: _from, ...from } = task.agent;
+      const { plan: _to, ...to } = task.nextAgent;
+      if (from.family !== to.family) task.configOptions = [];
+      task.agent = task.nextAgent;
+      delete task.nextAgent;
+      push(task, "model_changed", { from, to }, turn);
+    }
     push(task, "user_message", { text, attachments, ...(queuedId ? { queuedId } : {}) }, turn);
     if (options.repliesWait || options.repliesRun) {
       task.status = options.repliesWait ? "queued" : "running";
@@ -829,7 +837,7 @@ export function fakePhantom(options: { timeZone?: string; /** Archived chats are
       if (images.reduce((sum: number, a: any) => sum + a.size, 0) > IMAGE_BYTES) return error(413, "attachment_too_large", "Combined prompt images exceed limit");
       const refused = planRefusal();
       if (refused) return refused;
-      const unknown = modelRefusal(task.agent);
+      const unknown = modelRefusal(task.nextAgent ?? task.agent);
       if (unknown) return unknown;
       if (capacity.refuse) return json({ error: capacity.refuse }, capacity.refuse.status);
       const { whenBusy } = body;
@@ -906,6 +914,18 @@ export function fakePhantom(options: { timeZone?: string; /** Archived chats are
       } else if (action === "restore" && task.status === "archived") task.status = task.archivedStatus ?? "idle";
       push(task, "status", { status: task.status });
       return json({ task: publicTask(task), commandId: uuid() });
+    }
+    if (action === "model" && method === "PUT" && features().taskModels === true) {
+      const family = body.family ?? task.agent.family;
+      const unknown = modelRefusal({ family, model: body.model });
+      if (unknown) return unknown;
+      const chosen = { family, model: body.model, ...(body.effort ? { effort: body.effort } : {}), ...(task.agent.credentialSource ? { credentialSource: task.agent.credentialSource } : {}), plan: task.agent.plan };
+      const pending = chosen.family !== task.agent.family || chosen.model !== task.agent.model;
+      if (pending) task.nextAgent = chosen;
+      else delete task.nextAgent;
+      const { plan: _plan, ...agent } = chosen;
+      push(task, "model_selected", { agent, pending });
+      return json({ task: withQueue(task), lastSeq: task.lastSeq, pendingRequests: task.pendingRequests });
     }
     if (action === "config" && method === "PATCH" && "model" in body) return error(409, "immutable_gateway_model", "A task keeps its model");
     if (action === "config" && method === "PATCH" && controls.refuse) return error(409, "turn_active", "Configure only at safe idle boundary");

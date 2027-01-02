@@ -22,6 +22,7 @@ pub mod delegation_bridge;
 
 pub mod env;
 pub mod events;
+mod handoff;
 pub mod mcp;
 pub mod mobile;
 pub mod forge;

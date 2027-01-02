@@ -365,6 +365,12 @@ impl Core {
         }
     }
 
+    /// The chat goes on with another model, of the same agent or of another one (`Agents::switch_model`).
+    pub async fn switch_model(self: &Arc<Self>, session_id: &str, agent_id: &str, model: &str, effort: Option<String>) -> Result<()> {
+        ensure!(!self.is_cloud_session(session_id)?, "cloud tasks can't switch their model yet");
+        self.agents.switch_model(session_id, agent_id, model, effort).await
+    }
+
     pub async fn set_plan_mode(self: &Arc<Self>, session_id: &str, plan: bool) -> Result<()> {
         if self.is_cloud_session(session_id)? {
             self.ensure_cloud_session_unrestricted(session_id)?;

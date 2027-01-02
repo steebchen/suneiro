@@ -47,7 +47,8 @@ const REPLAY_DONE: &str = "replay-done";
 struct LiveSession {
     id: String,
     workspace_id: String,
-    agent: AgentDef,
+    /// Another one can take over between two turns (`take_over`).
+    agent: Mutex<Arc<AgentDef>>,
     cwd: PathBuf,
     conn: tokio::sync::Mutex<Option<Arc<AcpConnection>>>,
     /// The user's MCP servers that its agent started with (`Mcp::revision`).
@@ -75,8 +76,14 @@ struct LiveSession {
     /// report a running total per process), and this turn's share of it.
     cost_reported: Mutex<Option<f64>>,
     turn_cost: Mutex<Option<f64>>,
-    /// Model and effort to apply once a brand-new ACP session exists.
-    initial: Mutex<Option<(Option<String>, Option<String>)>>,
+    /// Model and effort to apply once the agent's ACP session is there.
+    initial: Mutex<Option<Initial>>,
+    /// The user's choice for the turns after the running one.
+    next: Mutex<Option<Next>>,
+    /// One choice of a model after the other.
+    choosing: tokio::sync::Mutex<()>,
+    /// The agent's conversation began with this process, so what it cost began at zero.
+    began: AtomicBool,
     /// Context for the agent that goes along with the next prompt (e.g. that
     /// the user restored the files to an earlier checkpoint).
     notes: Mutex<Vec<String>>,
@@ -94,6 +101,46 @@ struct LiveSession {
     ending: Mutex<Ending>,
     /// Messages that take the place of a turn: one after the other, in the order they were sent.
     replacing: tokio::sync::Mutex<()>,
+}
+
+#[derive(Debug, Clone)]
+struct Initial {
+    model: Option<String>,
+    effort: Option<String>,
+    from: Source,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Source {
+    /// A new chat starts with it.
+    Preset,
+    /// The user switched to it: its effort may have to give way, the model may not.
+    Chosen,
+    /// What the chat had before its agent was started again. Without it, the agent's own is used.
+    Before,
+}
+
+struct Next {
+    /// Only when it is another one.
+    agent: Option<AgentDef>,
+    model: String,
+    effort: Option<String>,
+}
+
+impl LiveSession {
+    fn agent(&self) -> Arc<AgentDef> {
+        self.agent.lock().clone()
+    }
+    /// The chat's model is chosen, but the agent runs, or says that it does, with another one.
+    fn awaits_choice(&self) -> bool {
+        self.next.lock().is_some() || self.initial.lock().as_ref().is_some_and(|i| i.from != Source::Preset)
+    }
+    /// Model and effort that the agent says it runs with.
+    fn runs_with(&self) -> (Option<String>, Option<String>) {
+        let config = self.config.lock();
+        let current = |option: Option<&Value>| option.and_then(|o| o["currentValue"].as_str()).map(str::to_string);
+        (current(crate::catalog::model_option(&config)), current(crate::catalog::effort_option(&config)))
+    }
 }
 
 #[derive(Default)]
@@ -201,19 +248,15 @@ impl Agents {
     async fn restart_for_tools(&self, s: &LiveSession, unused: bool) -> Result<()> {
         crate::accounts::disconnect(&s.transport, &s.conn).await;
         // Not every agent goes on with the model its conversation had: Codex takes the one in its configuration.
-        let now = {
-            let config = s.config.lock();
-            let current = |option: Option<&Value>| option.and_then(|o| o["currentValue"].as_str()).map(str::to_string);
-            (current(crate::catalog::model_option(&config)), current(crate::catalog::effort_option(&config)))
-        };
-        if now.0.is_some() {
-            *s.initial.lock() = Some(now);
+        let (model, effort) = s.runs_with();
+        if model.is_some() && s.initial.lock().as_ref().is_none_or(|i| i.from != Source::Chosen) {
+            *s.initial.lock() = Some(Initial { model, effort, from: Source::Preset });
         }
         // Agents don't save a conversation without messages, so there is none to resume.
         if unused {
             let session = self.store.session(&s.id)?;
             *s.acp_session_id.lock() = None;
-            s.initial.lock().get_or_insert((session.model, session.effort));
+            s.initial.lock().get_or_insert(Initial { model: session.model, effort: session.effort, from: Source::Preset });
         }
         Ok(())
     }
@@ -286,7 +329,7 @@ impl Agents {
         let live = Arc::new(LiveSession {
             id: session.id.clone(),
             workspace_id: session.workspace_id.clone(),
-            agent: self.def(&session.agent_id)?,
+            agent: Mutex::new(Arc::new(self.def(&session.agent_id)?)),
             cwd,
             conn: tokio::sync::Mutex::new(None),
             mcp_revision: Mutex::default(),
@@ -304,6 +347,9 @@ impl Agents {
             cost_reported: Mutex::new(None),
             turn_cost: Mutex::new(None),
             initial: Mutex::new(None),
+            next: Mutex::default(),
+            choosing: Default::default(),
+            began: AtomicBool::new(false),
             notes: Mutex::default(),
             transport: Mutex::new(None),
             closed: AtomicBool::new(false),
@@ -343,8 +389,12 @@ impl Agents {
         let session_id = session_id.to_string();
         tokio::spawn(async move {
             let Ok(s) = this.get(&session_id) else { return };
+            let agent = s.agent();
             if let Err(e) = this.connect(&s).await {
-                this.state(&s, "error", Some(format!("{e:#}")));
+                // Ended for another one that takes over.
+                if s.next.lock().is_none() && Arc::ptr_eq(&agent, &s.agent()) {
+                    this.state(&s, "error", Some(format!("{e:#}")));
+                }
             }
         });
     }
@@ -383,8 +433,10 @@ impl Agents {
         tokio::time::timeout(std::time::Duration::from_secs(300), ready)
             .await
             .map_err(|_| anyhow!("workspace setup timed out after 5 minutes; see the Setup tab"))??;
-        let (account, moving) = crate::accounts::start(&self.core, &s.id, &s.agent.id)?;
-        let (conn, rx) = AcpConnection::spawn_as(&s.agent.command, &s.agent.args, &s.cwd, &account)?;
+        let agent = s.agent();
+        let ran = s.runs_with();
+        let (account, moving) = crate::accounts::start(&self.core, &s.id, &agent.id)?;
+        let (conn, rx) = AcpConnection::spawn_as(&agent.command, &agent.args, &s.cwd, &account)?;
         let mut attempt = Connecting(Some(conn.clone()));
         *s.transport.lock() = Some(conn.clone());
         self.resolve_requests(s);
@@ -423,24 +475,48 @@ impl Agents {
         );
         let cwd = s.cwd.to_string_lossy().to_string();
         let mcp_servers = self.mcp_servers(s, &caps).await?;
+        if s.initial.lock().is_none() {
+            // Agents don't all go on with the model their conversation had.
+            let (model, effort) = if s.next.lock().is_some() { ran.clone() } else { self.store.session(&s.id).map(|s| (s.model, s.effort))? };
+            if model.is_some() {
+                *s.initial.lock() = Some(Initial { model, effort, from: Source::Before });
+            }
+        }
         let existing = s.acp_session_id.lock().clone();
-        let is_new = existing.is_none();
-        let response = if let Some(id) = &existing {
+        // An agent that is told the conversation anyway doesn't need its own old one.
+        let told = self.store.seen(&s.id, &agent.id)?.is_some();
+        let mut resumed = None;
+        if let Some(id) = &existing {
             let mut params = json!({"sessionId": id, "cwd": cwd, "mcpServers": mcp_servers});
             if is_root(&s.id) {
                 params["_meta"] = root_meta();
             }
-            let result = if caps.pointer("/sessionCapabilities/resume").is_some_and(Value::is_object) {
+            let result: Result<Value> = if caps.pointer("/sessionCapabilities/resume").is_some_and(Value::is_object) {
                 conn.request("session/resume", params).await
             } else if caps.get("loadSession").and_then(Value::as_bool) == Some(true) {
                 s.replaying.store(true, Ordering::SeqCst);
                 let result = conn.request("session/load", params).await;
                 conn.mark(REPLAY_DONE);
                 result
+            } else if told {
+                Err(anyhow!("this agent can't resume"))
             } else {
                 bail!("agent cannot resume saved conversation `{id}`; start a new chat explicitly to keep the existing conversation intact");
             };
-            result.map_err(|e| anyhow!("could not resume saved conversation `{id}`: {e:#}. Existing conversation was kept; no prompt was replayed. Retry or start a new chat explicitly"))?
+            resumed = match result {
+                Ok(response) => Some(response),
+                Err(e) if told && conn.is_alive() => {
+                    log::info!("{} starts again with the whole chat: {e:#}", agent.id);
+                    self.store.seen_nothing(&s.id, &agent.id)?;
+                    None
+                }
+                Err(e) => bail!("could not resume saved conversation `{id}`: {e:#}. Existing conversation was kept; no prompt was replayed. Retry or start a new chat explicitly"),
+            };
+        }
+        let is_new = resumed.is_none();
+        s.began.store(is_new, Ordering::SeqCst);
+        let response = if let Some(response) = resumed {
+            response
         } else {
             let mut params = json!({"cwd": cwd, "mcpServers": mcp_servers});
             if is_root(&s.id) {
@@ -452,17 +528,17 @@ impl Agents {
                 .and_then(Value::as_str)
                 .filter(|id| !id.is_empty())
                 .ok_or_else(|| anyhow!("agent returned no sessionId"))?;
-            self.store.set_acp_session_id(&s.id, id)?;
+            self.store.set_conversation(&s.id, &agent.id, id)?;
             *s.acp_session_id.lock() = Some(id.to_string());
             response
         };
-        if s.agent.id == "opencode" {
+        if s.agent().id == "opencode" {
             let config = &response["configOptions"];
             let initial = s.initial.lock().clone();
             let validation = crate::opencode::validate_initial(
                 config,
-                initial.as_ref().and_then(|(m, _)| m.as_deref()),
-                initial.as_ref().and_then(|(_, e)| e.as_deref()),
+                initial.as_ref().filter(|i| i.from != Source::Before).and_then(|i| i.model.as_deref()),
+                initial.as_ref().filter(|i| i.from == Source::Preset).and_then(|i| i.effort.as_deref()),
             );
             if let Err(error) = validation {
                 conn.kill();
@@ -474,27 +550,32 @@ impl Agents {
             self.set_config_options(s, opts.clone());
         }
         if let Some(moving) = &moving {
-            *s.initial.lock() = Some(moving.wanted());
+            let (model, effort) = if s.next.lock().is_some() { ran.clone() } else { moving.wanted() };
+            let mut initial = s.initial.lock();
+            if initial.as_ref().is_none_or(|i| i.from != Source::Chosen) {
+                *initial = Some(Initial { model, effort, from: Source::Preset });
+            }
         }
         if is_new || s.initial.lock().is_some() {
             // Claude permission-mode changes can switch models; apply the user's pin last.
-            if s.agent.id == "claude" {
+            if s.agent().id == "claude" {
                 if let Err(e) = self.apply_mode(s, &conn).await {
                     log::warn!("could not apply permission mode: {e:#}");
                 }
             }
 
             if let Err(e) = self.apply_initial(s, &conn).await {
-                if matches!(s.agent.id.as_str(), "opencode" | "codex") {
+                let from = s.initial.lock().as_ref().map(|i| i.from);
+                if from == Some(Source::Chosen) || (from == Some(Source::Preset) && matches!(agent.id.as_str(), "opencode" | "codex")) {
                     conn.kill();
                     return Err(e);
                 }
                 log::warn!("could not apply initial model: {e:#}");
+                self.settled(s);
             }
-            if s.agent.id == "opencode" { s.initial.lock().take(); }
         }
         if let Err(e) = self.apply_mode(s, &conn).await {
-            if s.agent.id == "codex" || self.is_reviewer(&s.id) {
+            if s.agent().id == "codex" || self.is_reviewer(&s.id) {
                 conn.kill();
                 return Err(e);
             }
@@ -509,7 +590,7 @@ impl Agents {
             drop(starting);
         }
         if let Some(moving) = moving {
-            crate::accounts::arrived(&self.core, &s.id, &s.agent.id, moving)?;
+            crate::accounts::arrived(&self.core, &s.id, &s.agent().id, moving)?;
         }
         if !s.running.load(Ordering::SeqCst) {
             self.state(s, "idle", None);
@@ -670,15 +751,26 @@ impl Agents {
         self.emitter.emit(Event::SessionUpdate { session_id: s.id.clone(), update });
     }
 
+    /// The agent runs with the model that was waiting for it, so what it says of its model is the chat's.
+    fn settled(&self, s: &LiveSession) {
+        let held = s.awaits_choice();
+        s.initial.lock().take();
+        if held {
+            let config = s.config.lock().clone();
+            self.set_config_options(s, config);
+        }
+    }
+
     /// First cost report of a freshly connected process. A brand-new session
     /// starts at zero; a resumed one may report its earlier total again, so we
     /// count only what exceeds the cost already recorded for this session.
     fn baseline_after_resume(&self, s: &LiveSession, total: f64) -> f64 {
-        if s.acp_session_id.lock().is_none() {
+        if s.began.load(Ordering::SeqCst) {
             return 0.0;
         }
+        let agent = s.agent();
         let recorded: f64 =
-            self.store.usage_for_session(&s.id).map(|rows| rows.iter().filter_map(|u| u.cost_usd).sum()).unwrap_or(0.0);
+            self.store.usage_for_session(&s.id).map(|rows| rows.iter().filter(|u| u.agent == agent.id).filter_map(|u| u.cost_usd).sum()).unwrap_or(0.0);
         // If the reported total is below what we recorded, it restarted at zero.
         if total + 1e-9 >= recorded {
             recorded
@@ -700,7 +792,7 @@ impl Agents {
         }
         let configured = crate::catalog::model_option(&s.config.lock())
             .and_then(|o| o["currentValue"].as_str().map(str::to_string));
-        let model = if s.agent.id == "codex" {
+        let model = if s.agent().id == "codex" {
             crate::codex::reported_model(result).map(str::to_string).or(configured)
         } else {
             configured.or_else(|| result.pointer("/_meta/quota/model_usage/0/model").and_then(|m| m.as_str()).map(str::to_string))
@@ -710,7 +802,7 @@ impl Agents {
             session_id: s.id.clone(),
             workspace_id: ws.id,
             repo_id: ws.repo_id,
-            agent: s.agent.id.clone(),
+            agent: s.agent().id.clone(),
             model,
             ts: now(),
             input_tokens: input,
@@ -725,15 +817,16 @@ impl Agents {
 
     fn set_config_options(&self, s: &LiveSession, opts: Value) {
         if let Some(catalog) = crate::catalog::from_config(&opts) {
-            crate::catalog::save(&self.store, &s.agent.id, &catalog);
-        }
-        let current = |o: Option<&Value>| o.and_then(|o| o["currentValue"].as_str()).map(str::to_string);
-        let (model, effort) =
-            (current(crate::catalog::model_option(&opts)), current(crate::catalog::effort_option(&opts)));
-        if model.is_some() || effort.is_some() {
-            let _ = self.store.set_session_model(&s.id, model.as_deref(), effort.as_deref());
+            crate::catalog::save(&self.store, &s.agent().id, &catalog);
         }
         *s.config.lock() = opts.clone();
+        if s.awaits_choice() {
+            return;
+        }
+        let (model, effort) = s.runs_with();
+        if model.is_some() || effort.is_some() {
+            let _ = self.store.set_running_model(&s.id, model.as_deref(), effort.as_deref());
+        }
         self.emitter.emit(Event::SessionConfig { session_id: s.id.clone(), config_options: opts });
     }
 
@@ -768,7 +861,7 @@ impl Agents {
             let config = s.config.lock();
             let ask = option(&config, "mode").is_some_and(|o| has_value(o, "default") && o["currentValue"] != "default");
             if ask { vec![("mode".into(), "default".into())] } else { Vec::new() }
-        } else if s.agent.id == "codex" {
+        } else if s.agent().id == "codex" {
             crate::codex::mode_changes(&s.config.lock(), s.plan.load(Ordering::SeqCst))?
         } else {
             mode_changes(&s.config.lock(), s.plan.load(Ordering::SeqCst))
@@ -803,7 +896,7 @@ impl Agents {
     pub fn preset(&self, session_id: &str, plan: bool, model: Option<String>, effort: Option<String>) -> Result<()> {
         let s = self.get(session_id)?;
         s.plan.store(plan, Ordering::SeqCst);
-        *s.initial.lock() = Some((model, effort));
+        *s.initial.lock() = Some(Initial { model, effort, from: Source::Preset });
         if plan {
             self.emitter.emit(Event::SessionMode { session_id: s.id.clone(), plan });
         }
@@ -811,9 +904,9 @@ impl Agents {
     }
 
     async fn apply_initial(&self, s: &LiveSession, conn: &AcpConnection) -> Result<()> {
-        let initial = if matches!(s.agent.id.as_str(), "opencode" | "codex") { s.initial.lock().clone() } else { s.initial.lock().take() };
-        let Some((model, effort)) = initial else { return Ok(()) };
-        let (model, effort) = if s.agent.id == "codex" { crate::codex::preset(model, effort) } else { (model, effort) };
+        let Some(Initial { model, effort, from }) = s.initial.lock().clone() else { return Ok(()) };
+        let agent = s.agent();
+        let (model, effort) = if agent.id == "codex" { crate::codex::preset(model, effort) } else { (model, effort) };
         let acp_id = s.acp_session_id.lock().clone().unwrap_or_default();
         // Model first: the available effort levels can depend on it.
         for (is_model, want) in [(true, model), (false, effort)] {
@@ -825,28 +918,129 @@ impl Agents {
                 } else {
                     crate::catalog::effort_option(&config)
                 };
-                if s.agent.id == "opencode" {
+                let offered = option.map(crate::catalog::choices).unwrap_or_default();
+                let has = |value: &str| offered.iter().any(|c| c.value == value);
+                let want = match from {
+                    Source::Chosen if !is_model => crate::handoff::fit_effort(&offered, &want),
+                    Source::Before if !has(&want) => None,
+                    _ => Some(want),
+                };
+                let Some(want) = want else { continue };
+                if agent.id == "opencode" {
                     let id = option.and_then(|o| o["id"].as_str()).unwrap_or(if is_model { "model" } else { "effort" });
                     crate::opencode::validate_control(&config, id, &json!(want))?;
                 }
-                if s.agent.id == "codex" && !option.is_some_and(|o| crate::catalog::choices(o).iter().any(|c| c.value == want)) {
+                if agent.id == "codex" && !has(&want) {
                     bail!("Codex does not support requested {} `{want}` for this session", if is_model { "model" } else { "reasoning effort" });
                 }
-                option.and_then(|o| {
-                    let valid = crate::catalog::choices(o).iter().any(|c| c.value == want);
-                    (valid && o["currentValue"] != want.as_str()).then(|| o["id"].as_str().unwrap_or("").to_string())
-                })
+                // Claude Code also takes other names for a model than the ones it lists.
+                let sent = has(&want) || (is_model && from == Source::Chosen);
+                match option {
+                    Some(o) if sent && o["currentValue"] != want.as_str() => Some((o["id"].as_str().unwrap_or("").to_string(), want)),
+                    None if is_model && from == Source::Chosen => bail!("{} doesn't let Suneiro choose its model", agent.name),
+                    _ => None,
+                }
             };
-            let Some(config_id) = change else { continue };
+            let Some((config_id, want)) = change else { continue };
             let r = conn.request("session/set_config_option", json!({"sessionId": acp_id, "configId": config_id, "value": want})).await?;
             if let Some(opts) = r.get("configOptions").filter(|v| v.is_array()) {
                 self.set_config_options(s, opts.clone());
             }
         }
-        if s.agent.id == "codex" {
-            s.initial.lock().take();
+        self.settled(s);
+        Ok(())
+    }
+
+    /// The user picked another model for this chat, from its own agent or from another one. It answers from the next
+    /// message on; a turn that runs now ends as it began. The conversation, its files and everything else stay.
+    pub async fn switch_model(self: &Arc<Self>, session_id: &str, agent_id: &str, model: &str, effort: Option<String>) -> Result<()> {
+        if self.is_reviewer(session_id) { bail!("reviewer configuration is fixed; create a task instead"); }
+        let s = self.get(session_id)?;
+        let def = self.def(agent_id)?;
+        let _one = s.choosing.lock().await;
+        let before = self.store.session(session_id)?;
+        let stays = before.agent_id == agent_id;
+        anyhow::ensure!(stays || !is_root(session_id), "Root keeps its agent; only its model can change");
+        let effort = effort.or_else(|| before.effort.clone().filter(|_| !model.ends_with(']')));
+        let used = self.store.has_user_message(session_id)?;
+        let kept = crate::accounts::picked(&self.store, session_id)?;
+        let busy = {
+            let _ending = s.ending.lock();
+            self.store.choose_model(session_id, agent_id, Some(model), effort.as_deref())?;
+            let agent = (s.agent().id != agent_id).then_some(def);
+            let other = agent.is_some();
+            *s.next.lock() = Some(Next { agent, model: model.into(), effort });
+            let busy = s.running.load(Ordering::SeqCst);
+            // Nobody needs the one that is just being started any more.
+            if other && !busy && s.starting.load(Ordering::SeqCst) {
+                if let Some(conn) = s.transport.lock().as_ref() {
+                    conn.kill();
+                }
+            }
+            busy
+        };
+        if stays && !busy {
+            let done = async {
+                self.take_over(&s, false).await?;
+                self.connect(&s).await
+            };
+            if let Err(e) = done.await {
+                s.next.lock().take();
+                s.initial.lock().take();
+                self.store.choose_model(session_id, agent_id, before.model.as_deref(), before.effort.as_deref())?;
+                crate::accounts::unpicked(&self.store, session_id, kept)?;
+                if s.transport.lock().as_ref().is_some_and(|conn| conn.is_alive()) {
+                    let config = s.config.lock().clone();
+                    self.set_config_options(&s, config);
+                }
+                return Err(e);
+            }
+        }
+        let session = self.store.session(session_id)?;
+        if used && (session.agent_id != before.agent_id || session.model != before.model) {
+            self.emitter.emit(self.store.switched(session.clone(), &before));
+        }
+        self.emitter.emit(Event::SessionChanged { session });
+        // It is there after a restart, also right after this.
+        self.store.flush_events();
+        if !stays && !busy {
+            self.take_over(&s, false).await?;
+            self.warm_up(session_id);
         }
         Ok(())
+    }
+
+    /// Between two turns: the model chosen meanwhile takes its place. `starting`: by the turn that is about to start.
+    async fn take_over(&self, s: &LiveSession, starting: bool) -> Result<()> {
+        let mut conn = s.conn.lock().await;
+        {
+            let _ending = s.ending.lock();
+            if !starting && s.running.load(Ordering::SeqCst) {
+                return Ok(());
+            }
+            let Some(Next { agent, model, effort }) = s.next.lock().take() else { return Ok(()) };
+            *s.initial.lock() = Some(Initial { model: Some(model), effort, from: Source::Chosen });
+            if let Some(agent) = agent {
+                s.transport.lock().take();
+                if let Some(conn) = conn.take() {
+                    conn.kill();
+                }
+                self.resolve_requests(s);
+                crate::accounts::left(&self.core, &s.id);
+                *s.acp_session_id.lock() = self.store.session(&s.id)?.acp_session_id;
+                *s.agent.lock() = Arc::new(agent);
+                *s.config.lock() = json!([]);
+                *s.mcp_revision.lock() = None;
+                *s.turn_cost.lock() = None;
+                s.steering.store(false, Ordering::SeqCst);
+                s.images.store(true, Ordering::SeqCst);
+                return Ok(());
+            }
+        }
+        match conn.as_ref().filter(|conn| conn.is_alive()) {
+            Some(conn) => self.apply_initial(s, conn).await,
+            None => Ok(()), // applied on connect
+        }
     }
 
     pub async fn set_plan_mode(self: &Arc<Self>, session_id: &str, plan: bool) -> Result<()> {
@@ -870,7 +1064,7 @@ impl Agents {
         match conn {
             Some(conn) => {
                 let result = self.apply_mode(&s, &conn).await;
-                if s.agent.id == "codex" && result.is_err() {
+                if s.agent().id == "codex" && result.is_err() {
                     conn.kill();
                     s.conn.lock().await.take();
                 }
@@ -1008,6 +1202,8 @@ impl Agents {
         let ws = self.store.workspace(&s.workspace_id)?;
         let permit = self.admissions.admit(&self.store, session_id, &ws.repo_id)?;
         // Before the turn starts: a failed look must not leave the chat "working".
+        // Another agent is told what was said before this message.
+        let so_far = self.store.said_so_far(&s.id)?;
         let restart = if self.tools_changed(&s) { Some(!self.store.has_user_message(&s.id)?) } else { None };
         {
             // A Stop finds either no turn or this one, never half of it. For a replacement, `steer_with` holds the lock already.
@@ -1026,21 +1222,30 @@ impl Agents {
 
         let this = self.clone();
         tokio::spawn(async move {
-            let _permit = permit;
             let mut result = async {
-                if crate::accounts::should_move(&this.core, &s.id, &s.agent.id) {
+                if crate::accounts::should_move(&this.core, &s.id, &s.agent().id) {
                     crate::accounts::disconnect(&s.transport, &s.conn).await;
                 }
                 if let Some(unused) = restart {
                     this.restart_for_tools(&s, unused).await?;
                 }
+                this.take_over(&s, true).await?;
                 let conn = this.connect(&s).await?;
+                let missed = match so_far {
+                    Some(so_far) => this.store.missed(&s.id, &s.agent().id, so_far)?,
+                    None => None,
+                };
                 let checkpoint = this.checkpoint(&s).await;
                 let acp_id = s.acp_session_id.lock().clone().unwrap_or_default();
                 let literal = !expand_context || this.is_reviewer(&s.id) || this.store.setting(&format!("literal_context:{}", s.id))?.is_some();
                 let mut blocks = if literal { json!([{"type": "text", "text": text}]) } else { prompt_blocks(&text, &s.cwd) };
                 if let Some(list) = blocks.as_array_mut() {
                     list.extend(image_blocks(&images, s.images.load(Ordering::SeqCst)));
+                    if let Some(missed) = missed {
+                        // A command of the agent works only at the start of the prompt.
+                        let at = if text.starts_with('/') { list.len() } else { 0 };
+                        list.insert(at, json!({"type": "text", "text": missed}));
+                    }
                 }
                 let handed_over = this.hand_over(&s, &text, &mut replacement);
                 // It belongs to the message before it in the chat.
@@ -1063,7 +1268,7 @@ impl Agents {
                 };
                 let r = match r { Ok(value) => conn.drain().await.map(|()| value), Err(error) => Err(error) };
 
-                let r = if s.agent.id == "opencode" {
+                let r = if s.agent().id == "opencode" {
                     crate::opencode::prompt_result(r, !images.is_empty() && s.images.load(Ordering::SeqCst))
                 } else {
                     r
@@ -1076,7 +1281,7 @@ impl Agents {
                 }
                 r
             }.await;
-            while crate::accounts::should_continue(&this.core, &s.id, &s.agent.id, &result).await && !s.cancelled.load(Ordering::SeqCst) {
+            while crate::accounts::should_continue(&this.core, &s.id, &s.agent().id, s.runs_with().0, &result).await && !s.cancelled.load(Ordering::SeqCst) {
                 this.record_usage(&s, &json!({}));
                 result = async {
                     crate::accounts::disconnect(&s.transport, &s.conn).await;
@@ -1098,6 +1303,11 @@ impl Agents {
                 && s.cancelled.load(Ordering::SeqCst)
                 && !s.closed.load(Ordering::SeqCst)
                 && s.transport.lock().as_ref().is_some_and(|conn| conn.is_alive());
+            if result.is_ok() && (so_far.is_some() || s.next.lock().is_some()) {
+                if let Err(e) = this.store.caught_up(&s.id, &s.agent().id) {
+                    log::warn!("the agent will be told again what it knows: {e:#}");
+                }
+            }
             s.handed_over.store(false, Ordering::SeqCst);
             s.running.store(false, Ordering::SeqCst);
             if let Ok(r) = &result {
@@ -1129,6 +1339,15 @@ impl Agents {
                 Err(e) => this.state(&s, "error", Some(format!("{e:#}"))),
             }
             this.emitter.emit(Event::WorkspaceStatus { workspace_id: s.workspace_id.clone(), status: "dirty".into() });
+            drop(permit);
+            // Ready for the next message. A turn that started already does this itself.
+            if s.next.lock().is_some() && !s.closed.load(Ordering::SeqCst) {
+                if let Err(e) = this.take_over(&s, false).await {
+                    this.state(&s, "error", Some(format!("{e:#}")));
+                } else {
+                    this.warm_up(&s.id);
+                }
+            }
         });
         Ok(())
     }
@@ -1392,17 +1611,24 @@ impl Agents {
         if self.is_reviewer(session_id) { bail!("reviewer configuration is fixed; create a task instead"); }
         if is_root(session_id) && config_id == "mode" { bail!("Root's permission mode is fixed"); }
         let s = self.get(session_id)?;
-        // A stale OpenCode loadout must not trap the chat on a failed preset.
-        if s.agent.id == "opencode" && config_id == "model" {
-            if let Some(model) = value.as_str() {
-                if let Some(initial) = s.initial.lock().as_mut() {
-                    *initial = (Some(model.to_string()), None);
-                }
+        let is_model = config_id == "model" || crate::catalog::model_option(&s.config.lock()).is_some_and(|o| o["id"] == config_id);
+        if let (true, Some(model)) = (is_model, value.as_str()) {
+            let agent = self.store.session(session_id)?.agent_id;
+            return self.switch_model(session_id, &agent, model, None).await;
+        }
+        // For the model that answers from the next message on, not for the one that answers now.
+        if crate::catalog::effort_option(&s.config.lock()).is_some_and(|o| o["id"] == config_id) {
+            if let (Some(next), Some(effort)) = (s.next.lock().as_mut(), value.as_str()) {
+                next.effort = Some(effort.into());
+                let session = self.store.session(session_id)?;
+                self.store.choose_model(session_id, &session.agent_id, session.model.as_deref(), Some(effort))?;
+                self.emitter.emit(Event::SessionChanged { session: self.store.session(session_id)? });
+                return Ok(());
             }
         }
         let conn = self.connect(&s).await?;
         let acp_id = s.acp_session_id.lock().clone().unwrap_or_default();
-        if s.agent.id == "opencode" {
+        if s.agent().id == "opencode" {
             crate::opencode::validate_control(&s.config.lock(), config_id, &value)?;
         }
         let mut params = json!({"sessionId": acp_id, "configId": config_id, "value": value});
@@ -1410,7 +1636,6 @@ impl Agents {
             params["type"] = json!("boolean");
         }
         let r = conn.request("session/set_config_option", params).await?;
-        if s.agent.id == "opencode" && config_id == "model" { s.initial.lock().take(); }
         if let Some(opts) = r.get("configOptions").filter(|v| v.is_array()) {
             self.set_config_options(&s, opts.clone());
         }

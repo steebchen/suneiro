@@ -751,6 +751,14 @@ const handlers: Record<string, (a: any) => any> = {
     const ws: any = workspaces.find((w) => w.id === a.workspaceId);
     if (ws) ws.unread = a.unread;
   },
+  switch_model: (a) => {
+    const session = Object.values(sessions).flat().find((x) => x.id === a.sessionId);
+    if (!session) throw new Error("no such chat");
+    const ref = () => ({ agent: session.agentId, model: session.model ?? "", name: session.model ?? "" });
+    const from = ref();
+    Object.assign(session, { agentId: a.agentId, model: a.model, effort: a.effort ?? session.effort });
+    emit({ type: "modelSwitched", sessionId: session.id, from, to: ref(), ts: Date.now() }, { type: "sessionChanged", session: { ...session } });
+  },
   set_config: (a) => {
     const session = Object.values(sessions).flat().find((x) => x.id === a.sessionId);
     if (session && isCloudWorkspace(workspaces.find((w) => w.id === session.workspaceId))) {

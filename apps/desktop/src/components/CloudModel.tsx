@@ -10,16 +10,17 @@ import { IS_WEB } from "../lib/platform";
 import { actions, cloudModel, useStore } from "../lib/store";
 import { useMenu } from "./useMenu";
 
-// Cloud: the model of a task. The user chooses it before the first message, and only if there is more than one.
+// Cloud: the model of a task, if there is more than one. Another one answers from the next message on.
 
 type Chat = { sessionId: string; workspaceId: string };
 const useModel = ({ sessionId, workspaceId }: Chat) => useStore(useShallow((s) => cloudModel(s, workspaceId, sessionId)));
 
 export function CloudModelPicker({ sessionId, workspaceId, agentId, config }: Chat & { agentId: string; config: ConfigOption[] }) {
   const catalogs = useStore((s) => s.cloudCatalogs);
-  const { family, name, started, fixed, gone } = useModel({ sessionId, workspaceId });
+  const { family, name, model, kept, fixed, gone } = useModel({ sessionId, workspaceId });
   const live = String(modelOption(config)?.currentValue ?? "");
-  const effort = catalogs[agentId]?.models.some((choice) => choice.value === live) ? effortOption(config) : null;
+  // The task's own controls are those of the model that it has now, not of one that waits for the next message.
+  const effort = model === live && catalogs[agentId]?.models.some((choice) => choice.value === live) ? effortOption(config) : null;
   const models = offeredModels(catalogs);
   const label = name ?? AGENT_NAMES[family] ?? family;
   const choice = !fixed && models.length > 0 && (models.length > 1 || gone || !name);
@@ -35,7 +36,7 @@ export function CloudModelPicker({ sessionId, workspaceId, agentId, config }: Ch
       {choice ? (
         <ModelMenu key={sessionId} sessionId={sessionId} workspaceId={workspaceId} label={label} />
       ) : (
-        <span data-cloud-model title={started ? KEEPS_MODEL : undefined} className="min-w-0 truncate py-1 text-muted">
+        <span data-cloud-model title={kept ? KEEPS_MODEL : undefined} className="min-w-0 truncate py-1 text-muted">
           {fixed || models.length ? label : "Cloud models unavailable"}
         </span>
       )}
@@ -136,7 +137,7 @@ function ModelMenu({ sessionId, workspaceId, label }: Chat & { label: string }) 
 
 /** At the text box, whose text stays: the task's model is gone, or a message wasn't sent because its model couldn't be stored. */
 export function CloudModelNotice({ sessionId, workspaceId }: Chat) {
-  const { name, started, gone } = useModel({ sessionId, workspaceId });
+  const { name, kept, gone } = useModel({ sessionId, workspaceId });
   const failed = useStore((s) => s.modelChoices[sessionId]?.state === "failed");
   // On the web every look at the page reads what the cloud offers (`chatSync`). Here it could stay gone for good.
   useEffect(() => {
@@ -148,7 +149,7 @@ export function CloudModelNotice({ sessionId, workspaceId }: Chat) {
   if (!gone && !failed) return null;
   return (
     <p role="status" data-model-notice className="mb-2 rounded-xl border border-warn/50 bg-elevated px-3.5 py-2.5 text-[13px] wrap-anywhere">
-      {gone ? modelGoneText(name, started) : modelUnchangedText(name)}
+      {gone ? modelGoneText(name, kept) : modelUnchangedText(name)}
     </p>
   );
 }

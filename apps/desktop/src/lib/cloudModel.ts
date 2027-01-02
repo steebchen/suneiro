@@ -12,8 +12,9 @@ export const nameKey = (family: string, model: string) => `${family}:${model}`;
 
 export const CHOOSE_MODEL = "Choose the model for this task";
 export const KEEPS_MODEL = "A task keeps its model. Start a new task to use another one.";
-export const modelGoneText = (name: string | null, started: boolean) =>
-  `${name ?? "This model"} is no longer offered in Suneiro Cloud. ${started ? "Start a new task to go on." : "Choose another model."}`;
+/** `kept`: the task can't have another one. */
+export const modelGoneText = (name: string | null, kept: boolean) =>
+  `${name ?? "This model"} is no longer offered in Suneiro Cloud. ${kept ? "Start a new task to go on." : "Choose another model."}`;
 export const modelUnchangedText = (name: string | null) => `The model wasn't changed, so your message was not sent. Choose again, or send it with ${name ?? "this model"}.`;
 
 /** The app's own check before a message goes out (phantomTransport.ts). */

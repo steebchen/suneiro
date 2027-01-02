@@ -3,6 +3,14 @@ use std::sync::Arc;
 use serde::Serialize;
 use serde_json::Value;
 
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ModelRef {
+    pub agent: String,
+    pub model: String,
+    pub name: String,
+}
+
 /// Everything the core reports to the UI. Session events that make up a
 /// transcript are also persisted, so the same reducer rebuilds history.
 #[derive(Debug, Clone, Serialize)]
@@ -84,6 +92,13 @@ pub enum Event {
         undo: Option<String>,
         ts: i64,
     },
+    /// The user chose another model for the chat. A running turn still ends with the one before.
+    ModelSwitched {
+        session_id: String,
+        from: ModelRef,
+        to: ModelRef,
+        ts: i64,
+    },
     TurnEnd {
         session_id: String,
         stop_reason: String,
@@ -127,6 +142,9 @@ pub enum Event {
         /// The last turn, by its ID, if it ended with a question to the user.
         #[serde(skip_serializing_if = "Option::is_none")]
         asks: Option<String>,
+        /// The agent that runs, while the user's choice of another one waits for the next turn.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        agent: Option<String>,
     },
     /// Cloud chats that haven't started: the machine picked for the task; none: the account's default.
     CloudMachine {
@@ -252,8 +270,7 @@ pub enum Event {
     SessionAdded {
         session: crate::store::Session,
     },
-    /// Metadata-only reconfiguration of an unstarted cloud draft; its identity
-    /// and tab hierarchy do not change and no agent process is spawned.
+    /// The chat has another agent or model. Its identity and tab hierarchy do not change.
     SessionChanged {
         session: crate::store::Session,
     },
@@ -304,6 +321,7 @@ impl Event {
             | Event::TurnEnd { session_id, .. }
             | Event::Checkpoint { session_id, .. }
             | Event::AccountSwitched { session_id, .. }
+            | Event::ModelSwitched { session_id, .. }
             | Event::CheckpointRestored { session_id, .. } => Some(session_id),
             Event::SessionState {
                 session_id, state, ..

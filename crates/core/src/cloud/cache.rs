@@ -636,7 +636,9 @@ impl Store {
         )?;
         let mut projection: Value = serde_json::from_str(&projection)?;
         let mut emitted = Vec::new();
+        let mut ran = super::model::Ran::before(events, &projection["task"]);
         for event in events {
+            ran.follow(event);
             if !event.is_of(task) {
                 bail!("Invalid Suneiro Cloud event envelope");
             }
@@ -700,10 +702,12 @@ impl Store {
                     session_id: session.into(),
                     workspace_id: context.1,
                     repo_id: context.0,
-                    agent: context.2,
+                    agent: ran.family().map_or(context.2, str::to_owned),
                     model: p["model"]
                         .as_str()
-                        .unwrap_or(context.3.as_deref().unwrap_or(""))
+                        .or(ran.model())
+                        .or(context.3.as_deref())
+                        .unwrap_or("")
                         .into(),
                     ts,
                     input_tokens,
@@ -727,7 +731,7 @@ impl Store {
     }
     pub(super) fn cloud_history(&self, session_id: &str) -> Result<Vec<Value>> {
         let conn = self.conn.lock();
-        let mut stmt = conn.prepare("SELECT e.normalized,CASE WHEN instr(e.raw,?2)>0 OR instr(e.raw,?3)>0 OR instr(e.raw,?4)>0 OR (instr(e.normalized,'\"cloudIgnored\"')>0 AND instr(e.raw,'\"workspace_')>0) THEN e.raw END FROM cloud_events e JOIN cloud_links l ON e.workspace_id=l.workspace_id WHERE l.session_id=?1 ORDER BY e.seq")?;
+        let mut stmt = conn.prepare("SELECT e.normalized,CASE WHEN instr(e.raw,?2)>0 OR instr(e.raw,?3)>0 OR instr(e.raw,?4)>0 OR (instr(e.normalized,'\"cloudIgnored\"')>0 AND (instr(e.raw,'\"workspace_')>0 OR instr(e.raw,'\"model_changed\"')>0)) THEN e.raw END FROM cloud_events e JOIN cloud_links l ON e.workspace_id=l.workspace_id WHERE l.session_id=?1 ORDER BY e.seq")?;
         let rows = stmt
             .query_map(
                 [
@@ -742,7 +746,7 @@ impl Store {
         rows.into_iter()
             .map(|(normalized, raw)| {
                 // Older versions saved an uncertain start and the files that a pause cost as errors, a
-                // task that never started without its cause, and nothing of a pull request.
+                // task that never started without its cause, and nothing of a pull request or a change of the model.
                 if let Some(raw) = raw {
                     let event: RemoteEvent = serde_json::from_str(&raw)?;
                     let code = event.payload["code"].as_str().unwrap_or("");
@@ -756,7 +760,7 @@ impl Store {
                         let ts = saved["ts"].as_i64().unwrap_or(0);
                         return Ok(normalize(session_id, &event, ts));
                     }
-                    if workspace_command(session_id, &event).is_some() {
+                    if event.kind == "model_changed" || workspace_command(session_id, &event).is_some() {
                         return Ok(normalize(session_id, &event, 0));
                     }
                 }
@@ -998,6 +1002,8 @@ fn normalize(session: &str, event: &RemoteEvent, ts: i64) -> Value {
         "artifact" if super::saved::saved_diff_of(&p["artifact"]).is_some() => {
             json!({"type":"changesStored","sessionId":session})
         }
+        "model_changed" => super::model::switched(session, event, ts)
+            .unwrap_or_else(|| json!({"type":"cloudIgnored","sessionId":session})),
         _ => workspace_command(session, event)
             .unwrap_or_else(|| json!({"type":"cloudIgnored","sessionId":session})),
     };
@@ -1204,6 +1210,7 @@ fn project(snapshot: &mut Value, event: &RemoteEvent) {
                 queue.retain(|item| item["id"] != event.payload["queuedId"]);
             }
         }
+        "model_selected" | "model_changed" => super::model::project(&mut snapshot["task"], event),
         "config" => snapshot["task"]["configOptions"] = event.payload["configOptions"].clone(),
         "session" => {
             snapshot["task"]["acpSessionId"] = event.payload["sessionId"].clone();

@@ -1,4 +1,4 @@
-//! Metadata-only changes to an unstarted cloud chat. Never creates/replays a task.
+//! Metadata-only changes to an unstarted cloud chat. Never creates/replays a task. One that runs changes its model in `model.rs`.
 use super::Cloud;
 use crate::{Event, Session};
 use anyhow::{bail, ensure, Context, Result};
@@ -29,6 +29,15 @@ impl Cloud {
             "Unknown built-in cloud agent"
         );
         let lock = self.lock(session_id);
+        if self.session_link(session_id)?.task_id.is_some() {
+            let _guard = lock.lock().await;
+            let link = self.session_link(session_id)?;
+            self.ensure_recovery_writes_allowed(&link)?;
+            let model = model.context("Choose a model for this task")?;
+            return self
+                .switch_task_model(&link, session_id, agent_id, &model, effort.as_deref())
+                .await;
+        }
         let _guard = lock
             .try_lock()
             .context("Cloud chat is busy; draft selection was not queued")?;

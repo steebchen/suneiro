@@ -612,18 +612,36 @@ pub(crate) fn arrived(core: &Mutex<Option<Weak<Core>>>, session_id: &str, agent_
     Ok(())
 }
 
-/// The user picked a model or effort: that is the choice from now on.
+/// The user picked an effort: that is the choice from now on.
 pub(crate) fn chose(store: &Store, session_id: &str, config: &Value, config_id: &str, value: &Value) -> Result<()> {
     let key = choice_key(session_id);
     let Some(mut kept) = store.setting(&key)?.and_then(|s| serde_json::from_str::<Choice>(&s).ok()) else { return Ok(()) };
     let is = |option: Option<&Value>| option.is_some_and(|o| o["id"] == config_id);
-    if is(crate::catalog::model_option(config)) {
-        store.set_setting(&key, "")?;
-    } else if is(crate::catalog::effort_option(config)) {
+    if is(crate::catalog::effort_option(config)) {
         kept.effort = value.as_str().map(str::to_string);
         store.set_setting(&key, &serde_json::to_string(&kept)?)?;
     }
     Ok(())
+}
+
+/// The user picked a model, so nothing else waits to come back. Returns what did.
+pub(crate) fn picked(store: &Store, session_id: &str) -> Result<Option<String>> {
+    let kept = store.setting(&choice_key(session_id))?.filter(|kept| !kept.is_empty());
+    if kept.is_some() {
+        store.set_setting(&choice_key(session_id), "")?;
+    }
+    Ok(kept)
+}
+
+pub(crate) fn unpicked(store: &Store, session_id: &str, kept: Option<String>) -> Result<()> {
+    kept.map_or(Ok(()), |kept| store.set_setting(&choice_key(session_id), &kept))
+}
+
+/// Another agent takes over the chat: what it reports isn't about this account.
+pub(crate) fn left(core: &Mutex<Option<Weak<Core>>>, session_id: &str) {
+    if let Some(core) = upgrade(core) {
+        core.accounts.sessions.lock().remove(session_id);
+    }
 }
 
 /// Before a turn: whether the chat's running process belongs to an account
@@ -638,7 +656,7 @@ pub(crate) fn should_move(core: &Mutex<Option<Weak<Core>>>, session_id: &str, ag
 /// After a failed turn: whether the account is at a limit and another one can
 /// take over. The agent has to say so, and the provider's own numbers have to
 /// confirm which limit it is and until when.
-pub(crate) async fn should_continue(core: &Mutex<Option<Weak<Core>>>, session_id: &str, agent_id: &str, result: &Result<Value>) -> bool {
+pub(crate) async fn should_continue(core: &Mutex<Option<Weak<Core>>>, session_id: &str, agent_id: &str, now_on: Option<String>, result: &Result<Value>) -> bool {
     let Err(error) = result else { return false };
     let (Ok(p), Some(core)) = (provider(agent_id), upgrade(core)) else { return false };
     let accounts = &core.accounts;
@@ -647,7 +665,6 @@ pub(crate) async fn should_continue(core: &Mutex<Option<Weak<Core>>>, session_id
         return false;
     }
     let Some(id) = accounts.sessions.lock().get(session_id).cloned() else { return false };
-    let now_on = accounts.store.session(session_id).ok().and_then(|s| s.model);
     let runs = accounts.runs_on(session_id, &id, now_on.as_deref());
     let mut hold = accounts.hold(p, &id, Some(&runs));
     if hold.is_none() {

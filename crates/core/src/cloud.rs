@@ -8,6 +8,7 @@ mod browser_sign_in;
 mod cache;
 mod consent;
 mod draft;
+mod model;
 pub(crate) use draft::can_plan;
 mod endpoint;
 mod http;
@@ -116,6 +117,8 @@ pub struct Cloud {
     admissions: Admissions,
     import_gate: tokio::sync::Mutex<()>,
     features: Mutex<Value>,
+    /// The agents it offers, as last read.
+    agents: Mutex<Value>,
     attachment_dir: Mutex<Option<std::path::PathBuf>>,
     permits: Mutex<HashMap<String, Permit>>,
     recovery_emitted: Mutex<HashMap<String, Value>>,
@@ -184,6 +187,7 @@ impl Cloud {
             admissions,
             import_gate: tokio::sync::Mutex::new(()),
             features: Mutex::new(Value::Null),
+            agents: Mutex::new(Value::Null),
             attachment_dir: Mutex::new(None),
             permits: Mutex::new(HashMap::new()),
             recovery_emitted: Mutex::new(HashMap::new()),
@@ -372,6 +376,7 @@ impl Cloud {
         if path == "/v1/capabilities" {
             if let Ok(value) = &result {
                 *self.features.lock() = value["features"].clone();
+                *self.agents.lock() = value["agents"].clone();
                 *self.archive_days.lock() = archive::days(value);
                 self.queue_offered(value);
             }
@@ -801,6 +806,13 @@ impl Cloud {
             .as_str()
             .filter(|s| !s.is_empty())
             .context("Cloud config option requires a string value")?;
+        if field == "model" && link.task_id.is_some() {
+            let family = self.store.session(session_id)?.agent_id;
+            return self
+                .switch_task_model(&link, session_id, &family, text, None)
+                .await
+                .map(|_| ());
+        }
         if field == "model" {
             let session = self.store.session(session_id)?;
             let caps = self.capabilities().await?;
@@ -1315,8 +1327,7 @@ impl Cloud {
         self.emitter.emit_remote(Event::SessionCapabilities {
             session_id: session.into(),
             capabilities: crate::capabilities::SessionCapabilities {
-                images: negotiated["imageUploads"] == true
-                    && task["runtimeCapabilities"]["images"] == true,
+                images: negotiated["imageUploads"] == true && self.takes_images(task),
                 steering: negotiated["steering"] == true
                     && task["runtimeCapabilities"]["steering"] == true
                     && task["runtimeCapabilities"]["steeringMode"] == "session_steering",
@@ -1335,9 +1346,8 @@ impl Cloud {
                 plan,
             });
         }
-        if let Some(model) = task["agent"]["model"].as_str().filter(|_| persist_metadata) {
-            self.store
-                .set_session_model(session, Some(model), task["agent"]["effort"].as_str())?;
+        if persist_metadata {
+            self.take_model(&local_session, task)?;
         }
         let empty = Vec::new();
         let pending = snapshot["pendingRequests"].as_array().unwrap_or(&empty);
@@ -1566,15 +1576,15 @@ impl Cloud {
                 let session = Session {
                     id: uuid::Uuid::new_v4().to_string(),
                     workspace_id: wid.clone(),
-                    agent_id: task["agent"]["family"]
+                    agent_id: model::chosen(task)["family"]
                         .as_str()
                         .context("Imported task omitted agent family")?
                         .into(),
                     acp_session_id: None,
                     title: String::new(),
                     created_at: crate::store::now(),
-                    model: task["agent"]["model"].as_str().map(str::to_owned),
-                    effort: task["agent"]["effort"].as_str().map(str::to_owned),
+                    model: model::chosen(task)["model"].as_str().map(str::to_owned),
+                    effort: model::chosen(task)["effort"].as_str().map(str::to_owned),
                     parent_session_id: None,
                 };
                 let link = Link {
