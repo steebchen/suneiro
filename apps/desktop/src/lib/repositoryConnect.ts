@@ -58,8 +58,13 @@ function stillTrusted(url: string) {
 }
 /** Web: no answer of the attempt so far counts any more. `release`: nor is anything kept for the way back to it. */
 const invalidate = (release: boolean) => void (IS_WEB && api.cloudEndConnection(release).catch(() => {}));
+/** Connected, and only the list is still read. A reload meanwhile may look again, so what is kept for the way back stays that long. */
+let unsettled = false;
+/** The person went on before the list was there: nothing leads back to this one any more. */
+const settle = () => void (unsettled && end(null));
 /** How the connection that was waited for ended; null: without an answer. */
 function end(answer: Answer | null) {
+  unsettled = false;
   invalidate(true);
   for (const hear of hears) hear(answer);
 }
@@ -141,6 +146,7 @@ export async function connectRepository() {
   const { status, consentId } = controller.getState();
   if (!policy.connections || (status === "pending" && !consentId)) return;
   const mine = controller;
+  settle();
   closeTab();
   owner = account();
   checking = null;
@@ -209,6 +215,7 @@ function reset() {
   unwatch();
   closeTab();
   checking = null;
+  unsettled = false;
   invalidate(false);
   controller.stop();
   controller = newController();
@@ -229,7 +236,9 @@ export function stopConnecting() {
 /** The screen was closed: how it ended isn't said again next time. A wait goes on. */
 export function closeConnection() {
   const { status, busy } = controller.getState();
-  if (!busy && status !== "pending") reset();
+  if (busy || status === "pending") return;
+  settle();
+  reset();
 }
 
 /** One look, which changes nothing in the cloud. */
@@ -260,9 +269,15 @@ async function check() {
   }
   unwatch();
   address = null;
-  // Ended again before this page looked: the list may have lost some.
-  if (answer.status === "active" || answer.reason === "disconnected") await actions.loadCloudCatalogs(!IS_WEB || answer.status !== "active");
-  // Meanwhile the person may have begun the next one.
+  if (answer.status !== "active") {
+    end(answer);
+    // Ended again before this page looked: the list may have lost some.
+    if (answer.reason === "disconnected") await actions.loadCloudCatalogs(true);
+    return;
+  }
+  unsettled = true;
+  await actions.loadCloudCatalogs(!IS_WEB);
+  // Meanwhile the person may have left, or begun the next one.
   if (mine !== controller || mine.getState().consentId !== consentId) return;
   end(answer);
 }

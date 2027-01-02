@@ -436,6 +436,88 @@ if (!mac) test("given up without another try: a late answer keeps nothing, and a
   }
 });
 
+if (!mac) test("it ended, and the person goes on before the list is there: nothing of it comes back with a reload, the draft does", { timeout: 120_000 }, async () => {
+  const KEPT = /suneiro\.web\.(drafts|consentReturn)=/;
+  for (const how of ["disconnected", "active"])
+    for (const next of ["leaves", "leaves, and the browser reloads", "begins another", "begins another, which is refused"]) {
+      const name = `${how}, ${next}`;
+      app.clearStorage();
+      const phantom = fake.fakePhantom({ session: { subject: "user_1" }, plan: fake.plan("active"), publish: true, features: { privateRepositories: false } });
+      phantom.repositories[0] = { ...fake.FAKE_REPO };
+      const [list, arrives] = promise();
+      let held = false;
+      let asked = false;
+      await open({
+        endpoint: phantom.endpoint,
+        fetch: async (input, init) => {
+          const { pathname } = new URL(String(input));
+          if (held && pathname === "/v1/capabilities") await ((asked = true), list);
+          const answer = await phantom.fetch(input, init);
+          if (how === "disconnected" && pathname.startsWith("/v1/repositories/connect/")) held = true;
+          return answer;
+        },
+      });
+      await act(() => actions.createWorkspace(fake.FAKE_REPO.id, "cloud"));
+      const draft = s().selectedWorkspace;
+      await act(async () => actions.setDraft(app.sessionOf(draft), "Words of mine"));
+      await act(async () => actions.openSettings());
+      const id = await connect(phantom);
+      assert.match(app.stored(), KEPT);
+      const { loadCloudCatalogs } = actions;
+      if (how === "disconnected") phantom.revoke(id, "disconnected");
+      else {
+        phantom.approve(id, PUBLIC);
+        // The look itself has read the cloud's answer: here it is the list of this page that takes its time.
+        actions.loadCloudCatalogs = async (fresh) => (await ((asked = true), list), loadCloudCatalogs(fresh));
+      }
+      const { checkConnection, useConnection } = await app.load("/src/lib/repositoryConnect.ts");
+      let looked;
+      await act(async () => void (looked = checkConnection()));
+      await until(`${name}: the list is asked for`, () => asked);
+      const state = () => useConnection.getState().state;
+      assert.equal(state().status, how === "active" ? "active" : "revoked", name);
+
+      let b = null;
+      if (next.startsWith("leaves")) await act(async () => actions.selectWorkspace(draft));
+      else {
+        if (next.endsWith("refused")) phantom.connecting.refuse = { status: 409, code: "repository_broker_unavailable" };
+        await click(of("Connect on GitHub") ?? of("Connect another"));
+        await settle(20);
+        if (!next.endsWith("refused")) b = [...phantom.consents.keys()].at(-1);
+      }
+      if (b) {
+        assert.notEqual(b, id);
+        assert.match(app.stored(), new RegExp(`"consentId":"${b}"`), name);
+      } else assert.doesNotMatch(app.stored(), KEPT, name);
+      await arrives();
+      await act(() => looked);
+      actions.loadCloudCatalogs = loadCloudCatalogs;
+      if (b) {
+        assert.equal(state().consentId, b, `${name}: the next one is still waited for`);
+        assert.match(app.stored(), new RegExp(`"consentId":"${b}"`), name);
+        assert.match(app.stored(), /suneiro\.web\.drafts=/, name);
+      } else assert.doesNotMatch(app.stored(), KEPT, name);
+      assert.equal(s().drafts[app.sessionOf(draft)], "Words of mine", name);
+
+      const real = next.endsWith("reloads");
+      if (real) await act(async () => void app.win.dispatchEvent(new app.win.Event("pagehide")));
+      held = false;
+      const before = reads(phantom);
+      await app.open(phantom.endpoint, phantom.fetch);
+      await act(async () => (await app.load("/src/lib/web/consentReturn.ts")).resumeConsentReturn());
+      await settle(50);
+      if (b) {
+        await until(`${name}: waited for again`, () => state().consentId === b);
+        await until(`${name}: its draft`, () => s().drafts[app.sessionOf(draft)] === "Words of mine");
+        continue;
+      }
+      assert.equal(reads(phantom), before, `${name}: nobody asks about it`);
+      assert.equal(state().status, "idle", name);
+      assert.deepEqual(s().workspaces.map((w) => w.id), real ? [draft] : [], name);
+      if (real) assert.equal(s().drafts[app.sessionOf(draft)], "Words of mine", name);
+    }
+});
+
 if (!mac) test("given up while the page keeps drafts for a reload or a hosted page: those stay", { timeout: 60_000 }, async () => {
   const phantom = await start();
   await act(() => actions.createWorkspace(fake.FAKE_REPO.id, "cloud"));
