@@ -822,8 +822,11 @@ On the web the tab opens in the click itself (`lib/web/loadingTab.ts`) with a pa
 answered: an address that comes after a request would be blocked as a popup. The tab has no opener and an emptied copy of
 `sessionStorage`. The request goes out with the capabilities that are known. The tab closes when the address is refused, takes over 45
 seconds, or the user cancels, reloads or changes the account; a late answer opens nothing. Where the browser opened no tab, or the user
-closed it, the address waits in memory for *Open GitHub*. Whether the tab is still open says nothing later: GitHub's side cuts the two
-apart, so only the status of the connection counts.
+closed it, the address waits in memory for *Open GitHub*, for as many clicks as it takes until a tab has it. Right before it is used,
+there and at once, it is checked against the account and the capabilities as last read: another account, another origin, or a right that
+was asked for and is gone drops it, and nothing opens. Whether the tab is still open says nothing later: GitHub's side cuts the two
+apart, so only the status of the connection counts. Each connection has its own look (35 seconds at most), so one that hangs never
+holds up the next; the kept drafts go only with the end of the one that is waited for.
 
 One approval can connect several: `selection.repositories` then lists them all (`selection.repository` is one of them, and the only one
 from an older cloud). They come into the repository list; a task keeps the repository it has. Private
@@ -1058,7 +1061,9 @@ have other names.
 - `src/dev/{web,desktop}-saved-fallback.test.mjs`: the saved changes in place of the live view: every way it can fail, while the agent works
   and over several turns, a late answer, a replaced and a damaged save, no action, and the patch against a real Git repository; the same
   tests for both builds, with `cloud/saved_tests.rs` for the Mac's core.
-- `src/dev/{web,desktop}-connect-repository.test.mjs`: connecting, late and after a reload, stopped, refused, another account, private.
+- `src/dev/{web,desktop}-connect-repository.test.mjs`: connecting, late and after a reload, stopped, refused, another account, private,
+  blocked tabs, changed rights, overlapping tries. `web-connect-account.test.mjs`: another account signs in meanwhile.
+  `web-connect-answers.test.mjs`: one and several repositories with the cloud's own recorded answers (`connectAnswers.json`).
 - `src/dev/web-open.test.mjs`: hosted account pages and the email link's tab,
   support details, one specific message per failed task, the way back from GitHub
   (also after a reload), and the sidebar on narrow screens.

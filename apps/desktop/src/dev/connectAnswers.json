@@ -1,0 +1,156 @@
+{
+ "source": "steebchen/phantom 57ea59cb938ebf4b8f3df59ba2c94643aec13baa, its own fixtures (made-up accounts and repositories)",
+ "pending": {
+  "status": "pending"
+ },
+ "single": {
+  "status": "active",
+  "selection": {
+   "repository": {
+    "id": "github_7004",
+    "url": "https://github.com/beta/fourth.git",
+    "label": "beta/fourth",
+    "visibility": "public",
+    "permissions": [
+     "read",
+     "publish"
+    ],
+    "connectedUntil": 1801441632738
+   }
+  }
+ },
+ "several": {
+  "status": "active",
+  "selection": {
+   "repository": {
+    "id": "github_7002",
+    "url": "https://github.com/acme/other.git",
+    "label": "acme/other",
+    "visibility": "private",
+    "permissions": [
+     "read",
+     "publish"
+    ],
+    "connectedUntil": 1801441632749
+   },
+   "repositories": [
+    {
+     "id": "github_7002",
+     "url": "https://github.com/acme/other.git",
+     "label": "acme/other",
+     "visibility": "private",
+     "permissions": [
+      "read",
+      "publish"
+     ],
+     "connectedUntil": 1801441632749
+    },
+    {
+     "id": "github_7001",
+     "url": "https://github.com/acme/private.git",
+     "label": "acme/private",
+     "visibility": "private",
+     "permissions": [
+      "read",
+      "publish"
+     ],
+     "connectedUntil": 1801441632749
+    },
+    {
+     "id": "github_7003",
+     "url": "https://github.com/beta/third.git",
+     "label": "beta/third",
+     "visibility": "public",
+     "permissions": [
+      "read",
+      "publish"
+     ],
+     "connectedUntil": 1801441632749
+    }
+   ]
+  }
+ },
+ "expired": {
+  "status": "revoked",
+  "reason": "link_expired"
+ },
+ "capabilities": {
+  "auth": {
+   "nativeOwner": true,
+   "capabilities": [
+    "tasks:read",
+    "tasks:create",
+    "tasks:write",
+    "tasks:cancel",
+    "tasks:archive",
+    "tasks:delete",
+    "artifacts:read",
+    "connections:write",
+    "workspace:write",
+    "repositories:write",
+    "git:publish"
+   ]
+  },
+  "features": {
+   "repositoryConnections": true,
+   "publicRepositories": true,
+   "privateRepositories": true,
+   "gitPublish": true
+  },
+  "repositoryAccess": {
+   "publicRegistration": true,
+   "privateRepositories": true,
+   "connect": {
+    "available": true,
+    "origin": "https://api.example"
+   },
+   "refs": true
+  },
+  "repositories": [
+   {
+    "id": "github_7002",
+    "url": "https://github.com/acme/other.git",
+    "label": "acme/other",
+    "visibility": "private",
+    "permissions": [
+     "read",
+     "publish"
+    ],
+    "connectedUntil": 1801441632749
+   },
+   {
+    "id": "github_7001",
+    "url": "https://github.com/acme/private.git",
+    "label": "acme/private",
+    "visibility": "private",
+    "permissions": [
+     "read",
+     "publish"
+    ],
+    "connectedUntil": 1801441632749
+   },
+   {
+    "id": "github_7004",
+    "url": "https://github.com/beta/fourth.git",
+    "label": "beta/fourth",
+    "visibility": "public",
+    "permissions": [
+     "read",
+     "publish"
+    ],
+    "connectedUntil": 1801441632738
+   },
+   {
+    "id": "github_7003",
+    "url": "https://github.com/beta/third.git",
+    "label": "beta/third",
+    "visibility": "public",
+    "permissions": [
+     "read",
+     "publish"
+    ],
+    "connectedUntil": 1801441632749
+   }
+  ]
+ }
+}

@@ -41,8 +41,8 @@ export type ConsentState = {
   repository: RepositorySelection | null;
   /** All that this one approval connected, `repository` among them. */
   repositories: RepositorySelection[];
-  /** The address is there, but no tab has it: the person opens it with a click. */
-  unopened?: boolean;
+  /** The address is there, but no tab has it: the person opens it with a click. `again`: that click got no tab either. */
+  unopened?: "once" | "again" | false;
   /** Why it isn't connected, by the cloud's code. */
   reason?: string;
   error: string | null;
@@ -318,6 +318,11 @@ export function connectRefusal(e: unknown): string | null {
   }
 }
 
+/** What the account may connect, or where, is no longer what the address was asked for with: it is dropped. */
+export class ConnectionChanged extends Error {}
+const CHANGED =
+  "What you can connect has changed, so GitHub was not opened. Try again.";
+
 type ConsentTransport = {
   begin: (
     permissions: CloudRepositoryPermission[],
@@ -344,6 +349,10 @@ export function createRepositoryConsent(
     generation++;
     starting = false;
     state = { ...state, busy: false };
+  };
+  const changedMeanwhile = () => {
+    stop();
+    update({ ...initial(), status: "cancelled", error: CHANGED });
   };
   async function begin(
     requested: CloudRepositoryPermission[],
@@ -385,9 +394,10 @@ export function createRepositoryConsent(
       update({ ...verified.metadata, busy: true, error: null });
       const opened = await transport.open(verified.browserUrl);
       if (current === generation)
-        update({ ...state, busy: false, unopened: opened === false });
+        update({ ...state, busy: false, unopened: opened === false && "once" });
     } catch (e) {
       if (current !== generation) return;
+      if (e instanceof ConnectionChanged) return changedMeanwhile();
       const limit = acknowledged ? null : connectRefusal(e);
       if (limit) {
         // Refused before anything began, so an earlier consent is still the one to check.
@@ -406,15 +416,17 @@ export function createRepositoryConsent(
       if (current === generation) starting = false;
     }
   }
-  async function refresh() {
-    if (!state.consentId || state.busy || !policy.connections) return;
+  /** What the cloud says of this consent; null when it said nothing, or another one has taken its place. */
+  async function refresh(): Promise<ReturnType<typeof parseConsentStatus> | null> {
+    if (!state.consentId || state.busy || !policy.connections) return null;
     const current = ++generation,
       id = state.consentId;
     update({ ...state, busy: true, error: null });
     try {
       const result = parseConsentStatus(await transport.status(id));
-      if (current === generation)
-        update({ ...state, ...result, busy: false, error: null });
+      if (current !== generation) return null;
+      update({ ...state, ...result, busy: false, error: null });
+      return result;
     } catch {
       if (current === generation)
         update({
@@ -423,6 +435,7 @@ export function createRepositoryConsent(
           error:
             "Suneiro Cloud didn't say yet whether the repository is connected.",
         });
+      return null;
     }
   }
   function restore(value: unknown) {
@@ -465,8 +478,10 @@ export function createRepositoryConsent(
     restore,
     stop,
     getState: () => state,
-    /** The person opened the address that had no tab. */
-    opened: () => update({ ...state, unopened: false, error: null }),
+    /** The person's click on the address that had no tab: whether it got one. */
+    opened: (done: boolean) =>
+      update({ ...state, unopened: !done && "again", error: null }),
+    changedMeanwhile,
     /** Nobody can be done with this link any more. */
     expire: () => {
       stop();

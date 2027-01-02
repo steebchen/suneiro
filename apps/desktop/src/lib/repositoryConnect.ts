@@ -6,9 +6,9 @@ import { create } from "zustand";
 import { api } from "./api";
 import { isSafeCloudBrowserUrl } from "./cloud";
 import { openCloudBrowser } from "./cloudBrowser";
-import { type ConsentState, createRepositoryConsent, noRepositoryPolicy, parseConsentStatus } from "./repositoryConsent";
+import { ConnectionChanged, type ConsentState, createRepositoryConsent, noRepositoryPolicy, parseConsentStatus } from "./repositoryConsent";
 import { IS_WEB, type PendingTab, platform } from "./platform";
-import { actions, useStore } from "./store";
+import { actions, toast, useStore } from "./store";
 
 const POLL_MS = 5_000;
 /** How long after the link's end the person can still be done. */
@@ -17,10 +17,19 @@ export const AFTER_LINK_MS = 31 * 60_000;
 /** Web: how long the cloud has for the address. The Mac's core has its own limit. */
 const BEGIN_MS = 45_000;
 export const SLOW_MS = 8_000;
+/** Web: how long one look may take. The next one asks again. */
+const LOOK_MS = 35_000;
+const OPENING = "Opening GitHub…";
+const CHOOSE = "There you choose what to connect. Your task stays open in the other tab.";
+const within = <T>(ms: number, answer: Promise<T>): Promise<T> => {
+  if (!IS_WEB) return answer;
+  let late: ReturnType<typeof setTimeout> | undefined;
+  const limit = new Promise<never>((_, fail) => (late = setTimeout(() => fail(new Error("No answer")), ms)));
+  return Promise.race([answer, limit]).finally(() => clearTimeout(late));
+};
 
 const policy = { ...noRepositoryPolicy };
-type Answer = ReturnType<typeof parseConsentStatus> & { id: string };
-let last: Answer | null = null;
+type Answer = ReturnType<typeof parseConsentStatus>;
 /** The tab of the click, until it is on its way (web). */
 let tab: PendingTab | null = null;
 /** The one-time address that no tab has, until the person opens it. Nowhere but here. */
@@ -31,9 +40,35 @@ const closeTab = () => {
   address = null;
 };
 
+/** Whose connection it is. */
+const account = () => {
+  const { connected, endpoint, subject } = useStore.getState().cloudAccount ?? {};
+  return connected ? `${endpoint}\n${subject}` : null;
+};
+let owner: string | null = null;
+/** Right before the address is used: it is still this account's, and the cloud as last read still connects there with what was asked for. */
+function stillTrusted(url: string) {
+  const now = useStore.getState().cloudRepositoryPolicy;
+  const { permissions } = controller.getState();
+  if (!isSafeCloudBrowserUrl(url)) return false;
+  return owner !== null && account() === owner && now.connections && new URL(url).origin === now.brokerOrigin && (now.publish || !permissions.includes("publish"));
+}
+/** The link was asked for with something that no longer holds. */
+function drop() {
+  const { consentId } = controller.getState();
+  if (consentId) stopped.add(consentId);
+  // Where connecting isn't offered any more, no screen is left to say it.
+  if (!useStore.getState().cloudRepositoryPolicy.connections) toast("Connecting repositories isn't available right now, so GitHub was not opened.");
+  unwatch();
+  for (const hear of hears) hear(null);
+}
+
 async function open(url: string) {
+  if (!stillTrusted(url)) {
+    drop();
+    throw new ConnectionChanged();
+  }
   if (platform.kind !== "web") return openCloudBrowser(url);
-  if (!isSafeCloudBrowserUrl(url)) throw new Error("Invalid cloud authorization URL.");
   const gone = tab?.go(url) ?? false;
   if (gone) tab = null;
   else address = url;
@@ -48,16 +83,9 @@ const newController = () => {
         const answer = api.cloudBeginRepositoryConnection(permissions, ttlSeconds);
         // Cancelled before it was there: the core may still remember it.
         void answer.then((a) => mine !== controller && stopped.add(String((a as { consentId?: unknown } | null)?.consentId)), () => {});
-        if (!IS_WEB) return answer;
-        let late: ReturnType<typeof setTimeout> | undefined;
-        const limit = new Promise<never>((_, fail) => (late = setTimeout(() => fail(new Error("No answer")), BEGIN_MS)));
-        return Promise.race([answer, limit]).finally(() => clearTimeout(late));
+        return within(BEGIN_MS, answer);
       },
-      status: async (id) => {
-        const answer = await api.cloudRepositoryConnection(id);
-        last = { id, ...parseConsentStatus(answer) };
-        return answer;
-      },
+      status: (id) => within(LOOK_MS, api.cloudRepositoryConnection(id)),
       open,
     },
     (state) => useConnection.setState({ state }),
@@ -76,13 +104,12 @@ const hears = new Set<(answer: Answer | null) => void>();
 export const onConnectionEnd = (hear: (answer: Answer | null) => void) => void hears.add(hear);
 
 let timer: ReturnType<typeof setInterval> | null = null;
-let checking: Promise<void> | null = null;
-let subject: string | null | undefined;
+/** The look that is on its way, and for which connection: one that hangs never holds up another's. */
+let checking: { id: string | null; done: Promise<void> } | null = null;
 const look = () => void checkConnection();
 
 function watch() {
   unwatch();
-  subject = useStore.getState().cloudAccount?.subject;
   timer = setInterval(look, POLL_MS);
   window.addEventListener("focus", look);
   document.addEventListener("visibilitychange", look);
@@ -105,7 +132,9 @@ export async function connectRepository() {
   if (!policy.connections || (status === "pending" && !consentId)) return;
   const mine = controller;
   closeTab();
-  const opened = platform.kind === "web" ? platform.openTab!("Opening GitHub…", "There you choose what to connect. Your task stays open in the other tab.") : null;
+  owner = account();
+  checking = null;
+  const opened = platform.kind === "web" ? platform.openTab!(OPENING, CHOOSE) : null;
   tab = opened;
   const slow = setTimeout(() => opened?.say("This is taking longer than usual. You can keep waiting, or cancel in the Suneiro tab."), SLOW_MS);
   const leave = () => opened?.close();
@@ -121,13 +150,22 @@ export async function connectRepository() {
   if (mine === controller && mine.getState().status === "pending") watch();
 }
 
-/** The tab was blocked or closed: this click opens the address that was kept, or asks for another when that has run out. */
-export function openConnection() {
-  const url = address;
-  address = null;
-  if (!url || Date.now() >= (controller.getState().ticketExpiresAt ?? 0)) return connectRepository();
-  const mine = controller;
-  return openCloudBrowser(url).then(() => mine === controller && mine.opened());
+/**
+ * The tab was blocked or closed: this click opens the address that was kept, or asks for another when that has run out. Until a tab
+ * has it, it stays for the next click.
+ */
+export async function openConnection() {
+  if (!address || Date.now() >= (controller.getState().ticketExpiresAt ?? 0)) return connectRepository();
+  if (!stillTrusted(address)) {
+    closeTab();
+    drop();
+    return controller.changedMeanwhile();
+  }
+  const opened = platform.openTab!(OPENING, CHOOSE);
+  const gone = opened?.go(address) ?? false;
+  if (gone) address = null;
+  else opened?.close();
+  controller.opened(gone);
 }
 
 /** Web, after a reload: the wait goes on. */
@@ -137,6 +175,8 @@ export function resumeConnection(consentId: string, ticketExpiresAt: number) {
   if (state.status === "pending" && state.consentId === consentId) return;
   controller.stop();
   controller = newController();
+  owner = account();
+  checking = null;
   controller.restore({ status: "pending", consentId, ticketExpiresAt, permissions: ["read"] });
   watch();
 }
@@ -154,6 +194,7 @@ export function resumeStored(value: unknown) {
 function reset() {
   unwatch();
   closeTab();
+  checking = null;
   controller.stop();
   controller = newController();
   useConnection.setState({ state: controller.getState() });
@@ -178,15 +219,16 @@ export function closeConnection() {
 
 /** One look, which changes nothing in the cloud. */
 export function checkConnection(): Promise<void> {
-  checking ??= check().finally(() => {
-    checking = null;
-  });
-  return checking;
+  const { consentId: id } = controller.getState();
+  if (checking?.id === id) return checking.done;
+  const look = { id, done: check().finally(() => checking === look && (checking = null)) };
+  checking = look;
+  return look.done;
 }
 
 async function check() {
   if (!timer || document.hidden) return;
-  if (useStore.getState().cloudAccount?.subject !== subject) return leaveConnection();
+  if (account() !== owner) return leaveConnection();
   const mine = controller;
   const { consentId, ticketExpiresAt } = mine.getState();
   // Another link is on its way.
@@ -197,14 +239,14 @@ async function check() {
     for (const hear of hears) hear(null);
     return;
   }
-  last = null;
-  await mine.refresh();
+  const answer = await mine.refresh();
   // Unreachable, or not done yet: it looks again later.
-  const answer = last as Answer | null;
-  if (mine !== controller || !answer || answer.id !== mine.getState().consentId || mine.getState().status === "pending") return;
+  if (mine !== controller || !answer || answer.status === "pending") return;
   unwatch();
+  address = null;
   if (answer.status === "active") await actions.loadCloudCatalogs(!IS_WEB);
-  if (mine !== controller) return;
+  // Meanwhile the person may have begun the next one.
+  if (mine !== controller || mine.getState().consentId !== consentId) return;
   for (const hear of hears) hear(answer);
 }
 

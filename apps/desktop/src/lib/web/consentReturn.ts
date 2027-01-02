@@ -158,6 +158,8 @@ useConnection.subscribe(({ state }) => {
 onConnectionEnd((answer) => {
   const waiting = current;
   forget();
+  // Only the end of the one that is waited for: a late answer about an earlier one must not take the drafts of this one.
+  if (answer) void api.cloudKeepDrafts(false).catch(() => {});
   if (!waiting || answer?.status !== "active") return;
   const s = useStore.getState();
   const draft = waiting.draft;

@@ -3065,11 +3065,11 @@ export class PhantomWebTransport implements Transport {
           throw new Error("Publishing consent is unavailable; read-only connection does not authorize publishing");
         const origin = trustedBrokerOrigin(caps.repositoryAccess.connect.origin);
         const earlier = this.consent;
-        this.consent = { status: "unconfirmed", permissions: selected, requestedGrantTtlSeconds: ttlSeconds, createdAt: Date.now() };
+        const mine = (this.consent = { status: "unconfirmed", permissions: selected, requestedGrantTtlSeconds: ttlSeconds, createdAt: Date.now() });
         const response = await this.write("POST", "/v1/repositories/connect", { permissions: selected, ...(ttlSeconds !== null ? { ttlSeconds } : {}) }).catch((e) => {
           // Refused before anything began, so an earlier consent is still the one to check.
           if (connectRefusal(e)) {
-            this.consent = earlier;
+            if (this.consent === mine) this.consent = earlier;
             throw e;
           }
           throw new Error(`Repository consent acknowledgement is unconfirmed. No consent request was replayed; refresh status or explicitly start a new browser consent. (${e instanceof Error ? e.message : e})`);
@@ -3079,8 +3079,11 @@ export class PhantomWebTransport implements Transport {
         checkConsentUrl(response.consentUrl, consentId, origin, response.expiresAt, Date.now());
         if (this.options.auth.account().subject !== subject) throw new Error("Cloud account changed while creating repository consent");
         const expires = response.expiresAt as number;
-        this.saveDrafts(true);
-        this.consent = { consentId, status: "pending", permissions: selected, ticketExpiresAt: expires, requestedGrantTtlSeconds: ttlSeconds };
+        // Another one was begun since, or the account was left and came back: this one is nobody's.
+        if (this.consent === mine) {
+          this.saveDrafts(true);
+          this.consent = { consentId, status: "pending", permissions: selected, ticketExpiresAt: expires, requestedGrantTtlSeconds: ttlSeconds };
+        }
         return { consentId, consentUrl: response.consentUrl, expiresAt: expires, ticketExpiresAt: expires, permissions: selected, requestedGrantTtlSeconds: ttlSeconds };
       }
 
@@ -3106,7 +3109,6 @@ export class PhantomWebTransport implements Transport {
           output.selection = { ...(repository ? { repository: selected(repository) } : {}), ...(Array.isArray(repositories) ? { repositories: repositories.map(selected) } : {}) };
         }
         if (this.consent?.consentId === consentId) this.consent = { ...this.consent, status };
-        if (status !== "pending") this.options.draftStorage?.removeItem(DRAFTS_KEY);
         // A newly approved repository shows up in the account's capabilities.
         if (status === "active") {
           this.caps = null;

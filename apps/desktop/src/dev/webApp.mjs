@@ -31,17 +31,19 @@ export async function webApp({ width = 1280, height = 800, mac = false, core = f
     ["/src/lib/transport.ts", "/src/lib/api.ts", "/src/lib/web/phantomTransport.ts", "/src/lib/web/webAuth.ts", "/src/lib/store.ts", "/src/lib/web/chatSync.ts", "/src/App.tsx", "/src/lib/platform.ts", "/src/lib/web/platformWeb.ts", "/src/dev/fakePhantom.ts"].map(load),
   );
   const opened = [];
-  /** Every tab the web app opened in a click, before its address was known. */
+  /** Every tab the web app opened in a click, before its address was known. What `noTabs` keeps from opening is in neither list. */
   const tabs = [];
-  win.open = (_url, _target, features = "") => {
-    if (app.noTabs || /noopener/.test(features)) return null;
+  win.open = (url, _target, features = "") => {
+    if (app.noTabs) return null;
+    // As in a browser: nobody hears whether this one opened.
+    if (/noopener/.test(features)) return void opened.push(url) ?? null;
     const { document } = new Window({ url: "about:blank" });
     const tab = { document, opener: win, closed: false, cleared: false, url: null, sessionStorage: { clear: () => void (tab.cleared = true) }, close: () => void (tab.closed = true), location: { replace: (url) => (opened.push(url), (tab.url = url)) } };
     tabs.push(tab);
     return tab;
   };
   const notified = [];
-  setPlatform(mac ? { ...webPlatform, kind: "desktop", openUrl: async (url) => void opened.push(url), notify: async (...said) => void notified.push(said), hasBadge: () => false, setBadgeCount: async () => {}, onMenu: () => () => {}, onUpdate: () => () => {}, onFileDrop: () => () => {} } : { ...webPlatform, openUrl: async (url) => (opened.push(url), webPlatform.openUrl(url)) });
+  setPlatform(mac ? { ...webPlatform, kind: "desktop", openUrl: async (url) => void opened.push(url), notify: async (...said) => void notified.push(said), hasBadge: () => false, setBadgeCount: async () => {}, onMenu: () => () => {}, onUpdate: () => () => {}, onFileDrop: () => () => {} } : webPlatform);
   chatSync.atMostEveryMs = 0;
   const { actions, useStore, historyRetryMs } = store;
   historyRetryMs.splice(0, Infinity, 20);

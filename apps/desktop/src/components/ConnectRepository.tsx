@@ -41,7 +41,9 @@ export function ConnectionProgress() {
               {opening
                 ? slow ? "Opening GitHub is taking longer than usual. You can keep waiting, or cancel and try again." : "Opening GitHub…"
                 : unopened
-                  ? "GitHub is ready, but your browser has no tab open for it."
+                  ? unopened === "again"
+                    ? "Your browser opened no tab again. Allow pop-ups for this site, then open GitHub."
+                    : "GitHub is ready, but your browser has no tab open for it."
                   : "Continue in your browser. This page notices when you are done. If an owner of the organization has to approve Suneiro Cloud first, come back after that and start again."}
             </p>
             <div className="flex flex-wrap gap-2">

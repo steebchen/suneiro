@@ -66,9 +66,12 @@ export function openLoadingTab(title: string, text: string): PendingTab | null {
     },
     go(url) {
       if (gone || opened.closed) return false;
-      gone = true;
-      opened.location.replace(url);
-      return true;
+      try {
+        opened.location.replace(url);
+      } catch {
+        return false;
+      }
+      return (gone = true);
     },
     close() {
       if (gone) return;

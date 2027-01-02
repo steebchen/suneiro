@@ -254,6 +254,156 @@ if (!mac) test("without a tab, blocked or closed, the same address opens with a 
   }
 });
 
+if (!mac) test("blocked twice: the address stays for the next click, and no other is asked for", { timeout: 60_000 }, async () => {
+  const phantom = await start();
+  app.noTabs = true;
+  const opened = app.opened.length;
+  await click(of("Connect on GitHub"));
+  await until("the button", () => of("Open GitHub"));
+  for (let i = 0; i < 2; i++) {
+    await click(of("Open GitHub"));
+    assert.match(shown(), /Your browser opened no tab again\. Allow pop-ups for this site, then open GitHub\./);
+    assert.equal(app.opened.length, opened);
+    // The looks in between change nothing of it.
+    await app.look();
+    assert.ok(of("Open GitHub"));
+  }
+  app.noTabs = false;
+  await click(of("Open GitHub"));
+  const tab = app.tabs.at(-1);
+  assert.match(tab.url, /\?ticket=/);
+  assert.equal(tab.opener, null);
+  assert.ok(tab.cleared);
+  assert.match(tab.document.head.innerHTML, /name="referrer"/);
+  assert.equal(app.opened.length, opened + 1);
+  assert.equal(asks(phantom).length, 1, "the one link there was");
+  assert.ok(shown().includes(T21));
+  assert.ok(!of("Open GitHub"), "it works once");
+  assert.doesNotMatch(app.stored(), /ticket=/);
+});
+
+if (!mac) test("what can be connected changed before the tab went on: the old address is dropped, at once and with a later click", { timeout: 120_000 }, async () => {
+  const changes = {
+    "another place": (caps) => void (caps.repositoryAccess.connect.origin = "https://other-broker.test"),
+    "no pull requests": (caps) => void (caps.features.gitPublish = false),
+    "no connecting": (caps) => void (caps.repositoryAccess.connect = { available: false }),
+  };
+  for (const [what, change] of Object.entries(changes))
+    for (const later of [false, true]) {
+      const name = `${what}, ${later ? "later click" : "at once"}`;
+      app.clearStorage();
+      const phantom = fake.fakePhantom({ session: { subject: "user_1" }, plan: fake.plan("active"), publish: true, features: { privateRepositories: false } });
+      phantom.repositories[0] = { ...fake.FAKE_REPO };
+      let changed = false;
+      const { fetch } = phantom;
+      await open({
+        endpoint: phantom.endpoint,
+        fetch: async (input, init) => {
+          const answer = await fetch(input, init);
+          if (!changed || new URL(String(input)).pathname !== "/v1/capabilities") return answer;
+          const caps = await answer.json();
+          change(caps);
+          return Response.json(caps);
+        },
+      });
+      const [answer, go] = promise();
+      const opened = app.opened.length;
+      if (later) app.noTabs = true;
+      else phantom.connecting.answer = answer;
+      await click(of("Connect on GitHub"));
+      app.noTabs = false;
+      if (later) await until("the button", () => of("Open GitHub"));
+      const tabs = app.tabs.length;
+      changed = true;
+      // Coming back to this page reads it.
+      await app.look();
+      await act(() => actions.loadCloudCatalogs(true));
+      if (!later) await go();
+      else if (section()) await click(of("Open GitHub"));
+      await settle(50);
+      assert.equal(app.opened.length, opened, name);
+      assert.ok(later ? app.tabs.length === tabs : app.tabs.at(-1).closed, name);
+      assert.equal(asks(phantom).length, 1, name);
+      assert.doesNotMatch(app.stored(), /ticket=/);
+      if (what === "no connecting") {
+        assert.equal(section(), null);
+        if (!later) assert.match(s().toast.text, /^Connecting repositories isn't available right now/);
+      } else {
+        assert.match(shown(), /What you can connect has changed, so GitHub was not opened\. Try again\./, name);
+        assert.ok(of("Connect on GitHub"));
+      }
+    }
+});
+
+if (!mac) test("a look that hangs holds up no later connection, and its late answer takes nothing from it", { timeout: 120_000 }, async () => {
+  for (const cancel of [false, true]) {
+    app.clearStorage();
+    const phantom = fake.fakePhantom({ session: { subject: "user_1" }, plan: fake.plan("active"), publish: true, features: { privateRepositories: false } });
+    phantom.repositories[0] = { ...fake.FAKE_REPO };
+    const held = new Map();
+    const { fetch } = phantom;
+    const slow = {
+      endpoint: phantom.endpoint,
+      fetch: async (input, init) => {
+        const answer = held.get(new URL(String(input)).pathname.split("/v1/repositories/connect/")[1]);
+        if (answer) await answer;
+        return fetch(input, init);
+      },
+    };
+    await open(slow);
+    await act(() => actions.createWorkspace(fake.FAKE_REPO.id, "cloud"));
+    const workspaceId = s().selectedWorkspace;
+    await act(async () => actions.setDraft(app.sessionOf(workspaceId), "Words for B"));
+    await act(async () => actions.openSettings());
+    const a = await connect(phantom);
+    const [answer, go] = promise();
+    held.set(a, answer);
+    await app.look();
+    const before = reads(phantom);
+    if (cancel) await click(of("Stop waiting"));
+    const b = await connect(phantom, cancel ? "Connect on GitHub" : "Start again");
+    assert.notEqual(a, b);
+    // B is looked at while A still hangs.
+    await app.look();
+    await until("B was asked about", () => reads(phantom) > before);
+    // Then A comes to an end after all.
+    phantom.revoke(a, "link_expired");
+    await go();
+    await settle(50);
+    assert.ok(shown().includes(T21), "B is still waited for");
+    assert.match(app.stored(), /suneiro\.web\.drafts=/, "and its drafts are kept");
+    assert.match(app.stored(), new RegExp(`"consentId":"${b}"`));
+    // The browser drops the page, and B is done when it is back.
+    await app.open(slow.endpoint, slow.fetch);
+    await act(async () => void (await app.load("/src/lib/web/consentReturn.ts")).resumeConsentReturn());
+    await until("the draft is back", () => s().drafts[app.sessionOf(workspaceId)] === "Words for B");
+    phantom.approve(b, PUBLIC);
+    await app.look();
+    await until("B is connected", () => /^Connected\./.test(s().toast?.text ?? ""));
+    assert.equal(s().drafts[app.sessionOf(workspaceId)], "Words for B");
+    await until("nothing is kept any more", () => !/suneiro\.web\.(drafts|consentReturn)=/.test(app.stored()));
+    assert.equal(asks(phantom).length, 2);
+  }
+});
+
+if (!mac) test("a look without an answer ends, and the next one asks again", { timeout: 60_000 }, async () => {
+  app.clearStorage();
+  const phantom = fake.fakePhantom({ session: { subject: "user_1" }, plan: fake.plan("active"), publish: true, features: { privateRepositories: false } });
+  phantom.repositories[0] = { ...fake.FAKE_REPO };
+  const { fetch } = phantom;
+  let hang = true;
+  await open({ endpoint: phantom.endpoint, fetch: (input, init) => (hang && /\/connect\/./.test(String(input)) ? new Promise(() => {}) : fetch(input, init)) });
+  const id = await connect(phantom);
+  await app.look();
+  hang = false;
+  phantom.approve(id, PUBLIC);
+  await app.look();
+  assert.ok(shown().includes(T21), "still the look before");
+  await app.minute();
+  await app.look();
+  await until("connected", () => /^.*Connected\./.test(shown()));
+});
+
 test("several repositories in one go: all are listed, also after a reload", { timeout: 60_000 }, async () => {
   const phantom = await start();
   const id = await connect(phantom);
