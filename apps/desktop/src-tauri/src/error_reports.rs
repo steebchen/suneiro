@@ -35,7 +35,7 @@ pub fn init(identifier: &str) {
         return;
     }
     let Some(data) = dirs::data_dir() else { return };
-    if !suneiro_core::setup::saved_settings(&data.join(identifier)).error_reports {
+    if !suneiro_core::setup::saved_settings(&suneiro_core::storage::app_data_dir(&data.join(identifier))).error_reports {
         return;
     }
     let _ = HOME.set(

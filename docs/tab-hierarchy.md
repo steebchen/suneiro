@@ -9,7 +9,7 @@ Chats keep their workspace ownership and optionally reference a parent chat. A c
 - Left/Right and Home/End move focus within a horizontal row; Enter/Space opens a chat. Tree arrow keys retain their navigate/expand/collapse behavior. Navigation keeps keyboard focus rather than handing it to the composer.
 - The changes/terminal panel starts collapsed, leaving more space for chat. The header panel toggle opens and closes it on demand; resizing and existing terminal scrollback remain available.
 - Detach makes a chat a root, retaining its descendants. Close deletes only that chat and detaches its direct children to roots. Grandchildren keep their surviving parents. The last chat in a workspace cannot be closed, including through core APIs.
-- Switching agent/model creates a sibling with the same parent. An empty chat may be replaced only when it has no children and the new chat was created successfully.
+- Switching agent/model stays in the same chat.
 - Settings → Related chats bounds new chats to 1–8 parent links (default 4, root depth 0). Lowering the limit does not delete or rewrite existing links.
 - Workspace archiving does not delete relationships. Navigation displays available workspace chats; tabs of archived ones are hidden (an archived Cloud chat that is open keeps its own); restore archived workspaces from Home to include their chats again. When Suneiro Cloud deletes an archived chat, chats started from it become roots and stay.
 

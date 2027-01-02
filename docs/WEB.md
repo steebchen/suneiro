@@ -703,7 +703,7 @@ store) plus about 1,260 web-only lines (`lib/web/*`, `WebSignIn`,
   taken back.
 - **The task's model** (`CloudModel.tsx`, `lib/cloudModel.ts`; also in the desktop's Cloud chats): `agents[].models` of the available
   agents says what may be chosen, `modelDetails[].name` only how it is called. With one model the composer shows its name as text. With two or
-  more a chat without a task has a menu; a task keeps its model. Every choice goes through `configure_cloud_session` and counts for its chat only.
+  more a chat without a task has a menu, and so has a started task where the cloud has `features.taskModels`. Every choice goes through `configure_cloud_session` and counts for its chat only.
   A message sent while a choice is being stored stays in the text box and goes out once it is stored (`modelChoices` in the store). If the choice
   fails, or the user meanwhile changes the message, leaves the chat or signs out, it isn't sent. When the model is no longer offered nothing is
   sent and nothing switches by itself: the user chooses another one or, in a started task, starts a new task. The Mac says the same sentence

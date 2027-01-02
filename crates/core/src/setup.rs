@@ -77,9 +77,9 @@ impl Default for Settings {
 /// Settings saved under the app data directory, read without creating or
 /// migrating the database: startup code (error reporting) runs before `Core`.
 /// A missing or unreadable database yields the defaults.
-pub fn saved_settings(preferred_data_dir: &std::path::Path) -> Settings {
+pub fn saved_settings(data_dir: &std::path::Path) -> Settings {
     use rusqlite::{Connection, OpenFlags, OptionalExtension};
-    let path = crate::storage::database_path(&crate::storage::data_dir(preferred_data_dir));
+    let path = crate::storage::database_path(data_dir);
     let read = || -> Option<Settings> {
         let conn = Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX).ok()?;
         conn.busy_timeout(std::time::Duration::from_secs(2)).ok()?;

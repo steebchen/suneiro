@@ -1,4 +1,5 @@
 import type { Workspace, Catalog, CoreEvent } from "./api";
+import { payersOf } from "./cloudModel";
 
 export function isCloudWorkspace(
   workspace: Pick<Workspace, "path"> | null | undefined,
@@ -64,6 +65,7 @@ export function cloudCatalogs(value: unknown): Record<string, Catalog> {
       efforts: [],
       hasFast: false,
       updatedAt: Date.now(),
+      ...(payersOf(agent).length ? { payers: payersOf(agent) } : {}),
     };
   }
   return catalogs;

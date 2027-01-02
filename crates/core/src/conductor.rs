@@ -602,7 +602,7 @@ pub fn convert_messages(session_id: &str, rows: &[(String, String, Option<i64>)]
                 if open_turn {
                     events.push(Event::TurnEnd { session_id: session_id.into(), stop_reason: "end_turn".into(), ts, for_message: false });
                 }
-                events.push(Event::UserMessage { session_id: session_id.into(), text: text.into(), ts, images: Vec::new() });
+                events.push(Event::UserMessage { session_id: session_id.into(), text: text.into(), ts, images: Vec::new(), steered: false });
                 open_turn = true;
             }
             "assistant" => {

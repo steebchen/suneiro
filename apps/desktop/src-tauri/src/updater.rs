@@ -74,9 +74,9 @@ fn set_status(app: &AppHandle, generation: Option<u64>, f: impl FnOnce(&mut Stat
     true
 }
 
-/// Start the background checks. Development builds never update themselves.
+/// Start the background checks. Only the released app updates itself: another build would become it, and open the user's data.
 pub fn start(app: &AppHandle) {
-    if cfg!(debug_assertions) {
+    if !suneiro_core::storage::RELEASE {
         return;
     }
     let app = app.clone();
@@ -139,7 +139,7 @@ async fn check(app: &AppHandle) -> Result<Status, String> {
 /// "Check for Updates…": the current update status after a fresh check.
 #[tauri::command]
 pub async fn check_for_updates(app: AppHandle) -> Result<Status, String> {
-    if cfg!(debug_assertions) {
+    if !suneiro_core::storage::RELEASE {
         return Err("Updates are disabled in development builds".into());
     }
     check(&app).await

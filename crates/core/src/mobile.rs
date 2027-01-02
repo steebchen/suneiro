@@ -114,7 +114,7 @@ struct Live {
     pending_bytes: usize,
 }
 fn allowed_event(kind: &str) -> bool {
-    matches!(kind, "sessionUpdate" | "userMessage" | "checkpoint" | "checkpointRestored" | "turnEnd" | "sessionState" |
+    matches!(kind, "sessionUpdate" | "userMessage" | "checkpoint" | "checkpointRestored" | "modelSwitched" | "turnEnd" | "sessionState" |
         "sessionConfig" | "sessionCapabilities" | "sessionTitle" | "sessionMode" | "usage" | "permissionRequest" |
         "permissionResolved" | "question" | "questionResolved" | "workspaceStatus" | "workspaceTitle" | "workspaceBranch" |
         "workspacePr" | "scriptOutput" | "delegationChanged" | "workspaceAdded" | "sessionAdded" | "sessionChanged" |

@@ -3,6 +3,14 @@ use std::sync::Arc;
 use serde::Serialize;
 use serde_json::Value;
 
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ModelRef {
+    pub agent: String,
+    pub model: String,
+    pub name: String,
+}
+
 /// Everything the core reports to the UI. Session events that make up a
 /// transcript are also persisted, so the same reducer rebuilds history.
 #[derive(Debug, Clone, Serialize)]
@@ -70,6 +78,16 @@ pub enum Event {
         /// Attached images (files in the app's attachments folder).
         #[serde(skip_serializing_if = "Vec::is_empty")]
         images: Vec<String>,
+        /// It went into the running turn, whose agent and model answer it.
+        #[serde(skip_serializing_if = "std::ops::Not::not")]
+        steered: bool,
+    },
+    /// What the user answered to a question or a permission request. Only for an agent that takes over the chat later: some agents
+    /// report no step for it. Never a secret.
+    Answered {
+        session_id: String,
+        about: String,
+        answer: String,
     },
     /// Snapshot of the worktree taken right before the last user message was
     /// sent, so the files can be put back to how they were.
@@ -82,6 +100,13 @@ pub enum Event {
         session_id: String,
         commit: String,
         undo: Option<String>,
+        ts: i64,
+    },
+    /// The user chose another model for the chat. A running turn still ends with the one before.
+    ModelSwitched {
+        session_id: String,
+        from: ModelRef,
+        to: ModelRef,
         ts: i64,
     },
     TurnEnd {
@@ -127,6 +152,12 @@ pub enum Event {
         /// The last turn, by its ID, if it ended with a question to the user.
         #[serde(skip_serializing_if = "Option::is_none")]
         asks: Option<String>,
+        /// Who pays for its model: `ploy_ai`, which is the included one, or `api_key`, the user's own.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        payer: Option<String>,
+        /// The user's choice of another model waits for the next turn: what changes with it (`cloud/model.rs`).
+        #[serde(skip_serializing_if = "Option::is_none")]
+        switching: Option<Value>,
     },
     /// Cloud chats that haven't started: the machine picked for the task; none: the account's default.
     CloudMachine {
@@ -252,8 +283,7 @@ pub enum Event {
     SessionAdded {
         session: crate::store::Session,
     },
-    /// Metadata-only reconfiguration of an unstarted cloud draft; its identity
-    /// and tab hierarchy do not change and no agent process is spawned.
+    /// The chat has another agent or model. Its identity and tab hierarchy do not change.
     SessionChanged {
         session: crate::store::Session,
     },
@@ -304,6 +334,8 @@ impl Event {
             | Event::TurnEnd { session_id, .. }
             | Event::Checkpoint { session_id, .. }
             | Event::AccountSwitched { session_id, .. }
+            | Event::ModelSwitched { session_id, .. }
+            | Event::Answered { session_id, .. }
             | Event::CheckpointRestored { session_id, .. } => Some(session_id),
             Event::SessionState {
                 session_id, state, ..

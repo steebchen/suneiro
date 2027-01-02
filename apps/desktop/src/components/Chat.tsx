@@ -18,10 +18,10 @@ import { Markdown } from "./Markdown";
 import { ToolCallCard } from "./ToolCallCard";
 import { ChromeBar, ChromeButton } from "./ChromeUse";
 import { ModelPicker, cycleEffort, toggleFast } from "./ModelPicker";
-import { CloudModelNotice } from "./CloudModel";
+import { CloudModelNotice, CloudSwitchNotice, LocalSwitchNotice } from "./CloudModel";
 import { CloudMachineNotice, CloudMachinePicker } from "./CloudMachine";
-import { modelGoneText } from "../lib/cloudModel";
-import { effortOption, fastOption, modelOption } from "../lib/models";
+import { modelGoneText, nameKey } from "../lib/cloudModel";
+import { AgentIcon, effortOption, fastOption, modelOption, modelSwitchText } from "../lib/models";
 import { canPlan, cloudMode } from "../lib/web/agentMode";
 import { mentionAt, rankFiles, workspaceFiles } from "../lib/mentions";
 import { DelegationPanel } from "./DelegationPanel";
@@ -274,6 +274,20 @@ const EMPTY: Item[] = [];
 /** Rows in Root's chat that nobody said: with only these it has no conversation yet. */
 const BESIDE: Item["kind"][] = ["rootModel", "rootAlwaysAllow", "rootMemory", "rootSummary"];
 
+function ModelSwitch({ item }: { item: Extract<Item, { kind: "model" }> }) {
+  const { agent, model } = item.to;
+  // The cloud's event has only the model's ID.
+  const name = useStore((s) => s.cloudModelNames[nameKey(agent, model)]) ?? item.to.name;
+  return (
+    <div data-model-switch className="flex items-center gap-2 py-2 text-[11px] text-faint">
+      <span className="h-px flex-1 bg-border" />
+      <AgentIcon agent={agent} size={11} />
+      <span className="min-w-0 truncate text-muted">{modelSwitchText({ ...item, to: { ...item.to, name } })}</span>
+      <span className="h-px flex-1 bg-border" />
+    </div>
+  );
+}
+
 /** Searchable text of a transcript item. */
 function itemText(it: Item, rootModels: RootModels | null): string {
   switch (it.kind) {
@@ -289,6 +303,8 @@ function itemText(it: Item, rootModels: RootModels | null): string {
       return it.entries.map((e) => e.content).join("\n");
     case "pullRequest":
       return `Pull request #${it.number} opened`;
+    case "model":
+      return modelSwitchText(it);
     case "rootModel":
       return rootModelText(it, rootModels);
     case "rootAlwaysAllow":
@@ -380,6 +396,8 @@ const Row = memo(function Row({ item: told, sessionId, noted }: { item: Item; se
     }
     case "account":
       return <AccountSwitch item={item} />;
+    case "model":
+      return <ModelSwitch item={item} />;
     case "restored":
       return (
         <div className="flex items-center gap-2 py-2 text-[11px] text-faint">
@@ -805,7 +823,7 @@ function Composer({ sessionId, workspaceId }: { sessionId: string; workspaceId: 
   const { over, reason: noRoom } = useMemo(() => (IS_WEB && cloud ? imagesOver(images) : imagesOver([])), [images, cloud]);
   // Web: the model of Suneiro Cloud's Root is gone. Only the user picks another one, and only they send what they wrote.
   const modelGone = useStore((s) => root && rootNeedsModel(s));
-  const cloudGone = useStore((s) => { const { gone, name } = cloudModel(s, workspaceId, sessionId); return cloud && gone ? modelGoneText(name, taskStarted(s.views[sessionId])) : null; });
+  const cloudGone = useStore((s) => { const { gone, name, kept } = cloudModel(s, workspaceId, sessionId); return cloud && gone ? modelGoneText(name, kept) : null; });
   // The user sent while a choice of the model was being stored (`held`): once it is ("stored"), the message goes out.
   const waiting = useStore((s) => heldInComposer(s, sessionId));
   /** Cloud: a pull request is being made ("create") or updated. Until that has ended, what is written stays here. */
@@ -964,6 +982,8 @@ function Composer({ sessionId, workspaceId }: { sessionId: string; workspaceId: 
     <>
     {IS_WEB && <SentDraftNote sessionId={sessionId} />}
     {IS_WEB && root && <RootModelGone />}
+    {!cloud && <LocalSwitchNotice sessionId={sessionId} />}
+    {cloud && !ended && <CloudSwitchNotice sessionId={sessionId} workspaceId={workspaceId} />}
     {cloud && !ended && <CloudModelNotice sessionId={sessionId} workspaceId={workspaceId} />}
     {cloud && !root && <CloudMachineNotice sessionId={sessionId} />}
     {IS_WEB && cloud && <PlanGate where={ended ? "ended" : started ? "task" : "draft"} className="mb-2" />}

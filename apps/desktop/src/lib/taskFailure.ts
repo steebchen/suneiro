@@ -121,6 +121,10 @@ export const PAUSE = {
 /** Reasons of a status event that the task has news of its pause. */
 export const PAUSE_NEWS = new Set<unknown>(["paused_at_limit", "paused_machine_lost", REQUESTS_USED_UP, TASK_ENDED, "files_gone"]);
 export const CONTINUE_FAILED = "continue_failed";
+/** The model that was chosen for a task could not be started: as above, and another model can be chosen. */
+export const MODEL_SWITCH_FAILED = "model_switch_failed";
+/** The agent didn't get the message, and the user can send it again. */
+export const notTaken = (code: unknown): code is string => code === CONTINUE_FAILED || code === MODEL_SWITCH_FAILED;
 /** Only that the workspace is gone: the task itself can say why. */
 const RELEASED = "sandbox_released";
 /** The desktop still says `allocationMessage`. `limit` ("30 minutes") only as the cloud reports it. */
@@ -239,7 +243,7 @@ export function filesAfterPause({ message, compared }: { message: unknown; compa
  * machine can be started for an hour or longer), and what it cost isn't in it either, so Phantom's docs/API.md asks for the text. Which
  * case it is, is never read out of the words. Null for every other code, and without a text. Safe to call on its own result.
  */
-export const notStarted = (code: unknown, message: unknown): string | null => (code === NEVER_STARTED || code === CONTINUE_FAILED ? readable(message) || null : null);
+export const notStarted = (code: unknown, message: unknown): string | null => (code === NEVER_STARTED || notTaken(code) ? readable(message) || null : null);
 
 type Known = { message: string; next: TaskFailure["next"]; ends: boolean };
 const over = (message: string): Known => ({ message, next: "new-task", ends: true });
@@ -267,6 +271,7 @@ const CAUSES: Record<string, Known> = {
   // The web chat shows this one as a status (lib/cloudStatus.ts), never as a failure.
   launch_uncertain: notice("Suneiro Cloud could not confirm yet that this task started. It keeps checking and does not send your message twice."),
   [CONTINUE_FAILED]: notice("This task could not be continued, and the agent didn't get your message. If its files can still be kept, you can try again once the task has stopped. That can take up to its full time limit."),
+  [MODEL_SWITCH_FAILED]: notice("The chosen model could not be started, and the agent didn't get your message. Send it again in a moment, or choose another model."),
   config_rejected: notice("The agent did not accept this setting. The task keeps the previous one."),
   diff_unavailable: notice(changesMissing({ since: null })),
   container_user_unmapped: notice("A container this task started uses a user ID that Suneiro Cloud doesn't support."),
@@ -370,7 +375,7 @@ export function eventCause(event: FailedEvent, availabilityReason?: unknown, ret
   const base = { taskId: event.taskId, at: Number.isFinite(at) ? at : null };
   // An ended allocation is the cause behind `resume_unavailable`.
   const ended = event.type !== "error" || p.code === "resume_unavailable" ? named(p.availabilityReason, p.reason, availabilityReason) : null;
-  const code = (p.code === CONTINUE_FAILED || p.reason === CONTINUE_FAILED ? CONTINUE_FAILED : null) ?? (ended && allocationMessage(ended) ? ended : null) ?? named(p.message) ?? named(p.code, p.reason);
+  const code = [p.code, p.reason].find(notTaken) ?? (ended && allocationMessage(ended) ? ended : null) ?? named(p.message) ?? named(p.code, p.reason);
   if (code) {
     const known = CAUSES[code];
     return { failure: { ...base, code, message: code === "resume_unavailable" ? withChatKept(known.message, retention) : ((p.code === code && (notStarted(code, p.message) || (code === REQUESTS_USED_UP && readable(p.message)))) || known.message), next: known.next }, named: true, ends: known.ends };

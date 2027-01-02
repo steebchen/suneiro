@@ -392,6 +392,11 @@ async fn set_config(app: State<'_, App>, session_id: String, config_id: String, 
 }
 
 #[tauri::command]
+async fn switch_model(app: State<'_, App>, session_id: String, agent_id: String, model: String, effort: Option<String>) -> Res<()> {
+    app.core.switch_model(&session_id, &agent_id, &model, effort).await.map_err(err)
+}
+
+#[tauri::command]
 async fn sync_status(app: State<'_, App>, workspace_id: String) -> Res<Value> {
     let st = app.core.sync_status(&workspace_id).await.map_err(err)?;
     serde_json::to_value(st).map_err(|e| e.to_string())
@@ -710,7 +715,7 @@ pub fn run() {
         .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(updater::Updates::default())
         .setup(|app| {
-            let data_dir = suneiro_core::storage::data_dir(&app.path().app_data_dir()?);
+            let data_dir = suneiro_core::storage::app_data_dir(&app.path().app_data_dir()?);
             let bus = Arc::new(EventBus::default());
             bus.start();
             let sink_bus = bus.clone();
@@ -834,6 +839,7 @@ pub fn run() {
             steer,
             respond_permission,
             set_config,
+            switch_model,
             answer_question,
             set_plan_mode,
             restore_checkpoint,

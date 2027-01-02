@@ -15,7 +15,9 @@ async fn run(at: &Path, args: &[&str]) -> String {
     git::git(at, args).await.unwrap()
 }
 fn open(data: &Path) -> Arc<Core> {
-    Core::new(data, Arc::new(|_| {})).unwrap()
+    let core = Core::new(data, Arc::new(|_| {})).unwrap();
+    core.deletes_anywhere.store(true, std::sync::atomic::Ordering::SeqCst);
+    core
 }
 
 async fn fixture() -> Fixture {
@@ -134,6 +136,12 @@ async fn after_thirty_days_all_of_it_goes_and_nothing_else() {
         f.core.store.append_event(chat, serde_json::json!({"type": "userMessage", "sessionId": chat, "text": "the words", "images": images}));
     }
     f.core.store.flush_events();
+    // What another agent was told of each chat (`handoff.rs`).
+    for chat in ["mine", "other"] {
+        std::fs::create_dir_all(root.join("data/handoffs").join(chat)).unwrap();
+        std::fs::write(root.join("data/handoffs").join(chat).join("codex-0-9.md"), "the words").unwrap();
+        f.core.store.conn.lock().execute("INSERT INTO session_agents (session_id, agent_id, seen) VALUES (?1, 'codex', 9)", [chat]).unwrap();
+    }
     // A way out of the folder, and folders that nobody may write to.
     std::fs::create_dir(root.join("outside")).unwrap();
     std::fs::write(root.join("outside/precious.txt"), "precious").unwrap();
@@ -181,6 +189,9 @@ async fn after_thirty_days_all_of_it_goes_and_nothing_else() {
     }
     assert!(!f.exists(&ws.id) && f.core.store.sessions(&ws.id).unwrap().is_empty() && f.core.store.deletions().unwrap().is_empty());
     assert!(f.exists(&other.id) && !f.core.store.events("other").unwrap().is_empty());
+    assert!(!root.join("data/handoffs/mine").exists() && root.join("data/handoffs/other/codex-0-9.md").exists());
+    let told: Vec<String> = f.core.store.conn.lock().prepare("SELECT session_id FROM session_agents").unwrap().query_map([], |r| r.get(0)).unwrap().collect::<Result<_, _>>().unwrap();
+    assert_eq!(told, ["other"]);
     assert_eq!(std::fs::read_to_string(root.join("archive.log")).unwrap(), "ran\n", "the project's script isn't run");
 }
 
@@ -503,6 +514,35 @@ async fn one_app_waits_for_the_other() {
     assert_eq!(f.core.store.workspace(&ws.id).unwrap().status, "archived");
     drop(deleting);
     restore.await.unwrap();
+}
+
+/// As if a proof build worked on a copy of the user's database.
+#[tokio::test]
+async fn another_build_than_the_released_one_deletes_nothing_outside_its_data_folder() {
+    let f = fixture().await;
+    let as_released = |is: bool| f.core.deletes_anywhere.store(is, std::sync::atomic::Ordering::SeqCst);
+    as_released(false);
+    let ws = full(&f, "chat").await;
+    let (_, archived) = f.archive(&ws).await;
+    let at = archived.archived_at.unwrap();
+    let (files, refs) = (everything(Path::new(&ws.path)), run(&f.repo, &["for-each-ref", "refs/heads", "refs/runner"]).await);
+    let unchanged = || async { everything(Path::new(&ws.path)) == files && run(&f.repo, &["for-each-ref", "refs/heads", "refs/runner"]).await == refs };
+    assert!(f.days(at, 29.0, 33.0).await.is_empty());
+    assert!(f.exists(&ws.id) && unchanged().await);
+    // The copy was made in the middle of a deletion: the released app brings it to its end.
+    let (Look::Safe(begun), _) = f.core.look(&archived, None, None).await.unwrap() else { panic!("not safe") };
+    f.core.store.begin_deletion(&ws.id, &begun).unwrap();
+    f.core.store.conn.lock().execute("UPDATE workspace_deletions SET chats_gone = 1", []).unwrap();
+    assert!(f.days(at, 34.0, 34.0).await.is_empty());
+    assert!(unchanged().await);
+    f.core.store.end_deletion(&ws.id).unwrap();
+    assert!(!f.core.may_delete(&begun));
+    assert!(!f.core.may_delete(&Begun { path: f.core.data_dir.join("ws/oslo"), ..(*begun).clone() }), "its project is the user's");
+    std::fs::create_dir_all(f.core.data_dir.join("ws")).unwrap();
+    std::fs::create_dir_all(f.core.data_dir.join("repo/.git")).unwrap();
+    assert!(f.core.may_delete(&Begun { path: f.core.data_dir.join("ws/oslo"), common: f.core.data_dir.join("repo/.git"), ..(*begun).clone() }));
+    as_released(true);
+    assert_eq!(f.days(at, 35.0, 36.5).await, [ws.id]);
 }
 
 #[tokio::test]

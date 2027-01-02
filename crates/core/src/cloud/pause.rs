@@ -20,6 +20,8 @@ const NEWS: [&str; 5] = [
 pub(super) const TASK_ENDED: &str = "task_ended";
 /// The cloud took the message that was to go on, and then the machine didn't start.
 pub(super) const CONTINUE_FAILED: &str = "continue_failed";
+/// As above, for a model that was chosen for the task and could not be started.
+pub(super) const MODEL_SWITCH_FAILED: &str = "model_switch_failed";
 /// Without the cloud's own words. Same text as in `taskFailure.ts`.
 pub(super) const NOT_CONTINUED: &str = "This task could not be continued, and the agent didn't get your message. If its files can still be kept, you can try again once the task has stopped. That can take up to its full time limit.";
 

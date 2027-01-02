@@ -46,6 +46,7 @@ setTransport({
       core.givenUp.push([args.sessionId, args.operation]);
       return core.giveUp();
     }
+    if (command === "switch_model") return core.switchTo(args);
     if (command !== "send_prompt") throw new Error(`unscripted command ${command}`);
     core.sent.push([args.text, args.images]);
     core.keys.push(args.operation);
@@ -527,4 +528,50 @@ test("a local chat has no message without a clear answer", async () => {
   await events({ type: "messageLookup", operation: "0b6f5c1e-6d0f-4f5a-9b57-0a4f3f0f3c11", state: "unsure", seen: 0, text: "Fix the login", images: [] });
   assert.equal(view().outgoing, null);
   assert.doesNotMatch(screen(), /Fix the login|Not confirmed|Try again/);
+});
+
+test("the model chosen during a turn is shown without the effort of the one before, whatever that one still says", async () => {
+  await open("/Users/dev/oslo");
+  const option = (id, category, currentValue, ...values) => ({ id, category, type: "select", currentValue, options: values.map((value) => ({ value, name: value })) });
+  const config = [option("model", "model", "opus", "opus", "haiku"), option("effort", "thought_level", "high", "low", "high"), option("fast", "model_config", "off", "on", "off")];
+  await events({ type: "userMessage", text: "Fix it", ts: 1 }, { type: "sessionState", state: "running", error: null }, { type: "sessionConfig", configOptions: config });
+  core.switchTo = async () => {};
+  await actions.switchModel("ws", "chat", { agent: "claude", model: "haiku" });
+  const session = () => useStore.getState().sessions.ws[0];
+  assert.deepEqual([session().model, session().effort], ["haiku", null]);
+  assert.deepEqual(view().config.map((c) => c.id), ["model"], "controls of the model that answers now aren't the chosen one's");
+  assert.doesNotMatch(screen(), /high/);
+  await actions.switchModel("ws", "chat", { agent: "claude", model: "opus", effort: "low" });
+  assert.equal(session().effort, "low", "one that the user picked is shown");
+});
+
+test("a local chat goes on with another agent's model: shown at once, and put back if it can't", async () => {
+  await open("/Users/dev/oslo");
+  const config = [{ id: "model", category: "model", type: "select", currentValue: "opus", options: [{ value: "opus", name: "Opus" }] }];
+  await events({ type: "userMessage", text: "Fix it", ts: 1 }, { type: "turnEnd", stopReason: "end_turn", ts: 2 }, { type: "sessionConfig", configOptions: config });
+  const session = () => useStore.getState().sessions.ws[0];
+  const asked = [];
+  let answer;
+  core.switchTo = (args) => (asked.push(args), new Promise((resolve, reject) => (answer = { resolve, reject })));
+  const switching = actions.switchModel("ws", "chat", { agent: "codex", model: "gpt-6" });
+  assert.deepEqual([session().agentId, session().model, view().config], ["codex", "gpt-6", []]);
+  assert.deepEqual(asked, [{ sessionId: "chat", agentId: "codex", model: "gpt-6", effort: null }]);
+  await events({ type: "modelSwitched", from: { agent: "claude", model: "opus", name: "Opus" }, to: { agent: "codex", model: "gpt-6", name: "6" }, ts: 3 });
+  answer.resolve();
+  await switching;
+  assert.deepEqual(view().transcript.items.map((it) => it.kind), ["user", "turnEnd", "model"]);
+  assert.match(screen(), /gpt-6/);
+  const stops = /Programs the agent left running, such as a dev server, stop with the switch\. Your files stay\./;
+  assert.match(screen(), stops);
+  await events({ type: "userMessage", text: "Go on", ts: 4 });
+  assert.doesNotMatch(screen(), stops, "until the next message");
+  // Inside one agent its programs go on.
+  await events({ type: "turnEnd", stopReason: "end_turn", ts: 5 }, { type: "modelSwitched", from: { agent: "codex", model: "gpt-6", name: "6" }, to: { agent: "codex", model: "gpt-6-mini", name: "6 mini" }, ts: 6 });
+  assert.doesNotMatch(screen(), stops);
+  assert.equal(useStore.getState().sessions.ws.length, 1, "no other chat");
+  const back = actions.switchModel("ws", "chat", { agent: "claude", model: "gone" });
+  answer.reject("no such model");
+  await back;
+  assert.deepEqual([session().agentId, session().model], ["codex", "gpt-6"]);
+  assert.match(useStore.getState().toast.text, /no such model/);
 });

@@ -391,7 +391,7 @@ pub(crate) fn forget_chats(tx: &rusqlite::Transaction, workspace_id: &str) -> Re
     for session in &sessions {
         delete("delegation_messages", "sender=?1 OR recipient=?1 OR task IN (SELECT id FROM delegated_tasks WHERE session=?1 OR caller=?1)", session)?;
         delete("delegated_tasks", "session=?1 OR caller=?1", session)?;
-        for table in ["events", "supervision_inbox", "supervision_turns", "root_notes", "root_follow", "root_counters"] {
+        for table in ["events", "session_agents", "supervision_inbox", "supervision_turns", "root_notes", "root_follow", "root_counters"] {
             delete(table, "session_id=?1", session)?;
         }
         delete("settings", "key LIKE '%:' || ?1", session)?;

@@ -365,6 +365,12 @@ impl Core {
         }
     }
 
+    /// The chat goes on with another model, of the same agent or of another one (`Agents::switch_model`).
+    pub async fn switch_model(self: &Arc<Self>, session_id: &str, agent_id: &str, model: &str, effort: Option<String>) -> Result<()> {
+        ensure!(!self.is_cloud_session(session_id)?, "cloud tasks can't switch their model yet");
+        self.agents.switch_model(session_id, agent_id, model, effort).await
+    }
+
     pub async fn set_plan_mode(self: &Arc<Self>, session_id: &str, plan: bool) -> Result<()> {
         if self.is_cloud_session(session_id)? {
             self.ensure_cloud_session_unrestricted(session_id)?;
@@ -457,7 +463,7 @@ fn supervision_event(event: &Event) -> Option<Event> {
         "permissionResolved" => Event::PermissionResolved { session_id: session_id.clone(), request_id: text("requestId")? },
         "sessionState" => Event::SessionState { session_id: session_id.clone(), state: text("state")?, error: text("error"), phase: None },
         "turnEnd" => Event::TurnEnd { session_id: session_id.clone(), stop_reason: text("stopReason").unwrap_or_else(|| "end_turn".into()), ts: value["ts"].as_i64().unwrap_or(0), for_message: false },
-        "userMessage" => Event::UserMessage { session_id: session_id.clone(), text: text("text").unwrap_or_default(), ts: value["ts"].as_i64().unwrap_or(0), images: vec![] },
+        "userMessage" => Event::UserMessage { session_id: session_id.clone(), text: text("text").unwrap_or_default(), ts: value["ts"].as_i64().unwrap_or(0), images: vec![], steered: false },
         "usage" => {
             let usage: crate::usage::PricedUsage = serde_json::from_value(value["usage"].clone()).ok()?;
             if usage.record.session_id != *session_id { return None; }

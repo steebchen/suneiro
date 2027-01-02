@@ -184,7 +184,7 @@ export function fakePhantom(options: { timeZone?: string; /** Archived chats are
   /** What GitHub says about every repository, publicly and to the cloud's own lookup. `down`: the repositories it answers an error for. */
   const github: { defaultBranch: string; down: string[]; asked: string[] } = { defaultBranch: "main", down: [], asked: [] };
   /** A change of the agent's controls is refused at once, or accepted and then rejected by the agent. */
-  const controls = { refuse: false, reject: false };
+  const controls: { refuse: boolean; reject: boolean; /** The next change of the model is refused like this. */ refuseModel?: { status: number; code: string } } = { refuse: false, reject: false };
   /** The next answers to a question: `hold` lets them wait on the way, `refuse` refuses one, `lose` accepts one and loses the reply. `runner: false`: the runner doesn't take them yet. */
   const answers: { hold?: Promise<void>; refuse?: { status: number; code: string }; lose?: boolean; runner: boolean } = { runner: true };
   /** `gone`: the saved diffs are listed, but not stored any more. `late`: what is saved after a turn's end comes only with `saveChanges`. */
@@ -336,6 +336,13 @@ export function fakePhantom(options: { timeZone?: string; /** Archived chats are
     }
     const commandId = startTurn(task, text);
     const turn = task.turns.at(-1).id;
+    if (task.nextAgent) {
+      const { agent: from, nextAgent: to } = task;
+      if (from.family !== to.family) task.configOptions = [];
+      task.agent = task.nextAgent;
+      delete task.nextAgent;
+      push(task, "model_changed", { from, to }, turn);
+    }
     push(task, "user_message", { text, attachments, ...(queuedId ? { queuedId } : {}) }, turn);
     if (options.repliesWait || options.repliesRun) {
       task.status = options.repliesWait ? "queued" : "running";
@@ -829,7 +836,7 @@ export function fakePhantom(options: { timeZone?: string; /** Archived chats are
       if (images.reduce((sum: number, a: any) => sum + a.size, 0) > IMAGE_BYTES) return error(413, "attachment_too_large", "Combined prompt images exceed limit");
       const refused = planRefusal();
       if (refused) return refused;
-      const unknown = modelRefusal(task.agent);
+      const unknown = modelRefusal(task.nextAgent ?? task.agent);
       if (unknown) return unknown;
       if (capacity.refuse) return json({ error: capacity.refuse }, capacity.refuse.status);
       const { whenBusy } = body;
@@ -906,6 +913,26 @@ export function fakePhantom(options: { timeZone?: string; /** Archived chats are
       } else if (action === "restore" && task.status === "archived") task.status = task.archivedStatus ?? "idle";
       push(task, "status", { status: task.status });
       return json({ task: publicTask(task), commandId: uuid() });
+    }
+    if (action === "model" && method === "PUT" && features().taskModels === true) {
+      const family = body.family ?? task.agent.family;
+      const unknown = modelRefusal({ family, model: body.model });
+      if (unknown) return unknown;
+      const { refuseModel } = controls;
+      controls.refuseModel = undefined;
+      if (refuseModel) return error(refuseModel.status, refuseModel.code, "internal model detail");
+      const present = task.agent;
+      const offered = agents.find((x) => x.family === family);
+      const modes = offered?.credentialModes ?? [offered?.credentialMode ?? "ploy_ai"];
+      if (body.plan === true && family === "codex") return error(409, "plan_unavailable", "internal plan detail");
+      if (!body.credentialSource && present.credentialSource && !modes.includes(present.credentialSource)) return error(409, "payer_change_unconfirmed", "internal payer detail", { credentialModes: modes });
+      const source = body.credentialSource ?? present.credentialSource;
+      const chosen = { family, model: body.model, ...(body.effort ? { effort: body.effort } : {}), ...(source ? { credentialSource: source } : {}), plan: body.plan ?? (present.plan === true && (family === present.family || family !== "codex")) };
+      const pending = (["family", "model", "effort", "credentialSource"] as const).some((key) => (chosen as any)[key] !== present[key]) || chosen.plan !== (present.plan === true);
+      if (pending) task.nextAgent = chosen;
+      else delete task.nextAgent;
+      push(task, "model_selected", { agent: chosen, pending });
+      return json({ task: withQueue(task), lastSeq: task.lastSeq, pendingRequests: task.pendingRequests });
     }
     if (action === "config" && method === "PATCH" && "model" in body) return error(409, "immutable_gateway_model", "A task keeps its model");
     if (action === "config" && method === "PATCH" && controls.refuse) return error(409, "turn_active", "Configure only at safe idle boundary");

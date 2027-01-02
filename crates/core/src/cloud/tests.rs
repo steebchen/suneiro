@@ -11,6 +11,8 @@ mod endpoint_tests;
 mod machine_tests;
 #[path = "publish_tests.rs"]
 mod publish_tests;
+#[path = "model_tests.rs"]
+mod model_tests;
 #[path = "product_name_tests.rs"]
 mod product_name_tests;
 #[path = "queue_tests.rs"]
@@ -436,13 +438,10 @@ async fn questions_use_current_version_permissions_are_explicit_and_failures_do_
         .await
         .is_err());
     assert!(cloud
-        .set_config(&session.id, "model", json!("fixture/model"))
+        .set_config(&session.id, "effort", json!("high"))
         .await
         .is_err());
-    assert_eq!(
-        store.session(&session.id)?.model.as_deref(),
-        Some("fixture/model")
-    );
+    assert_eq!(store.session(&session.id)?.effort, None);
     assert_eq!(
         fixture
             .requests

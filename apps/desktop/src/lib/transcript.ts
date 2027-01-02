@@ -1,4 +1,4 @@
-import type { CoreEvent } from "./api";
+import type { CoreEvent, ModelRef } from "./api";
 import { foldPublish, openedBy, type PublishState } from "./cloudPublish";
 import { type CommandResult, recordedStep } from "./commandResult";
 import { stepCommand } from "./permission";
@@ -31,6 +31,8 @@ export type Item =
   | { kind: "user"; key: string; text: string; ts: number; images?: string[]; checkpoint?: string; /** its event in the cloud task */ seq?: number }
   | { kind: "restored"; key: string; commit: string; undo: string | null; ts: number }
   | { kind: "account"; key: string; from: string | null; to: string; limit: string | null; resetsAt: number | null; modelFrom: string | null; modelTo: string | null; ts: number }
+  /** The chat has another model. `later`: a turn still runs with the one before. Until it has ended the line stays the last one, so it stands where the other model begins. */
+  | { kind: "model"; key: string; from: ModelRef; to: ModelRef; later?: true; planOff?: true }
   | { kind: "assistant"; key: string; messageId?: string; text: string }
   | { kind: "thought"; key: string; messageId?: string; text: string; /** It came after the message it stands above (`applyEvents`). */ late?: true }
   | { kind: "tool"; key: string; call: ToolCall; /** It still ran when its turn ended. */ cut?: boolean }
@@ -69,12 +71,14 @@ export type Transcript = {
   publish?: PublishState;
   /** Codex: something came since the last text that ends a model reply, also what has no item of its own. */
   replyOver?: true;
+  /** Once the chat has changed its model: whose output comes now, and from the next message on. */
+  agents?: { now: string; next: string };
 };
 
 export const emptyTranscript = (): Transcript => ({ items: [], toolIndex: {}, planIndex: null, usage: null, seq: 0 });
 
 /** What can come in the middle of a turn and is no part of it: Root's model can change then, a task can tell Root something, and so on. */
-const isAside = (item: Item | undefined) => isUnsaved(item) || (!!item && ["rootModel", "rootAlwaysAllow", "rootCard", "rootNote", "rootSchedulePaused", "rootMemory", "rootSummary"].includes(item.kind));
+const isAside = (item: Item | undefined) => isUnsaved(item) || (!!item && ["model", "rootModel", "rootAlwaysAllow", "rootCard", "rootNote", "rootSchedulePaused", "rootMemory", "rootSummary"].includes(item.kind));
 const isUnsaved = (item: Item | undefined) => item?.kind === "error" && !!item.unsaved;
 
 /** The last turn never ran, and the task has ended with it. */
@@ -95,13 +99,14 @@ const endsReply = (e: CoreEvent) =>
  * batch and replaces only the items that changed, so memoized rows for
  * untouched items don't re-render.
  *
- * `agent`: Codex can send what the model thought only after the text of the same reply. Such a thought goes above that text.
+ * `agent`: the chat's agent. Codex can send what the model thought only after the text of the same reply. Such a thought goes above that text.
  */
 export function applyEvents(t: Transcript, events: CoreEvent[], agent?: string): Transcript {
-  const codex = agent === "codex";
   const items = t.items.slice();
   let toolIndex = t.toolIndex;
-  let { planIndex, usage, seq, publish, replyOver } = t;
+  let { planIndex, usage, seq, publish, replyOver, agents } = t;
+  const switched = agents ? undefined : events.find((e) => e.type === "modelSwitched");
+  let codex = (agents?.now ?? switched?.from.agent ?? agent) === "codex";
   const key = () => `i${++seq}`;
   /** The newest command that ran when the turn ended, whose end is the last item if `ends`. An end without a reason can come before the one that has it; a turn that failed by itself ran nothing any more. */
   const cutCommand = (ends: boolean) => {
@@ -177,11 +182,29 @@ export function applyEvents(t: Transcript, events: CoreEvent[], agent?: string):
     const end = items[items.length - 1];
     const note = end?.kind === "error" && end.failure?.finished && e.cloudSeq !== undefined && e.type !== "sessionState" ? end : null;
     if (note) items.pop();
+    let waits = end?.kind === "model" && end.later && e.type !== "modelSwitched" ? end : null;
+    if (waits) items.pop();
+    const begins = () => {
+      if (!waits) return;
+      const { later: _, ...line } = waits;
+      items.push(line);
+      waits = null;
+    };
     if (e.type === "userMessage" && e.cloudSeq !== undefined) forgetEnds();
     publish = foldPublish(publish, e);
     if (codex && endsReply(e)) replyOver = true;
     switch (e.type) {
       case "userMessage":
+        // One that was sent into the running turn is still for the model before.
+        if (!e.steered) {
+          begins();
+          if (agents && agents.now !== agents.next) {
+            agents = { ...agents, now: agents.next };
+            codex = agents.now === "codex";
+            replyOver = undefined;
+            usage = null;
+          }
+        }
         items.push({ kind: "user", key: key(), text: e.text, ts: e.ts, images: e.images?.length ? e.images : undefined, ...(e.cloudSeq === undefined ? {} : { seq: e.cloudSeq }) });
         planIndex = null;
         break;
@@ -201,6 +224,22 @@ export function applyEvents(t: Transcript, events: CoreEvent[], agent?: string):
       case "accountSwitched":
         items.push({ kind: "account", key: key(), from: e.from, to: e.to, limit: e.limit, resetsAt: e.resetsAt, modelFrom: e.modelFrom, modelTo: e.modelTo, ts: e.ts });
         break;
+      case "modelSwitched": {
+        let at = items.length - 1;
+        while (at >= 0 && !["user", "turnEnd", "error"].includes(items[at].kind)) at--;
+        // In the cloud it stands where the other model begins, and not where it was chosen.
+        const running = e.cloudSeq === undefined && items[at]?.kind === "user";
+        // Of several choices in a row only the last one counts, and one that was taken back is none.
+        const before = end?.kind === "model" ? end : null;
+        if (before) items.pop();
+        const from = before?.from ?? e.from;
+        if (from.agent !== e.to.agent || from.model !== e.to.model) items.push({ kind: "model", key: before?.key ?? key(), from, to: e.to, ...(running ? { later: true as const } : {}), ...(e.planOff ? { planOff: true as const } : {}) });
+        agents = { now: running ? (agents?.now ?? e.from.agent) : e.to.agent, next: e.to.agent };
+        if (!running) codex = agents.now === "codex";
+        // How full the other agent's context is, only it can say.
+        if (e.from.agent !== e.to.agent && !running) usage = null;
+        break;
+      }
       case "turnEnd":
         {
           // Pair with the prompt that started this turn, for "Worked for …".
@@ -395,9 +434,11 @@ export function applyEvents(t: Transcript, events: CoreEvent[], agent?: string):
         break;
       }
     }
+    if (e.type === "turnEnd" || (e.type === "sessionState" && e.state === "error")) begins();
+    else if (waits) items.push(waits);
     // A turn's end can bring a better reason.
     if (note && e.type === "turnEnd" && e.failure) fail(note.failure!);
     else if (note && e.type !== "userMessage") items.push(note);
   }
-  return { items, toolIndex, planIndex, usage, seq, ...(publish ? { publish } : {}), ...(replyOver ? { replyOver } : {}) };
+  return { items, toolIndex, planIndex, usage, seq, ...(publish ? { publish } : {}), ...(replyOver ? { replyOver } : {}), ...(agents ? { agents } : {}) };
 }

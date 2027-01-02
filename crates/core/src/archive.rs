@@ -248,6 +248,9 @@ impl Store {
             Ok(forgotten.sessions)
         })();
         let _ = conn.execute_batch("PRAGMA secure_delete=FAST; PRAGMA wal_checkpoint(TRUNCATE);");
+        for chat in result.iter().flatten() {
+            let _ = std::fs::remove_dir_all(self.handoff_dir(chat));
+        }
         result
     }
 }
@@ -694,11 +697,18 @@ impl Core {
         })
     }
 
+    /// Another build than the released one may work on a copy of its database: what that names stays, unless it is in the build's own data folder.
+    fn may_delete(&self, begun: &Begun) -> bool {
+        let own = std::fs::canonicalize(&self.data_dir).ok();
+        let inside = |p: &Path| own.as_ref().is_some_and(|own| std::fs::canonicalize(p).is_ok_and(|p| p.starts_with(own)));
+        self.deletes_anywhere.load(std::sync::atomic::Ordering::SeqCst) || (begun.path.parent().is_some_and(inside) && inside(&begun.common))
+    }
+
     /// One look through the archive of this Mac: takes up what a crash left half done, updates dates and reasons, and
     /// deletes a few of the workspaces whose date has passed. Returns the deleted ones.
     pub async fn look_through_archive(self: &Arc<Self>, now: i64) -> Result<Vec<String>> {
         let Some(_only) = FileLock::try_get(&self.data_dir.join("archive-look.lock"))? else { return Ok(vec![]) };
-        for (id, chats_gone, begun) in self.store.deletions()? {
+        for (id, chats_gone, begun) in self.store.deletions()?.into_iter().filter(|(_, _, begun)| self.may_delete(begun)) {
             let _changing = FileLock::get(&self.data_dir.join("archive.lock")).await?;
             if chats_gone {
                 self.clean_up(&id, &begun).await;
@@ -833,6 +843,9 @@ impl Core {
         let _job = WorkspaceJob::start(&self.jobs, &ws.id);
         // The next look says why it stays.
         let (Look::Safe(begun), _) = self.look(&ws, Some(&base), merged.as_ref()).await? else { return Ok(false) };
+        if !self.may_delete(&begun) {
+            return Ok(false);
+        }
         ensure!(begun.aside.symlink_metadata().is_err(), "{} is in the way", begun.aside.display());
         self.store.begin_deletion(&ws.id, &begun)?;
         let sessions = match self.delete_chats(&ws, &begun, &base, merged.as_ref()).await {

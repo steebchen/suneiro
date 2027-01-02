@@ -22,6 +22,7 @@ pub mod delegation_bridge;
 
 pub mod env;
 pub mod events;
+mod handoff;
 pub mod mcp;
 pub mod mobile;
 pub mod forge;
@@ -170,6 +171,8 @@ pub struct Core {
     #[cfg(unix)]
     pub chrome: Arc<computer_use::bridge::Chrome>,
     verification: verification::Runner,
+    /// The archive's clean-up may delete outside of the data folder (`storage::RELEASE`).
+    deletes_anywhere: std::sync::atomic::AtomicBool,
 }
 
 impl Core {
@@ -209,6 +212,7 @@ impl Core {
             jobs: Default::default(),
             delegation,
             verification: Default::default(),
+            deletes_anywhere: storage::RELEASE.into(),
         });
         core.agents.attach_core(Arc::downgrade(&core));
         core.reconcile_delegation_reports()?;

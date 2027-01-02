@@ -2,7 +2,6 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import clsx from "clsx";
 import {
-  ArrowUpRight,
   Check,
   ChevronDown,
   ChevronRight,
@@ -38,24 +37,11 @@ type Props = {
   config: ConfigOption[];
 };
 
-/** Apply a model (+effort) to this chat, or open a new chat when it's another agent. */
-async function choose(props: Props, entry: LoadoutEntry) {
-  const { sessionId, workspaceId, agentId, config } = props;
-  if (entry.agent === agentId) {
-    const m = modelOption(config);
-    if (m && m.currentValue !== entry.model) await actions.setConfig(sessionId, m.id, entry.model);
-    const e = effortOption(useStore.getState().views[sessionId]?.config ?? config);
-    if (e && entry.effort && e.currentValue !== entry.effort) await actions.setConfig(sessionId, e.id, entry.effort);
-    return;
-  }
-  const s = useStore.getState();
-  const session = s.sessions[workspaceId]?.find((x) => x.id === sessionId);
-  const view = s.views[sessionId];
-  const hasChildren = Object.values(s.sessions).some((list) => list.some((x) => x.parentSessionId === sessionId));
-  const empty = !!view?.loaded && !view.transcript.items.length && !hasChildren;
-  const created = await actions.createSession(workspaceId, entry.agent, entry.model, entry.effort, session?.parentSessionId);
-  // Keep parents with children even when their own transcript is empty.
-  if (created && empty) await actions.closeSession(workspaceId, sessionId);
+/** This chat goes on with a model (+effort). */
+function choose({ sessionId, workspaceId, agentId, config }: Props, current: string, entry: LoadoutEntry) {
+  if (entry.agent !== agentId || entry.model !== current) return actions.switchModel(workspaceId, sessionId, entry);
+  const e = effortOption(config);
+  if (e && entry.effort && e.currentValue !== entry.effort) return actions.setConfig(sessionId, e.id, entry.effort);
 }
 
 export function cycleEffort(sessionId: string, config: ConfigOption[]) {
@@ -137,7 +123,8 @@ function Popover({ anchor, onClose, ...props }: Props & { anchor: HTMLElement; o
     return () => window.removeEventListener("mousedown", close);
   }, [anchor, onClose]);
 
-  const currentModel = String(modelOption(config)?.currentValue ?? "");
+  const known = useStore((s) => s.sessions[props.workspaceId]?.find((x) => x.id === sessionId)?.model);
+  const currentModel = String(modelOption(config)?.currentValue ?? known ?? "");
   // Root keeps its agent: only the model changes.
   const usable = (agent: string) => sessionId !== ROOT_ID || agent === agentId;
   const loadout = settings.loadout.filter((l) => settings.enabledAgents.includes(l.agent) && usable(l.agent));
@@ -158,7 +145,7 @@ function Popover({ anchor, onClose, ...props }: Props & { anchor: HTMLElement; o
 
   const pick = (entry: LoadoutEntry) => {
     onClose();
-    void choose(props, entry);
+    void choose(props, currentModel, entry);
   };
 
   const e = effortOption(config);
@@ -203,7 +190,6 @@ function Popover({ anchor, onClose, ...props }: Props & { anchor: HTMLElement; o
         )}
         {rows.map((entry, i) => {
           const isCurrent = entry.agent === agentId && entry.model === currentModel;
-          const otherAgent = entry.agent !== agentId;
           const index = settings.loadout.findIndex((l) => sameEntry(l, entry));
           const draggable = !q && index >= 0;
           return (
@@ -229,13 +215,7 @@ function Popover({ anchor, onClose, ...props }: Props & { anchor: HTMLElement; o
                 q && <span className="shrink-0 text-[11px] text-faint">{AGENT_NAMES[entry.agent]}</span>
               )}
               <span className="flex-1" />
-              {isCurrent ? (
-                <Check size={14} className="shrink-0 text-fg" />
-              ) : otherAgent ? (
-                <span title="Opens a new chat with this agent">
-                  <ArrowUpRight size={14} className="shrink-0 text-faint" />
-                </span>
-              ) : null}
+              {isCurrent && <Check size={14} className="shrink-0 text-fg" />}
             </div>
           );
         })}

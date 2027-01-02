@@ -16,6 +16,8 @@
  * its model can change, and it has a row for every note of a task, for what Root remembers, and for each summary of the chat.
  */
 import type { CoreEvent, Usage } from "./api";
+import { switchingOf, taskPayer } from "./cloudModel";
+import { canPlan } from "./web/agentMode";
 import { phaseOf, type Phase } from "./cloudStatus";
 import { editPermission } from "./editPermission";
 import { commandPermission } from "./permission";
@@ -247,6 +249,12 @@ export function normalizeEvent(session: string, event: RemoteEvent, ts: number, 
       break;
     }
     case "model_changed": {
+      // A task's own names the agent, too. Root has only one.
+      if (str(p.from?.family) && str(p.to?.family)) {
+        const named = ({ family, model }: any) => ({ agent: family, model: str(model) ?? "", name: str(model) ?? "" });
+        value = { type: "modelSwitched", sessionId: session, from: named(p.from), to: named(p.to), ts, ...(p.from.plan === true && p.to.plan === false ? { planOff: true } : {}) };
+        break;
+      }
       value = str(p.to?.id) ? { type: "rootModel", sessionId: session, change: "changed", model: { id: p.to.id, name: modelName(p.to) } } : { type: "cloudIgnored", sessionId: session };
       break;
     }
@@ -327,6 +335,7 @@ function workspaceCommand(sessionId: string, { type, payload: p }: RemoteEvent) 
 /** What the task says of its pull request; the app checks it (`publishOffer`). `cloud_task` in `cloud.rs`. */
 export function cloudTask(sessionId: string, task: Record<string, any>, ended: boolean): CoreEvent {
   const { publish, executionExpiresAt: end } = task;
+  const switching = switchingOf(task, canPlan);
   return {
     type: "cloudTask",
     sessionId,
@@ -337,6 +346,8 @@ export function cloudTask(sessionId: string, task: Record<string, any>, ended: b
     ended,
     ...(str(task.machineSize) ? { machineSize: task.machineSize } : {}),
     ...(asksOf(task) ? { asks: asksOf(task)! } : {}),
+    ...(taskPayer(task.agent) ? { payer: taskPayer(task.agent) } : {}),
+    ...(switching ? { switching } : {}),
   };
 }
 
@@ -360,6 +371,16 @@ const askedFor = (toolCall: any): Asked => (editPermission(toolCall) ? "file" : 
 function expiry(request: Record<string, any>, task: Record<string, any>): { expiresAt?: number } {
   const ends = [request.deadline, task.executionExpiresAt].filter((at) => Number.isSafeInteger(at) && at > 0);
   return ends.length ? { expiresAt: Math.min(...ends) } : {};
+}
+
+/** What the task's next turn runs on: the user's choice while it waits, else what it has. */
+export const chosenAgent = (task: Record<string, any> | undefined): Record<string, any> | undefined => task?.nextAgent ?? task?.agent;
+
+/** Whether the next message can have images. An agent that has not started for this task yet counts as the cloud's list says. */
+export function takesImages(task: Record<string, any> | undefined, caps: any): boolean {
+  const family = chosenAgent(task)?.family;
+  if (family === task?.agent?.family) return task?.runtimeCapabilities?.images === true;
+  return caps?.agents?.find((a: any) => a.family === family)?.images === true;
 }
 
 /** Folds an event into the task snapshot (status, config, pending questions, checkpoints). */
@@ -396,6 +417,20 @@ export function projectEvent(snapshot: TaskSnapshot, event: RemoteEvent): TaskSn
         task.status = "interrupted";
         allocation();
       }
+      break;
+    case "model_selected":
+      if (p.pending === true && p.agent) task.nextAgent = { ...p.agent };
+      else delete task.nextAgent;
+      break;
+    case "model_changed":
+      if (!str(p.to?.family)) break;
+      // Those of the agent before.
+      if (task.agent?.family !== p.to.family) {
+        task.configOptions = [];
+        delete task.runtimeCapabilities;
+      }
+      task.agent = { ...p.to };
+      delete task.nextAgent;
       break;
     case "config":
       task.configOptions = p.configOptions;
@@ -473,7 +508,8 @@ export function snapshotEvents(session: string, snapshot: TaskSnapshot, previous
     },
   ];
   if (Array.isArray(task.configOptions)) out.push({ type: "sessionConfig", sessionId: session, configOptions: task.configOptions });
-  if (typeof task.agent?.plan === "boolean") out.push({ type: "sessionMode", sessionId: session, plan: task.agent.plan });
+  const plan = chosenAgent(task)?.plan;
+  if (typeof plan === "boolean") out.push({ type: "sessionMode", sessionId: session, plan });
   const pending = snapshot.pendingRequests ?? [];
   for (const request of previous?.pendingRequests ?? []) {
     if (!pending.some((r) => r.id === request.id && !isClosed(r))) out.push(resolved(session, request.kind, str(request.id) ?? ""));
@@ -534,12 +570,16 @@ export class EventLog {
   /** Turns that have ended, and whether the task has. */
   private readonly ended = new Set<string>();
   private over = false;
+  /** What runs, once the task has changed its model. */
+  private ran: any;
 
   constructor(readonly taskId: string, readonly session: string, private context: () => Parameters<typeof normalizeEvent>[3] = () => ({})) {}
 
   /** Adds events in order; returns the normalized new ones. Throws on gaps or changed replays. */
   append(events: RemoteEvent[]): CoreEvent[] {
     const out: CoreEvent[] = [];
+    const switched = (event: RemoteEvent) => event.type === "model_changed" && !!str(event.payload.to?.family);
+    this.ran ??= events.find(switched)?.payload.from;
     for (const event of events) {
       checkEnvelope(event, this.taskId);
       const raw = JSON.stringify(event);
@@ -552,7 +592,8 @@ export class EventLog {
         const indices = pairedWaiting([event], this.pendingWaiting).get(event.seq);
         if (indices) this.waitingCopies.set(event.seq, indices);
       }
-      const normalized = normalizeEvent(this.session, event, eventTime(event.ts), this.context());
+      if (switched(event)) this.ran = event.payload.to;
+      const normalized = normalizeEvent(this.session, event, eventTime(event.ts), { ...this.context(), ...(this.ran ? { agent: this.ran.family, model: this.ran.model } : {}) });
       this.snapshot = projectEvent(this.snapshot, event);
       this.explain(event, normalized);
       this.raw.set(event.seq, raw);

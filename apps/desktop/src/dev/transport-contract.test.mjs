@@ -131,7 +131,7 @@ test("draft -> first prompt creates the task, replays history and continues over
     await t.invoke("send_prompt", { sessionId: session.id, text: "Add tests", images: [] });
     const create = phantom.requests.find((r) => r.method === "POST" && r.path === "/v1/tasks");
     assert.deepEqual(create.body, { source: { repositoryId: FAKE_REPO.id, revision: REVISION }, agent: { family: "codex", plan: false, model: "gpt-cheap" }, prompt: "Add tests" });
-    await assert.rejects(t.invoke("configure_cloud_session", { sessionId: session.id, agentId: "claude", model: null, effort: null }), /already started/);
+    await assert.rejects(t.invoke("configure_cloud_session", { sessionId: session.id, agentId: "claude", model: null, effort: null }), /A task keeps its model/);
     const history = await t.invoke("session_events", { sessionId: session.id });
     // The sixth is the saved diff's `artifact` event, which only counts (`changesStored`) and which the transcript leaves out.
     assert.deepEqual(history.map((e) => e.cloudSeq), [1, 2, 3, 4, 5, 6]);

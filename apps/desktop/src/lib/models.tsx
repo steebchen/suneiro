@@ -1,5 +1,5 @@
 import { Asterisk, Hexagon, SquareTerminal } from "lucide-react";
-import type { Catalog, Choice, ConfigOption, LoadoutEntry, SelectOption, Settings } from "./api";
+import type { Catalog, Choice, ConfigOption, LoadoutEntry, ModelRef, SelectOption, Settings } from "./api";
 
 export const AGENT_NAMES: Record<string, string> = { claude: "Claude Code", codex: "Codex", opencode: "OpenCode" };
 
@@ -18,6 +18,9 @@ export function modelName(agent: string, choice: Pick<Choice, "name" | "value"> 
   if (agent === "opencode" && name.includes("/")) return name.slice(name.indexOf("/") + 1);
   return name;
 }
+
+/** The line in a chat whose model was switched. */
+export const modelSwitchText = ({ to, later, planOff }: { to: ModelRef; later?: boolean; planOff?: boolean }) => `Switched to ${modelName(to.agent, { name: to.name, value: to.model }, to.model) || (AGENT_NAMES[to.agent] ?? to.agent)}${later ? ", from the next message on" : ""}${planOff ? ". Plan is off" : ""}`;
 
 const SHORT = 14;
 const SPELLING: Record<string, string> = { gpt: "GPT", glm: "GLM", deepseek: "DeepSeek" };
