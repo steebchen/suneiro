@@ -163,6 +163,7 @@ onConnectionEnd((answer) => {
   const draft = waiting.draft;
   const back = !!draft && s.page === "settings" && s.workspaces.some((w) => w.id === draft.workspaceId);
   if (back) actions.selectWorkspace(draft.workspaceId);
-  if (answer.repository?.visibility === "private" && !s.cloudRepositoryPolicy.privateAvailable) return;
-  toast(`Connected. ${answer.repository ? `${answer.repository.label} is` : "The repository is"} now in your repository list.`, "info");
+  const usable = answer.repositories.filter((r) => r.visibility !== "private" || s.cloudRepositoryPolicy.privateAvailable);
+  if (answer.repositories.length && !usable.length) return;
+  toast(`Connected. ${usable.length > 1 ? `${usable.length} repositories are` : usable.length ? `${usable[0].label} is` : "The repository is"} now in your repository list.`, "info");
 });

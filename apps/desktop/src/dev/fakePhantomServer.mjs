@@ -37,6 +37,7 @@
  * `do=save` saves the newest task's changes now (or those of `task=<id>`; `do=save&nothing=1`: there are none any more).
  * Connecting: `POST /__approve?public=1` connects the public repository until in 30 days (without `public`: a private one), `POST /__revoke?reason=link_expired`
  * ends a waiting link, and `POST /__connect?status=403&code=repository_identity_required` refuses the next ones (without `code`: no more).
+ * `slow=5000` lets the address of GitHub take that long, and `POST /__approve?several=3` connects three public ones in one go.
  *
  * Chats: FAKE_LEGACY=1 is the build before server titles (100ba1e). `POST /__archive?unavailable=1`
  * makes stored histories unreadable (0 ends it). FAKE_ARCHIVE_DAYS=30 deletes archived chats after that many days (`off`: the server knows
@@ -220,6 +221,12 @@ createServer(async (req, res) => {
   };
   if (req.method === "OPTIONS") return res.writeHead(204, cors).end();
   if (req.url?.startsWith("/__approve") && req.method === "POST") {
+    const several = Number(new URL(req.url, endpoint).searchParams.get("several") ?? 0);
+    if (several) {
+      const chosen = Array.from({ length: several }, (_, i) => (i ? { ...PRIVATE_REPO, id: `github_90${i}`, label: `octo/project-${i}`, url: `https://github.com/octo/project-${i}`, visibility: "public" } : { ...phantom.repositories[0] }));
+      for (const [id, consent] of phantom.consents) if (consent.status === "pending") phantom.approveAll(id, chosen);
+      return res.writeHead(204, cors).end();
+    }
     const isPublic = new URL(req.url, endpoint).searchParams.has("public");
     for (const [id, consent] of phantom.consents) if (consent.status === "pending") phantom.approve(id, isPublic ? { ...phantom.repositories[0] } : undefined, isPublic ? Date.now() + 30 * 86_400_000 : undefined);
     return res.writeHead(204, cors).end();
@@ -278,7 +285,10 @@ createServer(async (req, res) => {
   if (req.method === "POST" && ["/__publish", "/__revoke", "/__connect"].includes(control.pathname)) {
     const q = Object.fromEntries(control.searchParams);
     if (control.pathname === "/__revoke") for (const [id, consent] of phantom.consents) consent.status === "pending" && phantom.revoke(id, q.reason);
-    if (control.pathname === "/__connect") phantom.connecting.refuse = q.code ? { status: Number(q.status ?? 409), code: q.code } : undefined;
+    if (control.pathname === "/__connect") {
+      phantom.connecting.refuse = q.code ? { status: Number(q.status ?? 409), code: q.code } : undefined;
+      Object.defineProperty(phantom.connecting, "answer", { configurable: true, get: () => (q.slow ? pause(Number(q.slow)) : undefined) });
+    }
     if (control.pathname !== "/__publish") return res.writeHead(204, cors).end();
     if (q.slow !== undefined) slow = Number(q.slow);
     if (q.step) phantom.publishing.next[q.step] = { ...(q.fails ? { fails: q.fails } : {}), ...(q.code ? { code: q.code } : {}), ...(q.silent ? { silent: true } : {}), ...(q.interrupted ? { interrupted: true } : {}), ...(q.cleanup ? { cleanup: true } : {}) };

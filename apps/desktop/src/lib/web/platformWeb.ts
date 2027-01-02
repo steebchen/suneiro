@@ -1,4 +1,5 @@
 import type { Platform } from "../platform";
+import { openLoadingTab } from "./loadingTab";
 import { permission, show } from "./notifications";
 
 const none = () => () => {};
@@ -10,6 +11,7 @@ export const webPlatform: Platform = {
     if (!/^https?:\/\//i.test(url)) throw new Error("Only http(s) links can be opened.");
     window.open(url, "_blank", "noopener,noreferrer");
   },
+  openTab: openLoadingTab,
   pickDirectory: async () => null,
   pickFiles: async () => [],
   pickBlobs(accept) {

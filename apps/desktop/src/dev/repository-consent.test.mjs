@@ -297,6 +297,17 @@ test("unsupported services do not post, and active selection never assumes missi
   );
 });
 
+test("one approval can connect several repositories; an older service names one", () => {
+  const repository = (n) => ({ id: `github_${n}`, url: `https://github.com/owner/repo-${n}`, label: `owner/repo-${n}`, visibility: "public", permissions: ["read"] });
+  const ids = (selection, status = "active") => parseConsentStatus({ status, selection }).repositories.map((r) => r.id);
+  assert.deepEqual(ids({ repository: repository(1) }), ["github_1"]);
+  assert.deepEqual(ids({ repository: repository(1), repositories: [repository(1), repository(2)] }), ["github_1", "github_2"]);
+  assert.equal(parseConsentStatus({ status: "active", selection: { repositories: [repository(2)] } }).repository.id, "github_2");
+  assert.deepEqual(ids(null, "pending"), []);
+  for (const repositories of ["all", [repository(1), { ...repository(2), url: "https://evil.test/owner/repo" }]]) assert.throws(() => ids({ repository: repository(1), repositories }));
+  assert.throws(() => ids({ repositories: [repository(1)] }, "pending"));
+});
+
 test("public URL registration is explicit native-owner read-source consent, not private or publish", async () => {
   const { mock, policy } = setup();
   const register = (url) =>

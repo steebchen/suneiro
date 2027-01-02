@@ -555,6 +555,33 @@ fn terminal_kill(app: State<'_, App>, terminal_id: String) {
 }
 
 #[tauri::command]
+fn mcp_servers(app: State<'_, App>) -> Res<Vec<suneiro_core::mcp::Server>> {
+    app.core.mcp.list().map_err(err)
+}
+
+/// Async, as the keychain can wait for the user.
+#[tauri::command]
+async fn save_mcp_server(app: State<'_, App>, server: suneiro_core::mcp::Input) -> Res<Vec<suneiro_core::mcp::Server>> {
+    app.core.mcp.save(server).map_err(err)
+}
+
+#[tauri::command]
+fn enable_mcp_server(app: State<'_, App>, id: String, enabled: bool) -> Res<Vec<suneiro_core::mcp::Server>> {
+    app.core.mcp.set_enabled(&id, enabled).map_err(err)
+}
+
+#[tauri::command]
+async fn remove_mcp_server(app: State<'_, App>, id: String) -> Res<Vec<suneiro_core::mcp::Server>> {
+    app.core.mcp.remove(&id).map_err(err)
+}
+
+/// What the agents have in their own files. Async: it can be the first to need the shell's environment.
+#[tauri::command]
+async fn agent_mcp_servers(app: State<'_, App>) -> Res<Vec<suneiro_core::mcp::AgentServers>> {
+    app.core.agent_mcp_servers().map_err(err)
+}
+
+#[tauri::command]
 fn get_settings(app: State<'_, App>) -> suneiro_core::setup::Settings {
     app.core.settings()
 }
@@ -834,6 +861,11 @@ pub fn run() {
             terminal_resize,
             terminal_kill,
             open_path,
+            mcp_servers,
+            save_mcp_server,
+            enable_mcp_server,
+            remove_mcp_server,
+            agent_mcp_servers,
             get_settings,
             save_settings,
             detect_agents,

@@ -326,6 +326,26 @@ async function openGitHub(phantom) {
   return { ...draft, consentId };
 }
 
+test("several repositories come back in one go: the draft is the same, in its own repository", async () => {
+  const phantom = fake.fakePhantom();
+  const t = await tab(phantom, sessionStorage);
+  try {
+    const draft = await openGitHub(phantom);
+    const at = () => useStore.getState().workspaces.find((w) => w.id === draft.workspaceId).repoId;
+    const repoId = at();
+    phantom.approveAll(draft.consentId, [fake.PRIVATE_REPO, { ...fake.PRIVATE_REPO, id: "github_901", label: "octo/second", url: "https://github.com/octo/second" }]);
+    for (const fn of listeners.get("focus")) fn();
+    await until("back in the draft", () => useStore.getState().page === "workspace");
+    assert.equal(open().sessionId, draft.sessionId);
+    assert.equal(open().draft, "Use the secret API client");
+    assert.equal(at(), repoId, "no repository was added to the task");
+    assert.ok([fake.PRIVATE_REPO.id, "github_901"].every((id) => useStore.getState().repos.some((r) => r.id === id)));
+    await until("told", () => /^Connected\. 2 repositories are now in your repository list\./.test(useStore.getState().toast?.text ?? ""));
+  } finally {
+    t.close();
+  }
+});
+
 test("after GitHub access is granted the draft reopens and the repository list is fresh", async () => {
   const phantom = fake.fakePhantom();
   const t = await tab(phantom, sessionStorage);

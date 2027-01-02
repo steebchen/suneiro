@@ -135,6 +135,13 @@ export type Settings = {
   chatTabLayout: "horizontal" | "tree";
 };
 
+/** An MCP server that Suneiro keeps (docs/MCP.md). Its address and values are never sent back. */
+export type McpServer = { id: string; name: string; kind: "http" | "command"; /** the URL's host, or the program */ target: string; /** names of the headers or variables */ values: string[]; enabled: boolean };
+/** Null keeps what is saved. */
+export type McpServerInput = { id: string | null; name: string; kind: McpServer["kind"]; address: string | null; values: Record<string, string | null> };
+/** What an agent has in its own files; `repo` is null for every task. */
+export type AgentMcpServers = { agent: string; servers: { name: string; kind: McpServer["kind"]; target: string; repo: string | null; enabled: boolean }[]; unreadable: string[] };
+
 /** One plan limit as the provider reports it; `used` is null when it reports none. */
 export type Limit = { key: string; label: string; used: number | null; resetsAt: number | null; out: boolean };
 export type Limits = {
@@ -435,6 +442,12 @@ const queueProblem = (e: unknown): never => {
 };
 
 export const api = {
+  mcpServers: () => invoke<McpServer[]>("mcp_servers"),
+  saveMcpServer: (server: McpServerInput) => invoke<McpServer[]>("save_mcp_server", { server }),
+  enableMcpServer: (id: string, enabled: boolean) => invoke<McpServer[]>("enable_mcp_server", { id, enabled }),
+  removeMcpServer: (id: string) => invoke<McpServer[]>("remove_mcp_server", { id }),
+  /** Desktop only. */
+  agentMcpServers: () => invoke<AgentMcpServers[]>("agent_mcp_servers"),
   cloudRecoveryPreview: (workspaceId: string) => invoke<RecoveryPreview>("cloud_recovery_preview", { workspaceId }),
   cloudRequestRecovery: (workspaceId: string, request: RecoveryNativeConfirmation) => invoke<RecoveryMetadata>("cloud_request_recovery", { workspaceId, request }),
   cloudRecoveryStatus: (workspaceId: string) => invoke<RecoveryMetadata>("cloud_recovery_status", { workspaceId }),
@@ -504,6 +517,8 @@ export const api = {
   cloudMessageSent: (sessionId: string, operation: string, text?: string, at?: number) => invoke<boolean | "not-yet">("cloud_message_sent", { sessionId, operation, text, at }),
   /** Web: keep (or stop keeping) this tab's unsent drafts while the user is on a hosted page. */
   cloudKeepDrafts: (keep: boolean) => invoke<void>("cloud_keep_drafts", { keep }),
+  /** Web: connecting a repository is over, or is being begun anew. `release`: what was kept for the way back isn't needed any more. */
+  cloudEndConnection: (release: boolean) => invoke<void>("cloud_end_connection", { release }),
   /**
    * Web, private repositories only: `revision` is an explicit commit to start from;
    * `expectedRevision` is the head the picker showed for `branch`/`pr` (refused if it moved).

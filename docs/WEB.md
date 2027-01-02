@@ -767,8 +767,9 @@ store) plus about 1,260 web-only lines (`lib/web/*`, `WebSignIn`,
   browser's storage. An older Phantom lists a deleted task until it is erased; `isDeletedTask`
   (`lib/retention.ts`) leaves it out, and tells it from a task whose period ran out.
 - **Back from GitHub**: while a repository is being connected, `lib/web/consentReturn.ts`
-  checks it when the tab is looked at and every five seconds, until 31 minutes after the link's
-  end: the link lives 5 minutes, but the browser that opened it then has 30. On approval it
+  checks it when the tab is looked at and every five seconds, until 35 minutes after the link's
+  end, and then once more: the link lives 5 minutes, the browser that opened it then has 30, and the cloud takes up to 3 to find out
+  about an approval whose answer was lost. If that last look gets no answer, the page says that it doesn't know. On approval it
   refreshes the repository list and reopens the unsent draft the user came from.
   The browser may discard the tab meanwhile, so the draft and its text are kept in
   `sessionStorage` until GitHub is done or the user signs out (images are not).
@@ -829,7 +830,21 @@ components (`CloudPullRequest.tsx`), words and rules (`lib/cloudPublish.ts`), an
 ### Connecting a repository
 
 `ConnectRepository.tsx` and `lib/repositoryConnect.ts`, web and Mac. It asks for `read` and `publish`, or
-only `read` where publishing isn't offered. The one-time address is opened once and never stored. Private
+only `read` where publishing isn't offered. The one-time address is opened once and never stored.
+
+On the web the tab opens in the click itself (`lib/web/loadingTab.ts`) with a page of ours, and goes on once the cloud has
+answered: an address that comes after a request would be blocked as a popup. The tab has no opener and an emptied copy of
+`sessionStorage`. The request goes out with the capabilities that are known. The tab closes when the address is refused, takes over 45
+seconds, or the user cancels, reloads or changes the account; a late answer opens nothing. Where the browser opened no tab, or the user
+closed it, the address waits in memory for *Open GitHub*, for as many clicks as it takes until a tab has it. Right before it is used,
+there and at once, it is checked against the account and the capabilities as last read: another account, another origin, or a right that
+was asked for and is gone drops it, and nothing opens. Whether the tab is still open says nothing later: GitHub's side cuts the two
+apart, so only the status of the connection counts. Each connection has its own look (35 seconds at most), so one that hangs never
+holds up the next; the kept drafts go only with the end of the one that is waited for, however it ends (`cloud_end_connection`). A
+late answer of an attempt that was given up keeps nothing, and drafts that a reload or a hosted page needs stay.
+
+One approval can connect several: `selection.repositories` then lists them all (`selection.repository` is one of them, and the only one
+from an older cloud). They come into the repository list; a task keeps the repository it has. Private
 repositories count as available only with `connect.available` **and** `features.privateRepositories`; a
 private one that comes back without it isn't offered. *Manage or disconnect* opens
 `<connect origin>/github/repositories`: there is no API for disconnecting. A task that started before its
@@ -1061,7 +1076,9 @@ have other names.
 - `src/dev/{web,desktop}-saved-fallback.test.mjs`: the saved changes in place of the live view: every way it can fail, while the agent works
   and over several turns, a late answer, a replaced and a damaged save, no action, and the patch against a real Git repository; the same
   tests for both builds, with `cloud/saved_tests.rs` for the Mac's core.
-- `src/dev/{web,desktop}-connect-repository.test.mjs`: connecting, late and after a reload, stopped, refused, another account, private.
+- `src/dev/{web,desktop}-connect-repository.test.mjs`: connecting, late and after a reload, stopped, refused, another account, private,
+  blocked tabs, changed rights, overlapping tries. `web-connect-account.test.mjs`: another account signs in meanwhile.
+  `web-connect-answers.test.mjs`: one and several repositories with the cloud's own recorded answers (`connectAnswers.json`).
 - `src/dev/web-open.test.mjs`: hosted account pages and the email link's tab,
   support details, one specific message per failed task, the way back from GitHub
   (also after a reload), and the sidebar on narrow screens.
