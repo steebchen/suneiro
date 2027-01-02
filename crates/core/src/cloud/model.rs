@@ -1,6 +1,6 @@
 //! A task that has started goes on with another model (`features.taskModels`). The cloud keeps the choice and uses it from
 //! the next turn on, with the same machine and the whole conversation.
-use super::{draft::draft_agent, Cloud, Link, RemoteEvent};
+use super::{can_plan, draft::draft_agent, Cloud, Link, RemoteEvent};
 use crate::{Event, Session};
 use anyhow::{ensure, Result};
 use reqwest::Method;
@@ -100,9 +100,11 @@ pub(super) fn switched(session: &str, event: &RemoteEvent, ts: i64) -> Option<Va
 /// What the event says of the task's model.
 pub(super) fn project(task: &mut Value, event: &RemoteEvent) {
     let p = &event.payload;
+    // Plan stays with an agent that has it.
     let with = |agent: &Value| {
         let mut agent = agent.clone();
-        agent["plan"] = task["agent"]["plan"].clone();
+        let plans = task["agent"]["plan"] == true && agent["family"].as_str().is_some_and(can_plan);
+        agent["plan"] = json!(plans);
         agent
     };
     match event.kind.as_str() {

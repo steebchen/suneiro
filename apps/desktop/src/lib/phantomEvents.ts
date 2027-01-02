@@ -16,6 +16,7 @@
  * its model can change, and it has a row for every note of a task, for what Root remembers, and for each summary of the chat.
  */
 import type { CoreEvent, Usage } from "./api";
+import { canPlan } from "./web/agentMode";
 import { phaseOf, type Phase } from "./cloudStatus";
 import { editPermission } from "./editPermission";
 import { commandPermission } from "./permission";
@@ -415,7 +416,7 @@ export function projectEvent(snapshot: TaskSnapshot, event: RemoteEvent): TaskSn
       }
       break;
     case "model_selected":
-      if (p.pending === true && p.agent) task.nextAgent = { ...p.agent, plan: task.agent?.plan };
+      if (p.pending === true && p.agent) task.nextAgent = { ...p.agent, plan: task.agent?.plan === true && canPlan(p.agent.family) };
       else delete task.nextAgent;
       break;
     case "model_changed":
@@ -425,7 +426,8 @@ export function projectEvent(snapshot: TaskSnapshot, event: RemoteEvent): TaskSn
         task.configOptions = [];
         delete task.runtimeCapabilities;
       }
-      task.agent = { ...p.to, plan: task.agent?.plan };
+      // Plan stays with an agent that has it.
+      task.agent = { ...p.to, plan: task.agent?.plan === true && canPlan(p.to.family) };
       delete task.nextAgent;
       break;
     case "config":
@@ -504,7 +506,8 @@ export function snapshotEvents(session: string, snapshot: TaskSnapshot, previous
     },
   ];
   if (Array.isArray(task.configOptions)) out.push({ type: "sessionConfig", sessionId: session, configOptions: task.configOptions });
-  if (typeof task.agent?.plan === "boolean") out.push({ type: "sessionMode", sessionId: session, plan: task.agent.plan });
+  const plan = chosenAgent(task)?.plan;
+  if (typeof plan === "boolean") out.push({ type: "sessionMode", sessionId: session, plan });
   const pending = snapshot.pendingRequests ?? [];
   for (const request of previous?.pendingRequests ?? []) {
     if (!pending.some((r) => r.id === request.id && !isClosed(r))) out.push(resolved(session, request.kind, str(request.id) ?? ""));

@@ -1195,6 +1195,7 @@ export class PhantomWebTransport implements Transport {
   private takeModel(link: Link, task: any) {
     const agent = chosenAgent(task);
     if (link.root || typeof agent?.model !== "string") return;
+    link.plan = agent.plan === true;
     const { session } = link;
     const now = { agentId: agent.family ?? session.agentId, model: agent.model, effort: agent.effort ?? null };
     if (session.agentId === now.agentId && session.model === now.model && session.effort === now.effort) return;
@@ -1263,7 +1264,7 @@ export class PhantomWebTransport implements Transport {
     const agent = chosenAgent(task);
     const session: Session = { id: task.id, workspaceId: task.id, agentId: agent?.family ?? "claude", acpSessionId: null, title: "", createdAt: created, model: agent?.model ?? null, effort: agent?.effort ?? null, parentSessionId: null };
     const parentTaskId = typeof task.parentTaskId === "string" ? task.parentTaskId : null;
-    const link = this.newLink(workspace, session, task.id, repositoryId, task.source.revision, task.agent?.plan === true, { parentTaskId });
+    const link = this.newLink(workspace, session, task.id, repositoryId, task.source.revision, agent?.plan === true, { parentTaskId });
     link.asOf = askedAt;
     link.status = task.status;
     link.since = ++this.clock;
@@ -2147,7 +2148,7 @@ export class PhantomWebTransport implements Transport {
             // The agent refused a change of its controls: the task says what still holds, for example whether it plans.
             if (fresh.length && event.type === "config" && event.payload.rejected === true) {
               await this.syncOnce(link);
-              link.plan = link.snapshot?.task?.agent?.plan === true;
+              link.plan = chosenAgent(link.snapshot?.task)?.plan === true;
               this.emit({ type: "sessionMode", sessionId: link.session.id, plan: link.plan });
             }
           }

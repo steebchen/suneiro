@@ -494,6 +494,46 @@ test("chosen while a turn runs: the turn goes on as it is, and the next message 
     { ...SWITCHES, repliesRun: true },
   ));
 
+test("Plan stays with an agent that has it, and goes with one that doesn't", () =>
+  run(
+    [agent("claude", [HAIKU]), agent("codex", [LUNA])],
+    async (p) => {
+      await app.newChat("Fix it");
+      await act(async () => api.setPlanMode(sessionId(), true));
+      const plan = () => s().views[sessionId()].plan;
+      await until("plan", plan);
+      await pick("GPT-6 Luna");
+      await until("the choice", () => shown() === "GPT-6 Luna" && !plan());
+      await pick("Claude Haiku 5");
+      await until("taken back", () => shown() === "Claude Haiku 5" && plan());
+      assert.equal(p.tasks.size, 1);
+    },
+    SWITCHES,
+  ));
+
+test("the chosen model can't start: the chat says so, and the message is in the text box again", () =>
+  run(
+    [agent("codex", [LUNA, ASTRA])],
+    async (p) => {
+      await app.newChat("Fix it");
+      await pick("GPT-6 Astra");
+      await until("the choice", () => shown() === "GPT-6 Astra");
+      await type("And the docs");
+      await enter();
+      const [task] = p.tasks.values();
+      await until("the turn", () => task.turns.length === 2 && app.messages().includes("user: And the docs"));
+      const why = "The chosen model could not be started, and the message was not sent. It cost nothing. The chat and its files stay: send the message again in a moment, or choose another model.";
+      await act(async () => {
+        Object.assign(task, { pauseState: "pausing", pauseReason: "paused_at_limit" });
+        p.emit(task.id, "interrupted", { code: "model_switch_failed", message: why });
+      });
+      await until("the text", () => composer().value === "And the docs");
+      assert.ok(s().views[sessionId()].transcript.items.some((it) => it.kind === "error" && it.text === why));
+      assert.ok(picker(), "another one can be chosen");
+    },
+    { ...SWITCHES, repliesWait: true },
+  ));
+
 test("the model of a started chat is gone: the user chooses another one and the message goes out in the same chat", () =>
   run(
     [agent("codex", [LUNA, ASTRA])],

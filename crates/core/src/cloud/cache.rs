@@ -960,8 +960,11 @@ fn normalize(session: &str, event: &RemoteEvent, ts: i64) -> Value {
             json!({"type":"turnEnd","sessionId":session,"stopReason":"interrupted","ts":ts,"failure":{"taskId":event.task_id,"code":NEVER_STARTED,"at":if ts > 0 {json!(ts)} else {Value::Null},"message":start_failed(p),"next":"new-task"}})
         }
         // The message that was to go on with a paused task. Its text goes back to the text box.
-        "interrupted" if p["code"] == super::pause::CONTINUE_FAILED => {
-            json!({"type":"turnEnd","sessionId":session,"stopReason":"interrupted","ts":ts,"failure":{"taskId":event.task_id,"code":super::pause::CONTINUE_FAILED,"at":if ts > 0 {json!(ts)} else {Value::Null},"message":said(p,super::pause::NOT_CONTINUED),"next":null}})
+        "interrupted"
+            if p["code"] == super::pause::CONTINUE_FAILED
+                || p["code"] == super::pause::MODEL_SWITCH_FAILED =>
+        {
+            json!({"type":"turnEnd","sessionId":session,"stopReason":"interrupted","ts":ts,"failure":{"taskId":event.task_id,"code":p["code"],"at":if ts > 0 {json!(ts)} else {Value::Null},"message":said(p,super::pause::NOT_CONTINUED),"next":null}})
         }
         "turn_completed" | "turn_failed" | "cancelled" | "interrupted" => {
             json!({"type":"turnEnd","sessionId":session,"stopReason":p["stopReason"].as_str().unwrap_or(&event.kind),"ts":ts})

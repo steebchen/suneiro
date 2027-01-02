@@ -31,7 +31,7 @@ import { afterEdit, inComposer, NEW_TASK, withoutSent, type Outgoing, type SentD
 import { chatStatus, lastTurn, type Phase, shortStatus } from "./cloudStatus";
 import { attachable } from "./cloudImages";
 import { CANT_SAY, IMAGE_LOST, isUnexplained, NO_CONNECTION, NOT_THERE, NOT_THERE_YET, pauseProblem, sendProblem } from "./web/sendProblem";
-import { CONTINUE_FAILED, fromPause, NEVER_STARTED, type Pause } from "./taskFailure";
+import { fromPause, MODEL_SWITCH_FAILED, NEVER_STARTED, notTaken, type Pause } from "./taskFailure";
 import type { MessageQueue } from "./web/messageQueue";
 import * as cloudQueue from "./web/queueActions";
 
@@ -951,7 +951,7 @@ function handleEvents(events: CoreEvent[]) {
   if (viewsChanged || bySession.size || scriptLog !== s.scriptLog || changesTick !== s.changesTick || sessions !== s.sessions || selectedSession !== s.selectedSession) {
     set({ ...(viewsChanged ? { views } : {}), scriptLog, changesTick, sessions, selectedSession });
   }
-  for (const [id, list] of bySession) for (const e of list) if (e.type === "turnEnd" && continuing.has(id)) takeBack(id, e);
+  for (const [id, list] of bySession) for (const e of list) if (e.type === "turnEnd" && (continuing.has(id) || e.failure?.code === MODEL_SWITCH_FAILED)) takeBack(id, e);
   for (const id of new Set(queues)) cloudQueue.changed(id);
   if (changesTick !== s.changesTick) {
     for (const id of Object.keys(changesTick)) if (changesTick[id] !== s.changesTick[id]) scheduleDiffStats(id);
@@ -2508,9 +2508,11 @@ export function showOutgoing(sessionId: string, outgoing: Outgoing | null) {
 /** What the person went on with, until that turn has ended: if it never started, their text is theirs again. */
 const continuing = new Map<string, string>();
 function takeBack(sessionId: string, end: Extract<CoreEvent, { type: "turnEnd" }>) {
-  const text = continuing.get(sessionId);
+  const code = end.failure?.code;
+  const sent = code === MODEL_SWITCH_FAILED ? (get().views[sessionId]?.transcript.items ?? []).flatMap((it) => (it.kind === "user" ? [it.text] : [])).pop() : undefined;
+  const text = continuing.get(sessionId) ?? sent;
   continuing.delete(sessionId);
-  if (!text || end.failure?.code !== CONTINUE_FAILED) return;
+  if (!text || !notTaken(code)) return;
   const seq = get().views[sessionId]?.transcript.items.flatMap((it) => (it.kind === "user" && it.text === text ? [it.seq] : [])).pop();
   const draft = get().drafts[sessionId]?.trim();
   if (draft) actions.setDraft(sessionId, joined(text, draft));

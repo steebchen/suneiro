@@ -150,7 +150,12 @@ fn update(update: &Value, entries: &mut Vec<Entry>, todos: &mut Vec<String>) {
                 _ => c.pointer("/content/text")?.as_str().map(str::to_string),
             });
             let shown = shown.collect::<Vec<_>>().join("\n");
-            if let Some(new) = (!shown.is_empty()).then_some(shown).or_else(|| words(&update["rawOutput"])) {
+            // Codex tells what a command writes piece by piece.
+            if let Some(more) = update.pointer("/_meta/terminal_output_delta/data").and_then(Value::as_str) {
+                output.push_str(more);
+            } else if !shown.is_empty() {
+                *output = shown;
+            } else if let Some(new) = words(&update["rawOutput"]).filter(|_| output.is_empty()) {
                 *output = new;
             }
         }
@@ -373,11 +378,15 @@ mod tests {
             said(json!({"sessionUpdate": "tool_call", "toolCallId": "t", "title": "Run tests", "status": "pending", "rawInput": {"command": "cargo test"}})),
             said(json!({"sessionUpdate": "plan", "entries": [{"content": "Test", "status": "in_progress"}]})),
             said(json!({"sessionUpdate": "tool_call_update", "toolCallId": "t", "status": "completed", "content": [{"type": "content", "content": {"type": "text", "text": "2 passed"}}]})),
+            said(json!({"sessionUpdate": "tool_call", "toolCallId": "c", "title": "ls", "rawInput": {"command": "ls"}})),
+            said(json!({"sessionUpdate": "tool_call_update", "toolCallId": "c", "_meta": {"terminal_output_delta": {"data": "math"}}})),
+            said(json!({"sessionUpdate": "tool_call_update", "toolCallId": "c", "_meta": {"terminal_output_delta": {"data": ".js"}}})),
+            said(json!({"sessionUpdate": "tool_call_update", "toolCallId": "c", "status": "completed", "rawOutput": {"exit_code": 0}})),
             json!({"type": "turnEnd", "stopReason": "cancelled"}),
         ];
         let file = dir.path().join("h/chat.md");
         let text = History::of(&events, false).unwrap().prompt(&file);
-        for part in ["Fix it\n[attached image: /shots/a.png]", "On it.", "tool=\"Run tests\" status=\"completed\"", "cargo test\n2 passed", "- [in_progress] Test", "stopped the assistant"] {
+        for part in ["Fix it\n[attached image: /shots/a.png]", "On it.", "tool=\"Run tests\" status=\"completed\"", "cargo test\n2 passed", "ls\nmath.js\n</step>", "- [in_progress] Test", "stopped the assistant"] {
             assert!(text.contains(part), "{part} is missing in {text}");
         }
         assert!(!text.contains("secret thought"));

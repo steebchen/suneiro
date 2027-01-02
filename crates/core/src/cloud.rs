@@ -1340,7 +1340,7 @@ impl Cloud {
                 config_options: json!(options),
             });
         }
-        if let Some(plan) = task["agent"]["plan"].as_bool() {
+        if let Some(plan) = model::chosen(task)["plan"].as_bool() {
             self.emitter.emit_remote(Event::SessionMode {
                 session_id: session.into(),
                 plan,

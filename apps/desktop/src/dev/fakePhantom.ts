@@ -919,7 +919,7 @@ export function fakePhantom(options: { timeZone?: string; /** Archived chats are
       const family = body.family ?? task.agent.family;
       const unknown = modelRefusal({ family, model: body.model });
       if (unknown) return unknown;
-      const chosen = { family, model: body.model, ...(body.effort ? { effort: body.effort } : {}), ...(task.agent.credentialSource ? { credentialSource: task.agent.credentialSource } : {}), plan: task.agent.plan };
+      const chosen = { family, model: body.model, ...(body.effort ? { effort: body.effort } : {}), ...(task.agent.credentialSource ? { credentialSource: task.agent.credentialSource } : {}), plan: family !== "codex" && task.agent.plan };
       const pending = chosen.family !== task.agent.family || chosen.model !== task.agent.model;
       if (pending) task.nextAgent = chosen;
       else delete task.nextAgent;

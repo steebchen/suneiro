@@ -1202,18 +1202,19 @@ impl Agents {
         let ws = self.store.workspace(&s.workspace_id)?;
         let permit = self.admissions.admit(&self.store, session_id, &ws.repo_id)?;
         // Before the turn starts: a failed look must not leave the chat "working".
-        // Another agent is told what was said before this message.
-        let so_far = self.store.said_so_far(&s.id)?;
         let restart = if self.tools_changed(&s) { Some(!self.store.has_user_message(&s.id)?) } else { None };
-        {
+        let so_far = {
             // A Stop finds either no turn or this one, never half of it. For a replacement, `steer_with` holds the lock already.
             let _ending = replacement.is_none().then(|| s.ending.lock());
+            // Another agent is told what was said before this message. Under the lock, so that no switch comes in between.
+            let so_far = self.store.said_so_far(&s.id)?;
             if s.running.swap(true, Ordering::SeqCst) {
                 bail!("agent is still working");
             }
             s.turn.fetch_add(1, Ordering::SeqCst);
             s.cancelled.store(false, Ordering::SeqCst);
-        }
+            so_far
+        };
         if replacement.is_none() {
             self.announce(&s, &text, images.clone());
         }
