@@ -2,9 +2,33 @@
 
 use std::path::{Path, PathBuf};
 
+/// The identifier of the app that users have. Only its release build opens their data by itself.
+const RELEASED: &str = "com.suneiro.desktop";
+/// Names the data folder of a debug build, or of one with an identifier of its own.
+pub const DATA_DIR_VAR: &str = "SUNEIRO_DATA_DIR";
+
+/// The data folder of this build. `preferred`: the one that its identifier gives it.
+pub fn app_data_dir(preferred: &Path) -> PathBuf {
+    build_data_dir(preferred, cfg!(debug_assertions), std::env::var_os(DATA_DIR_VAR).map(PathBuf::from))
+}
+
+/// Opening the data is enough to change it: the schema is updated, and archived workspaces whose date has passed are
+/// deleted. So a build for development or for a proof never gets the user's own folder, also not the old one of Runner,
+/// unless the variable names it.
+fn build_data_dir(preferred: &Path, debug: bool, named: Option<PathBuf>) -> PathBuf {
+    let released = preferred.file_name().is_some_and(|name| name == RELEASED);
+    if released && !debug {
+        return data_dir(preferred);
+    }
+    if let Some(named) = named.filter(|dir| !dir.as_os_str().is_empty()) {
+        return std::path::absolute(&named).unwrap_or(named);
+    }
+    if released { preferred.with_file_name(format!("{RELEASED}.dev")) } else { preferred.to_path_buf() }
+}
+
 /// Existing Suneiro data wins. Otherwise keep using Runner's directory in place:
 /// transcript attachment paths are absolute, and SQLite may have WAL sidecars.
-pub fn data_dir(preferred: &Path) -> PathBuf {
+fn data_dir(preferred: &Path) -> PathBuf {
     if database_path(preferred).is_file() {
         return preferred.to_path_buf();
     }
@@ -54,6 +78,42 @@ mod tests {
         assert_eq!(upgraded.setting("settings").unwrap(), old.setting("settings").unwrap());
         assert!(resolved.join("attachments/image.png").is_file());
         assert!(!preferred.join("suneiro.sqlite").exists());
+    }
+
+    #[test]
+    fn a_debug_or_proof_build_never_opens_the_users_data_by_itself() {
+        let root = tempfile::tempdir().unwrap();
+        let real = root.path().join("com.suneiro.desktop");
+        let legacy = root.path().join("dev.runner.desktop");
+        let proof = root.path().join("com.suneiro.desktop.switchproof");
+        let _old = Store::open(&legacy.join("runner.sqlite")).unwrap();
+        // Only the old folder is there, as on a Mac that has Suneiro since it was Runner; then the new one, too.
+        for has_new in [false, true] {
+            if has_new {
+                let _new = Store::open(&real.join("suneiro.sqlite")).unwrap();
+            }
+            for (preferred, debug) in [(&real, true), (&proof, true), (&proof, false)] {
+                let dir = build_data_dir(preferred, debug, None);
+                assert!(dir != legacy && dir != real, "{} opened {}", preferred.display(), dir.display());
+                assert!(!database_path(&dir).exists());
+                assert_eq!(dir, build_data_dir(preferred, debug, Some(PathBuf::new())), "an empty variable names nothing");
+                let named = root.path().join("named");
+                assert_eq!(build_data_dir(preferred, debug, Some(named.clone())), named);
+            }
+            // The released app goes on with what the user has, whatever the variable says.
+            let own = if has_new { &real } else { &legacy };
+            assert_eq!(&build_data_dir(&real, false, Some(root.path().join("named"))), own);
+        }
+        assert_ne!(build_data_dir(&real, true, None), build_data_dir(&proof, true, None));
+    }
+
+    #[test]
+    fn this_build_is_a_debug_build_with_a_folder_of_its_own() {
+        let root = tempfile::tempdir().unwrap();
+        let _old = Store::open(&root.path().join("dev.runner.desktop/runner.sqlite")).unwrap();
+        if std::env::var_os(DATA_DIR_VAR).is_none() && cfg!(debug_assertions) {
+            assert_eq!(app_data_dir(&root.path().join(RELEASED)), root.path().join("com.suneiro.desktop.dev"));
+        }
     }
 
     #[test]

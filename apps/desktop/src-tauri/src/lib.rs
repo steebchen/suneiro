@@ -715,7 +715,7 @@ pub fn run() {
         .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(updater::Updates::default())
         .setup(|app| {
-            let data_dir = suneiro_core::storage::data_dir(&app.path().app_data_dir()?);
+            let data_dir = suneiro_core::storage::app_data_dir(&app.path().app_data_dir()?);
             let bus = Arc::new(EventBus::default());
             bus.start();
             let sink_bus = bus.clone();
