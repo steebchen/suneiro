@@ -262,7 +262,7 @@ function OneSchedule({ id, onEdit }: { id: string; onEdit: (schedule: Schedule) 
                 {reading && <Loader2 size={12} className="animate-spin" />} Show older runs
               </button>
             )}
-            {value.month && <p className="text-muted">{value.month.runs} {value.month.runs === 1 ? "run" : "runs"}, {inMinutes(value.month.seconds)} this month.</p>}
+            {value.month && <p className="text-muted">{value.month.runs} {value.month.runs === 1 ? "run" : "runs"}, {inMinutes(value.month.seconds)} this month. Included in your plan.</p>}
           </section>
         </>
       )}

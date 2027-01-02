@@ -218,7 +218,7 @@ test("one schedule: its prompt and its runs, each of which opens its task", () =
       assert.match(rows[1], /Failed: the task reached its 45 minutes\.45 min$/);
       assert.match(rows[2], /Skipped: no place was free in time\.$/);
       assert.equal(text($("main [aria-label=Task]")), "Check the CI.");
-      assert.match(text(main()), /2 runs, 9 minutes this month\./);
+      assert.match(text(main()), /2 runs, 9 minutes this month\. Included in your plan\.$/);
       await click(named("2 tests fail in gateway"));
       assert.deepEqual(opened, [["t3", "t3"]]);
       assert.equal(named("Failed: the task reached its 45 minutes."), undefined, "a deleted task isn't a link");
