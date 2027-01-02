@@ -17,7 +17,13 @@ fn open(dir: &std::path::Path) -> (Arc<Core>, Arc<Mutex<Vec<Event>>>) {
     std::env::set_var("SUNEIRO_NO_AI_TITLES", "1");
     let log: Arc<Mutex<Vec<Event>>> = Arc::default();
     let events = log.clone();
-    let core = Core::new(dir, Arc::new(move |event| events.lock().push(event))).unwrap();
+    let sink = move |event| {
+        if matches!(&event, Event::SessionUpdate { update, .. } if update["used"] == 7) {
+            tokio::task::block_in_place(|| std::thread::sleep(Duration::from_millis(500)));
+        }
+        events.lock().push(event);
+    };
+    let core = Core::new(dir, Arc::new(sink)).unwrap();
     for name in ["one", "two"] {
         core.agents.register(AgentDef {
             id: name.into(),
@@ -390,6 +396,21 @@ async fn an_agent_that_failed_in_the_middle_is_not_told_again_what_it_worked_on(
     chat.say("go on").await;
     assert!(chat.heard("two")[0][0].contains("plum"));
     assert_eq!(chat.heard("two")[1], ["go on"]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_error_that_is_there_before_the_agents_last_words_does_not_hide_them() {
+    let chat = Chat::new();
+    chat.say("my word is plum").await;
+    chat.switch("two", "other").await;
+    chat.core.agents.prompt(&chat.id, "half, and its error first".into()).unwrap();
+    let at = |what: fn(&Event) -> bool| chat.log.lock().iter().position(what);
+    let error = || at(|e| matches!(e, Event::SessionState { state, .. } if state == "error"));
+    let words = || at(|e| matches!(e, Event::SessionUpdate { update, .. } if update["content"]["text"] == "half of it "));
+    chat.until("both", || error().is_some() && words().is_some() && !chat.core.agents.is_running(&chat.id)).await;
+    assert!(words() < error(), "the turn ends with everything that it did");
+    chat.say("go on").await;
+    assert_eq!(chat.heard("two")[1], ["go on"], "it knows what it worked on");
 }
 
 #[cfg(unix)]

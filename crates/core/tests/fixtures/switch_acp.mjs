@@ -44,6 +44,12 @@ readline.createInterface({ input: process.stdin }).on("line", async (line) => {
     const known = fs.existsSync(file(params.sessionId)) ? JSON.parse(fs.readFileSync(file(params.sessionId), "utf8")) : [];
     if (texts.at(-1) === "fail") return fail("out of service");
     fs.writeFileSync(file(params.sessionId), JSON.stringify([...known, texts]));
+    if (texts.at(-1) === "half, and its error first") {
+      // The test takes its time with this one, so that the error is there before the rest is taken in.
+      send({ method: "session/update", params: { sessionId: params.sessionId, update: { sessionUpdate: "usage_update", used: 7, size: 10 } } });
+      say("half of it ");
+      return fail("out of service");
+    }
     if (texts.at(-1) === "half") {
       say("half of it ");
       return fail("out of service");

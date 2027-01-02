@@ -126,6 +126,12 @@ enum Source {
     Before,
 }
 
+/// How a turn ended, once everything the agent sent before that is taken in. Also after an error: what was done until then counts.
+async fn with_all_it_did(conn: &AcpConnection, ended: Result<Value>) -> Result<Value> {
+    let drained = conn.drain().await;
+    ended.and_then(|value| drained.map(|()| value))
+}
+
 /// What the agent waits for the user to answer: its JSON-RPC id, and the request.
 struct Asked {
     id: Value,
@@ -1335,7 +1341,7 @@ impl Agents {
                 } else {
                     Err(anyhow!("prompt canceled before it was sent"))
                 };
-                let r = match r { Ok(value) => conn.drain().await.map(|()| value), Err(error) => Err(error) };
+                let r = with_all_it_did(&conn, r).await;
 
                 let r = if s.agent().id == "opencode" {
                     crate::opencode::prompt_result(r, !images.is_empty() && s.images.load(Ordering::SeqCst))
@@ -1369,8 +1375,8 @@ impl Agents {
                             list.extend(image_blocks(&images, s.images.load(Ordering::SeqCst)));
                         }
                     }
-                    let r = conn.request("session/prompt", json!({"sessionId": acp_id, "prompt": prompt})).await?;
-                    conn.drain().await.map(|()| r)
+                    let r = conn.request("session/prompt", json!({"sessionId": acp_id, "prompt": prompt})).await;
+                    with_all_it_did(&conn, r).await
                 }.await;
             }
             // The agent couldn't be reached: the chat shows the message with the reason, unless a Stop came first.
