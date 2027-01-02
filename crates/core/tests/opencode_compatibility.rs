@@ -171,8 +171,9 @@ async fn provider_qualified_models_switch_and_unsupported_controls_fail_locally(
             .agents
             .set_config(&h.sid, id, json!(value))
             .await
-            .unwrap_err()
-            .to_string();
+            .unwrap_err();
+        // As the app shows it, with the reason.
+        let error = format!("{error:#}");
         assert!(
             error.contains("unavailable") || error.contains("does not advertise"),
             "{error}"
