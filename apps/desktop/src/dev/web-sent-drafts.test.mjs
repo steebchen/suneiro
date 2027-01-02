@@ -29,9 +29,9 @@ const run = async (options, body) => {
 const load = async (p) => {
   billing.useBilling.setState(idle, true);
   // The wait for GitHub lived in the page before; what it stored stays.
-  const kept = sessionStorage.getItem("suneiro.web.consentReturn");
+  const kept = ["suneiro.web.consentReturn", "suneiro.web.drafts"].map((key) => [key, sessionStorage.getItem(key)]);
   consent.stop();
-  if (kept) sessionStorage.setItem("suneiro.web.consentReturn", kept);
+  for (const [key, value] of kept) if (value) sessionStorage.setItem(key, value);
   await app.open(p.endpoint, p.fetch);
 };
 const sessionId = () => app.sessionOf(s().selectedWorkspace);

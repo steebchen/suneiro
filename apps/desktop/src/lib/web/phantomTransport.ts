@@ -533,6 +533,12 @@ export class PhantomWebTransport implements Transport {
     cloud_sent_message: ({ taskId, seq }: { taskId: string; seq: number }) => this.sentMessage(taskId, seq),
     cloud_message_sent: ({ sessionId, operation, text, at }: { sessionId: string; operation: string; text?: string; at?: number }) => this.messageSent(sessionId, operation, text, at),
     cloud_keep_drafts: ({ keep }: { keep: boolean }) => (keep ? this.saveDrafts(true) : this.options.draftStorage?.removeItem(DRAFTS_KEY)),
+    // An answer that is still on its way finds its attempt gone, and keeps nothing. A reload or a hosted page needs the drafts, too.
+    cloud_end_connection: ({ release }: { release: boolean }) => {
+      this.consent = null;
+      const storage = this.options.draftStorage;
+      if (release && !storage?.getItem(LEAVE_KEY)) storage?.removeItem(DRAFTS_KEY);
+    },
     // `recent`: only the first page, where whatever changed is on top.
     cloud_refresh: async ({ recent, unfollowed }: { recent?: boolean; unfollowed?: boolean } = {}) => {
       if (!unfollowed || [...this.links.values()].some((link) => !link.stream && WORKING.has(String(link.status)))) await this.refresh(recent === true);
@@ -3055,8 +3061,8 @@ export class PhantomWebTransport implements Transport {
         if (ttlSeconds !== null && !(Number.isSafeInteger(ttlSeconds) && ttlSeconds >= 60 && ttlSeconds <= 2_592_000))
           throw new Error("Repository grant lifetime must be 60 seconds through 30 days; browser ticket lifetime is separate");
         const subject = this.options.auth.account().subject;
-        this.caps = null;
-        const caps = await this.connectedCaps();
+        // What the cloud last said: the person waits for the address, and the cloud decides about the request anyway.
+        const caps = await this.knownCaps();
         const scopes: unknown[] = caps?.auth?.capabilities ?? [];
         if (caps?.auth?.nativeOwner !== true) throw new Error("Private repository consent requires signing in as the account owner; tenant keys cannot expand repository access");
         if (caps.features?.repositoryConnections !== true || caps.repositoryAccess?.connect?.available !== true || !scopes.includes("repositories:write"))
@@ -3065,11 +3071,11 @@ export class PhantomWebTransport implements Transport {
           throw new Error("Publishing consent is unavailable; read-only connection does not authorize publishing");
         const origin = trustedBrokerOrigin(caps.repositoryAccess.connect.origin);
         const earlier = this.consent;
-        this.consent = { status: "unconfirmed", permissions: selected, requestedGrantTtlSeconds: ttlSeconds, createdAt: Date.now() };
+        const mine = (this.consent = { status: "unconfirmed", permissions: selected, requestedGrantTtlSeconds: ttlSeconds, createdAt: Date.now() });
         const response = await this.write("POST", "/v1/repositories/connect", { permissions: selected, ...(ttlSeconds !== null ? { ttlSeconds } : {}) }).catch((e) => {
           // Refused before anything began, so an earlier consent is still the one to check.
           if (connectRefusal(e)) {
-            this.consent = earlier;
+            if (this.consent === mine) this.consent = earlier;
             throw e;
           }
           throw new Error(`Repository consent acknowledgement is unconfirmed. No consent request was replayed; refresh status or explicitly start a new browser consent. (${e instanceof Error ? e.message : e})`);
@@ -3079,8 +3085,11 @@ export class PhantomWebTransport implements Transport {
         checkConsentUrl(response.consentUrl, consentId, origin, response.expiresAt, Date.now());
         if (this.options.auth.account().subject !== subject) throw new Error("Cloud account changed while creating repository consent");
         const expires = response.expiresAt as number;
-        this.saveDrafts(true);
-        this.consent = { consentId, status: "pending", permissions: selected, ticketExpiresAt: expires, requestedGrantTtlSeconds: ttlSeconds };
+        // Another one was begun since, or the account was left and came back: this one is nobody's.
+        if (this.consent === mine) {
+          this.saveDrafts(true);
+          this.consent = { consentId, status: "pending", permissions: selected, ticketExpiresAt: expires, requestedGrantTtlSeconds: ttlSeconds };
+        }
         return { consentId, consentUrl: response.consentUrl, expiresAt: expires, ticketExpiresAt: expires, permissions: selected, requestedGrantTtlSeconds: ttlSeconds };
       }
 
@@ -3093,17 +3102,19 @@ export class PhantomWebTransport implements Transport {
         const status = response?.status;
         if (status !== "pending" && status !== "active" && status !== "revoked") throw new Error("Invalid repository consent status");
     const output: Record<string, unknown> = { status, ...(typeof response.reason === "string" ? { reason: response.reason } : {}) };
-        const repository = response.selection?.repository;
-        if (repository) {
-          if (status !== "active") throw new Error("Inactive repository consent cannot return an active selection");
-          if (typeof repository.id !== "string" || !repository.id || repository.id.length > 100 || /[\u0000-\u001f]/.test(repository.id) || !parseGitHubRepo(String(repository.url ?? "")))
+        const selected = (repository: any) => {
+          if (typeof repository?.id !== "string" || !repository.id || repository.id.length > 100 || /[\u0000-\u001f]/.test(repository.id) || !parseGitHubRepo(String(repository.url ?? "")))
             throw new Error("Repository selection omitted its verified identity");
           if (repository.visibility != null && repository.visibility !== "public" && repository.visibility !== "private") throw new Error("Repository selection returned invalid visibility");
           const permissions = Array.isArray(repository.permissions) && repository.permissions.length ? consentPermissions(repository.permissions) : [];
-          output.selection = { repository: { id: repository.id, url: repository.url, label: typeof repository.label === "string" && repository.label.length <= 300 ? repository.label : repository.id, visibility: repository.visibility ?? null, permissions } };
+          return { id: repository.id, url: repository.url, label: typeof repository.label === "string" && repository.label.length <= 300 ? repository.label : repository.id, visibility: repository.visibility ?? null, permissions };
+        };
+        const { repository, repositories } = response.selection ?? {};
+        if (repository || repositories?.length) {
+          if (status !== "active") throw new Error("Inactive repository consent cannot return an active selection");
+          output.selection = { ...(repository ? { repository: selected(repository) } : {}), ...(Array.isArray(repositories) ? { repositories: repositories.map(selected) } : {}) };
         }
         if (this.consent?.consentId === consentId) this.consent = { ...this.consent, status };
-        if (status !== "pending") this.options.draftStorage?.removeItem(DRAFTS_KEY);
         // A newly approved repository shows up in the account's capabilities.
         if (status === "active") {
           this.caps = null;

@@ -503,6 +503,8 @@ export const api = {
   cloudMessageSent: (sessionId: string, operation: string, text?: string, at?: number) => invoke<boolean | "not-yet">("cloud_message_sent", { sessionId, operation, text, at }),
   /** Web: keep (or stop keeping) this tab's unsent drafts while the user is on a hosted page. */
   cloudKeepDrafts: (keep: boolean) => invoke<void>("cloud_keep_drafts", { keep }),
+  /** Web: connecting a repository is over, or is being begun anew. `release`: what was kept for the way back isn't needed any more. */
+  cloudEndConnection: (release: boolean) => invoke<void>("cloud_end_connection", { release }),
   /**
    * Web, private repositories only: `revision` is an explicit commit to start from;
    * `expectedRevision` is the head the picker showed for `branch`/`pr` (refused if it moved).
