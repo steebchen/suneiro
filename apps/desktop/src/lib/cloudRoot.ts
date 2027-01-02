@@ -56,6 +56,8 @@ let timer: ReturnType<typeof setTimeout> | undefined;
 let reopened = false;
 /** What the user has seen a message go out under. */
 let seen: string | null = null;
+/** This account's chat was first read while its model wasn't shown: the user says OK once it is, however often the chat was opened since. */
+let unseen = false;
 /** A model that the user chose and the cloud took, until the chat says it. Only in the view it was chosen in. */
 let chosen: { model: string; payer?: string } | null = null;
 
@@ -92,6 +94,7 @@ const follow = (s: App, before?: App) => {
   }
   nextEpoch();
   seen = null;
+  unseen = false;
   reopened = false;
   set({ account, text: "", ...closed() });
   if (!account && s.page === "cloudRoot") useStore.setState({ page: "home" });
@@ -101,12 +104,13 @@ follow(useStore.getState());
 
 /** What the cloud says now. A change that wasn't made here is the user's to look at before anything goes out. */
 function learn(status: CloudRootStatus) {
+  if (!seen && !(get().choice && status.models)) unseen = true;
   const key = status.consent && keyOf(status.consent);
   if (key) {
     const { model, payer, alwaysAllow } = status.consent!;
     const before = seen ? (JSON.parse(seen) as unknown[]) : null;
     // Nothing counts as seen while the model and who pays aren't shown.
-    const first = !before && !get().review;
+    const first = !before && !unseen;
     if (get().choice && (first || (before && chosen && model === chosen.model && (payer ?? undefined) === chosen.payer && before[2] === alwaysAllow))) seen = key;
   }
   set({ status, review: key ? key !== seen : get().review });
@@ -235,6 +239,7 @@ export function seenCloudRoot(shown: CloudRootConsent) {
   const s = get();
   if (!cloudRootCanReview(s) || keyOf(shown) !== keyOf(s.status!.consent!)) return;
   seen = keyOf(shown);
+  unseen = false;
   set({ review: false });
 }
 

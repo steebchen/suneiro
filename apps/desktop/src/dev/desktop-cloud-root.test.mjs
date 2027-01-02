@@ -474,16 +474,83 @@ test("a model that isn't shown can't be acknowledged", async (t) => {
 test("a chat that opens without a shown model has to be looked at once there is one", async (t) => {
   await app(t, { page: false });
   const features = (rootModels) => act(async () => useStore.setState({ cloudFeatures: { root: true, rootModels } }));
+  const waits = async (after) => {
+    assert.match(shown(), /DeepSeek V4\.1 Flash · included in Suneiro Cloud/, after);
+    assert.match(shown(), /changed since you last looked/, after);
+    assert.ok(named("OK, go on", view()), after);
+    assert.equal(named("Send", view()).disabled, true, after);
+    await press(box(), "Enter");
+    await act(() => sendCloudRoot());
+    assert.equal(sends().length, 0, after);
+  };
+  await features(false);
+  await click(entry());
+  await ready();
+  await type("hello");
+  await refresh();
+  await ready();
+  await features(true);
+  await read();
+  await waits("a read");
+  await refresh();
+  await ready();
+  await waits("the chat read again");
+  await click(local());
+  await click(entry());
+  await ready();
+  await waits("another page and back");
+  // Root is gone for a moment.
+  await act(async () => useStore.setState({ cloudFeatures: { root: false, rootModels: false } }));
+  assert.match(shown(), /no Root for this account/);
+  await click(named("Open again", view()));
+  await ready();
+  await waits("Root was missing");
+  mock.world.network = () => {
+    mock.world.network = null;
+    throw "Cloud request failed; reconnect to retry reading server state";
+  };
+  await refresh();
+  await until("it failed", () => useCloudRoot.getState().phase === "failed");
+  await click(named("Open again", view()));
+  await ready();
+  await waits("an open that failed");
+  mock.world.signInAgain();
+  await read();
+  await ready();
+  await waits("a view that ended");
+  assert.equal(box().value, "hello");
+
+  // Another account has neither that nor the draft: it sees all of its own at once.
+  await signIn("bob@example.com");
+  await ready();
+  assert.ok(box().value === "" && !named("OK, go on", view()));
+  await type("bob's");
+  assert.equal(named("Send", view()).disabled, false);
+  await signIn("ada@example.com");
+  await ready();
+  assert.equal(box().value, "");
+});
+
+test("once the user has looked at a model that was hidden at first, a message goes out under it", async (t) => {
+  await app(t, { page: false });
+  const features = (rootModels) => act(async () => useStore.setState({ cloudFeatures: { root: true, rootModels } }));
   await features(false);
   await click(entry());
   await ready();
   await type("hello");
   await features(true);
-  await read();
+  await refresh();
+  await ready();
   assert.equal(named("Send", view()).disabled, true);
   await click(named("OK, go on", view()));
   assert.equal(named("Send", view()).disabled, false);
-  assert.equal(sends().length, 0);
+  // It was said once: opening the chat again doesn't ask for the same values.
+  await refresh();
+  await ready();
+  assert.ok(!named("OK, go on", view()));
+  await press(box(), "Enter");
+  await until("sent", () => !useCloudRoot.getState().outgoing);
+  assert.deepEqual(sends().map((c) => [c.args.text, c.args.seen]), [["hello", { model: "flash", payer: null, alwaysAllow: false }]]);
 });
 
 test("an older open that answers last changes nothing", async (t) => {
