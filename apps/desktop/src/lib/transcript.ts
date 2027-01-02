@@ -238,7 +238,8 @@ export function applyEvents(t: Transcript, events: CoreEvent[], agent?: string):
         break;
       case "question":
       case "rootCard": {
-        if (e.sessionId !== "root" || e.cloudSeq === undefined) break;
+        // Only the cloud's Root has a `rootCard`. On the Mac its chat has an ID of its own.
+        if ((e.type === "question" && e.sessionId !== "root") || e.cloudSeq === undefined) break;
         const card = (e.schema as Record<string, any> | null)?.["x-suneiro-root"];
         if (typeof card?.verb !== "string" || items.some((it) => it.kind === "rootCard" && it.requestId === e.requestId)) break;
         // Static text only. Pending requests, never history, supply actionable controls.

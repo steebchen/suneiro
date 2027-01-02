@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, useState } from "react";
+import { createContext, useContext, useLayoutEffect, useRef, useState } from "react";
 import clsx from "clsx";
 import { ArrowRight, Check, CircleAlert, CircleCheck, Clock, Eraser, Loader2, MessageCircleQuestion, Network, Search, ShieldQuestion, X } from "lucide-react";
 import { useNarrow } from "../lib/narrow";
@@ -188,6 +188,7 @@ export function NoteRow({ note, legacy = false }: { note: RootNoteRow & { worksp
   // Before standalone notes, waiting text was part of the visible wake card.
   const text = legacy ? note.text : visible;
   const available = useTaskLink(note.chatId);
+  const unlinked = useContext(NoTaskLinks);
   const kind = KIND[note.kind] ?? KIND.question;
   if (note.deleted) return <div data-root-note={note.kind} className="py-2 text-xs text-muted">A task that was deleted</div>;
   const title = note.title?.trim() || "Untitled task";
@@ -199,7 +200,7 @@ export function NoteRow({ note, legacy = false }: { note: RootNoteRow & { worksp
         <div className="min-w-0 flex-1 wrap-anywhere">
           {available && note.chatId ? (
             <button onClick={() => actions.openChat(note.workspaceId || note.chatId, note.chatId)} title={`Open this task in ${note.project}`} className="text-left underline-offset-2 hover:underline">{caption}</button>
-          ) : <>{caption}<span> · Task unavailable</span></>}
+          ) : <>{caption}{!unlinked && <span> · Task unavailable</span>}</>}
           <p>{note.schedule ? `From the schedule ${note.schedule.name}` : says || kind.label}</p>
         </div>
       </div>
@@ -444,8 +445,12 @@ export function RootCardButtons({ sending, failed, always = false, onDecide }: {
   );
 }
 
+/** Root of Suneiro Cloud on the Mac: its IDs are the cloud's. Here they would be looked for among this Mac's chats, so they are no links. */
+export const NoTaskLinks = createContext(false);
+
 // Subscribe to account/list updates. Resolve durable IDs from the current transport only.
 function useTaskLink(id: string | null) {
-  return useStore(() => !IS_WEB || (!!id && transport().canOpenTask?.(id) === true));
+  const unlinked = useContext(NoTaskLinks);
+  return useStore(() => !unlinked && ( !IS_WEB || (!!id && transport().canOpenTask?.(id) === true)));
 }
 

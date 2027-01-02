@@ -333,7 +333,7 @@ type State = {
   settings: Settings | null;
   agentStatus: AgentStatus[] | null;
   /** "rootMemory", "account", "billing" and "task" exist on the web only. */
-  page: "workspace" | "settings" | "home" | "insights" | "root" | "rootMemory" | "account" | "billing" | "schedules" | "task";
+  page: "workspace" | "settings" | "home" | "insights" | "root" | "cloudRoot" | "rootMemory" | "account" | "billing" | "schedules" | "task";
   /** Web: which one the page of schedules shows; null: the list. */
   openSchedule: string | null;
   /** Web, page "task": the task of the address, which isn't open (lib/web/address.ts). `taskId` null: not an ID. */
@@ -1423,6 +1423,11 @@ export const actions = {
     if (!get().sessions[ROOT_ID]) { toast("Root could not be opened. Restart Suneiro and try again."); return; }
     set({ page: "root" });
     actions.selectSession(ROOT_ID, ROOT_ID);
+  },
+
+  /** Mac: Root in Suneiro Cloud (cloudRoot.ts). It is no session of this app, and never opens in place of `openRoot`. */
+  openCloudRoot() {
+    if (!IS_WEB && get().cloudAccount?.connected && get().cloudFeatures.root === true) set({ page: "cloudRoot" });
   },
 
   /** Web: the page of what Root remembers. */

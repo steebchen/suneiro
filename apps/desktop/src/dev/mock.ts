@@ -11,6 +11,7 @@ import { NEVER_STARTED } from "../lib/taskFailure";
 import { createRepositoryConsentMock } from "./repositoryConsentMock";
 import { createRecoveryMock } from "./recoveryMock";
 import { rootMock } from "./rootMock";
+import { cloudRootMock } from "./cloudRootMock";
 const recoveryFixture = createRecoveryMock({ enabled: new URLSearchParams(location.search).has("cloud-recovery"), uncertain: new URLSearchParams(location.search).get("cloud-recovery-outcome") === "uncertain", loseAcknowledgement: new URLSearchParams(location.search).get("cloud-recovery-ack") === "lost", unavailable: new URLSearchParams(location.search).get("cloud-recovery-available") === "false", stalePreview: new URLSearchParams(location.search).has("cloud-recovery-stale") }, (workspaceId) => sessions[workspaceId]?.[0]?.id ?? null, (event) => emit(event));
 
 
@@ -264,6 +265,14 @@ const attachments = new Map<string, string>();
 const mergeState: Record<string, any> = {};
 const supervision = mockSupervision(sessions, workspaces, usageRows, emit);
 const rootPreview = rootMock(emit);
+/** `?cloud-root`: signed in, with Root in Suneiro Cloud beside the Mac's own. `=ask`: whether Always allow is on isn't known. */
+const cloudRootParam = new URLSearchParams(location.search).get("cloud-root");
+const cloudRootPreview = cloudRootMock();
+if (cloudRootParam !== null) {
+  cloudAccount = { ...cloudAccount, connected: true, subject: "ada@example.com" };
+  Object.defineProperty(cloudRootPreview.world, "subject", { get: () => cloudAccount.subject });
+  if (cloudRootParam === "ask") cloudRootPreview.world.of(cloudAccount.subject!).alwaysAllow = null;
+}
 
 let repoSettings: any = { scripts: { run: "pnpm dev --port $SUNEIRO_PORT" }, copy: [".env"] };
 function usageRows() {
@@ -373,7 +382,7 @@ const handlers: Record<string, (a: any) => any> = {
   cloud_finish_sign_in: async (a) => { await new Promise((done) => setTimeout(done, 3000)); if (browserSignIn !== a.id) throw new Error("Sign-in was cancelled."); repositoryPreview.setNativeOwner(true); cloudAccount = { ...cloudAccount, connected: true, subject: "ada@example.com", notice: null }; emit({ type: "cloudAccount", account: cloudAccount }); return cloudAccount; },
   cloud_cancel_sign_in: () => { browserSignIn = null; },
   cloud_sign_out: () => { repositoryPreview.setNativeOwner(false); cloudAccount = { ...cloudAccount, connected: false, subject: null }; emit({ type: "cloudAccount", account: cloudAccount }); },
-  cloud_capabilities: () => { if (!cloudAccount.connected) throw new Error("Connect to Suneiro Cloud first."); return { schemaVersion: 1, agents: [{ family: "claude", available: true, models: previewCloudModels.claude, credentialMode: "preview" }, { family: "codex", available: providerConnections.some((c) => c.family === "codex"), models: previewCloudModels.codex }, { family: "opencode", available: providerConnections.some((c) => c.family === "opencode"), models: previewCloudModels.opencode }], features: { providerConnections: true, subscriptionConnections: false, workspaceCommands: new URLSearchParams(location.search).has("cloud-review"), workspaceReview: new URLSearchParams(location.search).has("cloud-review"), savedChanges: new URLSearchParams(location.search).has("cloud-review"), checkpoints: new URLSearchParams(location.search).has("cloud-review"), checkpointRestore: new URLSearchParams(location.search).has("cloud-review"), relatedTasks: false, ...repositoryPreview.capabilities().features, ...publishPreview.features, recovery: new URLSearchParams(location.search).has("cloud-recovery") }, repositories: publishPreview.repositories, repositoryAccess: repositoryPreview.capabilities().repositoryAccess, plan: mockCloudPlan(), ...(previewMachines ? { machineSizes: structuredClone(previewMachines) } : {}), limits: { archiveDeleteAfterDays: archiveDays }, auth: { ...repositoryPreview.capabilities().auth, capabilities: [...repositoryPreview.capabilities().auth.capabilities, ...publishPreview.scopes, ...(new URLSearchParams(location.search).has("cloud-recovery") ? ["tasks:read", "tasks:write"] : [])] } }; },
+  cloud_capabilities: () => { if (!cloudAccount.connected) throw new Error("Connect to Suneiro Cloud first."); return { schemaVersion: 1, agents: [{ family: "claude", available: true, models: previewCloudModels.claude, credentialMode: "preview" }, { family: "codex", available: providerConnections.some((c) => c.family === "codex"), models: previewCloudModels.codex }, { family: "opencode", available: providerConnections.some((c) => c.family === "opencode"), models: previewCloudModels.opencode }], features: { providerConnections: true, subscriptionConnections: false, workspaceCommands: new URLSearchParams(location.search).has("cloud-review"), workspaceReview: new URLSearchParams(location.search).has("cloud-review"), savedChanges: new URLSearchParams(location.search).has("cloud-review"), checkpoints: new URLSearchParams(location.search).has("cloud-review"), checkpointRestore: new URLSearchParams(location.search).has("cloud-review"), relatedTasks: false, root: cloudRootParam !== null, ...repositoryPreview.capabilities().features, ...publishPreview.features, recovery: new URLSearchParams(location.search).has("cloud-recovery") }, repositories: publishPreview.repositories, repositoryAccess: repositoryPreview.capabilities().repositoryAccess, plan: mockCloudPlan(), ...(previewMachines ? { machineSizes: structuredClone(previewMachines) } : {}), limits: { archiveDeleteAfterDays: archiveDays }, auth: { ...repositoryPreview.capabilities().auth, capabilities: [...repositoryPreview.capabilities().auth.capabilities, ...publishPreview.scopes, ...(new URLSearchParams(location.search).has("cloud-recovery") ? ["tasks:read", "tasks:write"] : [])] } }; },
   create_cloud_workspace: (a) => { if (!cloudAccount.connected) throw new Error("Connect to Suneiro Cloud first."); const ws = handlers.create_workspace(a); const target = workspaces.find((w) => w.id === ws.id)!; target.path = ws.path = "phantom://preview/" + ws.id; target.branch = ws.branch = a.branch ?? (a.pr ? "pr-" + a.pr : ws.branch); mockCreateSession({ workspaceId: ws.id, agentId: "claude", model: "claude-sonnet-4-6", effort: null }); return ws; },
   delegation_tasks: () => [],
   // Web-only (the private task picker reads the cloud's ref lookup); the desktop lists refs with git.
@@ -393,6 +402,7 @@ const handlers: Record<string, (a: any) => any> = {
     { id: "codex", name: "Codex", command: "", args: [] },
     { id: "opencode", name: "OpenCode", command: "", args: [] },
   ],
+  ...cloudRootPreview.handlers,
   root_chat: () => ({ session: { ...rootPreview.session }, held: 0 }),
   list_repos: () => repos.map((r) => ({ ...r })),
   remove_repo: (a) => {

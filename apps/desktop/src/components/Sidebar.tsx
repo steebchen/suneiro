@@ -32,6 +32,7 @@ import { actions, canRename, cloudModel, formatCost, inList, inMainList, reposit
 import { type PrStatus, type Repo, type Workspace } from "../lib/api";
 import { BrandMark } from "./BrandMark";
 import { AddRepoMenu } from "./AddRepoMenu";
+import { CloudRootButton } from "./CloudRoot";
 import { RootButton } from "./RootChat";
 import { openRepoSettings } from "./RepoSettings";
 import { isCloudWorkspace, NO_REPOSITORY, NO_REPOSITORY_HINT } from "../lib/cloud";
@@ -177,6 +178,7 @@ export function Sidebar({ drawer = false, onNavigate }: { drawer?: boolean; onNa
       )}
       <div className="space-y-0.5 px-2 pb-2">
         <RootButton />
+        <CloudRootButton />
         <HomeButton />
         {IS_WEB && <SchedulesButton />}
         <ArchiveButton />

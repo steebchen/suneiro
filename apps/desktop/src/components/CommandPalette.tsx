@@ -1,8 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import clsx from "clsx";
-import { Archive, ArrowDownToLine, ArrowRight, ChartColumn, Clock, CreditCard, FolderPlus, GitBranch, Keyboard, List, ListChecks, Network, Plus, Search, Settings as SettingsIcon, UserRound } from "lucide-react";
+import { Archive, ArrowDownToLine, ArrowRight, ChartColumn, Clock, Cloud, CreditCard, FolderPlus, GitBranch, Keyboard, List, ListChecks, Network, Plus, Search, Settings as SettingsIcon, UserRound } from "lucide-react";
 import { isCloudWorkspace } from "../lib/cloud";
+import { hasCloudRoot } from "../lib/cloudRoot";
 import { actions, inList, readOnlyReason, useStore } from "../lib/store";
 import { AgentIcon, effortName, findModel, modelName } from "../lib/models";
 import { pickRepo } from "../App";
@@ -97,6 +98,7 @@ export function CommandPalette({ onClose, onShortcuts }: { onClose: () => void; 
     const native = ["insights", "add-repo", ...(useStore.getState().sessions[ROOT_ID] ? [] : ["root"])];
     out.push(...[
       { id: "root", label: IS_WEB ? "Root: ask about all tasks" : "Root: ask about all chats", hint: IS_WEB ? undefined : "⌘0", icon: <Network size={13} />, group: "Go to", run: () => actions.openRoot() },
+      ...(hasCloudRoot(s) ? [{ id: "cloud-root", label: "Root · Cloud: ask about your Cloud tasks", icon: <Cloud size={13} />, group: "Go to", run: () => actions.openCloudRoot() }] : []),
       { id: "home", label: "Tasks: active and archived", icon: <List size={13} />, group: "Go to", run: () => actions.openHome() },
       { id: "archive", label: "Archive", icon: <Archive size={13} />, group: "Go to", run: () => actions.openHome("archived") },
       { id: "insights", label: "Insights: cost and usage", icon: <ChartColumn size={13} />, group: "Go to", run: () => actions.openInsights() },

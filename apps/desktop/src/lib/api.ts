@@ -3,6 +3,7 @@ import { transport } from "./transport";
 import type { Pause, TaskFailure, Unsaved } from "./taskFailure";
 import type { Phase } from "./cloudStatus";
 import type { Asked } from "./transcript";
+import type { RemoteEvent } from "./phantomEvents";
 import type { RootDraft, RootNoteRow, RootSchedulePaused } from "./root";
 import type { ScheduleLimits, TaskSchedule } from "./schedule";
 import type { QueueChange, QueueItem } from "./web/messageQueue";
@@ -245,6 +246,19 @@ export type RootModelChoice = { id: string; name: string; payer?: "claude_plan" 
 /** Web: the user's own Claude for Root, as the cloud tells it: never the token or key itself. */
 export type RootClaude = { kind: "api_key" | "plan_token"; /** as text */ addedAt: string; state: "connected" | "not_accepted" | "ended"; /** False: only stored. Root isn't there for it, so it can be removed and nothing else. */ inUse?: false };
 export type RootModels = { models: RootModelChoice[]; model: RootModel; /** Root can answer with `model`; without that it takes no message. False with `model` in the list: somebody else would pay for it than when it was chosen. */ offered: boolean; /** "Always allow" for Root's messages to the user's tasks (steebchen/phantom, `task.alwaysAllow`). Missing: a cloud from before it, so no switch and no third button. */ alwaysAllow?: RootAlwaysAllow };
+/** Mac: Root in Suneiro Cloud, as the core reads it (cloud/root.rs). `alwaysAllow` null: the cloud didn't say. */
+export type CloudRootStatus = {
+  chatId: string;
+  running: boolean;
+  models: { models: RootModelChoice[]; selected: string; offered: boolean } | null;
+  alwaysAllow: boolean | null;
+  pendingRequests: Record<string, any>[];
+  /** What a message goes out under; null while a part of it is unknown. It goes back with the message. */
+  consent: CloudRootConsent | null;
+  modelUnclear: boolean;
+};
+export type CloudRootConsent = { model: string; /** null: included in Suneiro Cloud */ payer: string | null; alwaysAllow: boolean };
+export type CloudRootPage = { kind: "events"; events: RemoteEvent[]; more: boolean; status: CloudRootStatus } | { kind: "ended" };
 export type RootAlwaysAllow = { messages: boolean; since?: string };
 
 // Raw ACP session/update payload; the transcript reducer interprets it.
@@ -530,6 +544,12 @@ export const api = {
   listAgents: () => invoke<AgentDef[]>("list_agents"),
   /** The user's one Root chat (created on first call) and how many notes wait for the user to write to it. */
   rootChat: () => invoke<{ session: Session; held: number } | null>("root_chat"),
+  /** Mac: Root in Suneiro Cloud, never the one of `rootChat`. null: this account has none. `unclear`: a message without a clear answer. */
+  cloudRootOpen: () => invoke<{ id: string; status: CloudRootStatus; unclear: string | null } | null>("cloud_root_open"),
+  cloudRootRead: (view: string) => invoke<CloudRootPage>("cloud_root_read", { view }),
+  cloudRootSend: (view: string, text: string, seen: CloudRootConsent, again: boolean) => invoke<void>("cloud_root_send", { view, text, seen, again }),
+  cloudRootLookup: (view: string) => invoke<boolean>("cloud_root_lookup", { view }),
+  cloudRootModel: (view: string, model: string, payer: string | null) => invoke<void>("cloud_root_model", { view, model, payer }),
   /** Web: the model Root answers with from the next message on. */
   setRootModel: (model: string) => invoke<void>("set_root_model", { model }),
   setRootAlwaysAllow: (on: boolean) => invoke<void>("set_root_always_allow", { on }),
