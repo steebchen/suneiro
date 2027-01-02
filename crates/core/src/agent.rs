@@ -546,15 +546,15 @@ impl Agents {
             }
         }
 
-        if let Some(opts) = response.get("configOptions").filter(|v| v.is_array()) {
-            self.set_config_options(s, opts.clone());
-        }
         if let Some(moving) = &moving {
             let (model, effort) = if s.next.lock().is_some() { ran.clone() } else { moving.wanted() };
             let mut initial = s.initial.lock();
             if initial.as_ref().is_none_or(|i| i.from != Source::Chosen) {
                 *initial = Some(Initial { model, effort, from: Source::Preset });
             }
+        }
+        if let Some(opts) = response.get("configOptions").filter(|v| v.is_array()) {
+            self.set_config_options(s, opts.clone());
         }
         if is_new || s.initial.lock().is_some() {
             // Claude permission-mode changes can switch models; apply the user's pin last.
