@@ -52,7 +52,7 @@ test("software review stays mounted independently of deprecated files/changes ca
   assert.ok(fallback.includes('resource="changes"'));
   assert.ok(fallback.includes('resource="file diff"'));
   const review = source("../components/CloudChangesPanel.tsx");
-  assert.ok(review.includes("api.cloudWorkspaceState(workspaceId)"));
+  assert.ok(review.includes("api.cloudWorkspaceState(workspaceId, repositoryId)"));
   assert.ok(!review.includes("api.changedFiles("));
   assert.ok(!review.includes("api.fileDiff("));
 });

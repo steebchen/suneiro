@@ -43,6 +43,18 @@ pub(super) fn task_event(session_id: &str, task: &Value) -> Event {
         session_id: session_id.into(),
         task_id: task["id"].as_str().unwrap_or("").into(),
         repository_id: task["source"]["repositoryId"].as_str().unwrap_or("").into(),
+        additional: task["additionalSources"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|source| {
+                let mut value = json!({"repositoryId":source["repositoryId"].as_str()?});
+                if let Some(path) = source["path"].as_str() {
+                    value["path"] = json!(path);
+                }
+                Some(value)
+            })
+            .collect(),
         publish: match (publish["branch"].as_str(), publish["available"].as_bool()) {
             (Some(branch), Some(available)) => {
                 let mut value = json!({"branch":branch,"available":available});

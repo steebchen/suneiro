@@ -19,7 +19,7 @@ import { SavedReplyLimits } from "./SavedReplyLimits";
 import { isCloudWorkspace } from "../lib/cloud";
 import { IS_WEB } from "../lib/platform";
 import { useWaiting } from "../lib/web/waiting";
-import { CloudChangesPanel } from "./CloudChangesPanel";
+import { CloudRepositoryChanges } from "./CloudRepositoryChanges";
 import { LocationTag } from "./LocationTag";
 import { ChatMenu } from "./DeleteChat";
 import { RenameInput } from "./RenameInput";
@@ -175,7 +175,7 @@ export function WorkspaceView({ workspaceId }: { workspaceId: string }) {
             ) : (
               <>
                 <div className={clsx("min-h-0 flex-1", tab !== "changes" && "hidden")}>
-                  {cloud && (cloudReview || savedChanges) ? <CloudChangesPanel key={ws.id} workspaceId={ws.id} sessionId={chatId} readOnly={readOnly} /> : <ChangesPanel key={ws.id} workspaceId={ws.id} sessionId={chatId} />}
+                  {cloud && (cloudReview || savedChanges) ? <CloudRepositoryChanges key={ws.id} workspaceId={ws.id} sessionId={chatId} readOnly={readOnly} /> : <ChangesPanel key={ws.id} workspaceId={ws.id} sessionId={chatId} />}
                 </div>
                 {/* Terminals stay mounted so switching tabs never loses scrollback. */}
                 {!cloud && <div className={clsx("min-h-0 flex-1", tab !== "terminal" && "hidden")}>

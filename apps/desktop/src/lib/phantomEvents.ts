@@ -19,6 +19,7 @@ import type { CoreEvent, Usage } from "./api";
 import { phaseOf, type Phase } from "./cloudStatus";
 import { editPermission } from "./editPermission";
 import { commandPermission } from "./permission";
+import { taskRepositories } from "./taskRepositories";
 import type { Retention } from "./retention";
 import { noteRow, REMOVED, FROM_CHATS } from "./root";
 import type { Asked } from "./transcript";
@@ -113,10 +114,11 @@ const CHANGES_SAVED = "changes_saved";
 
 /**
  * The turn's command in the name of a whole task's diff (`<commandId>.changes.diff`), or null: the runner's own `<commandId>.diff`
- * has no new files and isn't one. `saved_diff_of` in `cloud/saved.rs`.
+ * has no new files and isn't one. `repositoryId`: of an added repository; without it, the task's first one. `saved_diff_of` in `cloud/saved.rs`.
  */
-export function savedDiffOf(artifact: any): string | null {
-  const command = artifact?.kind === "diff" && typeof artifact.name === "string" ? /^(.{36})\.changes\.diff$/.exec(artifact.name)?.[1] : undefined;
+export function savedDiffOf(artifact: any, repositoryId?: string): string | null {
+  const command = artifact?.kind === "diff" && typeof artifact.name === "string" ? (repositoryId === undefined ? /^(.{36})\.changes\.diff$/ : /^(.{36})\.changes\..+\.diff$/).exec(artifact.name)?.[1] : undefined;
+  if (artifact?.repositoryId !== repositoryId) return null;
   return command && UUID.test(command) ? command : null;
 }
 
@@ -293,7 +295,7 @@ export function normalizeEvent(session: string, event: RemoteEvent, ts: number, 
       break;
     // Only that there is a new one: the Changes panel reads it.
     case "artifact":
-      value = { type: savedDiffOf(p.artifact) ? "changesStored" : "cloudIgnored", sessionId: session };
+      value = { type: savedDiffOf(p.artifact, str(p.artifact?.repositoryId) ?? undefined) ? "changesStored" : "cloudIgnored", sessionId: session };
       break;
     // Phantom adds types; one this app doesn't know only counts.
     default:
@@ -310,7 +312,7 @@ const PR_NUMBER = (value: unknown) => typeof value === "number" && Number.isSafe
 function workspaceCommand(sessionId: string, { type, payload: p }: RemoteEvent) {
   const commandId = str(p.commandId);
   if (!commandId || !PUBLISH_STEPS.includes(p.operation)) return null;
-  const base = { type: "workspaceCommand", sessionId, commandId, operation: p.operation };
+  const base = { type: "workspaceCommand", sessionId, ...(str(p.repositoryId) ? { repositoryId: p.repositoryId } : {}), commandId, operation: p.operation };
   if (type === "workspace_queued") return { ...base, phase: "queued" };
   const known = (from: any, texts: string[]) => {
     if (!from || typeof from !== "object" || Array.isArray(from)) return null;
@@ -332,6 +334,7 @@ export function cloudTask(sessionId: string, task: Record<string, any>, ended: b
     sessionId,
     taskId: str(task.id) ?? "",
     repositoryId: str(task.source?.repositoryId) ?? "",
+    ...(taskRepositories(task).length ? { additional: taskRepositories(task) } : {}),
     publish: str(publish?.branch) !== null && typeof publish.available === "boolean" ? { branch: publish.branch, available: publish.available, ...(str(publish.reason) ? { reason: publish.reason } : {}) } : null,
     executionExpiresAt: Number.isSafeInteger(end) && end > 0 ? end : null,
     ended,

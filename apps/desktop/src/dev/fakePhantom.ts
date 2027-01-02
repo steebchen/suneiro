@@ -102,6 +102,8 @@ export const FAKE_DIFF = [
   '+test("greets", () => expect(hello(" Ada ")).toBe("Hello Ada!"));',
   "",
 ].join("\n");
+/** What the agent changed in an added repository. */
+export const ADDED_DIFF = ["diff --git a/lib/greeting.ts b/lib/greeting.ts", "--- a/lib/greeting.ts", "+++ b/lib/greeting.ts", "@@ -1 +1 @@", '-export const greeting = "Hi";', '+export const greeting = "Hello";', ""].join("\n");
 const TREE: Record<string, { name: string; type: "file" | "directory" }[]> = {
   "": [{ name: "README.md", type: "file" }, { name: "package.json", type: "file" }, { name: "src", type: "directory" }, { name: "node_modules", type: "directory" }],
   src: [{ name: "hello.ts", type: "file" }, { name: "hello.test.ts", type: "file" }, { name: "index.ts", type: "file" }],
@@ -245,11 +247,18 @@ export function fakePhantom(options: { timeZone?: string; /** Archived chats are
     }
   };
   // A turn never carries its prompt, and nothing says that the sandbox is gone.
+  /** As tests/several-repositories.test.ts there says: exactly these three, and nothing about access. */
+  const sourcesOf = (task: Task) => (task.additionalSources ?? []).map(({ repositoryId, revision }: any, i: number) => ({ repositoryId, revision, path: `/workspace/repos/${i + 2}` }));
+  /** What one repository of a task has: the task itself for the first one. */
+  const checkoutOf = (task: Task, repositoryId?: string): Task => {
+    const source = task.additionalSources?.find((s: any) => s.repositoryId === repositoryId);
+    return source ? ((task.checkouts ??= {})[source.repositoryId] ??= { id: task.id, source, events: [], tree: { contentHash: CONTENT_HASH, uncommitted: true, commits: 0, diff: ADDED_DIFF, files: [{ path: "lib/greeting.ts", status: "M", additions: 1, deletions: 1 }] } }) : task;
+  };
   const publicTask = (task: Task) => {
-    const { events: _events, sandboxDeleted: _gone, tree: _tree, title, queue: _queue, archivedAt: _archived, ...rest } = task;
+    const { events: _events, sandboxDeleted: _gone, tree: _tree, checkouts: _checkouts, oldMachine: _old, title, queue: _queue, archivedAt: _archived, ...rest } = task;
     const kept = archive.days !== undefined && task.status === "archived" ? { archive: { archivedAt: new Date(task.archivedAt).toISOString(), deleteAt: archive.days === null ? null : new Date(deleteAt(task)!).toISOString() } } : {};
     const { offered, available, reason } = publishing;
-    return { ...rest, ...kept, ...(offered ? { publish: { branch: publishing.branch(task.id), available, ...(reason ? { reason } : {}) } } : {}), turns: task.turns.map(({ prompt: _prompt, stopId: _stop, ...turn }: any) => turn), ...(legacy ? {} : { ...(title ? { title } : {}), lastActivityAt: lastActivityAt(task) }) };
+    return { ...rest, ...(task.additionalSources ? { additionalSources: sourcesOf(task) } : {}), ...kept, ...(offered && !task.additionalSources ? { publish: { branch: publishing.branch(task.id), available, ...(reason ? { reason } : {}) } } : {}), turns: task.turns.map(({ prompt: _prompt, stopId: _stop, ...turn }: any) => turn), ...(legacy ? {} : { ...(title ? { title } : {}), lastActivityAt: lastActivityAt(task) }) };
   };
   /** Only the look at one chat and the answers of the queue show what waits, and only when something does. */
   const withQueue = (task: Task) => ({ ...publicTask(task), ...(task.queue?.length ? { queue: task.queue.map(({ edit, ...item }: FakeQueued) => ({ ...item, ...(edit && edit.until > Date.now() ? { editingUntil: edit.until } : {}) })) } : {}) });
@@ -273,14 +282,15 @@ export function fakePhantom(options: { timeZone?: string; /** Archived chats are
    * service.ts `saveChanges`: the whole task's diff, stored while the sandbox runs: during a turn, and when it ends. A turn has at most
    * one: a newer one replaces it under a new id. The same changes again only move its time, and none at all take it away; no event says so.
    */
-  const saveChanges = (task: Task, diff = FAKE_DIFF) => {
+  const saveChanges = (task: Task, diff = FAKE_DIFF, repositoryId?: string) => {
     if (legacy || features().savedChanges !== true || task.sandboxDeleted) return;
     const commandId = task.turns.at(-1).commandId;
-    const before = task.artifacts.find((a: any) => a.name === `${commandId}.changes.diff`);
+    const name = `${commandId}.changes${repositoryId ? `.${repositoryId}` : ""}.diff`;
+    const before = task.artifacts.find((a: any) => a.name === name);
     if (before && artifacts.get(before.id) === diff) return void (before.createdAt = now());
     task.artifacts = task.artifacts.filter((a: any) => a !== before);
     if (!diff) return;
-    const artifact = { id: uuid(), name: `${commandId}.changes.diff`, kind: "diff", contentType: "text/x-diff", size: Buffer.byteLength(diff), sha256: createHash("sha256").update(diff).digest("hex"), createdAt: now() };
+    const artifact = { id: uuid(), name, ...(repositoryId ? { repositoryId } : {}), kind: "diff", contentType: "text/x-diff", size: Buffer.byteLength(diff), sha256: createHash("sha256").update(diff).digest("hex"), createdAt: now() };
     artifacts.set(artifact.id, diff);
     task.artifacts.push(artifact);
     push(task, "artifact", { artifact });
@@ -692,12 +702,20 @@ export function fakePhantom(options: { timeZone?: string; /** Archived chats are
         const refused = planRefusal();
         if (refused) return refused;
         if (!repositories.some((r) => r.id === body?.source?.repositoryId)) return error(403, "repository_forbidden", "Repository not authorized");
+        if (body.additionalSources) {
+          if (features().multiRepositoryTasks !== true) return error(409, "multi_repository_unavailable", "internal repository detail");
+          const ids = [body.source.repositoryId, ...body.additionalSources.map((s: any) => s.repositoryId)];
+          if (!body.additionalSources.length || ids.length > 4 || new Set(ids).size !== ids.length || body.additionalSources.some((s: any) => Object.keys(s).sort().join() !== "repositoryId,revision")) return error(400, "validation_error", "Invalid repositories");
+          if (body.parentTaskId || body.sourceSnapshotId) return error(409, "multi_repository_unsupported", "internal repository detail");
+          const denied = ids.find((id) => !repositories.some((r) => r.id === id));
+          if (denied) return error(403, "repository_forbidden", "internal repository detail", { repositoryId: denied });
+        }
         const unknown = modelRefusal(body.agent) ?? ("machineSize" in body ? machineRefusal(body.machineSize) : null);
         if (unknown) return unknown;
         const machineSize = machines.given === undefined ? (body.machineSize ?? machines.sizes?.selected) : machines.given;
         if (capacity.refuse) return json({ error: capacity.refuse }, capacity.refuse.status);
         if (capacity.full) return error(429, "project_budget_exhausted", "Project-wide beta capacity or request budget exhausted", capacity.why);
-        const task: Task = { id: uuid(), ...(body.parentTaskId ? { parentTaskId: body.parentTaskId } : {}), source: body.source, ...(machineSize ? { machineSize } : {}), agent: { ...(credentialSource === undefined ? {} : { credentialSource }), ...body.agent }, status: "queued", lastSeq: 0, createdAt: now(), updatedAt: now(), retentionUntil: 0, title: chatTitle(body.prompt, body.attachments), artifacts: [], turns: [], pendingRequests: [], configOptions: [], runtimeCapabilities: { images: true, steering: false }, events: [] };
+        const task: Task = { id: uuid(), ...(body.parentTaskId ? { parentTaskId: body.parentTaskId } : {}), source: body.source, ...(body.additionalSources ? { additionalSources: body.additionalSources } : {}), ...(machineSize ? { machineSize } : {}), agent: { ...(credentialSource === undefined ? {} : { credentialSource }), ...body.agent }, status: "queued", lastSeq: 0, createdAt: now(), updatedAt: now(), retentionUntil: 0, title: chatTitle(body.prompt, body.attachments), artifacts: [], turns: [], pendingRequests: [], configOptions: [], runtimeCapabilities: { images: true, steering: false }, events: [] };
         task.retentionUntil = options.retentionDays === null ? Date.UTC(9999, 11, 31) : Date.parse(task.createdAt) + (options.retentionDays ?? 7) * DAY;
         tasks.set(task.id, task);
         if (images.length) task.attachments = images.map(({ size }: any, i: number) => ({ id: `0b6e4a52-3f7c-4f0e-9a52-${String(i).padStart(12, "0")}`, name: body.attachments[i].name, mimeType: body.attachments[i].mimeType, size }));
@@ -780,6 +798,14 @@ export function fakePhantom(options: { timeZone?: string; /** Archived chats are
     // Writes, and everything that reads the live workspace, still need the repository. Only deleting doesn't: the chat is the owner's.
     const deleting = method === "DELETE" && !action && !legacy && options.deleteNeedsRepository !== true;
     if (((method !== "GET" && !deleting) || ["changes", "files", "file"].includes(action)) && !listed(task.source.repositoryId)) return error(404, "not_found", "Task not found");
+    const gone = task.additionalSources?.find((s: any) => !listed(s.repositoryId));
+    if (gone && ((method !== "GET" && ["messages", "steer", "questions", "permissions", "config", "attachments", "workspace", "queue"].includes(action)) || ["changes", "files", "file"].includes(action))) return error(403, "task_repository_unavailable", "internal repository detail", { repositoryId: gone.repositoryId });
+    if (action === "workspace" && method === "POST" && task.additionalSources) {
+      if (!body.repositoryId) return error(400, "repository_required", "internal repository detail");
+      if (![task.source, ...task.additionalSources].some((s: any) => s.repositoryId === body.repositoryId)) return error(400, "repository_not_in_task", "internal repository detail");
+      if (["source_snapshot", "push", "pr"].includes(body.operation)) return error(409, "multi_repository_unsupported", "internal repository detail");
+      if (task.oldMachine && body.repositoryId !== task.source.repositoryId) return error(409, "workspace_repository_unsupported", "internal repository detail");
+    }
     const snapshot = () => json({ task: withQueue(task), lastSeq: task.lastSeq, pendingRequests: task.pendingRequests });
     if (!action && method === "GET") return snapshot();
     if (!action && method === "PATCH" && !legacy) {
@@ -941,7 +967,7 @@ export function fakePhantom(options: { timeZone?: string; /** Archived chats are
       const command: Record<string, any> = { id: uuid(), taskId: task.id, kind: "workspace", status: "dispatched", payload, createdAt: new Date(Date.now()).toISOString() };
       commands.set(command.id, command);
       operations.set(key, { task, commandId: command.id });
-      push(task, "workspace_queued", { commandId: command.id, operation: body.operation });
+      push(task, "workspace_queued", { commandId: command.id, operation: body.operation, ...(task.additionalSources ? { repositoryId: body.repositoryId } : {}) });
       const step = publishing.next[body.operation] ?? {};
       delete publishing.next[body.operation];
       if (step.interrupted) {
@@ -986,13 +1012,14 @@ export function fakePhantom(options: { timeZone?: string; /** Archived chats are
     const result: Record<string, any> = "error" in done ? done : (failure ?? { ...done, ...(step.cleanup ? { error: { code: "publish_revocation_pending", message: "internal clean-up detail" } } : {}) });
     Object.assign(command, { status: "completed", result });
     delete command.step;
-    push(task, "workspace_result", { commandId, operation, ...result });
+    push(task, "workspace_result", { commandId, operation, ...(task.additionalSources ? { repositoryId: command.payload.repositoryId } : {}), ...result });
     if (!step.cleanup) return;
     task.status = "interrupted";
     push(task, "status", { status: "interrupted" });
   };
   /** What the runner does and returns for a workspace command. A cause is named only by a cloud that has the codes. */
-  const perform = (task: Task, input: Record<string, any>, named: (code: string, more?: object) => { error: Record<string, unknown> } = () => ({ error: {} })): { result: Record<string, unknown> } | { error: Record<string, unknown> } => {
+  const perform = (whole: Task, input: Record<string, any>, named: (code: string, more?: object) => { error: Record<string, unknown> } = () => ({ error: {} })): { result: Record<string, unknown> } | { error: Record<string, unknown> } => {
+    const task = checkoutOf(whole, input.repositoryId);
     const tree = treeOf(task);
     if (input.expectedRevision && (input.expectedRevision !== (task.head ?? task.source.revision ?? REVISION) || input.expectedContentHash !== tree.contentHash)) return named("workspace_changed");
     const result = workspace(task, input);

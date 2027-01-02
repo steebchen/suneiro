@@ -70,6 +70,8 @@ const codeOf = (error: unknown) => (error as { code?: unknown } | null | undefin
 export function errorText(error: unknown): string {
   const code = codeOf(error);
   const status = (error as { status?: unknown } | null | undefined)?.status;
+  // It names the repository (taskRepositories.ts).
+  if ((error as { details?: { taskRepository?: unknown } | null } | null | undefined)?.details?.taskRepository === true) return (error as Error).message;
   if (code === "source_verification_rate_limited") {
     const seconds = (error as { details?: { retryAfterSeconds?: unknown } }).details?.retryAfterSeconds;
     if (Number.isSafeInteger(seconds) && (seconds as number) > 0 && (seconds as number) <= 86_400) return `GitHub is limiting requests right now. Try again in ${taskTime(Math.ceil((seconds as number) / 60) * 60)}.`;

@@ -21,11 +21,16 @@ const MAX_BYTES: usize = 1024 * 1024;
 
 /// The turn's command in the name of a whole task's diff. The runner's own `<commandId>.diff` has no new files and isn't one.
 /// `savedDiffOf` in `phantomEvents.ts`.
-pub(super) fn saved_diff_of(artifact: &Value) -> Option<&str> {
-    if artifact["kind"] != "diff" {
+/// `repository`: of an added repository; without it, the task's first one.
+pub(super) fn saved_diff_of<'a>(artifact: &'a Value, repository: Option<&str>) -> Option<&'a str> {
+    if artifact["kind"] != "diff" || artifact["repositoryId"].as_str() != repository {
         return None;
     }
-    let command = artifact["name"].as_str()?.strip_suffix(".changes.diff")?;
+    let name = artifact["name"].as_str()?;
+    let command = match repository {
+        None => name.strip_suffix(".changes.diff")?,
+        Some(_) => name.strip_suffix(".diff")?.split_once(".changes.")?.0,
+    };
     (command.len() == 36 && uuid::Uuid::parse_str(command).is_ok()).then_some(command)
 }
 
@@ -36,13 +41,13 @@ fn time(value: &Value) -> Option<i64> {
 }
 
 /// The newest of them. Of two with the same time it is the later one in the list, as on the web.
-fn newest(task: &Value) -> Result<Option<(&Value, i64)>> {
+fn newest<'a>(task: &'a Value, repository: Option<&str>) -> Result<Option<(&'a Value, i64)>> {
     let mut newest: Option<(&Value, i64)> = None;
     for artifact in task["artifacts"].as_array().into_iter().flatten() {
         let known = artifact["id"]
             .as_str()
             .is_some_and(|id| uuid::Uuid::parse_str(id).is_ok());
-        if !known || saved_diff_of(artifact).is_none() {
+        if !known || saved_diff_of(artifact, repository).is_none() {
             continue;
         }
         let at = time(&artifact["createdAt"]).context("The saved changes have no time")?;
@@ -55,8 +60,13 @@ fn newest(task: &Value) -> Result<Option<(&Value, i64)>> {
 
 impl Cloud {
     /// The last saved changes, or none. Only reads: it sends no command, starts no machine and leaves the stored review as it is.
-    pub async fn saved_changes(&self, workspace_id: &str) -> Result<Option<SavedChanges>> {
+    pub async fn saved_changes(
+        &self,
+        workspace_id: &str,
+        repository_id: Option<&str>,
+    ) -> Result<Option<SavedChanges>> {
         let link = self.owned_workspace(workspace_id)?;
+        let added = repository_id.filter(|id| *id != link.repository_id);
         let Some(task_id) = link.task_id.as_deref() else {
             return Ok(None);
         };
@@ -79,7 +89,16 @@ impl Cloud {
                 task["id"] == task_id,
                 "Cloud answered about a different task"
             );
-            let Some((artifact, saved_at)) = newest(task)? else {
+            let source = match added {
+                None => &task["source"],
+                Some(id) => task["additionalSources"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .find(|source| source["repositoryId"] == id)
+                    .context("This repository is not in the task")?,
+            };
+            let Some((artifact, saved_at)) = newest(task, added)? else {
                 return Ok(None);
             };
             let path = format!(
@@ -110,7 +129,7 @@ impl Cloud {
                 artifact["sha256"].as_str() == Some(super::images::sha256(&bytes).as_str()),
                 "The saved changes failed verification"
             );
-            let command = saved_diff_of(artifact);
+            let command = saved_diff_of(artifact, added);
             let turns = task["turns"].as_array().map(Vec::as_slice).unwrap_or(&[]);
             let turn = turns.iter().find(|t| t["commandId"].as_str() == command);
             return Ok(Some(SavedChanges {
@@ -122,7 +141,7 @@ impl Cloud {
                 // A turn that still runs has no `completedAt`.
                 during_turn: turn
                     .is_some_and(|t| time(&t["completedAt"]).is_none_or(|end| saved_at < end)),
-                base: task["source"]["revision"]
+                base: source["revision"]
                     .as_str()
                     .filter(|r| valid_sha(r))
                     .map(str::to_owned),

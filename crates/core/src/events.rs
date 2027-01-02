@@ -118,6 +118,9 @@ pub enum Event {
         session_id: String,
         task_id: String,
         repository_id: String,
+        /// The task's other repositories, in its order. `taskRepositories` in `lib/taskRepositories.ts`.
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        additional: Vec<Value>,
         publish: Option<Value>,
         execution_expires_at: Option<i64>,
         ended: bool,

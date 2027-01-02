@@ -153,6 +153,37 @@ async fn nothing_sent_has_the_old_name_or_a_branch_and_only_the_tasks_own_one_is
     Ok(())
 }
 
+/// A task with several repositories: live and after a restart each step says which one it is about; with one repository nothing is new.
+#[tokio::test]
+async fn the_history_says_which_repository_each_step_is_about() -> Result<()> {
+    let p = published().await?;
+    let link = p.store.cloud_link(&p.workspace)?;
+    let step = |seq: i64, kind: &str, repository: &str, command: &str| {
+        serde_json::from_value::<RemoteEvent>(json!({
+            "schemaVersion":1,"id":format!("step-{seq}"),"taskId":p.task,"seq":seq,"turnId":null,"ts":"2026-12-27T00:00:00Z","type":kind,
+            "payload":{"commandId":command,"operation":"commit","repositoryId":repository,"result":{"revision":"d".repeat(40),"contentHash":"e".repeat(64)}}
+        }))
+    };
+    let events = [
+        step(1, "workspace_queued", &link.repository_id, "c1")?,
+        step(2, "workspace_result", &link.repository_id, "c1")?,
+        step(3, "workspace_queued", "github_77", "c2")?,
+        step(4, "workspace_result", "github_77", "c2")?,
+    ];
+    let about = |events: Vec<Value>| -> Vec<Value> {
+        events.iter().map(|e| e["repositoryId"].clone()).collect()
+    };
+    let expected = [
+        &link.repository_id,
+        &link.repository_id,
+        "github_77",
+        "github_77",
+    ];
+    let live = p.store.cloud_cache_page(&link, &events)?;
+    assert_eq!(about(live.into_iter().map(|(_, e)| e).collect()), expected);
+    assert_eq!(about(p.cloud.events(&p.session)?), expected);
+    Ok(())
+}
 #[tokio::test]
 async fn the_history_keeps_every_step_and_the_link() -> Result<()> {
     let p = published().await?;

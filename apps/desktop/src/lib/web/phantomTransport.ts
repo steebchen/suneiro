@@ -6,6 +6,7 @@ import { UnsupportedCommand, type Transport } from "../transport";
 import { type Archived, archiveDays, NOT_IN_ARCHIVE, readArchive } from "../archive";
 import { byActivity, isSafeCloudBrowserUrl, NO_REPOSITORY, NOT_RESTORABLE, TASKS_CLOSED, tasksClosed, withRealBranch } from "../cloud";
 import { KEEPS_MODEL, MODEL_NOT_OFFERED, modelGoneText } from "../cloudModel";
+import { additionalSources, type ChosenSource, isReady, isSource, maxRepositories, MISMATCH, NOT_ALL_ADDED, RELATED_UNSUPPORTED, repositoryRefusal, sameSources, type TaskSource } from "../taskRepositories";
 import { MACHINE_REFUSED, MACHINE_UNAVAILABLE, machineById, machineSizes } from "../cloudMachine";
 import { cloudPause } from "../cloudPause";
 import { forgetSent, moveUnsent } from "../forgetChat";
@@ -29,7 +30,7 @@ import { payerOf, readClaude } from "./rootClaude";
 import { checkText, readMemory } from "./rootMemory";
 import { chatsIn, isAbout, losesText, type Scope, scopeOf } from "./rootForget";
 import { forgetUnsent } from "./consentReturn";
-import { CLOUD_NOT_OPEN } from "./errorText";
+import { CLOUD_NOT_OPEN, errorText } from "./errorText";
 import { noteCloudError } from "./support";
 import { cloudUnreachable, startLimit, type WebAuth } from "./webAuth";
 import { boardKey, movePlanLinks } from "./taskBoard";
@@ -66,6 +67,12 @@ type Link = {
   taskId: string | null;
   repositoryId: string;
   revision: string;
+  /** The task's other repositories, in the order they were chosen in. */
+  additional: ChosenSource[];
+  /** The list's answer about them couldn't be read: the first one that can is the task's. */
+  unread?: boolean;
+  /** Those that the cloud refused something for, because the account lost them. Until it takes something again. */
+  lost?: Set<string>;
   plan: boolean;
   log: EventLog | null;
   history: CoreEvent[];
@@ -276,7 +283,7 @@ const rootPlace = (taskId: string | null) => `${ROOT_ID}/${taskId}`;
 const isRootOff = (e: unknown) => e instanceof PhantomError && e.status === 404 && e.code === "not_found";
 /** Longer than a GitHub consent takes (its ticket lasts 30 minutes); older drafts are dropped. */
 const DRAFTS_TTL_MS = 3_600_000;
-type SavedDraft = Pick<Link, "workspace" | "session" | "repositoryId" | "revision" | "plan" | "parentTaskId" | "sourceSnapshotId" | "machineSize"> & { /** Its first prompt was sent under this key, without a clear answer. */ operation?: string; /** Until when that request was open. */ sentAt?: number };
+type SavedDraft = Pick<Link, "workspace" | "session" | "repositoryId" | "revision" | "plan" | "parentTaskId" | "sourceSnapshotId" | "machineSize"> & { additional?: ChosenSource[]; /** Its first prompt was sent under this key, without a clear answer. */ operation?: string; /** Until when that request was open. */ sentAt?: number };
 
 export class PhantomError extends Error {
   constructor(readonly status: number, readonly code: string, message: string, readonly details: Record<string, unknown> = {}) {
@@ -562,8 +569,8 @@ export class PhantomWebTransport implements Transport {
     // Tasks
     create_related_cloud_workspace: (args: { parentSessionId: string; relation: "child" | "sibling"; agentId?: string | null; model?: string | null; effort?: string | null }) =>
       this.createRelated(args.parentSessionId, args.relation, args.agentId ?? null, args.model ?? null, args.effort ?? null),
-    create_cloud_workspace: (args: { repoId: string; branch: string | null; pr: number | null; revision?: string | null; expectedRevision?: string | null }) =>
-      this.createDraft(args.repoId, args.branch ?? null, args.pr ?? null, args.revision ?? null, args.expectedRevision ?? null),
+    create_cloud_workspace: (args: { repoId: string; branch: string | null; pr: number | null; revision?: string | null; expectedRevision?: string | null; also?: string[] }) =>
+      this.createDraft(args.repoId, args.branch ?? null, args.pr ?? null, args.revision ?? null, args.expectedRevision ?? null, args.also),
     configure_cloud_session: (args: { sessionId: string; agentId: string; model: string | null; effort: string | null }) => this.configureDraft(args),
     connect_session: ({ sessionId }: { sessionId: string }) => this.connect(sessionId),
     session_events: async ({ sessionId }: { sessionId: string }) => {
@@ -666,17 +673,22 @@ export class PhantomWebTransport implements Transport {
     attachment_data_url: ({ path }: { path: string }) => this.attachmentDataUrl(path),
 
     // Review, diffs, file mentions and revision-bound workspace commands (commit, checkpoints, push, PR)
+    add_task_repository: (args: { sessionId: string; repoId: string; branch: string | null; pr: number | null; revision: string | null; expectedRevision: string | null }) => this.addTaskRepository(args),
+    remove_task_repository: ({ sessionId, repoId }: { sessionId: string; repoId: string }) => {
+      const link = this.draftFor(sessionId);
+      this.setAdditional(link, link.additional.filter((s) => s.repositoryId !== repoId));
+    },
     cloud_command: ({ workspaceId, commandId }: { workspaceId: string; commandId: string }) => this.command(this.need(workspaceId), commandId),
     cloud_workspace_operation: ({ workspaceId, request }: { workspaceId: string; request: unknown }) => this.workspaceOperation(workspaceId, request),
-    cloud_workspace_state: async ({ workspaceId }: { workspaceId: string }) => {
-      const result = await this.workspaceOperation(workspaceId, { operation: "review" });
+    cloud_workspace_state: async ({ workspaceId, repositoryId }: { workspaceId: string; repositoryId?: string }) => {
+      const result = await this.workspaceOperation(workspaceId, { operation: "review", ...(repositoryId ? { repositoryId } : {}) });
       if (!validSha(result.revision) || !validContentHash(result.contentHash) || typeof result.diff !== "string" || !Array.isArray(result.files)) throw new Error("Cloud task review omitted bound content or tokens");
       return result;
     },
     cloud_publish_step: ({ workspaceId, request, operation }: { workspaceId: string; request: unknown; operation: string }) => this.publishStep(workspaceId, request, operation),
     cloud_publish_check: ({ workspaceId }: { workspaceId: string }) => this.publishCheck(workspaceId),
     cloud_publish_command: ({ workspaceId, commandId, wait }: { workspaceId: string; commandId: string; wait?: boolean }) => this.publishCommand(workspaceId, commandId, wait === true),
-    cloud_saved_changes: ({ workspaceId }: { workspaceId: string }) => this.savedChanges(this.need(workspaceId)),
+    cloud_saved_changes: ({ workspaceId, repositoryId }: { workspaceId: string; repositoryId?: string }) => this.savedChanges(this.need(workspaceId), repositoryId),
     cloud_checkpoints: async ({ workspaceId }: { workspaceId: string }) => {
       const link = this.need(workspaceId);
       await this.requireFeature("checkpoints");
@@ -815,18 +827,105 @@ export class PhantomWebTransport implements Transport {
 
   private async mutate(link: Link, method: string, suffix: string, body: unknown, key?: string, limit?: AbortSignal) {
     if (!link.taskId) throw new Error("The cloud task has not started yet.");
-    return this.write(method, `${linkPath(link)}${suffix && `/${suffix}`}`, body, key, limit).catch((e) => this.explainRefusal(link, e));
+    // What needs every repository of the task. Stop, archive and the title don't.
+    const work = /^(messages|steer|workspace|config|attachments|questions|permissions)\b/.test(suffix);
+    if (work) this.assertMatches(link);
+    const answer = await this.write(method, `${linkPath(link)}${suffix && `/${suffix}`}`, body, key, limit).catch((e) => this.explainRefusal(link, e));
+    if (work && link.lost?.size) this.setLost(link, []);
+    return answer;
   }
 
   /** Phantom answers 404 to every write in a chat whose repository the account no longer has. */
   private async explainRefusal(link: Link, error: unknown): Promise<never> {
     if (link.root && isRootOff(error)) this.rootOff(link);
+    const named = this.namedRefusal(link, error);
+    if (named !== error) {
+      this.caps = null;
+      throw named;
+    }
     if (error instanceof PhantomError && error.status === 404 && !link.root) {
       this.caps = null;
       await this.connectedCaps().catch(() => {});
       if (!this.reachable(link.repositoryId)) throw new PhantomError(404, "repository_unavailable", NO_REPOSITORY);
     }
     throw error;
+  }
+
+  /** In a task with several repositories: the refusal with the name of the one it is about. */
+  private namedRefusal(link: Link, error: unknown): unknown {
+    if (!(error instanceof PhantomError) || link.root || !link.additional.length) return error;
+    const id = [link.repositoryId, ...link.additional.map((s) => s.repositoryId)].find((known) => known === error.details?.repositoryId);
+    if (id && link.taskId && error.code === "task_repository_unavailable") this.setLost(link, [...(link.lost ?? []), id]);
+    const message = repositoryRefusal(error.code, (id && this.repos.get(id)?.name) || null, id === link.repositoryId);
+    return message === null ? error : new PhantomError(error.status, error.code, message, { ...error.details, taskRepository: true });
+  }
+
+  private setLost(link: Link, lost: string[]) {
+    link.lost = new Set(lost);
+    this.emit({ type: "cloudRepositoryAccess", sessionId: link.session.id, lost: [...link.lost].map((id) => this.named(id)) });
+  }
+
+  private named(repositoryId: string) {
+    const name = this.repos.get(repositoryId)?.name;
+    return { repositoryId, ...(name ? { name } : {}) };
+  }
+
+  private assertMatches(link: Link) {
+    if (link.workspace.mismatch) throw new PhantomError(0, "task_repositories_mismatch", MISMATCH, { taskRepository: true });
+  }
+
+  /**
+   * Whether an answer about the task has exactly the repositories and start commits it was started with, in that order. If not, the chat can
+   * only be read: nothing is asked of the task, and above all it isn't started again. The next answer that has them ends that.
+   */
+  private checkSources(link: Link, task: any) {
+    if (link.root || !task) return;
+    let sources: TaskSource[] | null = null;
+    try {
+      sources = additionalSources(task);
+    } catch {}
+    const first = task.source;
+    // Nobody knows yet what an unread one should have: the first whole answer says it.
+    const same = !!sources && isSource(first) && (link.unread || (first.repositoryId === link.repositoryId && first.revision === link.revision && sameSources(sources, link.additional)));
+    if (same) {
+      const { defaultBranch } = this.knownRepo(first.repositoryId);
+      const moved = link.workspace.repoId !== first.repositoryId;
+      // What is known of its branches stays, unless it is of another repository.
+      const { branch, baseBranch } = moved ? { branch: validBranch(first.branch) ? first.branch : defaultBranch, baseBranch: defaultBranch } : link.workspace;
+      this.setSources(link, { repositoryId: first.repositoryId, revision: first.revision, additional: sources!, branch, baseBranch });
+    }
+    if (!!link.workspace.mismatch === !same) return;
+    link.workspace = { ...link.workspace, mismatch: !same };
+    this.emit({ type: "workspaceMismatch", workspaceId: link.workspace.id, mismatch: !same });
+  }
+
+  /** What a task has, in every place at once: what its commands are about, where its chat is listed, and what the chat and its changes show. */
+  private setSources(link: Link, { repositoryId, revision, additional, branch, baseBranch }: Pick<Link, "repositoryId" | "revision" | "additional"> & Pick<Workspace, "branch" | "baseBranch">) {
+    const { workspace } = link;
+    const relisted = workspace.repoId !== repositoryId || workspace.branch !== branch || workspace.baseBranch !== baseBranch;
+    const changed = workspace.repoId !== repositoryId || link.repositoryId !== repositoryId || link.revision !== revision || !sameSources(additional, link.additional);
+    Object.assign(link, { repositoryId, revision, additional, unread: false });
+    // They were read as another repository's.
+    if (changed) link.results.clear();
+    if (relisted) {
+      link.workspace = { ...workspace, repoId: repositoryId, branch, baseBranch };
+      this.announceRepos();
+      this.emit({ type: "workspaceRepository", workspaceId: link.workspace.id, repoId: repositoryId, branch, baseBranch });
+    }
+    if (changed && link.snapshot?.task) this.emit(this.taskEvent(link, link.snapshot.task));
+  }
+
+  /** Its repositories are those that were checked, never what an answer says that doesn't match. */
+  private taskEvent(link: Link, task: Record<string, any>): CoreEvent {
+    const { additional: _, ...event } = cloudTask(link.session.id, task, hasEnded(task, link.log?.failure ?? null)) as Extract<CoreEvent, { type: "cloudTask" }>;
+    return { ...event, repositoryId: link.repositoryId, ...(link.additional.length ? { additional: link.additional.map(({ repositoryId, path }) => ({ repositoryId, ...(path ? { path } : {}) })) } : {}) };
+  }
+
+  /** The account may have lost it: the chat is still the user's, and its name is not known any more. */
+  private knownRepo(id: string): CloudRepo {
+    const repo = this.repos.get(id) ?? { id, name: NO_REPOSITORY_NAME, path: "", defaultBranch: "", url: "", permissions: [] };
+    this.repos.set(id, repo);
+    return repo;
   }
 
   /** A write to what the lists say about a chat: no answer asked for before it is done counts. */
@@ -1206,6 +1305,7 @@ export class PhantomWebTransport implements Transport {
     }
     if (known) {
       if (!this.adopt(known, task, askedAt)) return;
+      this.checkSources(known, task);
       known.status = task.status;
       // Cleared elsewhere, for example by Root.
       if (task.status === ARCHIVED && known.workspace.status !== ARCHIVED) {
@@ -1223,9 +1323,16 @@ export class PhantomWebTransport implements Transport {
     if (this.creating) return;
     const repositoryId = task.source?.repositoryId;
     if (typeof repositoryId !== "string") return;
-    // The account lost this repository: the chat is still the user's, and its name is not known any more.
-    const repo = this.repos.get(repositoryId) ?? { id: repositoryId, name: NO_REPOSITORY_NAME, path: "", defaultBranch: "", url: "", permissions: [] };
-    this.repos.set(repo.id, repo);
+    let additional: TaskSource[] = [];
+    let unread = false;
+    try {
+      additional = additionalSources(task);
+    } catch {
+      // It stays in the list, and can be read.
+      unread = true;
+    }
+    if (!isSource(task.source)) unread = true;
+    const repo = this.knownRepo(repositoryId);
     const archived = task.status === ARCHIVED;
     const archive = readArchive(task);
     const created = Date.parse(task.createdAt) || Date.now();
@@ -1248,10 +1355,12 @@ export class PhantomWebTransport implements Transport {
       ...(active ? { lastActivityAt: active } : {}),
       ...(schedule ? { schedule } : {}),
       ...(asksOf(task) ? { asks: asksOf(task) } : {}),
+      ...(unread ? { mismatch: true } : {}),
     };
     const session: Session = { id: task.id, workspaceId: task.id, agentId: task.agent?.family ?? "claude", acpSessionId: null, title: "", createdAt: created, model: task.agent?.model ?? null, effort: task.agent?.effort ?? null, parentSessionId: null };
     const parentTaskId = typeof task.parentTaskId === "string" ? task.parentTaskId : null;
-    const link = this.newLink(workspace, session, task.id, repositoryId, task.source.revision, task.agent?.plan === true, { parentTaskId });
+    const link = this.newLink(workspace, session, task.id, repositoryId, task.source.revision, task.agent?.plan === true, { parentTaskId, additional });
+    link.unread = unread;
     link.asOf = askedAt;
     link.status = task.status;
     link.since = ++this.clock;
@@ -1261,8 +1370,8 @@ export class PhantomWebTransport implements Transport {
     this.links.set(task.id, link);
   }
 
-  private newLink(workspace: Workspace, session: Session, taskId: string | null, repositoryId: string, revision: string, plan: boolean, related: { parentTaskId?: string | null; sourceSnapshotId?: string | null } = {}): Link {
-    return { workspace, session, taskId, repositoryId, revision, plan, log: null, history: [], snapshot: null, stream: null, sync: null, uncertain: null, results: new Map(), control: false, parentTaskId: related.parentTaskId ?? null, sourceSnapshotId: related.sourceSnapshotId ?? null };
+  private newLink(workspace: Workspace, session: Session, taskId: string | null, repositoryId: string, revision: string, plan: boolean, related: { parentTaskId?: string | null; sourceSnapshotId?: string | null; additional?: ChosenSource[] } = {}): Link {
+    return { workspace, session, taskId, repositoryId, revision, additional: related.additional ?? [], plan, log: null, history: [], snapshot: null, stream: null, sync: null, uncertain: null, results: new Map(), control: false, parentTaskId: related.parentTaskId ?? null, sourceSnapshotId: related.sourceSnapshotId ?? null };
   }
 
   private async workspaces() {
@@ -1638,7 +1747,7 @@ export class PhantomWebTransport implements Transport {
     if (!storage || (!start && !storage.getItem(DRAFTS_KEY))) return;
     const drafts: SavedDraft[] = [...this.links.values()]
       .filter((l) => !l.taskId && l.workspace.status !== ARCHIVED)
-      .map(({ workspace, session, repositoryId, revision, plan, parentTaskId, sourceSnapshotId, machineSize, uncertain, posting }) => ({ workspace, session, repositoryId, revision, plan, parentTaskId, sourceSnapshotId, machineSize, operation: posting ?? uncertain?.operation, sentAt: posting ? Date.now() : uncertain?.at }));
+      .map(({ workspace, session, repositoryId, revision, additional, plan, parentTaskId, sourceSnapshotId, machineSize, uncertain, posting }) => ({ workspace, session, repositoryId, revision, ...(additional.length ? { additional } : {}), plan, parentTaskId, sourceSnapshotId, machineSize, operation: posting ?? uncertain?.operation, sentAt: posting ? Date.now() : uncertain?.at }));
     storage.setItem(DRAFTS_KEY, JSON.stringify({ subject: this.options.auth.account().subject, at: Date.now(), drafts }));
   }
 
@@ -1652,8 +1761,10 @@ export class PhantomWebTransport implements Transport {
     const current = saved.subject === this.options.auth.account().subject && typeof saved.at === "number" && Date.now() - saved.at < DRAFTS_TTL_MS;
     if (!current || !Array.isArray(saved.drafts)) return storage!.removeItem(DRAFTS_KEY);
     for (const draft of saved.drafts) {
-      if (!draft?.workspace?.id || this.links.has(draft.workspace.id) || !this.repos.has(draft.repositoryId) || !validSha(draft.revision)) continue;
+      if (!draft?.workspace?.id || this.links.has(draft.workspace.id) || !this.repos.has(draft.repositoryId) || !validSha(draft.revision) || (draft.additional && !(Array.isArray(draft.additional) && draft.additional.every((s) => typeof s?.repositoryId === "string" && (validSha(s.revision) || !isReady(s)))))) continue;
       const link = this.newLink(withRealBranch(draft.workspace), draft.session, null, draft.repositoryId, draft.revision, draft.plan === true, draft);
+      // The page that looked it up is gone.
+      link.additional = link.additional.map((s) => (s.adding ? { repositoryId: s.repositoryId, revision: "", problem: "Adding it wasn't finished." } : s));
       if (typeof draft.machineSize === "string") link.machineSize = draft.machineSize;
       this.links.set(draft.workspace.id, link);
       if (!draft.operation) continue;
@@ -1663,7 +1774,7 @@ export class PhantomWebTransport implements Transport {
     }
   }
 
-  private async createDraft(repoId: string, branch: string | null, pr: number | null, revision: string | null = null, expectedRevision: string | null = null) {
+  private async createDraft(repoId: string, branch: string | null, pr: number | null, revision: string | null = null, expectedRevision: string | null = null, also: string[] = []) {
     if (expectedRevision !== null && (!validSha(expectedRevision) || revision !== null)) throw new Error("The picked head must be a full commit SHA, without a pasted commit");
     await this.load();
     let caps = await this.capabilities();
@@ -1676,6 +1787,20 @@ export class PhantomWebTransport implements Transport {
     if (!repo) throw new Error("Add the GitHub repository first.");
     const agent = caps.agents?.find((a: any) => a.available === true);
     if (!agent) throw new Error(TASKS_CLOSED);
+    const source = await this.startPoint(repo, caps, branch, pr, revision, expectedRevision);
+    const id = this.uuid();
+    const workspace: Workspace = { id, repoId, name: `Cloud · ${id.slice(0, 8)}`, branch: source.branch, baseBranch: source.baseBranch, path: `phantom://${id}`, status: "ready", createdAt: Date.now(), title: "", archivedAt: null, unread: false };
+    const session: Session = { id: this.uuid(), workspaceId: id, agentId: agent.family, acpSessionId: null, title: "", createdAt: Date.now(), model: agent.models?.[0] ?? null, effort: null, parentSessionId: null };
+    const link: Link = { ...this.newLink(workspace, session, null, repo.id, source.revision, false), listed: true };
+    // All of them are there from the start, so nothing can be sent without one that is still looked up.
+    link.additional = [...new Set(also)].filter((other) => other !== repoId).map((repositoryId) => ({ repositoryId, revision: "", adding: true }));
+    this.links.set(id, link);
+    for (const entry of link.additional) void this.resolveAdded(link, entry, null, null, null, null).catch(() => {});
+    return { ...workspace };
+  }
+
+  /** What a repository starts from: the head of a branch or a pull request, or a commit. */
+  private async startPoint(repo: CloudRepo, caps: any, branch: string | null, pr: number | null, revision: string | null, expectedRevision: string | null) {
     let source: { revision: string; branch: string; baseBranch: string };
     if (repo.visibility === "private") {
       // The browser holds no GitHub credential. It starts from a branch or pull request the
@@ -1711,11 +1836,58 @@ export class PhantomWebTransport implements Transport {
       // A branch task's base is the repository's default branch; a PR's base is not.
       if (pr === null) this.setDefaultBranch(repo, source.baseBranch);
     }
-    const id = this.uuid();
-    const workspace: Workspace = { id, repoId, name: `Cloud · ${id.slice(0, 8)}`, branch: source.branch, baseBranch: source.baseBranch, path: `phantom://${id}`, status: "ready", createdAt: Date.now(), title: "", archivedAt: null, unread: false };
-    const session: Session = { id: this.uuid(), workspaceId: id, agentId: agent.family, acpSessionId: null, title: "", createdAt: Date.now(), model: agent.models?.[0] ?? null, effort: null, parentSessionId: null };
-    this.links.set(id, { ...this.newLink(workspace, session, null, repo.id, source.revision, false), listed: true });
-    return { ...workspace };
+    return source;
+  }
+
+  /** The chat of a task that hasn't started and can still get another repository. */
+  private draftFor(sessionId: string) {
+    const link = this.bySession(sessionId);
+    notStarted(link);
+    if (link.parentTaskId || link.sourceSnapshotId) throw new Error(RELATED_UNSUPPORTED);
+    return link;
+  }
+
+  private setAdditional(link: Link, additional: ChosenSource[]) {
+    link.additional = additional;
+    this.saveDrafts(false);
+    this.emit(this.draftRepositories(link));
+  }
+
+  private draftRepositories(link: Link): CoreEvent {
+    return { type: "cloudDraftRepositories", sessionId: link.session.id, repositories: link.additional.map(({ repositoryId, branch, adding, problem }) => ({ ...this.named(repositoryId), ...(branch ? { branch } : {}), ...(adding ? { adding } : {}), ...(problem === undefined ? {} : { problem }) })) };
+  }
+
+  private async addTaskRepository({ sessionId, repoId, branch, pr, revision, expectedRevision }: { sessionId: string; repoId: string; branch: string | null; pr: number | null; revision: string | null; expectedRevision: string | null }) {
+    const link = this.draftFor(sessionId);
+    const before = link.additional.find((s) => s.repositoryId === repoId);
+    if (repoId === link.repositoryId || (before && before.problem === undefined)) throw new Error("This repository is in the task already.");
+    const max = maxRepositories(this.known?.caps?.features, this.known?.caps?.limits);
+    if (!before && link.additional.length + 1 >= max) throw new Error(max < 2 ? "Tasks with several repositories aren't available right now." : `A task can have at most ${max} repositories.`);
+    // Its place is the order of choice, whichever lookup ends first. One that failed keeps its place.
+    const entry: ChosenSource = { repositoryId: repoId, revision: "", adding: true };
+    this.setAdditional(link, before ? link.additional.map((s) => (s === before ? entry : s)) : [...link.additional, entry]);
+    await this.resolveAdded(link, entry, branch, pr, revision, expectedRevision);
+  }
+
+  /** Looks up where a chosen repository starts. Until that is known, and when it fails, the task can't start. */
+  private async resolveAdded(link: Link, entry: ChosenSource, branch: string | null, pr: number | null, revision: string | null, expectedRevision: string | null) {
+    // Removed, signed out or deleted meanwhile: then it is nobody's any more.
+    const put = (next: ChosenSource) => {
+      if (this.links.get(link.workspace.id) === link && !link.taskId && link.additional.includes(entry)) this.setAdditional(link, link.additional.map((s) => (s === entry ? next : s)));
+    };
+    try {
+      const caps = await this.capabilities();
+      const max = maxRepositories(caps.features, caps.limits);
+      if (max < 2) throw new Error("Tasks with several repositories aren't available right now.");
+      if (link.additional.indexOf(entry) + 1 >= max) throw new Error(`A task can have at most ${max} repositories.`);
+      const repo = this.repos.get(entry.repositoryId);
+      if (!repo || !this.reachable(repo.id)) throw new Error("Connect it on GitHub first.");
+      const source = await this.startPoint(repo, caps, branch, pr, revision, expectedRevision);
+      put({ repositoryId: repo.id, revision: source.revision, branch: source.branch });
+    } catch (e) {
+      put({ repositoryId: entry.repositoryId, revision: "", problem: errorText(e) });
+      throw e;
+    }
   }
 
   private async configureDraft({ sessionId, agentId, model, effort }: { sessionId: string; agentId: string; model: string | null; effort: string | null }) {
@@ -1757,6 +1929,7 @@ export class PhantomWebTransport implements Transport {
       { type: "sessionState", sessionId: link.session.id, state: "idle", error: null },
       { type: "sessionCapabilities", sessionId: link.session.id, capabilities: { steering: false, images: caps.features?.imageUploads === true && agent?.images === true, resume: false, load: false } },
       { type: "sessionMode", sessionId: link.session.id, plan: link.plan },
+      ...(link.additional.length ? [this.draftRepositories(link)] : []),
       ...(link.machineSize ? [{ type: "cloudMachine", sessionId: link.session.id, size: link.machineSize } as const] : []),
       { type: "cloudConnection", sessionId: link.session.id, connected: true, error: null },
     );
@@ -1994,6 +2167,7 @@ export class PhantomWebTransport implements Transport {
       link.snapshot = snapshot;
       return this.drop(link, true);
     }
+    this.checkSources(link, snapshot.task);
     if (!link.root && (snapshot.task?.source?.repositoryId !== link.repositoryId || snapshot.task?.source?.revision !== link.revision)) throw new Error("Cloud snapshot source does not match pinned repository/revision");
     let caps = await this.capabilities();
     // It was switched off since they were read.
@@ -2025,7 +2199,7 @@ export class PhantomWebTransport implements Transport {
     // Root's chat has no turns there: it says it itself.
     if (link.root) this.setAsks(link, (snapshot.task as { asks?: unknown } | undefined)?.asks === true ? "root" : null);
     if (!link.root) {
-      events.push(cloudTask(link.session.id, snapshot.task!, hasEnded(snapshot.task!, link.log?.failure ?? null)));
+      events.push(this.taskEvent(link, snapshot.task!));
       link.queue = caps.features?.messageQueue === true;
       const { maxQueuedMessages } = caps.limits ?? {};
       const items = readQueue(snapshot.task?.queue);
@@ -2216,6 +2390,9 @@ export class PhantomWebTransport implements Transport {
     if (link.root && bytes > MAX_ROOT_PROMPT_BYTES) throw new PhantomError(0, "body_too_large", "Too long for Root");
     if ((!text.trim() && !images.length) || bytes > 100_000) throw new Error("Cloud prompt requires text or explicit images and at most 100000 text bytes");
     if (link.workspace.status === ARCHIVED) throw new Error("Restore this task before replying");
+    this.assertMatches(link);
+    // Before anything is asked: a task with only some of them is not the one that was wanted.
+    if (!link.taskId && !link.additional.every(isReady)) throw new PhantomError(0, "repositories_not_added", NOT_ALL_ADDED, { taskRepository: true });
     const earlier = link.uncertain ?? link.confirming?.asked;
     let again = operation;
     let same = false;
@@ -2266,7 +2443,7 @@ export class PhantomWebTransport implements Transport {
         const agentConfig: Record<string, unknown> = { family: link.session.agentId, plan: link.plan && canPlan(link.session.agentId) };
         if (link.session.model) agentConfig.model = link.session.model;
         if (link.session.effort) agentConfig.effort = link.session.effort;
-        const body: Record<string, unknown> = { source: { repositoryId: link.repositoryId, revision: link.revision }, agent: agentConfig, prompt: text };
+        const body: Record<string, unknown> = { source: { repositoryId: link.repositoryId, revision: link.revision }, ...(link.additional.length ? { additionalSources: link.additional.map(({ repositoryId, revision }) => ({ repositoryId, revision })) } : {}), agent: agentConfig, prompt: text };
         if (link.parentTaskId) body.parentTaskId = link.parentTaskId;
         if (link.sourceSnapshotId) body.sourceSnapshotId = link.sourceSnapshotId;
         if (link.machineSize) body.machineSize = link.machineSize;
@@ -2274,7 +2451,7 @@ export class PhantomWebTransport implements Transport {
         this.creating++;
         const { accounts } = this;
         await this.deliver(link, text, images, again, async (key) => {
-          const accepted = await this.write("POST", "/v1/tasks", body, key);
+          const accepted = await this.write("POST", "/v1/tasks", body, key).catch((e) => Promise.reject(this.namedRefusal(link, e)));
           if (typeof accepted?.task?.id !== "string") throw new Error("Cloud acceptance omitted task ID; reload to reconcile");
           chat = await this.begin(link, accepted.task);
           return accepted;
@@ -2376,7 +2553,8 @@ export class PhantomWebTransport implements Transport {
   }
 
   /** A write to the queue ends after `startLimit`: the list shows that it is on its way, and a stop can't be pressed twice meanwhile. */
-  private queueWrite(link: Link, method: string, path: string, body: unknown, key?: string) {
+  private async queueWrite(link: Link, method: string, path: string, body: unknown, key?: string) {
+    if (method !== "DELETE") this.assertMatches(link);
     return this.json(method, `${linkPath(link)}/${path}`, body, key, startLimit()).catch((e) => (String((e as PhantomError)?.code).startsWith("queue_") ? this.noQueue(link, e) : this.explainRefusal(link, e)));
   }
 
@@ -2475,6 +2653,10 @@ export class PhantomWebTransport implements Transport {
     }
     const listed = this.byTask(task.id);
     if (listed) {
+      // What was asked for counts, not what the list said of it.
+      const { repositoryId, revision, additional, workspace } = link;
+      this.setSources(listed, { repositoryId, revision, additional, branch: workspace.branch, baseBranch: workspace.baseBranch });
+      this.checkSources(listed, task);
       moveUnsent({ workspaceId: link.workspace.id, sessionId: link.session.id }, task.id);
       this.drop(link, false);
       return listed;
@@ -2482,6 +2664,7 @@ export class PhantomWebTransport implements Transport {
     const named = link.workspace.title;
     link.taskId = task.id;
     link.since = ++this.clock;
+    this.checkSources(link, task);
     this.adopt(link, task, ++this.clock);
     // Renamed before its first message.
     if (named) await this.rename(link, named).catch(() => {});
@@ -2726,12 +2909,15 @@ export class PhantomWebTransport implements Transport {
   }
 
   /** The newest diff of the whole task that Phantom saved, or null. It needs no machine: `saved_changes` in `cloud/saved.rs`. */
-  private async savedChanges(link: Link, again = true): Promise<SavedChanges | null> {
+  private async savedChanges(link: Link, repositoryId?: string, again = true): Promise<SavedChanges | null> {
     if (!link.taskId || (await this.capabilities()).features.savedChanges !== true) return null;
     const task = (await this.read(linkPath(link)))?.task;
+    const added = repositoryId === link.repositoryId ? undefined : repositoryId;
+    const source = added === undefined ? task?.source : additionalSources(task).find((s) => s.repositoryId === added);
+    if (!source) throw new Error("This repository is not in the task");
     let newest: { artifact: any; savedAt: number } | null = null;
     for (const artifact of Array.isArray(task?.artifacts) ? task.artifacts : []) {
-      if (!savedDiffOf(artifact) || !validUuid(artifact.id)) continue;
+      if (!savedDiffOf(artifact, added) || !validUuid(artifact.id)) continue;
       const savedAt = Date.parse(artifact.createdAt);
       if (Number.isNaN(savedAt)) throw new Error("The saved changes have no time");
       if (!newest || savedAt >= newest.savedAt) newest = { artifact, savedAt };
@@ -2743,16 +2929,16 @@ export class PhantomWebTransport implements Transport {
       response = await this.request("GET", `${linkPath(link)}/artifacts/${artifact.id}`);
     } catch (e) {
       // A newer save has replaced it since the task was read.
-      if (again && e instanceof PhantomError && e.status === 404) return this.savedChanges(link, false);
+      if (again && e instanceof PhantomError && e.status === 404) return this.savedChanges(link, repositoryId, false);
       throw e;
     }
     const bytes = new Uint8Array(await response.arrayBuffer());
     if (!(await matches(bytes, artifact.sha256))) throw new Error("The saved diff failed verification");
-    const commandId = savedDiffOf(artifact);
+    const commandId = savedDiffOf(artifact, added);
     const turn = task.turns?.find((t: any) => t.commandId === commandId);
     // A turn that still runs has no `completedAt`.
     const duringTurn = !!turn && !(savedAt >= Date.parse(turn.completedAt));
-    const base = task.source?.revision;
+    const base = source.revision;
     // To the byte, also a mark at its start.
     const diff = new TextDecoder("utf-8", { ignoreBOM: true }).decode(bytes);
     return { diff, savedAt, afterLastTurn: task.turns?.at(-1)?.commandId === commandId, duringTurn, base: validSha(base) ? base : null };
@@ -2793,6 +2979,15 @@ export class PhantomWebTransport implements Transport {
     if (!link.taskId) throw new Error("Cloud task has not started; nothing to review yet");
     const { request, mutation, publish } = checkWorkspaceRequest(input, link.taskId);
     const operation = request.operation;
+    // The cloud takes no command for a task with several repositories that doesn't say which one.
+    const repositoryId = typeof request.repositoryId === "string" ? request.repositoryId : link.repositoryId;
+    const several = link.additional.length > 0;
+    if (![link.repositoryId, ...link.additional.map((s) => s.repositoryId)].includes(repositoryId)) throw new Error("This repository is not in the task");
+    if (several) request.repositoryId = repositoryId;
+    else delete request.repositoryId;
+    this.assertMatches(link);
+    if (several && publish) throw new Error("Pull requests can't be made from here for a task with several repositories");
+    if (several && operation === "source_snapshot") throw new Error(RELATED_UNSUPPORTED);
     const caps = await this.requireFeature("workspaceCommands", publish ? "git:publish" : mutation ? "workspace:write" : undefined);
     const limit = caps.limits?.maxWorkspaceResultBytes;
     if (limit !== undefined && !(Number.isSafeInteger(limit) && limit > 0)) throw new Error("Cloud task result budget is invalid");
@@ -2811,7 +3006,7 @@ export class PhantomWebTransport implements Transport {
       if (!permissions.includes("read") || !permissions.includes("publish")) throw new Error("This repository has no explicit publish permission; read access does not authorize publishing");
       need("gitPublish", "Cloud publishing is not advertised");
     }
-    return { link, request, operation, publish, budget };
+    return { link, request, operation, publish, budget, repositoryId };
   }
 
   /** Sends a workspace command, once. */
@@ -2831,8 +3026,9 @@ export class PhantomWebTransport implements Transport {
   }
 
   /** The result of a command that has ended, or its error with the cloud's `code`. */
-  private workspaceResult(command: any, { link, operation, publish, budget }: { link: Link; operation: string; publish: boolean; budget: number }) {
+  private workspaceResult(command: any, { link, operation, publish, budget, repositoryId }: { link: Link; operation: string; publish: boolean; budget: number; repositoryId: string }) {
     const { id } = command;
+    if (link.additional.length && command.payload?.repositoryId !== repositoryId) throw new Error("Cloud task result is about another repository");
     const error = command.result?.error;
     const result = command.result?.result;
     const repo = this.repos.get(link.workspace.repoId);
@@ -2848,7 +3044,7 @@ export class PhantomWebTransport implements Transport {
       if (!taskPublishBranches(link.taskId!).includes(result.branch) || !validSha(result.revision)) throw new Error("Cloud publish result is not bound to the requested branch/revision");
       if (operation === "pr" && !opened) throw new Error("Cloud PR result URL is not bound to this repository");
     }
-    if (operation === "review" || operation === "list") link.results.set(operation, result);
+    if (repositoryId === link.repositoryId && (operation === "review" || operation === "list")) link.results.set(operation, result);
     return result;
   }
 
@@ -3143,6 +3339,7 @@ export class PhantomWebTransport implements Transport {
         if (relation !== "child" && relation !== "sibling") throw new Error("Related cloud relation must be child or sibling");
         const source = this.bySession(parentSessionId);
         if (source.workspace.status === ARCHIVED) throw new Error("Restore this task before creating a related task");
+        if (source.additional.length) throw new Error(RELATED_UNSUPPORTED);
         if (unsure(source)) throw new Error("Cloud prompt acknowledgement is uncertain; reload to reconcile before adding a related chat");
         const caps = await this.requireFeature("relatedTasks", "tasks:create");
         const parent = relation === "child" ? source.session.id : source.session.parentSessionId;

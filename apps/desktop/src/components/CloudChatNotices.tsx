@@ -1,4 +1,5 @@
 import { listOf, unsentTexts } from "../lib/web/queueActions";
+import { MISMATCH } from "../lib/taskRepositories";
 import { useEffect, useState } from "react";
 import { ArchiveRestore, BookOpen, Loader2, RotateCw } from "lucide-react";
 import { useShallow } from "zustand/react/shallow";
@@ -57,7 +58,7 @@ export function ReadOnlyNotice({ sessionId, workspaceId, reason }: { sessionId: 
   return (
     <div role="note" className="space-y-2 rounded-xl border border-border bg-elevated px-3.5 py-3 text-xs">
       <p className="flex items-start gap-2 text-[13px]">
-        <BookOpen size={14} className="mt-0.5 shrink-0 text-muted" /> {reason === "repository" ? NO_REPOSITORY : restorable ? ARCHIVED_NOTE : NOT_RESTORABLE}
+        <BookOpen size={14} className="mt-0.5 shrink-0 text-muted" /> {reason === "repository" ? NO_REPOSITORY : reason === "mismatch" ? MISMATCH : restorable ? ARCHIVED_NOTE : NOT_RESTORABLE}
       </p>
       {deleteAt !== null && <p className="text-[13px]">{deletionNotice(deleteAt, now, restorable && reason !== "repository")}</p>}
       {unsent.length > 0 && (
@@ -73,7 +74,7 @@ export function ReadOnlyNotice({ sessionId, workspaceId, reason }: { sessionId: 
           </button>
           <span>{!archived ? "Once it is connected again, you can go on here. You can still delete the task." : restorable ? "This task is archived. Once the repository is connected again, you can restore it. You can still delete it." : "This task is archived. You can still delete it."}</span>
         </div>
-      ) : (
+      ) : reason === "mismatch" ? null : (
         restorable && (
           <div className="flex flex-wrap items-center gap-2 text-muted">
             <button

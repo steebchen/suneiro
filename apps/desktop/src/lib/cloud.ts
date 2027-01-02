@@ -15,7 +15,7 @@ export const NO_REPOSITORY =
   "Your account no longer has access to this task's repository. You can still read the task, but not change it.";
 
 /** Why a Cloud chat can only be read (web). */
-export type ReadOnly = "repository" | "archived";
+export type ReadOnly = "repository" | "archived" | "mismatch";
 export const ARCHIVED_NOTE = "This task is archived. You can read it here, but not continue it.";
 export const NOT_RESTORABLE = "This task is archived and can't be restored any more. You can still read it.";
 export const ARCHIVED_HINT = "This task is archived";

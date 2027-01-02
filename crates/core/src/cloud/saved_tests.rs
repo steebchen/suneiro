@@ -48,7 +48,7 @@ impl Saved {
         requests.iter().filter(|r| r.path.contains(of)).count()
     }
     async fn read(&self) -> Result<Option<Value>> {
-        let saved = self.cloud.saved_changes("workspace").await?;
+        let saved = self.cloud.saved_changes("workspace", None).await?;
         Ok(saved.map(|s| serde_json::to_value(s).unwrap()))
     }
 }
@@ -130,6 +130,33 @@ async fn saved() -> Result<Saved> {
     })
 }
 
+/// A task in two repositories: each saved diff is the one of its repository, and the task's event names the added one.
+#[tokio::test]
+async fn each_repository_of_a_task_has_its_own_saved_diff() -> Result<()> {
+    let s = saved().await?;
+    s.task.lock()["additionalSources"] = json!([
+        {"repositoryId":"github_77","revision":"b".repeat(40),"path":"/workspace/repos/2"}
+    ]);
+    let first = artifact(SECOND, "2026-12-01T10:25:00.000Z", b"first");
+    let mut added = artifact(SECOND, "2026-12-01T10:26:00.000Z", b"added");
+    added["name"] = json!(format!("{SECOND}.changes.github_77.diff"));
+    added["repositoryId"] = json!("github_77");
+    s.save(vec![(first, b"first"), (added, b"added")]);
+    let of = |id: Option<&'static str>| s.cloud.saved_changes("workspace", id);
+    assert_eq!(of(None).await?.unwrap().diff, "first");
+    let other = of(Some("github_77")).await?.unwrap();
+    assert_eq!(
+        (other.diff.as_str(), other.base),
+        ("added", Some("b".repeat(40)))
+    );
+    assert!(of(Some("github_1")).await.is_err());
+    let event = serde_json::to_value(publish::task_event("chat", &s.task.lock()))?;
+    assert_eq!(
+        event["additional"],
+        json!([{"repositoryId":"github_77","path":"/workspace/repos/2"}])
+    );
+    Ok(())
+}
 #[tokio::test]
 async fn the_newest_whole_diff_is_read_and_nothing_else_happens() -> Result<()> {
     let s = saved().await?;

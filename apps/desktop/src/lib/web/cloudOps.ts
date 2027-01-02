@@ -9,7 +9,7 @@ import { MAX_TICKET_WINDOW_MS } from "../repositoryConsent";
 
 export const WORKSPACE_OPERATIONS = ["checkpoint", "restore_checkpoint", "revert_file", "commit", "file_diff", "list", "read", "review", "source_snapshot", "push", "pr"] as const;
 export type WorkspaceOperation = (typeof WORKSPACE_OPERATIONS)[number];
-const FIELDS = new Set(["operation", "checkpoint", "path", "message", "expectedRevision", "expectedContentHash", "confirm", "maxBytes", "branch", "base", "title", "body"]);
+const FIELDS = new Set(["operation", "repositoryId", "checkpoint", "path", "message", "expectedRevision", "expectedContentHash", "confirm", "maxBytes", "branch", "base", "title", "body"]);
 const READS: WorkspaceOperation[] = ["file_diff", "list", "read", "review"];
 const BOUND: WorkspaceOperation[] = ["restore_checkpoint", "revert_file", "commit", "source_snapshot", "push", "pr"];
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -98,6 +98,7 @@ export function checkWorkspaceRequest(input: unknown, taskId: string): { request
   const operation = request.operation as WorkspaceOperation;
   const publish = operation === "push" || operation === "pr";
   const mutation = !READS.includes(operation);
+  if (request.repositoryId !== undefined && (typeof request.repositoryId !== "string" || !request.repositoryId)) throw new Error("Invalid cloud task repository");
   if (request.path !== undefined && !safeRelativePath(request.path)) throw new Error("Cloud task path must be repository-relative");
   if (request.checkpoint !== undefined && !validManifestSha(request.checkpoint)) throw new Error("Cloud checkpoint must be its immutable manifest SHA");
   if (request.message !== undefined && (typeof request.message !== "string" || !request.message.trim() || new TextEncoder().encode(request.message).length > 10000))

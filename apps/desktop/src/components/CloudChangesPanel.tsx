@@ -16,6 +16,8 @@ import { filesInDiff } from "../lib/cloudReview";
 import { errorCode } from "../lib/cloudError";
 import { FILES_NOT_COMPARED } from "../lib/cloudPublish";
 import { customerText } from "../lib/plans";
+import { actsIn, beginFileAction, clearFileAction, fileActionKey, useFileActions } from "../lib/fileActions";
+import { MISMATCH_HINT } from "../lib/taskRepositories";
 import { publishChat, setPublish, usePublishStore } from "../lib/publishStore";
 import { CloudPullRequest, usePublishOffer } from "./CloudPullRequest";
 import { PatchButtons } from "./PatchButtons";
@@ -65,14 +67,20 @@ export function CloudChangesPanel({
   workspaceId,
   sessionId,
   readOnly = null,
+  repository,
 }: {
   workspaceId: string;
   sessionId?: string;
   /** Web: why the workspace can't be read; what the cloud saved of its changes still can. */
   readOnly?: ReadOnly | null;
+  /** One of several repositories of the task; without an ID, its first one. */
+  repository?: { id?: string; name: string };
 }) {
+  const repositoryId = repository?.id;
+  /** Pull requests and the task's numbers in the lists are about its first repository. */
+  const prChat = repositoryId ? undefined : sessionId;
   const canWrite = useStore((s) => s.cloudScopes.includes("workspace:write"));
-  const checkpoints = useStore((s) => s.cloudFeatures.checkpoints === true);
+  const checkpoints = useStore((s) => s.cloudFeatures.checkpoints === true) && !repository;
   const restore = useStore((s) => s.cloudFeatures.checkpointRestore === true);
   const canPush = useStore((s) => s.cloudFeatures.gitPublish === true);
   const [review, setReview] = useState<CloudReview | null>(null);
@@ -83,15 +91,24 @@ export function CloudChangesPanel({
   /** The files as they are now were asked for and can't be shown. */
   const [failed, setFailed] = useState(false);
   /** Neither could be read, or an action on the files wasn't confirmed. */
-  const [error, setError] = useState<"unread" | "unconfirmed" | "notCompared" | null>(null);
-  const [busy, setBusy] = useState(false);
-  const [blocked, setBlocked] = useState(false);
+  const [unread, setError] = useState<"unread" | null>(null);
+  const [reading, setBusy] = useState(false);
+  const [unreadable, setBlocked] = useState(false);
+  /** What became of the last action on these files, also if it ended while something else was shown. */
+  const actionKey = fileActionKey(workspaceId, repositoryId);
+  const problem = useFileActions((s) => s.actions[actionKey]?.problem);
+  const acting = useFileActions((s) => actsIn(s.actions, workspaceId));
+  /** It ended without a clear answer: that stays on screen until the user refreshes. */
+  const unclear = problem === "unconfirmed";
+  const error = problem ?? unread;
+  const busy = reading || acting;
+  const blocked = unreadable || unclear;
   const [large, setLarge] = useState(false);
-  const offer = usePublishOffer(sessionId);
+  const offer = usePublishOffer(prChat);
   /** A pull request is being made, bound to the files as they are: nothing else touches them meanwhile. */
-  const publishes = usePublishStore((s) => !!(sessionId && s.chats[sessionId]?.run));
+  const publishes = usePublishStore((s) => !!(prChat && s.chats[prChat]?.run));
   /** The files as its steps read or left them. */
-  const reviewed = usePublishStore((s) => (sessionId ? (s.chats[sessionId]?.review ?? null) : null));
+  const reviewed = usePublishStore((s) => (prChat ? (s.chats[prChat]?.review ?? null) : null));
   const [operation, setOperation] = useState<Operation | null>(
     null,
   );
@@ -109,8 +126,6 @@ export function CloudChangesPanel({
   progressNow.current = progress;
   const [read, setRead] = useState(progress);
   const [retries, setRetries] = useState(0);
-  /** An action ended without a clear answer: that stays on screen until the user refreshes. */
-  const [unclear, setUnclear] = useState(false);
   const hash = useRef<string | null>(null);
   const running = useStore((s) => !!sessionId && s.views[sessionId]?.state === "running");
   const turnEnds = useStore((s) => (sessionId ? (s.views[sessionId]?.turnEnds ?? 0) : 0));
@@ -154,11 +169,11 @@ export function CloudChangesPanel({
       if (scroll.current && savedDiff.current !== (changes?.diff ?? null)) scroll.current.scrollTop = 0;
       savedDiff.current = changes?.diff ?? null;
       // The files of a pull request's last step are no longer what is shown.
-      if (sessionId && !publishChat(sessionId).run && publishChat(sessionId).review) setPublish(sessionId, { review: null });
+      if (prChat && !publishChat(prChat).run && publishChat(prChat).review) setPublish(prChat, { review: null });
       // That nothing is saved says nothing about the files of a task that goes on.
-      if (changes || readOnly || viewOf(sessionId)?.ended || viewOf(sessionId)?.pause) actions.setDiffStats(workspaceId, changes ? filesInDiff(changes.diff) : []);
+      if (!repositoryId && (changes || readOnly || viewOf(sessionId)?.ended || viewOf(sessionId)?.pause)) actions.setDiffStats(workspaceId, changes ? filesInDiff(changes.diff) : []);
     },
-    [workspaceId, sessionId, readOnly],
+    [workspaceId, sessionId, prChat, repositoryId, readOnly],
   );
   /**
    * Shows the files as they are now, or what the cloud saved last: at once while the agent works, when the machine refuses or fails for
@@ -174,7 +189,7 @@ export function CloudChangesPanel({
       clearTimeout(patience.current);
       setError(null);
       setLarge(false);
-      setUnclear(false);
+      clearFileAction(actionKey);
       if (!startedNow.current) {
         setBusy(false);
         return;
@@ -188,11 +203,11 @@ export function CloudChangesPanel({
         savedDiff.current = null;
         setFailed(false);
         setError(null);
-        if (sessionId) {
-          const { open, run } = publishChat(sessionId);
+        if (prChat) {
+          const { open, run } = publishChat(prChat);
           // Somebody writes about what is shown, and that is something else now.
-          if (open && !run && lookedAt.current !== null && lookedAt.current !== snapshot.diff) setPublish(sessionId, { note: { kind: "changed", at: Date.now() } });
-          setPublish(sessionId, { review: null });
+          if (open && !run && lookedAt.current !== null && lookedAt.current !== snapshot.diff) setPublish(prChat, { note: { kind: "changed", at: Date.now() } });
+          setPublish(prChat, { review: null });
         }
         setReview(snapshot);
         setBlocked(false);
@@ -200,7 +215,7 @@ export function CloudChangesPanel({
         setComment("");
         setRead(upTo);
         setRetries(0);
-        actions.setDiffStats(workspaceId, snapshot.files);
+        if (!repositoryId) actions.setDiffStats(workspaceId, snapshot.files);
         // Nobody asked for this read: the same changes stay where they are.
         if (scroll.current && !(byItself && hash.current === snapshot.contentHash)) scroll.current.scrollTop = 0;
         hash.current = snapshot.contentHash;
@@ -212,7 +227,7 @@ export function CloudChangesPanel({
         let gone = false;
         try {
           if (!readOnly && !readsSaved()) throw new Error("This cloud saves no changes");
-          changes = await api.cloudSavedChanges(workspaceId);
+          changes = await api.cloudSavedChanges(workspaceId, repositoryId);
         } catch (e) {
           gone = errorCode(e) === "artifact_expired";
           if (!gone) {
@@ -227,7 +242,7 @@ export function CloudChangesPanel({
         }
         if (live || !mayShow()) return;
         // A pull request is being made from the files on the screen: they stay. After a reload there are none.
-        if (shown.current && sessionId && publishChat(sessionId).run) return;
+        if (shown.current && prChat && publishChat(prChat).run) return;
         setFailed(liveFailed);
         setRead(upTo);
         setRetries(0);
@@ -238,7 +253,7 @@ export function CloudChangesPanel({
         if (sessionId && (reconnect || (!readOnly && viewOf(sessionId)?.state === "disconnected"))) await actions.reconnectCloud(sessionId);
         // While the agent works, the cloud refuses to look at its files. A paused task has no machine to ask.
         if (readOnly || viewOf(sessionId)?.pause || (readsSaved() && momentOf(sessionId).running)) return null;
-        return parseCloudReview(await api.cloudWorkspaceState(workspaceId));
+        return parseCloudReview(await api.cloudWorkspaceState(workspaceId, repositoryId));
       };
       const answer = ask();
       const first = await new Promise<{ review: CloudReview | null } | { error: unknown } | "late">((done) => {
@@ -261,11 +276,13 @@ export function CloudChangesPanel({
       else if (mayShow()) showLive(first.review);
       if (isCurrent()) setBusy(false);
     },
-    [workspaceId, sessionId, readOnly, putSaved],
+    [workspaceId, sessionId, prChat, repositoryId, actionKey, readOnly, putSaved],
   );
   useEffect(() => {
     // A step is under way: its files come from there, or are read when it has ended.
-    if (!(sessionId && publishChat(sessionId).run)) void refresh();
+    // So does an action of this task, and after one that wasn't confirmed only the user looks again.
+    const { actions: all } = useFileActions.getState();
+    if (!(prChat && publishChat(prChat).run) && !actsIn(all, workspaceId) && all[actionKey]?.problem !== "unconfirmed") void refresh();
     return () => {
       epoch.current++;
       clearTimeout(patience.current);
@@ -285,6 +302,12 @@ export function CloudChangesPanel({
     hash.current = reviewed.contentHash;
     actions.setDiffStats(workspaceId, reviewed.files);
   }, [reviewed, workspaceId]);
+  const acted = useRef(acting);
+  useEffect(() => {
+    const ended = acted.current && !acting;
+    acted.current = acting;
+    if (ended && !useFileActions.getState().actions[actionKey]?.problem) void refresh();
+  }, [acting, actionKey, refresh]);
   const published = useRef(publishes);
   useEffect(() => {
     if (published.current && !publishes && !shown.current) void refresh();
@@ -314,7 +337,7 @@ export function CloudChangesPanel({
       const asked = momentOf(sessionId);
       setStoring(true);
       void api
-        .cloudSavedChanges(workspaceId)
+        .cloudSavedChanges(workspaceId, repositoryId)
         .then((changes) => { if (current === epoch.current && files === filesShown.current) putSaved(changes, asked); }, () => {})
         .then(() => {
           setSavesRead(saves);
@@ -322,7 +345,7 @@ export function CloudChangesPanel({
         });
     }, timing.savesMs);
     return () => clearTimeout(timer);
-  }, [savesRead, saves, storing, busy, noFiles, workspaceId, sessionId, putSaved]);
+  }, [savesRead, saves, storing, busy, noFiles, workspaceId, sessionId, repositoryId, putSaved]);
   // The save after a turn comes up to 40 seconds later, and without an event if only its time is new: one more look finds it.
   const endSeen = useRef(0);
   useEffect(() => {
@@ -351,7 +374,7 @@ export function CloudChangesPanel({
     [saved],
   );
   /** Why nothing can be done here any more; null while the task lives, as far as this app knows. */
-  const over = readOnly === "repository" ? NO_REPOSITORY_HINT : readOnly ? ARCHIVED_HINT : paused ? "The task is paused" : ended ? "The task's sandbox has ended" : null;
+  const over = readOnly === "repository" ? NO_REPOSITORY_HINT : readOnly === "mismatch" ? MISMATCH_HINT : readOnly ? ARCHIVED_HINT : paused ? "The task is paused" : ended ? "The task's sandbox has ended" : null;
   const taskId = useStore((s) => (sessionId ? (s.views[sessionId]?.cloudTask?.taskId ?? s.views[sessionId]?.cloudConnection?.taskId) : undefined)) || workspaceId;
   /** What the chat says of changes that could not be saved: then later ones really are missing. */
   const unsaved = useStore((s) => (sessionId && s.views[sessionId] ? unsavedIn(s.views[sessionId].transcript.items) : undefined));
@@ -379,21 +402,18 @@ export function CloudChangesPanel({
   ) => {
     if (!review || !operation || busy || blocked) return;
     const request = reviewedCloudRequest(review, operation, input, confirmed);
-    setBusy(true);
     setError(null);
     setOperation(null);
+    // From here on nothing belongs to this panel: another repository or task can be shown when it ends.
+    const end = beginFileAction(actionKey);
+    const where = repository ? ` in ${repository.name}` : "";
     try {
-      await api.cloudWorkspaceOperation(workspaceId, request);
-      toast("Cloud action completed", "info");
-      await refresh();
+      await api.cloudWorkspaceOperation(workspaceId, repositoryId ? { ...request, repositoryId } : request);
+      if (end(null)) toast(`Cloud action completed${where}`, "info");
     } catch (e) {
-      if (errorCode(e) === FILES_NOT_COMPARED) return setError("notCompared");
       // Whatever it was: the server's words are for nobody, and only the files say what came of it.
-      setError("unconfirmed");
-      setBlocked(true);
-      setUnclear(true);
-    } finally {
-      setBusy(false);
+      const ended = end(errorCode(e) === FILES_NOT_COMPARED ? "notCompared" : "unconfirmed");
+      if (ended && repository) toast(`The action${where} wasn't confirmed. Look at its changes there.`);
     }
   };
   const operations: Operation[] = canWrite && saved === undefined && !readOnly && !ended
@@ -539,7 +559,7 @@ export function CloudChangesPanel({
             if (!comment.trim()) return;
             actions.appendDraft(
               sessionId,
-              "Please address this review comment on snapshot " +
+              "Please address this review comment" + (repository ? " in " + repository.name : "") + " on snapshot " +
                 review.revision +
                 " (content " +
                 review.contentHash +
