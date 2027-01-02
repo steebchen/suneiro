@@ -50,7 +50,7 @@
  * A message starting with `fail:waits` starts a task that stays queued. `POST /__status?status=provisioning&step=sandbox`
  * (then `repository`, `agent`; `status=ready`, `running`) moves the newest task on, and `POST /__say?text=Hello` lets its agent speak.
  *
- * Models: FAKE_MODELS=1 offers one named model, as production, 2 two of one agent, 3 also another agent's. `POST /__models?gone=<id>`
+ * Models: FAKE_MODELS=1 offers one named model, as production, 2 two of one agent, 3 also another agent's; a started task can change it. `POST /__models?gone=<id>`
  * withdraws one (`back=<id>` offers it again). Without FAKE_MODELS they are two agents with one model each and without names, as from an older service.
  * Machines: FAKE_MACHINES=1 offers three for the user's tasks, with the smallest as the default. Without it there is nothing to choose, as from an older service.
  *
@@ -92,7 +92,7 @@ const LUNA = ["gpt-6-luna", "GPT-6 Luna"];
 const ASTRA = ["gpt-6-astra", "GPT-6 Astra"];
 const agents = { 1: [named("codex", LUNA)], 2: [named("codex", LUNA, ASTRA)], 3: [named("codex", LUNA, ASTRA), named("claude", ["claude-haiku-5", "Claude Haiku 5"])] }[process.env.FAKE_MODELS];
 const runs = !!(process.env.FAKE_RUNS || process.env.FAKE_QUEUE);
-const features = process.env.FAKE_QUEUE ? { messageQueue: true } : undefined;
+const features = process.env.FAKE_QUEUE || agents ? { ...(process.env.FAKE_QUEUE ? { messageQueue: true } : {}), ...(agents ? { taskModels: true } : {}) } : undefined;
 const publish = !!process.env.FAKE_PUBLISH;
 const phantom = fakePhantom({
   publish,
@@ -105,8 +105,8 @@ const phantom = fakePhantom({
   ...(process.env.FAKE_RETENTION ? { retentionDays: process.env.FAKE_RETENTION === "forever" ? null : Number(process.env.FAKE_RETENTION) } : {}),
   launch: (body) => /^fail:([a-z-]+)/.exec(body.prompt)?.[1] ?? (runs ? "keeps-running" : undefined),
   ...(runs ? { repliesRun: true } : {}),
-  ...(publish ? { features: { ...features, privateRepositories: false } } : {}),
-  ...(process.env.FAKE_QUEUE ? { features: Object.assign(features, publish ? { privateRepositories: false } : {}), limits: { maxQueuedMessages: 5 } } : {}),
+  ...(features || publish ? { features: Object.assign(features ?? {}, publish ? { privateRepositories: false } : {}) } : {}),
+  ...(process.env.FAKE_QUEUE ? { limits: { maxQueuedMessages: 5 } } : {}),
   plan: process.env.FAKE_PLAN === "off" ? undefined : plan(process.env.FAKE_PLAN ?? "active"),
   billing: !!process.env.FAKE_BILLING,
   ...(process.env.FAKE_MACHINES ? { machineSizes: { selected: "small", options: [{ id: "small", cpus: 2, memoryGb: 4, goodFor: "Small changes, docs and light scripts" }, { id: "medium", cpus: 4, memoryGb: 8, goodFor: "Most projects: installs, tests and normal builds" }, { id: "large", cpus: 8, memoryGb: 16, goodFor: "Big builds, large monorepos and several services at once" }] } } : {}),
