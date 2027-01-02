@@ -1,10 +1,12 @@
 //! The account's Root chat in Suneiro Cloud (`/v1/root`; rules: `docs/ROOT-CLOUD.md`), for the app to show beside the Root of this Mac.
 //! The two never meet: `CloudRoot` has the connection and the login, and neither the store nor the emitter. So it can't read, send, change
 //! or keep a local chat, and none of its ids is a session's. Every request goes to a fixed path of the signed-in account, and only when asked.
-use super::{auth::Auth, cache::RemoteEvent, http, http::Refusal, Cloud, Unsent};
+use super::{
+    auth::Auth, cache::RemoteEvent, http, http::Refusal, root_view::CloudRootStatus, Cloud, Unsent,
+};
 use anyhow::{bail, ensure, Context, Result};
 use reqwest::Method;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::sync::Arc;
 
@@ -12,8 +14,12 @@ const PATH: &str = "/v1/root";
 const MAX_PROMPT_BYTES: usize = 32_768;
 /// Begins the turns that the cloud makes of its tasks' notes. It refuses a user's message with it.
 const NOTES: &str = "[Notes from chats]";
+const OTHER: &str = "other";
+const CHANGED: &str = "Root's model, who pays for it or Always allow isn't what you saw. Nothing was sent. Check it, then send again.";
 const SIGNED_OUT: &str = "The cloud account changed. Open Root · Cloud again.";
 const REOPEN: &str = "Root's chat in Suneiro Cloud was replaced or switched off. Open it again.";
+const PAYER_CHANGED: &str =
+    "Who pays for this model has changed. Check it before you choose it or send a message.";
 const MODEL_UNCONFIRMED: &str =
     "Suneiro Cloud didn't confirm Root's model. Check which one Root has, then try again.";
 
@@ -47,8 +53,34 @@ pub struct CloudRootState {
     pub running: bool,
     /// None: this cloud has no choice of models for Root.
     pub models: Option<CloudRootModels>,
+    /// Root sends messages to the user's tasks without asking (`task.alwaysAllow.messages`). None: the cloud didn't say.
+    pub always_allow: Option<bool>,
     /// Open cards, to show. Nothing here answers them.
     pub pending_requests: Vec<Value>,
+}
+/// What a message goes out under: who answers it, who pays, and what Root may do with it unasked. The user has seen exactly this.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CloudRootConsent {
+    pub model: String,
+    /// None: it is included in Suneiro Cloud.
+    pub payer: Option<String>,
+    pub always_allow: bool,
+}
+impl CloudRootState {
+    /// None where a part of it is unknown: then no message goes out.
+    fn consent(&self) -> Option<CloudRootConsent> {
+        let models = self.models.as_ref().filter(|m| m.offered)?;
+        let chosen = models.models.iter().find(|m| m.id == models.selected)?;
+        if chosen.payer == Some(OTHER) {
+            return None;
+        }
+        Some(CloudRootConsent {
+            model: chosen.id.clone(),
+            payer: chosen.payer.map(str::to_owned),
+            always_allow: self.always_allow?,
+        })
+    }
 }
 /// What one read brought. `Ended`: the chat was deleted, or Root is off. Open it again to see which; nothing of it goes on here.
 pub enum CloudRootRead {
@@ -130,9 +162,35 @@ impl Cloud {
     }
 }
 
+impl CloudRootMessage {
+    pub(super) fn text(&self) -> &str {
+        &self.text
+    }
+}
 impl CloudRoot {
     pub fn state(&self) -> &CloudRootState {
         &self.state
+    }
+    pub(super) fn status(&self) -> CloudRootStatus {
+        CloudRootStatus {
+            state: self.state.clone(),
+            consent: self.state.consent().filter(|_| !self.model_unclear),
+            model_unclear: self.model_unclear,
+        }
+    }
+    pub(super) async fn is_live(&self) -> bool {
+        self.live().await.is_ok()
+    }
+    /// Takes over a message that got no clear answer before this chat was opened. Not one of another sign-in.
+    pub(super) fn keep_unclear(&mut self, message: &CloudRootMessage) -> bool {
+        let same = message.owner == self.owner;
+        if same {
+            self.unclear = Some(message.operation.clone());
+        }
+        same
+    }
+    pub(super) fn waits_for(&self, message: &CloudRootMessage) -> bool {
+        self.unclear.as_ref() == Some(&message.operation)
     }
     async fn live(&self) -> Result<()> {
         still(&self.auth, &self.owner).await?;
@@ -263,7 +321,12 @@ impl CloudRoot {
         })
     }
     /// One request, for one click. After `Unclear` only the same message goes out again, until its answer is known.
-    pub async fn send(&mut self, message: &CloudRootMessage) -> Result<CloudRootSent, Unsent> {
+    /// `seen`: what the user had before them. The cloud is asked once more right before, and with anything else nothing goes out.
+    pub async fn send(
+        &mut self,
+        message: &CloudRootMessage,
+        seen: Option<&CloudRootConsent>,
+    ) -> Result<CloudRootSent, Unsent> {
         let no = |error: anyhow::Error| refused(&error);
         self.owns(message).await.map_err(no)?;
         if self
@@ -281,6 +344,26 @@ impl CloudRoot {
         // What fails until here never left the app. The login can be renewed meanwhile, or end.
         self.auth.token().await.map_err(no)?;
         self.live().await.map_err(no)?;
+        let now = match self.get(PATH).await {
+            Ok(answer) => read_state(&answer, self.choice).map_err(no)?,
+            Err(error) => {
+                self.ended |= is_off(&error);
+                return Err(refused(&error));
+            }
+        };
+        if now.chat_id != self.state.chat_id {
+            self.ended = true;
+            return Err(no(anyhow::anyhow!(REOPEN)));
+        }
+        self.take(now);
+        let consent = self.state.consent();
+        if consent.is_none() || consent.as_ref() != seen {
+            return Err(Unsent::Refused {
+                message: CHANGED.into(),
+                code: Some("root_consent_changed".into()),
+                details: Value::Null,
+            });
+        }
         self.unclear = Some(message.operation.clone());
         let answer = self
             .write(
@@ -353,8 +436,8 @@ impl CloudRoot {
         Ok(())
     }
 
-    /// Root answers with this model from the next message on. Only one of the cloud's own list, chosen by the user.
-    pub async fn choose_model(&mut self, model: &str) -> Result<()> {
+    /// Root answers with this model from the next message on. Only one of the cloud's own list, chosen by the user with who pays (`seen`).
+    pub async fn choose_model(&mut self, model: &str, seen: Option<&str>) -> Result<()> {
         self.live().await?;
         let payer = self
             .state
@@ -363,6 +446,7 @@ impl CloudRoot {
             .and_then(|known| known.models.iter().find(|m| m.id == model && !m.connect))
             .context("Root can't use this model in Suneiro Cloud. Choose one of its list.")?
             .payer;
+        ensure!(payer == seen, PAYER_CHANGED);
         self.auth.token().await?;
         self.live().await?;
         // An earlier change without a clear answer: a no to this one says nothing about it.
@@ -411,10 +495,7 @@ impl CloudRoot {
             .map(|m| m.payer);
         // The user chose it with who pays. Messages wait until the app has read, and can show, who does now.
         self.model_unclear = paid.is_some_and(|now| now != payer);
-        ensure!(
-            !self.model_unclear,
-            "Who pays for this model has changed. Check it before you send a message."
-        );
+        ensure!(!self.model_unclear, PAYER_CHANGED);
         ensure!(
             paid.is_some(),
             "Root's model wasn't changed. Check which one Root has, then try again."
@@ -543,6 +624,7 @@ fn read_state(answer: &Value, choice: bool) -> Result<CloudRootState> {
             _ => bail!("Invalid Root status in Suneiro Cloud's answer"),
         },
         models: choice.then(|| read_models(answer)).flatten(),
+        always_allow: task["alwaysAllow"]["messages"].as_bool(),
         pending_requests: answer["pendingRequests"]
             .as_array()
             .context("Cloud snapshot omitted pendingRequests")?
@@ -559,13 +641,7 @@ fn read_models(answer: &Value) -> Option<CloudRootModels> {
             Some(CloudRootModel {
                 id: id.into(),
                 name: name_of(model).unwrap_or_else(|| id.into()),
-                payer: match &model["payer"] {
-                    _ if connect => None,
-                    Value::Null => None,
-                    Value::String(payer) if payer == "claude_plan" => Some("claude_plan"),
-                    Value::String(payer) if payer == "anthropic_key" => Some("anthropic_key"),
-                    _ => Some("other"),
-                },
+                payer: if connect { None } else { payer_of(model) },
                 connect,
             })
         })
@@ -573,10 +649,21 @@ fn read_models(answer: &Value) -> Option<CloudRootModels> {
     let selected = answer["task"]["agent"]["model"].as_str().unwrap_or("");
     Some(CloudRootModels {
         offered: answer["modelOffered"] != false
-            && models.iter().any(|m| m.id == selected && !m.connect),
+            && models.iter().any(|m| {
+                // The chat names its payer, too: with another one in the list, somebody else would pay now.
+                m.id == selected && !m.connect && m.payer == payer_of(&answer["task"]["agent"])
+            }),
         selected: selected.into(),
         models,
     })
+}
+fn payer_of(model: &Value) -> Option<&'static str> {
+    match &model["payer"] {
+        Value::Null => None,
+        Value::String(payer) if payer == "claude_plan" => Some("claude_plan"),
+        Value::String(payer) if payer == "anthropic_key" => Some("anthropic_key"),
+        _ => Some(OTHER),
+    }
 }
 /// One short line without control or direction signs; `modelName` in `phantomEvents.ts`.
 fn name_of(model: &Value) -> Option<String> {

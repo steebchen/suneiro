@@ -18,6 +18,10 @@ struct World {
     page: u64,
     model: String,
     offered: bool,
+    /// `task.alwaysAllow`.
+    always: Value,
+    /// Who pays by the chat's own word, where that isn't what the list says.
+    payer: Option<Value>,
     models: Value,
     /// The next write gets this answer and does nothing; 0: it is done, and its answer is lost.
     write: Option<(u16, &'static str)>,
@@ -50,8 +54,14 @@ fn credential(vault: &Vault, endpoint: &str, subject: &str) {
     vault.save(&key, &login.to_string()).unwrap();
 }
 fn answer(w: &World) -> Value {
+    let listed = w.models.as_array().unwrap();
+    let chosen = listed.iter().find(|m| m["id"] == w.model.as_str());
+    let payer = w
+        .payer
+        .clone()
+        .unwrap_or_else(|| chosen.map_or(Value::Null, |m| m["payer"].clone()));
     json!({
-        "task":{"id":w.chat,"kind":"root","status":"idle","agent":{"family":"codex","model":w.model},"lastSeq":w.events},
+        "task":{"id":w.chat,"kind":"root","status":"idle","agent":{"family":"codex","model":w.model,"payer":payer},"alwaysAllow":w.always,"lastSeq":w.events},
         "lastSeq":w.events,"pendingRequests":[],"models":w.models,"modelOffered":w.offered
     })
 }
@@ -64,6 +74,8 @@ async fn fake() -> Fake {
         page: 1000,
         model: "one".into(),
         offered: true,
+        always: json!({"messages":false}),
+        payer: None,
         models: json!([
             {"id":"one","name":"One"},
             {"id":"two","name":" Two\u{202e}\n2 "},
@@ -169,6 +181,18 @@ async fn fake() -> Fake {
         _dir: dir,
     }
 }
+/// Sends with what the chat shows now, like the window.
+async fn send(root: &mut CloudRoot, message: &CloudRootMessage) -> Result<CloudRootSent, Unsent> {
+    let seen = root.status().consent;
+    root.send(message, seen.as_ref()).await
+}
+async fn choose(root: &mut CloudRoot, model: &str) -> Result<()> {
+    let known = root.state().models.as_ref();
+    let payer = known
+        .and_then(|k| k.models.iter().find(|m| m.id == model))
+        .and_then(|m| m.payer);
+    root.choose_model(model, payer).await
+}
 async fn read(root: &mut CloudRoot) -> Option<(Vec<u64>, bool)> {
     match root.read().await.unwrap() {
         CloudRootRead::Events { events, more } => {
@@ -235,9 +259,9 @@ async fn the_root_of_this_mac_is_neither_sent_nor_changed() -> Result<()> {
 
     let mut root = f.cloud.open_root().await?.unwrap();
     assert_ne!(root.state().chat_id, ROOT_ID);
-    root.choose_model("two").await?;
+    choose(&mut root, "two").await?;
     let hello = root.message("hello").await?;
-    root.send(&hello).await?;
+    send(&mut root, &hello).await?;
     assert_eq!(read(&mut root).await, Some((vec![1], false)));
     assert_eq!(root.lookup(&hello).await?.as_deref(), Some("command-1"));
 
@@ -273,7 +297,7 @@ async fn without_root_in_the_cloud_there_is_none() -> Result<()> {
     let mut root = f.cloud.open_root().await?.unwrap();
     let hello = root.message("hello").await?;
     f.world.lock().on = false;
-    assert_eq!(code(root.send(&hello).await), "not_found");
+    assert_eq!(code(send(&mut root, &hello).await), "not_found");
     assert!(root.read().await.is_err(), "it has ended");
     f.cloud.sign_out()?;
     let asked = f.count();
@@ -314,7 +338,7 @@ async fn a_replaced_chat_ends_and_the_next_one_starts_at_its_first_event() -> Re
         }
         assert_eq!(read(&mut root).await, None, "{events}");
         let asked = f.count();
-        assert!(root.message("hello").await.is_err() && root.choose_model("two").await.is_err());
+        assert!(root.message("hello").await.is_err() && choose(&mut root, "two").await.is_err());
         assert_eq!(f.count(), asked);
         let mut root = f.cloud.open_root().await?.unwrap();
         assert_eq!(root.state().chat_id, NEXT);
@@ -325,7 +349,21 @@ async fn a_replaced_chat_ends_and_the_next_one_starts_at_its_first_event() -> Re
     let mut root = f.cloud.open_root().await?.unwrap();
     let hello = root.message("hello").await?;
     f.world.lock().chat = NEXT;
-    assert!(root.send(&hello).await?.elsewhere);
+    assert_eq!(code(send(&mut root, &hello).await), "own");
+    assert!(f.sent("POST").is_empty(), "it was seen in time");
+    assert!(root.read().await.is_err());
+    // And when it was not.
+    let f = fake().await;
+    let mut root = f.cloud.open_root().await?.unwrap();
+    let hello = root.message("hello").await?;
+    let world = f.world.clone();
+    let late: Hook = Box::new(move |r| {
+        if r.method == "POST" {
+            world.lock().chat = NEXT;
+        }
+    });
+    assert!(f.meanwhile.set(late).is_ok());
+    assert!(send(&mut root, &hello).await?.elsewhere);
     assert!(root.read().await.is_err());
     Ok(())
 }
@@ -336,15 +374,15 @@ async fn a_lost_answer_is_asked_for_and_never_sent_again_by_itself() -> Result<(
     let mut root = f.cloud.open_root().await?.unwrap();
     let hello = root.message("hello").await?;
     f.world.lock().write = Some((500, "internal_error"));
-    assert!(is_unclear(root.send(&hello).await));
+    assert!(is_unclear(send(&mut root, &hello).await));
     assert_eq!(root.lookup(&hello).await?, None);
     // The same words typed again have another key: they wait.
     let again = root.message("hello").await?;
-    assert_eq!(code(root.send(&again).await), "own");
+    assert_eq!(code(send(&mut root, &again).await), "own");
     assert_eq!(f.sent("POST").len(), 1);
     // The user sends it again: done this time, and its answer is lost.
     f.world.lock().write = Some((0, ""));
-    assert!(is_unclear(root.send(&hello).await));
+    assert!(is_unclear(send(&mut root, &hello).await));
     assert_eq!(f.sent("POST").len(), 2);
     assert_eq!(root.lookup(&hello).await?.as_deref(), Some("command-1"));
     let sent = f.sent("POST");
@@ -354,7 +392,7 @@ async fn a_lost_answer_is_asked_for_and_never_sent_again_by_itself() -> Result<(
         .all(|r| r.headers["idempotency-key"] == sent[0].headers["idempotency-key"]));
     assert_eq!(f.world.lock().events, 1, "the cloud has it once");
     // Its command is the clear answer: new words may go out.
-    root.send(&again).await?;
+    send(&mut root, &again).await?;
     assert_eq!(f.world.lock().events, 2);
     Ok(())
 }
@@ -374,7 +412,7 @@ async fn a_refused_message_is_clear_and_says_why() -> Result<()> {
         (503, "root_unavailable"),
     ] {
         f.world.lock().write = Some((status, why));
-        assert_eq!(code(root.send(&hello).await), why);
+        assert_eq!(code(send(&mut root, &hello).await), why);
         let offered = root.state().models.as_ref().unwrap().offered;
         assert_eq!(offered, !matches!(why, "root_model_not_offered"), "{why}");
         read(&mut root).await;
@@ -399,13 +437,13 @@ async fn only_an_offered_model_is_chosen_and_an_unconfirmed_one_holds_messages()
         [None, None, Some("claude_plan"), Some("other"), None]
     );
     for wrong in ["locked", "fixture/model", "", "../tasks"] {
-        assert!(root.choose_model(wrong).await.is_err());
+        assert!(choose(&mut root, wrong).await.is_err());
     }
     assert!(f.sent("PATCH").is_empty());
 
     // Done, and its answer is lost: the cloud's word counts.
     f.world.lock().write = Some((0, ""));
-    root.choose_model("two").await?;
+    choose(&mut root, "two").await?;
     assert_eq!(root.state().models.as_ref().unwrap().selected, "two");
     assert_eq!(f.sent("PATCH").len(), 1);
 
@@ -415,14 +453,14 @@ async fn only_an_offered_model_is_chosen_and_an_unconfirmed_one_holds_messages()
         let mut w = f.world.lock();
         (w.write, w.down) = (Some((500, "internal_error")), true);
     }
-    assert!(root.choose_model("own").await.is_err());
-    assert_eq!(code(root.send(&hello).await), "own");
+    assert!(choose(&mut root, "own").await.is_err());
+    assert_eq!(code(send(&mut root, &hello).await), "own");
     assert!(f.sent("POST").is_empty());
     // A clear no to another change says nothing about the first one.
     for _ in 0..2 {
         f.world.lock().write = Some((400, "unsupported_model"));
-        assert!(root.choose_model("one").await.is_err());
-        assert_eq!(code(root.send(&hello).await), "own");
+        assert!(choose(&mut root, "one").await.is_err());
+        assert_eq!(code(send(&mut root, &hello).await), "own");
     }
     // Neither do events without the chat's state.
     {
@@ -430,27 +468,27 @@ async fn only_an_offered_model_is_chosen_and_an_unconfirmed_one_holds_messages()
         (w.down, w.events, w.page) = (false, 2, 1);
     }
     assert_eq!(read(&mut root).await, Some((vec![1], true)));
-    assert_eq!(code(root.send(&hello).await), "own");
+    assert_eq!(code(send(&mut root, &hello).await), "own");
     assert!(f.sent("POST").is_empty());
     assert_eq!(read(&mut root).await, Some((vec![2], false)));
     assert_eq!(root.state().models.as_ref().unwrap().selected, "two");
-    root.send(&hello).await?;
+    send(&mut root, &hello).await?;
 
     // Somebody else pays for it than when the user chose it.
     f.world.lock().models[2]["payer"] = json!("anthropic_key");
-    assert!(root.choose_model("own").await.is_err());
+    assert!(choose(&mut root, "own").await.is_err());
     let posts = f.sent("POST").len();
     let more = root.message("more").await?;
-    assert_eq!(code(root.send(&more).await), "own");
+    assert_eq!(code(send(&mut root, &more).await), "own");
     f.world.lock().write = Some((400, "unsupported_model"));
-    assert!(root.choose_model("one").await.is_err());
-    assert_eq!(code(root.send(&more).await), "own");
+    assert!(choose(&mut root, "one").await.is_err());
+    assert_eq!(code(send(&mut root, &more).await), "own");
     assert_eq!(f.sent("POST").len(), posts);
     read(&mut root).await;
-    root.choose_model("two").await?;
+    choose(&mut root, "two").await?;
 
     f.world.lock().write = Some((400, "unsupported_model"));
-    assert!(root.choose_model("one").await.is_err());
+    assert!(choose(&mut root, "one").await.is_err());
     assert_eq!(root.state().models.as_ref().unwrap().selected, "two");
     Ok(())
 }
@@ -462,8 +500,8 @@ async fn nothing_goes_on_after_signing_out_or_under_another_account_or_endpoint(
     let hello = root.message("hello").await?;
     f.cloud.sign_out()?;
     let asked = f.count();
-    assert!(root.read().await.is_err() && root.choose_model("two").await.is_err());
-    assert_eq!(code(root.send(&hello).await), "own");
+    assert!(root.read().await.is_err() && choose(&mut root, "two").await.is_err());
+    assert_eq!(code(send(&mut root, &hello).await), "own");
 
     // Another account of the same cloud gets neither the chat nor the message.
     credential(&f.vault, &f.server.endpoint, "bob");
@@ -472,7 +510,7 @@ async fn nothing_goes_on_after_signing_out_or_under_another_account_or_endpoint(
     let (bobs, _) = open(&f.store, &f.vault)?;
     assert_eq!(f.count(), asked, "nothing went out");
     let mut other = bobs.open_root().await?.unwrap();
-    assert_eq!(code(other.send(&hello).await), "own");
+    assert_eq!(code(send(&mut other, &hello).await), "own");
     assert!(f.sent("POST").is_empty());
 
     bobs.save_config(&CloudConfig {
@@ -511,7 +549,7 @@ async fn late_answer(late: &Late, another_login: bool) -> Result<()> {
     };
     if let ("lookup", Some(root), Some(hello)) = (late.call, root.as_mut(), &hello) {
         f.world.lock().write = Some((0, ""));
-        assert!(is_unclear(root.send(hello).await));
+        assert!(is_unclear(send(root, hello).await));
     }
     if (late.call, late.method) == ("choose", "GET") {
         f.world.lock().write = Some((500, "internal_error"));
@@ -544,10 +582,14 @@ async fn late_answer(late: &Late, another_login: bool) -> Result<()> {
     let asking = tokio::spawn(async move {
         let dropped = match (call, root.as_mut(), &hello) {
             ("read", Some(root), _) => root.read().await.is_err(),
-            ("choose", Some(root), _) => root.choose_model("two").await.is_err(),
+            ("choose", Some(root), _) => choose(root, "two").await.is_err(),
             ("lookup", Some(root), Some(hello)) => root.lookup(hello).await.is_err(),
+            // Before the message went out.
+            ("send", Some(root), Some(hello)) if method == "GET" => {
+                code(send(root, hello).await) == "own"
+            }
             // It may have arrived, so it is not called unsent, also after a no.
-            ("send", Some(root), Some(hello)) => is_unclear(root.send(hello).await),
+            ("send", Some(root), Some(hello)) => is_unclear(send(root, hello).await),
             _ => cloud.open_root().await.is_err(),
         };
         (root, hello, dropped)
@@ -580,8 +622,8 @@ async fn late_answer(late: &Late, another_login: bool) -> Result<()> {
     let asked = to_root();
     if let (Some(root), Some(hello)) = (root.as_mut(), &hello) {
         assert!(root.read().await.is_err() && root.message("more").await.is_err());
-        assert!(root.choose_model("two").await.is_err() && root.lookup(hello).await.is_err());
-        assert_eq!(code(root.send(hello).await), "own");
+        assert!(choose(root, "two").await.is_err() && root.lookup(hello).await.is_err());
+        assert_eq!(code(send(root, hello).await), "own");
     }
     assert_eq!(to_root(), asked, "{what}");
     f.world.lock().on = true;
@@ -614,6 +656,8 @@ async fn a_late_answer_or_refusal_for_an_account_that_left_is_dropped() -> Resul
         late("read", "GET", events, off),
         late("read", "GET", "/v1/root", fine),
         late("read", "GET", "/v1/root", off),
+        late("send", "GET", "/v1/root", fine),
+        late("send", "GET", "/v1/root", off),
         late("send", "POST", messages, fine),
         late("send", "POST", messages, off),
         late("send", "POST", messages, |w| {
@@ -643,9 +687,147 @@ async fn without_the_capability_a_list_of_models_is_no_choice() -> Result<()> {
     assert_eq!(root.state().models, None);
     read(&mut root).await;
     assert_eq!(root.state().models, None);
-    assert!(root.choose_model("two").await.is_err());
+    assert!(choose(&mut root, "two").await.is_err());
     assert!(f.sent("PATCH").is_empty());
+    // Nobody can say what the message would go out under.
     let hello = root.message("hello").await?;
-    root.send(&hello).await?;
+    assert_eq!(code(send(&mut root, &hello).await), "root_consent_changed");
+    assert!(f.sent("POST").is_empty());
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_message_goes_out_only_under_what_the_user_has_seen() -> Result<()> {
+    let changes: [Change; 5] = [
+        |w| w.always = json!({"messages":true}),
+        |w| w.always = Value::Null,
+        |w| w.always = json!({"messages":"no"}),
+        |w| w.payer = Some(json!("anthropic_key")),
+        |w| w.model = "two".into(),
+    ];
+    for change in changes {
+        let f = fake().await;
+        let mut root = f.cloud.open_root().await?.unwrap();
+        let hello = root.message("hello").await?;
+        let seen = root.status().consent;
+        assert!(seen.is_some());
+        // Somewhere else, after this chat was read.
+        change(&mut f.world.lock());
+        let sent = root.send(&hello, seen.as_ref()).await;
+        assert_eq!(code(sent), "root_consent_changed");
+        assert!(f.sent("POST").is_empty());
+        // Not without the user having seen it, and never while it is unknown.
+        let known = root.status().consent;
+        assert_ne!(known, seen);
+        let sent = send(&mut root, &hello).await;
+        assert_eq!(sent.is_ok(), known.is_some());
+        assert_eq!(f.sent("POST").len(), known.is_some() as usize);
+    }
+    // A payer that this app doesn't know.
+    let f = fake().await;
+    f.world.lock().model = "odd".into();
+    assert!(f
+        .cloud
+        .open_root()
+        .await?
+        .unwrap()
+        .status()
+        .consent
+        .is_none());
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_window_acts_only_on_the_view_it_has() -> Result<()> {
+    let f = fake().await;
+    f.world.lock().events = 1;
+    let first = f.cloud.open_root_view().await?.unwrap();
+    let seen = first.status.consent.clone().unwrap();
+    let page = f.cloud.read_root_view(&first.id).await?;
+    // As `CloudRootPage` in api.ts has it.
+    let told = serde_json::to_value(&page)?;
+    assert_eq!(
+        (&told["kind"], &told["more"]),
+        (&json!("events"), &json!(false))
+    );
+    assert_eq!(told["events"][0]["taskId"], CHAT);
+    let status = &told["status"];
+    assert_eq!(status["chatId"], CHAT);
+    assert_eq!(status["models"]["selected"], "one");
+    assert_eq!(
+        (&status["alwaysAllow"], &status["modelUnclear"]),
+        (&json!(false), &json!(false))
+    );
+    assert_eq!(
+        status["consent"],
+        json!({"model":"one","payer":null,"alwaysAllow":false})
+    );
+    assert_eq!(
+        serde_json::to_value(CloudRootPage::Ended)?,
+        json!({"kind":"ended"})
+    );
+    let CloudRootPage::Events { events, more, .. } = page else {
+        panic!("the chat is there");
+    };
+    assert_eq!((events.len(), more), (1, false));
+    // No clear answer. A reload opens it anew: the message is still known, and nothing sends it.
+    f.world.lock().write = Some((0, ""));
+    let sent = f
+        .cloud
+        .send_root_view(&first.id, "hello", &seen, false)
+        .await;
+    assert!(is_unclear(sent));
+    let second = f.cloud.open_root_view().await?.unwrap();
+    assert_eq!(second.unclear.as_deref(), Some("hello"));
+    assert_eq!(f.sent("POST").len(), 1);
+
+    let asked = f.count();
+    assert!(matches!(
+        f.cloud.read_root_view(&first.id).await?,
+        CloudRootPage::Ended
+    ));
+    assert!(f.cloud.lookup_root_view(&first.id).await.is_err());
+    assert!(f
+        .cloud
+        .choose_root_view_model(&first.id, "two", None)
+        .await
+        .is_err());
+    for (view, text, again) in [
+        (&first.id, "hello", true),
+        (&second.id, "hello", false),
+        (&second.id, "other", true),
+        (&second.id, "other", false),
+    ] {
+        let sent = f.cloud.send_root_view(view, text, &seen, again).await;
+        assert_eq!(code(sent), "own");
+    }
+    assert_eq!(f.count(), asked, "nothing went out");
+
+    f.cloud
+        .send_root_view(&second.id, "hello", &seen, true)
+        .await
+        .unwrap();
+    let posts = f.sent("POST");
+    assert_eq!(posts.len(), 2);
+    assert_eq!(
+        posts[0].headers["idempotency-key"],
+        posts[1].headers["idempotency-key"]
+    );
+    assert_eq!(f.world.lock().events, 2, "the cloud has it once");
+
+    // Signing out ends it, and its message goes with it.
+    f.world.lock().write = Some((0, ""));
+    let sent = f
+        .cloud
+        .send_root_view(&second.id, "more", &seen, false)
+        .await;
+    assert!(is_unclear(sent));
+    f.cloud.sign_out()?;
+    assert!(f.cloud.root_view.lock().await.is_none());
+    assert!(matches!(
+        f.cloud.read_root_view(&second.id).await?,
+        CloudRootPage::Ended
+    ));
+    assert!(f.cloud.open_root_view().await?.is_none());
     Ok(())
 }

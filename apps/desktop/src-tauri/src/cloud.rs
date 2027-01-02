@@ -1,5 +1,5 @@
 //! Optional cloud commands; authentication and transport remain in core.
-use super::{err, App, Res};
+use super::{err, unsent, App, Res};
 use serde_json::Value;
 use suneiro_core::cloud::{CloudAccount, CloudConfig, SignInPage};
 use suneiro_core::Workspace;
@@ -49,6 +49,39 @@ pub async fn cloud_give_up(
         .cloud_give_up(&session_id, &operation)
         .await
         .map_err(err)
+}
+
+/// Root in Suneiro Cloud, apart from `root_chat`. `view` is the one that `cloud_root_open` gave the window.
+#[tauri::command]
+pub async fn cloud_root_open(app: State<'_, App>) -> Res<Option<suneiro_core::cloud::CloudRootView>> {
+    app.core.cloud_root_open().await.map_err(err)
+}
+#[tauri::command]
+pub async fn cloud_root_read(app: State<'_, App>, view: String) -> Res<suneiro_core::cloud::CloudRootPage> {
+    app.core.cloud_root_read(&view).await.map_err(err)
+}
+#[tauri::command]
+pub async fn cloud_root_send(
+    app: State<'_, App>,
+    view: String,
+    text: String,
+    seen: suneiro_core::cloud::CloudRootConsent,
+    again: bool,
+) -> Result<(), Value> {
+    app.core.cloud_root_send(&view, &text, &seen, again).await.map_err(unsent)
+}
+#[tauri::command]
+pub async fn cloud_root_lookup(app: State<'_, App>, view: String) -> Res<bool> {
+    app.core.cloud_root_lookup(&view).await.map_err(err)
+}
+#[tauri::command]
+pub async fn cloud_root_model(
+    app: State<'_, App>,
+    view: String,
+    model: String,
+    payer: Option<String>,
+) -> Res<()> {
+    app.core.cloud_root_model(&view, &model, payer.as_deref()).await.map_err(err)
 }
 
 #[tauri::command]
